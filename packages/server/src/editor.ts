@@ -24,6 +24,8 @@ import {
 } from 'lexical';
 import type {Doc, Transaction, XmlElement, XmlText, YEvent} from 'yjs';
 
+import {ImageNodeExtension} from './image-node.js';
+
 const noop = () => {};
 
 /**
@@ -63,6 +65,7 @@ export function createHeadlessEditor(): LexicalEditor {
         MdastCommonMarkExtension,
         MdastGfmExtension,
         MdastExtension,
+        ImageNodeExtension,
       ],
     }),
   );

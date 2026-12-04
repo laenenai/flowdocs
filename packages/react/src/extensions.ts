@@ -10,6 +10,7 @@ import {
   defineExtension,
   type EditorThemeClasses,
 } from 'lexical';
+import {ImageNode} from './assets/ImageNode';
 
 /**
  * All editor classes are namespaced with `lce-` so the package can be dropped
@@ -64,6 +65,16 @@ export const editorTheme: EditorThemeClasses = {
 };
 
 /**
+ * Registers the encrypted image decorator. The host supplies the asset adapter
+ * at runtime; the node itself is always registered so documents containing
+ * images can be opened (and render an unavailable placeholder) without one.
+ */
+export const ImageExtension = defineExtension({
+  name: '@lexical-collab/react/Image',
+  nodes: () => [ImageNode],
+});
+
+/**
  * The single root extension used by the public component. MarkState and
  * BlockId are registered for future comment / block-gutter integrations even
  * though this package does not render UI for them yet.
@@ -79,6 +90,7 @@ export const collaborativeEditorExtension = defineExtension({
     TableExtension,
     MarkStateExtension,
     BlockIdExtension,
+    ImageExtension,
   ],
   name: '@lexical-collab/react',
   namespace: '@lexical-collab/react',

@@ -64,6 +64,22 @@ function readEncryptionProvider(nodeEnv: string): 'local' | 'openbao' {
   return provider;
 }
 
+function readStorageProvider(nodeEnv: string): 'local' | 's3' {
+  const raw = process.env.STORAGE_PROVIDER?.trim();
+  // Production defaults to private S3-compatible storage. The filesystem
+  // provider is a development convenience and is refused in production.
+  const provider = raw || (nodeEnv === 'production' ? 's3' : 'local');
+  if (provider !== 'local' && provider !== 's3') {
+    throw new Error('STORAGE_PROVIDER must be "local" or "s3"');
+  }
+  if (provider === 'local' && nodeEnv === 'production') {
+    throw new Error(
+      'STORAGE_PROVIDER=local is not allowed when NODE_ENV=production; use STORAGE_PROVIDER=s3',
+    );
+  }
+  return provider;
+}
+
 const NODE_ENV = process.env.NODE_ENV ?? 'development';
 const AUTH_MODE = readAuthMode();
 
@@ -89,6 +105,49 @@ if (OPENBAO_ALLOW_HTTP && NODE_ENV === 'production') {
   throw new Error(
     'OPENBAO_ALLOW_HTTP is not allowed when NODE_ENV=production; OpenBao must use https://',
   );
+}
+
+const ASSET_BYTES_LIMIT = 15 * 1024 * 1024;
+const ASSET_MAX_BYTES = readInt('ASSET_MAX_BYTES', 10 * 1024 * 1024);
+if (ASSET_MAX_BYTES > ASSET_BYTES_LIMIT) {
+  throw new Error('ASSET_MAX_BYTES must not exceed 15 MiB');
+}
+
+const STORAGE_PROVIDER = readStorageProvider(NODE_ENV);
+const ASSET_LOCAL_DIR =
+  process.env.ASSET_LOCAL_DIR?.trim() || '.data/assets';
+const ASSET_MAX_PIXELS = readInt('ASSET_MAX_PIXELS', 40_000_000);
+const S3_ENDPOINT = process.env.S3_ENDPOINT?.trim() ?? '';
+const S3_REGION = process.env.S3_REGION?.trim() || 'us-east-1';
+const S3_BUCKET = process.env.S3_BUCKET?.trim() ?? '';
+const S3_ACCESS_KEY_ID = process.env.S3_ACCESS_KEY_ID?.trim() ?? '';
+const S3_SECRET_ACCESS_KEY = process.env.S3_SECRET_ACCESS_KEY?.trim() ?? '';
+const S3_FORCE_PATH_STYLE = readBool('S3_FORCE_PATH_STYLE', true);
+const S3_AUTO_CREATE_BUCKET = readBool('S3_AUTO_CREATE_BUCKET', false);
+
+if (STORAGE_PROVIDER === 's3') {
+  if (S3_BUCKET === '') {
+    throw new Error('S3_BUCKET is required when STORAGE_PROVIDER=s3');
+  }
+  if (S3_ACCESS_KEY_ID === '') {
+    throw new Error('S3_ACCESS_KEY_ID is required when STORAGE_PROVIDER=s3');
+  }
+  if (S3_SECRET_ACCESS_KEY === '') {
+    throw new Error(
+      'S3_SECRET_ACCESS_KEY is required when STORAGE_PROVIDER=s3',
+    );
+  }
+  if (S3_ENDPOINT !== '') {
+    let endpoint: URL;
+    try {
+      endpoint = new URL(S3_ENDPOINT);
+    } catch {
+      throw new Error('S3_ENDPOINT must be a valid absolute URL');
+    }
+    if (endpoint.protocol !== 'http:' && endpoint.protocol !== 'https:') {
+      throw new Error('S3_ENDPOINT must use http:// or https://');
+    }
+  }
 }
 
 const AUTH_JWKS_URL = process.env.AUTH_JWKS_URL?.trim() ?? '';
@@ -147,4 +206,15 @@ export const env = {
     process.env.OPENBAO_DOCUMENT_KEY?.trim() || 'lexical-documents',
   OPENBAO_TIMEOUT_MS: readInt('OPENBAO_TIMEOUT_MS', 5000),
   OPENBAO_CA_FILE: process.env.OPENBAO_CA_FILE?.trim() ?? '',
+  STORAGE_PROVIDER,
+  ASSET_LOCAL_DIR,
+  ASSET_MAX_BYTES,
+  ASSET_MAX_PIXELS,
+  S3_ENDPOINT,
+  S3_REGION,
+  S3_BUCKET,
+  S3_ACCESS_KEY_ID,
+  S3_SECRET_ACCESS_KEY,
+  S3_FORCE_PATH_STYLE,
+  S3_AUTO_CREATE_BUCKET,
 };

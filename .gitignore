@@ -13,3 +13,6 @@ coverage/
 # Local agent/planning artifacts and generated e2e credentials.
 .superpowers/
 .e2e/
+
+# Local filesystem asset store (STORAGE_PROVIDER=local).
+.data/

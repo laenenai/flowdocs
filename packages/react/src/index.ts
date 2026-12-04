@@ -6,6 +6,28 @@ export type {
   EditorStatus,
 } from './types';
 export {CollaborativeEditor} from './CollaborativeEditor';
+export {AssetsProvider, useAssets} from './assets/AssetsContext';
+export type {AssetsProviderProps} from './assets/AssetsContext';
+export {
+  $createImageNode,
+  $isImageNode,
+  AssetImage,
+  ImageNode,
+} from './assets/ImageNode';
+export type {
+  ImageNodePayload,
+  SerializedImageNode,
+} from './assets/ImageNode';
+export {
+  DEFAULT_MAX_IMAGE_BYTES,
+  IMAGE_ACCEPT,
+  INSERT_IMAGE_COMMAND,
+  ImageUploadPlugin,
+  isSupportedImageType,
+  validateImageFile,
+} from './assets/ImageUploadPlugin';
+export type {ImageUploadPluginProps} from './assets/ImageUploadPlugin';
+export type {AssetsConfig, AssetSummary} from './assets/types';
 export {createHttpCommentsAdapter, CommentsApiError} from './comments/httpAdapter';
 export type {HttpCommentsAdapterOptions} from './comments/httpAdapter';
 export {useComments} from './comments/useComments';

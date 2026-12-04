@@ -30,5 +30,98 @@ services:
       db:
         condition: service_healthy
 
+  # --- Real-service e2e stack -------------------------------------------------
+  # Run with:
+  #   docker compose -p lexical-e2e --profile e2e up -d --wait \
+  #     db-e2e openbao seaweedfs
+  # then initialize OpenBao with:
+  #   docker compose -p lexical-e2e --profile e2e run --rm openbao-init
+  # `npm run e2e` does all of this automatically.
+  db-e2e:
+    image: postgres:16-alpine
+    profiles: ["e2e"]
+    environment:
+      POSTGRES_USER: lexical
+      POSTGRES_PASSWORD: lexical
+      POSTGRES_DB: lexical
+    ports:
+      - "5435:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lexical -d lexical"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  openbao:
+    image: quay.io/openbao/openbao:2.2.1
+    profiles: ["e2e"]
+    cap_add:
+      - IPC_LOCK
+    environment:
+      BAO_ADDR: http://127.0.0.1:8200
+      BAO_DEV_ROOT_TOKEN_ID: lexical-e2e-root
+    command:
+      - server
+      - -dev
+      - -dev-root-token-id=lexical-e2e-root
+      - -dev-listen-address=0.0.0.0:8200
+    ports:
+      - "8201:8200"
+    healthcheck:
+      test: ["CMD-SHELL", "bao status >/dev/null 2>&1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  openbao-init:
+    image: quay.io/openbao/openbao:2.2.1
+    profiles: ["e2e"]
+    depends_on:
+      openbao:
+        condition: service_healthy
+    environment:
+      BAO_ADDR: http://openbao:8200
+      BAO_TOKEN: lexical-e2e-root
+    volumes:
+      - ./docker/openbao/policy.hcl:/etc/openbao/policy.hcl:ro
+      - ./.e2e:/token
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        bao secrets enable transit >/dev/null 2>&1 || true
+        bao write -f transit/keys/lexical-documents >/dev/null
+        bao policy write lexical-documents /etc/openbao/policy.hcl >/dev/null
+        bao token revoke lexical-e2e-token >/dev/null 2>&1 || true
+        rm -f /token/openbao-token
+        bao token create -id=lexical-e2e-token -policy=lexical-documents -ttl=24h -renewable=false -field=token > /token/openbao-token
+        chmod 0600 /token/openbao-token
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:latest
+    profiles: ["e2e"]
+    command:
+      - server
+      - -dir=/data
+      - -s3
+      - -s3.port=8333
+      - -s3.config=/etc/seaweedfs/s3.json
+      - -master.port=9333
+      - -volume.port=8080
+      - -filer.port=8888
+    ports:
+      - "8333:8333"
+    volumes:
+      - ./docker/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+      - seaweedfs-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8333"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
 volumes:
   lexical_pgdata:
+  seaweedfs-data:

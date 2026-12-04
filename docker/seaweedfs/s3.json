@@ -1,0 +1,14 @@
+{
+  "identities": [
+    {
+      "name": "lexical",
+      "credentials": [
+        {
+          "accessKey": "lexical",
+          "secretKey": "lexical-e2e-secret"
+        }
+      ],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

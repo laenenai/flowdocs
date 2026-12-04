@@ -10,6 +10,7 @@ import { Link, useParams } from 'react-router-dom';
 import {
   ApiError,
   createDevToken,
+  fetchDocumentAsset,
   getAuthConfig,
   getDocument,
   getDocumentMarkdown,
@@ -17,6 +18,7 @@ import {
   renameDocument,
   setApiAccessToken,
   updateDocumentMarkdown,
+  uploadDocumentAsset,
   type DocumentSummary,
 } from '../api';
 import { formatDateTime, formatRelativeTime } from '../time';
@@ -27,11 +29,15 @@ import {
   createHttpCommentsAdapter,
   createHttpTranslationAdapter,
   SideBySideTranslation,
+  type AssetsConfig,
   type EditorStatus,
 } from '@lexical-collab/react';
 
 const DEFAULT_COLLAB_URL = 'ws://localhost:1234';
 const collabUrl = import.meta.env.VITE_COLLAB_URL?.trim() || DEFAULT_COLLAB_URL;
+
+/** Client-side image cap; the server enforces the authoritative limit. */
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 type LoadState = 'loading' | 'ready' | 'not-found' | 'error';
 
@@ -90,6 +96,19 @@ export function DocumentPage() {
   const [doc, setDoc] = useState<DocumentSummary | null>(null);
   const [loadState, setLoadState] = useState<LoadState>('loading');
   const [loadError, setLoadError] = useState<string | null>(null);
+  const activeDocumentId = doc?.id;
+
+  const assets = useMemo<AssetsConfig | undefined>(() => {
+    if (activeDocumentId === undefined) {
+      return undefined;
+    }
+    return {
+      maxBytes: MAX_IMAGE_BYTES,
+      upload: (file) => uploadDocumentAsset(activeDocumentId, file),
+      fetch: (assetId, signal) =>
+        fetchDocumentAsset(activeDocumentId, assetId, signal),
+    };
+  }, [activeDocumentId, accessToken]);
 
   const [status, setStatus] = useState<EditorStatus>('connecting');
   const [editorError, setEditorError] = useState<string | null>(null);
@@ -430,6 +449,7 @@ export function DocumentPage() {
         </button>
         <input
           ref={fileInputRef}
+          aria-label="Import Markdown file"
           type="file"
           accept=".md,.markdown,text/markdown"
           hidden
@@ -624,6 +644,7 @@ export function DocumentPage() {
               documentId={doc.id}
               collabUrl={collabUrl}
               accessToken={accessToken ?? undefined}
+              assets={assets}
               comments={comments}
               user={user}
               placeholder="Start writing…"
@@ -640,6 +661,7 @@ export function DocumentPage() {
               documentId={doc.id}
               collabUrl={collabUrl}
               accessToken={accessToken ?? undefined}
+              assets={assets}
               comments={comments}
               user={user}
               placeholder="Start writing…"

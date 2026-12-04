@@ -34,6 +34,8 @@ import {
 } from 'lexical';
 import {useEffect, useRef, useState, type JSX, type ReactNode} from 'react';
 import {BlockMenu, type BlockMenuKind} from './BlockMenu';
+import {useAssets} from './assets/AssetsContext';
+import {INSERT_IMAGE_COMMAND} from './assets/ImageUploadPlugin';
 
 type BlockKind =
   | 'paragraph'
@@ -204,6 +206,7 @@ export type ToolbarProps = {
 
 export function Toolbar({onAddComment}: ToolbarProps = {}): JSX.Element {
   const [editor] = useLexicalComposerContext();
+  const assets = useAssets();
   const [state, setState] = useState<ToolbarState>(EMPTY_TOOLBAR_STATE);
   const [canRedo, setCanRedo] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
@@ -438,6 +441,16 @@ export function Toolbar({onAddComment}: ToolbarProps = {}): JSX.Element {
         <ToolbarButton label="Insert 3 by 3 table" onClick={insertTable}>
           <span aria-hidden="true">▦</span>
         </ToolbarButton>
+        {assets ? (
+          <ToolbarButton
+            label="Insert image"
+            onClick={() =>
+              editor.dispatchCommand(INSERT_IMAGE_COMMAND, undefined)
+            }
+          >
+            <span aria-hidden="true">🖼</span>
+          </ToolbarButton>
+        ) : null}
       </div>
 
       {onAddComment ? (

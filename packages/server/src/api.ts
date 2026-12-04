@@ -10,6 +10,14 @@ import express, {
 } from 'express';
 
 import {
+  AssetNotFoundError,
+  AssetTooLargeError,
+  deleteAsset,
+  readAsset,
+  UnsupportedImageError,
+  uploadAsset,
+} from './assets.js';
+import {
   addCommentReply,
   createCommentThread,
   deleteCommentThread,
@@ -63,6 +71,13 @@ function asyncRoute(
   };
 }
 
+function isBodyTooLarge(error: unknown): boolean {
+  const candidate = error as {status?: number; type?: string};
+  return (
+    candidate?.status === 413 || candidate?.type === 'entity.too.large'
+  );
+}
+
 function pathParam(req: Request, name: string): string {
   const value = req.params[name];
   if (typeof value !== 'string') {
@@ -82,6 +97,13 @@ function requireVersionId(value: string): number {
 function requireUuid(id: string): string {
   if (!UUID_RE.test(id)) {
     throw new HttpError(400, 'Invalid document id');
+  }
+  return id;
+}
+
+function requireAssetId(id: string): string {
+  if (!UUID_RE.test(id)) {
+    throw new HttpError(400, 'Invalid asset id');
   }
   return id;
 }
@@ -295,6 +317,47 @@ export function createApi(
       if (!deleted) {
         throw new HttpError(404, 'Document not found');
       }
+      res.status(204).end();
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/assets',
+    express.raw({type: '*/*', limit: env.ASSET_MAX_BYTES}),
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      const claims = await requireDocumentAccess(req, id, 'write');
+      if (!Buffer.isBuffer(req.body)) {
+        throw new UnsupportedImageError('Image body is required');
+      }
+      const asset = await uploadAsset(id, req.body, claims.actor.id);
+      res.status(201).json({asset});
+    }),
+  );
+
+  app.get(
+    '/api/documents/:id/assets/:assetId',
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      const assetId = requireAssetId(pathParam(req, 'assetId'));
+      await requireDocumentAccess(req, id, 'read');
+      const asset = await readAsset(id, assetId);
+      res.setHeader('Content-Type', asset.mimeType);
+      res.setHeader('Content-Length', String(asset.bytes.length));
+      res.setHeader('ETag', `"${asset.sha256}"`);
+      res.setHeader('Cache-Control', 'private, max-age=3600, immutable');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.status(200).end(asset.bytes);
+    }),
+  );
+
+  app.delete(
+    '/api/documents/:id/assets/:assetId',
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      const assetId = requireAssetId(pathParam(req, 'assetId'));
+      await requireDocumentAccess(req, id, 'write');
+      await deleteAsset(id, assetId);
       res.status(204).end();
     }),
   );
@@ -612,6 +675,22 @@ export function createApi(
     ) => {
       if (error instanceof HttpError) {
         res.status(error.status).json({error: error.message});
+        return;
+      }
+      if (isBodyTooLarge(error)) {
+        res.status(413).json({error: 'Asset exceeds the size limit'});
+        return;
+      }
+      if (error instanceof AssetTooLargeError) {
+        res.status(413).json({error: error.message});
+        return;
+      }
+      if (error instanceof UnsupportedImageError) {
+        res.status(415).json({error: 'Unsupported or malformed image'});
+        return;
+      }
+      if (error instanceof AssetNotFoundError) {
+        res.status(404).json({error: 'Asset not found'});
         return;
       }
       console.error(error);

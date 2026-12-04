@@ -81,13 +81,31 @@ npm test             # package unit tests
 
 npm run smoke:collab  # two Hocuspocus clients, persistence, room auth
 npm run smoke:history # actor attribution, preview, restore, append-only log
+npm run smoke:crypto  # ciphertext at rest + authenticated reads
 npm run smoke:mcp     # all 14 MCP tools over stdio
-npm run e2e           # Playwright two-user browser test + screenshots
+npm run e2e           # Playwright + real OpenBao + real SeaweedFS S3
 ```
 
-The E2E and smoke scripts expect the server and web app to be running.
-`smoke:mcp` also expects `TRANSLATION_PROVIDER=mock` (the default when no HTTP
-provider URL is configured) for its `[ar]` translation-prefix check.
+`npm run e2e` is self-contained. It starts an isolated Docker Compose project
+(`lexical-e2e`) with Postgres on `5435`, OpenBao on `8201`, and SeaweedFS S3 on
+`8333`, starts the API on `3100` and web on `5273`, runs the browser suite, and
+tears everything down. The suite proves document encryption with OpenBao, image
+encryption with a per-asset DEK, ciphertext-only S3 objects, the authenticated
+asset proxy, and role enforcement.
+
+Useful variants:
+
+```bash
+npm run e2e:infra:up      # start the isolated infrastructure and init OpenBao
+npm run e2e:infra:down    # remove the e2e containers and volumes
+npm run e2e:playwright    # run only the browser suite against an existing stack
+E2E_EXTERNAL=1 WEB_URL=http://localhost:5173 npm run e2e
+E2E_KEEP_STACK=1 npm run e2e   # keep services/processes for debugging
+```
+
+The individual smoke scripts expect the normal dev server and web app to be
+running. `smoke:mcp` also expects `TRANSLATION_PROVIDER=mock` (the default when
+no HTTP provider URL is configured) for its `[ar]` translation-prefix check.
 
 ## Using the React component
 

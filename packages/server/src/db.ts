@@ -86,6 +86,33 @@ export async function initSchema(): Promise<void> {
       created_at   timestamptz NOT NULL DEFAULT now()
     )
   `);
+  // Encrypted image assets. The object store holds ciphertext only; the
+  // wrapped DEK lives here and is nulled to crypto-shred on delete.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS document_assets (
+      id           text PRIMARY KEY,
+      document_id  text NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+      storage_key  text NOT NULL,
+      mime_type    text NOT NULL,
+      byte_size    bigint NOT NULL,
+      sha256       text NOT NULL,
+      width        integer NOT NULL,
+      height       integer NOT NULL,
+      encryption   text NOT NULL DEFAULT 'app-aes-gcm-v1',
+      wrapped_dek  text,
+      key_version  integer NOT NULL,
+      provider     text NOT NULL,
+      nonce        bytea NOT NULL,
+      tag          bytea NOT NULL,
+      created_by   text,
+      created_at   timestamptz NOT NULL DEFAULT now(),
+      deleted_at   timestamptz
+    )
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS document_assets_document_idx
+      ON document_assets (document_id, created_at ASC)
+  `);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS comment_threads (
       id           text PRIMARY KEY,

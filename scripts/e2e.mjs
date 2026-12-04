@@ -4,6 +4,130 @@ import os from 'node:os';
 import path from 'node:path';
 
 const BASE = process.env.WEB_URL ?? 'http://localhost:5173';
+const API_URL = process.env.E2E_API_URL ?? 'http://localhost:3000';
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const ASSET_MAGIC = 'LCEIMG1';
+
+async function assertEncryptedAtRest({assetId, documentId, uploadedBytes}) {
+  const databaseUrl = process.env.E2E_DATABASE_URL;
+  const s3Endpoint = process.env.E2E_S3_ENDPOINT;
+  if (!databaseUrl || !s3Endpoint) {
+    console.log('encryption at rest: skipped (external stack)');
+    return;
+  }
+
+  const pg = await import('pg');
+  const Client = pg.Client ?? pg.default?.Client;
+  const client = new Client({connectionString: databaseUrl});
+  await client.connect();
+  try {
+    const asset = await client.query(
+      `SELECT storage_key, mime_type, byte_size, sha256, encryption,
+              wrapped_dek, key_version, provider, nonce, tag, deleted_at
+         FROM document_assets
+        WHERE id = $1 AND document_id = $2`,
+      [assetId, documentId],
+    );
+    if (asset.rows.length !== 1) {
+      throw new Error('Asset metadata row is missing');
+    }
+    const row = asset.rows[0];
+    if (row.encryption !== 'app-aes-gcm-v1') {
+      throw new Error(`Unexpected asset encryption scheme: ${row.encryption}`);
+    }
+    if (row.wrapped_dek === null || row.wrapped_dek === '') {
+      throw new Error('Asset row has no wrapped DEK');
+    }
+    if (row.deleted_at !== null) {
+      throw new Error('Asset row is already deleted');
+    }
+    if (row.mime_type !== 'image/png') {
+      throw new Error(`Unexpected asset MIME type: ${row.mime_type}`);
+    }
+
+    const document = await client.query(
+      `SELECT state, encryption, state_nonce, state_tag
+         FROM documents
+        WHERE id = $1`,
+      [documentId],
+    );
+    if (document.rows.length !== 1) {
+      throw new Error('Document row is missing');
+    }
+    const doc = document.rows[0];
+    if (doc.encryption !== 'aes-256-gcm-v1') {
+      throw new Error(`Document is not encrypted: ${doc.encryption}`);
+    }
+    if (doc.state_nonce === null || doc.state_tag === null) {
+      throw new Error('Document is missing nonce/tag metadata');
+    }
+
+    const s3Module = await import('@aws-sdk/client-s3');
+    const s3 = new s3Module.S3Client({
+      endpoint: s3Endpoint,
+      forcePathStyle: true,
+      region: process.env.E2E_S3_REGION ?? 'us-east-1',
+      credentials: {
+        accessKeyId: process.env.E2E_S3_ACCESS_KEY_ID ?? '',
+        secretAccessKey: process.env.E2E_S3_SECRET_ACCESS_KEY ?? '',
+      },
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
+    });
+    const object = await s3.send(
+      new s3Module.GetObjectCommand({
+        Bucket: process.env.E2E_S3_BUCKET ?? 'lexical-assets',
+        Key: row.storage_key,
+      }),
+    );
+    const ciphertext = Buffer.from(
+      await object.Body.transformToByteArray(),
+    );
+    if (ciphertext.subarray(0, ASSET_MAGIC.length).toString('ascii') !== ASSET_MAGIC) {
+      throw new Error('Object store does not contain a LCEIMG1 envelope');
+    }
+    if (ciphertext.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
+      throw new Error('Object store contains plaintext PNG bytes');
+    }
+    if (ciphertext.equals(uploadedBytes)) {
+      throw new Error('Object store contains the original plaintext image');
+    }
+    console.log(
+      `encryption at rest: doc=${doc.encryption} asset=${row.encryption} objectBytes=${ciphertext.length}`,
+    );
+  } finally {
+    await client.end();
+  }
+}
+
+async function assertViewerCannotUpload(documentId, imageBuffer) {
+  const response = await fetch(`${API_URL}/api/dev/token`, {
+    method: 'POST',
+    headers: {'content-type': 'application/json'},
+    body: JSON.stringify({documentId, role: 'viewer', name: 'E2E Viewer'}),
+  });
+  if (!response.ok) {
+    throw new Error(`Could not mint viewer token: ${response.status}`);
+  }
+  const {token} = await response.json();
+  const upload = await fetch(
+    `${API_URL}/api/documents/${documentId}/assets`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'image/png',
+      },
+      body: imageBuffer,
+    },
+  );
+  if (upload.status !== 403) {
+    throw new Error(
+      `Viewer upload was not forbidden; got ${upload.status}`,
+    );
+  }
+  console.log('asset capability: viewer upload forbidden');
+}
 const browser = await chromium.launch({channel: 'chrome', headless: true});
 
 async function makeUser(context, name) {
@@ -151,7 +275,9 @@ fs.writeFileSync(
   'utf8',
 );
 pageA.once('dialog', (dialog) => dialog.accept());
-await pageA.locator('input[type=file]').setInputFiles(importPath);
+await pageA
+  .getByLabel('Import Markdown file')
+  .setInputFiles(importPath);
 await pageA.waitForFunction(
   () =>
     document.querySelector('.lce-content')?.textContent?.includes('This came from a Markdown file.'),
@@ -462,6 +588,99 @@ await pageA.waitForFunction(
   {timeout: 15000},
 );
 console.log('gutter insert menu: ok');
+
+// Encrypted image asset: upload, render from a blob URL, fetch through the
+// authenticated proxy, and prove Postgres + SeaweedFS only hold ciphertext.
+const {default: sharp} = await import('sharp');
+const imageBytes = await sharp({
+  create: {
+    width: 160,
+    height: 96,
+    channels: 4,
+    background: {r: 37, g: 99, b: 235, alpha: 1},
+  },
+})
+  .png()
+  .toBuffer();
+await pageA.locator('.lce-content').click();
+await pageA.keyboard.press('End');
+await pageA
+  .locator('.lce-toolbar')
+  .getByRole('button', {name: 'Insert image'})
+  .click();
+await pageA
+  .locator('input[aria-label="Image file"]')
+  .setInputFiles({
+    name: 'e2e-encrypted.png',
+    mimeType: 'image/png',
+    buffer: imageBytes,
+  });
+const renderedImage = pageA.locator('img.lce-image').first();
+await renderedImage.waitFor({timeout: 15000});
+await pageA.waitForFunction(
+  () => {
+    const image = document.querySelector('img.lce-image');
+    return (
+      image !== null &&
+      image.src.startsWith('blob:') &&
+      image.naturalWidth > 0
+    );
+  },
+  undefined,
+  {timeout: 15000},
+);
+const assetId = await renderedImage.getAttribute('data-asset-id');
+if (!assetId) {
+  throw new Error('Rendered image is missing its asset id');
+}
+const proxied = await pageA.evaluate(
+  async ({id, assetId, headers}) => {
+    const response = await fetch(`/api/documents/${id}/assets/${assetId}`, {
+      headers,
+    });
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return {
+      status: response.status,
+      contentType: response.headers.get('content-type'),
+      length: bytes.length,
+      magic: Array.from(bytes.slice(0, 8)),
+    };
+  },
+  {id: documentId, assetId, headers: devAuthHeaders},
+);
+if (proxied.status !== 200) {
+  throw new Error(`Asset proxy returned ${proxied.status}`);
+}
+if (proxied.contentType !== 'image/png' || proxied.length === 0) {
+  throw new Error(
+    `Asset proxy returned ${proxied.contentType} with ${proxied.length} bytes`,
+  );
+}
+if (proxied.magic.join(',') !== Array.from(PNG_MAGIC).join(',')) {
+  throw new Error('Asset proxy did not return the decrypted PNG');
+}
+console.log('image upload + encrypted render: ok');
+console.log('asset proxy: ok');
+
+await assertEncryptedAtRest({
+  assetId,
+  documentId,
+  uploadedBytes: imageBytes,
+});
+await assertViewerCannotUpload(documentId, imageBytes);
+
+// Markdown export must preserve the image reference without exposing bytes.
+const [assetDownload] = await Promise.all([
+  pageA.waitForEvent('download'),
+  pageA.getByRole('button', {name: 'Export Markdown'}).click(),
+]);
+const assetMarkdown = fs.readFileSync(await assetDownload.path(), 'utf8');
+if (!assetMarkdown.includes(`(asset:${assetId})`)) {
+  throw new Error(
+    `Markdown export is missing the asset reference: ${JSON.stringify(assetMarkdown)}`,
+  );
+}
+console.log('image markdown export: ok');
 
 await pageA.getByRole('button', {name: 'History'}).click();
 const historyPanel = pageA.locator('.history-panel');

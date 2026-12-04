@@ -23,7 +23,10 @@
     "smoke:translation": "node scripts/translation-smoke.mjs",
     "smoke:mcp": "node scripts/mcp-smoke.mjs",
     "migrate:encryption": "tsx scripts/migrate-encryption.ts",
-    "e2e": "node scripts/e2e.mjs"
+    "e2e": "node scripts/e2e-run.mjs",
+    "e2e:playwright": "node scripts/e2e.mjs",
+    "e2e:infra:up": "docker compose -p lexical-e2e --profile e2e up -d --wait db-e2e openbao seaweedfs && docker compose -p lexical-e2e --profile e2e run --rm openbao-init",
+    "e2e:infra:down": "docker compose -p lexical-e2e --profile e2e down -v --remove-orphans"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

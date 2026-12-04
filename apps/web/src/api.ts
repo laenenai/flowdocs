@@ -6,6 +6,8 @@
  * paths handled by the Vite dev proxy.
  */
 
+import type {AssetSummary} from '@lexical-collab/react';
+
 export type DocumentSummary = {
   id: string;
   title: string;
@@ -149,6 +151,36 @@ export function getErrorMessage(error: unknown): string {
     return error.message;
   }
   return 'Something went wrong.';
+}
+
+async function apiErrorFromResponse(response: Response): Promise<ApiError> {
+  const text = await response.text().catch(() => '');
+  let body: unknown;
+  let message = '';
+
+  if (text) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      body = parsed;
+      if (
+        parsed !== null &&
+        typeof parsed === 'object' &&
+        'error' in parsed &&
+        typeof (parsed as {error?: unknown}).error === 'string'
+      ) {
+        message = (parsed as {error: string}).error;
+      }
+    } catch {
+      body = text;
+      message = text;
+    }
+  }
+
+  return new ApiError(
+    response.status,
+    message || `Request failed with status ${response.status}`,
+    body,
+  );
 }
 
 // Health
@@ -320,4 +352,141 @@ export function deleteBlock(documentId: string, blockId: string): Promise<void> 
     `/api/documents/${encodeURIComponent(documentId)}/blocks/${encodeURIComponent(blockId)}`,
     { method: 'DELETE' },
   );
+}
+
+// Assets
+
+/**
+ * Uploads raw image bytes to the document's encrypted-asset endpoint. This
+ * deliberately bypasses `request()`: the browser must send the file's own
+ * `image/*` content type rather than JSON, and the response contains binary
+ * metadata that is cheap to parse separately.
+ */
+export async function uploadDocumentAsset(
+  documentId: string,
+  file: File,
+): Promise<AssetSummary> {
+  const headers = new Headers();
+  if (apiAccessToken !== null) {
+    headers.set('Authorization', `Bearer ${apiAccessToken}`);
+  }
+  headers.set('Content-Type', file.type || 'application/octet-stream');
+
+  let response: Response;
+  try {
+    response = await fetch(
+      apiUrl(`/api/documents/${encodeURIComponent(documentId)}/assets`),
+      {
+        method: 'POST',
+        headers,
+        body: file,
+      },
+    );
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : 'Unknown network error';
+    throw new ApiError(0, `Could not reach the API: ${detail}`, cause);
+  }
+
+  if (!response.ok) {
+    throw await apiErrorFromResponse(response);
+  }
+
+  const text = await response.text();
+  let body: unknown;
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      throw new ApiError(
+        response.status,
+        'The server returned an invalid asset response.',
+        text,
+      );
+    }
+  }
+
+  if (
+    body === null ||
+    typeof body !== 'object' ||
+    !('asset' in body) ||
+    typeof (body as {asset?: unknown}).asset !== 'object' ||
+    (body as {asset?: unknown}).asset === null
+  ) {
+    throw new ApiError(
+      response.status,
+      'The server did not return the uploaded asset.',
+      body,
+    );
+  }
+
+  return (body as {asset: AssetSummary}).asset;
+}
+
+/**
+ * Downloads one decrypted asset as a blob. The editor turns it into an object
+ * URL and revokes it when the image node unmounts.
+ */
+export async function fetchDocumentAsset(
+  documentId: string,
+  assetId: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const headers = new Headers();
+  if (apiAccessToken !== null) {
+    headers.set('Authorization', `Bearer ${apiAccessToken}`);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(
+      apiUrl(
+        `/api/documents/${encodeURIComponent(documentId)}/assets/${encodeURIComponent(
+          assetId,
+        )}`,
+      ),
+      { headers, signal },
+    );
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === 'AbortError') {
+      throw cause;
+    }
+    const detail = cause instanceof Error ? cause.message : 'Unknown network error';
+    throw new ApiError(0, `Could not reach the API: ${detail}`, cause);
+  }
+
+  if (!response.ok) {
+    throw await apiErrorFromResponse(response);
+  }
+
+  return response.blob();
+}
+
+/** Deletes an asset. The server crypto-shreds it before removing the object. */
+export async function deleteDocumentAsset(
+  documentId: string,
+  assetId: string,
+): Promise<void> {
+  const headers = new Headers();
+  if (apiAccessToken !== null) {
+    headers.set('Authorization', `Bearer ${apiAccessToken}`);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(
+      apiUrl(
+        `/api/documents/${encodeURIComponent(documentId)}/assets/${encodeURIComponent(
+          assetId,
+        )}`,
+      ),
+      { method: 'DELETE', headers },
+    );
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : 'Unknown network error';
+    throw new ApiError(0, `Could not reach the API: ${detail}`, cause);
+  }
+
+  if (!response.ok) {
+    throw await apiErrorFromResponse(response);
+  }
 }

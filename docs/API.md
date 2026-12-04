@@ -3,23 +3,21 @@
 Base URL: `http://localhost:3000`.
 
 All responses are JSON unless noted. Errors are `{ "error": "message" }` with a
-4xx/5xx status. An optional `Authorization: Bearer <token>` header is accepted
-and currently ignored; `server/src/auth.ts` is the future auth seam.
+4xx/5xx status. Document routes require `Authorization: Bearer <jwt>` in JWT
+mode. The token is scoped to one document and one role (`viewer`, `commenter`,
+`editor`, `owner`); capabilities are enforced by the server and by Hocuspocus,
+not just the UI. In `AUTH_MODE=dev` the sandbox mints a short-lived token from
+`POST /api/dev/token` and uses the same paths.
+
+Actor headers (`X-Actor-*`) are ignored when a verified JWT is present; the
+actor always comes from the token claims. Collection routes (`GET/POST
+/api/documents`) additionally require the service token in JWT mode.
 
 ## Actor attribution (MVP)
 
-Mutating requests can identify the person or agent making the change:
-
-| Header | Meaning |
-| --- | --- |
-| `X-Actor-Id` | Stable id, e.g. `alice` or `mcp-agent` |
-| `X-Actor-Name` | Display name used in history |
-| `X-Actor-Color` | Optional display colour |
-
-The browser provider sends the same values as an opaque JSON token; the
-Hocuspocus `onAuthenticate` hook parses it. None of this is verified yet. If no
-actor is supplied, the server falls back to `Dev User`. MCP reads
-`COLLAB_ACTOR_ID`, `COLLAB_ACTOR_NAME`, and `COLLAB_ACTOR_COLOR`.
+In `AUTH_MODE=dev`, requests without a token fall back to the dev user. MCP
+reads `COLLAB_ACTOR_ID`, `COLLAB_ACTOR_NAME`, and `COLLAB_ACTOR_COLOR`.
+Production integrations must mint a document-scoped JWT instead.
 
 ## Documents
 
@@ -195,3 +193,36 @@ type CommentThread = {
 `id` on create is the same id stored as the Lexical mark. The client generates
 it before creating the thread, so the mark and the persisted thread cannot
 drift. Deleting a document cascades to its comment threads and replies.
+
+## Assets
+
+Images are validated, metadata-stripped, and encrypted by the server. The
+object store only holds ciphertext; the browser reads through an authenticated
+proxy and renders a short-lived blob URL. `ImageNode` stores only the asset id
+and display metadata. SVG is not accepted.
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| POST | `/api/documents/:id/assets` | raw image bytes (`Content-Type: image/*`) | `201 { asset }` |
+| GET | `/api/documents/:id/assets/:assetId` | – | decrypted image bytes |
+| DELETE | `/api/documents/:id/assets/:assetId` | – | `204` |
+
+```ts
+type AssetSummary = {
+  id: string;
+  documentId: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/avif' | 'image/gif';
+  byteSize: number;
+  width: number;
+  height: number;
+  sha256: string;
+  createdAt: string;
+};
+```
+
+Upload requires `write`; read requires `read`. The hard cap defaults to 10 MiB
+(`ASSET_MAX_BYTES`, never above 15 MiB). Oversized bodies return `413`;
+unsupported or malformed images return `415`. `GET` returns `Content-Type`,
+`Content-Length`, a quoted SHA-256 `ETag`, `Cache-Control: private`, and
+`X-Content-Type-Options: nosniff`. DELETE crypto-shreds the row first and then
+removes the ciphertext object.

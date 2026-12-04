@@ -9,6 +9,8 @@ import {useCallback, useEffect, useRef, useState, type JSX} from 'react';
 import {BlockGutter} from './BlockGutter';
 import {ConnectionBadge} from './ConnectionBadge';
 import {FloatingToolbar} from './FloatingToolbar';
+import {AssetsProvider} from './assets/AssetsContext';
+import {ImageUploadPlugin} from './assets/ImageUploadPlugin';
 import {collaborativeEditorExtension} from './extensions';
 import {PresenceBar} from './PresenceBar';
 import {TableActionBar} from './TableActionBar';
@@ -63,6 +65,7 @@ const DOCUMENT_CHANGE_DEBOUNCE_MS = 800;
 
 type EditorWorkspaceProps = Pick<
   CollaborativeEditorProps,
+  | 'assets'
   | 'collabUrl'
   | 'comments'
   | 'documentId'
@@ -132,6 +135,7 @@ function captureSelectionAnchor(
 }
 
 function EditorWorkspace({
+  assets,
   collabUrl,
   comments,
   documentId,
@@ -373,6 +377,8 @@ function EditorWorkspace({
 
       <Toolbar onAddComment={comments ? beginComment : undefined} />
 
+      <ImageUploadPlugin assets={assets} />
+
       {pendingComment === null ? (
         <FloatingToolbar onAddComment={comments ? beginComment : undefined} />
       ) : null}
@@ -469,6 +475,7 @@ function CollaborativeEditorInstance(
 ): JSX.Element {
   const {
     accessToken,
+    assets,
     collabUrl,
     comments,
     documentId,
@@ -511,23 +518,26 @@ function CollaborativeEditorInstance(
 
   return (
     <LexicalCollaboration>
-      <LexicalExtensionComposer
-        contentEditable={null}
-        extension={collaborativeEditorExtension}
-      >
-        <EditorWorkspace
-          collabUrl={collabUrl}
-          comments={comments}
-          documentId={documentId}
-          onDocumentChange={onDocumentChange}
-          onError={onError}
-          onStatusChange={onStatusChange}
-          placeholder={placeholder}
-          session={session}
-          showBlockGutter={showBlockGutter}
-          user={user}
-        />
-      </LexicalExtensionComposer>
+      <AssetsProvider assets={assets}>
+        <LexicalExtensionComposer
+          contentEditable={null}
+          extension={collaborativeEditorExtension}
+        >
+          <EditorWorkspace
+            assets={assets}
+            collabUrl={collabUrl}
+            comments={comments}
+            documentId={documentId}
+            onDocumentChange={onDocumentChange}
+            onError={onError}
+            onStatusChange={onStatusChange}
+            placeholder={placeholder}
+            session={session}
+            showBlockGutter={showBlockGutter}
+            user={user}
+          />
+        </LexicalExtensionComposer>
+      </AssetsProvider>
     </LexicalCollaboration>
   );
 }

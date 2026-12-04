@@ -1,4 +1,5 @@
 import type {CommentsConfig} from './comments/types';
+import type {AssetsConfig} from './assets/types';
 
 /**
  * A person editing the document. `color` is used for their presence chip and
@@ -47,6 +48,13 @@ export type CollaborativeEditorProps = {
    * “Add comment” action, and a thread panel. Omit it to hide all comment UI.
    */
   comments?: CommentsConfig;
+  /**
+   * Optional encrypted asset backend. When set, the editor shows an “Insert
+   * image” toolbar action and renders image nodes by fetching their bytes
+   * through this adapter. Omit it to hide uploads while still rendering
+   * existing image nodes as unavailable placeholders.
+   */
+  assets?: AssetsConfig;
   /**
    * Show Notion-style block controls in the left gutter: insert below, drag to
    * reorder, and open-comment counts. Defaults to `true`.

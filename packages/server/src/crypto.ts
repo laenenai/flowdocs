@@ -132,6 +132,25 @@ export function getKeyProvider(): KeyProvider {
 }
 
 /**
+ * Unwrap a DEK with the provider recorded alongside it. Asset DEKs use this
+ * path so they never enter the document-key cache.
+ */
+export async function unwrapKeyWithProvider(
+  wrapped: WrappedKey,
+  context: string,
+): Promise<Buffer> {
+  const dek = await getProviderForName(wrapped.provider).unwrapKey(
+    wrapped.wrapped,
+    wrapped.keyVersion,
+    context,
+  );
+  if (dek.length !== DEK_BYTES) {
+    throw new Error('Unwrapped DEK has an invalid length');
+  }
+  return dek;
+}
+
+/**
  * Fail closed at startup if the configured provider cannot be constructed.
  * OpenBao token file contents are deliberately not read here.
  */

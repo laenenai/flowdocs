@@ -6,6 +6,8 @@ import path from 'node:path';
 import {exportSPKI, generateKeyPair, SignJWT} from 'jose';
 import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 
+import {AssetTooLargeError, UnsupportedImageError} from './assets.js';
+
 const mocks = vi.hoisted(() => {
   const document = (id: string) => ({
     createdAt: '2026-01-01T00:00:00.000Z',
@@ -16,6 +18,7 @@ const mocks = vi.hoisted(() => {
 
   return {
     addCommentReply: vi.fn(),
+    assertStorageConfigured: vi.fn(async () => undefined),
     createCommentThread: vi.fn(async (documentId, input) => ({
       ...input,
       createdAt: '2026-01-01T00:00:00.000Z',
@@ -26,6 +29,7 @@ const mocks = vi.hoisted(() => {
     })),
     createDocumentRecord: vi.fn(),
     createInitialState: vi.fn(() => new Uint8Array()),
+    deleteAsset: vi.fn(async () => undefined),
     deleteCommentThread: vi.fn(async () => true),
     deleteDocumentRecord: vi.fn(async () => true),
     deleteTranslation: vi.fn(),
@@ -45,6 +49,22 @@ const mocks = vi.hoisted(() => {
     listVersions: vi.fn(async () => []),
     markdownFromYState: vi.fn(() => ''),
     pool: {query: vi.fn(async () => ({rowCount: 0, rows: []}))},
+    readAsset: vi.fn(async (documentId: string, assetId: string) => ({
+      asset: {
+        byteSize: 3,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        documentId,
+        height: 1,
+        id: assetId,
+        mimeType: 'image/png',
+        sha256: 'a'.repeat(64),
+        width: 1,
+      },
+      byteSize: 3,
+      bytes: Buffer.from('png'),
+      mimeType: 'image/png',
+      sha256: 'a'.repeat(64),
+    })),
     readBlockMarkdown: vi.fn(async () => ''),
     readStateAsJSON: vi.fn(() => ({root: {}})),
     renameDocument: vi.fn(async (id: string, title: string) => ({
@@ -56,8 +76,28 @@ const mocks = vi.hoisted(() => {
     setCommentResolved: vi.fn(),
     translateDocument: vi.fn(),
     updateDocumentState: vi.fn(async () => undefined),
+    uploadAsset: vi.fn(async (documentId: string) => ({
+      byteSize: 3,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      documentId,
+      height: 1,
+      id: '33333333-3333-4333-8333-333333333333',
+      mimeType: 'image/png',
+      sha256: 'a'.repeat(64),
+      width: 1,
+    })),
   };
 });
+
+vi.mock('./assets.js', () => ({
+  AssetNotFoundError: class AssetNotFoundError extends Error {},
+  AssetTooLargeError: class AssetTooLargeError extends Error {},
+  UnsupportedImageError: class UnsupportedImageError extends Error {},
+  assertStorageConfigured: mocks.assertStorageConfigured,
+  deleteAsset: mocks.deleteAsset,
+  readAsset: mocks.readAsset,
+  uploadAsset: mocks.uploadAsset,
+}));
 
 vi.mock('./db.js', () => ({
   createDocumentRecord: mocks.createDocumentRecord,
@@ -300,6 +340,113 @@ describe('real HTTP auth boundaries', () => {
         author: {color: '#2563eb', id: 'user_123', name: 'Ada Lovelace'},
       }),
     );
+  });
+
+  it('serves asset bytes to viewers with the required immutable headers', async () => {
+    const assetId = '33333333-3333-4333-8333-333333333333';
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/assets/${assetId}`,
+      {headers: bearer(await token('viewer'))},
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/png');
+    expect(response.headers.get('content-length')).toBe('3');
+    expect(response.headers.get('etag')).toBe(`"${'a'.repeat(64)}"`);
+    expect(response.headers.get('cache-control')).toBe(
+      'private, max-age=3600, immutable',
+    );
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(
+      Buffer.from('png'),
+    );
+  });
+
+  it('requires write capability for asset upload and delete', async () => {
+    mocks.uploadAsset.mockClear();
+    const viewerUpload = await request(
+      `/api/documents/${DOCUMENT_ID}/assets`,
+      {
+        body: Buffer.from('png'),
+        headers: {
+          ...bearer(await token('viewer')),
+          'content-type': 'application/octet-stream',
+        },
+        method: 'POST',
+      },
+    );
+    expect(viewerUpload.status).toBe(403);
+    expect(mocks.uploadAsset).not.toHaveBeenCalled();
+
+    const editorUpload = await request(
+      `/api/documents/${DOCUMENT_ID}/assets`,
+      {
+        body: Buffer.from('png'),
+        headers: {
+          ...bearer(await token('editor')),
+          'content-type': 'application/octet-stream',
+        },
+        method: 'POST',
+      },
+    );
+    expect(editorUpload.status).toBe(201);
+    expect(mocks.uploadAsset).toHaveBeenCalledWith(
+      DOCUMENT_ID,
+      Buffer.from('png'),
+      'user_123',
+    );
+
+    const viewerDelete = await request(
+      `/api/documents/${DOCUMENT_ID}/assets/33333333-3333-4333-8333-333333333333`,
+      {
+        headers: bearer(await token('viewer')),
+        method: 'DELETE',
+      },
+    );
+    expect(viewerDelete.status).toBe(403);
+
+    const editorDelete = await request(
+      `/api/documents/${DOCUMENT_ID}/assets/33333333-3333-4333-8333-333333333333`,
+      {
+        headers: bearer(await token('editor')),
+        method: 'DELETE',
+      },
+    );
+    expect(editorDelete.status).toBe(204);
+    expect(mocks.deleteAsset).toHaveBeenCalledWith(
+      DOCUMENT_ID,
+      '33333333-3333-4333-8333-333333333333',
+    );
+  });
+
+  it('maps unsupported images to 415 and oversized assets to 413', async () => {
+    mocks.uploadAsset.mockRejectedValueOnce(new UnsupportedImageError());
+    const unsupported = await request(
+      `/api/documents/${DOCUMENT_ID}/assets`,
+      {
+        body: Buffer.from('not an image'),
+        headers: {
+          ...bearer(await token('editor')),
+          'content-type': 'application/octet-stream',
+        },
+        method: 'POST',
+      },
+    );
+    expect(unsupported.status).toBe(415);
+
+    mocks.uploadAsset.mockRejectedValueOnce(new AssetTooLargeError());
+    const oversized = await request(
+      `/api/documents/${DOCUMENT_ID}/assets`,
+      {
+        body: Buffer.from('large'),
+        headers: {
+          ...bearer(await token('editor')),
+          'content-type': 'application/octet-stream',
+        },
+        method: 'POST',
+      },
+    );
+    expect(oversized.status).toBe(413);
   });
 
   it('requires owner capability for rename', async () => {

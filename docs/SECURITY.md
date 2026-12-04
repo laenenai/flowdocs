@@ -220,15 +220,39 @@ call aborts the write rather than falling back to plaintext.
 
 First release:
 
-- **Hard cap:** 10 MiB per image, configurable with `ASSET_MAX_BYTES`, never
-  above 15 MiB.
-- **MIME allowlist:** JPEG, PNG, WebP, AVIF, GIF.
-- **Encryption:** one random DEK per asset, single-shot AES-256-GCM.
-- **Storage:** ciphertext in a private S3-compatible bucket.
+- **Hard cap:** 10 MiB per image, configurable with `ASSET_MAX_BYTES`; startup
+  refuses anything above 15 MiB.
+- **MIME allowlist:** JPEG, PNG, WebP, AVIF, GIF. **SVG is deliberately
+  excluded**: SVG is active XML and can execute script or load remote
+  resources when rendered. This service accepts raster images only.
+- **Detection:** the server inspects the bytes with `sharp`; the request
+  `Content-Type` is never trusted.
+- **Metadata:** `sharp` auto-orients and re-encodes the image, which strips
+  EXIF/XMP/GPS and other metadata before encryption. Dimensions and a
+  40,000,000-pixel default cap reject decompression bombs.
+- **Encryption:** one random 256-bit DEK per asset, single-shot AES-256-GCM.
+  Asset DEKs are separate from document DEKs.
+- **Storage:** ciphertext in a private S3-compatible bucket (`STORAGE_PROVIDER=s3`).
+  The development filesystem provider refuses production.
 - **Access:** authenticated proxy only. No presigned URLs, because the object
   store only holds ciphertext.
 - **Browser:** fetch with `Authorization`, create a blob URL for `<img>`, and
   revoke it on unmount.
+
+Storage configuration:
+
+```text
+STORAGE_PROVIDER=s3          # production default; local is dev-only
+S3_ENDPOINT=https://s3.example.com
+S3_REGION=us-east-1
+S3_BUCKET=lexical-assets
+S3_ACCESS_KEY_ID=<key>
+S3_SECRET_ACCESS_KEY=<secret>
+S3_FORCE_PATH_STYLE=true     # required by SeaweedFS/MinIO
+S3_AUTO_CREATE_BUCKET=false  # e2e sets true; provision in production
+ASSET_MAX_BYTES=10485760
+ASSET_MAX_PIXELS=40000000
+```
 
 Single-shot format:
 
@@ -250,54 +274,64 @@ CREATE TABLE document_assets (
   mime_type    text NOT NULL,
   byte_size    bigint NOT NULL,
   sha256       text NOT NULL,
-  width        integer,
-  height       integer,
+  width        integer NOT NULL,
+  height       integer NOT NULL,
   encryption   text NOT NULL, -- 'app-aes-gcm-v1'
   wrapped_dek  text NOT NULL,
   key_version  integer NOT NULL,
+  provider     text NOT NULL,
+  nonce        bytea NOT NULL,
+  tag          bytea NOT NULL,
   created_by   text,
   created_at   timestamptz NOT NULL DEFAULT now(),
   deleted_at   timestamptz
 );
 ```
 
+The object-store key is `documents/<documentId>/assets/<assetId>`. AAD binds
+the ciphertext to `assetId || documentId || mimeType || byteSize || schemaVersion`.
+The wrapped DEK uses the context `asset-dek:v1:<assetId>`.
+
 API:
 
 | Method | Path | Capability |
 | --- | --- | --- |
-| POST | `/api/documents/:id/assets` | editor |
-| GET | `/api/documents/:id/assets/:assetId` | viewer |
-| DELETE | `/api/documents/:id/assets/:assetId` | editor |
+| POST | `/api/documents/:id/assets` | write |
+| GET | `/api/documents/:id/assets/:assetId` | read |
+| DELETE | `/api/documents/:id/assets/:assetId` | write |
 
-Upload is server-side:
+Upload:
 
-1. Validate JWT, MIME, size, dimensions, and SHA-256.
-2. Generate asset id, DEK, and nonce.
-3. Encrypt in memory (safe at the 10 MiB cap).
-4. Upload ciphertext to S3.
-5. Wrap the DEK with OpenBao.
-6. Insert metadata.
+1. Enforce the byte cap and capability before parsing the body.
+2. Inspect the real format; auto-orient, re-encode, strip metadata, and
+   validate dimensions and pixel count.
+3. Hash the processed plaintext with SHA-256.
+4. Generate the asset id and a per-asset DEK; wrap it with the configured
+   provider.
+5. Encrypt the processed bytes and upload the envelope to S3.
+6. Insert metadata; delete the object if the insert fails.
 
 Serving:
 
-1. Validate JWT and viewer capability.
-2. Load metadata.
-3. Unwrap DEK.
-4. Decrypt and verify the tag.
-5. Stream plaintext with `Content-Type`, `Content-Length`, `ETag`, and
-   `Cache-Control: private`.
+1. Require `read`; load live metadata (soft-deleted rows are excluded).
+2. Download the envelope, unwrap the per-asset DEK with the recorded provider,
+   verify the header, AAD, length, and SHA-256.
+3. Return `Content-Type` from the validated allowlist, `Content-Length`,
+   a quoted SHA-256 `ETag`, `Cache-Control: private`, and
+   `X-Content-Type-Options: nosniff`.
 
 Do not store presigned URLs or plaintext asset bytes in the document. The
-Lexical `ImageNode` stores `assetId`, `alt`, `width`, and `height`.
+Lexical `ImageNode` stores only `assetId`, `alt`, `width`, and `height`, and
+Markdown export uses `![alt](asset:<id>)`.
 
 Operational rules:
 
-- strip EXIF before encryption
-- validate actual file type and dimensions
-- reject decompression bombs
-- virus-scan before marking available
-- delete the wrapped DEK to crypto-shred; garbage-collect the object later
-- re-wrap DEKs when rotating the OpenBao key
+- delete is crypto-shred first: soft-delete the row and null the wrapped DEK,
+  then best-effort delete the ciphertext object
+- virus-scan before marking available in deployments that accept hostile uploads
+- re-wrap asset DEKs when rotating the OpenBao key
+- one rendition is stored in this slice; responsive variants and pixel
+  annotations are future work
 
 ## 6. Schema migration
 
