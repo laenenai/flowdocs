@@ -36,6 +36,8 @@ import {useEffect, useRef, useState, type JSX, type ReactNode} from 'react';
 import {BlockMenu, type BlockMenuKind} from './BlockMenu';
 import {useAssets} from './assets/AssetsContext';
 import {INSERT_IMAGE_COMMAND} from './assets/ImageUploadPlugin';
+import {useHostAnchorConfig} from './anchors/HostAnchorContext';
+import {INSERT_ANCHOR_COMMAND} from './anchors/HostAnchorPlugin';
 
 type BlockKind =
   | 'paragraph'
@@ -202,11 +204,16 @@ function ToolbarButton({
 
 export type ToolbarProps = {
   onAddComment?: () => void;
+  readOnly?: boolean;
 };
 
-export function Toolbar({onAddComment}: ToolbarProps = {}): JSX.Element {
+export function Toolbar({
+  onAddComment,
+  readOnly = false,
+}: ToolbarProps = {}): JSX.Element {
   const [editor] = useLexicalComposerContext();
   const assets = useAssets();
+  const anchors = useHostAnchorConfig();
   const [state, setState] = useState<ToolbarState>(EMPTY_TOOLBAR_STATE);
   const [canRedo, setCanRedo] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
@@ -441,7 +448,7 @@ export function Toolbar({onAddComment}: ToolbarProps = {}): JSX.Element {
         <ToolbarButton label="Insert 3 by 3 table" onClick={insertTable}>
           <span aria-hidden="true">▦</span>
         </ToolbarButton>
-        {assets ? (
+        {assets && !readOnly ? (
           <ToolbarButton
             label="Insert image"
             onClick={() =>
@@ -450,6 +457,28 @@ export function Toolbar({onAddComment}: ToolbarProps = {}): JSX.Element {
           >
             <span aria-hidden="true">🖼</span>
           </ToolbarButton>
+        ) : null}
+        {anchors && !readOnly ? (
+          <>
+            <ToolbarButton
+              label="Insert anchor"
+              onClick={() =>
+                editor.dispatchCommand(INSERT_ANCHOR_COMMAND, 'inline')
+              }
+              title="Insert an inline host anchor"
+            >
+              <span aria-hidden="true">⚓</span>
+            </ToolbarButton>
+            <ToolbarButton
+              label="Insert anchor block"
+              onClick={() =>
+                editor.dispatchCommand(INSERT_ANCHOR_COMMAND, 'block')
+              }
+              title="Insert a block host anchor"
+            >
+              <span aria-hidden="true">▤</span>
+            </ToolbarButton>
+          </>
         ) : null}
       </div>
 

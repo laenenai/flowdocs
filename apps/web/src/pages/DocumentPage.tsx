@@ -31,7 +31,12 @@ import {
   SideBySideTranslation,
   type AssetsConfig,
   type EditorStatus,
+  type HostAnchorConfig,
+  type HostAnchorPayload,
 } from '@lexical-collab/react';
+import {AnchorPicker} from '../AnchorPicker';
+import {ANCHOR_TYPE_IDS} from '../demoAnchors';
+import {DemoAnchor} from '../DemoAnchor';
 
 const DEFAULT_COLLAB_URL = 'ws://localhost:1234';
 const collabUrl = import.meta.env.VITE_COLLAB_URL?.trim() || DEFAULT_COLLAB_URL;
@@ -40,6 +45,11 @@ const collabUrl = import.meta.env.VITE_COLLAB_URL?.trim() || DEFAULT_COLLAB_URL;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 type LoadState = 'loading' | 'ready' | 'not-found' | 'error';
+
+type PendingAnchor = {
+  defaultDisplay: 'inline' | 'block';
+  resolve: (payload: HostAnchorPayload | null) => void;
+};
 
 const STATUS_LABEL: Record<EditorStatus, string> = {
   connecting: 'Connecting',
@@ -98,6 +108,49 @@ export function DocumentPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const activeDocumentId = doc?.id;
 
+  /**
+   * The picker is page-owned. A create call parks its resolver here while the
+   * modal is open; changing documents resolves it with null so a pending
+   * selection can never land in the next document.
+   */
+  const [pendingAnchor, setPendingAnchor] = useState<PendingAnchor | null>(null);
+  const pendingAnchorRef = useRef<PendingAnchor | null>(null);
+
+  const settleAnchorPicker = useCallback(
+    (payload: HostAnchorPayload | null) => {
+      const pending = pendingAnchorRef.current;
+      pendingAnchorRef.current = null;
+      setPendingAnchor(null);
+      pending?.resolve(payload);
+    },
+    [],
+  );
+
+  const createAnchor = useCallback(
+    (context: {defaultDisplay?: 'inline' | 'block'}) =>
+      new Promise<HostAnchorPayload | null>((resolve) => {
+        // Only one picker can be open at a time. A second request cancels the
+        // first without touching the document.
+        pendingAnchorRef.current?.resolve(null);
+        const pending: PendingAnchor = {
+          defaultDisplay: context.defaultDisplay ?? 'inline',
+          resolve,
+        };
+        pendingAnchorRef.current = pending;
+        setPendingAnchor(pending);
+      }),
+    [],
+  );
+
+  const anchors = useMemo<HostAnchorConfig>(
+    () => ({
+      allowedTypes: ANCHOR_TYPE_IDS,
+      create: createAnchor,
+      render: DemoAnchor,
+    }),
+    [createAnchor],
+  );
+
   const assets = useMemo<AssetsConfig | undefined>(() => {
     if (activeDocumentId === undefined) {
       return undefined;
@@ -105,8 +158,8 @@ export function DocumentPage() {
     return {
       maxBytes: MAX_IMAGE_BYTES,
       upload: (file) => uploadDocumentAsset(activeDocumentId, file),
-      fetch: (assetId, signal) =>
-        fetchDocumentAsset(activeDocumentId, assetId, signal),
+      fetch: (assetId, variant, signal) =>
+        fetchDocumentAsset(activeDocumentId, assetId, variant, signal),
     };
   }, [activeDocumentId, accessToken]);
 
@@ -163,6 +216,10 @@ export function DocumentPage() {
     setSideBySide(false);
     setAccessToken(null);
     setApiAccessToken(null);
+    // Any picker left open belongs to the previous document.
+    pendingAnchorRef.current?.resolve(null);
+    pendingAnchorRef.current = null;
+    setPendingAnchor(null);
 
     if (!id) {
       setLoadState('not-found');
@@ -214,6 +271,8 @@ export function DocumentPage() {
     return () => {
       cancelled = true;
       setApiAccessToken(null);
+      pendingAnchorRef.current?.resolve(null);
+      pendingAnchorRef.current = null;
     };
   }, [id]);
 
@@ -645,6 +704,7 @@ export function DocumentPage() {
               collabUrl={collabUrl}
               accessToken={accessToken ?? undefined}
               assets={assets}
+              anchors={anchors}
               comments={comments}
               user={user}
               placeholder="Start writing…"
@@ -662,6 +722,7 @@ export function DocumentPage() {
               collabUrl={collabUrl}
               accessToken={accessToken ?? undefined}
               assets={assets}
+              anchors={anchors}
               comments={comments}
               user={user}
               placeholder="Start writing…"
@@ -678,6 +739,15 @@ export function DocumentPage() {
           documentId={doc.id}
           onClose={() => setHistoryOpen(false)}
           onRestored={handleHistoryRestored}
+        />
+      ) : null}
+
+      {pendingAnchor !== null ? (
+        <AnchorPicker
+          key={doc.id}
+          defaultDisplay={pendingAnchor.defaultDisplay}
+          onCancel={() => settleAnchorPicker(null)}
+          onSelect={settleAnchorPicker}
         />
       ) : null}
     </div>

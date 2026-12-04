@@ -1,0 +1,207 @@
+import {beforeEach, describe, expect, it, vi} from 'vitest';
+
+const mocks = vi.hoisted(() => ({query: vi.fn()}));
+
+vi.mock('./db.js', () => ({
+  pool: {query: mocks.query},
+}));
+
+import {createCommentThread, listCommentThreads} from './comments-db.js';
+
+const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
+const ASSET_ID = '33333333-3333-4333-8333-333333333333';
+
+function row(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'thread-1',
+    document_id: DOCUMENT_ID,
+    quote: '',
+    body: 'Pin',
+    author_id: 'user_1',
+    author_name: 'Ada Lovelace',
+    author_color: null,
+    anchor_kind: 'text',
+    asset_id: null,
+    asset_x: null,
+    asset_y: null,
+    resolved: false,
+    created_at: new Date('2026-01-01T00:00:00.000Z'),
+    updated_at: new Date('2026-01-01T00:00:00.000Z'),
+    replies: [],
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  mocks.query.mockReset();
+});
+
+describe('comment anchor DB mapping', () => {
+  it('maps legacy text rows to a text anchor', async () => {
+    mocks.query.mockResolvedValueOnce({rows: [row()]});
+
+    const threads = await listCommentThreads(DOCUMENT_ID);
+
+    expect(threads).toHaveLength(1);
+    expect(threads[0]?.anchor).toEqual({kind: 'text'});
+  });
+
+  it('reads rows created before the anchor columns existed as text', async () => {
+    // A very old row may not even carry the columns in its result shape.
+    mocks.query.mockResolvedValueOnce({
+      rows: [
+        row({
+          anchor_kind: undefined,
+          asset_id: undefined,
+          asset_x: undefined,
+          asset_y: undefined,
+        }),
+      ],
+    });
+
+    const threads = await listCommentThreads(DOCUMENT_ID);
+
+    expect(threads[0]?.anchor).toEqual({kind: 'text'});
+  });
+
+  it('maps image rows to normalized image coordinates', async () => {
+    mocks.query.mockResolvedValueOnce({
+      rows: [
+        row({
+          anchor_kind: 'image',
+          asset_id: ASSET_ID,
+          asset_x: 0.25,
+          asset_y: 0.75,
+          body: 'Pin here',
+          quote: '',
+          replies: [
+            {
+              author: {color: '#2563eb', id: 'user_2', name: 'Grace'},
+              body: 'Reply',
+              createdAt: '2026-01-02T00:00:00.000Z',
+              id: 'reply-1',
+              threadId: 'thread-1',
+            },
+          ],
+        }),
+      ],
+    });
+
+    const threads = await listCommentThreads(DOCUMENT_ID);
+
+    expect(threads[0]?.anchor).toEqual({
+      assetId: ASSET_ID,
+      kind: 'image',
+      x: 0.25,
+      y: 0.75,
+    });
+    expect(threads[0]?.replies).toEqual([
+      {
+        author: {color: '#2563eb', id: 'user_2', name: 'Grace'},
+        body: 'Reply',
+        createdAt: '2026-01-02T00:00:00.000Z',
+        id: 'reply-1',
+        threadId: 'thread-1',
+      },
+    ]);
+  });
+
+  it('inserts image anchor columns for image threads', async () => {
+    mocks.query
+      .mockResolvedValueOnce({rowCount: 1, rows: []})
+      .mockResolvedValueOnce({
+        rows: [
+          row({
+            anchor_kind: 'image',
+            asset_id: ASSET_ID,
+            asset_x: 0.25,
+            asset_y: 0.75,
+            body: 'Pin',
+          }),
+        ],
+      });
+
+    const thread = await createCommentThread(DOCUMENT_ID, {
+      assetId: ASSET_ID,
+      author: {id: 'user_1', name: 'Ada Lovelace'},
+      body: 'Pin',
+      id: 'thread-1',
+      quote: '',
+      x: 0.25,
+      y: 0.75,
+    });
+
+    expect(mocks.query).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('INSERT INTO comment_threads'),
+      [
+        'thread-1',
+        DOCUMENT_ID,
+        '',
+        'Pin',
+        'user_1',
+        'Ada Lovelace',
+        null,
+        'image',
+        ASSET_ID,
+        0.25,
+        0.75,
+      ],
+    );
+    expect(thread.anchor).toEqual({
+      assetId: ASSET_ID,
+      kind: 'image',
+      x: 0.25,
+      y: 0.75,
+    });
+  });
+
+  it('inserts text anchor columns for legacy text threads', async () => {
+    mocks.query
+      .mockResolvedValueOnce({rowCount: 1, rows: []})
+      .mockResolvedValueOnce({
+        rows: [row({body: 'hello', quote: 'hello'})],
+      });
+
+    const thread = await createCommentThread(DOCUMENT_ID, {
+      author: {id: 'user_1', name: 'Ada Lovelace'},
+      body: 'hello',
+      id: 'thread-1',
+      quote: 'hello',
+    });
+
+    expect(mocks.query).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('INSERT INTO comment_threads'),
+      [
+        'thread-1',
+        DOCUMENT_ID,
+        'hello',
+        'hello',
+        'user_1',
+        'Ada Lovelace',
+        null,
+        'text',
+        null,
+        null,
+        null,
+      ],
+    );
+    expect(thread.anchor).toEqual({kind: 'text'});
+  });
+
+  it('refuses an image thread without both coordinates', async () => {
+    await expect(
+      createCommentThread(DOCUMENT_ID, {
+        assetId: ASSET_ID,
+        author: {id: 'user_1', name: 'Ada Lovelace'},
+        body: 'Pin',
+        id: 'thread-1',
+        quote: '',
+        x: 0.25,
+      }),
+    ).rejects.toThrow('Image anchor requires both x and y coordinates');
+
+    expect(mocks.query).not.toHaveBeenCalled();
+  });
+});

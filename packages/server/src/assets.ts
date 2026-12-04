@@ -9,17 +9,38 @@ import sharp, {type Metadata} from 'sharp';
 
 import {
   ASSET_ENCRYPTION_SCHEME,
+  assetDekWrapContext,
   assetEncryptionContext,
   decryptAsset,
   encryptAsset,
+  legacyAssetDekWrapContext,
+  legacyAssetEncryptionContext,
   parseAssetEnvelope,
 } from './assets-crypto.js';
 import {
+  assetSummaryWithVariants,
   getAsset,
+  getAssetVariant,
+  hardDeleteAsset,
   insertAsset,
+  insertAssetVariant,
+  listAssetVariants,
   softDeleteAsset,
 } from './assets-db.js';
-import type {AssetMimeType, AssetSummary} from './assets-types.js';
+import type {
+  AssetMimeType,
+  AssetRecord,
+  AssetSummary,
+  AssetVariantName,
+  AssetVariantSummary,
+  StoredAssetVariantName,
+} from './assets-types.js';
+import {sortAssetVariants} from './assets-types.js';
+import {
+  applyAssetOutputFormat,
+  assetOutputMatchesMime,
+  generateAssetVariants,
+} from './assets-variants.js';
 import {getKeyProvider, unwrapKeyWithProvider} from './crypto.js';
 import {env} from './env.js';
 import {getStorageProvider} from './storage.js';
@@ -71,6 +92,27 @@ export type DecryptedAsset = {
   asset: AssetSummary;
 };
 
+type StoredAssetObject = Pick<
+  AssetRecord,
+  | 'storageKey'
+  | 'mimeType'
+  | 'byteSize'
+  | 'sha256'
+  | 'width'
+  | 'height'
+  | 'wrappedDek'
+  | 'keyVersion'
+  | 'provider'
+  | 'nonce'
+  | 'tag'
+>;
+
+type PreparedAssetObject = StoredAssetObject & {
+  variant: AssetVariantName;
+  envelope: Buffer;
+  wrappedDek: string;
+};
+
 function mimeFromMetadata(metadata: Metadata): AssetMimeType | null {
   switch (metadata.format) {
     case 'jpeg':
@@ -88,39 +130,6 @@ function mimeFromMetadata(metadata: Metadata): AssetMimeType | null {
       return metadata.compression === 'av1' ? 'image/avif' : null;
     default:
       return null;
-  }
-}
-
-function outputMatchesMime(
-  format: string | undefined,
-  mimeType: AssetMimeType,
-): boolean {
-  switch (mimeType) {
-    case 'image/jpeg':
-      return format === 'jpeg';
-    case 'image/png':
-      return format === 'png';
-    case 'image/webp':
-      return format === 'webp';
-    case 'image/gif':
-      return format === 'gif';
-    case 'image/avif':
-      return format === 'heif' || format === 'avif';
-  }
-}
-
-function applyOutputFormat(pipeline: sharp.Sharp, mimeType: AssetMimeType) {
-  switch (mimeType) {
-    case 'image/jpeg':
-      return pipeline.jpeg({quality: 90});
-    case 'image/png':
-      return pipeline.png();
-    case 'image/webp':
-      return pipeline.webp();
-    case 'image/gif':
-      return pipeline.gif();
-    case 'image/avif':
-      return pipeline.avif({quality: 55});
   }
 }
 
@@ -159,13 +168,13 @@ export async function processImage(
       throw new UnsupportedImageError();
     }
 
-    const pipeline = applyOutputFormat(
+    const pipeline = applyAssetOutputFormat(
       sharp(input, inputOptions).rotate(),
       mimeType,
     );
     const {data, info} = await pipeline.toBuffer({resolveWithObject: true});
 
-    if (!outputMatchesMime(info.format, mimeType)) {
+    if (!assetOutputMatchesMime(info.format, mimeType)) {
       throw new UnsupportedImageError('Image output format did not match');
     }
     if (info.width <= 0 || info.height <= 0) {
@@ -203,10 +212,6 @@ export async function processImage(
   }
 }
 
-function wrapContext(assetId: string): string {
-  return `asset-dek:v1:${assetId}`;
-}
-
 function summaryOf(record: AssetSummary): AssetSummary {
   return {
     id: record.id,
@@ -217,6 +222,51 @@ function summaryOf(record: AssetSummary): AssetSummary {
     height: record.height,
     sha256: record.sha256,
     createdAt: record.createdAt,
+    variants: [],
+  };
+}
+
+async function prepareAssetObject(
+  assetId: string,
+  documentId: string,
+  variant: AssetVariantName,
+  source: {
+    data: Buffer;
+    mimeType: AssetMimeType;
+    width: number;
+    height: number;
+    sha256: string;
+  },
+): Promise<PreparedAssetObject> {
+  const storageKey = `documents/${documentId}/assets/${assetId}/${variant}`;
+  const context = assetEncryptionContext(
+    assetId,
+    documentId,
+    source.mimeType,
+    source.data.length,
+    variant,
+  );
+  const dek = randomBytes(ASSET_DEK_BYTES);
+  const wrapped = await getKeyProvider().wrapKey(
+    dek,
+    assetDekWrapContext(assetId, variant),
+  );
+  const envelope = encryptAsset(dek, source.data, context);
+  const parsed = parseAssetEnvelope(envelope);
+  return {
+    variant,
+    storageKey,
+    mimeType: source.mimeType,
+    byteSize: source.data.length,
+    width: source.width,
+    height: source.height,
+    sha256: source.sha256,
+    envelope,
+    nonce: parsed.nonce,
+    tag: parsed.tag,
+    wrappedDek: wrapped.wrapped,
+    keyVersion: wrapped.keyVersion,
+    provider: wrapped.provider,
   };
 }
 
@@ -226,102 +276,250 @@ export async function uploadAsset(
   createdBy: string | null = null,
 ): Promise<AssetSummary> {
   const processed = await processImage(input);
+  const generated = await generateAssetVariants(processed);
   const assetId = randomUUID();
-  const storageKey = `documents/${documentId}/assets/${assetId}`;
-  const context = assetEncryptionContext(
+
+  const fullObject = await prepareAssetObject(
     assetId,
     documentId,
-    processed.mimeType,
-    processed.data.length,
+    'full',
+    processed,
   );
-  const dek = randomBytes(ASSET_DEK_BYTES);
-  const wrapped = await getKeyProvider().wrapKey(dek, wrapContext(assetId));
-  const envelope = encryptAsset(dek, processed.data, context);
-  const parsed = parseAssetEnvelope(envelope);
+  const variantObjects = await Promise.all(
+    generated.map((variant) =>
+      prepareAssetObject(assetId, documentId, variant.name, variant),
+    ),
+  );
+  const objects = [fullObject, ...variantObjects];
   const storage = getStorageProvider();
 
-  // Upload before insert: the row is only visible once its ciphertext exists.
-  await storage.put(storageKey, envelope, 'application/octet-stream');
   try {
-    return await insertAsset({
+    // Upload every object before the logical row becomes visible. Any failure
+    // below removes every object and the logical row, not just the last one.
+    for (const object of objects) {
+      await storage.put(
+        object.storageKey,
+        object.envelope,
+        'application/octet-stream',
+      );
+    }
+
+    const fullRecord = await insertAsset({
       id: assetId,
       documentId,
-      storageKey,
-      mimeType: processed.mimeType,
-      byteSize: processed.data.length,
-      sha256: processed.sha256,
-      width: processed.width,
-      height: processed.height,
+      storageKey: fullObject.storageKey,
+      mimeType: fullObject.mimeType,
+      byteSize: fullObject.byteSize,
+      sha256: fullObject.sha256,
+      width: fullObject.width,
+      height: fullObject.height,
       encryption: ASSET_ENCRYPTION_SCHEME,
-      wrappedDek: wrapped.wrapped,
-      keyVersion: wrapped.keyVersion,
-      provider: wrapped.provider,
-      nonce: parsed.nonce,
-      tag: parsed.tag,
+      wrappedDek: fullObject.wrappedDek,
+      keyVersion: fullObject.keyVersion,
+      provider: fullObject.provider,
+      nonce: fullObject.nonce,
+      tag: fullObject.tag,
       createdBy,
     });
+
+    const variantSummaries: AssetVariantSummary[] = [];
+    for (const object of variantObjects) {
+      variantSummaries.push(
+        await insertAssetVariant({
+          assetId,
+          variant: object.variant as StoredAssetVariantName,
+          storageKey: object.storageKey,
+          mimeType: object.mimeType,
+          byteSize: object.byteSize,
+          sha256: object.sha256,
+          width: object.width,
+          height: object.height,
+          encryption: ASSET_ENCRYPTION_SCHEME,
+          wrappedDek: object.wrappedDek,
+          keyVersion: object.keyVersion,
+          provider: object.provider,
+          nonce: object.nonce,
+          tag: object.tag,
+        }),
+      );
+    }
+
+    return {
+      ...fullRecord,
+      variants: sortAssetVariants([
+        ...fullRecord.variants,
+        ...variantSummaries,
+      ]),
+    };
   } catch (error) {
-    // Never leave an orphan object when the metadata insert fails.
-    await storage.delete(storageKey).catch(() => undefined);
+    await Promise.all(
+      objects.map((object) =>
+        storage.delete(object.storageKey).catch((cleanupError: unknown) => {
+          console.warn(
+            'Could not clean up an asset object after a failed upload:',
+            cleanupError instanceof Error
+              ? cleanupError.message
+              : cleanupError,
+          );
+        }),
+      ),
+    );
+    // Cascade removes any variant rows that were already inserted.
+    await hardDeleteAsset(assetId).catch((cleanupError: unknown) => {
+      console.warn(
+        'Could not clean up asset metadata after a failed upload:',
+        cleanupError instanceof Error ? cleanupError.message : cleanupError,
+      );
+    });
     throw error;
   }
 }
 
+async function decryptStoredObject(
+  documentId: string,
+  assetId: string,
+  variant: AssetVariantName,
+  object: StoredAssetObject,
+  envelope: Buffer,
+  wrapContext: string,
+  encryptionContext: Buffer,
+): Promise<Buffer> {
+  if (object.wrappedDek === null) {
+    throw new Error('Asset is missing its wrapped DEK');
+  }
+  const dek = await unwrapKeyWithProvider(
+    {
+      wrapped: object.wrappedDek,
+      keyVersion: object.keyVersion,
+      provider: object.provider,
+    },
+    wrapContext,
+  );
+  const bytes = decryptAsset(envelope, dek, encryptionContext);
+  if (bytes.length !== object.byteSize) {
+    throw new Error('Asset length does not match metadata');
+  }
+  const hash = createHash('sha256').update(bytes).digest();
+  const expected = Buffer.from(object.sha256, 'hex');
+  if (expected.length !== hash.length || !timingSafeEqual(hash, expected)) {
+    throw new Error('Asset SHA-256 does not match metadata');
+  }
+  return bytes;
+}
+
+async function readStoredObject(
+  documentId: string,
+  assetId: string,
+  variant: AssetVariantName,
+  object: StoredAssetObject,
+): Promise<Buffer> {
+  if (object.wrappedDek === null) {
+    throw new Error('Asset is missing its wrapped DEK');
+  }
+  const envelope = await getStorageProvider().get(object.storageKey);
+  const parsed = parseAssetEnvelope(envelope);
+  if (!parsed.nonce.equals(object.nonce) || !parsed.tag.equals(object.tag)) {
+    throw new Error('Asset envelope header does not match metadata');
+  }
+
+  const attempts = [
+    {
+      encryptionContext: assetEncryptionContext(
+        assetId,
+        documentId,
+        object.mimeType,
+        object.byteSize,
+        variant,
+      ),
+      wrapContext: assetDekWrapContext(assetId, variant),
+    },
+  ];
+  // Only the full rendition existed before variants. Keep reading those old
+  // objects, but never let a thumb/medium request fall back to legacy AAD.
+  if (variant === 'full') {
+    attempts.push({
+      encryptionContext: legacyAssetEncryptionContext(
+        assetId,
+        documentId,
+        object.mimeType,
+        object.byteSize,
+      ),
+      wrapContext: legacyAssetDekWrapContext(assetId),
+    });
+  }
+
+  let lastError: unknown;
+  for (const attempt of attempts) {
+    try {
+      return await decryptStoredObject(
+        documentId,
+        assetId,
+        variant,
+        object,
+        envelope,
+        attempt.wrapContext,
+        attempt.encryptionContext,
+      );
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Asset decryption failed');
+}
+
 /**
- * Read and verify one asset. Any failure (missing row/object, bad header,
- * wrong AAD, length mismatch, SHA-256 mismatch) becomes a 404 and never
+ * Read and verify one asset rendition. Any failure (missing row/object, bad
+ * header, wrong AAD, length mismatch, SHA-256 mismatch) becomes a 404 and never
  * returns partial plaintext.
  */
 export async function readAsset(
   documentId: string,
   assetId: string,
+  variant: AssetVariantName = 'full',
 ): Promise<DecryptedAsset> {
-  const record = await getAsset(documentId, assetId);
-  if (record === null || record.wrappedDek === null) {
-    throw new AssetNotFoundError();
+  let fullRecord: AssetRecord;
+  let selected: StoredAssetObject;
+
+  if (variant === 'full') {
+    const record = await getAsset(documentId, assetId);
+    if (record === null || record.wrappedDek === null) {
+      throw new AssetNotFoundError();
+    }
+    fullRecord = record;
+    selected = record;
+  } else {
+    const record = await getAssetVariant(documentId, assetId, variant);
+    if (record === null || record.wrappedDek === null) {
+      throw new AssetNotFoundError();
+    }
+    const full = await getAsset(documentId, assetId);
+    if (full === null || full.wrappedDek === null) {
+      throw new AssetNotFoundError();
+    }
+    fullRecord = full;
+    selected = record;
   }
 
   try {
-    const envelope = await getStorageProvider().get(record.storageKey);
-    const parsed = parseAssetEnvelope(envelope);
-    if (
-      !parsed.nonce.equals(record.nonce) ||
-      !parsed.tag.equals(record.tag)
-    ) {
-      throw new Error('Asset envelope header does not match metadata');
-    }
-    const dek = await unwrapKeyWithProvider(
-      {
-        wrapped: record.wrappedDek,
-        keyVersion: record.keyVersion,
-        provider: record.provider,
-      },
-      wrapContext(assetId),
+    const variantRecords = await listAssetVariants(documentId, assetId);
+    const summary = assetSummaryWithVariants(
+      summaryOf(fullRecord),
+      variantRecords,
     );
-    const context = assetEncryptionContext(
-      record.id,
-      record.documentId,
-      record.mimeType,
-      record.byteSize,
+    const bytes = await readStoredObject(
+      documentId,
+      assetId,
+      variant,
+      selected,
     );
-    const bytes = decryptAsset(envelope, dek, context);
-    if (bytes.length !== record.byteSize) {
-      throw new Error('Asset length does not match metadata');
-    }
-    const hash = createHash('sha256').update(bytes).digest();
-    const expected = Buffer.from(record.sha256, 'hex');
-    if (
-      expected.length !== hash.length ||
-      !timingSafeEqual(hash, expected)
-    ) {
-      throw new Error('Asset SHA-256 does not match metadata');
-    }
     return {
       bytes,
-      mimeType: record.mimeType,
-      sha256: record.sha256,
-      byteSize: record.byteSize,
-      asset: summaryOf(record),
+      mimeType: selected.mimeType,
+      sha256: selected.sha256,
+      byteSize: selected.byteSize,
+      asset: summary,
     };
   } catch (error) {
     if (error instanceof AssetNotFoundError) {
@@ -332,7 +530,7 @@ export async function readAsset(
   }
 }
 
-/** Crypto-shred the row first, then best-effort delete the ciphertext. */
+/** Crypto-shred the rows first, then best-effort delete every ciphertext. */
 export async function deleteAsset(
   documentId: string,
   assetId: string,
@@ -341,15 +539,19 @@ export async function deleteAsset(
   if (deleted === null) {
     throw new AssetNotFoundError();
   }
-  try {
-    await getStorageProvider().delete(deleted.storageKey);
-  } catch (error) {
-    // The asset is already unusable; garbage collection can retry later.
-    console.warn(
-      'Could not delete asset object:',
-      error instanceof Error ? error.message : error,
-    );
-  }
+  await Promise.all(
+    deleted.storageKeys.map((storageKey) =>
+      getStorageProvider()
+        .delete(storageKey)
+        .catch((error) => {
+          // The asset is already unusable; garbage collection can retry later.
+          console.warn(
+            'Could not delete asset object:',
+            error instanceof Error ? error.message : error,
+          );
+        }),
+    ),
+  );
 }
 
 /** Fail closed at startup if storage cannot be constructed. */

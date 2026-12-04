@@ -12,24 +12,55 @@ export type CommentReply = {
   createdAt: string;
 };
 
+/**
+ * Where a thread is anchored. Text threads use the mark id stored in the
+ * Lexical document; image threads point at a normalized position on an image.
+ */
+export type ImageCommentAnchor = {
+  kind: 'image';
+  assetId: string;
+  /** Normalized horizontal position in `[0,1]`. */
+  x: number;
+  /** Normalized vertical position in `[0,1]`. */
+  y: number;
+};
+
+export type CommentAnchor = {kind: 'text'} | ImageCommentAnchor;
+
 export type CommentThread = {
   id: string;
   documentId: string;
   quote: string;
   body: string;
   author: CommentAuthor;
+  anchor: CommentAnchor;
   resolved: boolean;
   createdAt: string;
   updatedAt: string;
   replies: CommentReply[];
 };
 
+/** A thread narrowed to an image anchor. */
+export type ImageCommentThread = CommentThread & {anchor: ImageCommentAnchor};
+
+/** True when the thread is a pin on an image rather than a text mark. */
+export function isImageThread(thread: CommentThread): thread is ImageCommentThread {
+  return thread.anchor?.kind === 'image';
+}
+
 export type CreateCommentInput = {
   /** The mark id stored in the Lexical document. */
   id: string;
+  /** Empty for image threads. */
   quote: string;
   body: string;
   author: CommentAuthor;
+  /** Present for image threads; x/y must both be supplied with it. */
+  assetId?: string;
+  /** Normalized horizontal position in `[0,1]`. */
+  x?: number;
+  /** Normalized vertical position in `[0,1]`. */
+  y?: number;
 };
 
 export type CreateReplyInput = {
@@ -64,6 +95,12 @@ export type CommentsAdapter = {
 export type CommentsConfig = {
   adapter: CommentsAdapter;
   author: CommentAuthor;
+  /**
+   * Whether this user may add comments and image annotations. Defaults to
+   * `true`; set it to `false` for viewers so pins still render but no annotate
+   * action is offered.
+   */
+  canComment?: boolean;
   /**
    * Re-fetch threads on an interval. Defaults to 0 (no polling); mutations
    * always refresh the affected thread immediately.

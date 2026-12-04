@@ -6,6 +6,7 @@ import {
   processImage,
   UnsupportedImageError,
 } from './assets.js';
+import {generateAssetVariants} from './assets-variants.js';
 
 async function makeImage(format: 'jpeg' | 'png'): Promise<Buffer> {
   return sharp({
@@ -61,6 +62,42 @@ describe('image validation and processing', () => {
     // Orientation 6 rotates 3x7 into 7x3.
     expect(processed.width).toBe(7);
     expect(processed.height).toBe(3);
+  });
+
+  it('generates thumb and medium renditions from the processed image', async () => {
+    const input = await sharp({
+      create: {
+        width: 1280,
+        height: 640,
+        channels: 3,
+        background: {b: 30, g: 80, r: 200},
+      },
+    })
+      .png()
+      .toBuffer();
+
+    const processed = await processImage(input);
+    const variants = await generateAssetVariants(processed);
+
+    expect(variants.map((variant) => variant.name)).toEqual([
+      'thumb',
+      'medium',
+    ]);
+    expect(variants[0]).toMatchObject({
+      height: 160,
+      mimeType: 'image/png',
+      width: 320,
+    });
+    expect(variants[1]).toMatchObject({
+      height: 480,
+      mimeType: 'image/png',
+      width: 960,
+    });
+  });
+
+  it('does not upscale a small image into variants', async () => {
+    const processed = await processImage(await makeImage('png'));
+    await expect(generateAssetVariants(processed)).resolves.toEqual([]);
   });
 
   it('rejects SVG input', async () => {

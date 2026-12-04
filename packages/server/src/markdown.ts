@@ -10,6 +10,7 @@ import {
   $createParagraphNode,
   $createRangeSelection,
   $getRoot,
+  $isElementNode,
   $parseSerializedNode,
   type ElementNode,
   type LexicalNode,
@@ -87,7 +88,13 @@ function $replaceBlockWithNodes(block: ElementNode, nodes: LexicalNode[]): void 
   }
 }
 
-function $blockMarkdown(block: ElementNode): string {
+function $blockMarkdown(block: LexicalNode): string {
+  // Decorator blocks (for example host anchors) have no element children and
+  // cannot be used as an element selection point. Their text content is the
+  // safe translation/export fallback.
+  if (!$isElementNode(block)) {
+    return block.getTextContent();
+  }
   // `$convertToMarkdownString(node)` exports a node's children, not the node
   // itself, so heading/list/table markers are lost. A selection covering the
   // block keeps the block syntax.
@@ -138,7 +145,7 @@ export async function readDocumentSegments(
           if (blockId) {
             segments.push({
               blockId,
-              markdown: $blockMarkdown(node as ElementNode),
+              markdown: $blockMarkdown(node),
             });
           }
         }

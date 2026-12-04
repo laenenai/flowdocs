@@ -1,3 +1,4 @@
+import type {AssetVariantName} from './assets-types.js';
 import {decryptWithKey, encryptWithKey} from './crypto.js';
 
 /** Scheme marker stored in document_assets.encryption. */
@@ -20,10 +21,45 @@ export type AssetEnvelope = {
 };
 
 /**
- * AAD binds ciphertext to one asset in one document with one exact encoded
- * representation. NUL separators keep the fields unambiguous.
+ * AAD binds ciphertext to one asset, document, variant, and exact encoded
+ * representation. NUL separators keep the fields unambiguous. Including the
+ * variant name makes thumb/medium/full ciphertexts non-interchangeable.
  */
 export function assetEncryptionContext(
+  assetId: string,
+  documentId: string,
+  mimeType: string,
+  byteSize: number,
+  variant: AssetVariantName = 'full',
+  schemaVersion = ASSET_SCHEMA_VERSION,
+): Buffer {
+  return Buffer.from(
+    [
+      'lexical-asset',
+      assetId,
+      documentId,
+      mimeType,
+      String(byteSize),
+      String(schemaVersion),
+      variant,
+    ].join('\u0000'),
+    'utf8',
+  );
+}
+
+/** Key-provider context for one variant's DEK. Never reuse across variants. */
+export function assetDekWrapContext(
+  assetId: string,
+  variant: AssetVariantName = 'full',
+): string {
+  return `asset-dek:v1:${assetId}:${variant}`;
+}
+
+/**
+ * Pre-variant full-image AAD. Used only to read assets written before variant
+ * support existed; new writes always use the variant-aware context above.
+ */
+export function legacyAssetEncryptionContext(
   assetId: string,
   documentId: string,
   mimeType: string,
@@ -41,6 +77,11 @@ export function assetEncryptionContext(
     ].join('\u0000'),
     'utf8',
   );
+}
+
+/** Pre-variant full-image DEK wrap context. Read-only compatibility path. */
+export function legacyAssetDekWrapContext(assetId: string): string {
+  return `asset-dek:v1:${assetId}`;
 }
 
 /** Parse and validate the single-shot envelope header. */

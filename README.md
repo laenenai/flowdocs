@@ -3,9 +3,15 @@
 A standalone collaboration server, a reusable React editor, and an MCP server
 that lets agents read and edit documents alongside people.
 
-This is an MVP: no auth, single-process, and intentionally narrow scope. The
-architecture and the reasons behind it are in
-[`docs/DECISION_LOG.md`](docs/DECISION_LOG.md).
+The platform now includes signed document access, role enforcement,
+OpenBao-backed encryption at rest, encrypted image assets, host-rendered
+anchors, image annotations, and read-only translation. The architecture and
+the reasons behind it are in [`docs/DECISION_LOG.md`](docs/DECISION_LOG.md).
+
+**Integrating it into your own app?** Start with the
+[`embedding guide`](docs/embedding-guide.html): React props, backend
+configuration, OpenBao and S3 setup, host anchor APIs, and the security
+checklist.
 
 ![Editor after the two-client Playwright test](docs/screenshots/editor-e2e.png)
 
@@ -181,8 +187,14 @@ remains the thread list. Resolved threads stay hidden until reopened.
 
 `useComments(adapter, documentId, pollIntervalMs)` is exported too, for a host
 that wants to render its own panel. Omit the `comments` prop and all comment UI
-disappears. The sandbox uses `createHttpCommentsAdapter` against
+disappears. Set `comments.canComment` to `false` for viewers: threads and marks
+stay visible, while text comment creation, replies, resolve, and delete actions
+are hidden. The sandbox uses `createHttpCommentsAdapter` against
 `/api/documents/:id/comments`; see [`docs/API.md`](docs/API.md).
+
+Set the top-level `readOnly` prop when the host knows the document is
+view-only. It hides anchor and image insertion actions and passes `readOnly` to
+host anchor renderers; the server remains the enforcement point.
 
 ### Side-by-side translation
 

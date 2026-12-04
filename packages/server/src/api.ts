@@ -17,6 +17,8 @@ import {
   UnsupportedImageError,
   uploadAsset,
 } from './assets.js';
+import {getAsset} from './assets-db.js';
+import type {AssetVariantName} from './assets-types.js';
 import {
   addCommentReply,
   createCommentThread,
@@ -108,6 +110,18 @@ function requireAssetId(id: string): string {
   return id;
 }
 
+const ASSET_VARIANTS = new Set<AssetVariantName>(['thumb', 'medium', 'full']);
+
+function readAssetVariant(value: unknown): AssetVariantName {
+  if (value === undefined) {
+    return 'full';
+  }
+  if (typeof value !== 'string' || !ASSET_VARIANTS.has(value as AssetVariantName)) {
+    throw new HttpError(400, 'variant must be one of thumb, medium, full');
+  }
+  return value as AssetVariantName;
+}
+
 function requireLanguage(value: string): string {
   if (!LANGUAGE_RE.test(value)) {
     throw new HttpError(400, 'Invalid language');
@@ -165,6 +179,74 @@ function readCommentText(value: unknown, field: string, max: number): string {
     throw new HttpError(400, `${field} must be 1-${max} characters`);
   }
   return text;
+}
+
+/** Image threads may omit or send an empty quote; text threads may not. */
+function readOptionalCommentText(
+  value: unknown,
+  field: string,
+  max: number,
+): string {
+  if (value === undefined) {
+    return '';
+  }
+  if (typeof value !== 'string') {
+    throw new HttpError(400, `${field} must be a string`);
+  }
+  const text = value.trim();
+  if (text.length > max) {
+    throw new HttpError(400, `${field} must be at most ${max} characters`);
+  }
+  return text;
+}
+
+type ImageAnchorInput = {
+  assetId: string;
+  x: number;
+  y: number;
+};
+
+function readCoordinate(value: unknown, field: 'x' | 'y'): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < 0 ||
+    value > 1
+  ) {
+    throw new HttpError(
+      400,
+      `${field} must be a finite number between 0 and 1`,
+    );
+  }
+  return value;
+}
+
+/**
+ * All three fields must appear together. Returns `undefined` for a legacy
+ * text thread.
+ */
+function readImageAnchor(body: {
+  assetId?: unknown;
+  x?: unknown;
+  y?: unknown;
+} | undefined): ImageAnchorInput | undefined {
+  const hasAssetId = body?.assetId !== undefined;
+  const hasX = body?.x !== undefined;
+  const hasY = body?.y !== undefined;
+  if (!hasAssetId && !hasX && !hasY) {
+    return undefined;
+  }
+  if (!hasAssetId || !hasX || !hasY) {
+    throw new HttpError(400, 'assetId, x, and y must be supplied together');
+  }
+  if (typeof body?.assetId !== 'string') {
+    throw new HttpError(400, 'Invalid asset id');
+  }
+  return {
+    assetId: requireAssetId(body.assetId),
+    x: readCoordinate(body.x, 'x'),
+    y: readCoordinate(body.y, 'y'),
+  };
 }
 
 function readCommentId(value: unknown): string {
@@ -341,7 +423,8 @@ export function createApi(
       const id = requireUuid(pathParam(req, 'id'));
       const assetId = requireAssetId(pathParam(req, 'assetId'));
       await requireDocumentAccess(req, id, 'read');
-      const asset = await readAsset(id, assetId);
+      const variant = readAssetVariant(req.query.variant);
+      const asset = await readAsset(id, assetId, variant);
       res.setHeader('Content-Type', asset.mimeType);
       res.setHeader('Content-Length', String(asset.bytes.length));
       res.setHeader('ETag', `"${asset.sha256}"`);
@@ -535,11 +618,25 @@ export function createApi(
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const claims = await requireDocumentAccess(req, id, 'comment');
+      const anchor = readImageAnchor(req.body);
+      // Image threads may omit the quote; text threads still require one.
+      const quote = anchor
+        ? readOptionalCommentText(req.body?.quote, 'quote', 2000)
+        : readCommentText(req.body?.quote, 'quote', 2000);
+      if (anchor) {
+        // Scoped to the document and excludes soft-deleted assets, so a
+        // cross-document or missing asset is not observable.
+        const asset = await getAsset(id, anchor.assetId);
+        if (!asset) {
+          throw new HttpError(404, 'Asset not found');
+        }
+      }
       const thread = await createCommentThread(id, {
         id: readCommentId(req.body?.id),
-        quote: readCommentText(req.body?.quote, 'quote', 2000),
+        quote,
         body: readCommentText(req.body?.body, 'body', 5000),
         author: claims.actor,
+        ...(anchor ?? {}),
       });
       res.status(201).json({thread});
     }),

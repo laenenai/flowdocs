@@ -1,5 +1,6 @@
 import type {CommentsConfig} from './comments/types';
 import type {AssetsConfig} from './assets/types';
+import type {HostAnchorConfig} from './anchors/types';
 
 /**
  * A person editing the document. `color` is used for their presence chip and
@@ -55,6 +56,19 @@ export type CollaborativeEditorProps = {
    * existing image nodes as unavailable placeholders.
    */
   assets?: AssetsConfig;
+  /**
+   * Optional host anchor integration. When set, the editor shows “Insert
+   * anchor” and “Insert anchor block” actions and renders host components for
+   * anchor nodes. Omit it to keep existing anchors readable as labels.
+   */
+  anchors?: HostAnchorConfig;
+  /**
+   * Host-level read-only flag. It hides anchor and image insertion actions and
+   * is passed to host anchor renderers through `readOnly`. The host remains
+   * responsible for the actual role; the server is the enforcement point.
+   * Defaults to `false`.
+   */
+  readOnly?: boolean;
   /**
    * Show Notion-style block controls in the left gutter: insert below, drag to
    * reorder, and open-comment counts. Defaults to `true`.

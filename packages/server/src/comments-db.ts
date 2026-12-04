@@ -1,5 +1,6 @@
 import {pool} from './db.js';
 import type {
+  CommentAnchor,
   CommentAuthor,
   CommentReply,
   CommentThread,
@@ -23,6 +24,10 @@ type CommentThreadRow = {
   author_id: string;
   author_name: string;
   author_color: string | null;
+  anchor_kind: string | null;
+  asset_id: string | null;
+  asset_x: number | null;
+  asset_y: number | null;
   resolved: boolean;
   created_at: Date;
   updated_at: Date;
@@ -38,6 +43,10 @@ const THREAD_SELECT = `
     t.author_id,
     t.author_name,
     t.author_color,
+    t.anchor_kind,
+    t.asset_id,
+    t.asset_x,
+    t.asset_y,
     t.resolved,
     t.created_at,
     t.updated_at,
@@ -70,6 +79,25 @@ function authorOf(
   return color === null ? {id, name} : {id, name, color};
 }
 
+function anchorOf(row: CommentThreadRow): CommentAnchor {
+  if (
+    row.anchor_kind === 'image' &&
+    row.asset_id !== null &&
+    row.asset_x !== null &&
+    row.asset_y !== null
+  ) {
+    return {
+      kind: 'image',
+      assetId: row.asset_id,
+      x: Number(row.asset_x),
+      y: Number(row.asset_y),
+    };
+  }
+  // Columns predate image anchors (or an asset was hard-deleted): keep the
+  // thread readable as a legacy text thread.
+  return {kind: 'text'};
+}
+
 function toThread(row: CommentThreadRow): CommentThread {
   const replies: CommentReply[] = (row.replies ?? []).map((reply) => ({
     id: reply.id,
@@ -87,6 +115,7 @@ function toThread(row: CommentThreadRow): CommentThread {
     quote: row.quote,
     body: row.body,
     author: authorOf(row.author_id, row.author_name, row.author_color),
+    anchor: anchorOf(row),
     resolved: row.resolved,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
@@ -124,10 +153,15 @@ export async function createCommentThread(
   documentId: string,
   input: CreateCommentThreadInput,
 ): Promise<CommentThread> {
+  const isImage = input.assetId !== undefined;
+  if (isImage && (input.x === undefined || input.y === undefined)) {
+    throw new Error('Image anchor requires both x and y coordinates');
+  }
   await pool.query(
     `INSERT INTO comment_threads
-       (id, document_id, quote, body, author_id, author_name, author_color)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+       (id, document_id, quote, body, author_id, author_name, author_color,
+        anchor_kind, asset_id, asset_x, asset_y)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
     [
       input.id,
       documentId,
@@ -136,6 +170,10 @@ export async function createCommentThread(
       input.author.id,
       input.author.name,
       input.author.color ?? null,
+      isImage ? 'image' : 'text',
+      isImage ? input.assetId : null,
+      isImage ? input.x : null,
+      isImage ? input.y : null,
     ],
   );
   const thread = await getCommentThread(documentId, input.id);

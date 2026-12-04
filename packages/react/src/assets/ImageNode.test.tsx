@@ -3,7 +3,14 @@ import {LexicalComposer} from '@lexical/react/LexicalComposer';
 import {ContentEditable} from '@lexical/react/LexicalContentEditable';
 import {LexicalErrorBoundary} from '@lexical/react/LexicalErrorBoundary';
 import {RichTextPlugin} from '@lexical/react/LexicalRichTextPlugin';
-import {cleanup, render, screen} from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import {
   $createParagraphNode,
   $getRoot,
@@ -89,6 +96,53 @@ function addImage(editor: LexicalEditor): void {
   );
 }
 
+function ImageEditor({
+  assets,
+  alt = 'Loaded image',
+  assetId = 'asset-render',
+  width = 640,
+  height = 360,
+}: {
+  assets?: AssetsConfig;
+  alt?: string;
+  assetId?: string;
+  width?: number | null;
+  height?: number | null;
+}): JSX.Element {
+  return (
+    <LexicalComposer
+      initialConfig={{
+        namespace: 'lce-image-render-test',
+        nodes: [ImageNode],
+        onError: (error: Error) => {
+          throw error;
+        },
+        theme: {},
+        editorState: () => {
+          const paragraph = $createParagraphNode();
+          paragraph.append(
+            $createImageNode({
+              assetId,
+              alt,
+              width,
+              height,
+            }),
+          );
+          $getRoot().append(paragraph);
+        },
+      }}
+    >
+      <AssetsProvider assets={assets}>
+        <RichTextPlugin
+          contentEditable={<ContentEditable aria-label="Image editor" />}
+          placeholder={null}
+          ErrorBoundary={LexicalErrorBoundary}
+        />
+      </AssetsProvider>
+    </LexicalComposer>
+  );
+}
+
 describe('ImageNode', () => {
   it('serializes the fixed lce-image JSON contract and parses it back', () => {
     const editor = createTestEditor();
@@ -164,7 +218,7 @@ describe('ImageNode', () => {
     );
   });
 
-  it('renders a fetched blob URL and revokes it on unmount', async () => {
+  it('fetches medium by default and revokes the URL on unmount', async () => {
     const blob = new Blob(['image-bytes'], {type: 'image/png'});
     const fetchAsset = vi.fn().mockResolvedValue(blob);
     const assets: AssetsConfig = {
@@ -172,94 +226,127 @@ describe('ImageNode', () => {
       upload: vi.fn(),
     };
 
-    function ImageEditor(): JSX.Element {
-      return (
-        <LexicalComposer
-          initialConfig={{
-            namespace: 'lce-image-render-test',
-            nodes: [ImageNode],
-            onError: (error: Error) => {
-              throw error;
-            },
-            theme: {},
-            editorState: () => {
-              const paragraph = $createParagraphNode();
-              paragraph.append(
-                $createImageNode({
-                  assetId: 'asset-render',
-                  alt: 'Loaded image',
-                  width: 320,
-                  height: 180,
-                }),
-              );
-              $getRoot().append(paragraph);
-            },
-          }}
-        >
-          <AssetsProvider assets={assets}>
-            <RichTextPlugin
-              contentEditable={<ContentEditable aria-label="Image editor" />}
-              placeholder={null}
-              ErrorBoundary={LexicalErrorBoundary}
-            />
-          </AssetsProvider>
-        </LexicalComposer>
-      );
-    }
-
-    const {unmount} = render(<ImageEditor />);
+    const {unmount} = render(<ImageEditor assets={assets} width={640} />);
     const image = await screen.findByRole('img', {name: 'Loaded image'});
 
+    expect(fetchAsset).toHaveBeenCalledTimes(1);
     expect(fetchAsset).toHaveBeenCalledWith(
       'asset-render',
+      'medium',
       expect.any(AbortSignal),
     );
     expect(createObjectURL).toHaveBeenCalledWith(blob);
     expect(image.getAttribute('src')).toBe('blob:lce-image-test');
     expect(image.getAttribute('alt')).toBe('Loaded image');
-    expect(image.getAttribute('width')).toBe('320');
-    expect(image.getAttribute('height')).toBe('180');
+    expect(image.getAttribute('width')).toBe('640');
+    expect(image.getAttribute('height')).toBe('360');
     expect(image.className).toContain('lce-image');
 
     unmount();
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:lce-image-test');
   });
 
-  it('renders an unavailable placeholder without an asset adapter', async () => {
-    function ImageEditor(): JSX.Element {
-      return (
-        <LexicalComposer
-          initialConfig={{
-            namespace: 'lce-image-unavailable-test',
-            nodes: [ImageNode],
-            onError: (error: Error) => {
-              throw error;
-            },
-            theme: {},
-            editorState: () => {
-              const paragraph = $createParagraphNode();
-              paragraph.append(
-                $createImageNode({
-                  assetId: 'asset-missing',
-                  alt: 'Missing image',
-                }),
-              );
-              $getRoot().append(paragraph);
-            },
-          }}
-        >
-          <AssetsProvider assets={undefined}>
-            <RichTextPlugin
-              contentEditable={<ContentEditable aria-label="Image editor" />}
-              placeholder={null}
-              ErrorBoundary={LexicalErrorBoundary}
-            />
-          </AssetsProvider>
-        </LexicalComposer>
-      );
-    }
+  it('fetches thumb for narrow rendered widths', async () => {
+    const blob = new Blob(['thumb-bytes'], {type: 'image/png'});
+    const fetchAsset = vi.fn().mockResolvedValue(blob);
+    const assets: AssetsConfig = {
+      fetch: fetchAsset,
+      upload: vi.fn(),
+    };
 
-    render(<ImageEditor />);
+    render(<ImageEditor assets={assets} width={320} height={180} />);
+    await screen.findByRole('img', {name: 'Loaded image'});
+
+    expect(fetchAsset).toHaveBeenCalledTimes(1);
+    expect(fetchAsset).toHaveBeenCalledWith(
+      'asset-render',
+      'thumb',
+      expect.any(AbortSignal),
+    );
+  });
+
+  it('falls back to full when the preferred variant is unavailable', async () => {
+    const fullBlob = new Blob(['full-bytes'], {type: 'image/gif'});
+    const fetchAsset = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('404 variant not found'))
+      .mockResolvedValueOnce(fullBlob);
+    const assets: AssetsConfig = {
+      fetch: fetchAsset,
+      upload: vi.fn(),
+    };
+
+    render(<ImageEditor assets={assets} width={320} height={180} />);
+    await screen.findByRole('img', {name: 'Loaded image'});
+
+    expect(fetchAsset.mock.calls.map((call) => call[1])).toEqual([
+      'thumb',
+      'full',
+    ]);
+  });
+
+  it('opens the lightbox on click and only then fetches full', async () => {
+    const mediumBlob = new Blob(['medium-bytes'], {type: 'image/png'});
+    const fullBlob = new Blob(['full-bytes'], {type: 'image/png'});
+    const fetchAsset = vi.fn((_assetId: string, variant: string) =>
+      Promise.resolve(variant === 'full' ? fullBlob : mediumBlob),
+    );
+    const assets: AssetsConfig = {
+      fetch: fetchAsset,
+      upload: vi.fn(),
+    };
+
+    render(
+      <ImageEditor assets={assets} alt="Architecture diagram" width={640} />,
+    );
+    const image = await screen.findByRole('img', {
+      name: 'Architecture diagram',
+    });
+
+    expect(fetchAsset.mock.calls.map((call) => call[1])).toEqual(['medium']);
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    fireEvent.click(image);
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Image: Architecture diagram',
+    });
+    expect(
+      within(dialog).getByRole('img', {name: 'Architecture diagram'}),
+    ).not.toBeNull();
+    await waitFor(() => {
+      expect(fetchAsset.mock.calls.map((call) => call[1])).toEqual([
+        'medium',
+        'full',
+      ]);
+    });
+  });
+
+  it('renders an error state when both preferred and full fetches fail', async () => {
+    const fetchAsset = vi
+      .fn()
+      .mockRejectedValue(new Error('network down'));
+    const assets: AssetsConfig = {
+      fetch: fetchAsset,
+      upload: vi.fn(),
+    };
+
+    render(<ImageEditor assets={assets} alt="Broken image" width={640} />);
+
+    const error = await screen.findByRole('img', {
+      name: 'Broken image (failed to load)',
+    });
+    expect(error.textContent).toBe('Image failed to load');
+    expect(fetchAsset.mock.calls.map((call) => call[1])).toEqual([
+      'medium',
+      'full',
+    ]);
+  });
+
+  it('renders an unavailable placeholder without an asset adapter', async () => {
+    render(
+      <ImageEditor assets={undefined} alt="Missing image" assetId="asset-missing" />,
+    );
     const placeholder = await screen.findByRole('img', {
       name: 'Missing image (image unavailable)',
     });

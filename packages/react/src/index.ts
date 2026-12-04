@@ -12,12 +12,28 @@ export {
   $createImageNode,
   $isImageNode,
   AssetImage,
+  IMAGE_THUMB_MAX_WIDTH,
   ImageNode,
 } from './assets/ImageNode';
 export type {
   ImageNodePayload,
   SerializedImageNode,
 } from './assets/ImageNode';
+export {ImageLightbox} from './assets/ImageLightbox';
+export type {
+  ImageLightboxAsset,
+  ImageLightboxProps,
+} from './assets/ImageLightbox';
+export {
+  imageThreadsForAsset,
+  ImageAnnotationsProvider,
+  resolveCanAnnotate,
+  useImageAnnotations,
+} from './assets/ImageAnnotationsContext';
+export type {
+  ImageAnnotationsProviderProps,
+  ImageAnnotationsValue,
+} from './assets/ImageAnnotationsContext';
 export {
   DEFAULT_MAX_IMAGE_BYTES,
   IMAGE_ACCEPT,
@@ -27,12 +43,49 @@ export {
   validateImageFile,
 } from './assets/ImageUploadPlugin';
 export type {ImageUploadPluginProps} from './assets/ImageUploadPlugin';
-export type {AssetsConfig, AssetSummary} from './assets/types';
+export type {
+  AssetsConfig,
+  AssetSummary,
+  AssetVariantName,
+  AssetVariantSummary,
+} from './assets/types';
+export {
+  $createHostAnchorNode,
+  $isHostAnchorNode,
+  HOST_ANCHOR_NODE_VERSION,
+  HOST_ANCHOR_TYPE,
+  HostAnchorNode,
+} from './anchors/HostAnchorNode';
+export type {SerializedHostAnchorNode} from './anchors/HostAnchorNode';
+export {
+  HostAnchorProvider,
+  useHostAnchorConfig,
+} from './anchors/HostAnchorContext';
+export type {HostAnchorProviderProps} from './anchors/HostAnchorContext';
+export {
+  INSERT_ANCHOR_COMMAND,
+  HostAnchorPlugin,
+} from './anchors/HostAnchorPlugin';
+export type {HostAnchorPluginProps} from './anchors/HostAnchorPlugin';
+export {
+  DEFAULT_HOST_ANCHOR_MAX_LABEL_LENGTH,
+  DEFAULT_HOST_ANCHOR_MAX_REF_LENGTH,
+  validateHostAnchorPayload,
+} from './anchors/types';
+export type {
+  HostAnchorConfig,
+  HostAnchorPayload,
+  HostAnchorRenderProps,
+  HostAnchorValidationConfig,
+  HostAnchorValidationResult,
+} from './anchors/types';
 export {createHttpCommentsAdapter, CommentsApiError} from './comments/httpAdapter';
 export type {HttpCommentsAdapterOptions} from './comments/httpAdapter';
 export {useComments} from './comments/useComments';
 export type {UseCommentsResult} from './comments/useComments';
+export {isImageThread} from './comments/types';
 export type {
+  CommentAnchor,
   CommentAuthor,
   CommentReply,
   CommentThread,
@@ -40,6 +93,8 @@ export type {
   CommentsConfig,
   CreateCommentInput,
   CreateReplyInput,
+  ImageCommentAnchor,
+  ImageCommentThread,
 } from './comments/types';
 export {createHttpTranslationAdapter, TranslationApiError} from './translation/httpAdapter';
 export type {HttpTranslationAdapterOptions} from './translation/httpAdapter';

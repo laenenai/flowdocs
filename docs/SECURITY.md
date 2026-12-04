@@ -288,9 +288,15 @@ CREATE TABLE document_assets (
 );
 ```
 
-The object-store key is `documents/<documentId>/assets/<assetId>`. AAD binds
-the ciphertext to `assetId || documentId || mimeType || byteSize || schemaVersion`.
-The wrapped DEK uses the context `asset-dek:v1:<assetId>`.
+The object-store key is `documents/<documentId>/assets/<assetId>/<variant>`.
+AAD binds the ciphertext to
+`assetId || documentId || mimeType || byteSize || variant || schemaVersion`.
+The wrapped DEK uses the context `asset-dek:v1:<assetId>:<variant>`.
+
+The local provider cryptographically binds the wrap context. OpenBao Transit
+does not bind a context unless the key is created with `derived=true`; for the
+managed provider, payload AAD is the cryptographic isolation between variants
+and assets. Do not rely on the wrap context alone in production.
 
 API:
 
@@ -333,7 +339,49 @@ Operational rules:
 - one rendition is stored in this slice; responsive variants and pixel
   annotations are future work
 
-## 6. Schema migration
+## 6. Host anchors, variants, and annotations
+
+### Host anchors
+
+An anchor stores only `{anchorType, ref, label, display}`. The host supplies
+the create flow and the React renderer; the editor never fetches the referenced
+object. Security rules:
+
+- `ref` is untrusted document input. Cap its length, reject control characters
+  and line breaks, and validate `anchorType` against a host allowlist.
+- The host renderer maps an anchor type to a known backend endpoint. It must
+  never fetch an arbitrary URL taken from `ref`.
+- Never store access tokens, signed URLs, or personal data in `ref`. Anyone who
+  can read the document or a history snapshot can read the ref.
+- Document access and referenced-object access are separate. The renderer must
+  authorize every resolution and show a safe “no access” state.
+- A renderer error is caught by an error boundary and falls back to the stored
+  label.
+- Markdown export is label-only by default. `ANCHOR_EXPORT_REFS=true` is an
+  explicit opt-in for round-trippable `[label](anchor:type:ref)` links; it can
+  leak internal identifiers into downloaded files.
+
+### Image variants
+
+`thumb` (320 px) and `medium` (960 px) are generated for JPEG/PNG/WebP only;
+GIF and AVIF stay full-only. Every variant is a separate object with its own
+random 256-bit DEK, wrap context `asset-dek:v1:<assetId>:<variant>`, and AAD
+that includes the variant name. Cross-variant ciphertext substitution fails
+authentication. The full object keeps the original variant-aware format; a
+read-only fallback decrypts pre-variant full objects with the legacy context.
+Thumb/medium never use that fallback.
+
+### Image annotations
+
+Image comments store normalized `x`/`y` in `[0,1]` plus the immutable
+`assetId`. The server verifies the asset belongs to the same document and that
+the coordinates are finite and in range. Creating an annotation requires the
+`comment` capability; viewers receive `403`. Pins are presentation metadata and
+do not weaken document or asset encryption. Deleting an asset leaves existing
+threads readable. The current client shows the deleted image as a load failure;
+a dedicated “asset deleted” state is a UX follow-up.
+
+## 7. Schema migration
 
 The encryption metadata is added idempotently by `initSchema` on boot:
 
@@ -374,7 +422,7 @@ document if the provider or encryption fails. Rerunning is safe after a partial
 run. There is no automatic rollback to plaintext; restore the backup if a
 rollback is required before the first encrypted writes.
 
-## 7. Implementation order
+## 8. Implementation order
 
 1. JWT verification and role enforcement.
 2. OpenBao client + document envelope encryption.

@@ -2,7 +2,17 @@ import {getExtensionDependencyFromEditor} from '@lexical/extension';
 import {MarkStateExtension} from '@lexical/mark';
 import {useLexicalComposerContext} from '@lexical/react/LexicalComposerContext';
 import {useCallback, useEffect} from 'react';
-import type {CommentThread} from './types';
+import {isImageThread, type CommentThread} from './types';
+
+/**
+ * Threads that participate in Lexical mark highlighting. Image pins live on
+ * the displayed image and must never be looked up as text marks.
+ */
+export function textCommentThreads(
+  threads: CommentThread[],
+): CommentThread[] {
+  return threads.filter((thread) => !isImageThread(thread));
+}
 
 /**
  * Hides resolved thread highlights while leaving the ids in the document.
@@ -24,7 +34,9 @@ export function useSyncCommentMarks(
       return;
     }
     const resolved = new Set(
-      threads.filter((thread) => thread.resolved).map((thread) => thread.id),
+      textCommentThreads(threads)
+        .filter((thread) => thread.resolved)
+        .map((thread) => thread.id),
     );
     output.isMarkIDShown.value = (id: string) => !resolved.has(id);
   }, [editor, enabled, threads]);

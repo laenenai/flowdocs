@@ -25,6 +25,7 @@ import {
 import type {Doc, Transaction, XmlElement, XmlText, YEvent} from 'yjs';
 
 import {ImageNodeExtension} from './image-node.js';
+import {HostAnchorNodeExtension} from './host-anchor-node.js';
 
 const noop = () => {};
 
@@ -66,6 +67,7 @@ export function createHeadlessEditor(): LexicalEditor {
         MdastGfmExtension,
         MdastExtension,
         ImageNodeExtension,
+        HostAnchorNodeExtension,
       ],
     }),
   );

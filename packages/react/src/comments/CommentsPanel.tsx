@@ -78,6 +78,7 @@ function ReplyForm({onSubmit}: ReplyFormProps): JSX.Element {
 
 type ThreadCardProps = {
   thread: CommentThread;
+  canComment: boolean;
   onFocus: () => void;
   onHover: () => void;
   onHoverEnd: () => void;
@@ -88,6 +89,7 @@ type ThreadCardProps = {
 
 function ThreadCard({
   thread,
+  canComment,
   onFocus,
   onHover,
   onHoverEnd,
@@ -125,14 +127,25 @@ function ThreadCard({
       onPointerLeave={onHoverEnd}
     >
       <button
-        className="lce-comment-quote"
+        className={`lce-comment-quote${
+          thread.anchor?.kind === 'image' ? ' lce-comment-quote--image' : ''
+        }`}
         onClick={() => {
           onHover();
           onFocus();
         }}
         type="button"
       >
-        “{thread.quote}”
+        {thread.anchor?.kind === 'image' ? (
+          <>
+            <span className="lce-comment-image-badge">Image</span>
+            <span className="lce-comment-image-quote">
+              {thread.quote.trim() || 'Image annotation'}
+            </span>
+          </>
+        ) : (
+          <>“{thread.quote}”</>
+        )}
       </button>
 
       <div className="lce-comment-main">
@@ -176,40 +189,42 @@ function ThreadCard({
           </div>
         ) : null}
 
-        <ReplyForm onSubmit={onReply} />
+        {canComment ? <ReplyForm onSubmit={onReply} /> : null}
 
         {error ? <p className="lce-comment-error">{error}</p> : null}
 
-        <div className="lce-comment-actions">
-          <button
-            className="lce-comment-link"
-            disabled={busy !== null}
-            onClick={() => void run('resolve', onResolve)}
-            type="button"
-          >
-            {busy === 'resolve'
-              ? 'Saving…'
-              : thread.resolved
-                ? 'Reopen'
-                : 'Resolve'}
-          </button>
-          <button
-            className="lce-comment-link lce-comment-link--danger"
-            disabled={busy !== null}
-            onClick={() => {
-              if (
-                window.confirm(
-                  'Delete this comment thread? The highlight will be removed too.',
-                )
-              ) {
-                void run('delete', onDelete);
-              }
-            }}
-            type="button"
-          >
-            {busy === 'delete' ? 'Deleting…' : 'Delete'}
-          </button>
-        </div>
+        {canComment ? (
+          <div className="lce-comment-actions">
+            <button
+              className="lce-comment-link"
+              disabled={busy !== null}
+              onClick={() => void run('resolve', onResolve)}
+              type="button"
+            >
+              {busy === 'resolve'
+                ? 'Saving…'
+                : thread.resolved
+                  ? 'Reopen'
+                  : 'Resolve'}
+            </button>
+            <button
+              className="lce-comment-link lce-comment-link--danger"
+              disabled={busy !== null}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    'Delete this comment thread? The highlight will be removed too.',
+                  )
+                ) {
+                  void run('delete', onDelete);
+                }
+              }}
+              type="button"
+            >
+              {busy === 'delete' ? 'Deleting…' : 'Delete'}
+            </button>
+          </div>
+        ) : null}
       </div>
     </article>
   );
@@ -217,6 +232,7 @@ function ThreadCard({
 
 export type CommentsPanelProps = {
   author: CommentAuthor;
+  canComment?: boolean;
   comments: UseCommentsResult;
   draftOpen?: boolean;
   pending: {id: string; quote: string} | null;
@@ -231,6 +247,7 @@ export type CommentsPanelProps = {
 
 export function CommentsPanel({
   author,
+  canComment = true,
   comments,
   draftOpen = false,
   pending,
@@ -248,6 +265,9 @@ export function CommentsPanel({
 
   const submitPending = async (event: FormEvent) => {
     event.preventDefault();
+    if (!canComment) {
+      return;
+    }
     const body = draft.trim();
     if (!body || submitting) {
       return;
@@ -305,7 +325,7 @@ export function CommentsPanel({
         </p>
       ) : null}
 
-      {pending ? (
+      {canComment && pending ? (
         <form className="lce-comment-composer" onSubmit={submitPending}>
           <blockquote>“{pending.quote}”</blockquote>
           <div className="lce-comment-author">
@@ -358,13 +378,16 @@ export function CommentsPanel({
         ) : null}
         {!comments.loading && comments.threads.length === 0 && !pending ? (
           <p className="lce-comments-empty">
-            {draftOpen
-              ? 'Finish your comment in the editor.'
-              : 'Select text and choose “Add comment” to start a thread.'}
+            {canComment
+              ? draftOpen
+                ? 'Finish your comment in the editor.'
+                : 'Select text and choose “Add comment” to start a thread.'
+              : 'No comments yet.'}
           </p>
         ) : null}
         {comments.threads.map((thread) => (
           <ThreadCard
+            canComment={canComment}
             key={thread.id}
             onDelete={() => onDeleteThread(thread.id)}
             onFocus={() => onFocusThread(thread.id)}

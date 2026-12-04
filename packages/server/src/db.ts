@@ -113,6 +113,28 @@ export async function initSchema(): Promise<void> {
     CREATE INDEX IF NOT EXISTS document_assets_document_idx
       ON document_assets (document_id, created_at ASC)
   `);
+  // Encrypted responsive renditions. The full rendition stays on
+  // document_assets; thumb/medium get their own DEK and ciphertext object.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS document_asset_variants (
+      asset_id     text NOT NULL REFERENCES document_assets(id) ON DELETE CASCADE,
+      variant      text NOT NULL,
+      storage_key  text NOT NULL,
+      mime_type    text NOT NULL,
+      byte_size    bigint NOT NULL,
+      sha256       text NOT NULL,
+      width        integer NOT NULL,
+      height       integer NOT NULL,
+      encryption   text NOT NULL,
+      wrapped_dek  text NOT NULL,
+      key_version  integer NOT NULL,
+      provider     text NOT NULL,
+      nonce        bytea NOT NULL,
+      tag          bytea NOT NULL,
+      created_at   timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (asset_id, variant)
+    )
+  `);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS comment_threads (
       id           text PRIMARY KEY,
@@ -122,10 +144,22 @@ export async function initSchema(): Promise<void> {
       author_id    text NOT NULL,
       author_name  text NOT NULL,
       author_color text,
+      anchor_kind  text NOT NULL DEFAULT 'text',
+      asset_id     text,
+      asset_x      double precision,
+      asset_y      double precision,
       resolved     boolean NOT NULL DEFAULT false,
       created_at   timestamptz NOT NULL DEFAULT now(),
       updated_at   timestamptz NOT NULL DEFAULT now()
     )
+  `);
+  // Existing installations predate image anchors; default them to text.
+  await pool.query(`
+    ALTER TABLE comment_threads
+      ADD COLUMN IF NOT EXISTS anchor_kind text NOT NULL DEFAULT 'text',
+      ADD COLUMN IF NOT EXISTS asset_id    text,
+      ADD COLUMN IF NOT EXISTS asset_x     double precision,
+      ADD COLUMN IF NOT EXISTS asset_y     double precision
   `);
   await pool.query(`
     CREATE INDEX IF NOT EXISTS comment_threads_document_idx

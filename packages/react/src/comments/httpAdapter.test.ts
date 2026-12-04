@@ -8,6 +8,7 @@ const thread: CommentThread = {
   quote: 'quoted text',
   body: 'A comment',
   author: {id: 'alice', name: 'Alice', color: '#2563eb'},
+  anchor: {kind: 'text'},
   resolved: false,
   createdAt: '2026-12-04T00:00:00.000Z',
   updatedAt: '2026-12-04T00:00:00.000Z',
@@ -82,6 +83,45 @@ describe('createHttpCommentsAdapter', () => {
       'PATCH https://comments.example.com/api/documents/doc-1/comments/thread-1',
       'DELETE https://comments.example.com/api/documents/doc-1/comments/thread-1',
     ]);
+  });
+
+  it('sends image anchor fields and an empty quote for image threads', async () => {
+    let createdBody: unknown;
+    const imageThread: CommentThread = {
+      ...thread,
+      id: 'thread-image',
+      quote: '',
+      anchor: {kind: 'image', assetId: 'asset-1', x: 0.25, y: 0.6},
+    };
+    const adapter = createHttpCommentsAdapter({
+      baseUrl: 'https://comments.example.com',
+      fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        createdBody = JSON.parse(String(init?.body));
+        return json({thread: imageThread}, 201);
+      }) as typeof fetch,
+    });
+
+    await expect(
+      adapter.create('doc-1', {
+        id: 'thread-image',
+        quote: '',
+        body: 'Pin',
+        author: {id: 'alice', name: 'Alice'},
+        assetId: 'asset-1',
+        x: 0.25,
+        y: 0.6,
+      }),
+    ).resolves.toEqual(imageThread);
+
+    expect(createdBody).toEqual({
+      id: 'thread-image',
+      quote: '',
+      body: 'Pin',
+      author: {id: 'alice', name: 'Alice'},
+      assetId: 'asset-1',
+      x: 0.25,
+      y: 0.6,
+    });
   });
 
   it('surfaces API errors with status and message', async () => {

@@ -6,7 +6,7 @@
  * paths handled by the Vite dev proxy.
  */
 
-import type {AssetSummary} from '@lexical-collab/react';
+import type {AssetSummary, AssetVariantName} from '@lexical-collab/react';
 
 export type DocumentSummary = {
   id: string;
@@ -423,12 +423,13 @@ export async function uploadDocumentAsset(
 }
 
 /**
- * Downloads one decrypted asset as a blob. The editor turns it into an object
- * URL and revokes it when the image node unmounts.
+ * Downloads one decrypted asset rendition as a blob. The editor turns it into
+ * an object URL and revokes it when the image node (or lightbox) unmounts.
  */
 export async function fetchDocumentAsset(
   documentId: string,
   assetId: string,
+  variant: AssetVariantName,
   signal?: AbortSignal,
 ): Promise<Blob> {
   const headers = new Headers();
@@ -442,7 +443,7 @@ export async function fetchDocumentAsset(
       apiUrl(
         `/api/documents/${encodeURIComponent(documentId)}/assets/${encodeURIComponent(
           assetId,
-        )}`,
+        )}?variant=${encodeURIComponent(variant)}`,
       ),
       { headers, signal },
     );

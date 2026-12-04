@@ -5,12 +5,27 @@ import {CollaborationPluginV2__EXPERIMENTAL} from '@lexical/react/LexicalCollabo
 import {useLexicalComposerContext} from '@lexical/react/LexicalComposerContext';
 import {LexicalExtensionComposer} from '@lexical/react/LexicalExtensionComposer';
 import {$getSelection, $isRangeSelection} from 'lexical';
-import {useCallback, useEffect, useRef, useState, type JSX} from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type JSX,
+} from 'react';
 import {BlockGutter} from './BlockGutter';
 import {ConnectionBadge} from './ConnectionBadge';
 import {FloatingToolbar} from './FloatingToolbar';
 import {AssetsProvider} from './assets/AssetsContext';
+import {
+  EMPTY_IMAGE_ANNOTATIONS,
+  ImageAnnotationsProvider,
+  resolveCanAnnotate,
+  type ImageAnnotationsValue,
+} from './assets/ImageAnnotationsContext';
 import {ImageUploadPlugin} from './assets/ImageUploadPlugin';
+import {HostAnchorProvider} from './anchors/HostAnchorContext';
+import {HostAnchorPlugin} from './anchors/HostAnchorPlugin';
 import {collaborativeEditorExtension} from './extensions';
 import {PresenceBar} from './PresenceBar';
 import {TableActionBar} from './TableActionBar';
@@ -26,6 +41,7 @@ import {
   type InlineCommentAnchor,
 } from './comments/InlineCommentComposer';
 import {useComments} from './comments/useComments';
+import {isImageThread} from './comments/types';
 import type {CollaborativeEditorProps, CollaborativeUser} from './types';
 import {
   usePresence,
@@ -65,6 +81,7 @@ const DOCUMENT_CHANGE_DEBOUNCE_MS = 800;
 
 type EditorWorkspaceProps = Pick<
   CollaborativeEditorProps,
+  | 'anchors'
   | 'assets'
   | 'collabUrl'
   | 'comments'
@@ -73,10 +90,12 @@ type EditorWorkspaceProps = Pick<
   | 'onError'
   | 'onStatusChange'
   | 'placeholder'
+  | 'readOnly'
   | 'showBlockGutter'
   | 'user'
 > & {
   session: CollaborationSession;
+  onImageAnnotationsChange: (value: ImageAnnotationsValue) => void;
 };
 
 function newCommentId(): string {
@@ -135,14 +154,17 @@ function captureSelectionAnchor(
 }
 
 function EditorWorkspace({
+  anchors,
   assets,
   collabUrl,
   comments,
   documentId,
   onDocumentChange,
   onError,
+  onImageAnnotationsChange,
   onStatusChange,
   placeholder = 'Start writing…',
+  readOnly = false,
   session,
   showBlockGutter = true,
   user,
@@ -162,17 +184,26 @@ function EditorWorkspace({
     anchor: InlineCommentAnchor | null;
     id: string;
     quote: string;
+    /** Present when this pending comment is an image annotation. */
+    image?: {assetId: string; x: number; y: number};
   } | null>(null);
   const [commentNotice, setCommentNotice] = useState<string | null>(null);
   const focusCommentThread = useFocusCommentThread();
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
+  // Image threads have no text marks, so they must never drive mark
+  // highlighting. Only unresolved text threads qualify.
   const highlightedCommentId =
     activeCommentId !== null &&
     commentState.threads.some(
-      (thread) => thread.id === activeCommentId && !thread.resolved,
+      (thread) =>
+        thread.id === activeCommentId &&
+        !thread.resolved &&
+        !isImageThread(thread),
     )
       ? activeCommentId
       : null;
+  const canAnnotate = resolveCanAnnotate(comments);
+  const canComment = comments !== undefined && (comments.canComment ?? true);
 
   useSyncCommentMarks(commentState.threads, comments !== undefined);
   useHighlightCommentThread(highlightedCommentId);
@@ -215,15 +246,17 @@ function EditorWorkspace({
 
   const openCommentThread = useCallback(
     (threadId: string) => {
+      setActiveCommentId(threadId);
       setCommentsOpen(true);
       // The panel mounts on the next commit; scroll after it is in the DOM.
+      // Image threads have no mark, so this is a harmless no-op for them.
       requestAnimationFrame(() => focusCommentThread(threadId));
     },
     [focusCommentThread],
   );
 
   const beginComment = () => {
-    if (!comments) {
+    if (!comments || !canComment) {
       return;
     }
     setCommentNotice(null);
@@ -289,7 +322,9 @@ function EditorWorkspace({
   };
 
   const cancelPendingComment = () => {
-    if (pendingComment) {
+    // Image annotations never added a text mark, so there is nothing to undo
+    // in the document for them.
+    if (pendingComment && pendingComment.image === undefined) {
       editor.update(
         () => {
           $removeMarkID(pendingComment.id);
@@ -301,15 +336,63 @@ function EditorWorkspace({
     setCommentNotice(null);
   };
 
+  const annotateImage = useCallback(
+    (assetId: string, x: number, y: number) => {
+      if (!comments || !canComment) {
+        return;
+      }
+      setCommentNotice(null);
+      const previousPending = pendingComment;
+      const id = newCommentId();
+      if (previousPending && previousPending.image === undefined) {
+        editor.update(
+          () => {
+            $removeMarkID(previousPending.id);
+          },
+          {discrete: true},
+        );
+      }
+      setPendingComment({
+        anchor: null,
+        id,
+        image: {assetId, x, y},
+        quote: 'Image annotation',
+      });
+      setCommentsOpen(true);
+    },
+    [canComment, comments, editor, pendingComment],
+  );
+
+  const imageAnnotations: ImageAnnotationsValue = useMemo(
+    () => ({
+      activeThreadId: activeCommentId,
+      annotate: annotateImage,
+      canAnnotate,
+      openThread: openCommentThread,
+      threads: commentState.threads,
+    }),
+    [
+      activeCommentId,
+      annotateImage,
+      canAnnotate,
+      commentState.threads,
+      openCommentThread,
+    ],
+  );
+
   const submitPendingComment = async (body: string) => {
-    if (!comments || !pendingComment) {
+    if (!comments || !canComment || !pendingComment) {
       return;
     }
+    const image = pendingComment.image;
     await commentState.createThread({
       author: comments.author,
       body,
       id: pendingComment.id,
       quote: pendingComment.quote,
+      ...(image !== undefined
+        ? {assetId: image.assetId, x: image.x, y: image.y}
+        : {}),
     });
     setPendingComment(null);
     // The composer's submit button unmounts; return focus to the document so
@@ -318,13 +401,20 @@ function EditorWorkspace({
   };
 
   const deleteCommentThread = async (threadId: string) => {
+    if (!canComment) {
+      return;
+    }
+    const thread = commentState.threads.find((item) => item.id === threadId);
     await commentState.removeThread(threadId);
-    editor.update(
-      () => {
-        $removeMarkID(threadId);
-      },
-      {discrete: true},
-    );
+    // Image pins never added a mark; only text threads have one to remove.
+    if (thread === undefined || !isImageThread(thread)) {
+      editor.update(
+        () => {
+          $removeMarkID(threadId);
+        },
+        {discrete: true},
+      );
+    }
   };
 
   const closeComments = () => {
@@ -346,127 +436,142 @@ function EditorWorkspace({
     setCursorsContainerReady(true);
   }, []);
 
+  useEffect(() => {
+    onImageAnnotationsChange(imageAnnotations);
+  }, [imageAnnotations, onImageAnnotationsChange]);
+
   return (
     <div className="lce-editor">
-      <div className="lce-topbar">
-        <PresenceBar users={presence} />
-        <div className="lce-topbar-actions">
-          {comments ? (
-            <button
-              className={`lce-comments-toggle${
-                commentsOpen ? ' lce-comments-toggle--active' : ''
-              }`}
-              onClick={() => {
-                if (commentsOpen) {
-                  closeComments();
-                } else {
-                  setCommentsOpen(true);
-                }
-              }}
-              type="button"
-            >
-              Comments
-              {unresolvedCount > 0 ? (
-                <span className="lce-comments-count">{unresolvedCount}</span>
-              ) : null}
-            </button>
-          ) : null}
-          <ConnectionBadge status={status} url={collabUrl} />
+        <div className="lce-topbar">
+          <PresenceBar users={presence} />
+          <div className="lce-topbar-actions">
+            {comments ? (
+              <button
+                className={`lce-comments-toggle${
+                  commentsOpen ? ' lce-comments-toggle--active' : ''
+                }`}
+                onClick={() => {
+                  if (commentsOpen) {
+                    closeComments();
+                  } else {
+                    setCommentsOpen(true);
+                  }
+                }}
+                type="button"
+              >
+                Comments
+                {unresolvedCount > 0 ? (
+                  <span className="lce-comments-count">{unresolvedCount}</span>
+                ) : null}
+              </button>
+            ) : null}
+            <ConnectionBadge status={status} url={collabUrl} />
+          </div>
         </div>
-      </div>
 
-      <Toolbar onAddComment={comments ? beginComment : undefined} />
-
-      <ImageUploadPlugin assets={assets} />
-
-      {pendingComment === null ? (
-        <FloatingToolbar onAddComment={comments ? beginComment : undefined} />
-      ) : null}
-
-      {comments !== undefined &&
-      pendingComment !== null &&
-      pendingComment.anchor !== null ? (
-        <InlineCommentComposer
-          anchor={pendingComment.anchor}
-          author={comments.author}
-          onCancel={cancelPendingComment}
-          onSubmit={submitPendingComment}
-          quote={pendingComment.quote}
+        <Toolbar
+          onAddComment={canComment ? beginComment : undefined}
+          readOnly={readOnly}
         />
-      ) : null}
 
-      {commentNotice ? (
-        <div className="lce-comment-notice" role="status">
-          {commentNotice}
-          <button
-            aria-label="Dismiss comment message"
-            onClick={() => setCommentNotice(null)}
-            type="button"
-          >
-            ×
-          </button>
-        </div>
-      ) : null}
+        <ImageUploadPlugin assets={assets} />
+        <HostAnchorPlugin config={anchors} readOnly={readOnly} />
 
-      <div className="lce-editor-body">
-        <div className="lce-editor-main">
-          <ContentEditable
-            aria-placeholder={placeholder}
-            className="lce-content"
-            dir="auto"
-            placeholder={<div className="lce-placeholder">{placeholder}</div>}
-          />
-
-          <TableActionBar />
-
-          {showBlockGutter ? (
-            <BlockGutter
-              onHoverThread={setActiveCommentId}
-              onOpenThread={comments ? openCommentThread : undefined}
-              threads={commentState.threads}
-            />
-          ) : null}
-
-          <div
-            aria-hidden="true"
-            className="lce-cursors"
-            ref={cursorsContainerRef}
-          />
-
-          {cursorsContainerReady ? (
-            <CollaborationPluginV2__EXPERIMENTAL
-              cursorsContainerRef={cursorsContainerRef}
-              cursorColor={user.color}
-              doc={session.doc}
-              id={documentId}
-              provider={session.lexicalProvider}
-              selectionHighlight
-              username={user.name}
-            />
-          ) : null}
-        </div>
-
-        {comments && commentsOpen ? (
-          <CommentsPanel
-            author={comments.author}
-            comments={commentState}
-            draftOpen={pendingComment !== null && pendingComment.anchor !== null}
-            onCancelPending={cancelPendingComment}
-            onClose={closeComments}
-            onDeleteThread={deleteCommentThread}
-            onFocusThread={focusCommentThread}
-            onHoverThread={setActiveCommentId}
-            onResolveThread={(threadId, resolved) =>
-              commentState
-                .setResolved(threadId, resolved)
-                .then(() => undefined)
-            }
-            onSubmitPending={submitPendingComment}
-            pending={pendingComment?.anchor ? null : pendingComment}
+        {pendingComment === null ? (
+          <FloatingToolbar
+            onAddComment={canComment ? beginComment : undefined}
           />
         ) : null}
+
+        {canComment &&
+        comments !== undefined &&
+        pendingComment !== null &&
+        pendingComment.anchor !== null ? (
+          <InlineCommentComposer
+            anchor={pendingComment.anchor}
+            author={comments.author}
+            onCancel={cancelPendingComment}
+            onSubmit={submitPendingComment}
+            quote={pendingComment.quote}
+          />
+        ) : null}
+
+        {commentNotice ? (
+          <div className="lce-comment-notice" role="status">
+            {commentNotice}
+            <button
+              aria-label="Dismiss comment message"
+              onClick={() => setCommentNotice(null)}
+              type="button"
+            >
+              ×
+            </button>
+          </div>
+        ) : null}
+
+        <div className="lce-editor-body">
+          <div className="lce-editor-main">
+            <ContentEditable
+              aria-placeholder={placeholder}
+              className="lce-content"
+              dir="auto"
+              placeholder={<div className="lce-placeholder">{placeholder}</div>}
+            />
+
+            <TableActionBar />
+
+            {showBlockGutter ? (
+              <BlockGutter
+                onHoverThread={setActiveCommentId}
+                onOpenThread={comments ? openCommentThread : undefined}
+                threads={commentState.threads}
+              />
+            ) : null}
+
+            <div
+              aria-hidden="true"
+              className="lce-cursors"
+              ref={cursorsContainerRef}
+            />
+
+            {cursorsContainerReady ? (
+              <CollaborationPluginV2__EXPERIMENTAL
+                cursorsContainerRef={cursorsContainerRef}
+                cursorColor={user.color}
+                doc={session.doc}
+                id={documentId}
+                provider={session.lexicalProvider}
+                selectionHighlight
+                username={user.name}
+              />
+            ) : null}
+          </div>
+
+          {comments && commentsOpen ? (
+            <CommentsPanel
+              author={comments.author}
+              canComment={canComment}
+              comments={commentState}
+              draftOpen={pendingComment !== null && pendingComment.anchor !== null}
+              onCancelPending={cancelPendingComment}
+              onClose={closeComments}
+              onDeleteThread={deleteCommentThread}
+              onFocusThread={focusCommentThread}
+              onHoverThread={setActiveCommentId}
+              onResolveThread={
+                canComment
+                  ? (threadId, resolved) =>
+                      commentState
+                        .setResolved(threadId, resolved)
+                        .then(() => undefined)
+                  : async () => undefined
+              }
+              onSubmitPending={submitPendingComment}
+              pending={pendingComment?.anchor ? null : pendingComment}
+            />
+          ) : null}
+        </div>
       </div>
-    </div>
   );
 }
 
@@ -475,6 +580,7 @@ function CollaborativeEditorInstance(
 ): JSX.Element {
   const {
     accessToken,
+    anchors,
     assets,
     collabUrl,
     comments,
@@ -483,9 +589,13 @@ function CollaborativeEditorInstance(
     onError,
     onStatusChange,
     placeholder,
+    readOnly,
     showBlockGutter,
     user,
   } = props;
+  const [imageAnnotations, setImageAnnotations] = useState<ImageAnnotationsValue>(
+    EMPTY_IMAGE_ANNOTATIONS,
+  );
   // A signed, document-scoped token always wins. The dev fallback keeps
   // existing local consumers working when they do not mint a token.
   const {error, session} = useCollaborationSession(
@@ -518,26 +628,33 @@ function CollaborativeEditorInstance(
 
   return (
     <LexicalCollaboration>
-      <AssetsProvider assets={assets}>
-        <LexicalExtensionComposer
-          contentEditable={null}
-          extension={collaborativeEditorExtension}
-        >
-          <EditorWorkspace
-            assets={assets}
-            collabUrl={collabUrl}
-            comments={comments}
-            documentId={documentId}
-            onDocumentChange={onDocumentChange}
-            onError={onError}
-            onStatusChange={onStatusChange}
-            placeholder={placeholder}
-            session={session}
-            showBlockGutter={showBlockGutter}
-            user={user}
-          />
-        </LexicalExtensionComposer>
-      </AssetsProvider>
+      <ImageAnnotationsProvider value={imageAnnotations}>
+        <AssetsProvider assets={assets}>
+          <HostAnchorProvider config={anchors} readOnly={readOnly}>
+            <LexicalExtensionComposer
+              contentEditable={null}
+              extension={collaborativeEditorExtension}
+            >
+              <EditorWorkspace
+                anchors={anchors}
+                assets={assets}
+                collabUrl={collabUrl}
+                comments={comments}
+                documentId={documentId}
+                onDocumentChange={onDocumentChange}
+                onError={onError}
+                onImageAnnotationsChange={setImageAnnotations}
+                onStatusChange={onStatusChange}
+                placeholder={placeholder}
+                readOnly={readOnly}
+                session={session}
+                showBlockGutter={showBlockGutter}
+                user={user}
+              />
+            </LexicalExtensionComposer>
+          </HostAnchorProvider>
+        </AssetsProvider>
+      </ImageAnnotationsProvider>
     </LexicalCollaboration>
   );
 }

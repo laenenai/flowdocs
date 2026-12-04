@@ -62,6 +62,21 @@ async function assertEncryptedAtRest({assetId, documentId, uploadedBytes}) {
       throw new Error('Document is missing nonce/tag metadata');
     }
 
+    const variantRows = await client.query(
+      `SELECT variant, storage_key, mime_type, encryption, wrapped_dek,
+              provider, nonce, tag
+         FROM document_asset_variants
+        WHERE asset_id = $1
+        ORDER BY variant`,
+      [assetId],
+    );
+    const variants = variantRows.rows;
+    for (const required of ['thumb', 'medium']) {
+      if (!variants.some((variant) => variant.variant === required)) {
+        throw new Error(`Missing encrypted ${required} variant`);
+      }
+    }
+
     const s3Module = await import('@aws-sdk/client-s3');
     const s3 = new s3Module.S3Client({
       endpoint: s3Endpoint,
@@ -74,33 +89,66 @@ async function assertEncryptedAtRest({assetId, documentId, uploadedBytes}) {
       requestChecksumCalculation: 'WHEN_REQUIRED',
       responseChecksumValidation: 'WHEN_REQUIRED',
     });
-    const object = await s3.send(
-      new s3Module.GetObjectCommand({
-        Bucket: process.env.E2E_S3_BUCKET ?? 'lexical-assets',
-        Key: row.storage_key,
-      }),
-    );
-    const ciphertext = Buffer.from(
-      await object.Body.transformToByteArray(),
-    );
-    if (ciphertext.subarray(0, ASSET_MAGIC.length).toString('ascii') !== ASSET_MAGIC) {
+
+    const readObject = async (key) => {
+      const object = await s3.send(
+        new s3Module.GetObjectCommand({
+          Bucket: process.env.E2E_S3_BUCKET ?? 'lexical-assets',
+          Key: key,
+        }),
+      );
+      return Buffer.from(await object.Body.transformToByteArray());
+    };
+
+    const fullCiphertext = await readObject(row.storage_key);
+    if (
+      fullCiphertext.subarray(0, ASSET_MAGIC.length).toString('ascii') !==
+      ASSET_MAGIC
+    ) {
       throw new Error('Object store does not contain a LCEIMG1 envelope');
     }
-    if (ciphertext.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
+    if (fullCiphertext.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
       throw new Error('Object store contains plaintext PNG bytes');
     }
-    if (ciphertext.equals(uploadedBytes)) {
+    if (fullCiphertext.equals(uploadedBytes)) {
       throw new Error('Object store contains the original plaintext image');
     }
+
+    for (const variant of variants) {
+      if (variant.wrapped_dek === null || variant.wrapped_dek === '') {
+        throw new Error(`${variant.variant} has no wrapped DEK`);
+      }
+      if (variant.encryption !== 'app-aes-gcm-v1') {
+        throw new Error(`${variant.variant} has an unexpected scheme`);
+      }
+      if (variant.storage_key === row.storage_key) {
+        throw new Error(`${variant.variant} reuses the full object key`);
+      }
+      const ciphertext = await readObject(variant.storage_key);
+      if (
+        ciphertext.subarray(0, ASSET_MAGIC.length).toString('ascii') !==
+        ASSET_MAGIC
+      ) {
+        throw new Error(`${variant.variant} is not a LCEIMG1 envelope`);
+      }
+      if (ciphertext.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
+        throw new Error(`${variant.variant} contains plaintext PNG bytes`);
+      }
+      if (ciphertext.equals(fullCiphertext)) {
+        throw new Error(`${variant.variant} reuses the full ciphertext`);
+      }
+    }
     console.log(
-      `encryption at rest: doc=${doc.encryption} asset=${row.encryption} objectBytes=${ciphertext.length}`,
+      `encryption at rest: doc=${doc.encryption} asset=${row.encryption} variants=${variants
+        .map((variant) => variant.variant)
+        .join(',')} fullBytes=${fullCiphertext.length}`,
     );
   } finally {
     await client.end();
   }
 }
 
-async function assertViewerCannotUpload(documentId, imageBuffer) {
+async function mintViewerToken(documentId) {
   const response = await fetch(`${API_URL}/api/dev/token`, {
     method: 'POST',
     headers: {'content-type': 'application/json'},
@@ -110,6 +158,37 @@ async function assertViewerCannotUpload(documentId, imageBuffer) {
     throw new Error(`Could not mint viewer token: ${response.status}`);
   }
   const {token} = await response.json();
+  return token;
+}
+
+async function assertViewerCannotAnnotate(documentId, assetId) {
+  const token = await mintViewerToken(documentId);
+  const response = await fetch(
+    `${API_URL}/api/documents/${documentId}/comments`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        body: 'Viewer should not be able to pin this.',
+        assetId,
+        x: 0.5,
+        y: 0.5,
+      }),
+    },
+  );
+  if (response.status !== 403) {
+    throw new Error(
+      `Viewer image annotation was not forbidden; got ${response.status}`,
+    );
+  }
+  console.log('annotation capability: viewer comment forbidden');
+}
+
+async function assertViewerCannotUpload(documentId, imageBuffer) {
+  const token = await mintViewerToken(documentId);
   const upload = await fetch(
     `${API_URL}/api/documents/${documentId}/assets`,
     {
@@ -589,19 +668,32 @@ await pageA.waitForFunction(
 );
 console.log('gutter insert menu: ok');
 
-// Encrypted image asset: upload, render from a blob URL, fetch through the
-// authenticated proxy, and prove Postgres + SeaweedFS only hold ciphertext.
+// Encrypted image asset: upload, render a responsive variant from a blob URL,
+// fetch through the authenticated proxy, open the full image in a lightbox,
+// annotate a pixel, and prove Postgres + SeaweedFS only hold ciphertext.
 const {default: sharp} = await import('sharp');
 const imageBytes = await sharp({
   create: {
-    width: 160,
-    height: 96,
+    width: 1200,
+    height: 800,
     channels: 4,
     background: {r: 37, g: 99, b: 235, alpha: 1},
   },
 })
   .png()
   .toBuffer();
+
+const assetGets = [];
+const recordAssetGet = (request) => {
+  if (
+    request.method() === 'GET' &&
+    request.url().includes('/assets/')
+  ) {
+    assetGets.push(request.url());
+  }
+};
+pageA.on('request', recordAssetGet);
+
 await pageA.locator('.lce-content').click();
 await pageA.keyboard.press('End');
 await pageA
@@ -633,34 +725,71 @@ const assetId = await renderedImage.getAttribute('data-asset-id');
 if (!assetId) {
   throw new Error('Rendered image is missing its asset id');
 }
-const proxied = await pageA.evaluate(
-  async ({id, assetId, headers}) => {
-    const response = await fetch(`/api/documents/${id}/assets/${assetId}`, {
-      headers,
-    });
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    return {
-      status: response.status,
-      contentType: response.headers.get('content-type'),
-      length: bytes.length,
-      magic: Array.from(bytes.slice(0, 8)),
-    };
-  },
-  {id: documentId, assetId, headers: devAuthHeaders},
+
+await pageA.waitForFunction(
+  () => document.querySelectorAll('img.lce-image').length > 0,
+  undefined,
+  {timeout: 15000},
 );
-if (proxied.status !== 200) {
-  throw new Error(`Asset proxy returned ${proxied.status}`);
+const displayRequests = assetGets.filter((url) => !url.includes('variant=full'));
+if (displayRequests.length === 0) {
+  throw new Error('The editor did not request a display rendition');
 }
-if (proxied.contentType !== 'image/png' || proxied.length === 0) {
-  throw new Error(
-    `Asset proxy returned ${proxied.contentType} with ${proxied.length} bytes`,
+if (assetGets.some((url) => url.includes('variant=full'))) {
+  throw new Error('The editor fetched the full image before opening the lightbox');
+}
+console.log('responsive rendition on load: ok');
+
+async function fetchVariant(variant) {
+  return pageA.evaluate(
+    async ({id, assetId, headers, variant}) => {
+      const response = await fetch(
+        `/api/documents/${id}/assets/${assetId}?variant=${variant}`,
+        {headers},
+      );
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      return {
+        status: response.status,
+        contentType: response.headers.get('content-type'),
+        length: bytes.length,
+        magic: Array.from(bytes.slice(0, 8)),
+        head: Array.from(bytes.slice(0, 32)),
+      };
+    },
+    {id: documentId, assetId, headers: devAuthHeaders, variant},
   );
 }
-if (proxied.magic.join(',') !== Array.from(PNG_MAGIC).join(',')) {
-  throw new Error('Asset proxy did not return the decrypted PNG');
+
+const variants = {};
+for (const variant of ['thumb', 'medium', 'full']) {
+  variants[variant] = await fetchVariant(variant);
+  if (variants[variant].status !== 200) {
+    throw new Error(`${variant} returned ${variants[variant].status}`);
+  }
+  if (
+    variants[variant].contentType !== 'image/png' ||
+    variants[variant].length === 0
+  ) {
+    throw new Error(`${variant} returned empty or wrong-typed bytes`);
+  }
+  if (variants[variant].magic.join(',') !== Array.from(PNG_MAGIC).join(',')) {
+    throw new Error(`${variant} did not decrypt to a PNG`);
+  }
 }
-console.log('image upload + encrypted render: ok');
-console.log('asset proxy: ok');
+if (
+  !(variants.thumb.length < variants.medium.length) ||
+  !(variants.medium.length <= variants.full.length)
+) {
+  throw new Error(
+    `Variant sizes are not ordered: thumb=${variants.thumb.length} medium=${variants.medium.length} full=${variants.full.length}`,
+  );
+}
+if (variants.full.head.join(',') === variants.medium.head.join(',')) {
+  throw new Error('medium and full returned the same object');
+}
+console.log(
+  `image variants: thumb=${variants.thumb.length} medium=${variants.medium.length} full=${variants.full.length}`,
+);
 
 await assertEncryptedAtRest({
   assetId,
@@ -669,7 +798,55 @@ await assertEncryptedAtRest({
 });
 await assertViewerCannotUpload(documentId, imageBytes);
 
-// Markdown export must preserve the image reference without exposing bytes.
+// Host anchors: inline and block, resolved by the demo host renderer. The
+// document stores only type/ref/label/display; the resolver supplies the card.
+async function insertAnchor({button, type, item}) {
+  const openLightbox = pageA.locator('.lce-lightbox-panel');
+  if ((await openLightbox.count()) > 0) {
+    await pageA.keyboard.press('Escape');
+    await openLightbox.waitFor({state: 'detached', timeout: 15000});
+  }
+  await pageA.locator('.lce-content p').first().click();
+  await pageA.keyboard.press('End');
+  await pageA
+    .locator('.lce-toolbar')
+    .getByRole('button', {name: button, exact: true})
+    .click();
+  const picker = pageA.getByRole('dialog', {name: 'Insert anchor'});
+  await picker.waitFor({timeout: 15000});
+  await picker
+    .locator('.anchor-picker-type')
+    .filter({hasText: type})
+    .click();
+  await picker.getByRole('radio', {name: new RegExp(item)}).check();
+  await picker
+    .getByRole('button', {name: 'Insert anchor', exact: true})
+    .click();
+  await picker.waitFor({state: 'detached', timeout: 15000});
+}
+
+await insertAnchor({button: 'Insert anchor', type: 'Customer', item: 'Alice Johnson'});
+await pageA
+  .locator('.demo-anchor-inline.demo-anchor-ready')
+  .filter({hasText: 'Alice Johnson'})
+  .waitFor({timeout: 15000});
+console.log('inline host anchor: ok');
+
+await insertAnchor({button: 'Insert anchor block', type: 'Project', item: 'Project Atlas'});
+await pageA
+  .locator('.demo-anchor-card.demo-anchor-ready')
+  .filter({hasText: 'Project Atlas'})
+  .waitFor({timeout: 15000});
+const anchorCardText = await pageA
+  .locator('.demo-anchor-card.demo-anchor-ready')
+  .filter({hasText: 'Project Atlas'})
+  .textContent();
+if (!anchorCardText?.includes('Product launch')) {
+  throw new Error('The block anchor did not resolve host data');
+}
+console.log('block host anchor + host data: ok');
+
+// Markdown export must keep labels but not leak the opaque refs.
 const [assetDownload] = await Promise.all([
   pageA.waitForEvent('download'),
   pageA.getByRole('button', {name: 'Export Markdown'}).click(),
@@ -680,7 +857,89 @@ if (!assetMarkdown.includes(`(asset:${assetId})`)) {
     `Markdown export is missing the asset reference: ${JSON.stringify(assetMarkdown)}`,
   );
 }
-console.log('image markdown export: ok');
+if (
+  !assetMarkdown.includes('Alice Johnson') ||
+  !assetMarkdown.includes('Project Atlas')
+) {
+  throw new Error(
+    `Markdown export is missing anchor labels: ${JSON.stringify(assetMarkdown)}`,
+  );
+}
+if (assetMarkdown.includes('alice-johnson') || assetMarkdown.includes('anchor:')) {
+  throw new Error('Markdown export leaked an anchor ref');
+}
+console.log('anchor markdown is label-only: ok');
+
+// Lightbox fetches the full rendition only when opened.
+assetGets.length = 0;
+await renderedImage.click();
+const lightbox = pageA.locator('.lce-lightbox-panel');
+await lightbox.waitFor({timeout: 15000});
+await pageA.locator('.lce-lightbox-image').waitFor({timeout: 15000});
+if (!assetGets.some((url) => url.includes('variant=full'))) {
+  throw new Error('The lightbox did not request the full rendition');
+}
+console.log('image lightbox full fetch: ok');
+await pageA.keyboard.press('Escape');
+await lightbox.waitFor({state: 'detached', timeout: 15000});
+console.log('image lightbox close: ok');
+
+// Annotate a pixel in the lightbox and persist the comment.
+await renderedImage.click();
+await lightbox.waitFor({timeout: 15000});
+await pageA
+  .locator('.lce-lightbox-panel')
+  .getByRole('button', {name: 'Annotate image'})
+  .click();
+const lightboxImage = pageA.locator('.lce-lightbox-image');
+await lightboxImage.waitFor({timeout: 15000});
+const lightboxBox = await lightboxImage.boundingBox();
+if (lightboxBox === null) {
+  throw new Error('The lightbox image has no layout box');
+}
+await lightboxImage.click({
+  position: {x: lightboxBox.width * 0.62, y: lightboxBox.height * 0.3},
+});
+await lightbox.waitFor({state: 'detached', timeout: 15000});
+
+const imageComposer = pageA.locator('.lce-comments');
+await imageComposer.getByLabel('Comment body').waitFor({timeout: 15000});
+await imageComposer.getByLabel('Comment body').fill('Pinned to the image.');
+await imageComposer
+  .getByRole('button', {name: 'Add comment', exact: true})
+  .click();
+await pageA.locator('.lce-image-pin').first().waitFor({timeout: 15000});
+const pinPosition = await pageA.locator('.lce-image-pin').first().evaluate(
+  (element) => ({
+    left: element.style.left,
+    top: element.style.top,
+  }),
+);
+const pinX = Number.parseFloat(pinPosition.left);
+const pinY = Number.parseFloat(pinPosition.top);
+if (!(pinX > 20 && pinX < 90) || !(pinY > 10 && pinY < 70)) {
+  throw new Error(`Unexpected pin position: ${JSON.stringify(pinPosition)}`);
+}
+console.log('image annotation pin: ok');
+await assertViewerCannotAnnotate(documentId, assetId);
+
+await pageA.reload();
+await pageA.locator('.lce-connection--connected').waitFor({timeout: 15000});
+await pageA.locator('img.lce-image').first().waitFor({timeout: 15000});
+await pageA.locator('.lce-image-pin').first().waitFor({timeout: 15000});
+const reloadedPin = await pageA.locator('.lce-image-pin').first().evaluate(
+  (element) => ({left: element.style.left, top: element.style.top}),
+);
+if (
+  Number.parseFloat(reloadedPin.left) !== pinX ||
+  Number.parseFloat(reloadedPin.top) !== pinY
+) {
+  throw new Error(
+    `Pin moved after reload: before=${JSON.stringify(pinPosition)} after=${JSON.stringify(reloadedPin)}`,
+  );
+}
+console.log('image annotation persists at the same relative position: ok');
+pageA.off('request', recordAssetGet);
 
 await pageA.getByRole('button', {name: 'History'}).click();
 const historyPanel = pageA.locator('.history-panel');

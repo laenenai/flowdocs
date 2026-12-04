@@ -11,11 +11,23 @@ import {
 } from 'lexical';
 import {
   useEffect,
+  useLayoutEffect,
+  useRef,
   useState,
   type JSX,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import {useAssets} from './AssetsContext';
+import {ImageLightbox} from './ImageLightbox';
+import {
+  imageThreadsForAsset,
+  useImageAnnotations,
+} from './ImageAnnotationsContext';
+import type {AssetVariantName} from './types';
+import type {ImageCommentThread} from '../comments/types';
+
+/** Rendered widths at or below this use the smaller `thumb` rendition. */
+export const IMAGE_THUMB_MAX_WIDTH = 480;
 
 /** The JSON stored in a collaborative document for an encrypted image. */
 export type SerializedImageNode = Spread<
@@ -55,6 +67,12 @@ type AssetImageProps = {
   nodeKey: NodeKey;
 };
 
+/** Accessible name for an image pin; falls back to the quote when body empty. */
+export function imagePinLabel(thread: ImageCommentThread): string {
+  const detail = thread.body.trim() || thread.quote.trim() || 'Image annotation';
+  return `Comment by ${thread.author.name}: ${detail}`;
+}
+
 /**
  * Fetches one asset through the host adapter and keeps exactly one object URL
  * alive for the lifetime of the node. Aborts in-flight fetches and revokes the
@@ -68,33 +86,111 @@ export function AssetImage({
   nodeKey,
 }: AssetImageProps): JSX.Element {
   const assets = useAssets();
+  const {
+    activeThreadId,
+    annotate,
+    canAnnotate,
+    openThread,
+    threads,
+  } = useImageAnnotations();
   const [isSelected, setSelected] = useLexicalNodeSelection(nodeKey);
   const [state, setState] = useState<ImageLoadState>(() =>
     assets === null ? {status: 'unavailable'} : {status: 'loading'},
   );
+  const [renderedWidth, setRenderedWidth] = useState<number | null>(null);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const frameRef = useRef<HTMLSpanElement | null>(null);
+
+  // Measure the space the image actually occupies. The declared width is the
+  // intrinsic hint stored in the document; the container caps it. Using the
+  // smaller of the two keeps a large image on `medium` and a genuinely narrow
+  // rendering (for example mobile or a narrow column) on `thumb`.
+  useLayoutEffect(() => {
+    const frame = frameRef.current;
+    if (frame === null) {
+      return;
+    }
+
+    const measure = () => {
+      // Prefer the editor content column over the inline image container: the
+      // container shrink-wraps the loading skeleton, which would otherwise
+      // make a large image look narrow until its bytes arrive.
+      const measuredElement =
+        frame.closest<HTMLElement>('.lce-content') ?? frame.parentElement;
+      const containerWidth =
+        measuredElement?.getBoundingClientRect().width ?? 0;
+      const candidates: number[] = [];
+      if (typeof width === 'number' && Number.isFinite(width) && width > 0) {
+        candidates.push(width);
+      }
+      if (Number.isFinite(containerWidth) && containerWidth > 0) {
+        candidates.push(containerWidth);
+      }
+      const next =
+        candidates.length > 0 ? Math.min(...candidates) : 0;
+      setRenderedWidth((current) => (current === next ? current : next));
+    };
+
+    measure();
+
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => {
+        window.removeEventListener('resize', measure);
+      };
+    }
+
+    const observer = new ResizeObserver(measure);
+    observer.observe(
+      frame.closest<HTMLElement>('.lce-content') ?? frame.parentElement ?? frame,
+    );
+    return () => {
+      observer.disconnect();
+    };
+  }, [width]);
 
   useEffect(() => {
     if (assets === null) {
       setState({status: 'unavailable'});
       return;
     }
+    // Wait for the first measurement so a narrow node never fetches `medium`
+    // and then immediately replaces it with `thumb`.
+    if (renderedWidth === null) {
+      return;
+    }
 
     const controller = new AbortController();
     let objectUrl: string | null = null;
     let cancelled = false;
+    const variant: AssetVariantName =
+      renderedWidth > 0 && renderedWidth <= IMAGE_THUMB_MAX_WIDTH
+        ? 'thumb'
+        : 'medium';
 
     setState({status: 'loading'});
 
-    void assets
-      .fetch(assetId, controller.signal)
-      .then((blob) => {
+    const load = async () => {
+      try {
+        let blob: Blob;
+        try {
+          blob = await assets.fetch(assetId, variant, controller.signal);
+        } catch (error) {
+          // Formats such as GIF and AVIF have no thumb/medium rendition. Only
+          // fall back to the full object after the preferred request fails;
+          // `full` is never requested eagerly.
+          if (controller.signal.aborted) {
+            throw error;
+          }
+          blob = await assets.fetch(assetId, 'full', controller.signal);
+        }
+
         if (cancelled) {
           return;
         }
         objectUrl = URL.createObjectURL(blob);
         setState({status: 'loaded', url: objectUrl});
-      })
-      .catch((error: unknown) => {
+      } catch (error: unknown) {
         if (cancelled || controller.signal.aborted) {
           return;
         }
@@ -105,7 +201,10 @@ export function AssetImage({
               ? error.message
               : 'Could not load image.',
         });
-      });
+      }
+    };
+
+    void load();
 
     return () => {
       cancelled = true;
@@ -114,12 +213,13 @@ export function AssetImage({
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [assets, assetId]);
+  }, [assets, assetId, renderedWidth]);
 
-  const selectNode = (event: ReactMouseEvent<HTMLElement>) => {
+  const openLightbox = (event: ReactMouseEvent<HTMLElement>) => {
     event.preventDefault();
     event.stopPropagation();
     setSelected(true);
+    setLightboxOpen(true);
   };
 
   let content: JSX.Element;
@@ -166,14 +266,64 @@ export function AssetImage({
     );
   }
 
+  // Pins are positioned relative to the displayed image frame, which
+  // shrink-wraps the rendered <img>, so percentage coordinates stay stable
+  // across resizes and reloads.
+  const pins =
+    state.status === 'loaded' ? imageThreadsForAsset(threads, assetId) : [];
+
   return (
-    <span
-      className="lce-image-frame"
-      contentEditable={false}
-      onClick={selectNode}
-    >
-      {content}
-    </span>
+    <>
+      <span
+        className="lce-image-frame"
+        contentEditable={false}
+        onClick={openLightbox}
+        ref={frameRef}
+      >
+        {content}
+        {pins.length > 0 ? (
+          <span className="lce-image-pins">
+            {pins.map((thread) => (
+              <button
+                aria-label={imagePinLabel(thread)}
+                className={`lce-image-pin${
+                  activeThreadId === thread.id
+                    ? ' lce-image-pin--active'
+                    : ''
+                }`}
+                key={thread.id}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  openThread(thread.id);
+                }}
+                onPointerDown={(event) => {
+                  event.stopPropagation();
+                }}
+                style={{
+                  backgroundColor: thread.author.color ?? '#2563eb',
+                  left: `${thread.anchor.x * 100}%`,
+                  top: `${thread.anchor.y * 100}%`,
+                }}
+                title={imagePinLabel(thread)}
+                type="button"
+              >
+                <span aria-hidden="true" />
+              </button>
+            ))}
+          </span>
+        ) : null}
+      </span>
+      {lightboxOpen ? (
+        <ImageLightbox
+          alt={alt}
+          asset={{id: assetId}}
+          canAnnotate={canAnnotate}
+          onAnnotate={annotate}
+          onClose={() => setLightboxOpen(false)}
+        />
+      ) : null}
+    </>
   );
 }
 

@@ -177,12 +177,20 @@ type CommentReply = {
   createdAt: string;
 };
 
+type ImageCommentAnchor = {
+  kind: 'image';
+  assetId: string;
+  x: number; // normalized 0..1
+  y: number; // normalized 0..1
+};
+
 type CommentThread = {
   id: string;
   documentId: string;
   quote: string;
   body: string;
   author: CommentAuthor;
+  anchor: {kind: 'text'} | ImageCommentAnchor;
   resolved: boolean;
   createdAt: string;
   updatedAt: string;
@@ -194,6 +202,30 @@ type CommentThread = {
 it before creating the thread, so the mark and the persisted thread cannot
 drift. Deleting a document cascades to its comment threads and replies.
 
+Image threads omit `quote` and send `{assetId, x, y}` instead; the server
+verifies the asset belongs to the document and that both coordinates are finite
+and within `[0,1]`. Viewers can read pins but receive `403` when creating one.
+
+## Host anchors
+
+Anchors are client-rendered nodes. The server stores only the payload:
+
+```json
+{
+  "type": "host-anchor",
+  "version": 1,
+  "anchorType": "customer",
+  "ref": "alice-johnson",
+  "label": "Alice Johnson",
+  "display": "inline"
+}
+```
+
+`display` is `inline` or `block`. The host `render` component resolves `ref`
+against its own API; the collaboration server never fetches it. Markdown export
+is label-only by default. Set `ANCHOR_EXPORT_REFS=true` to export
+`[label](anchor:<type>:<ref>)` links instead.
+
 ## Assets
 
 Images are validated, metadata-stripped, and encrypted by the server. The
@@ -204,7 +236,7 @@ and display metadata. SVG is not accepted.
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
 | POST | `/api/documents/:id/assets` | raw image bytes (`Content-Type: image/*`) | `201 { asset }` |
-| GET | `/api/documents/:id/assets/:assetId` | – | decrypted image bytes |
+| GET | `/api/documents/:id/assets/:assetId?variant=thumb\|medium\|full` | – | decrypted image bytes (default `full`) |
 | DELETE | `/api/documents/:id/assets/:assetId` | – | `204` |
 
 ```ts
@@ -217,12 +249,23 @@ type AssetSummary = {
   height: number;
   sha256: string;
   createdAt: string;
+  variants: Array<{
+    name: 'thumb' | 'medium' | 'full';
+    mimeType: string;
+    byteSize: number;
+    width: number;
+    height: number;
+    sha256: string;
+  }>;
 };
 ```
 
 Upload requires `write`; read requires `read`. The hard cap defaults to 10 MiB
 (`ASSET_MAX_BYTES`, never above 15 MiB). Oversized bodies return `413`;
-unsupported or malformed images return `415`. `GET` returns `Content-Type`,
+unsupported or malformed images return `415`. JPEG/PNG/WebP uploads produce
+encrypted `thumb` (320 px) and `medium` (960 px) renditions; GIF/AVIF stay
+full-only. Each rendition has its own DEK and ciphertext object. Unknown
+`variant` values return `400`; a missing rendition returns `404`. `GET` returns `Content-Type`,
 `Content-Length`, a quoted SHA-256 `ETag`, `Cache-Control: private`, and
 `X-Content-Type-Options: nosniff`. DELETE crypto-shreds the row first and then
 removes the ciphertext object.

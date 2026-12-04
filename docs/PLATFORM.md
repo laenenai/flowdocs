@@ -38,6 +38,9 @@ Anything not listed is internal.
 | Extension | Contract | Default |
 | --- | --- | --- |
 | Comments | `CommentsAdapter` | Postgres-backed HTTP adapter |
+| Image comments | Normalized image anchor on a comment thread | Pins + lightbox annotate flow |
+| Assets | `AssetsConfig` upload/fetch adapter | Encrypted S3 proxy + responsive variants |
+| Host anchors | `HostAnchorConfig` create/render | Host-owned component; opaque ref in the document |
 | Translation | `TranslationAdapter` | HTTP adapter; mock provider for dev |
 | Auth | `auth.ts` seam (`getRequestUser`, `assertDocumentExists`, Hocuspocus auth) | Header/opaque token, dev fallback |
 | Persistence | Hocuspocus Database extension | Postgres |
@@ -66,6 +69,7 @@ npm test
 npm run build
 npm run smoke:collab
 npm run smoke:history
+npm run smoke:crypto
 npm run smoke:mcp
 npm run e2e
 ```
@@ -82,7 +86,9 @@ Plus:
 
 Not all are in Phase 1, but the platform must leave room for them:
 
-- auth and per-document permissions
+- signed document access and per-document roles (shipped)
+- encryption at rest with OpenBao (shipped)
+- encrypted image assets and annotations (shipped)
 - rate limiting and request size limits
 - structured logs and request ids
 - DB migrations instead of `CREATE TABLE IF NOT EXISTS`

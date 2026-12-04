@@ -1,0 +1,964 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FlowDoc embedding guide</title>
+  <style>
+    :root {
+      --bg: #f7f8fb;
+      --panel: #ffffff;
+      --text: #172033;
+      --muted: #5a6478;
+      --line: #e3e7ef;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --code: #111827;
+      --code-text: #e5e7eb;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --danger: #b91c1c;
+      --danger-soft: #fef2f2;
+      --ok: #047857;
+      --ok-soft: #ecfdf5;
+      --radius: 14px;
+      --shadow: 0 18px 50px rgba(23, 32, 51, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 16px/1.65 "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    code, pre {
+      font-family: "SFMono-Regular", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      font-size: 13.5px;
+    }
+
+    code {
+      background: #eef2f7;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 1px 6px;
+    }
+
+    pre {
+      background: var(--code);
+      color: var(--code-text);
+      border-radius: 12px;
+      padding: 18px 20px;
+      overflow-x: auto;
+      line-height: 1.55;
+      margin: 14px 0 22px;
+    }
+
+    pre code {
+      background: transparent;
+      border: 0;
+      padding: 0;
+      color: inherit;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 270px minmax(0, 1fr);
+      max-width: 1320px;
+      margin: 0 auto;
+      min-height: 100vh;
+    }
+
+    aside {
+      position: sticky;
+      top: 0;
+      align-self: start;
+      height: 100vh;
+      overflow-y: auto;
+      padding: 32px 22px 48px;
+      border-right: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.72);
+      backdrop-filter: blur(12px);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      font-size: 18px;
+      margin-bottom: 6px;
+    }
+
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, #2563eb, #7c3aed);
+      color: white;
+      font-size: 17px;
+    }
+
+    .brand-sub {
+      color: var(--muted);
+      font-size: 12.5px;
+      margin: 0 0 26px;
+    }
+
+    nav a {
+      display: block;
+      color: var(--muted);
+      font-size: 13.5px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      margin: 1px 0;
+    }
+
+    nav a:hover {
+      background: var(--accent-soft);
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    nav .group {
+      color: #8a93a6;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin: 18px 10px 6px;
+    }
+
+    main {
+      padding: 48px 52px 96px;
+      min-width: 0;
+    }
+
+    .eyebrow {
+      color: var(--accent);
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      margin-bottom: 10px;
+    }
+
+    h1 {
+      font-size: clamp(34px, 5vw, 52px);
+      line-height: 1.08;
+      letter-spacing: -0.035em;
+      margin: 0 0 16px;
+      max-width: 800px;
+    }
+
+    .lede {
+      color: var(--muted);
+      font-size: 19px;
+      max-width: 760px;
+      margin: 0 0 28px;
+    }
+
+    .pill-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 32px; }
+
+    .pill {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    section {
+      margin: 56px 0 0;
+      scroll-margin-top: 24px;
+    }
+
+    h2 {
+      font-size: 27px;
+      letter-spacing: -0.02em;
+      margin: 0 0 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    h3 {
+      font-size: 19px;
+      letter-spacing: -0.01em;
+      margin: 30px 0 10px;
+    }
+
+    p { margin: 10px 0 16px; }
+
+    ul, ol { margin: 10px 0 18px; padding-left: 22px; }
+
+    li { margin: 5px 0; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 14px;
+      margin: 18px 0 24px;
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 18px;
+    }
+
+    .card h4 { margin: 0 0 7px; font-size: 15px; }
+    .card p { margin: 0; color: var(--muted); font-size: 14px; }
+
+    .callout {
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin: 18px 0;
+      border: 1px solid;
+      font-size: 14.5px;
+    }
+
+    .callout strong { display: block; margin-bottom: 3px; }
+    .callout.info { background: var(--accent-soft); border-color: #bfdbfe; }
+    .callout.warn { background: var(--warn-soft); border-color: #fde68a; }
+    .callout.danger { background: var(--danger-soft); border-color: #fecaca; }
+    .callout.ok { background: var(--ok-soft); border-color: #a7f3d0; }
+
+    .flow {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 20px;
+      margin: 18px 0 24px;
+      box-shadow: var(--shadow);
+    }
+
+    .flow-row {
+      display: grid;
+      grid-template-columns: 190px 1fr;
+      gap: 12px;
+      padding: 10px 0;
+      border-bottom: 1px dashed var(--line);
+      align-items: start;
+    }
+
+    .flow-row:last-child { border-bottom: 0; }
+    .flow-row b { font-size: 14px; }
+    .flow-row span { color: var(--muted); font-size: 14px; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      overflow: hidden;
+      margin: 16px 0 24px;
+      font-size: 14px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+    }
+
+    th {
+      background: #f8fafc;
+      font-size: 12px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    tr:last-child td { border-bottom: 0; }
+
+    .tag {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 700;
+      border-radius: 999px;
+      padding: 2px 8px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .tag.warn { background: var(--warn-soft); color: var(--warn); }
+    .tag.danger { background: var(--danger-soft); color: var(--danger); }
+    .tag.ok { background: var(--ok-soft); color: var(--ok); }
+
+    .footer {
+      margin-top: 72px;
+      padding-top: 24px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    @media (max-width: 980px) {
+      .layout { grid-template-columns: 1fr; }
+      aside { position: relative; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+      main { padding: 34px 22px 72px; }
+      .flow-row { grid-template-columns: 1fr; gap: 2px; }
+    }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <aside>
+    <div class="brand"><span class="brand-mark">F</span> FlowDoc</div>
+    <p class="brand-sub">Embedding guide · v0.1</p>
+    <nav aria-label="Contents">
+      <div class="group">Start</div>
+      <a href="#overview">Overview</a>
+      <a href="#architecture">Architecture</a>
+      <a href="#install">Install</a>
+      <a href="#quickstart">Quick start</a>
+      <div class="group">Server</div>
+      <a href="#auth">Authentication &amp; roles</a>
+      <a href="#openbao">OpenBao encryption</a>
+      <a href="#s3">S3 / SeaweedFS</a>
+      <a href="#database">Database</a>
+      <div class="group">React</div>
+      <a href="#editor">CollaborativeEditor</a>
+      <a href="#comments">Comments</a>
+      <a href="#images">Images &amp; annotations</a>
+      <a href="#anchors">Host anchors</a>
+      <div class="group">Operate</div>
+      <a href="#anchor-backend">Anchor backend contract</a>
+      <a href="#security">Security checklist</a>
+      <a href="#operations">Operations</a>
+      <a href="#troubleshooting">Troubleshooting</a>
+    </nav>
+  </aside>
+
+  <main>
+    <div class="eyebrow">Embedding guide</div>
+    <h1>Bring encrypted, collaborative documents into your own product.</h1>
+    <p class="lede">
+      FlowDoc is a reusable React editor plus a small collaboration server.
+      Your application owns identity, permissions, anchor data, and the host
+      UI. The document stores only the collaboration state and opaque
+      references; images and host metadata stay in your encrypted backend.
+    </p>
+    <div class="pill-row">
+      <span class="pill">React 19</span>
+      <span class="pill">Lexical 0.54</span>
+      <span class="pill">Hocuspocus / Yjs</span>
+      <span class="pill">Postgres</span>
+      <span class="pill">OpenBao Transit</span>
+      <span class="pill">S3-compatible storage</span>
+    </div>
+
+    <section id="overview">
+      <h2>What you get</h2>
+      <div class="grid">
+        <div class="card">
+          <h4>Real-time editing</h4>
+          <p>Collaborative rich text with presence, cursors, history, comments, tables, and Markdown import/export.</p>
+        </div>
+        <div class="card">
+          <h4>Signed access</h4>
+          <p>Document-scoped JWTs with viewer, commenter, editor, and owner roles enforced in REST and over the WebSocket.</p>
+        </div>
+        <div class="card">
+          <h4>Encryption at rest</h4>
+          <p>Per-document and per-asset DEKs wrapped by OpenBao Transit; AES-256-GCM content encryption.</p>
+        </div>
+        <div class="card">
+          <h4>Host-owned anchors</h4>
+          <p>Inline chips and block cards render your React component. The document stores only an opaque ref and label.</p>
+        </div>
+        <div class="card">
+          <h4>Responsive images</h4>
+          <p>Encrypted thumb, medium, and full renditions, a lightbox, and authenticated blob-URL rendering.</p>
+        </div>
+        <div class="card">
+          <h4>Image annotations</h4>
+          <p>Comment pins at normalized coordinates on an image, with viewer read-only enforcement.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <h2>Architecture</h2>
+      <p>
+        The browser talks to your API for identity and document access, and to
+        the collaboration server for Yjs updates. Host data never passes
+        through the collaboration server.
+      </p>
+      <div class="flow">
+        <div class="flow-row"><b>Browser</b><span>React editor, host anchor components, host API calls, blob URLs.</span></div>
+        <div class="flow-row"><b>Your backend</b><span>Session/JWT minting, anchor resolution, authorization, audit.</span></div>
+        <div class="flow-row"><b>Collaboration API</b><span>Document CRUD, history, comments, translations, asset proxy.</span></div>
+        <div class="flow-row"><b>Hocuspocus</b><span>Yjs WebSocket sync; read-only enforcement for viewers/commenters.</span></div>
+        <div class="flow-row"><b>Postgres</b><span>Ciphertext for documents/history, metadata, comments, asset keys.</span></div>
+        <div class="flow-row"><b>OpenBao</b><span>Transit KEK wraps per-document and per-asset DEKs.</span></div>
+        <div class="flow-row"><b>S3 / SeaweedFS</b><span>Ciphertext-only image objects; no presigned URLs.</span></div>
+      </div>
+    </section>
+
+    <section id="install">
+      <h2>Install</h2>
+      <p>The workspace is an npm monorepo. In your own app, consume the React package and deploy the server package alongside your API.</p>
+<pre><code>npm install @lexical-collab/react
+# Server: deploy packages/server or run it as a separate service.
+</code></pre>
+      <div class="callout info">
+        <strong>Package boundaries</strong>
+        <code>@lexical-collab/react</code> is the editor. <code>@lexical-collab/server</code>
+        is the collaboration/API service. <code>@lexical-collab/mcp</code> is an
+        optional agent interface. Your app owns the anchor backend and the
+        user-facing document page.
+      </div>
+    </section>
+
+    <section id="quickstart">
+      <h2>Quick start</h2>
+      <p>Start Postgres, the API, and the web app from the repository:</p>
+<pre><code>npm install
+npm run db:up
+npm run dev
+</code></pre>
+      <p>
+        The sandbox runs on <code>http://localhost:5173</code> with the API on
+        <code>:3000</code> and Hocuspocus on <code>:1234</code>. For a
+        production-like run with real OpenBao and SeaweedFS:
+      </p>
+<pre><code>npm run e2e
+# or bring up the isolated infrastructure only:
+npm run e2e:infra:up
+</code></pre>
+    </section>
+
+    <section id="auth">
+      <h2>Authentication &amp; roles</h2>
+      <p>
+        Your backend mints a short-lived JWT scoped to one document and one
+        role. The collaboration server verifies the signature against your
+        JWKS or public key.
+      </p>
+<pre><code>{
+  "iss": "https://your-app.example",
+  "aud": "lexical-collab",
+  "sub": "user_123",
+  "name": "Ada Lovelace",
+  "color": "#2563eb",
+  "doc": "2e9fd023-7bee-4270-a2b2-18d630b7b041",
+  "role": "editor",
+  "exp": 1760000300
+}
+</code></pre>
+      <table>
+        <thead><tr><th>Capability</th><th>Viewer</th><th>Commenter</th><th>Editor</th><th>Owner</th></tr></thead>
+        <tbody>
+          <tr><td>Read document, history, images</td><td>yes</td><td>yes</td><td>yes</td><td>yes</td></tr>
+          <tr><td>Create/reply/resolve comments &amp; image pins</td><td>no</td><td>yes</td><td>yes</td><td>yes</td></tr>
+          <tr><td>Edit document, upload/delete images</td><td>no</td><td>no</td><td>yes</td><td>yes</td></tr>
+          <tr><td>Rename/delete document</td><td>no</td><td>no</td><td>no</td><td>yes</td></tr>
+        </tbody>
+      </table>
+      <p>Server configuration:</p>
+<pre><code>AUTH_MODE=jwt
+AUTH_ISSUER=https://your-app.example
+AUTH_AUDIENCE=lexical-collab
+AUTH_JWKS_URL=https://your-app.example/.well-known/jwks.json
+# or AUTH_PUBLIC_KEY_FILE=/run/secrets/lexical-public.pem
+AUTH_SERVICE_TOKEN=&lt;long-random-service-token&gt;
+# Set true only if collection create/list is handled elsewhere.
+AUTH_DISABLE_COLLECTION_ROUTES=false
+</code></pre>
+      <div class="callout warn">
+        <strong>Never ship dev auth</strong>
+        <code>AUTH_MODE=dev</code> grants unauthenticated owner access and is
+        refused when <code>NODE_ENV=production</code>. It exists only for the
+        sandbox.
+      </div>
+    </section>
+
+    <section id="openbao">
+      <h2>OpenBao encryption</h2>
+      <p>
+        FlowDoc uses envelope encryption. OpenBao Transit wraps a random
+        256-bit DEK per document and per image object. Postgres stores only the
+        wrapped key and key version; AES-256-GCM ciphertext lives beside it.
+      </p>
+      <h3>OpenBao setup</h3>
+<pre><code>bao secrets enable transit
+bao write -f transit/keys/lexical-documents
+
+# policy.hcl
+path "transit/encrypt/lexical-documents" { capabilities = ["update"] }
+path "transit/decrypt/lexical-documents" { capabilities = ["update"] }
+path "transit/keys/lexical-documents"    { capabilities = ["read"] }
+</code></pre>
+      <p>
+        Outside Kubernetes, run the OpenBao Agent with AppRole and point the
+        server at the token file. The agent renews the token; the app never
+        stores a long-lived secret.
+      </p>
+<pre><code>auto_auth {
+  method "approle" {
+    config = {
+      role_id_file_path   = "/etc/openbao/role_id"
+      secret_id_file_path = "/etc/openbao/secret_id"
+    }
+  }
+  sink "file" {
+    config = { path = "/run/openbao/token" }
+  }
+}
+</code></pre>
+<pre><code>ENCRYPTION_PROVIDER=openbao
+OPENBAO_ADDR=https://openbao.internal:8200
+OPENBAO_TOKEN_FILE=/run/openbao/token
+OPENBAO_TRANSIT_MOUNT=transit
+OPENBAO_DOCUMENT_KEY=lexical-documents
+OPENBAO_TIMEOUT_MS=5000
+OPENBAO_CA_FILE=/etc/openbao/ca.pem
+</code></pre>
+      <div class="callout danger">
+        <strong>Plaintext transport is refused</strong>
+        <code>OPENBAO_ALLOW_HTTP=true</code> exists only for isolated
+        non-production tests. Production rejects it at startup because the
+        token and wrapped DEKs would be exposed on the wire.
+      </div>
+      <h3>Legacy migration</h3>
+      <p>
+        Existing plaintext rows have <code>encryption IS NULL</code>. Production
+        reads are strict and fail with a migration instruction rather than
+        returning plaintext. Take a backup, deploy the new schema, then run:
+      </p>
+<pre><code>npm run migrate:encryption
+</code></pre>
+      <p>
+        The script is idempotent and encrypts only rows that still lack
+        encryption metadata. Keep
+        <code>ENCRYPTION_ALLOW_LEGACY_PLAINTEXT=false</code> afterwards.
+      </p>
+    </section>
+
+    <section id="s3">
+      <h2>S3 / SeaweedFS</h2>
+      <p>
+        Image bytes are encrypted by the API before upload. The bucket is
+        private and never contains plaintext. No presigned URLs are issued
+        because the browser would only receive ciphertext.
+      </p>
+<pre><code>STORAGE_PROVIDER=s3
+S3_ENDPOINT=https://s3.your-infra.example
+S3_REGION=us-east-1
+S3_BUCKET=flowdoc-assets
+S3_ACCESS_KEY_ID=&lt;key&gt;
+S3_SECRET_ACCESS_KEY=&lt;secret&gt;
+S3_FORCE_PATH_STYLE=true
+S3_AUTO_CREATE_BUCKET=false
+
+ASSET_MAX_BYTES=10485760
+ASSET_MAX_PIXELS=40000000
+</code></pre>
+      <p>
+        The repository's e2e stack uses SeaweedFS on port <code>8333</code> with
+        path-style addressing. Provision the bucket and a least-privilege key
+        in production; <code>S3_AUTO_CREATE_BUCKET</code> is for tests.
+      </p>
+      <table>
+        <thead><tr><th>Variant</th><th>Long edge</th><th>When</th></tr></thead>
+        <tbody>
+          <tr><td><code>thumb</code></td><td>320 px</td><td>JPEG, PNG, WebP</td></tr>
+          <tr><td><code>medium</code></td><td>960 px</td><td>JPEG, PNG, WebP</td></tr>
+          <tr><td><code>full</code></td><td>processed original</td><td>All allowed formats</td></tr>
+        </tbody>
+      </table>
+      <p>
+        GIF and AVIF stay full-only in this release. SVG is intentionally
+        excluded because it is active XML and can execute script.
+      </p>
+    </section>
+
+    <section id="database">
+      <h2>Database</h2>
+      <p>
+        The server creates its schema idempotently at boot. The important
+        tables are:
+      </p>
+      <table>
+        <thead><tr><th>Table</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td><code>documents</code></td><td>Document state ciphertext, nonce, tag, encryption scheme.</td></tr>
+          <tr><td><code>document_keys</code></td><td>Wrapped document DEK, key version, provider.</td></tr>
+          <tr><td><code>document_versions</code></td><td>Encrypted history snapshots.</td></tr>
+          <tr><td><code>document_assets</code></td><td>Logical image + full encrypted object metadata.</td></tr>
+          <tr><td><code>document_asset_variants</code></td><td>Encrypted thumb/medium objects, each with its own DEK.</td></tr>
+          <tr><td><code>comment_threads</code></td><td>Thread body, author, text/image anchor, resolved state.</td></tr>
+          <tr><td><code>document_translations</code></td><td>Cached read-only translation projection.</td></tr>
+        </tbody>
+      </table>
+      <p>Connection:</p>
+<pre><code>DATABASE_URL=postgres://flowdoc:&lt;password&gt;@db:5432/flowdoc
+</code></pre>
+    </section>
+
+    <section id="editor">
+      <h2>CollaborativeEditor</h2>
+      <p>Render the editor with a document-scoped access token:</p>
+<pre><code>import {CollaborativeEditor} from '@lexical-collab/react';
+import '@lexical-collab/react/styles.css';
+
+export function DocumentScreen({documentId, token, user}) {
+  return (
+    &lt;CollaborativeEditor
+      accessToken={token}
+      collabUrl="wss://collab.your-app.example"
+      documentId={documentId}
+      user={{id: user.id, name: user.name, color: user.color}}
+      placeholder="Start writing…"
+      onDocumentChange={() =&gt; refreshDerivedData()}
+    /&gt;
+  );
+}
+</code></pre>
+      <table>
+        <thead><tr><th>Prop</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td><code>documentId</code></td><td>Hocuspocus room and API document id.</td></tr>
+          <tr><td><code>collabUrl</code></td><td>WebSocket URL of the Hocuspocus server.</td></tr>
+          <tr><td><code>user</code></td><td>Presence identity; the server still uses JWT claims for attribution.</td></tr>
+          <tr><td><code>accessToken</code></td><td>Signed document JWT. Required in JWT mode.</td></tr>
+          <tr><td><code>comments</code></td><td>Comments adapter and author; enables text and image comments.</td></tr>
+          <tr><td><code>assets</code></td><td>Image upload/fetch adapter; enables insert image.</td></tr>
+          <tr><td><code>anchors</code></td><td>Host anchor create/render integration.</td></tr>
+          <tr><td><code>readOnly</code></td><td>Hides anchor/image insert actions and passes <code>readOnly</code> to host anchor renderers. Defaults to false; the server still enforces roles.</td></tr>
+          <tr><td><code>showBlockGutter</code></td><td>Notion-style block controls. Defaults to true.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="comments">
+      <h2>Comments</h2>
+      <p>
+        The editor stores only a mark id for text comments. Bodies, authors,
+        replies, and resolved state live in your backend. Implement the
+        adapter against your API:
+      </p>
+<pre><code>import {createHttpCommentsAdapter} from '@lexical-collab/react';
+
+const comments = {
+  adapter: createHttpCommentsAdapter({
+    baseUrl: 'https://api.your-app.example',
+    headers: {Authorization: `Bearer ${token}`},
+  }),
+  author: {id: user.id, name: user.name, color: user.color},
+  canComment: role !== 'viewer',
+  pollIntervalMs: 15000,
+};
+
+&lt;CollaborativeEditor comments={comments} ... /&gt;
+</code></pre>
+      <p><code>canComment: false</code> keeps existing threads and text marks visible
+        but hides the text Add comment flow, inline composer, reply, resolve,
+        and delete actions. The API still enforces the caller&rsquo;s role.</p>
+      <p>The server endpoints are:</p>
+      <table>
+        <thead><tr><th>Method</th><th>Path</th><th>Capability</th></tr></thead>
+        <tbody>
+          <tr><td>GET</td><td><code>/api/documents/:id/comments</code></td><td>read</td></tr>
+          <tr><td>POST</td><td><code>/api/documents/:id/comments</code></td><td>comment</td></tr>
+          <tr><td>POST</td><td><code>/api/documents/:id/comments/:threadId/replies</code></td><td>comment</td></tr>
+          <tr><td>PATCH</td><td><code>/api/documents/:id/comments/:threadId</code></td><td>comment</td></tr>
+          <tr><td>DELETE</td><td><code>/api/documents/:id/comments/:threadId</code></td><td>comment</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="images">
+      <h2>Images &amp; annotations</h2>
+      <p>
+        Supply an asset adapter. Uploads go through your authenticated API and
+        reads return decrypted blobs; the editor creates and revokes object
+        URLs for you.
+      </p>
+<pre><code>const assets = {
+  maxBytes: 10 * 1024 * 1024,
+  upload: async (file) =&gt; {
+    const response = await fetch(
+      `/api/documents/${documentId}/assets`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': file.type,
+        },
+        body: file,
+      },
+    );
+    if (!response.ok) throw new Error(await response.text());
+    return (await response.json()).asset;
+  },
+  fetch: async (assetId, variant, signal) =&gt; {
+    const response = await fetch(
+      `/api/documents/${documentId}/assets/${assetId}?variant=${variant}`,
+      {headers: {Authorization: `Bearer ${token}`}, signal},
+    );
+    if (!response.ok) throw new Error(await response.text());
+    return response.blob();
+  },
+};
+
+&lt;CollaborativeEditor assets={assets} comments={comments} ... /&gt;
+</code></pre>
+      <h3>Image annotations</h3>
+      <p>
+        When comments are enabled, the lightbox offers an
+        <strong>Annotate image</strong> action. A pin is stored as an image
+        anchor on the comment thread:
+      </p>
+<pre><code>POST /api/documents/:id/comments
+{
+  "body": "The logo is misaligned here.",
+  "assetId": "b8d0…",
+  "x": 0.62,
+  "y": 0.30
+}
+</code></pre>
+      <p>
+        Coordinates are normalized to <code>[0,1]</code> against the image, so
+        pins survive responsive resizing and reloads. Viewers see pins but the
+        server rejects their writes.
+      </p>
+      <div class="callout info">
+        <strong>Upload limits</strong>
+        The server re-encodes every image with sharp, strips EXIF/GPS metadata,
+        validates the real format, caps pixels, and then encrypts. The browser
+        limit is advisory; the server is authoritative.
+      </div>
+    </section>
+
+    <section id="anchors">
+      <h2>Host anchors</h2>
+      <p>
+        An anchor is an inline chip or block card that renders your React
+        component. The document stores only four fields:
+      </p>
+<pre><code>{
+  "type": "host-anchor",
+  "version": 1,
+  "anchorType": "customer",
+  "ref": "alice-johnson",
+  "label": "Alice Johnson",
+  "display": "inline" // or "block"
+}
+</code></pre>
+      <p>Provide the create flow and renderer to the editor:</p>
+<pre><code>import type {HostAnchorConfig} from '@lexical-collab/react';
+
+const anchors: HostAnchorConfig = {
+  allowedTypes: ['customer', 'project', 'ticket'],
+  maxRefLength: 512,
+  maxLabelLength: 300,
+  create: async ({defaultDisplay}) =&gt; {
+    const picked = await openYourPicker({defaultDisplay});
+    if (!picked) return null;
+    return {
+      anchorType: picked.type,
+      ref: picked.id,
+      label: picked.title,
+      display: picked.display,
+    };
+  },
+  render: ({anchor, readOnly, update, remove}) =&gt; (
+    &lt;YourAnchor
+      anchor={anchor}
+      readOnly={readOnly}
+      onUpdate={update}
+      onRemove={remove}
+    /&gt;
+  ),
+};
+
+&lt;CollaborativeEditor anchors={anchors} ... /&gt;
+</code></pre>
+      <p>
+        The renderer receives the stored payload, not the resolved object. It
+        should fetch from your API with your session, show loading/error/taken
+        states, and never fetch an arbitrary URL from <code>ref</code>.
+      </p>
+      <div class="callout warn">
+        <strong>Refs are untrusted</strong>
+        Validate the anchor type against an allowlist, cap the ref length,
+        reject control characters, and map the type to a known backend
+        endpoint. Do not store tokens, signed URLs, or personal data in the
+        ref.
+      </div>
+      <h3>Markdown behavior</h3>
+      <p>
+        Markdown export is <strong>label-only</strong> by default so internal
+        references do not leak into downloaded files. Set
+        <code>ANCHOR_EXPORT_REFS=true</code> on the server if you need
+        round-trippable <code>[label](anchor:type:ref)</code> links.
+      </p>
+    </section>
+
+    <section id="anchor-backend">
+      <h2>Anchor backend contract</h2>
+      <p>
+        The editor never calls this API. Your renderer does, using the end
+        user&rsquo;s own session and permissions. A typical contract:
+      </p>
+<pre><code>GET /api/anchors/:type/:ref
+Authorization: Bearer &lt;user session&gt;
+
+200 {
+  "title": "Alice Johnson",
+  "subtitle": "Acme GmbH",
+  "href": "https://crm.your-app.example/customers/alice-johnson",
+  "icon": "user"
+}
+
+401/403  // the user may see the document but not this record
+404      // deleted or unknown
+</code></pre>
+      <p>Example Express handler:</p>
+<pre><code>app.get('/api/anchors/:type/:ref', async (req, res) =&gt; {
+  const {type, ref} = req.params;
+  if (!['customer', 'project', 'ticket'].includes(type)) {
+    return res.status(400).json({error: 'Unknown anchor type'});
+  }
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(ref)) {
+    return res.status(400).json({error: 'Invalid ref'});
+  }
+
+  const record = await loadAnchorForUser({
+    type,
+    ref,
+    userId: req.session.userId,
+  });
+  if (!record) return res.status(404).json({error: 'Not found'});
+
+  res.json({
+    title: record.title,
+    subtitle: record.subtitle,
+    href: record.href,
+    icon: record.icon,
+  });
+});
+</code></pre>
+      <p>
+        Keep the authorization check on this endpoint. Document access and
+        referenced-object access are separate decisions. If the user loses
+        access to the CRM record, the anchor should render a safe
+        &ldquo;no access&rdquo; state while the document remains readable.
+      </p>
+      <h3>Suggested audit table</h3>
+<pre><code>CREATE TABLE anchor_references (
+  document_id  text NOT NULL,
+  anchor_type  text NOT NULL,
+  ref          text NOT NULL,
+  created_by   text NOT NULL,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (document_id, anchor_type, ref)
+);
+</code></pre>
+      <p>
+        This is optional, but it lets you audit which documents reference a
+        record and answer &ldquo;where is this customer mentioned?&rdquo;
+        without reading document contents.
+      </p>
+    </section>
+
+    <section id="security">
+      <h2>Security checklist</h2>
+      <ul>
+        <li><span class="tag danger">Required</span> Run <code>NODE_ENV=production</code>, <code>AUTH_MODE=jwt</code>, <code>ENCRYPTION_PROVIDER=openbao</code>, and <code>STORAGE_PROVIDER=s3</code>.</li>
+        <li><span class="tag danger">Required</span> Require HTTPS for OpenBao and terminate TLS in front of the API and WebSocket.</li>
+        <li><span class="tag danger">Required</span> Verify JWT signature, issuer, audience, expiry, document id, and role. Never trust <code>X-Actor-*</code> headers in JWT mode.</li>
+        <li><span class="tag danger">Required</span> Enforce roles in the API and Hocuspocus, not just the UI. Viewers and commenters are read-only over the socket.</li>
+        <li><span class="tag danger">Required</span> Keep the S3 bucket private. Never issue presigned URLs or store plaintext image bytes.</li>
+        <li><span class="tag warn">Important</span> Strip EXIF/GPS, validate the real image format, and reject decompression bombs. SVG is excluded.</li>
+        <li><span class="tag warn">Important</span> Treat anchor refs as untrusted. Allowlist types, cap lengths, and never fetch arbitrary URLs from the editor.</li>
+        <li><span class="tag warn">Important</span> Keep Markdown refs disabled unless the export target is trusted; <code>ANCHOR_EXPORT_REFS=false</code> by default.</li>
+        <li><span class="tag warn">Important</span> Use AppRole + OpenBao Agent, cloud IAM, or short-lived tokens. Never bake a long-lived OpenBao token into an image.</li>
+        <li><span class="tag ok">Recommended</span> Audit asset reads, anchor resolutions, and role changes. Add rate limits and a virus scanner for hostile uploads.</li>
+        <li><span class="tag ok">Recommended</span> Back up Postgres and test OpenBao key rotation and crypto-shred runbooks.</li>
+      </ul>
+    </section>
+
+    <section id="operations">
+      <h2>Operations</h2>
+      <h3>Key rotation</h3>
+      <p>
+        Rotate the OpenBao Transit key and re-wrap DEKs with the new key
+        version. Content ciphertext stays unchanged. Keep the old key version
+        available until every wrapped DEK has been re-wrapped.
+      </p>
+      <h3>Delete and crypto-shred</h3>
+      <p>
+        Deleting an asset marks its metadata deleted, nulls the wrapped DEK,
+        and then best-effort deletes the ciphertext object. A stolen bucket
+        backup is useless once the DEK is gone. Garbage-collect orphaned
+        objects separately if the storage delete fails.
+      </p>
+      <h3>History</h3>
+      <p>
+        History snapshots contain ciphertext and opaque refs, not host data.
+        Restoring an old version restores the refs; the host decides whether
+        the referenced object still exists or is still visible.
+      </p>
+      <h3>Health checks</h3>
+      <p>
+        Use <code>GET /api/health</code> for the API and a WebSocket-aware
+        probe for Hocuspocus. The e2e runner also waits for Postgres, OpenBao,
+        and SeaweedFS health checks before starting the app.
+      </p>
+      <h3>Backups</h3>
+      <p>
+        Back up Postgres and OpenBao&rsquo;s key material together; ciphertext
+        without the KEK is unrecoverable by design. Test a restore into an
+        isolated environment before relying on it.
+      </p>
+    </section>
+
+    <section id="troubleshooting">
+      <h2>Troubleshooting</h2>
+      <table>
+        <thead><tr><th>Symptom</th><th>Likely cause</th></tr></thead>
+        <tbody>
+          <tr><td>401 on every document route</td><td>Missing/expired JWT, wrong audience/issuer, or the token&rsquo;s <code>doc</code> does not match the requested document.</td></tr>
+          <tr><td>Editor connects but is read-only</td><td>The token role is viewer/commenter. Check the role claim and the capability matrix.</td></tr>
+          <tr><td><code>Plaintext document rejected</code></td><td>Legacy rows remain. Run <code>npm run migrate:encryption</code>; do not enable the legacy flag in production.</td></tr>
+          <tr><td>OpenBao startup failure</td><td>Missing token file, wrong key name, plaintext <code>http://</code> in production, or transit not enabled.</td></tr>
+          <tr><td>Images upload but do not render</td><td>The asset adapter is missing, the token lacks read access, or the API cannot reach the S3 bucket.</td></tr>
+          <tr><td>Anchor shows only its label</td><td>No <code>anchors.render</code> was supplied, the renderer threw, or the host backend returned an error.</td></tr>
+          <tr><td>Pins are missing after reload</td><td>The comments adapter did not return <code>anchor</code>, or the asset id changed on re-upload.</td></tr>
+        </tbody>
+      </table>
+      <div class="callout ok">
+        <strong>Run the real-service suite</strong>
+        <code>npm run e2e</code> exercises two browsers, OpenBao document
+        encryption, encrypted image variants in SeaweedFS, the asset proxy,
+        host anchors, image annotations, and role enforcement.
+      </div>
+    </section>
+
+    <div class="footer">
+      FlowDoc embedding guide. Update the security section before changing
+      deployment defaults. The reference implementation lives in
+      <code>docs/SECURITY.md</code>, <code>docs/API.md</code>, and the
+      <code>docs/superpowers/specs</code> directory.
+    </div>
+  </main>
+</div>
+</body>
+</html>

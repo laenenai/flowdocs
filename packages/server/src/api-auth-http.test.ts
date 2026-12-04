@@ -6,7 +6,11 @@ import path from 'node:path';
 import {exportSPKI, generateKeyPair, SignJWT} from 'jose';
 import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 
-import {AssetTooLargeError, UnsupportedImageError} from './assets.js';
+import {
+  AssetNotFoundError,
+  AssetTooLargeError,
+  UnsupportedImageError,
+} from './assets.js';
 
 const mocks = vi.hoisted(() => {
   const document = (id: string) => ({
@@ -20,9 +24,15 @@ const mocks = vi.hoisted(() => {
     addCommentReply: vi.fn(),
     assertStorageConfigured: vi.fn(async () => undefined),
     createCommentThread: vi.fn(async (documentId, input) => ({
-      ...input,
-      createdAt: '2026-01-01T00:00:00.000Z',
+      id: input.id,
       documentId,
+      quote: input.quote,
+      body: input.body,
+      author: input.author,
+      anchor: input.assetId
+        ? {kind: 'image', assetId: input.assetId, x: input.x, y: input.y}
+        : {kind: 'text'},
+      createdAt: '2026-01-01T00:00:00.000Z',
       replies: [],
       resolved: false,
       updatedAt: '2026-01-01T00:00:00.000Z',
@@ -36,6 +46,12 @@ const mocks = vi.hoisted(() => {
     document,
     documentExists: vi.fn(async () => true),
     exportDocumentMarkdown: vi.fn(async () => ''),
+    getAsset: vi.fn(async (documentId: string, assetId: string) =>
+      documentId === '11111111-1111-4111-8111-111111111111' &&
+      assetId === '33333333-3333-4333-8333-333333333333'
+        ? {documentId, id: assetId}
+        : null,
+    ),
     getDocument: vi.fn(async (id: string) => document(id)),
     getDocumentState: vi.fn(async () => null),
     getTranslation: vi.fn(async () => null),
@@ -43,28 +59,44 @@ const mocks = vi.hoisted(() => {
     importDocumentMarkdown: vi.fn(async () => undefined),
     insertBlocks: vi.fn(async () => ({blockIds: [], inserted: 0})),
     listBlocks: vi.fn(async () => []),
-    listCommentThreads: vi.fn(async () => []),
+    listCommentThreads: vi.fn(async (): Promise<unknown[]> => []),
     listDocuments: vi.fn(async () => []),
     listTranslations: vi.fn(async () => []),
     listVersions: vi.fn(async () => []),
     markdownFromYState: vi.fn(() => ''),
     pool: {query: vi.fn(async () => ({rowCount: 0, rows: []}))},
-    readAsset: vi.fn(async (documentId: string, assetId: string) => ({
-      asset: {
+    readAsset: vi.fn(
+      async (
+        documentId: string,
+        assetId: string,
+        variant: 'thumb' | 'medium' | 'full' = 'full',
+      ) => ({
+        asset: {
+          byteSize: 3,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          documentId,
+          height: 1,
+          id: assetId,
+          mimeType: 'image/png',
+          sha256: 'a'.repeat(64),
+          variants: [
+            {
+              byteSize: 3,
+              height: 1,
+              mimeType: 'image/png',
+              name: 'full',
+              sha256: 'a'.repeat(64),
+              width: 1,
+            },
+          ],
+          width: 1,
+        },
         byteSize: 3,
-        createdAt: '2026-01-01T00:00:00.000Z',
-        documentId,
-        height: 1,
-        id: assetId,
+        bytes: Buffer.from(variant === 'full' ? 'png' : variant),
         mimeType: 'image/png',
         sha256: 'a'.repeat(64),
-        width: 1,
-      },
-      byteSize: 3,
-      bytes: Buffer.from('png'),
-      mimeType: 'image/png',
-      sha256: 'a'.repeat(64),
-    })),
+      }),
+    ),
     readBlockMarkdown: vi.fn(async () => ''),
     readStateAsJSON: vi.fn(() => ({root: {}})),
     renameDocument: vi.fn(async (id: string, title: string) => ({
@@ -84,6 +116,16 @@ const mocks = vi.hoisted(() => {
       id: '33333333-3333-4333-8333-333333333333',
       mimeType: 'image/png',
       sha256: 'a'.repeat(64),
+      variants: [
+        {
+          byteSize: 3,
+          height: 1,
+          mimeType: 'image/png',
+          name: 'full',
+          sha256: 'a'.repeat(64),
+          width: 1,
+        },
+      ],
       width: 1,
     })),
   };
@@ -97,6 +139,10 @@ vi.mock('./assets.js', () => ({
   deleteAsset: mocks.deleteAsset,
   readAsset: mocks.readAsset,
   uploadAsset: mocks.uploadAsset,
+}));
+
+vi.mock('./assets-db.js', () => ({
+  getAsset: mocks.getAsset,
 }));
 
 vi.mock('./db.js', () => ({
@@ -155,6 +201,8 @@ const ISSUER = 'https://app.example.test';
 const AUDIENCE = 'lexical-collab';
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_DOCUMENT_ID = '22222222-2222-4222-8222-222222222222';
+const ASSET_ID = '33333333-3333-4333-8333-333333333333';
+const OTHER_ASSET_ID = '44444444-4444-4444-8444-444444444444';
 const SERVICE_TOKEN = 'test-service-token';
 
 let api: typeof import('./api.js');
@@ -238,6 +286,20 @@ function request(
 
 function bearer(value: string): Record<string, string> {
   return {authorization: `Bearer ${value}`};
+}
+
+async function postComment(
+  role: 'viewer' | 'commenter' | 'editor' | 'owner',
+  body: Record<string, unknown>,
+): Promise<Response> {
+  return request(`/api/documents/${DOCUMENT_ID}/comments`, {
+    body: JSON.stringify(body),
+    headers: {
+      ...bearer(await token(role)),
+      'content-type': 'application/json',
+    },
+    method: 'POST',
+  });
 }
 
 describe('real HTTP auth boundaries', () => {
@@ -342,6 +404,163 @@ describe('real HTTP auth boundaries', () => {
     );
   });
 
+  it('creates an image-anchored thread for a commenter', async () => {
+    mocks.createCommentThread.mockClear();
+
+    const response = await postComment('commenter', {
+      assetId: ASSET_ID,
+      body: 'Pin here',
+      id: 'img-thread',
+      x: 0.25,
+      y: 0.75,
+    });
+
+    expect(response.status).toBe(201);
+    expect((await response.json()).thread.anchor).toEqual({
+      assetId: ASSET_ID,
+      kind: 'image',
+      x: 0.25,
+      y: 0.75,
+    });
+    expect(mocks.createCommentThread).toHaveBeenCalledWith(
+      DOCUMENT_ID,
+      expect.objectContaining({
+        assetId: ASSET_ID,
+        quote: '',
+        x: 0.25,
+        y: 0.75,
+      }),
+    );
+  });
+
+  it('returns image anchors when listing threads', async () => {
+    mocks.listCommentThreads.mockResolvedValueOnce([
+      {
+        anchor: {assetId: ASSET_ID, kind: 'image', x: 0.1, y: 0.9},
+        author: {id: 'user_123', name: 'Ada Lovelace'},
+        body: 'Pin',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        documentId: DOCUMENT_ID,
+        id: 'listed-image',
+        quote: '',
+        replies: [],
+        resolved: false,
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+
+    const response = await request(`/api/documents/${DOCUMENT_ID}/comments`, {
+      headers: bearer(await token('viewer')),
+    });
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).threads[0].anchor).toEqual({
+      assetId: ASSET_ID,
+      kind: 'image',
+      x: 0.1,
+      y: 0.9,
+    });
+  });
+
+  it('keeps legacy text threads working without image fields', async () => {
+    mocks.createCommentThread.mockClear();
+
+    const response = await postComment('commenter', {
+      body: 'hello',
+      id: 'text-thread',
+      quote: 'hello',
+    });
+
+    expect(response.status).toBe(201);
+    expect((await response.json()).thread.anchor).toEqual({kind: 'text'});
+    expect(mocks.createCommentThread).toHaveBeenCalledWith(
+      DOCUMENT_ID,
+      expect.objectContaining({quote: 'hello'}),
+    );
+    expect(mocks.createCommentThread.mock.calls[0]?.[1]).not.toHaveProperty(
+      'assetId',
+    );
+  });
+
+  it.each([
+    [
+      'x above 1',
+      {assetId: ASSET_ID, x: 1.1, y: 0.5},
+    ],
+    [
+      'y below 0',
+      {assetId: ASSET_ID, x: 0.5, y: -0.1},
+    ],
+    [
+      'non-numeric x',
+      {assetId: ASSET_ID, x: '0.5', y: 0.5},
+    ],
+    [
+      'null y',
+      {assetId: ASSET_ID, x: 0.5, y: null},
+    ],
+    [
+      'missing y',
+      {assetId: ASSET_ID, x: 0.5},
+    ],
+    [
+      'coordinates without an asset',
+      {x: 0.5, y: 0.5},
+    ],
+    [
+      'non-uuid asset',
+      {assetId: 'not-a-uuid', x: 0.5, y: 0.5},
+    ],
+  ] as const)('rejects invalid image anchors: %s', async (_name, anchor) => {
+    mocks.createCommentThread.mockClear();
+
+    const response = await postComment('commenter', {
+      body: 'bad anchor',
+      id: 'bad-anchor',
+      ...anchor,
+    });
+
+    expect(response.status).toBe(400);
+    expect(mocks.createCommentThread).not.toHaveBeenCalled();
+  });
+
+  it('rejects an asset from another document with 404', async () => {
+    mocks.createCommentThread.mockClear();
+    mocks.getAsset.mockClear();
+
+    const response = await postComment('commenter', {
+      assetId: OTHER_ASSET_ID,
+      body: 'cross-document',
+      id: 'cross-doc',
+      x: 0.5,
+      y: 0.5,
+    });
+
+    expect(response.status).toBe(404);
+    expect(mocks.getAsset).toHaveBeenCalledWith(
+      DOCUMENT_ID,
+      OTHER_ASSET_ID,
+    );
+    expect(mocks.createCommentThread).not.toHaveBeenCalled();
+  });
+
+  it('forbids viewers from creating image annotations', async () => {
+    mocks.createCommentThread.mockClear();
+    mocks.getAsset.mockClear();
+
+    const response = await postComment('viewer', {
+      assetId: ASSET_ID,
+      body: 'viewer pin',
+      id: 'viewer-image',
+      x: 0.5,
+      y: 0.5,
+    });
+
+    expect(response.status).toBe(403);
+    expect(mocks.getAsset).not.toHaveBeenCalled();
+    expect(mocks.createCommentThread).not.toHaveBeenCalled();
+  });
+
   it('serves asset bytes to viewers with the required immutable headers', async () => {
     const assetId = '33333333-3333-4333-8333-333333333333';
     const response = await request(
@@ -360,6 +579,64 @@ describe('real HTTP auth boundaries', () => {
     expect(Buffer.from(await response.arrayBuffer())).toEqual(
       Buffer.from('png'),
     );
+  });
+
+  it('serves the requested asset variant and defaults to full', async () => {
+    const assetId = '33333333-3333-4333-8333-333333333333';
+    mocks.readAsset.mockClear();
+
+    const full = await request(
+      `/api/documents/${DOCUMENT_ID}/assets/${assetId}`,
+      {headers: bearer(await token('viewer'))},
+    );
+    expect(full.status).toBe(200);
+    expect(Buffer.from(await full.arrayBuffer())).toEqual(Buffer.from('png'));
+    expect(mocks.readAsset).toHaveBeenLastCalledWith(
+      DOCUMENT_ID,
+      assetId,
+      'full',
+    );
+
+    const thumb = await request(
+      `/api/documents/${DOCUMENT_ID}/assets/${assetId}?variant=thumb`,
+      {headers: bearer(await token('viewer'))},
+    );
+    expect(thumb.status).toBe(200);
+    expect(thumb.headers.get('content-type')).toBe('image/png');
+    expect(thumb.headers.get('etag')).toBe(`"${'a'.repeat(64)}"`);
+    expect(Buffer.from(await thumb.arrayBuffer())).toEqual(
+      Buffer.from('thumb'),
+    );
+    expect(mocks.readAsset).toHaveBeenLastCalledWith(
+      DOCUMENT_ID,
+      assetId,
+      'thumb',
+    );
+  });
+
+  it('rejects unknown asset variants with 400', async () => {
+    const assetId = '33333333-3333-4333-8333-333333333333';
+    mocks.readAsset.mockClear();
+
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/assets/${assetId}?variant=original`,
+      {headers: bearer(await token('viewer'))},
+    );
+
+    expect(response.status).toBe(400);
+    expect(mocks.readAsset).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 when the requested asset variant is missing', async () => {
+    const assetId = '33333333-3333-4333-8333-333333333333';
+    mocks.readAsset.mockRejectedValueOnce(new AssetNotFoundError());
+
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/assets/${assetId}?variant=medium`,
+      {headers: bearer(await token('viewer'))},
+    );
+
+    expect(response.status).toBe(404);
   });
 
   it('requires write capability for asset upload and delete', async () => {

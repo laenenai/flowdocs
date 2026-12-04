@@ -11,6 +11,7 @@ import {
   type EditorThemeClasses,
 } from 'lexical';
 import {ImageNode} from './assets/ImageNode';
+import {HostAnchorNode} from './anchors/HostAnchorNode';
 
 /**
  * All editor classes are namespaced with `lce-` so the package can be dropped
@@ -75,6 +76,15 @@ export const ImageExtension = defineExtension({
 });
 
 /**
+ * Registers the host anchor decorator even when no host config is supplied, so
+ * documents containing anchors can be opened and show their stored labels.
+ */
+export const HostAnchorExtension = defineExtension({
+  name: '@lexical-collab/react/HostAnchor',
+  nodes: () => [HostAnchorNode],
+});
+
+/**
  * The single root extension used by the public component. MarkState and
  * BlockId are registered for future comment / block-gutter integrations even
  * though this package does not render UI for them yet.
@@ -91,6 +101,7 @@ export const collaborativeEditorExtension = defineExtension({
     MarkStateExtension,
     BlockIdExtension,
     ImageExtension,
+    HostAnchorExtension,
   ],
   name: '@lexical-collab/react',
   namespace: '@lexical-collab/react',

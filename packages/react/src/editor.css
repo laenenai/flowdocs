@@ -479,6 +479,30 @@
   color: var(--lce-text);
 }
 
+.lce-comment-quote--image {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+}
+
+.lce-comment-image-badge {
+  background: #e0e7ff;
+  border-radius: 999px;
+  color: #3730a3;
+  flex: none;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 1px 6px;
+  text-transform: uppercase;
+}
+
+.lce-comment-image-quote {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .lce-comment-main {
   min-width: 0;
 }
@@ -686,7 +710,52 @@
   display: inline-block;
   line-height: 0;
   max-width: 100%;
+  position: relative;
   vertical-align: middle;
+}
+
+.lce-image-frame:has(.lce-image) {
+  cursor: zoom-in;
+}
+
+.lce-image-pins {
+  inset: 0;
+  pointer-events: none;
+  position: absolute;
+  z-index: 1;
+}
+
+.lce-image-pin {
+  border: 2px solid #ffffff;
+  border-radius: 50%;
+  box-shadow: 0 1px 4px rgb(15 23 42 / 35%);
+  cursor: pointer;
+  height: 22px;
+  padding: 0;
+  pointer-events: auto;
+  position: absolute;
+  transform: translate(-50%, -50%);
+  transition:
+    box-shadow 120ms ease,
+    transform 120ms ease;
+  width: 22px;
+}
+
+.lce-image-pin:hover,
+.lce-image-pin--active {
+  box-shadow:
+    0 0 0 3px rgb(37 99 235 / 30%),
+    0 2px 6px rgb(15 23 42 / 45%);
+  transform: translate(-50%, -50%) scale(1.15);
+}
+
+.lce-image-pin > span {
+  background: #ffffff;
+  border-radius: 50%;
+  display: block;
+  height: 6px;
+  margin: auto;
+  width: 6px;
 }
 
 .lce-image {
@@ -759,6 +828,228 @@
   font-size: 15px;
   line-height: 1;
   padding: 0 2px;
+}
+
+/* -------------------------------------------------------------------------
+ * Image lightbox
+ * ---------------------------------------------------------------------- */
+
+.lce-lightbox-backdrop {
+  align-items: center;
+  background: rgb(15 23 42 / 78%);
+  display: flex;
+  inset: 0;
+  justify-content: center;
+  padding: 24px;
+  position: fixed;
+  z-index: 1000;
+}
+
+.lce-lightbox-panel {
+  background: #0f172a;
+  border: 1px solid rgb(148 163 184 / 35%);
+  border-radius: 12px;
+  box-shadow: 0 25px 60px rgb(0 0 0 / 45%);
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+  max-width: 100%;
+  outline: none;
+  overflow: hidden;
+  width: min(1100px, 100%);
+}
+
+.lce-lightbox-toolbar {
+  align-items: center;
+  background: #111c33;
+  border-bottom: 1px solid rgb(148 163 184 / 25%);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+}
+
+.lce-lightbox-button {
+  background: #1e293b;
+  border: 1px solid rgb(148 163 184 / 35%);
+  border-radius: 6px;
+  color: #e2e8f0;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 5px 10px;
+}
+
+.lce-lightbox-button:hover:not(:disabled) {
+  background: #334155;
+}
+
+.lce-lightbox-button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.lce-lightbox-annotate {
+  border-color: #60a5fa;
+  color: #bfdbfe;
+}
+
+.lce-lightbox-annotate--active {
+  background: #1d4ed8;
+  border-color: #bfdbfe;
+  color: #ffffff;
+}
+
+.lce-lightbox-close {
+  background: transparent;
+  border: 0;
+  color: #e2e8f0;
+  cursor: pointer;
+  font-size: 22px;
+  line-height: 1;
+  margin-left: auto;
+  padding: 2px 8px;
+}
+
+.lce-lightbox-close:hover {
+  color: #ffffff;
+}
+
+.lce-lightbox-instruction {
+  background: #1e293b;
+  border-bottom: 1px solid rgb(148 163 184 / 25%);
+  color: #bfdbfe;
+  font-size: 12px;
+  margin: 0;
+  padding: 6px 12px;
+}
+
+.lce-lightbox-stage {
+  align-items: center;
+  display: flex;
+  justify-content: center;
+  min-height: 240px;
+  overflow: auto;
+  padding: 18px;
+}
+
+.lce-lightbox-image {
+  display: block;
+  max-height: calc(100vh - 160px);
+  max-width: 100%;
+  transform-origin: center center;
+  transition: transform 160ms ease;
+}
+
+.lce-lightbox-image--annotating {
+  cursor: crosshair;
+  outline: 2px dashed #60a5fa;
+  outline-offset: 4px;
+}
+
+.lce-lightbox-status {
+  color: #cbd5e1;
+  font-size: 14px;
+  margin: 0;
+}
+
+.lce-lightbox-error {
+  color: #fca5a5;
+}
+
+.lce-lightbox-error-detail {
+  color: #fecaca;
+  display: inline;
+}
+
+/* -------------------------------------------------------------------------
+ * Host anchors
+ * ---------------------------------------------------------------------- */
+
+.lce-host-anchor {
+  max-width: 100%;
+}
+
+.lce-host-anchor--inline {
+  display: inline-block;
+  vertical-align: baseline;
+}
+
+.lce-host-anchor--block {
+  display: block;
+  margin: 10px 0;
+}
+
+.lce-host-anchor-content {
+  display: inline-flex;
+  max-width: 100%;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.lce-host-anchor-content--inline {
+  align-items: baseline;
+}
+
+.lce-host-anchor-content--block {
+  display: flex;
+  width: 100%;
+}
+
+.lce-host-anchor-content:focus-within,
+.lce-host-anchor:focus-within .lce-host-anchor-content,
+.lce-host-anchor-content--selected {
+  border-color: var(--lce-accent);
+  box-shadow: 0 0 0 3px rgb(37 99 235 / 18%);
+  outline: none;
+}
+
+.lce-host-anchor-label {
+  background: var(--lce-accent-soft);
+  border: 1px solid rgb(37 99 235 / 25%);
+  border-radius: 999px;
+  color: var(--lce-accent);
+  display: inline-block;
+  font-size: 0.92em;
+  font-weight: 600;
+  line-height: 1.4;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 1px 8px;
+  text-overflow: ellipsis;
+  vertical-align: baseline;
+  white-space: nowrap;
+}
+
+.lce-host-anchor-content--block .lce-host-anchor-label {
+  border-radius: 8px;
+  display: block;
+  padding: 12px 14px;
+  white-space: normal;
+  width: 100%;
+}
+
+.lce-host-anchor-fallback {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 6px;
+  color: #92400e;
+  display: inline-block;
+  font-size: 0.92em;
+  line-height: 1.4;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 2px 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lce-host-anchor-content--block .lce-host-anchor-fallback {
+  border-radius: 8px;
+  display: block;
+  padding: 12px 14px;
+  white-space: normal;
+  width: 100%;
 }
 
 /* -------------------------------------------------------------------------
