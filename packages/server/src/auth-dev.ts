@@ -1,0 +1,92 @@
+import {generateKeyPair, SignJWT} from 'jose';
+
+import {
+  isDocumentRole,
+  type Actor,
+  type DocumentRole,
+} from './auth-types.js';
+import {env} from './env.js';
+
+const DEV_TOKEN_TTL_SECONDS = 60 * 60;
+
+const DEV_COLORS = [
+  '#2563eb',
+  '#7c3aed',
+  '#db2777',
+  '#ea580c',
+  '#16a34a',
+  '#0891b2',
+] as const;
+
+export const DEV_ACTOR: Actor = {
+  id: 'dev-user',
+  name: 'Dev User',
+  color: '#64748b',
+};
+
+function devColor(name: string): string {
+  let hash = 0;
+  for (const character of name) {
+    hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
+  }
+  return DEV_COLORS[hash % DEV_COLORS.length] ?? DEV_ACTOR.color!;
+}
+
+let keyPairPromise: Promise<CryptoKeyPair> | null = null;
+
+/**
+ * In-memory Ed25519 keypair for local development. It is intentionally never
+ * persisted: restarting the server invalidates all dev tokens.
+ */
+export function getDevKeyPair(): Promise<CryptoKeyPair> {
+  keyPairPromise ??= generateKeyPair('EdDSA', {
+    crv: 'Ed25519',
+    extractable: true,
+  });
+  return keyPairPromise;
+}
+
+export type DevTokenInput = {
+  documentId: string;
+  role: DocumentRole;
+  name?: string;
+};
+
+/**
+ * Signs a real document-scoped JWT so the sandbox exercises the same
+ * verification path as production. Only call this when AUTH_MODE=dev.
+ */
+export async function signDevToken(input: DevTokenInput): Promise<string> {
+  if (!isDocumentRole(input.role)) {
+    throw new Error('Invalid document role');
+  }
+
+  const rawName =
+    typeof input.name === 'string' ? input.name.trim().slice(0, 80) : '';
+  const actor: Actor =
+    rawName === ''
+      ? DEV_ACTOR
+      : {
+          id: `dev:${rawName}`,
+          name: rawName,
+          color: devColor(rawName),
+        };
+
+  const {privateKey} = await getDevKeyPair();
+  const now = Math.floor(Date.now() / 1000);
+
+  return new SignJWT({
+    color: actor.color,
+    doc: input.documentId,
+    name: actor.name,
+    role: input.role,
+  })
+    .setProtectedHeader({alg: 'EdDSA', typ: 'JWT'})
+    .setSubject(actor.id)
+    .setIssuer(env.AUTH_ISSUER)
+    .setAudience(env.AUTH_AUDIENCE)
+    .setIssuedAt(now)
+    .setNotBefore(now)
+    .setExpirationTime(now + DEV_TOKEN_TTL_SECONDS)
+    .sign(privateKey);
+}

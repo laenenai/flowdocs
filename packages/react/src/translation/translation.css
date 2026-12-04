@@ -1,0 +1,238 @@
+/*
+ * @lexical-collab/react — side-by-side translation
+ *
+ * All classes are prefixed with `lce-` like the rest of the package.
+ */
+
+.lce-side-by-side {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  width: 100%;
+}
+
+.lce-translation-toolbar {
+  align-items: flex-end;
+  background: var(--lce-subtle, #f8fafc);
+  border: 1px solid var(--lce-border, #e2e8f0);
+  border-radius: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 12px;
+}
+
+.lce-translation-field {
+  color: var(--lce-muted, #64748b);
+  display: flex;
+  flex-direction: column;
+  font-size: 11px;
+  font-weight: 600;
+  gap: 4px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.lce-translation-select {
+  background: var(--lce-bg, #ffffff);
+  border: 1px solid var(--lce-border-strong, #cbd5e1);
+  border-radius: 6px;
+  color: var(--lce-text, #1e293b);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: normal;
+  min-width: 130px;
+  padding: 6px 9px;
+  text-transform: none;
+}
+
+.lce-translation-select:focus {
+  border-color: var(--lce-accent, #2563eb);
+  outline: 2px solid rgb(37 99 235 / 15%);
+}
+
+.lce-translation-button {
+  background: var(--lce-accent, #2563eb);
+  border: 1px solid var(--lce-accent, #2563eb);
+  border-radius: 6px;
+  color: #ffffff;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 8px 14px;
+}
+
+.lce-translation-button:hover:not(:disabled) {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+}
+
+.lce-translation-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.lce-translation-toggle {
+  align-items: center;
+  color: var(--lce-text, #1e293b);
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 12px;
+  font-weight: 500;
+  gap: 7px;
+  padding-bottom: 8px;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.lce-translation-toggle input {
+  accent-color: var(--lce-accent, #2563eb);
+  cursor: pointer;
+  height: 15px;
+  margin: 0;
+  width: 15px;
+}
+
+.lce-translation-status {
+  color: var(--lce-muted, #64748b);
+  font-size: 12px;
+  margin-left: auto;
+  padding-bottom: 9px;
+}
+
+.lce-translation-error {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  color: #b91c1c;
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 8px 12px;
+}
+
+.lce-side-by-side-panes {
+  align-items: stretch;
+  display: grid;
+  flex: 1 1 auto;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-height: 0;
+}
+
+.lce-side-by-side-source,
+.lce-side-by-side-target {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.lce-side-by-side-target {
+  background: #fbfdff;
+  border: 1px solid var(--lce-border, #e2e8f0);
+  border-radius: 12px;
+  min-height: 400px;
+  overflow: hidden;
+}
+
+.lce-translation-pane {
+  color: var(--lce-text, #1e293b);
+  flex: 1 1 auto;
+  font-size: 16px;
+  line-height: 1.7;
+  min-height: 0;
+  overflow-wrap: break-word;
+  padding: 22px 26px;
+}
+
+.lce-translation-empty {
+  color: var(--lce-muted, #64748b);
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 0;
+}
+
+.lce-translation-segment {
+  unicode-bidi: plaintext;
+}
+
+.lce-translation-segment + .lce-translation-segment {
+  margin-top: 0.75em;
+}
+
+.lce-translation-content {
+  text-align: start;
+  unicode-bidi: plaintext;
+}
+
+.lce-translation-content > :first-child {
+  margin-top: 0;
+}
+
+.lce-translation-content > :last-child {
+  margin-bottom: 0;
+}
+
+/*
+ * Arabic (and other RTL targets) need a script-appropriate font and a little
+ * more line height; the generic UI stack often renders Arabic poorly.
+ */
+.lce-translation-pane--rtl,
+.lce-translation-pane[dir='rtl'] {
+  font-family:
+    'Noto Naskh Arabic', 'Geeza Pro', 'Segoe UI', Tahoma, 'Arial Unicode MS',
+    sans-serif;
+  line-height: 1.85;
+}
+
+.lce-translation-pane--rtl .lce-table-cell,
+.lce-translation-pane[dir='rtl'] .lce-table-cell {
+  text-align: start;
+}
+
+/*
+ * Indentation is physical in editor.css; mirror it for RTL so list markers sit
+ * on the right instead of leaving a gap on the left.
+ */
+.lce-translation-pane--rtl .lce-list,
+.lce-translation-pane[dir='rtl'] .lce-list {
+  padding-left: 0;
+  padding-right: 1.6em;
+}
+
+.lce-translation-pane--rtl .lce-list-check,
+.lce-translation-pane[dir='rtl'] .lce-list-check {
+  padding-left: 0;
+  padding-right: 0.2em;
+}
+
+.lce-translation-pane--rtl .lce-list-check > .lce-list-item,
+.lce-translation-pane[dir='rtl'] .lce-list-check > .lce-list-item {
+  padding-left: 0;
+  padding-right: 1.6em;
+}
+
+.lce-translation-pane--rtl .lce-list-check > .lce-list-item::before,
+.lce-translation-pane[dir='rtl'] .lce-list-check > .lce-list-item::before {
+  left: auto;
+  right: 0;
+}
+
+@media (max-width: 900px) {
+  .lce-side-by-side-panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lce-side-by-side-target {
+    min-height: 260px;
+  }
+
+  .lce-translation-status {
+    flex-basis: 100%;
+    margin-left: 0;
+    padding-bottom: 0;
+  }
+}

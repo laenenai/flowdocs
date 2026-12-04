@@ -1,0 +1,15 @@
+node_modules/
+dist/
+packages/server/dist
+dist-ssr/
+.env
+.env.local
+*.log
+.DS_Store
+coverage/
+.vite/
+*.tsbuildinfo
+
+# Local agent/planning artifacts and generated e2e credentials.
+.superpowers/
+.e2e/

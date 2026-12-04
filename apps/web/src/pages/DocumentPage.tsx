@@ -1,0 +1,663 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+} from 'react';
+import { Link, useParams } from 'react-router-dom';
+import {
+  ApiError,
+  createDevToken,
+  getAuthConfig,
+  getDocument,
+  getDocumentMarkdown,
+  getErrorMessage,
+  renameDocument,
+  setApiAccessToken,
+  updateDocumentMarkdown,
+  type DocumentSummary,
+} from '../api';
+import { formatDateTime, formatRelativeTime } from '../time';
+import { useLocalUser } from '../useLocalUser';
+import { HistoryDrawer } from './HistoryDrawer';
+import {
+  CollaborativeEditor,
+  createHttpCommentsAdapter,
+  createHttpTranslationAdapter,
+  SideBySideTranslation,
+  type EditorStatus,
+} from '@lexical-collab/react';
+
+const DEFAULT_COLLAB_URL = 'ws://localhost:1234';
+const collabUrl = import.meta.env.VITE_COLLAB_URL?.trim() || DEFAULT_COLLAB_URL;
+
+type LoadState = 'loading' | 'ready' | 'not-found' | 'error';
+
+const STATUS_LABEL: Record<EditorStatus, string> = {
+  connecting: 'Connecting',
+  connected: 'Connected',
+  disconnected: 'Disconnected',
+};
+
+function markdownFilename(title: string): string {
+  const cleaned = title
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, '-')
+    .replace(/\s+/g, ' ')
+    .slice(0, 120)
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+
+  return `${cleaned || 'document'}.md`;
+}
+
+export function DocumentPage() {
+  const { id } = useParams<{ id: string }>();
+  const { user, setName } = useLocalUser();
+
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const userNameRef = useRef(user.name);
+
+  useEffect(() => {
+    userNameRef.current = user.name;
+  }, [user.name]);
+
+  const authHeaders = useMemo(
+    () =>
+      accessToken === null
+        ? undefined
+        : {Authorization: `Bearer ${accessToken}`},
+    [accessToken],
+  );
+
+  const comments = useMemo(
+    () => ({
+      adapter: createHttpCommentsAdapter({
+        baseUrl: import.meta.env.VITE_API_URL?.trim() ?? '',
+        headers: authHeaders,
+      }),
+      author: {
+        id: user.name,
+        name: user.name,
+        color: user.color,
+      },
+      pollIntervalMs: 15000,
+    }),
+    [authHeaders, user.name, user.color],
+  );
+
+  const [doc, setDoc] = useState<DocumentSummary | null>(null);
+  const [loadState, setLoadState] = useState<LoadState>('loading');
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [status, setStatus] = useState<EditorStatus>('connecting');
+  const [editorError, setEditorError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [sideBySide, setSideBySide] = useState(false);
+
+  const translation = useMemo(
+    () => ({
+      adapter: createHttpTranslationAdapter({
+        baseUrl: import.meta.env.VITE_API_URL?.trim() ?? '',
+        headers: authHeaders,
+      }),
+      sourceLanguage: 'en',
+      targetLanguage: 'ar',
+      languages: [
+        { code: 'en', label: 'English' },
+        { code: 'ar', label: 'Arabic' },
+        { code: 'es', label: 'Spanish' },
+        { code: 'fr', label: 'French' },
+        { code: 'de', label: 'German' },
+      ],
+    }),
+    [authHeaders],
+  );
+
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
+  const [savingTitle, setSavingTitle] = useState(false);
+  const titleCancelRef = useRef(false);
+
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState('');
+
+  const [importing, setImporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    setLoadState('loading');
+    setLoadError(null);
+    setDoc(null);
+    setEditingName(false);
+    setEditingTitle(false);
+    setActionError(null);
+    setNotice(null);
+    setStatus('connecting');
+    setEditorError(null);
+    setSideBySide(false);
+    setAccessToken(null);
+    setApiAccessToken(null);
+
+    if (!id) {
+      setLoadState('not-found');
+      return;
+    }
+
+    const load = async () => {
+      try {
+        // The sandbox runs against AUTH_MODE=dev. Fetch a real signed token
+        // before rendering the editor or issuing document requests, so the
+        // same verification path is exercised. In JWT mode the host app is
+        // responsible for providing a token.
+        const config = await getAuthConfig();
+        let token: string | null = null;
+        if (config.mode === 'dev') {
+          token = (
+            await createDevToken(id, 'owner', userNameRef.current)
+          ).token;
+        }
+
+        if (cancelled) {
+          return;
+        }
+
+        setAccessToken(token);
+        setApiAccessToken(token);
+
+        const document = await getDocument(id);
+        if (!cancelled) {
+          setDoc(document);
+          setLoadState('ready');
+        }
+      } catch (error: unknown) {
+        if (cancelled) {
+          return;
+        }
+
+        if (error instanceof ApiError && error.status === 404) {
+          setLoadState('not-found');
+        } else {
+          setLoadError(getErrorMessage(error));
+          setLoadState('error');
+        }
+      }
+    };
+
+    void load();
+
+    return () => {
+      cancelled = true;
+      setApiAccessToken(null);
+    };
+  }, [id]);
+
+  const handleEditorError = useCallback((error: Error) => {
+    setEditorError(error.message);
+  }, []);
+
+  function beginTitleEdit() {
+    if (!doc) {
+      return;
+    }
+    titleCancelRef.current = false;
+    setTitleDraft(doc.title);
+    setEditingTitle(true);
+  }
+
+  function cancelTitleEdit() {
+    titleCancelRef.current = true;
+    setEditingTitle(false);
+  }
+
+  async function commitTitleEdit() {
+    if (!editingTitle) {
+      return;
+    }
+
+    setEditingTitle(false);
+    if (titleCancelRef.current) {
+      titleCancelRef.current = false;
+      return;
+    }
+    if (!doc) {
+      return;
+    }
+
+    const title = titleDraft.trim();
+    if (!title || title === doc.title) {
+      return;
+    }
+
+    setSavingTitle(true);
+    setActionError(null);
+    try {
+      const updated = await renameDocument(doc.id, title);
+      setDoc(updated);
+    } catch (error) {
+      setActionError(getErrorMessage(error));
+    } finally {
+      setSavingTitle(false);
+    }
+  }
+
+  function beginNameEdit() {
+    setNameDraft(user.name);
+    setEditingName(true);
+  }
+
+  function cancelNameEdit() {
+    setEditingName(false);
+  }
+
+  function commitNameEdit() {
+    if (!editingName) {
+      return;
+    }
+    setName(nameDraft);
+    setEditingName(false);
+  }
+
+  function handleHistoryRestored() {
+    setHistoryOpen(false);
+    if (!doc) {
+      return;
+    }
+    getDocument(doc.id)
+      .then(setDoc)
+      .catch((error: unknown) => {
+        setActionError(
+          `Restored the version, but could not refresh metadata. ${getErrorMessage(
+            error,
+          )}`,
+        );
+      });
+  }
+
+  async function handleExport() {
+    if (!doc || exporting) {
+      return;
+    }
+
+    setExporting(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const markdown = await getDocumentMarkdown(doc.id);
+      const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const anchor = window.document.createElement('a');
+      anchor.href = url;
+      anchor.download = markdownFilename(doc.title);
+      anchor.style.display = 'none';
+      window.document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+      setNotice('Markdown exported.');
+    } catch (error) {
+      setActionError(`Export failed. ${getErrorMessage(error)}`);
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function handleImportFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    // Reset immediately so choosing the same file again still fires onChange.
+    event.target.value = '';
+    if (!file || !doc) {
+      return;
+    }
+
+    try {
+      const markdown = await file.text();
+      const confirmed = window.confirm(
+        `Replace the contents of “${doc.title || 'Untitled document'}” with “${
+          file.name
+        }”? The current contents will be overwritten.`,
+      );
+      if (!confirmed) {
+        return;
+      }
+
+      setImporting(true);
+      setActionError(null);
+      setNotice(null);
+      await updateDocumentMarkdown(doc.id, markdown);
+
+      try {
+        const refreshed = await getDocument(doc.id);
+        setDoc(refreshed);
+      } catch (refreshError) {
+        setActionError(
+          `Imported the Markdown, but could not refresh document metadata. ${getErrorMessage(
+            refreshError,
+          )}`,
+        );
+      }
+
+      setNotice(`Imported “${file.name}”. The live editor will sync the new content.`);
+    } catch (error) {
+      setActionError(`Import failed. ${getErrorMessage(error)}`);
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  const header = (
+    <header className="site-header">
+      <Link to="/" className="back-link">
+        <span aria-hidden="true">←</span> All documents
+      </Link>
+
+      <div className="header-actions">
+        <div className={`user-chip${editingName ? ' is-editing' : ''}`}>
+          <span
+            className="user-dot"
+            style={{ backgroundColor: user.color }}
+            aria-hidden="true"
+          />
+          {editingName ? (
+            <input
+              className="user-name-input"
+              value={nameDraft}
+              onChange={(event) => setNameDraft(event.target.value)}
+              onBlur={commitNameEdit}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  event.currentTarget.blur();
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  cancelNameEdit();
+                }
+              }}
+              maxLength={40}
+              autoFocus
+              aria-label="Display name"
+            />
+          ) : (
+            <button
+              type="button"
+              className="user-name-button"
+              onClick={beginNameEdit}
+              title="Change your display name"
+            >
+              {user.name}
+            </button>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className={`button button-small${sideBySide ? ' button-primary' : ''}`}
+          onClick={() => setSideBySide((active) => !active)}
+          aria-pressed={sideBySide}
+          disabled={loadState !== 'ready'}
+        >
+          Side by side
+        </button>
+        <button
+          type="button"
+          className="button button-small"
+          onClick={() => setHistoryOpen(true)}
+          disabled={loadState !== 'ready'}
+        >
+          History
+        </button>
+        <button
+          type="button"
+          className="button button-small"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={loadState !== 'ready' || importing}
+        >
+          {importing ? 'Importing…' : 'Import Markdown'}
+        </button>
+        <button
+          type="button"
+          className="button button-small"
+          onClick={() => void handleExport()}
+          disabled={loadState !== 'ready' || exporting}
+        >
+          {exporting ? 'Exporting…' : 'Export Markdown'}
+        </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".md,.markdown,text/markdown"
+          hidden
+          onChange={(event) => void handleImportFile(event)}
+        />
+      </div>
+    </header>
+  );
+
+  if (loadState === 'loading') {
+    return (
+      <div className="app-shell">
+        {header}
+        <main className="page editor-page" aria-busy="true">
+          <div className="document-heading">
+            <div className="skeleton-line skeleton-heading" />
+            <div className="skeleton-line skeleton-meta" />
+          </div>
+          <div className="editor-card editor-card-loading">
+            <div className="skeleton-line" />
+            <div className="skeleton-line" />
+            <div className="skeleton-line skeleton-short" />
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  if (loadState === 'not-found') {
+    return (
+      <div className="app-shell">
+        {header}
+        <main className="page editor-page">
+          <div className="empty-state not-found">
+            <div className="empty-icon" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </div>
+            <h1>Document not found</h1>
+            <p className="muted">
+              This document may have been deleted, or the link may be incorrect.
+            </p>
+            <Link to="/" className="button button-primary">
+              Back to documents
+            </Link>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  if (loadState === 'error' || !doc) {
+    return (
+      <div className="app-shell">
+        {header}
+        <main className="page editor-page">
+          <div className="empty-state not-found">
+            <h1>Could not open this document</h1>
+            <p className="muted">{loadError ?? 'The document could not be loaded.'}</p>
+            <div className="inline-actions">
+              <button
+                type="button"
+                className="button button-primary"
+                onClick={() => window.location.reload()}
+              >
+                Try again
+              </button>
+              <Link to="/" className="button">
+                Back to documents
+              </Link>
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      {header}
+
+      <main
+        className={`page editor-page${sideBySide ? ' editor-page-side-by-side' : ''}`}
+      >
+        <div className="document-heading">
+          <div className="title-line">
+            {editingTitle ? (
+              <input
+                className="title-input"
+                value={titleDraft}
+                onChange={(event) => setTitleDraft(event.target.value)}
+                onBlur={() => void commitTitleEdit()}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    event.currentTarget.blur();
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault();
+                    cancelTitleEdit();
+                  }
+                }}
+                maxLength={200}
+                autoFocus
+                aria-label="Document title"
+              />
+            ) : (
+              <button
+                type="button"
+                className="title-button"
+                onClick={beginTitleEdit}
+                title="Click to rename"
+              >
+                {doc.title || 'Untitled document'}
+              </button>
+            )}
+            {savingTitle ? <span className="muted small-text">Saving…</span> : null}
+            <span
+              className={`connection-badge connection-${status}`}
+              aria-live="polite"
+              title={`Collaboration server: ${collabUrl}`}
+            >
+              <span className="connection-dot" aria-hidden="true" />
+              {STATUS_LABEL[status]}
+            </span>
+          </div>
+
+          <p className="document-times muted">
+            Updated {formatRelativeTime(doc.updatedAt)} · Created{' '}
+            {formatDateTime(doc.createdAt)}
+          </p>
+        </div>
+
+        {editorError ? (
+          <div className="banner banner-error" role="alert">
+            <span>Editor connection error: {editorError}</span>
+            <button
+              type="button"
+              className="banner-dismiss"
+              onClick={() => setEditorError(null)}
+              aria-label="Dismiss editor error"
+            >
+              ×
+            </button>
+          </div>
+        ) : null}
+
+        {actionError ? (
+          <div className="banner banner-error" role="alert">
+            <span>{actionError}</span>
+            <button
+              type="button"
+              className="banner-dismiss"
+              onClick={() => setActionError(null)}
+              aria-label="Dismiss error"
+            >
+              ×
+            </button>
+          </div>
+        ) : null}
+
+        {notice ? (
+          <div className="banner banner-info" role="status">
+            <span>{notice}</span>
+            <button
+              type="button"
+              className="banner-dismiss"
+              onClick={() => setNotice(null)}
+              aria-label="Dismiss message"
+            >
+              ×
+            </button>
+          </div>
+        ) : null}
+
+        {sideBySide ? (
+          <section
+            className="editor-card editor-card-side-by-side"
+            aria-label="Side-by-side translation"
+          >
+            <div className="side-by-side-controls">
+              <button
+                type="button"
+                className="button button-small"
+                onClick={() => setSideBySide(false)}
+              >
+                Exit side-by-side
+              </button>
+            </div>
+            <SideBySideTranslation
+              key={doc.id}
+              documentId={doc.id}
+              collabUrl={collabUrl}
+              accessToken={accessToken ?? undefined}
+              comments={comments}
+              user={user}
+              placeholder="Start writing…"
+              className="collab-editor"
+              onStatusChange={setStatus}
+              onError={handleEditorError}
+              translation={translation}
+            />
+          </section>
+        ) : (
+          <section className="editor-card" aria-label="Document editor">
+            <CollaborativeEditor
+              key={doc.id}
+              documentId={doc.id}
+              collabUrl={collabUrl}
+              accessToken={accessToken ?? undefined}
+              comments={comments}
+              user={user}
+              placeholder="Start writing…"
+              className="collab-editor"
+              onStatusChange={setStatus}
+              onError={handleEditorError}
+            />
+          </section>
+        )}
+      </main>
+
+      {historyOpen ? (
+        <HistoryDrawer
+          documentId={doc.id}
+          onClose={() => setHistoryOpen(false)}
+          onRestored={handleHistoryRestored}
+        />
+      ) : null}
+    </div>
+  );
+}

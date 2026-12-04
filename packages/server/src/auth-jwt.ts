@@ -1,0 +1,128 @@
+import {jwtVerify, type JWTVerifyGetKey} from 'jose';
+
+import {
+  isDocumentRole,
+  type AccessClaims,
+  type Actor,
+  type DocumentRole,
+} from './auth-types.js';
+
+export type AccessTokenVerifier = (token: string) => Promise<AccessClaims>;
+
+export type JwtVerifierOptions = {
+  /** Expected `iss` claim. */
+  issuer: string;
+  /** Expected `aud` claim. */
+  audience: string;
+  /**
+   * A public key, a remote JWKS resolver, or key material for the signature.
+   * Tests inject an in-memory Ed25519 public key.
+   */
+  key: CryptoKey | Uint8Array | JWTVerifyGetKey;
+  /** Small clock skew allowed for `exp`/`nbf`. Defaults to 5 seconds. */
+  clockToleranceSeconds?: number;
+};
+
+export class AccessTokenError extends Error {
+  constructor(message = 'Invalid or expired access token') {
+    super(message);
+    this.name = 'AccessTokenError';
+  }
+}
+
+function readString(
+  payload: Record<string, unknown>,
+  name: string,
+  maxLength: number,
+): string {
+  const value = payload[name];
+  if (typeof value !== 'string') {
+    throw new AccessTokenError();
+  }
+  const trimmed = value.trim();
+  if (trimmed === '' || trimmed.length > maxLength) {
+    throw new AccessTokenError();
+  }
+  return trimmed;
+}
+
+function readOptionalString(
+  payload: Record<string, unknown>,
+  name: string,
+  maxLength: number,
+): string | undefined {
+  const value = payload[name];
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== 'string' || value.length > maxLength) {
+    throw new AccessTokenError();
+  }
+  return value;
+}
+
+function toAccessClaims(payload: Record<string, unknown>): AccessClaims {
+  // `jwtVerify` validates iss/aud/exp/nbf and the signature. Our contract also
+  // requires these document-scoping and identity claims. Fail closed when any
+  // of them are missing or malformed.
+  if (typeof payload.exp !== 'number') {
+    throw new AccessTokenError();
+  }
+
+  const id = readString(payload, 'sub', 200);
+  const name = readString(payload, 'name', 200);
+  const documentId = readString(payload, 'doc', 200);
+  const role = payload.role;
+  if (!isDocumentRole(role)) {
+    throw new AccessTokenError();
+  }
+
+  const color = readOptionalString(payload, 'color', 50);
+  const actor: Actor = {
+    id,
+    name,
+    ...(color !== undefined ? {color} : {}),
+  };
+
+  return {
+    actor,
+    documentId,
+    role: role as DocumentRole,
+  };
+}
+
+/**
+ * Builds a verifier with fixed issuer/audience/key. The verifier only checks
+ * the token; document binding and capabilities are enforced by `auth.ts` so a
+ * token for document A never authorizes document B.
+ */
+export function createJwtVerifier(
+  options: JwtVerifierOptions,
+): AccessTokenVerifier {
+  if (options.issuer.trim() === '' || options.audience.trim() === '') {
+    throw new Error('JWT issuer and audience must be configured');
+  }
+
+  return async (token: string): Promise<AccessClaims> => {
+    if (typeof token !== 'string' || token.trim() === '') {
+      throw new AccessTokenError();
+    }
+
+    try {
+      const {payload} = await jwtVerify(token, options.key, {
+        algorithms: ['EdDSA'],
+        audience: options.audience,
+        clockTolerance: options.clockToleranceSeconds ?? 5,
+        issuer: options.issuer,
+      });
+      return toAccessClaims(payload as Record<string, unknown>);
+    } catch (error) {
+      if (error instanceof AccessTokenError) {
+        throw error;
+      }
+      // Never include the token or low-level signature details in errors that
+      // might be logged by a caller.
+      throw new AccessTokenError();
+    }
+  };
+}

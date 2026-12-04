@@ -1,0 +1,132 @@
+/*
+ * Inline comment composer.
+ *
+ * Rendered in a portal on <body>, so it lives outside `.lce-root` and every
+ * custom property carries a fallback matching the values in editor.css.
+ * All classes are prefixed with `lce-` (Lexical Collaborative Editor).
+ */
+
+.lce-inline-comment {
+  background: var(--lce-bg, #ffffff);
+  border: 1px solid var(--lce-border-strong, #cbd5e1);
+  border-radius: 10px;
+  box-shadow: 0 8px 20px rgb(15 23 42 / 16%);
+  box-sizing: border-box;
+  /* Never wider than the viewport minus a 12px margin on either side. */
+  max-height: calc(100vh - 24px);
+  max-width: min(360px, calc(100vw - 24px));
+  overflow: auto;
+  padding: 10px;
+  position: fixed;
+  z-index: 1000;
+}
+
+.lce-inline-comment-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lce-inline-comment-quote {
+  border-inline-start: 3px solid #cbd5e1;
+  color: var(--lce-muted, #64748b);
+  font-size: 11px;
+  line-height: 1.45;
+  margin: 0;
+  max-height: 66px;
+  overflow: hidden;
+  padding-inline-start: 8px;
+  text-align: start;
+  unicode-bidi: plaintext;
+}
+
+.lce-inline-comment-author {
+  align-items: center;
+  color: var(--lce-text, #1e293b);
+  display: flex;
+  font-size: 12px;
+  gap: 7px;
+  min-width: 0;
+}
+
+.lce-inline-comment-avatar {
+  align-items: center;
+  background: #64748b;
+  border-radius: 999px;
+  color: #ffffff;
+  display: inline-flex;
+  flex: 0 0 auto;
+  font-size: 9px;
+  font-weight: 700;
+  height: 22px;
+  justify-content: center;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  width: 22px;
+}
+
+.lce-inline-comment-textarea {
+  background: var(--lce-bg, #ffffff);
+  border: 1px solid var(--lce-border-strong, #cbd5e1);
+  border-radius: 6px;
+  color: var(--lce-text, #1e293b);
+  font: inherit;
+  font-size: 12px;
+  min-width: 0;
+  padding: 6px 8px;
+  resize: vertical;
+  width: 100%;
+}
+
+.lce-inline-comment-textarea:focus {
+  border-color: var(--lce-accent, #2563eb);
+  outline: 2px solid rgb(37 99 235 / 15%);
+}
+
+.lce-inline-comment-error {
+  color: var(--lce-danger, #dc2626);
+  font-size: 11px;
+  line-height: 1.45;
+  margin: 0;
+}
+
+.lce-inline-comment-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lce-inline-comment-button {
+  background: var(--lce-accent, #2563eb);
+  border: 1px solid var(--lce-accent, #2563eb);
+  border-radius: 6px;
+  color: #ffffff;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 6px 9px;
+  white-space: nowrap;
+}
+
+.lce-inline-comment-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.lce-inline-comment-cancel {
+  background: transparent;
+  border: none;
+  color: var(--lce-accent, #2563eb);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 0;
+}
+
+.lce-inline-comment-cancel:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}

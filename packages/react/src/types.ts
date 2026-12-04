@@ -1,0 +1,55 @@
+import type {CommentsConfig} from './comments/types';
+
+/**
+ * A person editing the document. `color` is used for their presence chip and
+ * their remote cursor.
+ */
+export type CollaborativeUser = {
+  /** Stable actor id for history attribution. Defaults to `name`. */
+  id?: string;
+  name: string;
+  color: string;
+};
+
+/**
+ * The state of the websocket connection to the Hocuspocus server.
+ */
+export type EditorStatus = 'connecting' | 'connected' | 'disconnected';
+
+export type CollaborativeEditorProps = {
+  /** The Hocuspocus document name (the room to join). */
+  documentId: string;
+  /** WebSocket URL of the Hocuspocus server, e.g. `ws://localhost:1234`. */
+  collabUrl: string;
+  /** The local user's display name and colour. */
+  user: CollaborativeUser;
+  /**
+   * Signed document access token (JWT). The host backend mints it for this
+   * document and role, and it is sent to Hocuspocus as the provider token.
+   * When omitted, a server running in dev mode falls back to its dev actor.
+   */
+  accessToken?: string;
+  /** Placeholder shown while the document is empty. */
+  placeholder?: string;
+  /** Extra class name(s) applied to the package's outer element. */
+  className?: string;
+  /** Called whenever the connection status changes. */
+  onStatusChange?: (status: EditorStatus) => void;
+  /** Called for connection and provider errors. */
+  onError?: (error: Error) => void;
+  /**
+   * Called 800ms after the last content change. Selection-only updates are
+   * ignored. Use this to refresh derived data such as a translation.
+   */
+  onDocumentChange?: () => void;
+  /**
+   * Optional comments backend. When set, the editor shows comment marks, an
+   * “Add comment” action, and a thread panel. Omit it to hide all comment UI.
+   */
+  comments?: CommentsConfig;
+  /**
+   * Show Notion-style block controls in the left gutter: insert below, drag to
+   * reorder, and open-comment counts. Defaults to `true`.
+   */
+  showBlockGutter?: boolean;
+};

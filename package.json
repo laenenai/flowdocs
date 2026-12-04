@@ -1,0 +1,39 @@
+{
+  "name": "lexical-collab-mvp",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n server,web -c blue,green \"npm:dev:server\" \"npm:dev:web\"",
+    "dev:server": "npm run dev -w @lexical-collab/server",
+    "dev:web": "npm run dev -w @lexical-collab/web",
+    "build": "npm run build -ws --if-present",
+    "typecheck": "npm run typecheck -ws --if-present",
+    "test": "npm run test -ws --if-present",
+    "db:up": "docker compose up -d --wait db",
+    "db:down": "docker compose down",
+    "db:reset": "docker compose down -v && npm run db:up",
+    "mcp": "npm run start -w @lexical-collab/mcp",
+    "smoke:collab": "tsx scripts/collab-smoke.ts",
+    "smoke:history": "node scripts/history-smoke.mjs",
+    "smoke:crypto": "node scripts/crypto-smoke.mjs",
+    "smoke:translation": "node scripts/translation-smoke.mjs",
+    "smoke:mcp": "node scripts/mcp-smoke.mjs",
+    "migrate:encryption": "tsx scripts/migrate-encryption.ts",
+    "e2e": "node scripts/e2e.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "concurrently": "^10.1.0",
+    "playwright": "^1.65.2",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

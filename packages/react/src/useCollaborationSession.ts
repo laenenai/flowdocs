@@ -1,0 +1,95 @@
+import {HocuspocusProvider} from '@hocuspocus/provider';
+import type {Provider as LexicalProvider} from '@lexical/yjs';
+import {useEffect, useRef, useState} from 'react';
+import {Awareness} from 'y-protocols/awareness';
+import * as Y from 'yjs';
+
+export type CollaborationSession = {
+  doc: Y.Doc;
+  awareness: Awareness;
+  provider: HocuspocusProvider;
+  /** The same provider, narrowed to the interface Lexical's plugin uses. */
+  lexicalProvider: LexicalProvider;
+};
+
+function toError(value: unknown): Error {
+  if (value instanceof Error) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    return new Error(value);
+  }
+  return new Error('Unknown collaboration error');
+}
+
+/**
+ * Creates one Y.Doc, Awareness instance, and HocuspocusProvider for a
+ * document. `token` is the signed document access token passed to Hocuspocus;
+ * omit it only in dev mode. They are destroyed together when the document (or
+ * component) unmounts.
+ */
+export function useCollaborationSession(
+  documentId: string,
+  collabUrl: string,
+  token?: string,
+  onError?: (error: Error) => void,
+): {session: CollaborationSession | null; error: Error | null} {
+  const [session, setSession] = useState<CollaborationSession | null>(null);
+  const [error, setError] = useState<Error | null>(null);
+  const onErrorRef = useRef(onError);
+
+  useEffect(() => {
+    onErrorRef.current = onError;
+  }, [onError]);
+
+  useEffect(() => {
+    let created: CollaborationSession | null = null;
+
+    try {
+      const doc = new Y.Doc();
+      const awareness = new Awareness(doc);
+      let provider: HocuspocusProvider;
+
+      try {
+        provider = new HocuspocusProvider({
+          awareness,
+          document: doc,
+          name: documentId,
+          token,
+          url: collabUrl,
+        });
+      } catch (cause) {
+        // The provider was never created, so release the pieces we made.
+        awareness.destroy();
+        doc.destroy();
+        throw cause;
+      }
+
+      created = {
+        awareness,
+        doc,
+        lexicalProvider: provider as unknown as LexicalProvider,
+        provider,
+      };
+      setSession(created);
+      setError(null);
+    } catch (cause) {
+      const nextError = toError(cause);
+      setSession(null);
+      setError(nextError);
+      onErrorRef.current?.(nextError);
+    }
+
+    return () => {
+      if (created !== null) {
+        // provider.destroy() also tears down its awareness listeners; call
+        // awareness.destroy() explicitly so the lifecycle is obvious and
+        // complete even if that implementation detail changes.
+        created.provider.destroy();
+        created.awareness.destroy();
+      }
+    };
+  }, [collabUrl, documentId, token]);
+
+  return {error, session};
+}

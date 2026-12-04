@@ -1,0 +1,197 @@
+# HTTP API contract (MVP)
+
+Base URL: `http://localhost:3000`.
+
+All responses are JSON unless noted. Errors are `{ "error": "message" }` with a
+4xx/5xx status. An optional `Authorization: Bearer <token>` header is accepted
+and currently ignored; `server/src/auth.ts` is the future auth seam.
+
+## Actor attribution (MVP)
+
+Mutating requests can identify the person or agent making the change:
+
+| Header | Meaning |
+| --- | --- |
+| `X-Actor-Id` | Stable id, e.g. `alice` or `mcp-agent` |
+| `X-Actor-Name` | Display name used in history |
+| `X-Actor-Color` | Optional display colour |
+
+The browser provider sends the same values as an opaque JSON token; the
+Hocuspocus `onAuthenticate` hook parses it. None of this is verified yet. If no
+actor is supplied, the server falls back to `Dev User`. MCP reads
+`COLLAB_ACTOR_ID`, `COLLAB_ACTOR_NAME`, and `COLLAB_ACTOR_COLOR`.
+
+## Documents
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/health` | – | `{ ok: true }` |
+| GET | `/api/documents` | – | `{ documents: DocumentSummary[] }` |
+| POST | `/api/documents` | `{ title?: string }` | `201 DocumentSummary` |
+| GET | `/api/documents/:id` | – | `DocumentSummary` |
+| PATCH | `/api/documents/:id` | `{ title: string }` | `DocumentSummary` |
+| DELETE | `/api/documents/:id` | – | `204` |
+| GET | `/api/documents/:id/markdown` | – | `{ markdown: string }` |
+| PUT | `/api/documents/:id/markdown` | `{ markdown: string }` | `{ ok: true }` |
+| GET | `/api/documents/:id/history?limit=100` | – | `{ versions: HistoryVersionSummary[] }` |
+| GET | `/api/documents/:id/history/:versionId` | – | `{ version: HistoryVersionDetail }` |
+| POST | `/api/documents/:id/history/:versionId/restore` | – | `{ ok: true }` |
+
+```ts
+type DocumentSummary = {
+  id: string;
+  title: string;
+  createdAt: string; // ISO
+  updatedAt: string; // ISO
+};
+```
+
+## History
+
+Every document has an append-only version log. Versions are created from Yjs
+updates, coalesced into one entry after 1.5 s of quiet (maximum 5 s), so a burst
+of typing becomes one readable change rather than one row per keystroke. The
+summary is a block-level diff (`added 2 blocks, edited 1 block`), not a
+character diff.
+
+```ts
+type HistoryVersionSummary = {
+  id: number;
+  documentId: string;
+  actor: {id: string; name: string; color?: string};
+  actors: Array<{id: string; name: string; color?: string}>;
+  summary: string;
+  createdAt: string; // ISO
+};
+
+type HistoryVersionDetail = HistoryVersionSummary & {
+  markdown: string;
+};
+```
+
+`actors` contains everyone whose changes were coalesced into that version;
+`actor` is the last writer. Each version stores a full Yjs snapshot, so history
+is simple and restorable but grows with document size. `GET .../history/:id`
+returns the snapshot rendered as Markdown for preview. Restoring writes the
+version's content back through the live Hocuspocus room and appends a new
+`Restored version from …` entry; the current content is never deleted from the
+log.
+
+## Blocks
+
+Blocks are top-level root children. They have stable ids from Lexical's
+`BlockIdExtension`. All block operations run against the live Hocuspocus room,
+so connected editors see changes immediately.
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/documents/:id/blocks` | – | `{ blocks: BlockSummary[] }` |
+| GET | `/api/documents/:id/blocks/:blockId` | – | `{ block: BlockSummary }` |
+| GET | `/api/documents/:id/blocks/:blockId/markdown` | – | `{ blockId: string, markdown: string }` |
+| PUT | `/api/documents/:id/blocks/:blockId/markdown` | `{ markdown: string }` | `{ blockId: string }` |
+| POST | `/api/documents/:id/blocks` | `{ markdown: string, afterBlockId?: string }` | `{ inserted: number, blockIds: string[] }` |
+| DELETE | `/api/documents/:id/blocks/:blockId` | – | `204` |
+
+```ts
+type BlockSummary = {
+  id: string;
+  index: number;
+  type: string; // e.g. "paragraph", "heading", "list", "table"
+  text: string; // plain text preview
+};
+```
+
+If `afterBlockId` is omitted on `POST /blocks`, the new blocks are appended to
+the end. Replacing a block with Markdown that produces multiple blocks replaces
+the old block with all of them. Deleting the last block leaves an empty
+paragraph.
+
+Markdown is CommonMark + GFM (tables, task lists, strikethrough) through
+`@lexical/mdast` 0.54.0. Markdown import is lossy for editor-only features such
+as underline, colors, merged table cells, and column widths.
+
+## Translations
+
+Translations are a cached, read-only projection of the document's top-level
+blocks. They are not stored in the source Yjs document. A snapshot is keyed by
+stable `blockId`, so moving or editing a block keeps the rest of the
+translation aligned. Requesting a translation with no cached rows returns
+`404`; translating creates or refreshes the snapshot and returns it.
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/documents/:id/translations` | – | `{ translations: TranslationSnapshot[] }` |
+| GET | `/api/documents/:id/translations/:language` | – | `{ translation: TranslationSnapshot }` |
+| POST | `/api/documents/:id/translations/:language` | `{ sourceLanguage?: string }` | `{ translation: TranslationSnapshot }` |
+| DELETE | `/api/documents/:id/translations/:language` | – | `204` |
+
+`language` and `sourceLanguage` are short BCP 47 tags such as `ar`, `en`, or
+`pt-BR`; `sourceLanguage` defaults to `en`. `POST` reuses unchanged blocks from
+the cache and only sends changed blocks to the configured provider. A provider
+failure leaves the previous snapshot intact.
+
+```ts
+type TranslationSegment = {
+  blockId: string;
+  markdown: string;
+};
+
+type TranslationSnapshot = {
+  documentId: string;
+  language: string;
+  sourceHash: string; // hashes source blocks + sourceLanguage + provider
+  segments: TranslationSegment[]; // in current document order
+  updatedAt: string; // ISO
+  provider: string; // e.g. "mock" or "http"
+};
+```
+
+The server picks the provider from `TRANSLATION_PROVIDER`. `mock` prefixes each
+block with `[<language>]` and is the default when no HTTP provider URL is
+configured; `http` forwards changed segments to `TRANSLATION_API_URL` with an
+optional bearer `TRANSLATION_API_KEY`. The React package's
+`createHttpTranslationAdapter` consumes these routes and can be pointed at any
+service implementing the same contract.
+
+## Comments
+
+The editor stores only thread ids in the Lexical document (via
+`MarkStateExtension`). Thread bodies, authors, replies, and resolved state live
+in the comment store. The default store is this API; the React package accepts
+any adapter that implements the same contract.
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/documents/:id/comments` | – | `{ threads: CommentThread[] }` |
+| POST | `/api/documents/:id/comments` | `{ id?, quote, body, author }` | `201 { thread }` |
+| POST | `/api/documents/:id/comments/:threadId/replies` | `{ body, author }` | `201 { thread }` |
+| PATCH | `/api/documents/:id/comments/:threadId` | `{ resolved: boolean }` | `{ thread }` |
+| DELETE | `/api/documents/:id/comments/:threadId` | – | `204` |
+
+```ts
+type CommentAuthor = { id: string; name: string; color?: string };
+
+type CommentReply = {
+  id: string;
+  threadId: string;
+  body: string;
+  author: CommentAuthor;
+  createdAt: string;
+};
+
+type CommentThread = {
+  id: string;
+  documentId: string;
+  quote: string;
+  body: string;
+  author: CommentAuthor;
+  resolved: boolean;
+  createdAt: string;
+  updatedAt: string;
+  replies: CommentReply[];
+};
+```
+
+`id` on create is the same id stored as the Lexical mark. The client generates
+it before creating the thread, so the mark and the persisted thread cannot
+drift. Deleting a document cascades to its comment threads and replies.

@@ -1,0 +1,99 @@
+import {getExtensionDependencyFromEditor} from '@lexical/extension';
+import {MarkStateExtension} from '@lexical/mark';
+import {useLexicalComposerContext} from '@lexical/react/LexicalComposerContext';
+import {useCallback, useEffect} from 'react';
+import type {CommentThread} from './types';
+
+/**
+ * Hides resolved thread highlights while leaving the ids in the document.
+ * Assigning a new predicate is what makes Lexical re-render marked leaves.
+ */
+export function useSyncCommentMarks(
+  threads: CommentThread[],
+  enabled: boolean,
+): void {
+  const [editor] = useLexicalComposerContext();
+
+  useEffect(() => {
+    const output = getExtensionDependencyFromEditor(
+      editor,
+      MarkStateExtension,
+    ).output;
+    if (!enabled) {
+      output.isMarkIDShown.value = () => true;
+      return;
+    }
+    const resolved = new Set(
+      threads.filter((thread) => thread.resolved).map((thread) => thread.id),
+    );
+    output.isMarkIDShown.value = (id: string) => !resolved.has(id);
+  }, [editor, enabled, threads]);
+}
+
+/**
+ * Adds the active class to every marked leaf belonging to one thread while it
+ * is hovered or focused, then removes it when the thread changes.
+ */
+export function useHighlightCommentThread(threadId: string | null): void {
+  const [editor] = useLexicalComposerContext();
+
+  useEffect(() => {
+    if (!threadId) {
+      return;
+    }
+
+    const output = getExtensionDependencyFromEditor(
+      editor,
+      MarkStateExtension,
+    ).output;
+
+    let elements: HTMLElement[] = [];
+    const apply = () => {
+      for (const element of elements) {
+        element.classList.remove('lce-comment-mark--active');
+      }
+      elements = (output.markIDNodeKeys.value.get(threadId) ?? [])
+        .map((key) => editor.getElementByKey(key))
+        .filter((element): element is HTMLElement => element !== null);
+      for (const element of elements) {
+        element.classList.add('lce-comment-mark--active');
+      }
+    };
+
+    apply();
+    const unregister = editor.registerUpdateListener(apply);
+
+    return () => {
+      unregister();
+      for (const element of elements) {
+        element.classList.remove('lce-comment-mark--active');
+      }
+      elements = [];
+    };
+  }, [editor, threadId]);
+}
+
+/**
+ * Scrolls the first marked leaf for a thread into view.
+ */
+export function useFocusCommentThread(): (threadId: string) => void {
+  const [editor] = useLexicalComposerContext();
+
+  return useCallback(
+    (threadId: string) => {
+      const output = getExtensionDependencyFromEditor(
+        editor,
+        MarkStateExtension,
+      ).output;
+      const keys = output.markIDNodeKeys.value.get(threadId);
+      const key = keys?.[0];
+      if (!key) {
+        return;
+      }
+      editor
+        .getElementByKey(key)
+        ?.scrollIntoView({behavior: 'smooth', block: 'center'});
+    },
+    [editor],
+  );
+}

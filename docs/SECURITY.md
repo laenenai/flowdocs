@@ -1,0 +1,350 @@
+# Security and encryption design
+
+This documents the first production security slice: signed document access,
+OpenBao-backed envelope encryption, and encrypted image assets.
+
+## Threat model
+
+Protected against:
+
+- stolen Postgres backups or database snapshots
+- a compromised object-storage bucket
+- a leaked presigned URL (there are none for app-encrypted assets)
+- a user with a valid token for document A using it on document B
+
+Not protected against:
+
+- a compromised application server that can obtain an OpenBao token
+- a compromised OpenBao instance
+- client-side malware after decryption
+- traffic analysis / metadata leakage
+
+That is the normal boundary for a server-side translation and agent product.
+
+## 1. Document access tokens
+
+The host backend mints a short-lived JWT scoped to one document and role:
+
+```json
+{
+  "iss": "https://app.example.com",
+  "aud": "lexical-collab",
+  "sub": "user_123",
+  "name": "Ada Lovelace",
+  "color": "#2563eb",
+  "doc": "2e9fd023-7bee-4270-a2b2-18d630b7b041",
+  "role": "editor",
+  "exp": 1760000300
+}
+```
+
+The collab server verifies:
+
+- signature against JWKS
+- `iss`
+- `aud`
+- `exp` / `nbf`
+- `doc === requested documentId`
+- known `role`
+
+Configuration:
+
+```text
+AUTH_MODE=jwt
+AUTH_JWKS_URL=https://app.example.com/.well-known/jwks.json
+AUTH_ISSUER=https://app.example.com
+AUTH_AUDIENCE=lexical-collab
+AUTH_SERVICE_TOKEN=<long-random-service-token>
+AUTH_DISABLE_COLLECTION_ROUTES=false
+```
+
+`AUTH_MODE` defaults to `jwt`; local sandbox use must explicitly opt in with
+`AUTH_MODE=dev`, and dev mode is rejected when `NODE_ENV=production`. In JWT
+mode, `POST /api/documents` and `GET /api/documents` require
+`AUTH_SERVICE_TOKEN`. Startup fails if that token is empty unless
+`AUTH_DISABLE_COLLECTION_ROUTES=true` is explicitly set; that flag disables the
+collection create/list routes for deployments that only serve document-scoped
+tokens.
+
+REST uses `Authorization: Bearer <jwt>`. Hocuspocus uses the provider `token`
+option. `viewer` and `commenter` connections set `connection.readOnly = true`;
+Hocuspocus drops document writes from those sockets.
+
+## 2. Role capabilities
+
+| Capability | Viewer | Commenter | Editor | Owner |
+| --- | --- | --- | --- | --- |
+| Read document/history/translation/assets | yes | yes | yes | yes |
+| Create/reply/resolve comments | no | yes | yes | yes |
+| Edit document/blocks | no | no | yes | yes |
+| Restore history | no | no | yes | yes |
+| Rename/delete/share | no | no | no | yes |
+| Upload/delete assets | no | no | yes | yes |
+
+Enforcement lives in one `requireDocumentAccess(req, documentId, capability)`
+function used by REST and in `onAuthenticate` for the WebSocket.
+
+## 3. OpenBao without Kubernetes
+
+OpenBao is a service; Kubernetes is optional.
+
+Recommended non-K8s setup: **AppRole + OpenBao Agent**.
+
+```hcl
+auto_auth {
+  method "approle" {
+    config = {
+      role_id_file_path   = "/etc/openbao/role_id"
+      secret_id_file_path = "/etc/openbao/secret_id"
+    }
+  }
+  sink "file" {
+    config = {
+      path = "/run/openbao/token"
+    }
+  }
+}
+```
+
+The app reads `OPENBAO_TOKEN_FILE=/run/openbao/token`. The agent renews the
+token. The policy is limited to the Transit key:
+
+```hcl
+path "transit/encrypt/lexical-documents" { capabilities = ["update"] }
+path "transit/decrypt/lexical-documents" { capabilities = ["update"] }
+path "transit/keys/lexical-documents"    { capabilities = ["read"] }
+```
+
+Other supported options:
+
+- AWS IAM auth on EC2/ECS/Lambda
+- GCP IAM auth
+- Azure MSI auth
+- TLS client certificates
+- `OPENBAO_TOKEN` for local development only
+
+## 4. Document encryption: per-document DEK
+
+Use envelope encryption:
+
+```text
+OpenBao Transit KEK (production) or ENCRYPTION_DEV_KEY (local dev)
+      │ wraps/unwraps
+      ▼
+per-document DEK (256-bit)
+      │ AES-256-GCM single-shot
+      ▼
+document state / history
+```
+
+Configuration:
+
+```text
+# Production default is openbao; local is refused when NODE_ENV=production.
+ENCRYPTION_PROVIDER=openbao
+ENCRYPTION_DEV_KEY=<base64 32-byte key, local development only>
+# Strict by default. true is allowed only outside production and only during
+# the migration window; it is refused at startup when NODE_ENV=production.
+ENCRYPTION_ALLOW_LEGACY_PLAINTEXT=false
+
+OPENBAO_ADDR=https://openbao.example.com:8200
+OPENBAO_TOKEN_FILE=/run/openbao/token
+# OPENBAO_TOKEN=<local development only>
+# Plaintext HTTP leaks X-Vault-Token and wrapped DEKs. The default is false;
+# true is allowed only outside production and is refused at startup in
+# production.
+OPENBAO_ALLOW_HTTP=false
+OPENBAO_TRANSIT_MOUNT=transit
+OPENBAO_DOCUMENT_KEY=lexical-documents
+OPENBAO_TIMEOUT_MS=5000
+OPENBAO_CA_FILE=<optional private CA PEM>
+```
+
+`ENCRYPTION_PROVIDER` defaults to `openbao` when `NODE_ENV=production` and
+`local` otherwise. Startup fails if production is configured with `local`.
+OpenBao requires an `https://` address; `http://` is rejected unless
+`OPENBAO_ALLOW_HTTP=true` is explicitly set outside production.
+
+Create:
+
+1. Generate a random 32-byte DEK.
+2. Wrap the DEK with the configured provider.
+3. Encrypt content with AES-256-GCM (12-byte random nonce, 16-byte tag).
+4. Store `ciphertext`, `nonce`, and `tag` on the content row and the single
+   wrapped DEK in `document_keys`.
+
+Read:
+
+1. Load the document's wrapped DEK.
+2. Unwrap the DEK with its recorded provider and key version.
+3. Decrypt with AES-256-GCM and verify the tag.
+4. Cache the DEK in memory briefly (60s TTL, bounded count); never persist the
+   raw DEK. Every expiry, eviction, mismatch, and clear zeroes the buffer, and
+   a periodic unref'd sweep removes expired entries.
+
+AAD binds the ciphertext to its identity:
+
+```text
+documentId || contentKind || schemaVersion
+```
+
+The implementation uses NUL separators and `contentKind` is `state` for the
+live document or `history` for `document_versions`. Any mismatch, tampered
+ciphertext, or tampered tag fails closed; ciphertext is never returned as
+plaintext.
+
+One wrapped DEK is stored per document:
+
+```sql
+CREATE TABLE document_keys (
+  document_id  text PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+  wrapped_dek  text NOT NULL,
+  key_version  integer NOT NULL,
+  provider     text NOT NULL,
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+```
+
+History rows share the document DEK instead of duplicating key material on
+every version. Store `key_version` for OpenBao key rotation. Rotating the KEK
+re-wraps DEKs; it does not require re-encrypting content.
+
+Existing rows have `encryption IS NULL`. Reads are strict by default: such a
+row raises an operator error telling them to run `npm run migrate:encryption`,
+and plaintext is never returned. `ENCRYPTION_ALLOW_LEGACY_PLAINTEXT=true` is an
+explicit non-production transition escape hatch; production refuses it at
+startup. New writes are always encrypted. A failed key-provider or encryption
+call aborts the write rather than falling back to plaintext.
+
+## 5. Images: capped, single-shot, app-encrypted
+
+First release:
+
+- **Hard cap:** 10 MiB per image, configurable with `ASSET_MAX_BYTES`, never
+  above 15 MiB.
+- **MIME allowlist:** JPEG, PNG, WebP, AVIF, GIF.
+- **Encryption:** one random DEK per asset, single-shot AES-256-GCM.
+- **Storage:** ciphertext in a private S3-compatible bucket.
+- **Access:** authenticated proxy only. No presigned URLs, because the object
+  store only holds ciphertext.
+- **Browser:** fetch with `Authorization`, create a blob URL for `<img>`, and
+  revoke it on unmount.
+
+Single-shot format:
+
+```text
+magic    "LCEIMG1"
+version  1 byte
+nonce    12 bytes
+tag      16 bytes
+ciphertext
+```
+
+Metadata:
+
+```sql
+CREATE TABLE document_assets (
+  id           text PRIMARY KEY,
+  document_id  text NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  storage_key  text NOT NULL,
+  mime_type    text NOT NULL,
+  byte_size    bigint NOT NULL,
+  sha256       text NOT NULL,
+  width        integer,
+  height       integer,
+  encryption   text NOT NULL, -- 'app-aes-gcm-v1'
+  wrapped_dek  text NOT NULL,
+  key_version  integer NOT NULL,
+  created_by   text,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_at   timestamptz
+);
+```
+
+API:
+
+| Method | Path | Capability |
+| --- | --- | --- |
+| POST | `/api/documents/:id/assets` | editor |
+| GET | `/api/documents/:id/assets/:assetId` | viewer |
+| DELETE | `/api/documents/:id/assets/:assetId` | editor |
+
+Upload is server-side:
+
+1. Validate JWT, MIME, size, dimensions, and SHA-256.
+2. Generate asset id, DEK, and nonce.
+3. Encrypt in memory (safe at the 10 MiB cap).
+4. Upload ciphertext to S3.
+5. Wrap the DEK with OpenBao.
+6. Insert metadata.
+
+Serving:
+
+1. Validate JWT and viewer capability.
+2. Load metadata.
+3. Unwrap DEK.
+4. Decrypt and verify the tag.
+5. Stream plaintext with `Content-Type`, `Content-Length`, `ETag`, and
+   `Cache-Control: private`.
+
+Do not store presigned URLs or plaintext asset bytes in the document. The
+Lexical `ImageNode` stores `assetId`, `alt`, `width`, and `height`.
+
+Operational rules:
+
+- strip EXIF before encryption
+- validate actual file type and dimensions
+- reject decompression bombs
+- virus-scan before marking available
+- delete the wrapped DEK to crypto-shred; garbage-collect the object later
+- re-wrap DEKs when rotating the OpenBao key
+
+## 6. Schema migration
+
+The encryption metadata is added idempotently by `initSchema` on boot:
+
+```sql
+ALTER TABLE documents
+  ADD COLUMN IF NOT EXISTS encryption  text,
+  ADD COLUMN IF NOT EXISTS state_nonce bytea,
+  ADD COLUMN IF NOT EXISTS state_tag   bytea;
+
+ALTER TABLE document_versions
+  ADD COLUMN IF NOT EXISTS encryption  text,
+  ADD COLUMN IF NOT EXISTS state_nonce bytea,
+  ADD COLUMN IF NOT EXISTS state_tag   bytea;
+```
+
+Existing plaintext rows get `encryption IS NULL` and are encrypted by the
+migration helper. New writes are always encrypted. Post-migration reads run in
+strict mode by default and reject any remaining plaintext row with an
+instruction to run the migration; `ENCRYPTION_ALLOW_LEGACY_PLAINTEXT=true` is
+only a non-production transition escape hatch. The migration script queries
+legacy rows directly and does not need that flag. Titles remain plaintext
+metadata; comment and translation encryption are follow-up slices.
+
+Migration runbook:
+
+1. Take a Postgres backup.
+2. Deploy the new server so `document_keys` and the columns exist.
+3. Run `npm run migrate:encryption` (works in strict mode; it reads legacy rows
+   directly).
+4. Confirm with `npm run smoke:crypto` and by checking that
+   `documents.encryption` and `document_versions.encryption` are non-null.
+5. Keep `ENCRYPTION_ALLOW_LEGACY_PLAINTEXT=false` after the backfill and rerun
+   the migration if it reports work.
+
+The script is idempotent: it encrypts only rows where `encryption IS NULL`,
+reuses the document key, streams per-document transactions, and rolls back that
+document if the provider or encryption fails. Rerunning is safe after a partial
+run. There is no automatic rollback to plaintext; restore the backup if a
+rollback is required before the first encrypted writes.
+
+## 7. Implementation order
+
+1. JWT verification and role enforcement.
+2. OpenBao client + document envelope encryption.
+3. Encrypt history, comments, and translation snapshots.
+4. Asset table + upload/serve proxy + single-shot encryption.
+5. `ImageNode` + upload UI + blob rendering.
+6. Migration and rollback runbook.

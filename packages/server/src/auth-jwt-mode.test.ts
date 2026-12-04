@@ -1,0 +1,599 @@
+import {spawnSync} from 'node:child_process';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+
+import type {Request} from 'express';
+import {exportSPKI, generateKeyPair, SignJWT} from 'jose';
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+
+import type {
+  AccessClaims,
+  Capability,
+  DocumentRole,
+} from './auth-types.js';
+
+// Authorization helpers call documentExists after the token and capability
+// checks. Mock it so these tests stay focused on security boundaries and do
+// not require Postgres.
+vi.mock('./db.js', () => ({
+  documentExists: vi.fn(async () => true),
+  getDocumentState: vi.fn(async () => null),
+  updateDocumentState: vi.fn(async () => undefined),
+}));
+
+const ISSUER = 'https://app.example.test';
+const AUDIENCE = 'lexical-collab';
+const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
+const OTHER_DOCUMENT_ID = '22222222-2222-4222-8222-222222222222';
+const SERVICE_TOKEN = 'test-service-token';
+
+let auth: typeof import('./auth.js');
+let collab: typeof import('./collab.js');
+let privateKey: CryptoKey;
+let tempDir: string;
+let keyFile: string;
+
+beforeAll(async () => {
+  const keyPair = await generateKeyPair('EdDSA', {
+    crv: 'Ed25519',
+    extractable: true,
+  });
+  privateKey = keyPair.privateKey;
+
+  tempDir = await mkdtemp(path.join(tmpdir(), 'lexical-auth-test-'));
+  keyFile = path.join(tempDir, 'public.pem');
+  await writeFile(keyFile, await exportSPKI(keyPair.publicKey), 'utf8');
+
+  process.env.NODE_ENV = 'test';
+  process.env.AUTH_MODE = 'jwt';
+  process.env.AUTH_ISSUER = ISSUER;
+  process.env.AUTH_AUDIENCE = AUDIENCE;
+  process.env.AUTH_PUBLIC_KEY_FILE = keyFile;
+  process.env.AUTH_SERVICE_TOKEN = SERVICE_TOKEN;
+  delete process.env.AUTH_DISABLE_COLLECTION_ROUTES;
+
+  vi.resetModules();
+  auth = await import('./auth.js');
+  collab = await import('./collab.js');
+});
+
+afterAll(async () => {
+  await rm(tempDir, {force: true, recursive: true});
+});
+
+type TokenOverrides = {
+  audience?: string | null;
+  documentId?: string | null;
+  expiresAt?: number;
+  issuer?: string | null;
+  name?: string | null;
+  role?: string;
+  subject?: string | null;
+};
+
+async function signToken(overrides: TokenOverrides = {}): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const payload: Record<string, unknown> = {
+    color: '#2563eb',
+    role: overrides.role ?? 'editor',
+  };
+  if (overrides.documentId !== null) {
+    payload.doc = overrides.documentId ?? DOCUMENT_ID;
+  }
+  if (overrides.name !== null) {
+    payload.name = overrides.name ?? 'Ada Lovelace';
+  }
+
+  let token = new SignJWT(payload).setProtectedHeader({
+    alg: 'EdDSA',
+    typ: 'JWT',
+  });
+  if (overrides.subject !== null) {
+    token = token.setSubject(overrides.subject ?? 'user_123');
+  }
+  if (overrides.issuer !== null) {
+    token = token.setIssuer(overrides.issuer ?? ISSUER);
+  }
+  if (overrides.audience !== null) {
+    token = token.setAudience(overrides.audience ?? AUDIENCE);
+  }
+  token = token
+    .setIssuedAt(now)
+    .setNotBefore(now - 1)
+    .setExpirationTime(overrides.expiresAt ?? now + 60);
+
+  return token.sign(privateKey);
+}
+
+function fakeRequest(
+  authorization?: string,
+  headers: Record<string, string> = {},
+): Request {
+  return {
+    headers: {
+      ...(authorization === undefined ? {} : {authorization}),
+      ...headers,
+    },
+  } as unknown as Request;
+}
+
+function tamperSignature(token: string): string {
+  const parts = token.split('.');
+  const signature = parts[2];
+  if (parts.length !== 3 || signature === undefined || signature === '') {
+    throw new Error('Unexpected token shape');
+  }
+  parts[2] = `${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
+  return parts.join('.');
+}
+
+function unsignedToken(): string {
+  const now = Math.floor(Date.now() / 1000);
+  const encode = (value: unknown) =>
+    Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${encode({alg: 'none', typ: 'JWT'})}.${encode({
+    aud: AUDIENCE,
+    doc: DOCUMENT_ID,
+    exp: now + 60,
+    iss: ISSUER,
+    name: 'Ada Lovelace',
+    role: 'editor',
+    sub: 'user_123',
+  })}.`;
+}
+
+async function hmacToken(): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({
+    doc: DOCUMENT_ID,
+    name: 'Ada Lovelace',
+    role: 'editor',
+  })
+    .setProtectedHeader({alg: 'HS256', typ: 'JWT'})
+    .setSubject('user_123')
+    .setIssuer(ISSUER)
+    .setAudience(AUDIENCE)
+    .setIssuedAt(now)
+    .setExpirationTime(now + 60)
+    .sign(new TextEncoder().encode('attacker-controlled-hmac-secret'));
+}
+
+async function expectStatus(
+  promise: Promise<unknown>,
+  status: number,
+): Promise<void> {
+  try {
+    await promise;
+  } catch (error) {
+    // Module reset makes HttpError a separate class identity from the static
+    // import; assert the stable shape instead.
+    expect(error).toMatchObject({name: 'HttpError', status});
+    return;
+  }
+  throw new Error(`Expected an HttpError with status ${status}`);
+}
+
+function claimsFor(
+  role: DocumentRole,
+  documentId = DOCUMENT_ID,
+): AccessClaims {
+  return {
+    actor: {id: 'user_123', name: 'Ada Lovelace'},
+    documentId,
+    role,
+  };
+}
+
+describe('JWT-mode REST boundaries', () => {
+  it('rejects a missing token with 401', async () => {
+    await expectStatus(
+      auth.requireDocumentAccess(fakeRequest(), DOCUMENT_ID, 'read'),
+      401,
+    );
+  });
+
+  it('rejects invalid signatures with 401', async () => {
+    const token = await signToken();
+    await expectStatus(
+      auth.requireDocumentAccess(
+        fakeRequest(`Bearer ${tamperSignature(token)}`),
+        DOCUMENT_ID,
+        'read',
+      ),
+      401,
+    );
+  });
+
+  it('rejects wrong issuer with 401', async () => {
+    const token = await signToken({issuer: 'https://evil.example.test'});
+    await expectStatus(
+      auth.requireDocumentAccess(
+        fakeRequest(`Bearer ${token}`),
+        DOCUMENT_ID,
+        'read',
+      ),
+      401,
+    );
+  });
+
+  it('rejects wrong audience with 401', async () => {
+    const token = await signToken({audience: 'other-service'});
+    await expectStatus(
+      auth.requireDocumentAccess(
+        fakeRequest(`Bearer ${token}`),
+        DOCUMENT_ID,
+        'read',
+      ),
+      401,
+    );
+  });
+
+  it('rejects expired tokens with 401', async () => {
+    const token = await signToken({
+      expiresAt: Math.floor(Date.now() / 1000) - 60,
+    });
+    await expectStatus(
+      auth.requireDocumentAccess(
+        fakeRequest(`Bearer ${token}`),
+        DOCUMENT_ID,
+        'read',
+      ),
+      401,
+    );
+  });
+
+  it('rejects a token for document A on document B with 403', async () => {
+    const token = await signToken({documentId: DOCUMENT_ID});
+    await expectStatus(
+      auth.requireDocumentAccess(
+        fakeRequest(`Bearer ${token}`),
+        OTHER_DOCUMENT_ID,
+        'read',
+      ),
+      403,
+    );
+  });
+
+  it.each([
+    ['subject', {subject: null}],
+    ['doc', {documentId: null}],
+    ['issuer', {issuer: null}],
+    ['audience', {audience: null}],
+  ] as const)('rejects a token missing %s', async (_label, overrides) => {
+    const token = await signToken(overrides);
+    await expectStatus(
+      auth.requireDocumentAccess(
+        fakeRequest(`Bearer ${token}`),
+        DOCUMENT_ID,
+        'read',
+      ),
+      401,
+    );
+  });
+
+  it('rejects an alg=none token with 401', async () => {
+    await expectStatus(
+      auth.requireDocumentAccess(
+        fakeRequest(`Bearer ${unsignedToken()}`),
+        DOCUMENT_ID,
+        'read',
+      ),
+      401,
+    );
+  });
+
+  it('rejects an HMAC-signed token with 401', async () => {
+    const token = await hmacToken();
+    await expectStatus(
+      auth.requireDocumentAccess(
+        fakeRequest(`Bearer ${token}`),
+        DOCUMENT_ID,
+        'read',
+      ),
+      401,
+    );
+  });
+
+  it('uses claim identity and ignores X-Actor-* headers', async () => {
+    const token = await signToken();
+    const claims = await auth.requireDocumentAccess(
+      fakeRequest(`Bearer ${token}`, {
+        'x-actor-color': '#ff0000',
+        'x-actor-id': 'mallory',
+        'x-actor-name': 'Mallory',
+      }),
+      DOCUMENT_ID,
+      'read',
+    );
+
+    expect(claims.actor).toEqual({
+      id: 'user_123',
+      name: 'Ada Lovelace',
+      color: '#2563eb',
+    });
+  });
+});
+
+describe('JWT-mode collection service token', () => {
+  it('accepts the configured service token', async () => {
+    const actor = await auth.requireCollectionAccess(
+      fakeRequest(`Bearer ${SERVICE_TOKEN}`),
+    );
+    expect(actor.id).toBe('service-account');
+  });
+
+  it('rejects a wrong service token with 401', async () => {
+    await expectStatus(
+      auth.requireCollectionAccess(fakeRequest('Bearer wrong-token')),
+      401,
+    );
+  });
+
+  it('rejects a missing/empty service token with 401', async () => {
+    await expectStatus(auth.requireCollectionAccess(fakeRequest()), 401);
+    await expectStatus(
+      auth.requireCollectionAccess(fakeRequest('Bearer ')),
+      401,
+    );
+  });
+});
+
+describe('route capability matrix', () => {
+  const expected: Record<DocumentRole, Record<Capability, boolean>> = {
+    viewer: {comment: false, owner: false, read: true, write: false},
+    commenter: {comment: true, owner: false, read: true, write: false},
+    editor: {comment: true, owner: false, read: true, write: true},
+    owner: {comment: true, owner: true, read: true, write: true},
+  };
+
+  for (const role of Object.keys(expected) as DocumentRole[]) {
+    for (const capability of [
+      'read',
+      'comment',
+      'write',
+      'owner',
+    ] as Capability[]) {
+      it(`${role} ${expected[role][capability] ? 'can' : 'cannot'} ${capability}`, () => {
+        const claims = claimsFor(role);
+        if (expected[role][capability]) {
+          expect(() =>
+            auth.assertClaimsAccess(claims, DOCUMENT_ID, capability),
+          ).not.toThrow();
+        } else {
+          expect(() =>
+            auth.assertClaimsAccess(claims, DOCUMENT_ID, capability),
+          ).toThrow('Insufficient permissions');
+        }
+      });
+    }
+  }
+
+  it('document A claims cannot authorize any capability on document B', () => {
+    for (const role of Object.keys(expected) as DocumentRole[]) {
+      for (const capability of [
+        'read',
+        'comment',
+        'write',
+        'owner',
+      ] as Capability[]) {
+        expect(() =>
+          auth.assertClaimsAccess(
+            claimsFor(role),
+            OTHER_DOCUMENT_ID,
+            capability,
+          ),
+        ).toThrow('Token is not valid for this document');
+      }
+    }
+  });
+});
+
+describe('api.ts route capability audit', () => {
+  it('every /api/documents/:id route enforces its expected capability', async () => {
+    const expected = new Map<string, Capability>([
+      ['GET /api/documents/:id', 'read'],
+      ['PATCH /api/documents/:id', 'owner'],
+      ['DELETE /api/documents/:id', 'owner'],
+      ['GET /api/documents/:id/markdown', 'read'],
+      ['PUT /api/documents/:id/markdown', 'write'],
+      ['GET /api/documents/:id/blocks', 'read'],
+      ['GET /api/documents/:id/blocks/:blockId', 'read'],
+      ['GET /api/documents/:id/blocks/:blockId/markdown', 'read'],
+      ['PUT /api/documents/:id/blocks/:blockId/markdown', 'write'],
+      ['POST /api/documents/:id/blocks', 'write'],
+      ['DELETE /api/documents/:id/blocks/:blockId', 'write'],
+      ['GET /api/documents/:id/translations', 'read'],
+      ['GET /api/documents/:id/translations/:language', 'read'],
+      ['POST /api/documents/:id/translations/:language', 'write'],
+      ['DELETE /api/documents/:id/translations/:language', 'write'],
+      ['GET /api/documents/:id/comments', 'read'],
+      ['POST /api/documents/:id/comments', 'comment'],
+      ['POST /api/documents/:id/comments/:threadId/replies', 'comment'],
+      ['PATCH /api/documents/:id/comments/:threadId', 'comment'],
+      ['DELETE /api/documents/:id/comments/:threadId', 'comment'],
+      ['GET /api/documents/:id/history', 'read'],
+      ['GET /api/documents/:id/history/:versionId', 'read'],
+      ['POST /api/documents/:id/history/:versionId/restore', 'write'],
+    ]);
+
+    const source = await readFile(new URL('./api.ts', import.meta.url), 'utf8');
+    const matches = [
+      ...source.matchAll(
+        /app\.(get|post|put|patch|delete)\(\s*'(\/api\/documents\/:id[^']*)'/g,
+      ),
+    ];
+    const routes = matches.map((match, index) => {
+      const start = match.index ?? 0;
+      const end = matches[index + 1]?.index ?? source.length;
+      return {
+        block: source.slice(start, end),
+        key: `${match[1]!.toUpperCase()} ${match[2]!}`,
+      };
+    });
+
+    const found = new Set(routes.map((route) => route.key));
+    for (const [key, capability] of expected) {
+      expect(found.has(key), `missing audited route ${key}`).toBe(true);
+    }
+    expect(routes.length, 'all document routes must be audited').toBe(
+      expected.size,
+    );
+
+    for (const route of routes) {
+      const capability = expected.get(route.key);
+      if (capability === undefined) {
+        continue;
+      }
+      expect(
+        route.block,
+        `${route.key} must call requireDocumentAccess(req, id, '${capability}')`,
+      ).toContain(`requireDocumentAccess(req, id, '${capability}')`);
+    }
+  });
+});
+
+describe('Hocuspocus authorization', () => {
+  it('rejects a missing token', async () => {
+    await expect(
+      collab.authorizeCollaborationConnection(
+        DOCUMENT_ID,
+        undefined,
+        {readOnly: false},
+        async () => true,
+      ),
+    ).rejects.toThrow('Authentication required');
+  });
+
+  it('rejects a token for a different document', async () => {
+    const token = await signToken({documentId: OTHER_DOCUMENT_ID});
+    await expect(
+      collab.authorizeCollaborationConnection(
+        DOCUMENT_ID,
+        token,
+        {readOnly: false},
+        async () => true,
+      ),
+    ).rejects.toThrow('Token is not valid for this document');
+  });
+
+  it('rejects unknown documents', async () => {
+    const token = await signToken();
+    await expect(
+      collab.authorizeCollaborationConnection(
+        DOCUMENT_ID,
+        token,
+        {readOnly: false},
+        async () => false,
+      ),
+    ).rejects.toThrow('Document not found');
+  });
+
+  it.each([
+    ['viewer', true],
+    ['commenter', true],
+    ['editor', false],
+    ['owner', false],
+  ] as const)('sets readOnly=%s for %s connections', async (role, readOnly) => {
+    const token = await signToken({role});
+    const connectionConfig = {readOnly: false};
+    const context = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID,
+      token,
+      connectionConfig,
+      async () => true,
+    );
+
+    expect(connectionConfig.readOnly).toBe(readOnly);
+    expect(context.role).toBe(role);
+    expect(context.user.name).toBe('Ada Lovelace');
+  });
+});
+
+describe('production startup boundaries', () => {
+  function runEnv(
+    env: Record<string, string | undefined>,
+  ): ReturnType<typeof spawnSync> {
+    const code =
+      "import('./src/env.ts').then(() => process.exit(0)).catch((error) => { console.error(error); process.exit(1); })";
+    return spawnSync(
+      process.execPath,
+      ['--import', 'tsx', '--input-type=module', '--eval', code],
+      {
+        cwd: new URL('..', import.meta.url),
+        encoding: 'utf8',
+        env: {...process.env, ...env},
+      },
+    );
+  }
+
+  function baseEnv(): Record<string, string> {
+    return {
+      AUTH_AUDIENCE: AUDIENCE,
+      AUTH_ISSUER: ISSUER,
+      AUTH_MODE: 'jwt',
+      AUTH_PUBLIC_KEY_FILE: keyFile,
+      NODE_ENV: 'test',
+    };
+  }
+
+  it('defaults to jwt when AUTH_MODE is unset', () => {
+    // Empty string prevents dotenv from filling in the local root .env while
+    // still exercising readAuthMode's "no explicit mode" branch.
+    const result = runEnv({
+      AUTH_AUDIENCE: AUDIENCE,
+      AUTH_DISABLE_COLLECTION_ROUTES: '',
+      AUTH_ISSUER: ISSUER,
+      AUTH_JWKS_URL: '',
+      AUTH_MODE: '',
+      AUTH_PUBLIC_KEY_FILE: '',
+      AUTH_SERVICE_TOKEN: '',
+    });
+    expect(result.status).not.toBe(0);
+    expect(String(result.stderr)).toContain(
+      'AUTH_JWKS_URL or AUTH_PUBLIC_KEY_FILE is required',
+    );
+  });
+
+  it('rejects AUTH_MODE=dev in production', () => {
+    const result = runEnv({
+      ...baseEnv(),
+      AUTH_MODE: 'dev',
+      NODE_ENV: 'production',
+    });
+    expect(result.status).not.toBe(0);
+    expect(String(result.stderr)).toContain(
+      'AUTH_MODE=dev is not allowed when NODE_ENV=production',
+    );
+  });
+
+  it('rejects jwt mode without AUTH_SERVICE_TOKEN', () => {
+    const result = runEnv({
+      ...baseEnv(),
+      AUTH_DISABLE_COLLECTION_ROUTES: '',
+      AUTH_JWKS_URL: '',
+      AUTH_SERVICE_TOKEN: '',
+    });
+    expect(result.status).not.toBe(0);
+    expect(String(result.stderr)).toContain(
+      'AUTH_SERVICE_TOKEN is required when AUTH_MODE=jwt',
+    );
+  });
+
+  it('allows jwt mode without a service token when collection routes are disabled', () => {
+    const result = runEnv({
+      ...baseEnv(),
+      AUTH_DISABLE_COLLECTION_ROUTES: 'true',
+      AUTH_JWKS_URL: '',
+      AUTH_SERVICE_TOKEN: '',
+    });
+    expect(result.status).toBe(0);
+  });
+});

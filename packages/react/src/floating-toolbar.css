@@ -1,0 +1,61 @@
+/*
+ * Floating selection toolbar.
+ *
+ * Rendered in a portal on <body>, so it lives outside `.lce-root` and every
+ * custom property carries a fallback matching the values in editor.css.
+ * All classes are prefixed with `lce-` (Lexical Collaborative Editor).
+ */
+
+.lce-floating-toolbar {
+  align-items: center;
+  background: var(--lce-bg, #ffffff);
+  border: 1px solid var(--lce-border-strong, #cbd5e1);
+  border-radius: 8px;
+  box-shadow: 0 8px 20px rgb(15 23 42 / 16%);
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  position: fixed;
+  white-space: nowrap;
+  z-index: 1000;
+}
+
+.lce-floating-toolbar-button {
+  align-items: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--lce-text, #1e293b);
+  cursor: pointer;
+  display: inline-flex;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  height: 28px;
+  justify-content: center;
+  line-height: 1;
+  min-width: 28px;
+  padding: 0 5px;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.lce-floating-toolbar-button:hover {
+  background: var(--lce-toolbar-hover, #f1f5f9);
+  border-color: var(--lce-border, #e2e8f0);
+}
+
+.lce-floating-toolbar-button:focus-visible {
+  border-color: var(--lce-accent, #2563eb);
+  box-shadow: 0 0 0 2px rgb(37 99 235 / 20%);
+  outline: none;
+}
+
+.lce-floating-toolbar-button--active,
+.lce-floating-toolbar-button[aria-pressed='true'] {
+  background: var(--lce-accent-soft, #eff6ff);
+  border-color: #bfdbfe;
+  color: var(--lce-accent, #2563eb);
+}
