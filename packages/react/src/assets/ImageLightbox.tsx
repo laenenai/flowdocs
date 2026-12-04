@@ -6,6 +6,8 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import {createPortal} from 'react-dom';
+import type {CommentThread} from '../comments/types';
+import {imageThreadsForAsset} from './ImageAnnotationsContext';
 import {useAssets} from './AssetsContext';
 
 /** Minimal asset shape the lightbox needs: only the opaque id. */
@@ -27,6 +29,12 @@ export type ImageLightboxProps = {
    * in annotate mode. The lightbox closes immediately afterwards.
    */
   onAnnotate?: (assetId: string, x: number, y: number) => void;
+  /** Every thread in the document; image pins filter by asset id. */
+  threads?: CommentThread[];
+  /** Thread currently focused in the comments panel. */
+  activeThreadId?: string | null;
+  /** Open a thread; the lightbox closes so the panel can take focus. */
+  onOpenThread?: (threadId: string) => void;
 };
 
 type LightboxState =
@@ -64,6 +72,9 @@ export function ImageLightbox({
   canAnnotate = false,
   onClose,
   onAnnotate,
+  threads = [],
+  activeThreadId = null,
+  onOpenThread,
 }: ImageLightboxProps): JSX.Element {
   const assets = useAssets();
   const [state, setState] = useState<LightboxState>(() =>
@@ -217,18 +228,63 @@ export function ImageLightbox({
       </p>
     );
   } else {
+    const pins = imageThreadsForAsset(threads, asset.id);
+    const threadNumber = new Map(
+      threads.map((thread, index) => [thread.id, index + 1]),
+    );
     content = (
-      <img
-        alt={alt}
-        className={`lce-lightbox-image${
-          annotating ? ' lce-lightbox-image--annotating' : ''
-        }`}
-        data-zoom={zoom}
-        draggable={false}
-        onClick={handleImageClick}
-        src={state.url}
+      <div
+        className="lce-lightbox-frame"
         style={{transform: `scale(${zoom})`}}
-      />
+      >
+        <img
+          alt={alt}
+          className={`lce-lightbox-image${
+            annotating ? ' lce-lightbox-image--annotating' : ''
+          }`}
+          data-zoom={zoom}
+          draggable={false}
+          onClick={handleImageClick}
+          src={state.url}
+        />
+        {pins.length > 0 ? (
+          <span className="lce-lightbox-pins">
+            {pins.map((thread) => (
+              <button
+                aria-label={`Open image comment: ${
+                  thread.body.trim() || 'Image annotation'
+                }`}
+                className={`lce-image-pin${
+                  activeThreadId === thread.id
+                    ? ' lce-image-pin--active'
+                    : ''
+                }`}
+                data-thread-id={thread.id}
+                data-thread-index={threadNumber.get(thread.id)}
+                key={thread.id}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onOpenThread?.(thread.id);
+                  onClose();
+                }}
+                onPointerDown={(event) => event.stopPropagation()}
+                style={{
+                  backgroundColor: thread.author.color ?? '#2563eb',
+                  left: `${thread.anchor.x * 100}%`,
+                  top: `${thread.anchor.y * 100}%`,
+                }}
+                title={thread.body.trim() || 'Image annotation'}
+                type="button"
+              >
+                <span aria-hidden="true" className="lce-image-pin-number">
+                  {threadNumber.get(thread.id)}
+                </span>
+              </button>
+            ))}
+          </span>
+        ) : null}
+      </div>
     );
   }
 

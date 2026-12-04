@@ -749,13 +749,14 @@
   transform: translate(-50%, -50%) scale(1.15);
 }
 
-.lce-image-pin > span {
-  background: #ffffff;
-  border-radius: 50%;
+.lce-image-pin-number {
+  color: #ffffff;
   display: block;
-  height: 6px;
-  margin: auto;
-  width: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  text-shadow: 0 1px 2px rgb(15 23 42 / 55%);
 }
 
 .lce-image {
@@ -932,12 +933,24 @@
   padding: 18px;
 }
 
+.lce-lightbox-frame {
+  display: inline-block;
+  position: relative;
+  transform-origin: center center;
+  transition: transform 160ms ease;
+}
+
 .lce-lightbox-image {
   display: block;
   max-height: calc(100vh - 160px);
   max-width: 100%;
-  transform-origin: center center;
-  transition: transform 160ms ease;
+}
+
+.lce-lightbox-pins {
+  inset: 0;
+  pointer-events: none;
+  position: absolute;
+  z-index: 1;
 }
 
 .lce-lightbox-image--annotating {
@@ -1532,5 +1545,47 @@
 
   .lce-presence-user {
     padding: 2px;
+  }
+}
+
+
+/* Comment-to-anchor association */
+.lce-comment-index {
+  background: #e2e8f0;
+  border-radius: 999px;
+  color: #334155;
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 3px 7px;
+}
+
+.lce-comment-image-badge + .lce-comment-index,
+.lce-comment-index + .lce-comment-image-badge {
+  margin-left: 6px;
+}
+
+.lce-comment-actions--anchor {
+  border-top: 1px dashed var(--lce-border);
+  margin-top: 8px;
+  padding-top: 8px;
+}
+
+.lce-anchor-flash {
+  animation: lce-anchor-pulse 1.6s ease-out;
+  outline: 3px solid rgb(37 99 235 / 55%);
+  outline-offset: 3px;
+}
+
+@keyframes lce-anchor-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgb(37 99 235 / 55%);
+  }
+  45% {
+    box-shadow: 0 0 0 10px rgb(37 99 235 / 0%);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgb(37 99 235 / 0%);
   }
 }

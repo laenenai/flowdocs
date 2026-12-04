@@ -271,6 +271,9 @@ export function AssetImage({
   // across resizes and reloads.
   const pins =
     state.status === 'loaded' ? imageThreadsForAsset(threads, assetId) : [];
+  const threadNumber = new Map(
+    threads.map((thread, index) => [thread.id, index + 1]),
+  );
 
   return (
     <>
@@ -291,6 +294,8 @@ export function AssetImage({
                     ? ' lce-image-pin--active'
                     : ''
                 }`}
+                data-thread-id={thread.id}
+                data-thread-index={threadNumber.get(thread.id)}
                 key={thread.id}
                 onClick={(event) => {
                   event.preventDefault();
@@ -308,7 +313,9 @@ export function AssetImage({
                 title={imagePinLabel(thread)}
                 type="button"
               >
-                <span aria-hidden="true" />
+                <span aria-hidden="true" className="lce-image-pin-number">
+                  {threadNumber.get(thread.id)}
+                </span>
               </button>
             ))}
           </span>
@@ -316,11 +323,14 @@ export function AssetImage({
       </span>
       {lightboxOpen ? (
         <ImageLightbox
+          activeThreadId={activeThreadId}
           alt={alt}
           asset={{id: assetId}}
           canAnnotate={canAnnotate}
           onAnnotate={annotate}
           onClose={() => setLightboxOpen(false)}
+          onOpenThread={openThread}
+          threads={threads}
         />
       ) : null}
     </>

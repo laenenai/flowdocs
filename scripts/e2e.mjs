@@ -846,6 +846,8 @@ if (!anchorCardText?.includes('Product launch')) {
 }
 console.log('block host anchor + host data: ok');
 
+
+
 // Markdown export must keep labels but not leak the opaque refs.
 const [assetDownload] = await Promise.all([
   pageA.waitForEvent('download'),
@@ -869,6 +871,43 @@ if (assetMarkdown.includes('alice-johnson') || assetMarkdown.includes('anchor:')
   throw new Error('Markdown export leaked an anchor ref');
 }
 console.log('anchor markdown is label-only: ok');
+
+// The floating selection toolbar exposes the same inline anchor flow and
+// passes the selected text to the host create callback.
+await pageA.locator('.lce-content p').first().click();
+await pageA.keyboard.press('Home');
+await pageA.keyboard.down('Shift');
+for (let index = 0; index < 5; index += 1) {
+  await pageA.keyboard.press('ArrowRight');
+}
+await pageA.keyboard.up('Shift');
+const floatingToolbar = pageA.locator('.lce-floating-toolbar');
+await floatingToolbar.waitFor({timeout: 15000});
+await floatingToolbar
+  .getByRole('button', {name: 'Insert anchor', exact: true})
+  .click();
+const floatingPicker = pageA.getByRole('dialog', {name: 'Insert anchor'});
+await floatingPicker.waitFor({timeout: 15000});
+await floatingPicker
+  .locator('.anchor-picker-type')
+  .filter({hasText: 'Ticket'})
+  .click();
+await floatingPicker
+  .getByRole('radio', {name: /TICKET-1042/})
+  .check();
+await floatingPicker
+  .getByRole('button', {name: 'Insert anchor', exact: true})
+  .click();
+await floatingPicker.waitFor({state: 'detached', timeout: 15000});
+const floatingAnchor = pageA
+  .locator('.demo-anchor-inline.demo-anchor-ready a[title*="TICKET-1042"]')
+  .first();
+await floatingAnchor.waitFor({timeout: 15000});
+console.log(
+  'floating anchor label:',
+  (await floatingAnchor.textContent())?.trim(),
+);
+console.log('floating toolbar anchor + selected text: ok');
 
 // Lightbox fetches the full rendition only when opened.
 assetGets.length = 0;
@@ -920,7 +959,50 @@ const pinY = Number.parseFloat(pinPosition.top);
 if (!(pinX > 20 && pinX < 90) || !(pinY > 10 && pinY < 70)) {
   throw new Error(`Unexpected pin position: ${JSON.stringify(pinPosition)}`);
 }
+const pinThreadIndex = await pageA
+  .locator('.lce-image-pin')
+  .first()
+  .getAttribute('data-thread-index');
+const imageCard = pageA
+  .locator('.lce-comment-card')
+  .filter({hasText: 'Pinned to the image.'});
+const cardIndex = await imageCard.locator('.lce-comment-index').textContent();
+if (!pinThreadIndex || cardIndex?.trim() !== `#${pinThreadIndex}`) {
+  throw new Error(
+    `Sidebar/card index mismatch: pin=${pinThreadIndex} card=${cardIndex}`,
+  );
+}
+await imageCard
+  .getByRole('button', {name: 'Show image annotation'})
+  .waitFor({timeout: 15000});
 console.log('image annotation pin: ok');
+
+// A pin must open the thread, both in the editor and inside the lightbox.
+await pageA.getByRole('button', {name: 'Close comments'}).click();
+await pageA.locator('.lce-comments').waitFor({state: 'detached', timeout: 15000});
+await pageA.locator('.lce-image-pin').first().click();
+await pageA
+  .locator('.lce-comments')
+  .getByText('Pinned to the image.')
+  .waitFor({timeout: 15000});
+console.log('image pin opens the comment: ok');
+
+await pageA.getByRole('button', {name: 'Close comments'}).click();
+await pageA.locator('.lce-comments').waitFor({state: 'detached', timeout: 15000});
+await renderedImage.click();
+await lightbox.waitFor({timeout: 15000});
+const lightboxPin = pageA.locator('.lce-lightbox-pins .lce-image-pin').first();
+await lightboxPin.waitFor({timeout: 15000});
+await lightboxPin.click();
+await lightbox.waitFor({state: 'detached', timeout: 15000});
+await pageA
+  .locator('.lce-comments')
+  .getByText('Pinned to the image.')
+  .waitFor({timeout: 15000});
+console.log('lightbox pin opens the comment: ok');
+await pageA.getByRole('button', {name: 'Close comments'}).click();
+await pageA.locator('.lce-comments').waitFor({state: 'detached', timeout: 15000});
+
 await assertViewerCannotAnnotate(documentId, assetId);
 
 await pageA.reload();

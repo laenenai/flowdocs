@@ -556,7 +556,7 @@ function EditorWorkspace({
               onCancelPending={cancelPendingComment}
               onClose={closeComments}
               onDeleteThread={deleteCommentThread}
-              onFocusThread={focusCommentThread}
+              onFocusThread={openCommentThread}
               onHoverThread={setActiveCommentId}
               onResolveThread={
                 canComment

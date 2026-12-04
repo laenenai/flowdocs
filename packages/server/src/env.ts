@@ -151,6 +151,8 @@ if (STORAGE_PROVIDER === 's3') {
   }
 }
 
+const API_DOCS_ENABLED = readBool('API_DOCS_ENABLED', true);
+
 const AUTH_JWKS_URL = process.env.AUTH_JWKS_URL?.trim() ?? '';
 const AUTH_PUBLIC_KEY_FILE = process.env.AUTH_PUBLIC_KEY_FILE?.trim() ?? '';
 const AUTH_SERVICE_TOKEN = process.env.AUTH_SERVICE_TOKEN?.trim() ?? '';
@@ -185,6 +187,7 @@ export const env = {
   TRANSLATION_API_URL: process.env.TRANSLATION_API_URL ?? '',
   TRANSLATION_API_KEY: process.env.TRANSLATION_API_KEY ?? '',
   TRANSLATION_TIMEOUT_MS: readInt('TRANSLATION_TIMEOUT_MS', 15000),
+  API_DOCS_ENABLED,
   AUTH_MODE,
   AUTH_ISSUER:
     process.env.AUTH_ISSUER?.trim() || 'http://localhost:3000',

@@ -42,6 +42,7 @@ import {
   pool,
   renameDocument,
 } from './db.js';
+import {mountApiDocs} from './docs.js';
 import {env} from './env.js';
 import {getVersion, listVersions} from './history-db.js';
 import type {HistoryRecorder} from './history.js';
@@ -305,6 +306,7 @@ export function createApi(
     }),
   );
   app.use(express.json({limit: '1mb'}));
+  mountApiDocs(app);
 
   app.get(
     '/api/health',

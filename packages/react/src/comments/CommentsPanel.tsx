@@ -77,6 +77,7 @@ function ReplyForm({onSubmit}: ReplyFormProps): JSX.Element {
 }
 
 type ThreadCardProps = {
+  index: number;
   thread: CommentThread;
   canComment: boolean;
   onFocus: () => void;
@@ -88,6 +89,7 @@ type ThreadCardProps = {
 };
 
 function ThreadCard({
+  index,
   thread,
   canComment,
   onFocus,
@@ -117,6 +119,8 @@ function ThreadCard({
       className={`lce-comment-card${
         thread.resolved ? ' lce-comment-card--resolved' : ''
       }`}
+      data-thread-id={thread.id}
+      tabIndex={-1}
       onBlurCapture={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
           onHoverEnd();
@@ -127,6 +131,7 @@ function ThreadCard({
       onPointerLeave={onHoverEnd}
     >
       <button
+        aria-label={`Show comment ${index} in the document`}
         className={`lce-comment-quote${
           thread.anchor?.kind === 'image' ? ' lce-comment-quote--image' : ''
         }`}
@@ -134,8 +139,10 @@ function ThreadCard({
           onHover();
           onFocus();
         }}
+        title="Show this comment's anchor in the document"
         type="button"
       >
+        <span className="lce-comment-index">#{index}</span>
         {thread.anchor?.kind === 'image' ? (
           <>
             <span className="lce-comment-image-badge">Image</span>
@@ -192,6 +199,15 @@ function ThreadCard({
         {canComment ? <ReplyForm onSubmit={onReply} /> : null}
 
         {error ? <p className="lce-comment-error">{error}</p> : null}
+
+        <div className="lce-comment-actions lce-comment-actions--anchor">
+          <button className="lce-comment-link" onClick={onFocus} type="button">
+            {thread.anchor?.kind === 'image'
+              ? 'Show image annotation'
+              : 'Show in document'}{' '}
+            <span aria-hidden="true">↗</span>
+          </button>
+        </div>
 
         {canComment ? (
           <div className="lce-comment-actions">
@@ -385,9 +401,10 @@ export function CommentsPanel({
               : 'No comments yet.'}
           </p>
         ) : null}
-        {comments.threads.map((thread) => (
+        {comments.threads.map((thread, index) => (
           <ThreadCard
             canComment={canComment}
+            index={index + 1}
             key={thread.id}
             onDelete={() => onDeleteThread(thread.id)}
             onFocus={() => onFocusThread(thread.id)}

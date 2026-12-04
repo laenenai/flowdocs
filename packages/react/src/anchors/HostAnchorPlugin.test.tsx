@@ -15,6 +15,8 @@ import {
   $createParagraphNode,
   $createTextNode,
   $getRoot,
+  $isElementNode,
+  $isTextNode,
   type LexicalEditor,
 } from 'lexical';
 import {afterEach, beforeAll, describe, expect, it, vi} from 'vitest';
@@ -24,7 +26,7 @@ import {AssetsProvider} from '../assets/AssetsContext';
 import type {AssetsConfig} from '../assets/types';
 import {HostAnchorProvider} from './HostAnchorContext';
 import {HostAnchorNode} from './HostAnchorNode';
-import {HostAnchorPlugin} from './HostAnchorPlugin';
+import {HostAnchorPlugin, INSERT_ANCHOR_COMMAND} from './HostAnchorPlugin';
 import type {HostAnchorConfig, HostAnchorPayload} from './types';
 
 // jsdom's Range has no layout box; Lexical's focus path reads it after an
@@ -235,5 +237,36 @@ describe('host anchor toolbar actions', () => {
 
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
     expect(json()).not.toContain('host-anchor');
+  });
+
+  it('passes selected text from a floating-toolbar selection', async () => {
+    const create = vi.fn(async () => INLINE_PAYLOAD);
+    const anchors: HostAnchorConfig = {create, render: () => <span />};
+    render(<AnchorEditor anchors={anchors} />);
+
+    if (editorRef === null) {
+      throw new Error('Editor ref was not captured.');
+    }
+    const editor = editorRef;
+    editor.update(
+      () => {
+        const paragraph = $getRoot().getFirstChild();
+        const text = $isElementNode(paragraph)
+          ? paragraph.getFirstChild()
+          : null;
+        if ($isTextNode(text)) {
+          text.select(0, 5);
+        }
+      },
+      {discrete: true},
+    );
+    editor.dispatchCommand(INSERT_ANCHOR_COMMAND, 'inline');
+
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith({
+        defaultDisplay: 'inline',
+        selectedText: 'Start',
+      }),
+    );
   });
 });

@@ -88,6 +88,16 @@ export function useHighlightCommentThread(threadId: string | null): void {
 /**
  * Scrolls the first marked leaf for a thread into view.
  */
+function flashAnchor(element: Element | null | undefined): void {
+  if (!element) {
+    return;
+  }
+  element.classList.add('lce-anchor-flash');
+  window.setTimeout(() => {
+    element.classList.remove('lce-anchor-flash');
+  }, 1600);
+}
+
 export function useFocusCommentThread(): (threadId: string) => void {
   const [editor] = useLexicalComposerContext();
 
@@ -99,12 +109,38 @@ export function useFocusCommentThread(): (threadId: string) => void {
       ).output;
       const keys = output.markIDNodeKeys.value.get(threadId);
       const key = keys?.[0];
-      if (!key) {
+      if (key) {
+        const element = editor.getElementByKey(key);
+        element?.scrollIntoView({behavior: 'smooth', block: 'center'});
+        flashAnchor(element);
         return;
       }
-      editor
-        .getElementByKey(key)
-        ?.scrollIntoView({behavior: 'smooth', block: 'center'});
+
+      // Image threads have no Lexical mark. Scroll to the pin in the editor
+      // (or the lightbox pin when the viewer is open) and pulse it so the
+      // relation to the sidebar card is unmistakable.
+      const pin =
+        document.querySelector<HTMLElement>(
+          `.lce-image-frame .lce-image-pin[data-thread-id="${threadId}"]`,
+        ) ??
+        document.querySelector<HTMLElement>(
+          `.lce-image-pin[data-thread-id="${threadId}"]`,
+        );
+      if (pin !== null) {
+        pin.scrollIntoView({behavior: 'smooth', block: 'center'});
+        flashAnchor(pin);
+        return;
+      }
+
+      // The anchor may be on a resolved or deleted asset; fall back to the
+      // sidebar card so the action still gives visible feedback.
+      const card = document.querySelector<HTMLElement>(
+        `.lce-comments [data-thread-id="${threadId}"]`,
+      );
+      if (card !== null) {
+        card.scrollIntoView({behavior: 'smooth', block: 'center'});
+        card.focus({preventScroll: true});
+      }
     },
     [editor],
   );

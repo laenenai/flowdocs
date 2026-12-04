@@ -1266,6 +1266,17 @@ button {
   max-width: 420px;
 }
 
+.anchor-picker-selection {
+  border-left: 3px solid var(--accent);
+  margin-top: 8px !important;
+  padding-left: 9px;
+}
+
+.anchor-picker-selection strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
 .anchor-picker-close {
   align-items: center;
   background: transparent;

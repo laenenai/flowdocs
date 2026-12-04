@@ -18,6 +18,8 @@ export type AnchorPickerProps = {
   defaultDisplay: 'inline' | 'block';
   onSelect: (payload: HostAnchorPayload) => void;
   onCancel: () => void;
+  /** Text selected when the floating toolbar opened the picker. */
+  selectedText?: string;
 };
 
 const FOCUSABLE_SELECTOR = [
@@ -44,6 +46,7 @@ export function AnchorPicker({
   defaultDisplay,
   onSelect,
   onCancel,
+  selectedText,
 }: AnchorPickerProps): JSX.Element {
   const dialogRef = useRef<HTMLDivElement>(null);
   const headingId = useId();
@@ -136,7 +139,7 @@ export function AnchorPicker({
     onSelect({
       anchorType,
       ref: selectedItem.id,
-      label: selectedItem.title,
+      label: (selectedText?.trim() || selectedItem.title).slice(0, 300),
       display,
     });
   }
@@ -164,6 +167,11 @@ export function AnchorPicker({
               Pick a record from the demo backend. The document stores only its
               type, label, and opaque ref.
             </p>
+            {selectedText ? (
+              <p className="anchor-picker-selection">
+                Selected text: <strong>{selectedText}</strong>
+              </p>
+            ) : null}
           </div>
           <button
             aria-label="Close anchor picker"

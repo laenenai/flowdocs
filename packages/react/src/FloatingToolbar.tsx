@@ -16,6 +16,8 @@ import {
   type ReactNode,
 } from 'react';
 import {createPortal} from 'react-dom';
+import {INSERT_ANCHOR_COMMAND} from './anchors/HostAnchorPlugin';
+import {useHostAnchorContext} from './anchors/HostAnchorContext';
 import './floating-toolbar.css';
 
 /** Gap between the top of the selection rectangle and the toolbar. */
@@ -80,6 +82,7 @@ export function FloatingToolbar({
   onAddComment,
 }: FloatingToolbarProps): JSX.Element | null {
   const [editor] = useLexicalComposerContext();
+  const {config: anchorConfig, readOnly} = useHostAnchorContext();
   const [state, setState] = useState<FloatingToolbarState | null>(null);
   const [left, setLeft] = useState(0);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
@@ -271,6 +274,16 @@ export function FloatingToolbar({
       <FloatingToolbarButton label="Add link" onClick={addLink}>
         <span aria-hidden="true">↗</span>
       </FloatingToolbarButton>
+      {anchorConfig !== null && !readOnly ? (
+        <FloatingToolbarButton
+          label="Insert anchor"
+          onClick={() =>
+            editor.dispatchCommand(INSERT_ANCHOR_COMMAND, 'inline')
+          }
+        >
+          <span aria-hidden="true">🔗</span>
+        </FloatingToolbarButton>
+      ) : null}
       {onAddComment ? (
         <FloatingToolbarButton label="Add comment" onClick={onAddComment}>
           <span aria-hidden="true">💬</span>

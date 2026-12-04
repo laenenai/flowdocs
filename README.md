@@ -13,6 +13,13 @@ the reasons behind it are in [`docs/DECISION_LOG.md`](docs/DECISION_LOG.md).
 configuration, OpenBao and S3 setup, host anchor APIs, and the security
 checklist.
 
+**API reference:** the server serves an OpenAPI 3.1 document at
+`/openapi.json` and interactive Swagger UI at `/docs` (for example
+<http://localhost:3000/docs>). The source spec is
+[`docs/openapi.json`](docs/openapi.json). Hocuspocus WebSocket
+synchronization is a separate protocol and is not part of the OpenAPI
+surface.
+
 ![Editor after the two-client Playwright test](docs/screenshots/editor-e2e.png)
 
 ## What is in the box

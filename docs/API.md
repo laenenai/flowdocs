@@ -2,6 +2,11 @@
 
 Base URL: `http://localhost:3000`.
 
+An OpenAPI 3.1 document is served at `/openapi.json` and rendered with
+Swagger UI at `/docs`. The source file is
+[`docs/openapi.json`](openapi.json). Hocuspocus WebSocket synchronization is a
+separate protocol and is not part of this HTTP contract.
+
 All responses are JSON unless noted. Errors are `{ "error": "message" }` with a
 4xx/5xx status. Document routes require `Authorization: Bearer <jwt>` in JWT
 mode. The token is scoped to one document and one role (`viewer`, `commenter`,

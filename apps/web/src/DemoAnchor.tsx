@@ -150,6 +150,7 @@ export function DemoAnchor({
   }
 
   const {item} = resolution;
+  const displayTitle = inline ? label.trim() || item.title : item.title;
   const link = (
     <a
       className="demo-anchor-link"

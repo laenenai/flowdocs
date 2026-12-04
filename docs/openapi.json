@@ -1,0 +1,1158 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "FlowDoc Collaboration API",
+    "version": "0.1.0",
+    "description": "HTTP API for the FlowDoc collaborative document server. Document routes require a document-scoped JWT in JWT mode; collection create/list require the service token. Hocuspocus WebSocket synchronization is documented separately and is not part of this HTTP contract.",
+    "license": {"name": "Proprietary"},
+    "contact": {"name": "FlowDoc platform team"}
+  },
+  "servers": [
+    {"url": "http://localhost:3000", "description": "Local development"},
+    {"url": "https://collab.your-app.example", "description": "Production"}
+  ],
+  "externalDocs": {
+    "description": "Embedding and backend configuration guide",
+    "url": "https://gitlab.ecouncil.ae/plaenen/flowdoc/-/blob/main/docs/embedding-guide.html"
+  },
+  "tags": [
+    {"name": "Health", "description": "Liveness and configuration"},
+    {"name": "Auth", "description": "Development token helper"},
+    {"name": "Documents", "description": "Document lifecycle and Markdown"},
+    {"name": "Blocks", "description": "Stable block addressing"},
+    {"name": "History", "description": "Append-only versions and restore"},
+    {"name": "Translations", "description": "Cached read-only translation projections"},
+    {"name": "Comments", "description": "Text and image-anchored threads"},
+    {"name": "Assets", "description": "Encrypted image upload and authenticated proxy"}
+  ],
+  "security": [],
+  "paths": {
+    "/api/health": {
+      "get": {
+        "tags": ["Health"],
+        "summary": "Health check",
+        "description": "Verifies that the API can reach Postgres.",
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "description": "Healthy",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/HealthResponse"}
+              }
+            }
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/api/auth/config": {
+      "get": {
+        "tags": ["Auth"],
+        "summary": "Public auth mode",
+        "description": "Non-secret configuration used by the sandbox to decide whether to request a development token.",
+        "operationId": "getAuthConfig",
+        "responses": {
+          "200": {
+            "description": "Current auth mode",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/AuthConfig"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dev/token": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Mint a development token",
+        "description": "Available only when AUTH_MODE=dev. Production must use a host-minted JWT.",
+        "operationId": "createDevToken",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/DevTokenRequest"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Signed development token",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/DevTokenResponse"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/documents": {
+      "get": {
+        "tags": ["Documents"],
+        "summary": "List documents",
+        "operationId": "listDocuments",
+        "security": [{"serviceToken": []}],
+        "responses": {
+          "200": {
+            "description": "Documents ordered by most recently updated",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/DocumentsResponse"}
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"}
+        }
+      },
+      "post": {
+        "tags": ["Documents"],
+        "summary": "Create a document",
+        "operationId": "createDocument",
+        "security": [{"serviceToken": []}],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/CreateDocumentRequest"}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created document",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/DocumentSummary"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"}
+        }
+      }
+    },
+    "/api/documents/{id}": {
+      "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
+      "get": {
+        "tags": ["Documents"],
+        "summary": "Get document metadata",
+        "operationId": "getDocument",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Document metadata",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/DocumentSummary"}
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      },
+      "patch": {
+        "tags": ["Documents"],
+        "summary": "Rename a document",
+        "description": "Requires the owner role.",
+        "operationId": "renameDocument",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/RenameDocumentRequest"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Renamed document",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/DocumentSummary"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      },
+      "delete": {
+        "tags": ["Documents"],
+        "summary": "Delete a document",
+        "description": "Requires the owner role. Cascades to history, comments, translations, and asset metadata.",
+        "operationId": "deleteDocument",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "204": {"description": "Deleted"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/documents/{id}/markdown": {
+      "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
+      "get": {
+        "tags": ["Documents"],
+        "summary": "Export the document as Markdown",
+        "operationId": "exportDocumentMarkdown",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Markdown export",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/MarkdownResponse"}
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"}
+        }
+      },
+      "put": {
+        "tags": ["Documents"],
+        "summary": "Replace the document from Markdown",
+        "operationId": "importDocumentMarkdown",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/MarkdownRequest"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Markdown imported",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/OkResponse"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "403": {"$ref": "#/components/responses/Forbidden"}
+        }
+      }
+    },
+    "/api/documents/{id}/blocks": {
+      "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
+      "get": {
+        "tags": ["Blocks"],
+        "summary": "List blocks",
+        "operationId": "listBlocks",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Block summaries in document order",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/BlocksResponse"}
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"}
+        }
+      },
+      "post": {
+        "tags": ["Blocks"],
+        "summary": "Insert blocks from Markdown",
+        "operationId": "insertBlocks",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/InsertBlocksRequest"}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Inserted block ids",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/InsertBlocksResponse"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/documents/{id}/blocks/{blockId}": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"$ref": "#/components/parameters/BlockId"}
+      ],
+      "get": {
+        "tags": ["Blocks"],
+        "summary": "Get one block",
+        "operationId": "getBlock",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Block summary",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/BlockResponse"}
+              }
+            }
+          },
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      },
+      "delete": {
+        "tags": ["Blocks"],
+        "summary": "Delete one block",
+        "operationId": "deleteBlock",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "204": {"description": "Deleted"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/documents/{id}/blocks/{blockId}/markdown": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"$ref": "#/components/parameters/BlockId"}
+      ],
+      "get": {
+        "tags": ["Blocks"],
+        "summary": "Read a block as Markdown",
+        "operationId": "readBlockMarkdown",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Block Markdown",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/BlockMarkdownResponse"}
+              }
+            }
+          },
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      },
+      "put": {
+        "tags": ["Blocks"],
+        "summary": "Replace a block from Markdown",
+        "operationId": "replaceBlockMarkdown",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/MarkdownRequest"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Replaced block id",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/BlockIdResponse"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/documents/{id}/history": {
+      "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
+      "get": {
+        "tags": ["History"],
+        "summary": "List versions",
+        "operationId": "listVersions",
+        "security": [{"bearerAuth": []}],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 100}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Version summaries, newest first",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/VersionsResponse"}
+              }
+            }
+          },
+          "403": {"$ref": "#/components/responses/Forbidden"}
+        }
+      }
+    },
+    "/api/documents/{id}/history/{versionId}": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"$ref": "#/components/parameters/VersionId"}
+      ],
+      "get": {
+        "tags": ["History"],
+        "summary": "Get a version preview",
+        "operationId": "getVersion",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Version with Markdown preview",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/VersionResponse"}
+              }
+            }
+          },
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/documents/{id}/history/{versionId}/restore": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"$ref": "#/components/parameters/VersionId"}
+      ],
+      "post": {
+        "tags": ["History"],
+        "summary": "Restore a version",
+        "operationId": "restoreVersion",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Restored and recorded as a new version",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/OkResponse"}
+              }
+            }
+          },
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/documents/{id}/translations": {
+      "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
+      "get": {
+        "tags": ["Translations"],
+        "summary": "List cached translations",
+        "operationId": "listTranslations",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Translation snapshots",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/TranslationsResponse"}
+              }
+            }
+          },
+          "403": {"$ref": "#/components/responses/Forbidden"}
+        }
+      }
+    },
+    "/api/documents/{id}/translations/{language}": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"$ref": "#/components/parameters/Language"}
+      ],
+      "get": {
+        "tags": ["Translations"],
+        "summary": "Get a cached translation",
+        "operationId": "getTranslation",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Translation snapshot",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/TranslationResponse"}
+              }
+            }
+          },
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      },
+      "post": {
+        "tags": ["Translations"],
+        "summary": "Translate or refresh a language",
+        "description": "Reuses cached blocks whose source hash is unchanged.",
+        "operationId": "translateDocument",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/TranslateRequest"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Translation snapshot",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/TranslationResponse"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "403": {"$ref": "#/components/responses/Forbidden"}
+        }
+      },
+      "delete": {
+        "tags": ["Translations"],
+        "summary": "Delete a cached translation",
+        "operationId": "deleteTranslation",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "204": {"description": "Deleted"},
+          "403": {"$ref": "#/components/responses/Forbidden"}
+        }
+      }
+    },
+    "/api/documents/{id}/comments": {
+      "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
+      "get": {
+        "tags": ["Comments"],
+        "summary": "List comment threads",
+        "operationId": "listComments",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Threads with replies",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/ThreadsResponse"}
+              }
+            }
+          },
+          "403": {"$ref": "#/components/responses/Forbidden"}
+        }
+      },
+      "post": {
+        "tags": ["Comments"],
+        "summary": "Create a text or image comment",
+        "description": "Text comments require a quote. Image comments require assetId, x, and y instead. Requires comment capability.",
+        "operationId": "createComment",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/CreateCommentRequest"}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created thread",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/ThreadResponse"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/documents/{id}/comments/{threadId}/replies": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"$ref": "#/components/parameters/ThreadId"}
+      ],
+      "post": {
+        "tags": ["Comments"],
+        "summary": "Reply to a thread",
+        "operationId": "replyToComment",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/CreateReplyRequest"}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Updated thread",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/ThreadResponse"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/documents/{id}/comments/{threadId}": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"$ref": "#/components/parameters/ThreadId"}
+      ],
+      "patch": {
+        "tags": ["Comments"],
+        "summary": "Resolve or reopen a thread",
+        "operationId": "resolveComment",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/ResolveCommentRequest"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated thread",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/ThreadResponse"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      },
+      "delete": {
+        "tags": ["Comments"],
+        "summary": "Delete a thread",
+        "operationId": "deleteComment",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "204": {"description": "Deleted"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/documents/{id}/assets": {
+      "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
+      "post": {
+        "tags": ["Assets"],
+        "summary": "Upload an image",
+        "description": "Raw image bytes. The server validates the real format, strips metadata, generates encrypted renditions, and returns metadata. Requires write capability.",
+        "operationId": "uploadAsset",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "image/jpeg": {"schema": {"type": "string", "format": "binary"}},
+            "image/png": {"schema": {"type": "string", "format": "binary"}},
+            "image/webp": {"schema": {"type": "string", "format": "binary"}},
+            "image/avif": {"schema": {"type": "string", "format": "binary"}},
+            "image/gif": {"schema": {"type": "string", "format": "binary"}}
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Encrypted asset metadata",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/AssetResponse"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMedia"}
+        }
+      }
+    },
+    "/api/documents/{id}/assets/{assetId}": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"$ref": "#/components/parameters/AssetId"}
+      ],
+      "get": {
+        "tags": ["Assets"],
+        "summary": "Read a decrypted image rendition",
+        "description": "Authenticated proxy. The object store only holds ciphertext; no presigned URLs exist.",
+        "operationId": "getAsset",
+        "security": [{"bearerAuth": []}],
+        "parameters": [
+          {
+            "name": "variant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": ["thumb", "medium", "full"],
+              "default": "full"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Decrypted image bytes",
+            "headers": {
+              "ETag": {"schema": {"type": "string"}, "description": "Quoted SHA-256 of the plaintext"},
+              "Cache-Control": {"schema": {"type": "string"}},
+              "X-Content-Type-Options": {"schema": {"type": "string"}}
+            },
+            "content": {
+              "image/jpeg": {"schema": {"type": "string", "format": "binary"}},
+              "image/png": {"schema": {"type": "string", "format": "binary"}},
+              "image/webp": {"schema": {"type": "string", "format": "binary"}},
+              "image/avif": {"schema": {"type": "string", "format": "binary"}},
+              "image/gif": {"schema": {"type": "string", "format": "binary"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      },
+      "delete": {
+        "tags": ["Assets"],
+        "summary": "Delete an asset",
+        "description": "Crypto-shreds the wrapped DEK first, then best-effort deletes the ciphertext object. Requires write capability.",
+        "operationId": "deleteAsset",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "204": {"description": "Deleted"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Document-scoped JWT with claims iss, aud, sub, name, color, doc, role, exp."
+      },
+      "serviceToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Host service token used only for collection create/list."
+      }
+    },
+    "parameters": {
+      "DocumentId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {"type": "string", "format": "uuid"}
+      },
+      "AssetId": {
+        "name": "assetId",
+        "in": "path",
+        "required": true,
+        "schema": {"type": "string", "format": "uuid"}
+      },
+      "BlockId": {
+        "name": "blockId",
+        "in": "path",
+        "required": true,
+        "schema": {"type": "string"}
+      },
+      "ThreadId": {
+        "name": "threadId",
+        "in": "path",
+        "required": true,
+        "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"}
+      },
+      "VersionId": {
+        "name": "versionId",
+        "in": "path",
+        "required": true,
+        "schema": {"type": "integer", "minimum": 1}
+      },
+      "Language": {
+        "name": "language",
+        "in": "path",
+        "required": true,
+        "schema": {"type": "string", "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$"}
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Invalid request",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "Unauthorized": {
+        "description": "Missing or invalid token",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "Forbidden": {
+        "description": "The token role does not permit this action",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "NotFound": {
+        "description": "Document, version, thread, or asset not found",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "PayloadTooLarge": {
+        "description": "Upload exceeds the configured byte cap",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "UnsupportedMedia": {
+        "description": "Unsupported or malformed image",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "InternalError": {
+        "description": "Internal server error",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {"error": {"type": "string"}}
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {"ok": {"type": "boolean", "const": true}}
+      },
+      "AuthConfig": {
+        "type": "object",
+        "required": ["mode"],
+        "properties": {"mode": {"type": "string", "enum": ["dev", "jwt"]}}
+      },
+      "DevTokenRequest": {
+        "type": "object",
+        "required": ["documentId", "role"],
+        "properties": {
+          "documentId": {"type": "string", "format": "uuid"},
+          "role": {"type": "string", "enum": ["viewer", "commenter", "editor", "owner"]},
+          "name": {"type": "string", "minLength": 1, "maxLength": 80}
+        }
+      },
+      "DevTokenResponse": {
+        "type": "object",
+        "required": ["token"],
+        "properties": {"token": {"type": "string"}}
+      },
+      "DocumentSummary": {
+        "type": "object",
+        "required": ["id", "title", "createdAt", "updatedAt"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "title": {"type": "string"},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "updatedAt": {"type": "string", "format": "date-time"}
+        }
+      },
+      "DocumentsResponse": {
+        "type": "object",
+        "required": ["documents"],
+        "properties": {
+          "documents": {"type": "array", "items": {"$ref": "#/components/schemas/DocumentSummary"}}
+        }
+      },
+      "CreateDocumentRequest": {
+        "type": "object",
+        "properties": {"title": {"type": "string", "minLength": 1, "maxLength": 200}}
+      },
+      "RenameDocumentRequest": {
+        "type": "object",
+        "required": ["title"],
+        "properties": {"title": {"type": "string", "minLength": 1, "maxLength": 200}}
+      },
+      "OkResponse": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {"ok": {"type": "boolean", "const": true}}
+      },
+      "MarkdownResponse": {
+        "type": "object",
+        "required": ["markdown"],
+        "properties": {"markdown": {"type": "string"}}
+      },
+      "MarkdownRequest": {
+        "type": "object",
+        "required": ["markdown"],
+        "properties": {"markdown": {"type": "string"}}
+      },
+      "BlockSummary": {
+        "type": "object",
+        "required": ["id", "index", "type", "text"],
+        "properties": {
+          "id": {"type": "string"},
+          "index": {"type": "integer", "minimum": 0},
+          "type": {"type": "string"},
+          "text": {"type": "string"}
+        }
+      },
+      "BlocksResponse": {
+        "type": "object",
+        "required": ["blocks"],
+        "properties": {
+          "blocks": {"type": "array", "items": {"$ref": "#/components/schemas/BlockSummary"}}
+        }
+      },
+      "BlockResponse": {
+        "type": "object",
+        "required": ["block"],
+        "properties": {"block": {"$ref": "#/components/schemas/BlockSummary"}}
+      },
+      "BlockMarkdownResponse": {
+        "type": "object",
+        "required": ["blockId", "markdown"],
+        "properties": {
+          "blockId": {"type": "string"},
+          "markdown": {"type": "string"}
+        }
+      },
+      "BlockIdResponse": {
+        "type": "object",
+        "required": ["blockId"],
+        "properties": {"blockId": {"type": "string"}}
+      },
+      "InsertBlocksRequest": {
+        "type": "object",
+        "required": ["markdown"],
+        "properties": {
+          "markdown": {"type": "string"},
+          "afterBlockId": {"type": "string"}
+        }
+      },
+      "InsertBlocksResponse": {
+        "type": "object",
+        "required": ["inserted", "blockIds"],
+        "properties": {
+          "inserted": {"type": "integer", "minimum": 0},
+          "blockIds": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "Actor": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "color": {"type": "string"}
+        }
+      },
+      "HistoryVersionSummary": {
+        "type": "object",
+        "required": ["id", "documentId", "actor", "actors", "summary", "createdAt"],
+        "properties": {
+          "id": {"type": "integer", "minimum": 1},
+          "documentId": {"type": "string", "format": "uuid"},
+          "actor": {"$ref": "#/components/schemas/Actor"},
+          "actors": {"type": "array", "items": {"$ref": "#/components/schemas/Actor"}},
+          "summary": {"type": "string"},
+          "createdAt": {"type": "string", "format": "date-time"}
+        }
+      },
+      "HistoryVersionDetail": {
+        "allOf": [
+          {"$ref": "#/components/schemas/HistoryVersionSummary"},
+          {
+            "type": "object",
+            "required": ["markdown"],
+            "properties": {"markdown": {"type": "string"}}
+          }
+        ]
+      },
+      "VersionsResponse": {
+        "type": "object",
+        "required": ["versions"],
+        "properties": {
+          "versions": {"type": "array", "items": {"$ref": "#/components/schemas/HistoryVersionSummary"}}
+        }
+      },
+      "VersionResponse": {
+        "type": "object",
+        "required": ["version"],
+        "properties": {"version": {"$ref": "#/components/schemas/HistoryVersionDetail"}}
+      },
+      "TranslationSegment": {
+        "type": "object",
+        "required": ["blockId", "sourceHash", "markdown"],
+        "properties": {
+          "blockId": {"type": "string"},
+          "sourceHash": {"type": "string"},
+          "markdown": {"type": "string"}
+        }
+      },
+      "TranslationSnapshot": {
+        "type": "object",
+        "required": ["documentId", "language", "sourceLanguage", "segments", "createdAt", "updatedAt"],
+        "properties": {
+          "documentId": {"type": "string", "format": "uuid"},
+          "language": {"type": "string"},
+          "sourceLanguage": {"type": "string"},
+          "segments": {"type": "array", "items": {"$ref": "#/components/schemas/TranslationSegment"}},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "updatedAt": {"type": "string", "format": "date-time"}
+        }
+      },
+      "TranslationsResponse": {
+        "type": "object",
+        "required": ["translations"],
+        "properties": {
+          "translations": {"type": "array", "items": {"$ref": "#/components/schemas/TranslationSnapshot"}}
+        }
+      },
+      "TranslationResponse": {
+        "type": "object",
+        "required": ["translation"],
+        "properties": {"translation": {"$ref": "#/components/schemas/TranslationSnapshot"}}
+      },
+      "TranslateRequest": {
+        "type": "object",
+        "properties": {"sourceLanguage": {"type": "string", "default": "en"}}
+      },
+      "CommentAnchor": {
+        "oneOf": [
+          {"$ref": "#/components/schemas/TextCommentAnchor"},
+          {"$ref": "#/components/schemas/ImageCommentAnchor"}
+        ]
+      },
+      "TextCommentAnchor": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {"kind": {"type": "string", "const": "text"}}
+      },
+      "ImageCommentAnchor": {
+        "type": "object",
+        "required": ["kind", "assetId", "x", "y"],
+        "properties": {
+          "kind": {"type": "string", "const": "image"},
+          "assetId": {"type": "string", "format": "uuid"},
+          "x": {"type": "number", "minimum": 0, "maximum": 1},
+          "y": {"type": "number", "minimum": 0, "maximum": 1}
+        }
+      },
+      "CommentReply": {
+        "type": "object",
+        "required": ["id", "threadId", "body", "author", "createdAt"],
+        "properties": {
+          "id": {"type": "string"},
+          "threadId": {"type": "string"},
+          "body": {"type": "string"},
+          "author": {"$ref": "#/components/schemas/Actor"},
+          "createdAt": {"type": "string", "format": "date-time"}
+        }
+      },
+      "CommentThread": {
+        "type": "object",
+        "required": ["id", "documentId", "quote", "body", "author", "anchor", "resolved", "createdAt", "updatedAt", "replies"],
+        "properties": {
+          "id": {"type": "string"},
+          "documentId": {"type": "string", "format": "uuid"},
+          "quote": {"type": "string"},
+          "body": {"type": "string"},
+          "author": {"$ref": "#/components/schemas/Actor"},
+          "anchor": {"$ref": "#/components/schemas/CommentAnchor"},
+          "resolved": {"type": "boolean"},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "updatedAt": {"type": "string", "format": "date-time"},
+          "replies": {"type": "array", "items": {"$ref": "#/components/schemas/CommentReply"}}
+        }
+      },
+      "ThreadsResponse": {
+        "type": "object",
+        "required": ["threads"],
+        "properties": {
+          "threads": {"type": "array", "items": {"$ref": "#/components/schemas/CommentThread"}}
+        }
+      },
+      "ThreadResponse": {
+        "type": "object",
+        "required": ["thread"],
+        "properties": {"thread": {"$ref": "#/components/schemas/CommentThread"}}
+      },
+      "CreateCommentRequest": {
+        "type": "object",
+        "required": ["body"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+          "quote": {"type": "string", "maxLength": 2000},
+          "body": {"type": "string", "minLength": 1, "maxLength": 5000},
+          "assetId": {"type": "string", "format": "uuid"},
+          "x": {"type": "number", "minimum": 0, "maximum": 1},
+          "y": {"type": "number", "minimum": 0, "maximum": 1}
+        },
+        "description": "Provide quote for a text thread, or assetId with x/y for an image thread."
+      },
+      "CreateReplyRequest": {
+        "type": "object",
+        "required": ["body"],
+        "properties": {"body": {"type": "string", "minLength": 1, "maxLength": 5000}}
+      },
+      "ResolveCommentRequest": {
+        "type": "object",
+        "required": ["resolved"],
+        "properties": {"resolved": {"type": "boolean"}}
+      },
+      "AssetVariant": {
+        "type": "object",
+        "required": ["name", "mimeType", "byteSize", "width", "height", "sha256"],
+        "properties": {
+          "name": {"type": "string", "enum": ["thumb", "medium", "full"]},
+          "mimeType": {"type": "string", "enum": ["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif"]},
+          "byteSize": {"type": "integer", "minimum": 1},
+          "width": {"type": "integer", "minimum": 1},
+          "height": {"type": "integer", "minimum": 1},
+          "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+        }
+      },
+      "AssetSummary": {
+        "type": "object",
+        "required": ["id", "documentId", "mimeType", "byteSize", "width", "height", "sha256", "createdAt", "variants"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "documentId": {"type": "string", "format": "uuid"},
+          "mimeType": {"type": "string", "enum": ["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif"]},
+          "byteSize": {"type": "integer", "minimum": 1},
+          "width": {"type": "integer", "minimum": 1},
+          "height": {"type": "integer", "minimum": 1},
+          "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "variants": {"type": "array", "items": {"$ref": "#/components/schemas/AssetVariant"}}
+        }
+      },
+      "AssetResponse": {
+        "type": "object",
+        "required": ["asset"],
+        "properties": {"asset": {"$ref": "#/components/schemas/AssetSummary"}}
+      }
+    }
+  }
+}

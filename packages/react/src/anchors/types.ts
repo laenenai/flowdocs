@@ -31,6 +31,8 @@ export type HostAnchorRenderProps = {
 export type HostAnchorConfig = {
   create: (context: {
     defaultDisplay?: 'inline' | 'block';
+    /** Selected text when the action came from the floating toolbar. */
+    selectedText?: string;
   }) => Promise<HostAnchorPayload | null>;
   render: ComponentType<HostAnchorRenderProps>;
   /** Maximum accepted ref length. Defaults to 512. */

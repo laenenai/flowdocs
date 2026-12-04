@@ -48,6 +48,7 @@ type LoadState = 'loading' | 'ready' | 'not-found' | 'error';
 
 type PendingAnchor = {
   defaultDisplay: 'inline' | 'block';
+  selectedText?: string;
   resolve: (payload: HostAnchorPayload | null) => void;
 };
 
@@ -127,13 +128,17 @@ export function DocumentPage() {
   );
 
   const createAnchor = useCallback(
-    (context: {defaultDisplay?: 'inline' | 'block'}) =>
+    (context: {
+      defaultDisplay?: 'inline' | 'block';
+      selectedText?: string;
+    }) =>
       new Promise<HostAnchorPayload | null>((resolve) => {
         // Only one picker can be open at a time. A second request cancels the
         // first without touching the document.
         pendingAnchorRef.current?.resolve(null);
         const pending: PendingAnchor = {
           defaultDisplay: context.defaultDisplay ?? 'inline',
+          selectedText: context.selectedText,
           resolve,
         };
         pendingAnchorRef.current = pending;

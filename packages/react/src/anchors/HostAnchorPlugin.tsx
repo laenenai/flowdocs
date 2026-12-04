@@ -125,8 +125,20 @@ export function HostAnchorPlugin({
           return true;
         }
         creatingRef.current = true;
+        const selectedText = editor.getEditorState().read(() => {
+          const selection = $getSelection();
+          if (!$isRangeSelection(selection) || selection.isCollapsed()) {
+            return undefined;
+          }
+          const text = selection.getTextContent().trim();
+          return text === '' ? undefined : text.slice(0, 300);
+        });
         void config
-          .create({defaultDisplay: display})
+          .create(
+            selectedText === undefined
+              ? {defaultDisplay: display}
+              : {defaultDisplay: display, selectedText},
+          )
           .then((payload) => {
             if (!mountedRef.current || payload === null) {
               return;

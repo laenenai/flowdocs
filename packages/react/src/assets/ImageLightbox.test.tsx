@@ -4,6 +4,7 @@ import type {JSX} from 'react';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {AssetsProvider} from './AssetsContext';
 import {ImageLightbox} from './ImageLightbox';
+import type {CommentThread} from '../comments/types';
 import type {AssetsConfig} from './types';
 
 const createObjectURL = vi.fn<(blob: Blob) => string>(
@@ -54,12 +55,18 @@ function renderLightbox({
   onAnnotate,
   canAnnotate = false,
   alt = 'Loaded image',
+  threads = [],
+  activeThreadId = null,
+  onOpenThread,
 }: {
   fetchAsset: AssetsConfig['fetch'];
   onClose?: () => void;
   onAnnotate?: (assetId: string, x: number, y: number) => void;
   canAnnotate?: boolean;
   alt?: string;
+  threads?: CommentThread[];
+  activeThreadId?: string | null;
+  onOpenThread?: (threadId: string) => void;
 }): {unmount: () => void} {
   const {unmount} = render(
     <AssetsProvider assets={assetsWith(fetchAsset)}>
@@ -68,7 +75,10 @@ function renderLightbox({
         asset={{id: 'asset-1'}}
         canAnnotate={canAnnotate}
         onAnnotate={onAnnotate}
+        activeThreadId={activeThreadId}
         onClose={onClose}
+        onOpenThread={onOpenThread}
+        threads={threads}
       />
     </AssetsProvider>,
   );
@@ -165,7 +175,7 @@ describe('ImageLightbox', () => {
 
     fireEvent.click(zoomIn);
     expect(image.getAttribute('data-zoom')).toBe('2');
-    expect(image.style.transform).toBe('scale(2)');
+    expect(image.parentElement?.style.transform).toBe('scale(2)');
     expect(zoomIn.hasAttribute('disabled')).toBe(true);
 
     fireEvent.click(zoomOut);
@@ -265,6 +275,38 @@ describe('ImageLightbox', () => {
     fireEvent.keyDown(screen.getByRole('button', {name: 'Close image'}), {
       key: 'Escape',
     });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders image pins and opens the thread when a pin is clicked', async () => {
+    const fetchAsset = vi
+      .fn()
+      .mockResolvedValue(new Blob(['x'], {type: 'image/png'}));
+    const onClose = vi.fn();
+    const onOpenThread = vi.fn();
+    const thread: CommentThread = {
+      id: 'thread-1',
+      documentId: 'doc-1',
+      quote: '',
+      body: 'Pinned comment',
+      author: {id: 'alice', name: 'Alice', color: '#2563eb'},
+      anchor: {kind: 'image', assetId: 'asset-1', x: 0.25, y: 0.4},
+      resolved: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      replies: [],
+    };
+
+    renderLightbox({fetchAsset, onClose, onOpenThread, threads: [thread]});
+    await screen.findByRole('img', {name: 'Loaded image'});
+
+    const pin = screen.getByRole('button', {
+      name: 'Open image comment: Pinned comment',
+    });
+    expect(pin.style.left).toBe('25%');
+    expect(pin.style.top).toBe('40%');
+    fireEvent.click(pin);
+    expect(onOpenThread).toHaveBeenCalledWith('thread-1');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
