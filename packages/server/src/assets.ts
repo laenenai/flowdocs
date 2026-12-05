@@ -46,6 +46,8 @@ import {env} from './env.js';
 import {getStorageProvider} from './storage.js';
 
 const ASSET_DEK_BYTES = 32;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export class AssetTooLargeError extends Error {
   constructor(message = 'Asset is too large', options?: ErrorOptions) {
@@ -269,14 +271,17 @@ async function prepareAssetObject(
   };
 }
 
-export async function uploadAsset(
+export async function storeProcessedAsset(
   documentId: string,
-  input: Buffer,
-  createdBy: string | null = null,
+  processed: ProcessedImage,
+  options: {assetId?: string; createdBy?: string | null} = {},
 ): Promise<AssetSummary> {
-  const processed = await processImage(input);
+  if (options.assetId !== undefined && !UUID_RE.test(options.assetId)) {
+    throw new Error('Invalid asset id');
+  }
   const generated = await generateAssetVariants(processed);
-  const assetId = randomUUID();
+  const assetId = options.assetId ?? randomUUID();
+  const createdBy = options.createdBy ?? null;
 
   const fullObject = await prepareAssetObject(
     assetId,
@@ -372,6 +377,14 @@ export async function uploadAsset(
     });
     throw error;
   }
+}
+
+export async function uploadAsset(
+  documentId: string,
+  input: Buffer,
+  createdBy: string | null = null,
+): Promise<AssetSummary> {
+  return storeProcessedAsset(documentId, await processImage(input), {createdBy});
 }
 
 async function decryptStoredObject(
