@@ -11,6 +11,14 @@ export const FLOWDOC_DOCUMENT_FILE = 'document.json';
 export const FLOWDOC_COMMENTS_FILE = 'comments.json';
 export const FLOWDOC_HISTORY_FILE = 'history.json';
 export const FLOWDOC_ASSETS_DIR = 'assets';
+/**
+ * Reserved document-key namespace for FlowDoc import staging. The import
+ * service creates its document row under `${prefix}${import row id}` (in the
+ * final bucket, with the final title) so asset/comment/history rows can
+ * satisfy their foreign keys before activation; every read surface filters
+ * this prefix until the activation transaction publishes the final location.
+ */
+export const FLOWDOC_STAGING_KEY_PREFIX = '__flowdoc_staging__/';
 
 export type FlowdocProfile = 'content' | 'archive';
 

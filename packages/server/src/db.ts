@@ -14,6 +14,7 @@ import type {WrappedKey} from './crypto.js';
 import {pool} from './db-pool.js';
 import {env} from './env.js';
 import type {Actor} from './auth-types.js';
+import {FLOWDOC_STAGING_KEY_PREFIX} from './flowdoc/types.js';
 import {
   addressOf,
   type DocumentLocation,
@@ -24,6 +25,20 @@ import {
 } from './types.js';
 
 export {pool};
+
+/**
+ * FlowDoc imports stage their document row under the reserved
+ * `__flowdoc_staging__/` key namespace. Every read surface hides exactly
+ * that prefix until the activation transaction publishes the final
+ * location; the write and cleanup paths the import itself uses stay
+ * unfiltered. The predicate is an exact prefix comparison — deliberately
+ * not LIKE, whose `_` wildcard would also hide legitimate lookalike keys
+ * such as `xxflowdocAstagingyy/doc`. The prefix is a module constant
+ * (never caller input), so embedding it is not an injection surface.
+ */
+function stagingKeyFilter(column: string): string {
+  return `left(${column}, ${FLOWDOC_STAGING_KEY_PREFIX.length}) <> '${FLOWDOC_STAGING_KEY_PREFIX}'`;
+}
 
 type StoredStateRow = {
   state: Buffer | null;
@@ -86,6 +101,7 @@ export async function listDocuments(): Promise<DocumentSummary[]> {
   const result = await pool.query<DocumentRow>(
     `SELECT id, bucket, key, title, created_at, updated_at
        FROM documents
+      WHERE ${stagingKeyFilter('key')}
       ORDER BY updated_at DESC`,
   );
   return result.rows.map(toSummary);
@@ -98,7 +114,7 @@ export async function getDocument(
   const result = await (client ?? pool).query<DocumentRow>(
     `SELECT id, bucket, key, title, created_at, updated_at
        FROM documents
-      WHERE id = $1`,
+      WHERE id = $1 AND ${stagingKeyFilter('key')}`,
     [id],
   );
   return result.rows[0] ? toSummary(result.rows[0]) : null;
@@ -108,14 +124,18 @@ export async function getDocumentLocation(
   id: string,
 ): Promise<DocumentLocation | null> {
   const result = await pool.query<DocumentLocation>(
-    `SELECT id, bucket, key FROM documents WHERE id = $1`,
+    `SELECT id, bucket, key FROM documents
+      WHERE id = $1 AND ${stagingKeyFilter('key')}`,
     [id],
   );
   return result.rows[0] ?? null;
 }
 
 export async function documentExists(id: string): Promise<boolean> {
-  const result = await pool.query('SELECT 1 FROM documents WHERE id = $1', [id]);
+  const result = await pool.query(
+    `SELECT 1 FROM documents WHERE id = $1 AND ${stagingKeyFilter('key')}`,
+    [id],
+  );
   return result.rowCount === 1;
 }
 
@@ -259,7 +279,7 @@ export async function getDocumentState(
             k.wrapped_dek, k.key_version, k.provider
        FROM documents d
        LEFT JOIN document_keys k ON k.document_id = d.id
-      WHERE d.id = $1`,
+      WHERE d.id = $1 AND ${stagingKeyFilter('d.key')}`,
     [id],
   );
   const row = result.rows[0];

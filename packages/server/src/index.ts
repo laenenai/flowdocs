@@ -8,6 +8,7 @@ import {startCollaborationServer} from './collab.js';
 import {assertEncryptionConfigured} from './crypto.js';
 import {pool} from './db.js';
 import {env} from './env.js';
+import {startFlowdocImportJanitor} from './flowdoc/import-service.js';
 import {HistoryRecorder} from './history.js';
 import {prepareDatabase} from './migrations-startup.js';
 
@@ -31,6 +32,10 @@ export async function main(): Promise<void> {
     console.log(`Hocuspocus ws://localhost:${env.COLLAB_PORT}`);
   });
 
+  // Sweep abandoned FlowDoc import staging rows: once at startup, then on
+  // an unref'd interval. A sweep failure is logged, never fatal.
+  const stopImportJanitor = startFlowdocImportJanitor();
+
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
     if (shuttingDown) {
@@ -39,6 +44,7 @@ export async function main(): Promise<void> {
     shuttingDown = true;
     console.log(`\n${signal}: shutting down…`);
 
+    stopImportJanitor();
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     await collab.server.destroy();
     await history.flushAll();

@@ -5,6 +5,7 @@ import {
 } from './bucket-listing.js';
 import type {Actor} from './auth-types.js';
 import {pool} from './db.js';
+import {FLOWDOC_STAGING_KEY_PREFIX} from './flowdoc/types.js';
 import {
   decodeContinuationToken,
   encodeContinuationToken,
@@ -21,6 +22,14 @@ import {
   HttpError,
   NoSuchBucketError,
 } from './types.js';
+
+/**
+ * FlowDoc import staging rows are hidden from every read surface (see
+ * db.ts). The predicate is an exact prefix comparison — not LIKE, whose
+ * `_` wildcard would also hide legitimate lookalike keys — and the prefix
+ * is a module constant, never caller input.
+ */
+const STAGING_KEY_FILTER = `left(key, ${FLOWDOC_STAGING_KEY_PREFIX.length}) <> '${FLOWDOC_STAGING_KEY_PREFIX}'`;
 
 type BucketRow = {
   name: string;
@@ -249,7 +258,7 @@ export async function lookupDocument(
   const result = await pool.query<DocumentListRow>(
     `SELECT id, bucket, key, title, created_at, updated_at
        FROM documents
-      WHERE bucket = $1 AND key = $2`,
+      WHERE bucket = $1 AND key = $2 AND ${STAGING_KEY_FILTER}`,
     [bucket, key],
   );
   return result.rows[0] ? toSummary(toListable(result.rows[0])) : null;
@@ -267,6 +276,7 @@ async function keyBatch(
        FROM documents
       WHERE bucket = $1
         AND key LIKE $2 ESCAPE '\\'
+        AND ${STAGING_KEY_FILTER}
         AND ($3::text IS NULL OR key > $3)
       ORDER BY key ASC
       LIMIT $4`,
@@ -287,6 +297,7 @@ async function updatedBatch(
        FROM documents
       WHERE bucket = $1
         AND key LIKE $2 ESCAPE '\\'
+        AND ${STAGING_KEY_FILTER}
         AND (
           $3::timestamptz IS NULL
           OR (updated_at, id) < ($3::timestamptz, $4::text)
