@@ -25,6 +25,11 @@ import type {
 // not require Postgres.
 vi.mock('./db.js', () => ({
   documentExists: vi.fn(async () => true),
+  getDocumentLocation: vi.fn(async (id: string) =>
+    id === DOCUMENT_ID
+      ? {bucket: 'acme', id, key: 'contracts/msa'}
+      : {bucket: 'other', id, key: 'secret/other'},
+  ),
   getDocumentState: vi.fn(async () => null),
   updateDocumentState: vi.fn(async () => undefined),
 }));
@@ -71,10 +76,12 @@ afterAll(async () => {
 
 type TokenOverrides = {
   audience?: string | null;
+  bucket?: string | null;
   documentId?: string | null;
   expiresAt?: number;
   issuer?: string | null;
   name?: string | null;
+  prefix?: string | null;
   role?: string;
   subject?: string | null;
 };
@@ -85,6 +92,12 @@ async function signToken(overrides: TokenOverrides = {}): Promise<string> {
     color: '#2563eb',
     role: overrides.role ?? 'editor',
   };
+  if (overrides.bucket !== null) {
+    payload.bucket = overrides.bucket ?? 'acme';
+  }
+  if (overrides.prefix !== null) {
+    payload.prefix = overrides.prefix ?? 'contracts/';
+  }
   if (overrides.documentId !== null) {
     payload.doc = overrides.documentId ?? DOCUMENT_ID;
   }
@@ -175,7 +188,7 @@ async function expectStatus(
   } catch (error) {
     // Module reset makes HttpError a separate class identity from the static
     // import; assert the stable shape instead.
-    expect(error).toMatchObject({name: 'HttpError', status});
+    expect(error).toMatchObject({status});
     return;
   }
   throw new Error(`Expected an HttpError with status ${status}`);
@@ -187,8 +200,18 @@ function claimsFor(
 ): AccessClaims {
   return {
     actor: {id: 'user_123', name: 'Ada Lovelace'},
+    bucket: 'acme',
     documentId,
+    prefix: 'contracts/',
     role,
+  };
+}
+
+function locationOf(documentId = DOCUMENT_ID) {
+  return {
+    bucket: 'acme',
+    id: documentId,
+    key: 'contracts/msa',
   };
 }
 
@@ -250,7 +273,7 @@ describe('JWT-mode REST boundaries', () => {
     );
   });
 
-  it('rejects a token for document A on document B with 403', async () => {
+  it('returns 404 for document A on document B (no cross-bucket probing)', async () => {
     const token = await signToken({documentId: DOCUMENT_ID});
     await expectStatus(
       auth.requireDocumentAccess(
@@ -258,13 +281,37 @@ describe('JWT-mode REST boundaries', () => {
         OTHER_DOCUMENT_ID,
         'read',
       ),
-      403,
+      404,
+    );
+  });
+
+  it('returns 404 for a scope token outside its bucket', async () => {
+    const token = await signToken({bucket: 'other', documentId: null});
+    await expectStatus(
+      auth.requireDocumentAccess(
+        fakeRequest(`Bearer ${token}`),
+        DOCUMENT_ID,
+        'read',
+      ),
+      404,
+    );
+  });
+
+  it('rejects the service token on document content routes', async () => {
+    await expectStatus(
+      auth.requireDocumentAccess(
+        fakeRequest(`Bearer ${SERVICE_TOKEN}`),
+        DOCUMENT_ID,
+        'read',
+      ),
+      401,
     );
   });
 
   it.each([
     ['subject', {subject: null}],
-    ['doc', {documentId: null}],
+    ['bucket', {bucket: null}],
+    ['prefix', {prefix: null}],
     ['issuer', {issuer: null}],
     ['audience', {audience: null}],
   ] as const)('rejects a token missing %s', async (_label, overrides) => {
@@ -277,6 +324,16 @@ describe('JWT-mode REST boundaries', () => {
       ),
       401,
     );
+  });
+
+  it('accepts a scope token without a doc claim on a contained document', async () => {
+    const token = await signToken({documentId: null});
+    const claims = await auth.requireDocumentAccess(
+      fakeRequest(`Bearer ${token}`),
+      DOCUMENT_ID,
+      'read',
+    );
+    expect(claims.documentId).toBeUndefined();
   });
 
   it('rejects an alg=none token with 401', async () => {
@@ -365,11 +422,11 @@ describe('route capability matrix', () => {
         const claims = claimsFor(role);
         if (expected[role][capability]) {
           expect(() =>
-            auth.assertClaimsAccess(claims, DOCUMENT_ID, capability),
+            auth.assertClaimsAccess(claims, locationOf(), capability),
           ).not.toThrow();
         } else {
           expect(() =>
-            auth.assertClaimsAccess(claims, DOCUMENT_ID, capability),
+            auth.assertClaimsAccess(claims, locationOf(), capability),
           ).toThrow('Insufficient permissions');
         }
       });
@@ -387,10 +444,10 @@ describe('route capability matrix', () => {
         expect(() =>
           auth.assertClaimsAccess(
             claimsFor(role),
-            OTHER_DOCUMENT_ID,
+            locationOf(OTHER_DOCUMENT_ID),
             capability,
           ),
-        ).toThrow('Token is not valid for this document');
+        ).toThrow(expect.objectContaining({code: 'NoSuchKey', status: 404}));
       }
     }
   });
@@ -470,7 +527,7 @@ describe('Hocuspocus authorization', () => {
         DOCUMENT_ID,
         undefined,
         {readOnly: false},
-        async () => true,
+        async () => locationOf(),
       ),
     ).rejects.toThrow('Authentication required');
   });
@@ -482,9 +539,9 @@ describe('Hocuspocus authorization', () => {
         DOCUMENT_ID,
         token,
         {readOnly: false},
-        async () => true,
+        async () => locationOf(),
       ),
-    ).rejects.toThrow('Token is not valid for this document');
+    ).rejects.toThrow('Document not found');
   });
 
   it('rejects unknown documents', async () => {
@@ -494,9 +551,48 @@ describe('Hocuspocus authorization', () => {
         DOCUMENT_ID,
         token,
         {readOnly: false},
-        async () => false,
+        async () => null,
       ),
     ).rejects.toThrow('Document not found');
+  });
+
+  it('accepts a scope token whose prefix contains the current address', async () => {
+    const token = await signToken({documentId: null});
+    await expect(
+      collab.authorizeCollaborationConnection(
+        DOCUMENT_ID,
+        token,
+        {readOnly: false},
+        async () => locationOf(),
+      ),
+    ).resolves.toMatchObject({role: 'editor'});
+  });
+
+  it('rejects a scope token after the document moved out of its prefix', async () => {
+    const token = await signToken({documentId: null});
+    await expect(
+      collab.authorizeCollaborationConnection(
+        DOCUMENT_ID,
+        token,
+        {readOnly: false},
+        async () => ({
+          bucket: 'acme',
+          id: DOCUMENT_ID,
+          key: 'archive/msa',
+        }),
+      ),
+    ).rejects.toThrow('Document not found');
+  });
+
+  it('rejects the service token on Hocuspocus', async () => {
+    await expect(
+      collab.authorizeCollaborationConnection(
+        DOCUMENT_ID,
+        SERVICE_TOKEN,
+        {readOnly: false},
+        async () => locationOf(),
+      ),
+    ).rejects.toThrow('Invalid or expired access token');
   });
 
   it.each([
@@ -511,7 +607,7 @@ describe('Hocuspocus authorization', () => {
       DOCUMENT_ID,
       token,
       connectionConfig,
-      async () => true,
+      async () => locationOf(),
     );
 
     expect(connectionConfig.readOnly).toBe(readOnly);

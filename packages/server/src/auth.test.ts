@@ -37,24 +37,35 @@ beforeAll(async () => {
 
 type TokenOverrides = {
   audience?: string;
-  documentId?: string;
+  bucket?: string | null;
+  documentId?: string | null;
   expiresAt?: number | null;
   issuer?: string;
   name?: string | null;
+  prefix?: string | null;
   role?: string;
   subject?: string;
 };
 
 async function signToken(overrides: TokenOverrides = {}): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
-  const documentId = overrides.documentId ?? DOCUMENT_ID;
+  const documentId =
+    overrides.documentId === undefined ? DOCUMENT_ID : overrides.documentId;
   const name = overrides.name === undefined ? 'Ada Lovelace' : overrides.name;
 
   const claims: Record<string, unknown> = {
     color: '#2563eb',
-    doc: documentId,
     role: overrides.role ?? 'editor',
   };
+  if (overrides.bucket !== null) {
+    claims.bucket = overrides.bucket ?? 'acme';
+  }
+  if (overrides.prefix !== null) {
+    claims.prefix = overrides.prefix ?? 'contracts/';
+  }
+  if (documentId !== null) {
+    claims.doc = documentId;
+  }
   if (name !== null) {
     claims.name = name;
   }
@@ -95,9 +106,35 @@ describe('createJwtVerifier', () => {
 
     await expect(verifier(token)).resolves.toEqual({
       actor: {id: 'user_123', name: 'Ada Lovelace', color: '#2563eb'},
+      bucket: 'acme',
       documentId: DOCUMENT_ID,
+      prefix: 'contracts/',
       role: 'commenter',
     });
+  });
+
+  it('accepts a scope token without a document claim', async () => {
+    const token = await signToken({documentId: null});
+
+    await expect(verifier(token)).resolves.toEqual({
+      actor: {id: 'user_123', name: 'Ada Lovelace', color: '#2563eb'},
+      bucket: 'acme',
+      prefix: 'contracts/',
+      role: 'editor',
+    });
+  });
+
+  it.each([
+    ['bucket', {bucket: null}],
+    ['prefix', {prefix: null}],
+  ] as const)('rejects a token missing %s', async (_label, overrides) => {
+    const token = await signToken(overrides);
+    await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
+  });
+
+  it('rejects a prefix that is not a folder boundary', async () => {
+    const token = await signToken({prefix: 'contracts'});
+    await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
   });
 
   it('rejects an expired token', async () => {
@@ -134,13 +171,21 @@ describe('createJwtVerifier', () => {
     );
   });
 
-  it('rejects a token whose document does not match the request', async () => {
+  it('returns 404 when a token does not cover the document', async () => {
     const token = await signToken({documentId: DOCUMENT_ID});
     const claims = await verifier(token);
 
     expect(() =>
-      assertClaimsAccess(claims, OTHER_DOCUMENT_ID, 'read'),
-    ).toThrow('Token is not valid for this document');
+      assertClaimsAccess(
+        claims,
+        {
+          bucket: 'acme',
+          id: OTHER_DOCUMENT_ID,
+          key: 'contracts/other',
+        },
+        'read',
+      ),
+    ).toThrow(expect.objectContaining({code: 'NoSuchKey', status: 404}));
   });
 
   it('rejects an unknown role', async () => {
@@ -177,16 +222,23 @@ describe('role capability matrix', () => {
 
         const claims = {
           actor: {id: 'user_123', name: 'Ada Lovelace'},
+          bucket: 'acme',
           documentId: DOCUMENT_ID,
+          prefix: 'contracts/',
           role,
+        };
+        const location = {
+          bucket: 'acme',
+          id: DOCUMENT_ID,
+          key: 'contracts/msa',
         };
         if (allowed) {
           expect(() =>
-            assertClaimsAccess(claims, DOCUMENT_ID, capability),
+            assertClaimsAccess(claims, location, capability),
           ).not.toThrow();
         } else {
           expect(() =>
-            assertClaimsAccess(claims, DOCUMENT_ID, capability),
+            assertClaimsAccess(claims, location, capability),
           ).toThrow('Insufficient permissions');
         }
       });
@@ -195,16 +247,34 @@ describe('role capability matrix', () => {
 });
 
 describe('dev tokens', () => {
-  it('round-trip through the real verifier with a document-scoped role', async () => {
+  it('round-trips a document token with bucket and prefix', async () => {
     const token = await signDevToken({
+      bucket: 'acme',
       documentId: DOCUMENT_ID,
       name: 'Alice',
+      prefix: 'contracts/',
       role: 'commenter',
     });
 
     const claims = await verifyAccessToken(token);
+    expect(claims.bucket).toBe('acme');
+    expect(claims.prefix).toBe('contracts/');
     expect(claims.documentId).toBe(DOCUMENT_ID);
     expect(claims.role).toBe('commenter');
     expect(claims.actor.name).toBe('Alice');
+  });
+
+  it('round-trips a scope token without a document claim', async () => {
+    const token = await signDevToken({
+      bucket: 'acme',
+      name: 'Alice',
+      prefix: 'contracts/',
+      role: 'editor',
+    });
+
+    const claims = await verifyAccessToken(token);
+    expect(claims.bucket).toBe('acme');
+    expect(claims.prefix).toBe('contracts/');
+    expect(claims.documentId).toBeUndefined();
   });
 });

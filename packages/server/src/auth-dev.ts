@@ -47,19 +47,23 @@ export function getDevKeyPair(): Promise<CryptoKeyPair> {
 }
 
 export type DevTokenInput = {
-  documentId: string;
+  bucket: string;
+  prefix?: string;
+  /** Optional `doc` claim; when present the token is narrowed to this id. */
+  documentId?: string;
   role: DocumentRole;
   name?: string;
 };
 
 /**
- * Signs a real document-scoped JWT so the sandbox exercises the same
+ * Signs a real bucket/prefix-scoped JWT so the sandbox exercises the same
  * verification path as production. Only call this when AUTH_MODE=dev.
  */
 export async function signDevToken(input: DevTokenInput): Promise<string> {
   if (!isDocumentRole(input.role)) {
     throw new Error('Invalid document role');
   }
+  const prefix = input.prefix ?? '';
 
   const rawName =
     typeof input.name === 'string' ? input.name.trim().slice(0, 80) : '';
@@ -76,9 +80,11 @@ export async function signDevToken(input: DevTokenInput): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
 
   return new SignJWT({
+    bucket: input.bucket,
     color: actor.color,
-    doc: input.documentId,
+    ...(input.documentId === undefined ? {} : {doc: input.documentId}),
     name: actor.name,
+    prefix,
     role: input.role,
   })
     .setProtectedHeader({alg: 'EdDSA', typ: 'JWT'})

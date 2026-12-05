@@ -38,10 +38,12 @@ import {
   createDocumentRecord,
   deleteDocumentRecord,
   getDocument,
+  getDocumentLocation,
   listDocuments,
   pool,
   renameDocument,
 } from './db.js';
+import {validateBucketName, validateTokenPrefix} from './scope.js';
 import {mountApiDocs} from './docs.js';
 import {env} from './env.js';
 import {getVersion, listVersions} from './history-db.js';
@@ -329,10 +331,46 @@ export function createApi(
     app.post(
       '/api/dev/token',
       asyncRoute(async (req, res) => {
-        const documentId = requireUuid(req.body?.documentId);
         const role = readDocumentRole(req.body?.role);
         const name = readOptionalName(req.body?.name);
-        const token = await signDevToken({documentId, name, role});
+        const hasDocument = req.body?.documentId !== undefined;
+        const hasScope =
+          req.body?.bucket !== undefined || req.body?.prefix !== undefined;
+        if (hasDocument && hasScope) {
+          throw new HttpError(
+            400,
+            'Provide either documentId or bucket/prefix, not both',
+          );
+        }
+
+        if (hasDocument) {
+          const documentId = requireUuid(req.body.documentId);
+          const location = await getDocumentLocation(documentId);
+          if (location === null) {
+            throw new HttpError(404, 'Document not found', 'NoSuchKey');
+          }
+          const slash = location.key.lastIndexOf('/');
+          const prefix = slash === -1 ? '' : location.key.slice(0, slash + 1);
+          const token = await signDevToken({
+            bucket: location.bucket,
+            documentId,
+            name,
+            prefix,
+            role,
+          });
+          res.json({token});
+          return;
+        }
+
+        if (req.body?.bucket === undefined) {
+          throw new HttpError(
+            400,
+            'Provide documentId or bucket/prefix',
+          );
+        }
+        const bucket = validateBucketName(req.body.bucket);
+        const prefix = validateTokenPrefix(req.body?.prefix ?? '');
+        const token = await signDevToken({bucket, name, prefix, role});
         res.json({token});
       }),
     );
@@ -779,7 +817,10 @@ export function createApi(
       _next: NextFunction,
     ) => {
       if (error instanceof HttpError) {
-        res.status(error.status).json({error: error.message});
+        res.status(error.status).json({
+          error: error.message,
+          ...(error.code === undefined ? {} : {code: error.code}),
+        });
         return;
       }
       if (isBodyTooLarge(error)) {

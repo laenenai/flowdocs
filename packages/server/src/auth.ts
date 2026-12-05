@@ -12,9 +12,10 @@ import type {
   Capability,
   DocumentRole,
 } from './auth-types.js';
-import {documentExists} from './db.js';
+import {getDocumentLocation} from './db.js';
 import {env} from './env.js';
-import {HttpError} from './types.js';
+import {inScope, type DocumentAddress} from './scope.js';
+import {AccessDeniedError, HttpError, NoSuchKeyError} from './types.js';
 
 export type {
   AccessClaims,
@@ -22,6 +23,7 @@ export type {
   Capability,
   DocumentRole,
 } from './auth-types.js';
+export type {DocumentAddress} from './scope.js';
 export {isDocumentRole} from './auth-types.js';
 
 /**
@@ -60,18 +62,27 @@ export function hasCapability(
   return CAPABILITIES[role]?.includes(capability) ?? false;
 }
 
+function wildcardClaims(role: DocumentRole = 'owner'): AccessClaims {
+  return {
+    actor: getDevUser(),
+    bucket: '',
+    prefix: '',
+    role,
+    wildcard: true,
+  };
+}
+
 /**
- * Verifies that verified claims grant `capability` on `documentId`. This is
- * deliberately separate from verification so tests can cover document
- * binding and the role matrix without a request or database.
+ * Applies bucket/prefix/document containment before the role matrix. Out of
+ * scope is deliberately a 404 so a token cannot probe another bucket's ids.
  */
 export function assertClaimsAccess(
   claims: AccessClaims,
-  documentId: string,
+  location: DocumentAddress,
   capability: Capability,
 ): void {
-  if (claims.documentId !== documentId) {
-    throw new HttpError(403, 'Token is not valid for this document');
+  if (claims.wildcard !== true && !inScope(claims, location)) {
+    throw new NoSuchKeyError();
   }
   if (!hasCapability(claims.role, capability)) {
     throw new HttpError(403, 'Insufficient permissions');
@@ -144,7 +155,7 @@ function getVerifier(): Promise<AccessTokenVerifier> {
   return verifierPromise;
 }
 
-/** Verifies a document access token and maps it to trusted claims. */
+/** Verifies a bucket/prefix access token and maps it to trusted claims. */
 export async function verifyAccessToken(token: string): Promise<AccessClaims> {
   const verifier = await getVerifier();
   return verifier(token);
@@ -160,8 +171,9 @@ async function verifyTokenOrThrow(token: string): Promise<AccessClaims> {
 
 /**
  * Authenticates a Hocuspocus connection. Dev mode accepts a missing token and
- * uses the dev owner; JWT mode always requires a valid token. The caller checks
- * document existence and sets `connectionConfig.readOnly` from `role`.
+ * uses the owner wildcard; JWT mode always requires a valid token. A `doc`
+ * claim must match the room; scope-only tokens are checked against the
+ * document's current address by `authorizeCollaborationConnection`.
  */
 export async function authenticateConnection(
   documentName: string,
@@ -171,11 +183,7 @@ export async function authenticateConnection(
 
   let claims: AccessClaims;
   if (env.AUTH_MODE === 'dev' && bearer === '') {
-    claims = {
-      actor: getDevUser(),
-      documentId: documentName,
-      role: 'owner',
-    };
+    claims = wildcardClaims();
   } else {
     if (bearer === '') {
       throw new Error('Authentication required');
@@ -187,8 +195,11 @@ export async function authenticateConnection(
     }
   }
 
-  if (claims.documentId !== documentName) {
-    throw new Error('Token is not valid for this document');
+  if (
+    claims.documentId !== undefined &&
+    claims.documentId !== documentName
+  ) {
+    throw new Error('Document not found');
   }
   if (!hasCapability(claims.role, 'read')) {
     throw new Error('Insufficient permissions');
@@ -198,8 +209,8 @@ export async function authenticateConnection(
 
 /**
  * The single REST authorization entry point. It extracts the bearer token,
- * verifies it, binds it to the requested document, and enforces the requested
- * capability. Actor identity always comes from the verified claims.
+ * verifies it, loads the document's current address, applies containment, and
+ * enforces the requested capability. Actor identity always comes from claims.
  */
 export async function requireDocumentAccess(
   req: Request,
@@ -210,11 +221,7 @@ export async function requireDocumentAccess(
 
   let claims: AccessClaims;
   if (env.AUTH_MODE === 'dev' && token === null) {
-    claims = {
-      actor: getDevUser(),
-      documentId,
-      role: 'owner',
-    };
+    claims = wildcardClaims();
   } else {
     if (token === null) {
       throw new HttpError(401, 'Authentication required');
@@ -222,30 +229,112 @@ export async function requireDocumentAccess(
     claims = await verifyTokenOrThrow(token);
   }
 
-  assertClaimsAccess(claims, documentId, capability);
-
-  if (!(await documentExists(documentId))) {
-    throw new HttpError(404, 'Document not found');
+  const location = await getDocumentLocation(documentId);
+  if (location === null) {
+    throw new NoSuchKeyError();
   }
+
+  assertClaimsAccess(
+    claims,
+    {bucket: location.bucket, id: location.id, key: location.key},
+    capability,
+  );
 
   return claims;
 }
 
+export type RequestScope = {
+  actor: Actor;
+  bucket: string;
+  prefix: string;
+  role: DocumentRole;
+  documentId?: string;
+  wildcard: boolean;
+  service: boolean;
+  admin: boolean;
+};
+
 /**
- * Collection routes (`GET/POST /api/documents`) are not document-scoped, so
- * they use a service token in JWT mode. Dev mode keeps the no-friction
- * sandbox and returns the dev actor.
+ * Resolves the scope for collection routes and moves. The service token and
+ * the dev wildcard are administrators; a JWT uses its own bucket and prefix
+ * and can never widen them with a request parameter.
  */
-export async function requireCollectionAccess(req: Request): Promise<Actor> {
-  if (env.AUTH_MODE === 'dev') {
-    return getDevUser();
+export async function resolveScopeAccess(
+  req: Request,
+  requestedBucket?: string,
+): Promise<RequestScope> {
+  const token = extractBearerToken(req);
+
+  if (token !== null && serviceTokensMatch(token, env.AUTH_SERVICE_TOKEN)) {
+    return {
+      actor: {...SERVICE_ACTOR},
+      admin: true,
+      bucket: requestedBucket ?? 'default',
+      prefix: '',
+      role: 'owner',
+      service: true,
+      wildcard: false,
+    };
   }
 
-  const token = extractBearerToken(req);
-  if (!serviceTokensMatch(token, env.AUTH_SERVICE_TOKEN)) {
-    throw new HttpError(401, 'Service authentication required');
+  if (env.AUTH_MODE === 'dev' && token === null) {
+    return {
+      actor: getDevUser(),
+      admin: true,
+      bucket: requestedBucket ?? 'default',
+      prefix: '',
+      role: 'owner',
+      service: false,
+      wildcard: true,
+    };
   }
-  return {...SERVICE_ACTOR};
+
+  if (token === null) {
+    throw new HttpError(401, 'Authentication required');
+  }
+
+  const claims = await verifyTokenOrThrow(token);
+  if (claims.wildcard === true) {
+    throw new HttpError(401, 'Invalid or expired access token');
+  }
+  if (claims.documentId !== undefined) {
+    throw new AccessDeniedError(
+      'Document tokens cannot list or create documents',
+    );
+  }
+  if (
+    requestedBucket !== undefined &&
+    requestedBucket !== claims.bucket
+  ) {
+    throw new AccessDeniedError('Token is not valid for this bucket');
+  }
+
+  return {
+    actor: claims.actor,
+    admin: false,
+    bucket: claims.bucket,
+    prefix: claims.prefix,
+    role: claims.role,
+    service: false,
+    wildcard: false,
+  };
+}
+
+/**
+ * Deprecated alias used by the flat collection routes until Task 7 replaces
+ * them with `resolveScopeAccess`. Returns only the actor, as before.
+ */
+export async function requireCollectionAccess(req: Request): Promise<Actor> {
+  return (await resolveScopeAccess(req)).actor;
+}
+
+/** Bucket administration is the service token or the dev wildcard only. */
+export async function requireBucketAdmin(req: Request): Promise<RequestScope> {
+  const scope = await resolveScopeAccess(req);
+  if (!scope.admin) {
+    throw new AccessDeniedError('Bucket administration requires the service token');
+  }
+  return scope;
 }
 
 /**
@@ -254,7 +343,7 @@ export async function requireCollectionAccess(req: Request): Promise<Actor> {
  * `requireDocumentAccess` so capabilities are enforced.
  */
 export async function assertDocumentExists(documentId: string): Promise<void> {
-  if (!(await documentExists(documentId))) {
+  if ((await getDocumentLocation(documentId)) === null) {
     throw new Error('Document not found');
   }
 }
