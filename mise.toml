@@ -25,9 +25,17 @@ run = "npm run test"
 description = "Build the server, React package, MCP package, and web app"
 run = "npm run build"
 
+[tasks.migrate]
+description = "Apply versioned SQL migrations"
+run = "npm run db:migrate"
+
+[tasks.migrate-status]
+description = "Show applied, pending, and drifted migrations"
+run = "npm run db:migrate:status"
+
 [tasks.ci]
-description = "Full CI gate: install, docs drift, typecheck, tests, build"
-run = "npm ci && npm run docs:mcp:check && npm run typecheck && npm run test && npm run build"
+description = "Full CI gate: install, docs drift, typecheck, tests, build, and an empty-database migration check"
+run = "npm ci && npm run docs:mcp:check && npm run typecheck && npm run build && node scripts/ci.mjs"
 
 [tasks.e2e]
 description = "Docker-backed end-to-end suite (local or a Docker-enabled runner)"

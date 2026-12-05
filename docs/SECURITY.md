@@ -383,7 +383,8 @@ a dedicated “asset deleted” state is a UX follow-up.
 
 ## 7. Schema migration
 
-The encryption metadata is added idempotently by `initSchema` on boot:
+The encryption metadata is part of the versioned baseline migration in
+`migrations/0001_baseline.sql`:
 
 ```sql
 ALTER TABLE documents

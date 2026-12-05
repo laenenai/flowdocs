@@ -1,0 +1,47 @@
+/**
+ * CI database phase. Starts an empty, disposable PostgreSQL container, applies
+ * migrations, checks status, runs the workspace tests with TEST_DATABASE_URL,
+ * then removes the container.
+ */
+import {spawnSync} from 'node:child_process';
+import path from 'node:path';
+import process from 'node:process';
+import {fileURLToPath} from 'node:url';
+
+const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const PROJECT = 'lexical-ci';
+const PORT = '5435';
+const DATABASE_URL = `postgres://lexical:lexical@127.0.0.1:${PORT}/lexical`;
+const env = {...process.env, DATABASE_URL, TEST_DATABASE_URL: DATABASE_URL};
+
+function run(command, args) {
+  const result = spawnSync(command, args, {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env,
+    stdio: 'inherit',
+  });
+  if (result.status !== 0) {
+    throw new Error(
+      `${command} ${args.join(' ')} exited with ${
+        result.signal ? `signal ${result.signal}` : `code ${result.status}`
+      }`,
+    );
+  }
+}
+
+function compose(...args) {
+  run('docker', ['compose', '-p', PROJECT, '-f', 'docker-compose.yml', ...args]);
+}
+
+try {
+  compose('--profile', 'e2e', 'up', '-d', '--wait', 'db-e2e');
+  run('npm', ['run', 'db:migrate']);
+  run('npm', ['run', 'db:migrate:status']);
+  run('npm', ['test']);
+  run('npm', ['run', 'db:migrate']);
+  run('npm', ['run', 'db:migrate:status']);
+  console.log('ci database: migrate, status, tests, and idempotent rerun are clean');
+} finally {
+  compose('down', '-v', '--remove-orphans');
+}

@@ -19,5 +19,8 @@ COPY packages/mcp/package.json packages/mcp/package.json
 COPY apps/web/package.json apps/web/package.json
 RUN npm ci --omit=dev
 COPY --from=build /app/packages/server/dist packages/server/dist
+# Migrations are the deployment schema source of truth. Production runs
+# `node packages/server/dist/migrate-cli.js up` (or sets AUTO_MIGRATE=true).
+COPY --from=build /app/migrations migrations
 EXPOSE 3000 1234
 CMD ["node", "packages/server/dist/index.js"]

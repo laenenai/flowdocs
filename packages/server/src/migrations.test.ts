@@ -1,0 +1,267 @@
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {randomUUID} from 'node:crypto';
+
+import {Client} from 'pg';
+import {afterAll, describe, expect, it} from 'vitest';
+
+import {
+  createMigration,
+  getMigrationStatus,
+  rollbackMigration,
+  runMigrations,
+  splitSqlStatements,
+} from './migrations.js';
+import {prepareDatabase} from './migrations-startup.js';
+
+const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
+const RUN_DB_TESTS =
+  typeof TEST_DATABASE_URL === 'string' && TEST_DATABASE_URL !== '';
+const describeDb = RUN_DB_TESTS ? describe : describe.skip;
+
+const MIGRATIONS_DIR = new URL('../../../migrations', import.meta.url).pathname;
+
+type SchemaHarness = {
+  schema: string;
+  url: string;
+  client: Client;
+};
+
+async function createSchema(): Promise<SchemaHarness> {
+  const schema = `migration_test_${randomUUID().replaceAll('-', '_')}`;
+  const client = new Client({connectionString: TEST_DATABASE_URL});
+  await client.connect();
+  await client.query(`CREATE SCHEMA "${schema}"`);
+  return {client, schema, url: TEST_DATABASE_URL!};
+}
+
+async function dropSchema(harness: SchemaHarness): Promise<void> {
+  await harness.client.query(`DROP SCHEMA IF EXISTS "${harness.schema}" CASCADE`);
+  await harness.client.end();
+}
+
+function options(harness: SchemaHarness, migrationsDir = MIGRATIONS_DIR) {
+  return {
+    connectionString: harness.url,
+    migrationsDir,
+    schema: harness.schema,
+  };
+}
+
+describeDb('migration runner', () => {
+  it('applies from empty and is idempotent', async () => {
+    const harness = await createSchema();
+    try {
+      const first = await runMigrations(options(harness));
+      expect(first.applied).toEqual([
+        '0001_baseline.sql',
+        '0002_buckets_keys_expand.sql',
+        '0003_buckets_keys_constraints.sql',
+      ]);
+
+      const status = await getMigrationStatus(options(harness));
+      expect(status.pending).toEqual([]);
+      expect(status.drifted).toEqual([]);
+      expect(status.applied).toHaveLength(3);
+
+      const second = await runMigrations(options(harness));
+      expect(second.applied).toEqual([]);
+      expect(second.alreadyApplied).toHaveLength(3);
+    } finally {
+      await dropSchema(harness);
+    }
+  });
+
+  it('refuses checksum drift for an applied migration', async () => {
+    const harness = await createSchema();
+    try {
+      await runMigrations(options(harness));
+      await harness.client.query(
+        `UPDATE "${harness.schema}".schema_migrations
+            SET checksum = 'tampered'
+          WHERE name = '0002_buckets_keys_expand.sql'`,
+      );
+
+      await expect(runMigrations(options(harness))).rejects.toThrow(
+        /checksum/i,
+      );
+      const status = await getMigrationStatus(options(harness));
+      expect(status.drifted).toContain('0002_buckets_keys_expand.sql');
+    } finally {
+      await dropSchema(harness);
+    }
+  });
+
+  it('serializes concurrent runners with an advisory lock', async () => {
+    const harness = await createSchema();
+    try {
+      const [first, second] = await Promise.all([
+        runMigrations(options(harness)),
+        runMigrations(options(harness)),
+      ]);
+      const applied = [...first.applied, ...second.applied];
+      expect(applied.sort()).toEqual([
+        '0001_baseline.sql',
+        '0002_buckets_keys_expand.sql',
+        '0003_buckets_keys_constraints.sql',
+      ]);
+      const status = await getMigrationStatus(options(harness));
+      expect(status.applied).toHaveLength(3);
+    } finally {
+      await dropSchema(harness);
+    }
+  });
+
+  it('allows CREATE INDEX CONCURRENTLY only with the no-transaction directive', async () => {
+    const harness = await createSchema();
+    const dir = await mkdtemp(path.join(tmpdir(), 'flowdoc-migrations-'));
+    try {
+      await writeFile(
+        path.join(dir, '0001_concurrent.sql'),
+        [
+          '-- flowdoc:no-transaction',
+          'CREATE TABLE flowdoc_concurrent (id integer);',
+          'CREATE INDEX CONCURRENTLY flowdoc_concurrent_idx ON flowdoc_concurrent (id);',
+        ].join('\n'),
+        'utf8',
+      );
+      const result = await runMigrations({
+        ...options(harness, dir),
+      });
+      expect(result.applied).toEqual(['0001_concurrent.sql']);
+    } finally {
+      await rm(dir, {force: true, recursive: true});
+      await dropSchema(harness);
+    }
+  });
+
+  it('rejects CREATE INDEX CONCURRENTLY inside the default transaction', async () => {
+    const harness = await createSchema();
+    const dir = await mkdtemp(path.join(tmpdir(), 'flowdoc-migrations-'));
+    try {
+      await writeFile(
+        path.join(dir, '0001_transactional.sql'),
+        [
+          'CREATE TABLE flowdoc_transactional (id integer);',
+          'CREATE INDEX CONCURRENTLY flowdoc_transactional_idx ON flowdoc_transactional (id);',
+        ].join('\n'),
+        'utf8',
+      );
+      await expect(
+        runMigrations({...options(harness, dir)}),
+      ).rejects.toThrow(/transaction/i);
+      const status = await getMigrationStatus({...options(harness, dir)});
+      expect(status.pending).toEqual(['0001_transactional.sql']);
+    } finally {
+      await rm(dir, {force: true, recursive: true});
+      await dropSchema(harness);
+    }
+  });
+
+  it('rolls back migrations at or above a number', async () => {
+    const harness = await createSchema();
+    try {
+      await runMigrations(options(harness));
+      const result = await rollbackMigration(2, options(harness));
+      expect(result.reverted).toEqual([
+        '0003_buckets_keys_constraints.sql',
+        '0002_buckets_keys_expand.sql',
+      ]);
+      const status = await getMigrationStatus(options(harness));
+      expect(status.pending).toEqual([
+        '0002_buckets_keys_expand.sql',
+        '0003_buckets_keys_constraints.sql',
+      ]);
+    } finally {
+      await dropSchema(harness);
+    }
+  });
+
+  it('creates a numbered migration scaffold', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'flowdoc-create-'));
+    try {
+      await writeFile(path.join(dir, '0001_baseline.sql'), '', 'utf8');
+      const created = await createMigration('Add widgets', {migrationsDir: dir});
+      expect(path.basename(created)).toBe('0002_add_widgets.sql');
+    } finally {
+      await rm(dir, {force: true, recursive: true});
+    }
+  });
+
+  it('checks AUTO_MIGRATE startup behavior', async () => {
+    const harness = await createSchema();
+    try {
+      await expect(
+        prepareDatabase({
+          allowPending: false,
+          autoMigrate: false,
+          connectionString: harness.url,
+          migrationsDir: MIGRATIONS_DIR,
+          schema: harness.schema,
+        }),
+      ).rejects.toThrow('run npm run db:migrate');
+
+      await prepareDatabase({
+        allowPending: true,
+        autoMigrate: false,
+        connectionString: harness.url,
+        migrationsDir: MIGRATIONS_DIR,
+        schema: harness.schema,
+      });
+
+      await prepareDatabase({
+        allowPending: false,
+        autoMigrate: true,
+        connectionString: harness.url,
+        migrationsDir: MIGRATIONS_DIR,
+        schema: harness.schema,
+      });
+      const status = await getMigrationStatus(options(harness));
+      expect(status.pending).toEqual([]);
+    } finally {
+      await dropSchema(harness);
+    }
+  });
+});
+
+describe('SQL statement splitter', () => {
+  it('keeps semicolons inside strings, comments, and dollar quotes', () => {
+    const sql = [
+      "INSERT INTO t VALUES ('a;b');",
+      '-- a ; comment',
+      'CREATE FUNCTION f() RETURNS void AS $$',
+      'BEGIN',
+      '  PERFORM 1;',
+      'END;',
+      '$$ LANGUAGE plpgsql;',
+      '/* block ; comment */ SELECT "a;b";',
+    ].join('\n');
+
+    expect(splitSqlStatements(sql)).toEqual([
+      "INSERT INTO t VALUES ('a;b')",
+      '-- a ; comment\nCREATE FUNCTION f() RETURNS void AS $$\nBEGIN\n  PERFORM 1;\nEND;\n$$ LANGUAGE plpgsql',
+      '/* block ; comment */ SELECT "a;b"',
+    ]);
+  });
+});
+
+describeDb('migration cleanup', () => {
+  afterAll(async () => {
+    // No shared state: every test drops its own schema.
+  });
+
+  it('has no leaked test schemas', async () => {
+    const client = new Client({connectionString: TEST_DATABASE_URL});
+    await client.connect();
+    try {
+      const result = await client.query(
+        `SELECT schema_name FROM information_schema.schemata
+          WHERE schema_name LIKE 'migration_test_%'`,
+      );
+      expect(result.rows).toEqual([]);
+    } finally {
+      await client.end();
+    }
+  });
+});

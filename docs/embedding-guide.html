@@ -430,8 +430,17 @@
       <p>Start Postgres, the API, and the web app from the repository:</p>
 <pre><code>npm install
 npm run db:up
+npm run db:migrate
 npm run dev
 </code></pre>
+      <p>
+        Schema changes live in <code>migrations/</code>. Dev/test auto-applies
+        them (<code>AUTO_MIGRATE</code> defaults true outside production).
+        Production deploys run <code>npm run db:migrate</code> before rollout
+        or set <code>AUTO_MIGRATE=true</code> deliberately; with it false the
+        server checks status and refuses to start on pending or drifted
+        migrations.
+      </p>
       <p>
         The sandbox runs on <code>http://localhost:5173</code> with the API on
         <code>:3000</code> and Hocuspocus on <code>:1234</code>. For a
