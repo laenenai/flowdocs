@@ -8,9 +8,46 @@
 
 export type DocumentSummary = {
   id: string;
+  bucket: string;
+  key: string;
+  address: string;
   title: string;
   createdAt: string;
   updatedAt: string;
+};
+
+export type BucketSummary = {
+  name: string;
+  displayName?: string;
+  createdAt: string;
+  createdBy?: string;
+};
+
+export type BucketDocumentList = {
+  bucket: string;
+  prefix: string;
+  delimiter: '' | '/';
+  maxKeys: number;
+  sort: 'key' | 'updated';
+  isTruncated: boolean;
+  documents: DocumentSummary[];
+  commonPrefixes: string[];
+  nextContinuationToken?: string;
+};
+
+export type ListDocumentsOptions = {
+  bucket?: string;
+  prefix?: string;
+  delimiter?: '/';
+  maxKeys?: number;
+  continuationToken?: string;
+  sort?: 'key' | 'updated';
+};
+
+export type CreateDocumentOptions = {
+  bucket?: string;
+  title?: string;
+  key?: string;
 };
 
 export type BlockSummary = {
@@ -46,6 +83,7 @@ export type TranslationSnapshot = {
 export type CollabApiClientOptions = {
   baseUrl?: string;
   token?: string;
+  bucket?: string;
   timeoutMs?: number;
   actorId?: string;
   actorName?: string;
@@ -71,6 +109,7 @@ export class CollabApiError extends Error {
 export class CollabApiClient {
   readonly baseUrl: string;
   private readonly token?: string;
+  private readonly configuredBucket?: string;
   private readonly timeoutMs: number;
   private readonly actor: {id: string; name: string; color: string};
 
@@ -80,6 +119,8 @@ export class CollabApiClient {
 
     const token = (options.token ?? process.env.COLLAB_API_TOKEN)?.trim();
     this.token = token ? token : undefined;
+    const bucket = (options.bucket ?? process.env.COLLAB_BUCKET)?.trim();
+    this.configuredBucket = bucket ? bucket : undefined;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const actorName = (
       options.actorName ??
@@ -101,19 +142,73 @@ export class CollabApiClient {
     };
   }
 
-  async listDocuments(): Promise<DocumentSummary[]> {
-    const data = await this.request<{ documents?: DocumentSummary[] }>(
+  async listBuckets(): Promise<BucketSummary[]> {
+    const data = await this.request<{ buckets?: BucketSummary[] }>(
       'GET',
-      '/api/documents',
+      '/api/buckets',
     );
-    return data.documents ?? [];
+    return data.buckets ?? [];
   }
 
-  async createDocument(title?: string): Promise<DocumentSummary> {
+  /**
+   * Canonical bucket routes always embed the bucket. Resolution order is the
+   * explicit tool argument, COLLAB_BUCKET, then the exactly-one-visible rule.
+   */
+  async resolveBucket(explicit?: string): Promise<string> {
+    const requested = explicit?.trim();
+    if (requested !== undefined && requested !== '') {
+      return requested;
+    }
+    if (this.configuredBucket !== undefined) {
+      return this.configuredBucket;
+    }
+    const buckets = await this.listBuckets();
+    if (buckets.length === 1) {
+      return buckets[0]!.name;
+    }
+    throw new CollabApiError(
+      `COLLAB_BUCKET is not set and ${buckets.length} buckets are visible; pass bucket to this tool or set COLLAB_BUCKET.`,
+    );
+  }
+
+  async listDocuments(
+    options: ListDocumentsOptions = {},
+  ): Promise<BucketDocumentList> {
+    const bucket = await this.resolveBucket(options.bucket);
+    const parameters = new URLSearchParams();
+    if (options.prefix !== undefined && options.prefix !== '') {
+      parameters.set('prefix', options.prefix);
+    }
+    if (options.delimiter !== undefined) {
+      parameters.set('delimiter', options.delimiter);
+    }
+    if (options.maxKeys !== undefined) {
+      parameters.set('max-keys', String(options.maxKeys));
+    }
+    if (options.continuationToken !== undefined) {
+      parameters.set('continuation-token', options.continuationToken);
+    }
+    if (options.sort !== undefined) {
+      parameters.set('sort', options.sort);
+    }
+    const query = parameters.size > 0 ? `?${parameters.toString()}` : '';
+    return this.request<BucketDocumentList>(
+      'GET',
+      `/api/buckets/${encodeURIComponent(bucket)}/documents${query}`,
+    );
+  }
+
+  async createDocument(
+    options: CreateDocumentOptions = {},
+  ): Promise<DocumentSummary> {
+    const bucket = await this.resolveBucket(options.bucket);
     return this.request<DocumentSummary>(
       'POST',
-      '/api/documents',
-      title === undefined ? {} : { title },
+      `/api/buckets/${encodeURIComponent(bucket)}/documents`,
+      {
+        ...(options.title === undefined ? {} : {title: options.title}),
+        ...(options.key === undefined ? {} : {key: options.key}),
+      },
     );
   }
 

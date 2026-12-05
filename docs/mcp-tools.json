@@ -3,14 +3,24 @@
   "tools": [
     {
       "name": "create_document",
-      "description": "Create a new empty document. If title is omitted, the API chooses a default title. Returns the created document. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "description": "Create a new empty document at a key. If key is omitted, the server generates prefix + slug(title); creating at an existing key returns a conflict. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {
         "type": "object",
         "properties": {
+          "bucket": {
+            "description": "Bucket name. Defaults to COLLAB_BUCKET, or the only visible bucket.",
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 63
+          },
           "title": {
             "description": "Optional title for the new document.",
             "type": "string",
             "minLength": 1
+          },
+          "key": {
+            "description": "Optional document key inside the token prefix.",
+            "type": "string"
           }
         },
         "$schema": "http://json-schema.org/draft-07/schema#"
@@ -129,11 +139,48 @@
       }
     },
     {
-      "name": "list_documents",
-      "description": "List every document in the collaboration workspace. Returns a human-readable summary plus the raw JSON. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "name": "list_buckets",
+      "description": "List the buckets this token can see. Use this to discover a bucket before calling bucket-scoped tools when COLLAB_BUCKET is unset. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {
         "type": "object",
         "properties": {},
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "list_documents",
+      "description": "List documents in a bucket with S3-style prefix, delimiter, and continuation paging. Returns a human-readable summary plus the raw JSON. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bucket": {
+            "description": "Bucket name. Defaults to COLLAB_BUCKET, or the only visible bucket.",
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 63
+          },
+          "prefix": {
+            "description": "Key prefix filter inside the token scope.",
+            "type": "string"
+          },
+          "delimiter": {
+            "description": "Group deeper keys into commonPrefixes.",
+            "type": "string",
+            "enum": [
+              "/"
+            ]
+          },
+          "maxKeys": {
+            "description": "Maximum documents plus common prefixes to return.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "continuationToken": {
+            "description": "Opaque token from a previous truncated page.",
+            "type": "string"
+          }
+        },
         "$schema": "http://json-schema.org/draft-07/schema#"
       }
     },
