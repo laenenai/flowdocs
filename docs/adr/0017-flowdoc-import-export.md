@@ -1,6 +1,6 @@
 # ADR 0017: FlowDoc import/export container
 
-- **Status:** Accepted; implementation queued after buckets
+- **Status:** Accepted; implementation gated by the pre-implementation review
 - **Date:** 2026-12-05
 - **Related:** ADR 0005, ADR 0016, ADR 0019
 
@@ -50,7 +50,28 @@ The surface is `GET /api/documents/:id/export`, multipart
 - Import must be treated as untrusted input; the plan uses `yauzl`, `yazl`, and
   a bounded multipart upload.
 
+## Review amendments
+
+The 2026-12-05 CTPO/CISO review tightened this decision before implementation:
+
+- The audit table is a versioned migration, not runtime DDL.
+- Every transfer attempt is audited, including denials and failures.
+- Import uses a staging/ready lifecycle so a partial import is never visible.
+- Export reads a repeatable snapshot and detects history truncation.
+- Import/export have concurrency, aggregate-size, and request-time limits.
+- ZIP, multipart, node, CSS, URL, and temp-file handling are hardened against
+  untrusted input.
+- Automated imports support idempotency keys.
+- Error codes are aligned with the existing `NoSuchKey` and `DocumentMoved`
+  vocabulary.
+- The MCP surface grows from 15 to 17 tools.
+
+The archive-export role, plaintext-archive acceptance, export-size ceiling,
+history truncation policy, and restore-in-place semantics still need product
+sign-off; see the review document.
+
 ## References
 
 - `docs/superpowers/specs/2026-12-05-flowdoc-format-design.md`
 - `docs/superpowers/plans/2026-12-05-flowdoc-format.md`
+- `docs/superpowers/reviews/2026-12-05-flowdoc-format-review.md`

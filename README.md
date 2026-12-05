@@ -456,8 +456,8 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
-- `npm test` — 420 tests pass across the four workspaces (the nine
-  migration-runner tests need `TEST_DATABASE_URL` and skip without it)
+- `npm test` — 411 pass and 9 skip across the four workspaces (the nine
+  migration-runner tests need `TEST_DATABASE_URL`)
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
 - `npm run smoke:mcp` — all 15 tools over stdio: list buckets and
   bucket-scoped documents, create/insert/read/replace/delete by block ID,

@@ -10,6 +10,12 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-05-flowdoc-format-design.md`
 
+**Binding review resolutions:** `docs/superpowers/reviews/2026-12-05-flowdoc-format-review.md`.
+That document overrides this plan where they conflict: migration-based audit
+schema, 17 MCP tools, staging/atomic import, failure-path audit, export
+snapshot consistency, concurrency limits, stricter ZIP/content validation,
+idempotency, and the revised error codes. Read it before Task 1.
+
 ## Global Constraints
 
 - Format name: `flowdoc`; `formatVersion: 1`; profiles exactly `content` and `archive`.
@@ -91,7 +97,7 @@ Files changed outside the module:
 - `packages/server/src/seed.ts` — `createYStateFromJSON`.
 - `packages/server/src/api.ts` — one `mountFlowdocRoutes` call.
 - `packages/server/src/openapi.test.ts` — scan both route modules.
-- `packages/server/src/docs-http.test.ts` — MCP count 16.
+- `packages/server/src/docs-http.test.ts` — MCP count 17.
 - `packages/mcp/src/api.ts`, `packages/mcp/src/server.ts`, `packages/mcp/src/mcp-docs.test.ts`.
 - `docs/openapi.json`, `docs/API.md`, `docs/mcp-tools.json`, `README.md`, `docs/embedding-guide.html`, `docs/DECISION_LOG.md`.
 - `scripts/flowdoc-smoke.mjs`, root `package.json` script `smoke:flowdoc`, `scripts/mcp-smoke.mjs` count.
@@ -171,9 +177,10 @@ export type ImportPlan = {
 ```ts
 export type FlowdocErrorCode =
   | 'InvalidProfileOption' | 'UnsupportedImportMode' | 'InvalidTitle'
-  | 'InvalidKey' | 'MissingFile' | 'InvalidZip' | 'AccessDenied'
-  | 'NoSuchDocument' | 'NoSuchBucket' | 'KeyAlreadyExists'
-  | 'StateUnavailable' | 'PayloadTooLarge' | 'UnsupportedMedia'
+  | 'InvalidKey' | 'MissingFile' | 'InvalidMultipart' | 'InvalidZip'
+  | 'AccessDenied' | 'NoSuchKey' | 'NoSuchBucket' | 'KeyAlreadyExists'
+  | 'DocumentMoved' | 'PayloadTooLarge' | 'UnsupportedMedia'
+  | 'InternalStateUnavailable'
   | 'InvalidManifest' | 'InvalidDocument' | 'UnsupportedFormatVersion'
   | 'UnsupportedNodeType' | 'UnsupportedNodeVersion' | 'UnsupportedFeature'
   | 'ChecksumMismatch' | 'AssetIntegrityError' | 'InvalidLink'
@@ -208,6 +215,11 @@ git commit -m "feat(flowdoc): add format types, limits, and errors"
 ---
 
 ### Task 2: Safe ZIP reader and writer
+
+**Review override:** validate the central directory and allowed entry set
+before inflating; reject symlinks, devices, FIFOs, sockets, duplicate entries,
+absolute/backslash/NUL paths, encrypted entries, and unsupported methods;
+enforce actual inflated bytes; close every stream on every error.
 
 **Files:**
 - Create: `packages/server/src/flowdoc/zip.ts`, `packages/server/src/flowdoc/zip.test.ts`
@@ -437,6 +449,11 @@ git commit -m "feat(flowdoc): build and validate the manifest"
 ---
 
 ### Task 4: Document validation, mark stripping, and reference remapping
+
+**Review override:** validate every supported node against a strict schema,
+including child types and scalar/array limits; allowlist CSS properties and
+values; canonicalize URLs; keep unknown `$` state inert and unread by
+renderers.
 
 **Files:**
 - Create: `packages/server/src/flowdoc/document.ts`, `packages/server/src/flowdoc/document.test.ts`
@@ -1010,11 +1027,11 @@ git commit -m "feat(assets): store a processed image under a preassigned id"
 
 ---
 
-### Task 10: Import persistence helpers, audit table, and JSON-to-Yjs conversion
+### Task 10: Import persistence helpers, audit migration, and JSON-to-Yjs conversion
 
 **Files:**
-- Modify: `packages/server/src/db.ts`, `packages/server/src/comments-db.ts`, `packages/server/src/history-db.ts`, `packages/server/src/seed.ts`
-- Create: `packages/server/src/flowdoc/audit-db.ts`, `packages/server/src/flowdoc/audit-db.test.ts`, `packages/server/src/flowdoc/persistence.test.ts`
+- Modify: `packages/server/src/comments-db.ts`, `packages/server/src/history-db.ts`, `packages/server/src/seed.ts`
+- Create: `migrations/0004_flowdoc_transfers.sql`, `packages/server/src/flowdoc/audit-db.ts`, `packages/server/src/flowdoc/audit-db.test.ts`, `packages/server/src/flowdoc/persistence.test.ts`
 
 **Interfaces:**
 - Consumes: `pool`, `DocumentSummary`, `Actor`, `FlowdocCommentThread`, `FlowdocHistoryVersion`, `createHeadlessEditor`, `bindHeadlessDocument`.
@@ -1025,7 +1042,7 @@ git commit -m "feat(assets): store a processed image under a preassigned id"
   - `insertVersionAt(documentId, actor, actors, summary, state, createdAt: Date): Promise<void>`
   - `insertVersion` delegates to `insertVersionAt(..., new Date())`.
   - `createYStateFromJSON(json: SerializedEditorState): Uint8Array`
-  - `flowdocTransfersDdl`, `recordFlowdocTransfer(input): Promise<void>`
+  - `recordFlowdocTransfer(input): Promise<void>`
 
 - [ ] **Step 1: Write the failing persistence tests**
 
@@ -1045,7 +1062,7 @@ it('round-trips JSON state and keeps block ids', () => {
 });
 ```
 
-`audit-db.test.ts` mocks `../db-pool.js` and asserts `recordFlowdocTransfer` inserts `kind`, `document_id`, `bucket`, `key`, `actor_id`, `actor_name`, `profile`, `include_history`, `format_version`, `source_revision`, `byte_size`, `warnings`, and that `flowdocTransfersDdl` contains `CREATE TABLE IF NOT EXISTS flowdoc_transfers` and the index.
+`audit-db.test.ts` mocks `../db-pool.js` and asserts `recordFlowdocTransfer` inserts `direction`, `document_id`, `bucket`, `key`, `actor_id`, `profile`, `include_history`, `format_version`, `source_revision`, `status`, `error_code`, `archive_sha256`, `byte_size`, `request_id`, and `warnings`. A separate test reads `migrations/0004_flowdoc_transfers.sql` and asserts it creates `flowdoc_transfers` and its indexes; there is no runtime DDL.
 
 `persistence.test.ts` mocks `pool.connect()` and asserts `insertImportedCommentThreads` runs `BEGIN`, inserts every thread and reply with explicit timestamps/resolved/anchor columns, and `COMMIT`s; on error it `ROLLBACK`s. It also mocks `getDocumentKey`, `encryptWithKey`, and `pool.query` to assert `insertVersionAt` includes `created_at` in the INSERT and that `insertVersion` delegates with a `Date`.
 
@@ -1056,27 +1073,54 @@ Expected: FAIL with missing exports.
 
 - [ ] **Step 3: Implement the helpers**
 
-`db.ts` calls `ensureFlowdocAuditSchema()` after the existing DDL. `audit-db.ts` exports the DDL:
+Create `migrations/0004_flowdoc_transfers.sql` with the versioned migration
+runner; do not add DDL to `db.ts`. `audit-db.ts` only writes rows:
 
 ```sql
 CREATE TABLE IF NOT EXISTS flowdoc_transfers (
   id bigserial PRIMARY KEY,
-  kind text NOT NULL CHECK (kind IN ('export','import')),
-  document_id text NOT NULL,
-  bucket text,
+  request_id text NOT NULL,
+  direction text NOT NULL CHECK (direction IN ('export','import')),
+  status text NOT NULL CHECK (status IN ('success','failure','denied')),
+  error_code text,
+  document_id text,
+  bucket text NOT NULL,
   key text,
   actor_id text NOT NULL,
-  actor_name text NOT NULL,
   profile text NOT NULL,
   include_history boolean NOT NULL DEFAULT false,
   format_version integer NOT NULL,
   source_revision bigint,
-  byte_size bigint NOT NULL,
+  archive_sha256 text,
+  byte_size bigint,
   warnings jsonb NOT NULL DEFAULT '[]'::jsonb,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS flowdoc_transfers_document_idx
   ON flowdoc_transfers (document_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS flowdoc_transfers_actor_idx
+  ON flowdoc_transfers (actor_id, created_at DESC);
+```
+
+The same migration creates the import staging table:
+
+```sql
+CREATE TABLE IF NOT EXISTS flowdoc_imports (
+  id text PRIMARY KEY,
+  actor_id text NOT NULL,
+  idempotency_key text,
+  bucket text NOT NULL,
+  key text NOT NULL,
+  document_id text,
+  archive_sha256 text NOT NULL,
+  status text NOT NULL CHECK (status IN ('staging','ready','failed')),
+  error_code text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS flowdoc_imports_idempotency_idx
+  ON flowdoc_imports (actor_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
 ```
 
 `insertImportedCommentThreads` uses one transaction and parameterized inserts; it does not call `createCommentThread` per thread because that loses timestamps and resolved state.
@@ -1093,7 +1137,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add packages/server/src/db.ts packages/server/src/comments-db.ts \
+git add migrations/0004_flowdoc_transfers.sql packages/server/src/comments-db.ts \
   packages/server/src/history-db.ts packages/server/src/seed.ts \
   packages/server/src/flowdoc/audit-db.ts packages/server/src/flowdoc/audit-db.test.ts \
   packages/server/src/flowdoc/persistence.test.ts
@@ -1104,14 +1148,21 @@ git commit -m "feat(flowdoc): add import persistence helpers and audit table"
 
 ### Task 11: Export service
 
+**Review override:** flush only the target document's history; read document,
+comments, assets, and history in a repeatable-read transaction; fetch
+`maxHistoryVersions + 1`; preflight size before decrypting; revalidate
+bucket/key and token scope before releasing the ZIP; return `409 DocumentMoved`
+on a concurrent move.
+
 **Files:**
 - Create: `packages/server/src/flowdoc/export-service.ts`, `packages/server/src/flowdoc/export-service.test.ts`
+- Modify: `packages/server/src/history.ts` (add `flush(documentId)`)
 
 **Interfaces:**
-- Consumes: `getDocument`, `getLatestVersion`, `getDocumentState`, `listCommentThreads`, `listAssets`, `readAsset`, `listVersionStates`, `readStateAsJSON`, `buildFlowdoc`, `recordFlowdocTransfer`, `HistoryRecorder.flushAll`.
+- Consumes: `getDocument`, `getLatestVersion`, `getDocumentState`, `listCommentThreads`, `listAssets`, `readAsset`, `listVersionStates`, `readStateAsJSON`, `buildFlowdoc`, `recordFlowdocTransfer`, `HistoryRecorder.flush(documentId)`.
 - Produces:
   - `type ExportFlowdocOptions = {profile: FlowdocProfile; includeHistory: boolean; limits: FlowdocLimits}`
-  - `exportFlowdoc(history: Pick<HistoryRecorder,'flushAll'>, documentId: string, options: ExportFlowdocOptions, actor: Actor): Promise<{bytes: Buffer; manifest: FlowdocManifest; filename: string}>`
+  - `exportFlowdoc(history: Pick<HistoryRecorder,'flush'>, documentId: string, options: ExportFlowdocOptions, actor: Actor): Promise<{bytes: Buffer; manifest: FlowdocManifest; filename: string}>`
 
 - [ ] **Step 1: Write the failing export-service tests**
 
@@ -1135,7 +1186,7 @@ it('uses the latest history version and records its revision', async () => {
   const result = await exportFlowdoc(deps.history, '11111111-1111-4111-8111-111111111111', {profile: 'archive', includeHistory: false, limits}, makeActor());
   expect(result.manifest.source.revision).toBe(42);
   expect(result.manifest.source.revisionSource).toBe('history');
-  expect(deps.history.flushAll).toHaveBeenCalled();
+  expect(deps.history.flush).toHaveBeenCalledWith(documentId);
 });
 
 it('falls back to the stored snapshot and records null revision', async () => {
@@ -1174,7 +1225,7 @@ Expected: FAIL with "Cannot find module './export-service.js'".
 
 - [ ] **Step 3: Implement `exportFlowdoc`**
 
-Load `getDocument(documentId)`; if null, `FlowdocError(404, 'NoSuchDocument', ...)`. Reject `content` + `includeHistory=true` with `FlowdocError(400, 'InvalidProfileOption', ...)`. Call `history.flushAll()`. Read `getLatestVersion`; if present use `readStateAsJSON(version.state)` and `revision = version.id`; else `getDocumentState` and `revision = null`; if both null, `FlowdocError(409, 'StateUnavailable', ...)`.
+Load `getDocument(documentId)`; if null, `FlowdocError(404, 'NoSuchKey', ...)`. Reject `content` + `includeHistory=true` with `FlowdocError(400, 'InvalidProfileOption', ...)`. Flush only this document's pending history. Read `getLatestVersion`; if present use `readStateAsJSON(version.state)` and `revision = version.id`; else `getDocumentState` and `revision = null`; if both null, `FlowdocError(500, 'InternalStateUnavailable', ...)`.
 
 Read comments; for each image anchor call `getAsset(documentId, assetId)`; if missing, replace the anchor with `{kind:'text'}` and add the warning. Keep the thread. Read assets: `content` uses the document's referenced asset ids; `archive` uses `listAssets(documentId)`. Require every document-referenced asset to be present. For each asset, `readAsset(documentId, id, 'full')`, verify `sha256` matches, and add `{entry, bytes}`. For history, `listVersionStates(documentId, limits.maxHistoryVersions)`, convert each state with `readStateAsJSON`, and fail with `HistoryTooLarge` if the count exceeds the cap or the serialized total exceeds `maxHistoryBytes`. If `includeHistory=true` but there are no versions, set `historyIncluded=false` in the build input and add the warning `no history versions available`.
 
@@ -1197,6 +1248,12 @@ git commit -m "feat(flowdoc): export a durable document revision"
 ---
 
 ### Task 12: Import service with rollback
+
+**Review override:** create a `flowdoc_imports` staging row (`staging`,
+`ready`, `failed`) before writing; hide non-ready documents from every read
+surface; stage object storage under temporary keys; commit metadata in one
+transaction and activate last; add a startup janitor and scheduled sweep;
+record success, failure, and denial audit rows; enforce idempotency keys.
 
 **Files:**
 - Create: `packages/server/src/flowdoc/import-service.ts`, `packages/server/src/flowdoc/import-service.test.ts`
@@ -1316,6 +1373,12 @@ git commit -m "feat(flowdoc): import new documents with rollback"
 
 ### Task 13: HTTP routes, multipart, OpenAPI, and API tests
 
+**Review override:** reject unauthorized/out-of-prefix requests before consuming
+the body; add import/export semaphores with 429/503 and `Retry-After`; enforce
+multipart field/body/time limits independent of `Content-Length`; add
+`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and attachment
+headers; use the revised error codes.
+
 **Files:**
 - Create: `packages/server/src/flowdoc-routes.ts`, `packages/server/src/flowdoc-routes.test.ts`
 - Modify: `packages/server/src/api.ts`, `packages/server/src/openapi.test.ts`, `docs/openapi.json`
@@ -1413,7 +1476,7 @@ Import handler:
 - call `importFlowdoc(file.buffer, {bucket, key, title, mode, includeHistory, limits, allocateKey}, claims.actor)`
 - `res.status(201).json(result)`
 
-Map `MulterError` `LIMIT_FILE_SIZE` to 413 `PayloadTooLarge`; `LIMIT_UNEXPECTED_FILE`/`LIMIT_PART_COUNT` to 400 `InvalidManifest` (or a new `InvalidMultipart` code). Add the `code` field to the shared error response if the buckets slice has not already.
+Map `MulterError` `LIMIT_FILE_SIZE` to 413 `PayloadTooLarge`; `LIMIT_UNEXPECTED_FILE`/`LIMIT_PART_COUNT`/field errors to 400 `InvalidMultipart`. Add the `code` field to the shared error response if the buckets slice has not already.
 
 In `api.ts`, import `mountFlowdocRoutes` and call it after the document routes, before the error handler:
 
@@ -1441,6 +1504,10 @@ git commit -m "feat(flowdoc): add export and multipart import routes"
 ---
 
 ### Task 14: MCP tools and generated reference
+
+**Review override:** the total is 17 tools, not 16; add smoke invocations for
+both new tools; create temp directories `0700`, files `0600`, use no-follow
+reads/atomic overwrite, and delete them after use.
 
 **Files:**
 - Modify: `packages/mcp/src/api.ts`, `packages/mcp/src/server.ts`, `packages/mcp/src/mcp-docs.test.ts`, `packages/server/src/docs-http.test.ts`, `scripts/mcp-smoke.mjs`, `docs/mcp-tools.json`
@@ -1501,7 +1568,8 @@ Expected: FAIL because the tools are not registered.
 
 Descriptions must state: `.flowdoc` is a ZIP with a Lexical state; `content` omits comments/history; `archive` includes comments and optional history; export writes a local file.
 
-Update `docs-http.test.ts` and `scripts/mcp-smoke.mjs` from 14 to 16. Run `npm run docs:mcp`.
+Update `docs-http.test.ts` and `scripts/mcp-smoke.mjs` from 15 to 17, and add
+smoke invocations for both new tools. Run `npm run docs:mcp`.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -1595,7 +1663,7 @@ git commit -m "docs(flowdoc): document profiles, limits, and backup workflow"
 | Id remapping | 8 |
 | Validation and security | 2, 3, 4, 5, 7, 12, 13 |
 | API surface | 13 |
-| MCP tools | 14 |
+| MCP tools | 17 |
 | CLI (deferred) | Spec only; no task by design |
 | Versioning/compatibility | 1, 3, 4, 7 |
 | Migration/rollout | 10, 15 |

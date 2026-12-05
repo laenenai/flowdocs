@@ -1,6 +1,6 @@
 # FlowDoc import/export format
 
-**Status:** proposed
+**Status:** accepted with review resolutions; not yet implemented
 **Date:** 2026-12-05
 **Depends on:** `2026-12-05-buckets-keys-design.md` (approved, implemented in
 parallel). This work lands after that slice.
@@ -337,14 +337,14 @@ Node-state rules:
 `GET /api/documents/:id/export?profile=archive&includeHistory=false`
 
 1. Require `read` on the document. Out-of-scope ids are 404, as everywhere else.
-2. Flush pending history (`HistoryRecorder.flushAll()`) so a recent keystroke
+2. Flush only this document's pending history (`HistoryRecorder.flush(documentId)`) so a recent keystroke
    burst is captured. (A per-document flush is a later optimization.)
 3. Choose the durable content:
    - latest history version state, `source.revision = version id`,
      `revisionSource = "history"`; otherwise
    - the stored document snapshot, `source.revision = null`,
      `revisionSource = "stored"`.
-   If neither exists, fail with `StateUnavailable` (409).
+   If neither exists, fail with `InternalStateUnavailable` (500).
 4. For `content`, strip `markIds` from every node state and include only assets
    referenced by `lce-image` nodes.
 5. For `archive`, include every live asset for the document and every comment
@@ -541,14 +541,16 @@ delete, like `document_moves`.
 | 400 | `UnsupportedImportMode` | `replace` or `merge` in v1 |
 | 400 | `InvalidTitle` / `InvalidKey` | Request validation |
 | 400 | `MissingFile` | No multipart file part |
+| 400 | `InvalidMultipart` | Malformed multipart request or field |
 | 400 | `InvalidZip` | Not a ZIP, empty, or unreadable |
 | 403 | `AccessDenied` | Import target outside the scope |
-| 404 | `NoSuchDocument` | Export id missing or out of scope |
+| 404 | `NoSuchKey` | Export id missing or out of scope |
 | 404 | `NoSuchBucket` | Import bucket missing |
 | 409 | `KeyAlreadyExists` | Import destination exists |
-| 409 | `StateUnavailable` | Export has neither history nor stored state |
+| 409 | `DocumentMoved` | Source moved during export |
 | 413 | `PayloadTooLarge` | Upload/entry/total limit exceeded |
-| 415 | `UnsupportedMedia` | Not a ZIP, or unsupported image |
+| 415 | `UnsupportedMedia` | Unsupported image MIME |
+| 500 | `InternalStateUnavailable` | Export has neither history nor stored state |
 | 422 | `InvalidManifest` / `InvalidDocument` | Schema failure |
 | 422 | `InvalidEntryPath` / `DuplicateEntry` / `SymlinkEntry` / `DirectoryEntry` / `EncryptedEntry` / `UnsupportedCompression` / `UnexpectedEntry` / `MissingEntry` | ZIP structure failure |
 | 422 | `UnsupportedFormatVersion` / `UnsupportedNodeType` / `UnsupportedNodeVersion` / `UnsupportedFeature` | Compatibility failure |
@@ -699,13 +701,13 @@ remain valid for any reader that understands `formatVersion: 1`.
 ### HTTP
 
 - Export: 200 ZIP headers and body; 400 `includeHistory` with content; 403/404
-  scope; 409 `StateUnavailable`; audit call.
-- Import: 201 response; 400 missing file/mode replace; 409 key exists; 413
-  oversized upload; 415 non-zip; 422 invalid manifest/document/checksum; 403
-  out-of-scope bucket; duplicate file parts rejected; no writes before
-  validation; rollback after a storage failure.
+  scope; 409 `DocumentMoved`; 500 internal state failure; audit call.
+- Import: 201 response; 400 missing file/mode replace/invalid multipart; 409 key
+  exists; 413 oversized upload; 400 invalid ZIP; 422 invalid
+  manifest/document/checksum; 403 out-of-scope bucket; duplicate file parts
+  rejected; no writes before validation; rollback after a storage failure.
 - OpenAPI: every route in `api.ts` and `flowdoc-routes.ts` is documented.
-- Docs: MCP tool count is 16.
+- Docs: MCP tool count is 17.
 
 ### End-to-end
 
