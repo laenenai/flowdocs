@@ -233,9 +233,15 @@ ORDER BY updated_at DESC;
 
 `packages/server/src/flowdoc/postgres.integration.test.ts` runs the FlowDoc
 schema, staging visibility, audit, staging lifecycle, and persistence helpers
-against a real Postgres. It is gated on `TEST_DATABASE_URL` and skips (with the
-rest of the suite unaffected) when that variable is unset; CI starts a
-disposable container and applies the migrations first (`scripts/ci.mjs`).
+against a real Postgres. It is gated on `TEST_DATABASE_URL` (trimmed; a
+whitespace-only value counts as unset) and skips (with the rest of the suite
+unaffected) when that variable is unset; CI starts a disposable container and
+applies the migrations first (`scripts/ci.mjs`).
+
+**Point `TEST_DATABASE_URL` only at a disposable database.** Never at a
+development, staging, or shared database: the suite creates and deletes its
+own uniquely named rows, but it is not a safe tenant of a database anyone
+cares about.
 
 Local recipe against a disposable container (no persisted data):
 
@@ -251,4 +257,9 @@ docker compose -p lexical-pg-tests --profile e2e down -v --remove-orphans
 Every test creates uniquely named buckets, documents, actors, and import/audit
 rows and removes them in `finally`; shared tables are never truncated. Inside
 the suite `DATABASE_URL` is forced to `TEST_DATABASE_URL`, so a development
-`.env` can never point the tests at the wrong database.
+`.env` can never point the tests at the wrong database. The janitor test
+passes `importIds` to `sweepStaleImports` so the sweep claims and cleans only
+its own fixture rows — including a deliberately unrelated stale row it
+asserts is left untouched — so the suite stays isolated even on a test
+database shared with other rows. Production sweeps omit the option and remain
+global.

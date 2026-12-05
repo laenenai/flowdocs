@@ -987,11 +987,12 @@ describe('sweepStaleImports', () => {
     const swept = await sweepStaleImports({now: SWEEP_NOW});
     expect(swept).toBe(1);
 
-    // Stale-only candidate selection with a cutoff 60 minutes back.
+    // Stale-only candidate selection with a cutoff 60 minutes back. The
+    // second parameter is the optional id scope (null = global sweep).
     const [selectSql, selectParams] = deps.mocks.query.mock.calls[0]!;
     expect(String(selectSql)).toContain("status = 'staging'");
     expect(String(selectSql)).toContain('updated_at < $1');
-    expect(selectParams).toEqual([SWEEP_CUTOFF]);
+    expect(selectParams).toEqual([SWEEP_CUTOFF, null]);
 
     // The claim is atomic: staging → failed with the staleness guard, so
     // a concurrently activating import wins or loses whole.
@@ -1157,8 +1158,11 @@ describe('sweepStaleImports', () => {
   it('honors a custom staleness window', async () => {
     const deps = mockImportDeps({staleRows: []});
     await sweepStaleImports({now: SWEEP_NOW, olderThanMs: 5 * 60 * 1000});
+    // Cutoff five minutes back; the second parameter is the optional id
+    // scope, null for a global (production) sweep.
     expect(deps.mocks.query.mock.calls[0]![1]).toEqual([
       new Date('2026-12-05T11:55:00.000Z'),
+      null,
     ]);
   });
 
@@ -1231,6 +1235,33 @@ describe('sweepStaleImports', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('scopes both sweep phases to the requested import ids', async () => {
+    const row = staleRow();
+    const deps = mockImportDeps({
+      staleRows: [row],
+      retryRows: [
+        {id: row.id, document_id: row.document_id!, updated_at_text: UPDATED_AT_TEXT},
+      ],
+    });
+    const swept = await sweepStaleImports({
+      now: SWEEP_NOW,
+      importIds: [row.id, 'unrelated-row'],
+    });
+    expect(swept).toBe(1);
+
+    // The claim-phase candidates and the retry-phase leftovers are both
+    // narrowed by the id scope; production callers pass null and sweep
+    // globally.
+    const candidate = findSql(deps, "status = 'staging' AND updated_at < $1");
+    expect(String(candidate[0])).toContain(
+      '$2::text[] IS NULL OR id = ANY($2::text[])',
+    );
+    expect(candidate[1]).toEqual([SWEEP_CUTOFF, [row.id, 'unrelated-row']]);
+    const retry = findSql(deps, 'document_id IS NOT NULL');
+    expect(String(retry[0])).toContain('$1::text[] IS NULL OR id = ANY($1::text[])');
+    expect(retry[1]).toEqual([[row.id, 'unrelated-row']]);
   });
 });
 

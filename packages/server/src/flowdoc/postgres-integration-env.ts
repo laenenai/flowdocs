@@ -16,7 +16,12 @@
 
 import {randomBytes} from 'node:crypto';
 
-/** The database this suite may touch; empty when the suite skips. */
+/**
+ * The normalized (trimmed) test database URL. The integration suite gates on
+ * exactly this value — never on the raw environment variable — so a
+ * whitespace-only TEST_DATABASE_URL counts as absent: the suite skips and
+ * nothing is forced onto DATABASE_URL.
+ */
 export const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL?.trim() ?? '';
 
 /** Set `name` only when it is unset or blank (the convention env.ts uses). */

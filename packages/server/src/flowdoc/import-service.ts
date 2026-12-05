@@ -869,20 +869,36 @@ async function failImport(
  * Retries are never re-audited.
  *
  * Individual failures are logged and skipped; the return value counts the
- * rows claimed in this run.
+ * rows claimed in this run. Both phases sweep the whole table unless
+ * `options.importIds` narrows them to specific rows (used by the
+ * integration tests for database isolation; production omits it).
  */
+export type SweepStaleImportsOptions = {
+  now?: Date;
+  olderThanMs?: number;
+  /**
+   * Restrict both sweep phases to these `flowdoc_imports` ids. Production
+   * callers omit it and sweep globally; the Postgres integration tests pass
+   * their own fixture rows so a shared test database's unrelated rows are
+   * never claimed, audited, or cleaned.
+   */
+  importIds?: readonly string[];
+};
+
 export async function sweepStaleImports(
-  options: {now?: Date; olderThanMs?: number} = {},
+  options: SweepStaleImportsOptions = {},
 ): Promise<number> {
   const now = options.now ?? new Date();
   const olderThanMs = options.olderThanMs ?? FLOWDOC_IMPORT_STALE_MS;
   const cutoff = new Date(now.getTime() - olderThanMs);
+  const scope = options.importIds ?? null;
 
   const candidates = await pool.query<{id: string}>(
     `SELECT id FROM flowdoc_imports
       WHERE status = 'staging' AND updated_at < $1
+        AND ($2::text[] IS NULL OR id = ANY($2::text[]))
       ORDER BY updated_at ASC`,
-    [cutoff],
+    [cutoff, scope],
   );
 
   let swept = 0;
@@ -984,7 +1000,9 @@ export async function sweepStaleImports(
   }>(
     `SELECT id, document_id, updated_at::text AS updated_at_text
        FROM flowdoc_imports
-      WHERE status = 'failed' AND document_id IS NOT NULL`,
+      WHERE status = 'failed' AND document_id IS NOT NULL
+        AND ($1::text[] IS NULL OR id = ANY($1::text[]))`,
+    [scope],
   );
   for (const row of pending.rows) {
     try {

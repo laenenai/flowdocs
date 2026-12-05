@@ -29,8 +29,10 @@
 // point it at the wrong database.
 
 // Must stay the first import: it configures the environment before any
-// module that transitively loads src/env.ts and the shared pool.
-import './postgres-integration-env.js';
+// module that transitively loads src/env.ts and the shared pool. The gating
+// value below is the helper's normalized (trimmed) export, never the raw
+// environment variable.
+import {TEST_DATABASE_URL} from './postgres-integration-env.js';
 
 import {randomUUID} from 'node:crypto';
 
@@ -170,12 +172,42 @@ function stateFor(id: string): Buffer {
   return Buffer.from(`flowdoc-pg-state:${id}`);
 }
 
+/**
+ * Row-level existence in `documents`, deliberately ignoring the staging
+ * read filter: a hidden staging document reads as absent from every
+ * production surface (`documentExists` returns false for it), so only this
+ * raw check can prove a staging row survived or was deleted.
+ */
+async function documentRowExists(id: string): Promise<boolean> {
+  const result = await pool.query('SELECT 1 FROM documents WHERE id = $1', [
+    id,
+  ]);
+  return (result.rowCount ?? 0) === 1;
+}
+
 /** The exact staging-prefix comparison the read surfaces use (inverted). */
 function stagingKeyPredicate(column: string): string {
   return `left(${column}, ${FLOWDOC_STAGING_KEY_PREFIX.length}) = $2`;
 }
 
-describe.skipIf(!process.env.TEST_DATABASE_URL)(
+// Always-run guard for the gate itself: the integration suite must run
+// exactly when the env helper exported a non-empty value. Gating on the raw
+// environment variable would treat a whitespace-only value (for example
+// TEST_DATABASE_URL="   ") as present, run the suite, and — because the
+// helper correctly treats it as absent — leave DATABASE_URL pointing at
+// whatever .env provides: an unrelated database.
+describe('TEST_DATABASE_URL gating', () => {
+  it('gates on the trimmed value the env helper exports', () => {
+    expect(TEST_DATABASE_URL).toBe(
+      (process.env.TEST_DATABASE_URL ?? '').trim(),
+    );
+    // No surrounding whitespace survives normalization, so a whitespace-only
+    // raw value yields '' and the gated suite below skips.
+    expect(TEST_DATABASE_URL.trim()).toBe(TEST_DATABASE_URL);
+  });
+});
+
+describe.skipIf(!TEST_DATABASE_URL)(
   'FlowDoc Postgres integration',
   () => {
     beforeAll(async () => {
@@ -959,8 +991,34 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
             [abandonedImportId],
           );
 
-          const swept = await sweepStaleImports();
-          expect(swept).toBeGreaterThanOrEqual(1);
+          // A second, equally stale row that is NOT in the sweep scope: the
+          // janitor must never claim, audit, or clean it — even when the
+          // test database is shared with unrelated rows.
+          const unrelatedDocumentId = randomUUID();
+          await createDocumentRecord(
+            unrelatedDocumentId,
+            fixture.bucket,
+            `${FLOWDOC_STAGING_KEY_PREFIX}${randomUUID()}`,
+            'Unrelated import',
+            stateFor(unrelatedDocumentId),
+          );
+          fixture.documentIds.push(unrelatedDocumentId);
+          const unrelatedImportId = await insertImportRow(fixture, {
+            documentId: unrelatedDocumentId,
+            status: 'staging',
+          });
+          await pool.query(
+            `UPDATE flowdoc_imports SET updated_at = now() - interval '2 hours'
+              WHERE id = $1`,
+            [unrelatedImportId],
+          );
+
+          // The sweep is scoped to the fixture's own row; production calls
+          // omit importIds and sweep globally.
+          const swept = await sweepStaleImports({
+            importIds: [abandonedImportId],
+          });
+          expect(swept).toBe(1);
 
           const claimed = (
             await pool.query<{
@@ -977,9 +1035,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
             error_code: 'StaleImportSwept',
             document_id: null,
           });
-          // The hidden document was removed by the sweep's verified cleanup.
-          expect(await documentExists(abandonedDocumentId)).toBe(false);
-          // The claim was audited exactly once for this actor.
+          // The hidden document was removed by the sweep's verified cleanup
+          // (raw check: the staging filter would hide a surviving row too).
+          expect(await documentRowExists(abandonedDocumentId)).toBe(false);
+          // The claim was audited exactly once for this actor — and the
+          // unrelated stale row was not claimed, so it contributed no
+          // audit row.
           const sweepAudit = await pool.query(
             `SELECT status FROM flowdoc_transfers
               WHERE actor_id = $1 AND error_code = 'StaleImportSwept'`,
@@ -987,9 +1048,24 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           );
           expect(sweepAudit.rows).toHaveLength(1);
 
+          // The unrelated row is untouched: still staging, still hidden,
+          // and its document row still exists (raw check — the staging
+          // filter would read it as absent either way).
+          const unrelated = (
+            await pool.query<{status: string; document_id: string}>(
+              'SELECT status, document_id FROM flowdoc_imports WHERE id = $1',
+              [unrelatedImportId],
+            )
+          ).rows[0];
+          expect(unrelated).toEqual({
+            status: 'staging',
+            document_id: unrelatedDocumentId,
+          });
+          expect(await documentRowExists(unrelatedDocumentId)).toBe(true);
+
           // Retry phase: a failed row that still references its document is
-          // the remnant of an unfinished cleanup; the next sweep finishes
-          // it and clears the reference.
+          // the remnant of an unfinished cleanup; the next scoped sweep
+          // finishes it and clears the reference.
           const stuckDocumentId = randomUUID();
           await createDocumentRecord(
             stuckDocumentId,
@@ -1005,7 +1081,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
             errorCode: 'KeyAlreadyExists',
           });
 
-          await sweepStaleImports();
+          const secondSwept = await sweepStaleImports({
+            importIds: [stuckImportId],
+          });
+          // Nothing in this scope was claimable (the row is failed, not
+          // staging); the retry phase still finishes its cleanup.
+          expect(secondSwept).toBe(0);
           const cleared = (
             await pool.query<{
               status: string;
@@ -1016,7 +1097,20 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
             )
           ).rows[0];
           expect(cleared).toMatchObject({status: 'failed', document_id: null});
-          expect(await documentExists(stuckDocumentId)).toBe(false);
+          expect(await documentRowExists(stuckDocumentId)).toBe(false);
+
+          // The unrelated stale row survived this sweep untouched as well.
+          const unrelatedAfter = (
+            await pool.query<{status: string; document_id: string}>(
+              'SELECT status, document_id FROM flowdoc_imports WHERE id = $1',
+              [unrelatedImportId],
+            )
+          ).rows[0];
+          expect(unrelatedAfter).toEqual({
+            status: 'staging',
+            document_id: unrelatedDocumentId,
+          });
+          expect(await documentRowExists(unrelatedDocumentId)).toBe(true);
         } finally {
           await cleanup(fixture);
         }
@@ -1060,6 +1154,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           // tests pin their shape; this test pins the database semantics
           // they rely on: the microsecond-exact updated_at text
           // round-trip and IS NOT DISTINCT FROM on a nullable document_id.
+          // If those production statements are ever reworded, the copies
+          // here MUST be updated to match — deliberately no production
+          // export exists for them.
 
           // A stale clear (old document id + old generation) matches
           // nothing.
@@ -1339,17 +1436,20 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
 
           // The WHERE EXISTS guard makes a history write for a document
           // that does not exist a no-op (the pending-flush race), never an
-          // error.
+          // error. The summary is unique so unrelated rows (a shared test
+          // database) cannot make this assertion pass or fail spuriously.
+          const ghostSummary = `fdpg-ghost-${randomUUID()}`;
           await insertVersionAt(
             randomUUID(),
             actor,
             [actor],
-            'Ghost',
+            ghostSummary,
             Buffer.from('flowdoc-pg-ghost'),
             firstAt,
           );
           const ghost = await pool.query(
-            `SELECT id FROM document_versions WHERE summary = 'Ghost'`,
+            'SELECT id FROM document_versions WHERE summary = $1',
+            [ghostSummary],
           );
           expect(ghost.rows).toEqual([]);
         } finally {
