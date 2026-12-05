@@ -123,10 +123,9 @@ function mimeFromMetadata(metadata: Metadata): AssetMimeType | null {
       return 'image/webp';
     case 'gif':
       return 'image/gif';
-    case 'avif':
-      return 'image/avif';
     case 'heif':
-      // Sharp reports AVIF as heif + av1. HEIC (hevc) is not in our allowlist.
+      // Sharp (>=0.35) reports AVIF as heif + av1, both as input metadata and
+      // as output format. HEIC (hevc) is not in our allowlist.
       return metadata.compression === 'av1' ? 'image/avif' : null;
     default:
       return null;

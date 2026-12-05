@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 
-import sharp from 'sharp';
+import sharp, {type Sharp} from 'sharp';
 
 import type {
   AssetMimeType,
@@ -37,9 +37,9 @@ export type GeneratedAssetVariant = {
 };
 
 export function applyAssetOutputFormat(
-  pipeline: sharp.Sharp,
+  pipeline: Sharp,
   mimeType: AssetMimeType,
-): sharp.Sharp {
+): Sharp {
   switch (mimeType) {
     case 'image/jpeg':
       return pipeline.jpeg({quality: 90});
