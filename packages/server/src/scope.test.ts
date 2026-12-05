@@ -1,6 +1,12 @@
 import {describe, expect, it} from 'vitest';
 
 import {
+  addressOf,
+  KeyAlreadyExistsError,
+  NoSuchBucketError,
+  NoSuchKeyError,
+} from './types.js';
+import {
   decodeContinuationToken,
   encodeContinuationToken,
   escapeLike,
@@ -18,6 +24,27 @@ const ADDRESS = {
   id: '11111111-1111-4111-8111-111111111111',
   key: 'contracts/msa',
 };
+
+describe('address helpers and error codes', () => {
+  it('builds the display address', () => {
+    expect(addressOf('acme', 'contracts/msa')).toBe('acme/contracts/msa');
+  });
+
+  it('carries stable error codes', () => {
+    expect(new KeyAlreadyExistsError()).toMatchObject({
+      code: 'KeyAlreadyExists',
+      status: 409,
+    });
+    expect(new NoSuchBucketError()).toMatchObject({
+      code: 'NoSuchBucket',
+      status: 404,
+    });
+    expect(new NoSuchKeyError()).toMatchObject({
+      code: 'NoSuchKey',
+      status: 404,
+    });
+  });
+});
 
 describe('bucket names', () => {
   it.each(['default', 'acme', 'my-bucket', 'a1b'])(

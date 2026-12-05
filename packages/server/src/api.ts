@@ -354,7 +354,13 @@ export function createApi(
         const id = randomUUID();
         const actor = await requireCollectionAccess(req);
         const state = createInitialState();
-        const document = await createDocumentRecord(id, title, state);
+        const document = await createDocumentRecord(
+          id,
+          'default',
+          id,
+          title,
+          state,
+        );
         await history.recordCreated(id, state, actor);
         res.status(201).json(document);
       }),

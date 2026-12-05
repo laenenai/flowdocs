@@ -11,7 +11,15 @@ import {
 import type {WrappedKey} from './crypto.js';
 import {pool} from './db-pool.js';
 import {env} from './env.js';
-import type {DocumentRow, DocumentSummary} from './types.js';
+import type {Actor} from './auth-types.js';
+import {
+  addressOf,
+  type DocumentLocation,
+  type DocumentRow,
+  type DocumentSummary,
+  HttpError,
+  KeyAlreadyExistsError,
+} from './types.js';
 
 export {pool};
 
@@ -25,9 +33,17 @@ type StoredStateRow = {
   provider: string | null;
 };
 
-function toSummary(row: Pick<DocumentRow, 'id' | 'title' | 'created_at' | 'updated_at'>): DocumentSummary {
+export function toSummary(
+  row: Pick<
+    DocumentRow,
+    'id' | 'bucket' | 'key' | 'title' | 'created_at' | 'updated_at'
+  >,
+): DocumentSummary {
   return {
     id: row.id,
+    bucket: row.bucket,
+    key: row.key,
+    address: addressOf(row.bucket, row.key),
     title: row.title,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
@@ -36,6 +52,17 @@ function toSummary(row: Pick<DocumentRow, 'id' | 'title' | 'created_at' | 'updat
 
 function isForeignKeyViolation(error: unknown): boolean {
   return (error as {code?: string}).code === '23503';
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return (error as {code?: string}).code === '23505';
+}
+
+function isBucketKeyConflict(error: unknown): boolean {
+  return (
+    isUniqueViolation(error) &&
+    (error as {constraint?: string}).constraint === 'documents_bucket_key_idx'
+  );
 }
 
 function wrappedKeyOf(row: StoredStateRow): WrappedKey {
@@ -55,6 +82,18 @@ function wrappedKeyOf(row: StoredStateRow): WrappedKey {
 
 export async function initSchema(): Promise<void> {
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS buckets (
+      name         text PRIMARY KEY,
+      display_name text,
+      created_at   timestamptz NOT NULL DEFAULT now(),
+      created_by   text
+    )
+  `);
+  await pool.query(`
+    INSERT INTO buckets (name) VALUES ('default')
+    ON CONFLICT (name) DO NOTHING
+  `);
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS documents (
       id          text PRIMARY KEY,
       title       text NOT NULL,
@@ -66,6 +105,57 @@ export async function initSchema(): Promise<void> {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS documents_updated_at_idx
       ON documents (updated_at DESC)
+  `);
+  // S3-style address. Existing installations keep their UUID as the initial
+  // key, so every old link continues to resolve under the default bucket.
+  await pool.query(`
+    ALTER TABLE documents
+      ADD COLUMN IF NOT EXISTS bucket text NOT NULL DEFAULT 'default',
+      ADD COLUMN IF NOT EXISTS key    text
+  `);
+  await pool.query(`UPDATE documents SET key = id WHERE key IS NULL`);
+  await pool.query(`ALTER TABLE documents ALTER COLUMN key SET NOT NULL`);
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS documents_bucket_key_idx
+      ON documents (bucket, key)
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS documents_bucket_key_pattern_idx
+      ON documents (bucket, key text_pattern_ops)
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS documents_bucket_updated_idx
+      ON documents (bucket, updated_at DESC)
+  `);
+  // ADD CONSTRAINT IF NOT EXISTS is not portable across supported Postgres
+  // versions, so guard the foreign key with an idempotent DO block.
+  await pool.query(`
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'documents_bucket_fkey'
+      ) THEN
+        ALTER TABLE documents
+          ADD CONSTRAINT documents_bucket_fkey
+          FOREIGN KEY (bucket) REFERENCES buckets(name);
+      END IF;
+    END $$
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS document_moves (
+      document_id  text NOT NULL,
+      from_bucket  text NOT NULL,
+      from_key     text NOT NULL,
+      to_bucket    text NOT NULL,
+      to_key       text NOT NULL,
+      actor_id     text NOT NULL,
+      actor_name   text NOT NULL,
+      created_at   timestamptz NOT NULL DEFAULT now()
+    )
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS document_moves_document_idx
+      ON document_moves (document_id, created_at DESC)
   `);
   // Envelope-encryption metadata. Existing rows keep encryption = NULL and
   // remain readable until the migration script encrypts them.
@@ -225,7 +315,7 @@ export async function initSchema(): Promise<void> {
 
 export async function listDocuments(): Promise<DocumentSummary[]> {
   const result = await pool.query<DocumentRow>(
-    `SELECT id, title, created_at, updated_at
+    `SELECT id, bucket, key, title, created_at, updated_at
        FROM documents
       ORDER BY updated_at DESC`,
   );
@@ -234,12 +324,22 @@ export async function listDocuments(): Promise<DocumentSummary[]> {
 
 export async function getDocument(id: string): Promise<DocumentSummary | null> {
   const result = await pool.query<DocumentRow>(
-    `SELECT id, title, created_at, updated_at
+    `SELECT id, bucket, key, title, created_at, updated_at
        FROM documents
       WHERE id = $1`,
     [id],
   );
   return result.rows[0] ? toSummary(result.rows[0]) : null;
+}
+
+export async function getDocumentLocation(
+  id: string,
+): Promise<DocumentLocation | null> {
+  const result = await pool.query<DocumentLocation>(
+    `SELECT id, bucket, key FROM documents WHERE id = $1`,
+    [id],
+  );
+  return result.rows[0] ?? null;
 }
 
 export async function documentExists(id: string): Promise<boolean> {
@@ -249,6 +349,8 @@ export async function documentExists(id: string): Promise<boolean> {
 
 export async function createDocumentRecord(
   id: string,
+  bucket: string,
+  key: string,
   title: string,
   state: Uint8Array,
 ): Promise<DocumentSummary> {
@@ -269,11 +371,13 @@ export async function createDocumentRecord(
     await client.query('BEGIN');
     const result = await client.query<DocumentRow>(
       `INSERT INTO documents
-         (id, title, state, encryption, state_nonce, state_tag)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING id, title, created_at, updated_at`,
+         (id, bucket, key, title, state, encryption, state_nonce, state_tag)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id, bucket, key, title, created_at, updated_at`,
       [
         id,
+        bucket,
+        key,
         title,
         blob.ciphertext,
         ENCRYPTION_SCHEME,
@@ -293,6 +397,9 @@ export async function createDocumentRecord(
   } catch (error) {
     await client.query('ROLLBACK');
     clearDocumentKeyCache(id);
+    if (isBucketKeyConflict(error)) {
+      throw new KeyAlreadyExistsError();
+    }
     throw error;
   } finally {
     client.release();
@@ -307,10 +414,58 @@ export async function renameDocument(
     `UPDATE documents
         SET title = $2, updated_at = now()
       WHERE id = $1
-      RETURNING id, title, created_at, updated_at`,
+      RETURNING id, bucket, key, title, created_at, updated_at`,
     [id, title],
   );
   return result.rows[0] ? toSummary(result.rows[0]) : null;
+}
+
+export async function moveDocumentRecord(
+  id: string,
+  from: DocumentLocation,
+  to: {bucket: string; key: string},
+  actor: Actor,
+): Promise<DocumentSummary> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await client.query<DocumentRow>(
+      `UPDATE documents
+          SET bucket = $4, key = $5, updated_at = now()
+        WHERE id = $1 AND bucket = $2 AND key = $3
+        RETURNING id, bucket, key, title, created_at, updated_at`,
+      [id, from.bucket, from.key, to.bucket, to.key],
+    );
+    const row = result.rows[0];
+    if (row === undefined) {
+      throw new HttpError(409, 'Document moved concurrently', 'MoveConflict');
+    }
+    await client.query(
+      `INSERT INTO document_moves
+         (document_id, from_bucket, from_key, to_bucket, to_key,
+          actor_id, actor_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        id,
+        from.bucket,
+        from.key,
+        to.bucket,
+        to.key,
+        actor.id,
+        actor.name,
+      ],
+    );
+    await client.query('COMMIT');
+    return toSummary(row);
+  } catch (error) {
+    await client.query('ROLLBACK');
+    if (isBucketKeyConflict(error)) {
+      throw new KeyAlreadyExistsError();
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function deleteDocumentRecord(id: string): Promise<boolean> {
