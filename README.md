@@ -59,8 +59,15 @@ Core choices:
 npm install
 cp .env.example .env
 npm run db:up
+npm run db:migrate
 npm run dev
 ```
+
+Schema changes are versioned SQL files in [`migrations/`](migrations). The
+server auto-applies them in dev/test (`AUTO_MIGRATE` defaults true outside
+production); production deploys run `npm run db:migrate` before rollout, or
+set `AUTO_MIGRATE=true` deliberately. Startup fails with a clear instruction
+when the schema is stale.
 
 Open <http://localhost:5173>. The API is on `http://localhost:3000` and the
 Hocuspocus WebSocket is on `ws://localhost:1234`.
@@ -89,6 +96,10 @@ npm run dev:web      # Vite only
 npm run db:up        # Postgres, waits for healthy
 npm run db:down
 npm run db:reset     # destroys the volume
+npm run db:migrate   # apply pending SQL migrations
+npm run db:migrate:status
+npm run db:migrate:create -- add_widgets
+npm run db:migrate:down -- 2   # development only; production is forward-fix
 
 npm run typecheck    # all packages
 npm run build        # all packages
@@ -383,7 +394,9 @@ docker compose --profile full up --build
 ```
 
 This starts Postgres and the server. The web app still runs with
-`npm run dev:web` so it keeps hot reload.
+`npm run dev:web` so it keeps hot reload. The runtime image includes
+`migrations/`; run `docker compose exec server node packages/server/dist/migrate-cli.js up`
+before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 
 ## Verification performed
 

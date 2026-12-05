@@ -16,16 +16,37 @@ OpenAPI document. Their generated reference is served at `/docs/mcp` (or
 response; `npm run docs:mcp` regenerates them and
 `npm run docs:mcp:check` fails if they drift.
 
-All responses are JSON unless noted. Errors are `{ "error": "message" }` with a
-4xx/5xx status. Document routes require `Authorization: Bearer <jwt>` in JWT
-mode. The token is scoped to one document and one role (`viewer`, `commenter`,
-`editor`, `owner`); capabilities are enforced by the server and by Hocuspocus,
-not just the UI. In `AUTH_MODE=dev` the sandbox mints a short-lived token from
-`POST /api/dev/token` and uses the same paths.
+All responses are JSON unless noted. Errors are `{ "error": "message", "code"?: string }`
+with a 4xx/5xx status. Document routes require `Authorization: Bearer <jwt>` in
+JWT mode. A token is scoped to one `bucket`, one folder-boundary `prefix`, and
+one role (`viewer`, `commenter`, `editor`, `owner`); it may additionally carry
+an optional `doc` claim narrowing it to one document. Capabilities are enforced
+by the server and by Hocuspocus, not just the UI. In `AUTH_MODE=dev` the sandbox
+mints a short-lived token from `POST /api/dev/token` and uses the same paths.
 
 Actor headers (`X-Actor-*`) are ignored when a verified JWT is present; the
-actor always comes from the token claims. Collection routes (`GET/POST
-/api/documents`) additionally require the service token in JWT mode.
+actor always comes from the token claims. `AUTH_SERVICE_TOKEN` administers
+buckets and performs cross-bucket moves; it is never accepted by document
+content routes or Hocuspocus. Dev mode without a token is a local wildcard.
+
+## Addresses and scopes
+
+A document has a stable `id` plus an S3-style address `bucket/key`.
+`bucket` matches `^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`; `key` is NFC-normalized
+UTF-8 without control characters, leading/trailing `/`, empty segments, or
+`.`/`..` segments, and is at most 1024 bytes. `UNIQUE (bucket, key)` is
+enforced. Existing documents live at `default/<id>`.
+
+Token containment is `scope.bucket === document.bucket &&
+(scope.prefix === '' || document.key.startsWith(scope.prefix)) &&
+(scope.doc === undefined || scope.doc === document.id)`. Token prefixes are
+`""` or end in `/`, so `/contracts/` never matches `/contracts-secret/`.
+Out-of-scope document ids and lookups return `404 NoSuchKey`; explicit
+out-of-scope list/create/move requests return `403 AccessDenied`.
+
+`POST /api/dev/token` accepts either `{documentId, role}` or
+`{bucket, prefix?, role}` (never both). A document token is narrowed by `doc`
+and uses the document key's parent folder as its prefix.
 
 ## Actor attribution (MVP)
 
@@ -33,15 +54,80 @@ In `AUTH_MODE=dev`, requests without a token fall back to the dev user. MCP
 reads `COLLAB_ACTOR_ID`, `COLLAB_ACTOR_NAME`, and `COLLAB_ACTOR_COLOR`.
 Production integrations must mint a document-scoped JWT instead.
 
+## Buckets
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/buckets` | – | `{ buckets: BucketSummary[] }` |
+| POST | `/api/buckets` | `{ name: string, displayName?: string }` | `201 { bucket }` |
+| GET | `/api/buckets/:bucket` | – | `{ bucket }` |
+| DELETE | `/api/buckets/:bucket` | – | `204` |
+| GET | `/api/buckets/:bucket/documents` | – | `BucketDocumentList` |
+| POST | `/api/buckets/:bucket/documents` | `{ key?: string, title?: string }` | `201 DocumentSummary` |
+| GET | `/api/buckets/:bucket/documents/lookup?key=…` | – | `DocumentSummary` |
+
+`GET /api/buckets` is the discovery route. A scoped token sees only its own
+bucket (or `[]` if the bucket row is missing); the service token and dev
+wildcard see every bucket. Bucket creation/deletion requires the service token
+or dev wildcard. Deleting `default` is forbidden and deleting a non-empty
+bucket returns `409 BucketNotEmpty`.
+
+Listing parameters:
+
+| Parameter | Meaning |
+| --- | --- |
+| `prefix` | Filter inside the token prefix; defaults to the token prefix. Broader/sibling prefixes are `403`. |
+| `delimiter` | Omitted or `/`. Keys whose remainder contains `/` collapse into `commonPrefixes`. |
+| `max-keys` | 1–1000, default 100. One common prefix counts as one key. |
+| `continuation-token` | Opaque token from the previous truncated page, bound to bucket/prefix/delimiter/sort. |
+| `sort` | `key` (default, lexicographic) or `updated` (flat recent list, no commonPrefixes). |
+
+```ts
+type BucketDocumentList = {
+  bucket: string;
+  prefix: string;
+  delimiter: '' | '/';
+  maxKeys: number;
+  sort: 'key' | 'updated';
+  isTruncated: boolean;
+  nextContinuationToken?: string;
+  documents: DocumentSummary[];
+  commonPrefixes: string[];
+};
+
+type DocumentSummary = {
+  id: string;
+  bucket: string;
+  key: string;
+  address: string; // `${bucket}/${key}`
+  title: string;
+  createdAt: string; // ISO
+  updatedAt: string; // ISO
+};
+
+type BucketSummary = {
+  name: string;
+  displayName?: string;
+  createdAt: string;
+  createdBy?: string;
+};
+```
+
+Creating at an existing key returns `409 KeyAlreadyExists` and never replaces
+content. A missing key is generated as `prefix + slug(title)` with `-2`, `-3`,
+… on collision. Lookup applies the token prefix and returns `404 NoSuchKey` for
+a missing or out-of-scope key.
+
 ## Documents
 
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
 | GET | `/api/health` | – | `{ ok: true }` |
-| GET | `/api/documents` | – | `{ documents: DocumentSummary[] }` |
-| POST | `/api/documents` | `{ title?: string }` | `201 DocumentSummary` |
+| GET | `/api/documents` | – | `{ documents: DocumentSummary[] }` (deprecated alias) |
+| POST | `/api/documents` | `{ key?: string, title?: string }` | `201 DocumentSummary` (deprecated alias) |
 | GET | `/api/documents/:id` | – | `DocumentSummary` |
 | PATCH | `/api/documents/:id` | `{ title: string }` | `DocumentSummary` |
+| POST | `/api/documents/:id/move` | `{ bucket?: string, key?: string }` | `DocumentSummary` |
 | DELETE | `/api/documents/:id` | – | `204` |
 | GET | `/api/documents/:id/markdown` | – | `{ markdown: string }` |
 | PUT | `/api/documents/:id/markdown` | `{ markdown: string }` | `{ ok: true }` |
@@ -49,14 +135,17 @@ Production integrations must mint a document-scoped JWT instead.
 | GET | `/api/documents/:id/history/:versionId` | – | `{ version: HistoryVersionDetail }` |
 | POST | `/api/documents/:id/history/:versionId/restore` | – | `{ ok: true }` |
 
-```ts
-type DocumentSummary = {
-  id: string;
-  title: string;
-  createdAt: string; // ISO
-  updatedAt: string; // ISO
-};
-```
+The flat collection routes are deprecated single-bucket aliases. A scope token
+uses its own bucket and prefix; the service token or dev wildcard uses
+`default` unless `?bucket=` is supplied. They never cross a bucket on their
+own and keep the `{ documents }` shape with `sort=updated` order.
+
+Move requires `owner` on the source document and a scope token with no `doc`
+claim. The token must contain both source and destination; crossing buckets
+requires the service token. Destination collision is `409 KeyAlreadyExists`,
+and a successful move is audited in `document_moves` and closes all live
+Hocuspocus connections for the document. Moving to the same address is a
+no-op.
 
 ## History
 

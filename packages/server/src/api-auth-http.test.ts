@@ -53,6 +53,11 @@ const mocks = vi.hoisted(() => {
         : null,
     ),
     getDocument: vi.fn(async (id: string) => document(id)),
+    getDocumentLocation: vi.fn(async (id: string) =>
+      id === '11111111-1111-4111-8111-111111111111'
+        ? {bucket: 'acme', id, key: 'contracts/msa'}
+        : {bucket: 'other', id, key: 'secret/other'},
+    ),
     getDocumentState: vi.fn(async () => null),
     getTranslation: vi.fn(async () => null),
     getVersion: vi.fn(async () => null),
@@ -131,6 +136,27 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+vi.mock('./buckets-db.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./buckets-db.js')>();
+  return {
+    ...actual,
+    getBucket: vi.fn(async (name: string) => ({
+      createdAt: '2026-01-01T00:00:00.000Z',
+      name,
+    })),
+    listBucketDocuments: vi.fn(async (_scope, bucket: string) => ({
+      bucket,
+      commonPrefixes: [],
+      delimiter: '',
+      documents: [],
+      isTruncated: false,
+      maxKeys: 1000,
+      prefix: '',
+      sort: 'updated',
+    })),
+  };
+});
+
 vi.mock('./assets.js', () => ({
   AssetNotFoundError: class AssetNotFoundError extends Error {},
   AssetTooLargeError: class AssetTooLargeError extends Error {},
@@ -150,6 +176,7 @@ vi.mock('./db.js', () => ({
   deleteDocumentRecord: mocks.deleteDocumentRecord,
   documentExists: mocks.documentExists,
   getDocument: mocks.getDocument,
+  getDocumentLocation: mocks.getDocumentLocation,
   getDocumentState: mocks.getDocumentState,
   listDocuments: mocks.listDocuments,
   pool: mocks.pool,
@@ -262,9 +289,11 @@ async function token(
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({
+    bucket: 'acme',
     color: '#2563eb',
     doc: documentId,
     name: 'Ada Lovelace',
+    prefix: 'contracts/',
     role,
   })
     .setProtectedHeader({alg: 'EdDSA', typ: 'JWT'})
@@ -308,11 +337,19 @@ describe('real HTTP auth boundaries', () => {
     expect(response.status).toBe(401);
   });
 
-  it('returns 403 when a token for document A accesses document B', async () => {
+  it('returns 404 when a token for document A accesses document B', async () => {
     const response = await request(`/api/documents/${OTHER_DOCUMENT_ID}`, {
       headers: bearer(await token('owner', DOCUMENT_ID)),
     });
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(404);
+    expect((await response.json()).code).toBe('NoSuchKey');
+  });
+
+  it('rejects the service token on document content routes', async () => {
+    const response = await request(`/api/documents/${DOCUMENT_ID}`, {
+      headers: bearer(SERVICE_TOKEN),
+    });
+    expect(response.status).toBe(401);
   });
 
   it('accepts a valid token and returns the document', async () => {

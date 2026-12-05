@@ -11,7 +11,15 @@ import {
 import type {WrappedKey} from './crypto.js';
 import {pool} from './db-pool.js';
 import {env} from './env.js';
-import type {DocumentRow, DocumentSummary} from './types.js';
+import type {Actor} from './auth-types.js';
+import {
+  addressOf,
+  type DocumentLocation,
+  type DocumentRow,
+  type DocumentSummary,
+  HttpError,
+  KeyAlreadyExistsError,
+} from './types.js';
 
 export {pool};
 
@@ -25,9 +33,17 @@ type StoredStateRow = {
   provider: string | null;
 };
 
-function toSummary(row: Pick<DocumentRow, 'id' | 'title' | 'created_at' | 'updated_at'>): DocumentSummary {
+export function toSummary(
+  row: Pick<
+    DocumentRow,
+    'id' | 'bucket' | 'key' | 'title' | 'created_at' | 'updated_at'
+  >,
+): DocumentSummary {
   return {
     id: row.id,
+    bucket: row.bucket,
+    key: row.key,
+    address: addressOf(row.bucket, row.key),
     title: row.title,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
@@ -36,6 +52,17 @@ function toSummary(row: Pick<DocumentRow, 'id' | 'title' | 'created_at' | 'updat
 
 function isForeignKeyViolation(error: unknown): boolean {
   return (error as {code?: string}).code === '23503';
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return (error as {code?: string}).code === '23505';
+}
+
+function isBucketKeyConflict(error: unknown): boolean {
+  return (
+    isUniqueViolation(error) &&
+    (error as {constraint?: string}).constraint === 'documents_bucket_key_idx'
+  );
 }
 
 function wrappedKeyOf(row: StoredStateRow): WrappedKey {
@@ -53,179 +80,9 @@ function wrappedKeyOf(row: StoredStateRow): WrappedKey {
   };
 }
 
-export async function initSchema(): Promise<void> {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS documents (
-      id          text PRIMARY KEY,
-      title       text NOT NULL,
-      state       bytea,
-      created_at  timestamptz NOT NULL DEFAULT now(),
-      updated_at  timestamptz NOT NULL DEFAULT now()
-    )
-  `);
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS documents_updated_at_idx
-      ON documents (updated_at DESC)
-  `);
-  // Envelope-encryption metadata. Existing rows keep encryption = NULL and
-  // remain readable until the migration script encrypts them.
-  await pool.query(`
-    ALTER TABLE documents
-      ADD COLUMN IF NOT EXISTS encryption  text,
-      ADD COLUMN IF NOT EXISTS state_nonce bytea,
-      ADD COLUMN IF NOT EXISTS state_tag   bytea
-  `);
-  // One wrapped DEK per document. History rows share the document key instead
-  // of duplicating key material on every version.
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS document_keys (
-      document_id  text PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
-      wrapped_dek  text NOT NULL,
-      key_version  integer NOT NULL,
-      provider     text NOT NULL,
-      created_at   timestamptz NOT NULL DEFAULT now()
-    )
-  `);
-  // Encrypted image assets. The object store holds ciphertext only; the
-  // wrapped DEK lives here and is nulled to crypto-shred on delete.
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS document_assets (
-      id           text PRIMARY KEY,
-      document_id  text NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-      storage_key  text NOT NULL,
-      mime_type    text NOT NULL,
-      byte_size    bigint NOT NULL,
-      sha256       text NOT NULL,
-      width        integer NOT NULL,
-      height       integer NOT NULL,
-      encryption   text NOT NULL DEFAULT 'app-aes-gcm-v1',
-      wrapped_dek  text,
-      key_version  integer NOT NULL,
-      provider     text NOT NULL,
-      nonce        bytea NOT NULL,
-      tag          bytea NOT NULL,
-      created_by   text,
-      created_at   timestamptz NOT NULL DEFAULT now(),
-      deleted_at   timestamptz
-    )
-  `);
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS document_assets_document_idx
-      ON document_assets (document_id, created_at ASC)
-  `);
-  // Encrypted responsive renditions. The full rendition stays on
-  // document_assets; thumb/medium get their own DEK and ciphertext object.
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS document_asset_variants (
-      asset_id     text NOT NULL REFERENCES document_assets(id) ON DELETE CASCADE,
-      variant      text NOT NULL,
-      storage_key  text NOT NULL,
-      mime_type    text NOT NULL,
-      byte_size    bigint NOT NULL,
-      sha256       text NOT NULL,
-      width        integer NOT NULL,
-      height       integer NOT NULL,
-      encryption   text NOT NULL,
-      wrapped_dek  text NOT NULL,
-      key_version  integer NOT NULL,
-      provider     text NOT NULL,
-      nonce        bytea NOT NULL,
-      tag          bytea NOT NULL,
-      created_at   timestamptz NOT NULL DEFAULT now(),
-      PRIMARY KEY (asset_id, variant)
-    )
-  `);
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS comment_threads (
-      id           text PRIMARY KEY,
-      document_id  text NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-      quote        text NOT NULL,
-      body         text NOT NULL,
-      author_id    text NOT NULL,
-      author_name  text NOT NULL,
-      author_color text,
-      anchor_kind  text NOT NULL DEFAULT 'text',
-      asset_id     text,
-      asset_x      double precision,
-      asset_y      double precision,
-      resolved     boolean NOT NULL DEFAULT false,
-      created_at   timestamptz NOT NULL DEFAULT now(),
-      updated_at   timestamptz NOT NULL DEFAULT now()
-    )
-  `);
-  // Existing installations predate image anchors; default them to text.
-  await pool.query(`
-    ALTER TABLE comment_threads
-      ADD COLUMN IF NOT EXISTS anchor_kind text NOT NULL DEFAULT 'text',
-      ADD COLUMN IF NOT EXISTS asset_id    text,
-      ADD COLUMN IF NOT EXISTS asset_x     double precision,
-      ADD COLUMN IF NOT EXISTS asset_y     double precision
-  `);
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS comment_threads_document_idx
-      ON comment_threads (document_id, created_at ASC)
-  `);
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS comment_replies (
-      id           text PRIMARY KEY,
-      thread_id    text NOT NULL REFERENCES comment_threads(id) ON DELETE CASCADE,
-      body         text NOT NULL,
-      author_id    text NOT NULL,
-      author_name  text NOT NULL,
-      author_color text,
-      created_at   timestamptz NOT NULL DEFAULT now()
-    )
-  `);
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS comment_replies_thread_idx
-      ON comment_replies (thread_id, created_at ASC)
-  `);
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS document_versions (
-      id           bigserial PRIMARY KEY,
-      document_id  text NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-      actor_id     text NOT NULL,
-      actor_name   text NOT NULL,
-      actor_color  text,
-      actors       jsonb NOT NULL DEFAULT '[]'::jsonb,
-      summary      text NOT NULL,
-      state        bytea NOT NULL,
-      created_at   timestamptz NOT NULL DEFAULT now()
-    )
-  `);
-  await pool.query(`
-    ALTER TABLE document_versions
-      ADD COLUMN IF NOT EXISTS encryption  text,
-      ADD COLUMN IF NOT EXISTS state_nonce bytea,
-      ADD COLUMN IF NOT EXISTS state_tag   bytea
-  `);
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS document_versions_document_idx
-      ON document_versions (document_id, created_at DESC)
-  `);
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS document_translations (
-      document_id      text NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-      language         text NOT NULL,
-      source_hash      text NOT NULL,
-      source_language  text NOT NULL DEFAULT 'en',
-      segments         jsonb NOT NULL,
-      provider         text NOT NULL,
-      updated_at       timestamptz NOT NULL DEFAULT now(),
-      PRIMARY KEY (document_id, language)
-    )
-  `);
-  // Existing installations predate source_language; keep the migration
-  // idempotent because initSchema runs on every boot.
-  await pool.query(`
-    ALTER TABLE document_translations
-      ADD COLUMN IF NOT EXISTS source_language text NOT NULL DEFAULT 'en'
-  `);
-}
-
 export async function listDocuments(): Promise<DocumentSummary[]> {
   const result = await pool.query<DocumentRow>(
-    `SELECT id, title, created_at, updated_at
+    `SELECT id, bucket, key, title, created_at, updated_at
        FROM documents
       ORDER BY updated_at DESC`,
   );
@@ -234,12 +91,22 @@ export async function listDocuments(): Promise<DocumentSummary[]> {
 
 export async function getDocument(id: string): Promise<DocumentSummary | null> {
   const result = await pool.query<DocumentRow>(
-    `SELECT id, title, created_at, updated_at
+    `SELECT id, bucket, key, title, created_at, updated_at
        FROM documents
       WHERE id = $1`,
     [id],
   );
   return result.rows[0] ? toSummary(result.rows[0]) : null;
+}
+
+export async function getDocumentLocation(
+  id: string,
+): Promise<DocumentLocation | null> {
+  const result = await pool.query<DocumentLocation>(
+    `SELECT id, bucket, key FROM documents WHERE id = $1`,
+    [id],
+  );
+  return result.rows[0] ?? null;
 }
 
 export async function documentExists(id: string): Promise<boolean> {
@@ -249,6 +116,8 @@ export async function documentExists(id: string): Promise<boolean> {
 
 export async function createDocumentRecord(
   id: string,
+  bucket: string,
+  key: string,
   title: string,
   state: Uint8Array,
 ): Promise<DocumentSummary> {
@@ -269,11 +138,13 @@ export async function createDocumentRecord(
     await client.query('BEGIN');
     const result = await client.query<DocumentRow>(
       `INSERT INTO documents
-         (id, title, state, encryption, state_nonce, state_tag)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING id, title, created_at, updated_at`,
+         (id, bucket, key, title, state, encryption, state_nonce, state_tag)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id, bucket, key, title, created_at, updated_at`,
       [
         id,
+        bucket,
+        key,
         title,
         blob.ciphertext,
         ENCRYPTION_SCHEME,
@@ -293,6 +164,9 @@ export async function createDocumentRecord(
   } catch (error) {
     await client.query('ROLLBACK');
     clearDocumentKeyCache(id);
+    if (isBucketKeyConflict(error)) {
+      throw new KeyAlreadyExistsError();
+    }
     throw error;
   } finally {
     client.release();
@@ -307,10 +181,58 @@ export async function renameDocument(
     `UPDATE documents
         SET title = $2, updated_at = now()
       WHERE id = $1
-      RETURNING id, title, created_at, updated_at`,
+      RETURNING id, bucket, key, title, created_at, updated_at`,
     [id, title],
   );
   return result.rows[0] ? toSummary(result.rows[0]) : null;
+}
+
+export async function moveDocumentRecord(
+  id: string,
+  from: DocumentLocation,
+  to: {bucket: string; key: string},
+  actor: Actor,
+): Promise<DocumentSummary> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await client.query<DocumentRow>(
+      `UPDATE documents
+          SET bucket = $4, key = $5, updated_at = now()
+        WHERE id = $1 AND bucket = $2 AND key = $3
+        RETURNING id, bucket, key, title, created_at, updated_at`,
+      [id, from.bucket, from.key, to.bucket, to.key],
+    );
+    const row = result.rows[0];
+    if (row === undefined) {
+      throw new HttpError(409, 'Document moved concurrently', 'MoveConflict');
+    }
+    await client.query(
+      `INSERT INTO document_moves
+         (document_id, from_bucket, from_key, to_bucket, to_key,
+          actor_id, actor_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        id,
+        from.bucket,
+        from.key,
+        to.bucket,
+        to.key,
+        actor.id,
+        actor.name,
+      ],
+    );
+    await client.query('COMMIT');
+    return toSummary(row);
+  } catch (error) {
+    await client.query('ROLLBACK');
+    if (isBucketKeyConflict(error)) {
+      throw new KeyAlreadyExistsError();
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function deleteDocumentRecord(id: string): Promise<boolean> {

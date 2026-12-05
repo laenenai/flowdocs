@@ -60,6 +60,7 @@ export function createMcpServer(): McpServer {
   function formatDocument(document: DocumentSummary): string {
     return [
       `${document.title} (id: ${document.id})`,
+      `address: ${document.address}`,
       `created: ${document.createdAt}`,
       `updated: ${document.updatedAt}`,
     ].join('\n');
@@ -96,26 +97,89 @@ export function createMcpServer(): McpServer {
       .join('\n');
   }
 
+  const bucketSchema = z
+    .string()
+    .min(3)
+    .max(63)
+    .optional()
+    .describe(
+      'Bucket name. Defaults to COLLAB_BUCKET, or the only visible bucket.',
+    );
+
   server.registerTool(
-    'list_documents',
+    'list_buckets',
     {
-      description: `List every document in the collaboration workspace. Returns a human-readable summary plus the raw JSON. ${GUIDANCE}`,
+      description: `List the buckets this token can see. Use this to discover a bucket before calling bucket-scoped tools when COLLAB_BUCKET is unset. ${GUIDANCE}`,
       inputSchema: {},
     },
     async () => {
-      const documents = await api.listDocuments();
+      const buckets = await api.listBuckets();
+      return text(
+        `${buckets.length} bucket(s):\n\n${buckets
+          .map((bucket) => `- ${bucket.name}${bucket.displayName ? ` (${bucket.displayName})` : ''}`)
+          .join('\n')}\n\nJSON:\n${JSON.stringify(buckets, null, 2)}`,
+      );
+    },
+  );
 
-      if (documents.length === 0) {
-        return text('No documents found. Use create_document to create one.\n\nJSON:\n[]');
+  server.registerTool(
+    'list_documents',
+    {
+      description: `List documents in a bucket with S3-style prefix, delimiter, and continuation paging. Returns a human-readable summary plus the raw JSON. ${GUIDANCE}`,
+      inputSchema: {
+        bucket: bucketSchema,
+        prefix: z
+          .string()
+          .optional()
+          .describe('Key prefix filter inside the token scope.'),
+        delimiter: z
+          .enum(['/'])
+          .optional()
+          .describe('Group deeper keys into commonPrefixes.'),
+        maxKeys: z
+          .number()
+          .int()
+          .min(1)
+          .max(1000)
+          .optional()
+          .describe('Maximum documents plus common prefixes to return.'),
+        continuationToken: z
+          .string()
+          .optional()
+          .describe('Opaque token from a previous truncated page.'),
+      },
+    },
+    async ({ bucket, prefix, delimiter, maxKeys, continuationToken }) => {
+      const page = await api.listDocuments({
+        ...(bucket === undefined ? {} : {bucket}),
+        ...(prefix === undefined ? {} : {prefix}),
+        ...(delimiter === undefined ? {} : {delimiter}),
+        ...(maxKeys === undefined ? {} : {maxKeys}),
+        ...(continuationToken === undefined ? {} : {continuationToken}),
+      });
+      const documents = page.documents;
+
+      if (documents.length === 0 && page.commonPrefixes.length === 0) {
+        return text(
+          `No documents found in bucket ${page.bucket} under prefix "${page.prefix}". Use create_document to create one.\n\nJSON:\n${JSON.stringify(page, null, 2)}`,
+        );
       }
 
       const lines = documents.map(
         (document, index) =>
-          `${index + 1}. ${document.title}\n   id: ${document.id}\n   created: ${document.createdAt}\n   updated: ${document.updatedAt}`,
+          `${index + 1}. ${document.title}\n   address: ${document.address}\n   id: ${document.id}\n   updated: ${document.updatedAt}`,
       );
+      const prefixes =
+        page.commonPrefixes.length === 0
+          ? ''
+          : `\n\nCommon prefixes:\n${page.commonPrefixes.map((value) => `- ${value}`).join('\n')}`;
+      const next =
+        page.nextContinuationToken === undefined
+          ? ''
+          : `\n\nMore results: continuationToken=${page.nextContinuationToken}`;
 
       return text(
-        `${documents.length} document(s):\n\n${lines.join('\n')}\n\nJSON:\n${JSON.stringify(documents, null, 2)}`,
+        `${documents.length} document(s) in ${page.bucket} under "${page.prefix}":\n\n${lines.join('\n')}${prefixes}${next}\n\nJSON:\n${JSON.stringify(page, null, 2)}`,
       );
     },
   );
@@ -123,20 +187,29 @@ export function createMcpServer(): McpServer {
   server.registerTool(
     'create_document',
     {
-      description: `Create a new empty document. If title is omitted, the API chooses a default title. Returns the created document. ${GUIDANCE}`,
+      description: `Create a new empty document at a key. If key is omitted, the server generates prefix + slug(title); creating at an existing key returns a conflict. ${GUIDANCE}`,
       inputSchema: {
+        bucket: bucketSchema,
         title: z
           .string()
           .min(1)
           .optional()
           .describe('Optional title for the new document.'),
+        key: z
+          .string()
+          .optional()
+          .describe('Optional document key inside the token prefix.'),
       },
     },
-    async ({ title }) => {
-      const document = await api.createDocument(title);
+    async ({ bucket, title, key }) => {
+      const document = await api.createDocument({
+        ...(bucket === undefined ? {} : {bucket}),
+        ...(title === undefined ? {} : {title}),
+        ...(key === undefined ? {} : {key}),
+      });
 
       return text(
-        `Created document "${document.title}" (id: ${document.id}).\n\nJSON:\n${JSON.stringify(document, null, 2)}`,
+        `Created document "${document.title}" at ${document.address} (id: ${document.id}).\n\nJSON:\n${JSON.stringify(document, null, 2)}`,
       );
     },
   );

@@ -5,8 +5,10 @@ import {
   createDocument,
   deleteDocument,
   getErrorMessage,
-  listDocuments,
+  listBucketDocuments,
+  listBuckets,
   renameDocument,
+  type BucketSummary,
   type DocumentSummary,
 } from '../api';
 import { formatRelativeTime } from '../time';
@@ -18,6 +20,10 @@ type RenameState = {
 
 export function DocumentsPage() {
   const navigate = useNavigate();
+  const [buckets, setBuckets] = useState<BucketSummary[] | null>(null);
+  const [bucket, setBucket] = useState('');
+  const [prefixDraft, setPrefixDraft] = useState('');
+  const [prefix, setPrefix] = useState('');
   const [documents, setDocuments] = useState<DocumentSummary[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -29,12 +35,17 @@ export function DocumentsPage() {
   useEffect(() => {
     let cancelled = false;
 
-    listDocuments()
-      .then((nextDocuments) => {
-        if (!cancelled) {
-          setDocuments(nextDocuments);
-          setLoadError(null);
+    listBuckets()
+      .then((nextBuckets) => {
+        if (cancelled) {
+          return;
         }
+        setBuckets(nextBuckets);
+        const preferred =
+          nextBuckets.find((entry) => entry.name === 'default') ??
+          nextBuckets[0];
+        setBucket(preferred?.name ?? '');
+        setLoadError(null);
       })
       .catch((error: unknown) => {
         if (!cancelled) {
@@ -47,15 +58,42 @@ export function DocumentsPage() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!bucket) {
+      return;
+    }
+    let cancelled = false;
+    setDocuments(null);
+
+    listBucketDocuments(bucket, {
+      ...(prefix === '' ? {} : {prefix}),
+    })
+      .then((page) => {
+        if (!cancelled) {
+          setDocuments(page.documents);
+          setLoadError(null);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setLoadError(getErrorMessage(error));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [bucket, prefix]);
+
   async function handleCreate() {
-    if (creating) {
+    if (creating || !bucket) {
       return;
     }
 
     setCreating(true);
     setActionError(null);
     try {
-      const document = await createDocument();
+      const document = await createDocument(bucket);
       navigate(`/doc/${document.id}`);
     } catch (error) {
       setActionError(getErrorMessage(error));
@@ -152,7 +190,7 @@ export function DocumentsPage() {
           type="button"
           className="button button-primary"
           onClick={handleCreate}
-          disabled={creating}
+          disabled={creating || !bucket}
         >
           {creating ? 'Creating…' : 'New document'}
         </button>
@@ -171,6 +209,65 @@ export function DocumentsPage() {
               {documents.length} {documents.length === 1 ? 'document' : 'documents'}
             </span>
           ) : null}
+        </div>
+
+        <div className="bucket-controls" aria-label="Bucket and prefix filters">
+          <label className="bucket-field">
+            <span>Bucket</span>
+            <select
+              value={bucket}
+              onChange={(event) => {
+                setBucket(event.target.value);
+                setPrefix('');
+                setPrefixDraft('');
+              }}
+              disabled={buckets === null || buckets.length === 0}
+            >
+              {buckets === null ? (
+                <option value="">Loading…</option>
+              ) : buckets.length === 0 ? (
+                <option value="">No buckets</option>
+              ) : (
+                buckets.map((entry) => (
+                  <option key={entry.name} value={entry.name}>
+                    {entry.displayName ?? entry.name}
+                  </option>
+                ))
+              )}
+            </select>
+          </label>
+          <form
+            className="prefix-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              setPrefix(prefixDraft.trim());
+            }}
+          >
+            <label className="bucket-field">
+              <span>Prefix</span>
+              <input
+                value={prefixDraft}
+                onChange={(event) => setPrefixDraft(event.target.value)}
+                placeholder="contracts/2026/"
+                aria-label="Document prefix filter"
+              />
+            </label>
+            <button type="submit" className="button button-small">
+              Filter
+            </button>
+            {prefix !== '' ? (
+              <button
+                type="button"
+                className="button button-quiet button-small"
+                onClick={() => {
+                  setPrefix('');
+                  setPrefixDraft('');
+                }}
+              >
+                Clear
+              </button>
+            ) : null}
+          </form>
         </div>
 
         {actionError ? (
@@ -229,7 +326,7 @@ export function DocumentsPage() {
               type="button"
               className="button button-primary"
               onClick={handleCreate}
-              disabled={creating}
+              disabled={creating || !bucket}
             >
               {creating ? 'Creating…' : 'Create a document'}
             </button>
@@ -274,6 +371,9 @@ export function DocumentsPage() {
                         {document.title || 'Untitled document'}
                       </Link>
                     )}
+                    <span className="document-address" title="Bucket and key">
+                      {document.address}
+                    </span>
                     <span className="document-meta">
                       Updated {formatRelativeTime(document.updatedAt)}
                     </span>

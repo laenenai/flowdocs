@@ -23,7 +23,9 @@ That is the normal boundary for a server-side translation and agent product.
 
 ## 1. Document access tokens
 
-The host backend mints a short-lived JWT scoped to one document and role:
+The host backend mints a short-lived JWT scoped to one bucket, one
+folder-boundary prefix, and a role. An optional `doc` narrows it to one
+document:
 
 ```json
 {
@@ -32,8 +34,10 @@ The host backend mints a short-lived JWT scoped to one document and role:
   "sub": "user_123",
   "name": "Ada Lovelace",
   "color": "#2563eb",
-  "doc": "2e9fd023-7bee-4270-a2b2-18d630b7b041",
+  "bucket": "acme",
+  "prefix": "contracts/",
   "role": "editor",
+  "doc": "2e9fd023-7bee-4270-a2b2-18d630b7b041",
   "exp": 1760000300
 }
 ```
@@ -41,11 +45,17 @@ The host backend mints a short-lived JWT scoped to one document and role:
 The collab server verifies:
 
 - signature against JWKS
-- `iss`
-- `aud`
-- `exp` / `nbf`
-- `doc === requested documentId`
+- `iss`, `aud`, `exp` / `nbf`
+- required, valid `bucket` and `prefix` (`""` or ending `/`)
 - known `role`
+- optional `doc`; when present it must equal the requested document/room
+- the document's current `bucket`/`key` against the token scope
+
+Tokens without `bucket`/`prefix` fail closed; there is no global fallback.
+Out-of-scope document ids return 404 rather than 403 so a token cannot probe
+another bucket. `key` accepts arbitrary UTF-8 (NFC, ≤1024 bytes, no control
+characters, no empty/`.`/`..` segments); bucket names are lowercase
+`[a-z0-9-]`, 3–63 characters.
 
 Configuration:
 
@@ -59,16 +69,22 @@ AUTH_DISABLE_COLLECTION_ROUTES=false
 ```
 
 `AUTH_MODE` defaults to `jwt`; local sandbox use must explicitly opt in with
-`AUTH_MODE=dev`, and dev mode is rejected when `NODE_ENV=production`. In JWT
-mode, `POST /api/documents` and `GET /api/documents` require
-`AUTH_SERVICE_TOKEN`. Startup fails if that token is empty unless
-`AUTH_DISABLE_COLLECTION_ROUTES=true` is explicitly set; that flag disables the
-collection create/list routes for deployments that only serve document-scoped
-tokens.
+`AUTH_MODE=dev`, and dev mode is rejected when `NODE_ENV=production`.
+`AUTH_SERVICE_TOKEN` is the system/admin credential for bucket administration
+and cross-bucket moves only. It is not accepted by document content routes or
+Hocuspocus, preserving least privilege. The deprecated flat collection routes
+also accept it and use `default` unless `?bucket=` is supplied.
+`AUTH_DISABLE_COLLECTION_ROUTES=true` disables those aliases.
 
 REST uses `Authorization: Bearer <jwt>`. Hocuspocus uses the provider `token`
 option. `viewer` and `commenter` connections set `connection.readOnly = true`;
-Hocuspocus drops document writes from those sockets.
+Hocuspocus drops document writes from those sockets. Moving a document closes
+all live connections so clients re-authenticate against the new address.
+
+Schema changes are versioned SQL migrations. `AUTO_MIGRATE` defaults true outside
+production; production deploys run `npm run db:migrate` first. Migration
+checksums, an advisory lock, and a startup pending-schema check prevent an
+unexpected schema from serving traffic.
 
 ## 2. Role capabilities
 
@@ -383,7 +399,8 @@ a dedicated “asset deleted” state is a UX follow-up.
 
 ## 7. Schema migration
 
-The encryption metadata is added idempotently by `initSchema` on boot:
+The encryption metadata is part of the versioned baseline migration in
+`migrations/0001_baseline.sql`:
 
 ```sql
 ALTER TABLE documents

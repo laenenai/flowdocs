@@ -6,16 +6,22 @@ import {createApi} from './api.js';
 import {assertStorageConfigured} from './assets.js';
 import {startCollaborationServer} from './collab.js';
 import {assertEncryptionConfigured} from './crypto.js';
-import {initSchema, pool} from './db.js';
+import {pool} from './db.js';
 import {env} from './env.js';
 import {HistoryRecorder} from './history.js';
+import {prepareDatabase} from './migrations-startup.js';
 
 export async function main(): Promise<void> {
   // Fail closed before accepting traffic if the configured key provider or
   // object storage is invalid (for example local providers in production).
   assertEncryptionConfigured();
   await assertStorageConfigured();
-  await initSchema();
+  await prepareDatabase({
+    allowPending: env.ALLOW_PENDING_MIGRATIONS,
+    autoMigrate: env.AUTO_MIGRATE,
+    connectionString: env.DATABASE_URL,
+    logger: (message) => console.log(message),
+  });
 
   const history = new HistoryRecorder();
   const collab = await startCollaborationServer(history);

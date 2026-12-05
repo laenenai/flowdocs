@@ -7,9 +7,11 @@ import {
   type Actor,
   type DocumentRole,
 } from './auth.js';
-import {documentExists, getDocumentState, updateDocumentState} from './db.js';
+import {getDocumentLocation, getDocumentState, updateDocumentState} from './db.js';
 import {env} from './env.js';
 import type {HistoryRecorder} from './history.js';
+import {inScope} from './scope.js';
+import type {DocumentLocation} from './types.js';
 
 export type CollaborationServer = {
   server: Server;
@@ -34,11 +36,24 @@ export async function authorizeCollaborationConnection(
   documentName: string,
   token: string | undefined,
   connectionConfig: ConnectionReadOnlyConfig,
-  exists: (id: string) => Promise<boolean> = documentExists,
+  locate: (id: string) => Promise<DocumentLocation | null> = getDocumentLocation,
 ): Promise<CollaborationContext> {
-  // Verify the signature and document binding before touching the room.
+  // Verify the signature and any `doc` binding before touching the room.
   const claims = await authenticateConnection(documentName, token);
-  if (!(await exists(documentName))) {
+  const location = await locate(documentName);
+  if (location === null) {
+    throw new Error('Document not found');
+  }
+  // Scope tokens are checked against the document's *current* address, so a
+  // move that leaves the token's prefix stops authorizing new connections.
+  if (
+    claims.wildcard !== true &&
+    !inScope(claims, {
+      bucket: location.bucket,
+      id: location.id,
+      key: location.key,
+    })
+  ) {
     throw new Error('Document not found');
   }
 

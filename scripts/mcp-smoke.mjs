@@ -8,7 +8,11 @@ import readline from 'node:readline';
 const API_URL = process.env.COLLAB_API_URL ?? 'http://localhost:3000';
 const child = spawn(process.execPath, ['packages/mcp/dist/index.js'], {
   cwd: new URL('..', import.meta.url).pathname,
-  env: {...process.env, COLLAB_API_URL: API_URL},
+  env: {
+    ...process.env,
+    COLLAB_API_URL: API_URL,
+    COLLAB_BUCKET: process.env.COLLAB_BUCKET ?? 'default',
+  },
   stdio: ['pipe', 'pipe', 'pipe'],
 });
 child.stderr.on('data', (data) => process.stderr.write(data));
@@ -66,10 +70,16 @@ try {
   );
 
   const tools = await request(2, 'tools/list', {});
-  if (tools.result.tools.length !== 14) {
-    throw new Error(`Expected 14 tools, got ${tools.result.tools.length}`);
+  if (tools.result.tools.length !== 15) {
+    throw new Error(`Expected 15 tools, got ${tools.result.tools.length}`);
   }
-  console.log('tools/list: 14 tools ok');
+  console.log('tools/list: 15 tools ok');
+
+  const buckets = await tool(15, 'list_buckets', {});
+  if (!text(buckets).includes('default')) {
+    throw new Error(`list_buckets did not include default: ${text(buckets)}`);
+  }
+  console.log('list_buckets: ok');
 
   const created = await tool(3, 'create_document', {title: 'MCP smoke'});
   const documentId = text(created).match(/id: ([0-9a-f-]{36})/)?.[1];

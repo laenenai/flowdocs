@@ -430,8 +430,17 @@
       <p>Start Postgres, the API, and the web app from the repository:</p>
 <pre><code>npm install
 npm run db:up
+npm run db:migrate
 npm run dev
 </code></pre>
+      <p>
+        Schema changes live in <code>migrations/</code>. Dev/test auto-applies
+        them (<code>AUTO_MIGRATE</code> defaults true outside production).
+        Production deploys run <code>npm run db:migrate</code> before rollout
+        or set <code>AUTO_MIGRATE=true</code> deliberately; with it false the
+        server checks status and refuses to start on pending or drifted
+        migrations.
+      </p>
       <p>
         The sandbox runs on <code>http://localhost:5173</code> with the API on
         <code>:3000</code> and Hocuspocus on <code>:1234</code>. For a
@@ -458,9 +467,11 @@ npm run e2e:infra:up
     <section id="auth">
       <h2>Authentication &amp; roles</h2>
       <p>
-        Your backend mints a short-lived JWT scoped to one document and one
-        role. The collaboration server verifies the signature against your
-        JWKS or public key.
+        Your backend mints a short-lived JWT scoped to one bucket, one
+        folder-boundary prefix, and one role. Add <code>doc</code> to narrow
+        it to a single document. The collaboration server verifies the
+        signature against your JWKS or public key and checks the document's
+        <em>current</em> <code>bucket/key</code> against the token scope.
       </p>
 <pre><code>{
   "iss": "https://your-app.example",
@@ -468,11 +479,21 @@ npm run e2e:infra:up
   "sub": "user_123",
   "name": "Ada Lovelace",
   "color": "#2563eb",
-  "doc": "2e9fd023-7bee-4270-a2b2-18d630b7b041",
+  "bucket": "acme",
+  "prefix": "contracts/",
   "role": "editor",
+  "doc": "2e9fd023-7bee-4270-a2b2-18d630b7b041",
   "exp": 1760000300
 }
 </code></pre>
+      <p>
+        <code>prefix</code> is <code>""</code> or ends in <code>/</code>, so
+        <code>contracts/</code> never matches <code>contracts-secret/</code>.
+        Document ids outside the scope return 404. Moving a document requires
+        the token to contain both source and destination; crossing buckets
+        uses the server-side service token, and a successful move closes live
+        collaborations so clients reconnect and re-authenticate.
+      </p>
       <table>
         <thead><tr><th>Capability</th><th>Viewer</th><th>Commenter</th><th>Editor</th><th>Owner</th></tr></thead>
         <tbody>

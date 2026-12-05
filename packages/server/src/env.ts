@@ -83,6 +83,19 @@ function readStorageProvider(nodeEnv: string): 'local' | 's3' {
 const NODE_ENV = process.env.NODE_ENV ?? 'development';
 const AUTH_MODE = readAuthMode();
 
+// Dev and test convenience: apply pending migrations before listening.
+// Production defaults to an explicit migration step and fails fast otherwise.
+const AUTO_MIGRATE = readBool('AUTO_MIGRATE', NODE_ENV !== 'production');
+const ALLOW_PENDING_MIGRATIONS = readBool(
+  'ALLOW_PENDING_MIGRATIONS',
+  false,
+);
+if (ALLOW_PENDING_MIGRATIONS && NODE_ENV === 'production') {
+  throw new Error(
+    'ALLOW_PENDING_MIGRATIONS is not allowed when NODE_ENV=production; run npm run db:migrate',
+  );
+}
+
 if (AUTH_MODE === 'dev' && NODE_ENV === 'production') {
   throw new Error(
     'AUTH_MODE=dev is not allowed when NODE_ENV=production; use AUTH_MODE=jwt',
@@ -197,6 +210,8 @@ export const env = {
   AUTH_PUBLIC_KEY_FILE,
   AUTH_SERVICE_TOKEN,
   AUTH_DISABLE_COLLECTION_ROUTES,
+  AUTO_MIGRATE,
+  ALLOW_PENDING_MIGRATIONS,
   ANCHOR_EXPORT_REFS,
   ENCRYPTION_PROVIDER,
   ENCRYPTION_DEV_KEY: process.env.ENCRYPTION_DEV_KEY?.trim() ?? '',

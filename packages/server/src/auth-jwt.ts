@@ -6,6 +6,10 @@ import {
   type Actor,
   type DocumentRole,
 } from './auth-types.js';
+import {
+  validateBucketName,
+  validateTokenPrefix,
+} from './scope.js';
 
 export type AccessTokenVerifier = (token: string) => Promise<AccessClaims>;
 
@@ -61,19 +65,46 @@ function readOptionalString(
   return value;
 }
 
+function readScopeString(
+  payload: Record<string, unknown>,
+  name: string,
+  maxLength: number,
+): string {
+  const value = payload[name];
+  if (typeof value !== 'string' || value.length > maxLength) {
+    throw new AccessTokenError();
+  }
+  return value;
+}
+
 function toAccessClaims(payload: Record<string, unknown>): AccessClaims {
   // `jwtVerify` validates iss/aud/exp/nbf and the signature. Our contract also
-  // requires these document-scoping and identity claims. Fail closed when any
-  // of them are missing or malformed.
+  // requires these scope and identity claims. Fail closed when any of them are
+  // missing or malformed; there is no compatibility window for flat tokens.
   if (typeof payload.exp !== 'number') {
     throw new AccessTokenError();
   }
 
   const id = readString(payload, 'sub', 200);
   const name = readString(payload, 'name', 200);
-  const documentId = readString(payload, 'doc', 200);
   const role = payload.role;
   if (!isDocumentRole(role)) {
+    throw new AccessTokenError();
+  }
+
+  let bucket: string;
+  let prefix: string;
+  try {
+    bucket = validateBucketName(readScopeString(payload, 'bucket', 63));
+    prefix = validateTokenPrefix(
+      readScopeString(payload, 'prefix', 1024),
+    );
+  } catch {
+    throw new AccessTokenError();
+  }
+
+  const documentId = readOptionalString(payload, 'doc', 200);
+  if (documentId !== undefined && documentId === '') {
     throw new AccessTokenError();
   }
 
@@ -86,7 +117,9 @@ function toAccessClaims(payload: Record<string, unknown>): AccessClaims {
 
   return {
     actor,
-    documentId,
+    bucket,
+    ...(documentId === undefined ? {} : {documentId}),
+    prefix,
     role: role as DocumentRole,
   };
 }

@@ -641,6 +641,9 @@ export function DocumentPage() {
             </span>
           </div>
 
+          <p className="document-address muted" title="Bucket and key">
+            {doc.address}
+          </p>
           <p className="document-times muted">
             Updated {formatRelativeTime(doc.updatedAt)} · Created{' '}
             {formatDateTime(doc.createdAt)}

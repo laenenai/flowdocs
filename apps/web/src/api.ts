@@ -10,9 +10,39 @@ import type {AssetSummary, AssetVariantName} from '@lexical-collab/react';
 
 export type DocumentSummary = {
   id: string;
+  bucket: string;
+  key: string;
+  address: string;
   title: string;
   createdAt: string;
   updatedAt: string;
+};
+
+export type BucketSummary = {
+  name: string;
+  displayName?: string;
+  createdAt: string;
+  createdBy?: string;
+};
+
+export type BucketDocumentList = {
+  bucket: string;
+  prefix: string;
+  delimiter: '' | '/';
+  maxKeys: number;
+  sort: 'key' | 'updated';
+  isTruncated: boolean;
+  documents: DocumentSummary[];
+  commonPrefixes: string[];
+  nextContinuationToken?: string;
+};
+
+export type ListBucketDocumentsOptions = {
+  prefix?: string;
+  delimiter?: '/';
+  maxKeys?: number;
+  continuationToken?: string;
+  sort?: 'key' | 'updated';
 };
 
 export type BlockSummary = {
@@ -206,18 +236,62 @@ export function createDevToken(
   });
 }
 
-// Documents
+// Buckets and documents
 
-export async function listDocuments(): Promise<DocumentSummary[]> {
-  const result = await request<{ documents: DocumentSummary[] }>('/api/documents');
-  return result.documents;
+export async function listBuckets(): Promise<BucketSummary[]> {
+  const result = await request<{ buckets: BucketSummary[] }>('/api/buckets');
+  return result.buckets;
 }
 
-export function createDocument(title?: string): Promise<DocumentSummary> {
-  return request<DocumentSummary>('/api/documents', {
-    method: 'POST',
-    body: JSON.stringify(title === undefined ? {} : { title }),
-  });
+export function listBucketDocuments(
+  bucket: string,
+  options: ListBucketDocumentsOptions = {},
+): Promise<BucketDocumentList> {
+  const parameters = new URLSearchParams();
+  if (options.prefix !== undefined && options.prefix !== '') {
+    parameters.set('prefix', options.prefix);
+  }
+  if (options.delimiter !== undefined) {
+    parameters.set('delimiter', options.delimiter);
+  }
+  if (options.maxKeys !== undefined) {
+    parameters.set('max-keys', String(options.maxKeys));
+  }
+  if (options.continuationToken !== undefined) {
+    parameters.set('continuation-token', options.continuationToken);
+  }
+  if (options.sort !== undefined) {
+    parameters.set('sort', options.sort);
+  }
+  const query = parameters.size > 0 ? `?${parameters.toString()}` : '';
+  return request<BucketDocumentList>(
+    `/api/buckets/${encodeURIComponent(bucket)}/documents${query}`,
+  );
+}
+
+export function createDocument(
+  bucket: string,
+  title?: string,
+  key?: string,
+): Promise<DocumentSummary> {
+  return request<DocumentSummary>(
+    `/api/buckets/${encodeURIComponent(bucket)}/documents`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(title === undefined ? {} : { title }),
+        ...(key === undefined ? {} : { key }),
+      }),
+    },
+  );
+}
+
+/** Deprecated flat alias retained for callers outside the sandbox. */
+export async function listDocuments(): Promise<DocumentSummary[]> {
+  const result = await request<{ documents: DocumentSummary[] }>(
+    '/api/documents',
+  );
+  return result.documents;
 }
 
 export function getDocument(id: string): Promise<DocumentSummary> {
