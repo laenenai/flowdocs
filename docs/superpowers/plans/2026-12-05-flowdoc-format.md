@@ -1270,6 +1270,13 @@ on a concurrent move.
 version-count history overage truncates to the latest 200 with
 `historyTruncated: true` and a warning instead of failing the export.
 
+**As shipped:** one repeatable-read client is threaded through the existing
+read helpers; metadata-only `getLatestVersionMeta`/`listVersionStateMetas`
+drive the no-decrypt preflight; assets are read after the snapshot and
+SHA-verified; the document location is re-read before return (409
+`DocumentMoved`); success/failure audit rows carry the archive hash and exact
+byte size. `maxExportBytes` defaults to 250 MiB with a 1 GiB hard cap.
+
 **Files:**
 - Create: `packages/server/src/flowdoc/export-service.ts`, `packages/server/src/flowdoc/export-service.test.ts`
 - Modify: `packages/server/src/history.ts` (add `flush(documentId)`)
@@ -1395,6 +1402,14 @@ git commit -m "feat(flowdoc): export a durable document revision"
 surface; stage object storage under temporary keys; commit metadata in one
 transaction and activate last; add a startup janitor and scheduled sweep;
 record success, failure, and denial audit rows; enforce idempotency keys.
+
+**As shipped:** hidden documents live under the reserved
+`__flowdoc_staging__/` key prefix with exact-prefix filters on every read
+surface; activation is one fenced transaction (document bucket/key + import
+`ready`); idempotency is `(actor, key)` with stored archive hash and
+destination checks; failures retain `document_id` for a generation-fenced
+janitor retry (60-minute staleness, 15-minute sweep); the import service
+accepts `idempotencyKey`/`requestId`.
 
 **Files:**
 - Create: `packages/server/src/flowdoc/import-service.ts`, `packages/server/src/flowdoc/import-service.test.ts`
@@ -1525,6 +1540,12 @@ capability-gated by profile — `owner` for `archive` (the default, including
 history), `read` for `content` — and both routes enforce the per-actor quotas
 (import 10/hour, export 30/hour) with 429 and `Retry-After`, audited as
 denied attempts.
+
+**As shipped:** maintained `multer@2.5` memory storage (no custom parser);
+authorization/quota/semaphore middleware before the body; bounded 100-waiter
+queues and 503 `Retry-After`; `Idempotency-Key` and `X-Request-Id` accepted;
+codeless 403 maps to `AccessDenied`; D2 headers include `no-store`, `nosniff`,
+attachment, and the FlowDoc profile/revision headers.
 
 **Files:**
 - Create: `packages/server/src/flowdoc-routes.ts`, `packages/server/src/flowdoc-routes.test.ts`
@@ -1672,6 +1693,11 @@ reads/atomic overwrite, and delete them after use.
   - `CollabApiClient.importFlowdoc(input): Promise<FlowdocImportResult>`
   - MCP tools `export_flowdoc` and `import_flowdoc`.
 
+**As shipped:** 17 tools; import/export temp paths use `O_NOFOLLOW` + `fstat`,
+0600 files, atomic overwrite, and cleanup on failure; manifest inflation is
+bounded by the 256 KiB cap with `maxOutputLength`; `import_flowdoc` accepts an
+optional `idempotencyKey` and forwards it as the header.
+
 - [ ] **Step 1: Write the failing MCP tool test**
 
 ```ts
@@ -1743,6 +1769,12 @@ git commit -m "feat(mcp): add FlowDoc export and import tools"
 **Files:**
 - Modify: `docs/API.md`, `README.md`, `docs/embedding-guide.html`, `docs/DECISION_LOG.md`, root `package.json`
 - Create: `scripts/flowdoc-smoke.mjs`, `docs/flowdoc-runbook.md`
+
+**As shipped:** the runbook lives at
+`docs/runbooks/flowdoc-import-export.md`; `scripts/ci.mjs` starts the built
+server against disposable Postgres and runs `smoke:flowdoc`; README records
+17 tools and the verified root/CI test counts; D20 records the FlowDoc
+decision.
 
 **Interfaces:**
 - Consumes: the running server from `npm run dev:server` or `npm run e2e:infra:up`.
