@@ -34,6 +34,20 @@ vi.mock('./audit-db.js', async () => {
   const {exportMocks: mocks} = await import('./export-service.test-helpers.js');
   return {recordFlowdocTransfer: mocks.recordFlowdocTransfer};
 });
+vi.mock('./build.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./build.js')>();
+  const {exportMocks: mocks} = await import('./export-service.test-helpers.js');
+  return {
+    ...actual,
+    buildFlowdoc: vi.fn(async (input: Parameters<typeof actual.buildFlowdoc>[0]) => {
+      const built = await actual.buildFlowdoc(input);
+      const padding = mocks.finalZipPadding;
+      return padding === 0
+        ? built
+        : {...built, bytes: Buffer.concat([built.bytes, Buffer.alloc(padding)])};
+    }),
+  };
+});
 vi.mock('./parse.js', () => ({FLOWDOC_LEXICAL_VERSION: '0.54.0'}));
 
 import {exportFlowdoc} from './export-service.js';
@@ -183,12 +197,51 @@ describe('repeatable-read and bounded decryption', () => {
     expect(deps.readAsset).not.toHaveBeenCalled();
   });
 
+  it('rejects serialized history over maxHistoryBytes after an in-limit metadata preflight', async () => {
+    const deps = mockExportDeps({historyVersions: 2});
+    const error = await expectCode(
+      exportWith(deps, 'archive', true, {maxHistoryBytes: 1}),
+      'HistoryTooLarge',
+    );
+    expect(error.status).toBe(413);
+    expect(deps.listVersionStates).toHaveBeenCalledTimes(1);
+    expect(deps.readAsset).not.toHaveBeenCalled();
+  });
+
   it('degrades no-history archives with a warning instead of a history file', async () => {
     const deps = mockExportDeps({latestVersion: null, storedState: makeStoredState()});
     const result = await exportWith(deps, 'archive', true);
     expect(result.manifest.history.included).toBe(false);
     expect(result.manifest.warnings).toContain('no history versions available');
     expect(deps.listVersionStates).not.toHaveBeenCalled();
+  });
+});
+
+describe('post-build export limit', () => {
+  it('rejects a built ZIP over maxExportBytes after the preflight passes', async () => {
+    const deps = mockExportDeps();
+    exportMocks.finalZipPadding = 64 * 1024;
+    const error = await expectCode(
+      exportWith(deps, 'archive', false, {
+        // Far above the metadata estimate, but below the padded builder result.
+        maxExportBytes: 32 * 1024,
+      }),
+      'PayloadTooLarge',
+    );
+
+    expect(error.status).toBe(413);
+    expect(error.message).toContain('FLOWDOC_EXPORT_MAX_BYTES');
+    // Both asset decrypts and the real builder ran before the final size check.
+    expect(deps.readAsset).toHaveBeenCalledTimes(2);
+    expect(exportMocks.query).toHaveBeenLastCalledWith('COMMIT');
+    expect(exportMocks.recordFlowdocTransfer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'failure',
+        errorCode: 'PayloadTooLarge',
+        archiveSha256: null,
+        byteSize: null,
+      }),
+    );
   });
 });
 
@@ -207,10 +260,36 @@ describe('integrity, location, audit, and filenames', () => {
     );
   });
 
-  it('returns DocumentMoved and audits failure when the location changes', async () => {
+  it('returns DocumentMoved and audits failure when the document is deleted', async () => {
     const deps = mockExportDeps({movedDocument: null});
     const error = await expectCode(exportWith(deps), 'DocumentMoved');
     expect(error.status).toBe(409);
+    expect(exportMocks.recordFlowdocTransfer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'failure',
+        errorCode: 'DocumentMoved',
+        archiveSha256: null,
+        byteSize: null,
+      }),
+    );
+  });
+
+  it('returns DocumentMoved and audits failure on a concurrent bucket/key move', async () => {
+    const deps = mockExportDeps({
+      movedDocument: {
+        id: documentId,
+        bucket: 'other-bucket',
+        key: 'new-location/document',
+        address: 'other-bucket/new-location/document',
+        title: 'My MSA',
+        createdAt: '2026-12-05T00:00:00.000Z',
+        updatedAt: '2026-12-05T01:00:00.000Z',
+      },
+    });
+    const error = await expectCode(exportWith(deps), 'DocumentMoved');
+    expect(error.status).toBe(409);
+    expect(exportMocks.getDocument).toHaveBeenCalledTimes(2);
+    expect(exportMocks.getDocument).toHaveBeenLastCalledWith(documentId);
     expect(exportMocks.recordFlowdocTransfer).toHaveBeenCalledWith(
       expect.objectContaining({
         status: 'failure',

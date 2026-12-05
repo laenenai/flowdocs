@@ -109,6 +109,7 @@ export const exportMocks = {
   getAsset: vi.fn(),
   readAsset: vi.fn(),
   recordFlowdocTransfer: vi.fn(),
+  finalZipPadding: 0,
 };
 
 export type MockExportDepsOptions = {
@@ -145,8 +146,11 @@ function historyFixture(
 }
 
 export function mockExportDeps(options: MockExportDepsOptions = {}) {
+  exportMocks.finalZipPadding = 0;
   for (const mock of Object.values(exportMocks)) {
-    mock.mockReset();
+    if (typeof mock === 'function') {
+      mock.mockReset();
+    }
   }
 
   const latestVersion =

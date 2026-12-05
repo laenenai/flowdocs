@@ -372,7 +372,7 @@ describe('getLatestVersion', () => {
 });
 
 describe('listVersionStates', () => {
-  it('lists up to limit versions oldest first with decrypted states', async () => {
+  it('selects the latest N versions and returns them oldest first with decrypted states', async () => {
     mocks.query.mockResolvedValueOnce({
       rows: [
         versionRow(),
