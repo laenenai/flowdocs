@@ -128,7 +128,7 @@ function readImportRequestMetadata(req: Request): ImportRequestMetadata {
       ? idempotencyHeader
       : undefined;
   if (idempotencyHeader !== undefined && idempotencyKey === undefined) {
-    throw invalidMultipart('Invalid Idempotency-Key header');
+    throw new FlowdocError(400, 'InvalidKey', 'Invalid Idempotency-Key header');
   }
   const requestHeader = req.headers['x-request-id'];
   return {
@@ -393,6 +393,8 @@ function flowdocErrorHandler(
         'LIMIT_FIELD_COUNT',
         'LIMIT_FIELD_KEY',
         'LIMIT_FIELD_VALUE',
+        'MISSING_FIELD_NAME',
+        'INVALID_FIELD_NAME',
       ].includes(error.code)
     ) {
       res.status(400).json({
@@ -407,7 +409,13 @@ function flowdocErrorHandler(
   }
   if (error instanceof HttpError) {
     res.status(error.status).json({
-      code: error.code ?? (error.status >= 500 ? 'InternalError' : 'BadRequest'),
+      code:
+        error.code ??
+        (error.status === 403
+          ? 'AccessDenied'
+          : error.status >= 500
+            ? 'InternalError'
+            : 'BadRequest'),
       error: error.message,
     });
     return;
@@ -438,7 +446,7 @@ export function mountFlowdocRoutes(
   const authorizeExport = asyncRoute(async (req, res, next) => {
     const id = req.params.id;
     if (typeof id !== 'string' || !UUID_RE.test(id)) {
-      throw new HttpError(400, 'Invalid document id', 'NoSuchKey');
+      throw new HttpError(400, 'Invalid document id', 'InvalidKey');
     }
     const profile = readProfile(req.query.profile);
     const includeHistory = readBoolean(

@@ -7,6 +7,7 @@ import {env} from './env.js';
 import {FlowdocError} from './flowdoc/errors.js';
 import type {FlowdocManifest} from './flowdoc/types.js';
 import {mountFlowdocRoutes} from './flowdoc-routes.js';
+import {HttpError} from './types.js';
 
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
 const ACTOR = {color: '#2563eb', id: 'u1', name: 'Ada'};
@@ -308,7 +309,7 @@ describe('FlowDoc HTTP routes', () => {
   it('lets a read-only actor export content but not archive', async () => {
     mocks.requireDocumentAccess.mockImplementation(async (_req, _id, capability) => {
       if (capability === 'owner') {
-        throw new FlowdocError(403, 'AccessDenied', 'Owner access is required');
+        throw new HttpError(403, 'Insufficient permissions');
       }
       return ownerScope();
     });
@@ -321,6 +322,30 @@ describe('FlowDoc HTTP routes', () => {
     const allowed = await fetch(`${testServer.baseUrl}${exportPath()}`);
     expect(allowed.status).toBe(200);
     expect(mocks.exportFlowdoc).toHaveBeenCalledOnce();
+  });
+
+  it('preserves coded 403 and 404 authorization errors', async () => {
+    const errors = [
+      new HttpError(403, 'Explicit denial', 'CustomForbidden'),
+      new HttpError(404, 'Explicit absence', 'CustomMissing'),
+    ];
+    for (const error of errors) {
+      mocks.requireDocumentAccess.mockRejectedValueOnce(error);
+      const response = await fetch(`${testServer.baseUrl}${exportPath()}`);
+      expect(response.status).toBe(error.status);
+      expect((await response.json()).code).toBe(error.code);
+    }
+    expect(mocks.exportFlowdoc).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 InvalidKey for a malformed export document ID', async () => {
+    const response = await fetch(
+      `${testServer.baseUrl}/api/documents/not-a-uuid/export?profile=content`,
+    );
+    expect(response.status).toBe(400);
+    expect((await response.json()).code).toBe('InvalidKey');
+    expect(mocks.requireDocumentAccess).not.toHaveBeenCalled();
+    expect(mocks.exportFlowdoc).not.toHaveBeenCalled();
   });
 
   it('returns 400 for content + includeHistory before calling the service', async () => {
@@ -461,7 +486,8 @@ describe('FlowDoc HTTP routes', () => {
         'idempotency-key': idempotencyKey,
       });
       expect(response.status).toBe(400);
-      expect((await response.json()).code).toBe('InvalidMultipart');
+      const body = await response.json();
+      expect(body).toEqual({code: 'InvalidKey', error: 'Invalid Idempotency-Key header'});
       expect(mocks.query).not.toHaveBeenCalled();
       expect(mocks.importFlowdoc).not.toHaveBeenCalled();
     },
@@ -559,6 +585,21 @@ describe('FlowDoc HTTP routes', () => {
     const unexpectedResponse = await postImport(testServer.baseUrl, unexpected);
     expect(unexpectedResponse.status).toBe(400);
     expect((await unexpectedResponse.json()).code).toBe('InvalidMultipart');
+    expect(mocks.importFlowdoc).not.toHaveBeenCalled();
+  });
+
+  it('maps a missing multipart field name to InvalidMultipart', async () => {
+    const boundary = 'flowdoc-test-boundary';
+    const body = Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; filename="doc.flowdoc"\r\nContent-Type: application/zip\r\n\r\nPK\r\n--${boundary}--\r\n`,
+    );
+    const response = await rawImport(
+      testServer.baseUrl,
+      body,
+      `multipart/form-data; boundary=${boundary}`,
+    );
+    expect(response.status).toBe(400);
+    expect(response.body.code).toBe('InvalidMultipart');
     expect(mocks.importFlowdoc).not.toHaveBeenCalled();
   });
 
