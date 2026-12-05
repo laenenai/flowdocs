@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -59,16 +60,17 @@ describeDb('migration runner', () => {
         '0002_buckets_keys_expand.sql',
         '0003_buckets_keys_constraints.sql',
         '0004_flowdoc_transfers.sql',
+        '0006_flowdoc_audit_created_idx.sql',
       ]);
 
       const status = await getMigrationStatus(options(harness));
       expect(status.pending).toEqual([]);
       expect(status.drifted).toEqual([]);
-      expect(status.applied).toHaveLength(4);
+      expect(status.applied).toHaveLength(5);
 
       const second = await runMigrations(options(harness));
       expect(second.applied).toEqual([]);
-      expect(second.alreadyApplied).toHaveLength(4);
+      expect(second.alreadyApplied).toHaveLength(5);
     } finally {
       await dropSchema(harness);
     }
@@ -107,9 +109,10 @@ describeDb('migration runner', () => {
         '0002_buckets_keys_expand.sql',
         '0003_buckets_keys_constraints.sql',
         '0004_flowdoc_transfers.sql',
+        '0006_flowdoc_audit_created_idx.sql',
       ]);
       const status = await getMigrationStatus(options(harness));
-      expect(status.applied).toHaveLength(4);
+      expect(status.applied).toHaveLength(5);
     } finally {
       await dropSchema(harness);
     }
@@ -167,6 +170,7 @@ describeDb('migration runner', () => {
       await runMigrations(options(harness));
       const result = await rollbackMigration(2, options(harness));
       expect(result.reverted).toEqual([
+        '0006_flowdoc_audit_created_idx.sql',
         '0004_flowdoc_transfers.sql',
         '0003_buckets_keys_constraints.sql',
         '0002_buckets_keys_expand.sql',
@@ -176,6 +180,7 @@ describeDb('migration runner', () => {
         '0002_buckets_keys_expand.sql',
         '0003_buckets_keys_constraints.sql',
         '0004_flowdoc_transfers.sql',
+        '0006_flowdoc_audit_created_idx.sql',
       ]);
     } finally {
       await dropSchema(harness);
@@ -226,6 +231,26 @@ describeDb('migration runner', () => {
     } finally {
       await dropSchema(harness);
     }
+  });
+});
+
+describe('audit retention cutoff migration', () => {
+  const up = readFileSync(
+    path.join(MIGRATIONS_DIR, '0006_flowdoc_audit_created_idx.sql'),
+    'utf8',
+  );
+  const down = readFileSync(
+    path.join(MIGRATIONS_DIR, '0006_flowdoc_audit_created_idx.down.sql'),
+    'utf8',
+  );
+
+  it('creates an idempotent index led by the retention cutoff', () => {
+    expect(up).toContain('CREATE INDEX IF NOT EXISTS flowdoc_transfers_created_at_idx');
+    expect(up).toContain('ON flowdoc_transfers (created_at)');
+  });
+
+  it('drops the index idempotently on rollback', () => {
+    expect(down).toContain('DROP INDEX IF EXISTS flowdoc_transfers_created_at_idx');
   });
 });
 

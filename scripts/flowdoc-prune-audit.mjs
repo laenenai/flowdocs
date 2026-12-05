@@ -23,6 +23,21 @@ if (!/^\d+$/.test(rawDays) || !Number.isSafeInteger(Number(rawDays)) || Number(r
 }
 
 const dryRun = args.includes('--dry-run');
+
+function formatError(error) {
+  if (!(error instanceof Error)) {
+    return String(error);
+  }
+  const code = 'code' in error && error.code !== undefined
+    ? ` code=${String(error.code)}`
+    : '';
+  const message = `${error.message.trim() || error.name}${code}`;
+  const causes = 'errors' in error && Array.isArray(error.errors)
+    ? error.errors.map((cause) => formatError(cause)).filter(Boolean)
+    : [];
+  return causes.length > 0 ? `${message}; causes: ${causes.join('; ')}` : message;
+}
+
 let pool;
 let unregister;
 try {
@@ -43,7 +58,7 @@ try {
   );
 } catch (error) {
   console.error(
-    `FlowDoc audit pruning failed: ${error instanceof Error ? error.message : String(error)}`,
+    `FlowDoc audit pruning failed: ${formatError(error)}`,
   );
   process.exitCode = 1;
 } finally {
@@ -51,7 +66,7 @@ try {
     await pool?.end();
   } catch (error) {
     console.error(
-      `FlowDoc audit database shutdown failed: ${error instanceof Error ? error.message : String(error)}`,
+      `FlowDoc audit database shutdown failed: ${formatError(error)}`,
     );
     process.exitCode = 1;
   }

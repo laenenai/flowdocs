@@ -51,7 +51,10 @@ function validateTarget() {
     url.protocol === 'http:' || url.protocol === 'https:',
     'COLLAB_API_URL must use http or https',
   );
-  const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+  const local =
+    url.hostname === 'localhost' ||
+    url.hostname === '127.0.0.1' ||
+    url.hostname === '[::1]';
   assert(
     local || process.env.FLOWDOC_SMOKE_ALLOW_REMOTE === '1',
     'Refusing destructive FlowDoc smoke checks against a non-local URL; set FLOWDOC_SMOKE_ALLOW_REMOTE=1 only for a disposable remote environment',

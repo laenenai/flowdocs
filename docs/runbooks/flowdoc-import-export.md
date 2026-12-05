@@ -219,26 +219,33 @@ source revision, archive SHA-256, byte size, warnings, request id, and timestamp
 
 The approved default audit retention is **365 days**. The pruning job deletes
 only expired `flowdoc_transfers` rows in batches of 1,000; it never deletes
-`flowdoc_imports` rows and performs no runtime DDL. First run the dry-run to
-count candidates without deleting:
+`flowdoc_imports` rows and performs no runtime DDL. `DATABASE_URL` must be
+exported in the shell; this standalone script does not load `.env`:
 
 ```bash
-DATABASE_URL='postgres://…' FLOWDOC_AUDIT_RETENTION_DAYS=365 \
-  node scripts/flowdoc-prune-audit.mjs --dry-run
+export DATABASE_URL='postgres://…'
+```
+
+First run the dry-run to count candidates without deleting:
+
+```bash
+FLOWDOC_AUDIT_RETENTION_DAYS=365 node scripts/flowdoc-prune-audit.mjs --dry-run
 ```
 
 After reviewing that count and confirming no incident requires the evidence,
 run the authorized deletion:
 
 ```bash
-DATABASE_URL='postgres://…' FLOWDOC_AUDIT_RETENTION_DAYS=365 \
-  node scripts/flowdoc-prune-audit.mjs
+FLOWDOC_AUDIT_RETENTION_DAYS=365 node scripts/flowdoc-prune-audit.mjs
 ```
 
 Schedule the real command **daily during the database's off-peak window** using
 the platform's existing authorized job runner, with overlap prevention and its
 normal failure notification. No scheduler is installed by this repository. The
-script exits non-zero on database errors. Keep audit access restricted, review
+script exits non-zero on database errors. Migration 0006 indexes the
+`flowdoc_transfers.created_at` cutoff, but the first large backlog prune may
+still be slow and IO-heavy even with the index: review the dry-run, run it
+off-peak, and monitor database IO. Keep audit access restricted, review
 dry-run/deleted counts, and never run pruning during an incident.
 
 **D6 TODO — alert destination unconfigured:** before production, the service
