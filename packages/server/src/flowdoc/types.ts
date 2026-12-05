@@ -94,8 +94,6 @@ export type FlowdocManifest = {
   checksumAlgorithm: 'sha256';
   checksums: Record<string, string>;
   warnings: string[];
-  /** Set when the export omitted older history versions to meet the cap. */
-  historyTruncated?: boolean;
 };
 
 export type FlowdocCommentAuthor = FlowdocActor;
