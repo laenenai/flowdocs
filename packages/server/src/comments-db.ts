@@ -7,6 +7,7 @@ import type {
   CreateCommentReplyInput,
   CreateCommentThreadInput,
 } from './comments-types.js';
+import type {FlowdocCommentThread} from './flowdoc/types.js';
 
 type CommentReplyJson = {
   id: string;
@@ -234,4 +235,74 @@ export async function deleteCommentThread(
     [documentId, threadId],
   );
   return result.rowCount === 1;
+}
+
+/**
+ * Persist an imported FlowDoc comment set in one transaction. The threads
+ * come from a validated archive and carry their original timestamps,
+ * resolved state, and anchors, so `createCommentThread` — which stamps
+ * `now()` and defaults `resolved` — cannot be used. Every statement is
+ * parameterized; a duplicate id or any bad row rolls back the whole set.
+ * Threads and replies are inserted in array order.
+ */
+export async function insertImportedCommentThreads(
+  documentId: string,
+  threads: FlowdocCommentThread[],
+): Promise<void> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    for (const thread of threads) {
+      const anchor = thread.anchor;
+      const isImage = anchor.kind === 'image';
+      await client.query(
+        `INSERT INTO comment_threads
+           (id, document_id, quote, body, author_id, author_name, author_color,
+            anchor_kind, asset_id, asset_x, asset_y, resolved,
+            created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+        [
+          thread.id,
+          documentId,
+          thread.quote,
+          thread.body,
+          thread.author.id,
+          thread.author.name,
+          thread.author.color ?? null,
+          isImage ? 'image' : 'text',
+          isImage ? anchor.assetId : null,
+          isImage ? anchor.x : null,
+          isImage ? anchor.y : null,
+          thread.resolved,
+          new Date(thread.createdAt),
+          new Date(thread.updatedAt),
+        ],
+      );
+    }
+    for (const thread of threads) {
+      for (const reply of thread.replies) {
+        await client.query(
+          `INSERT INTO comment_replies
+             (id, thread_id, body, author_id, author_name, author_color,
+              created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [
+            reply.id,
+            thread.id,
+            reply.body,
+            reply.author.id,
+            reply.author.name,
+            reply.author.color ?? null,
+            new Date(reply.createdAt),
+          ],
+        );
+      }
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }

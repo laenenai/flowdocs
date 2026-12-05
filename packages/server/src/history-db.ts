@@ -108,13 +108,17 @@ async function decryptState(
   }
 }
 
-export async function insertVersion(
+export async function insertVersionAt(
   documentId: string,
   actor: Actor,
   actors: Actor[],
   summary: string,
   state: Uint8Array,
+  createdAt: Date,
 ): Promise<void> {
+  if (!(createdAt instanceof Date) || Number.isNaN(createdAt.getTime())) {
+    throw new Error('createdAt must be a valid Date');
+  }
   let dek: Buffer;
   try {
     ({dek} = await getDocumentKey(documentId));
@@ -134,12 +138,13 @@ export async function insertVersion(
   );
 
   // A pending history flush can race a document delete. The WHERE EXISTS
-  // makes that write a no-op instead of a foreign-key error.
+  // makes that write a no-op instead of a foreign-key error. The explicit
+  // created_at keeps imported history anchored to its original time.
   await pool.query(
     `INSERT INTO document_versions
        (document_id, actor_id, actor_name, actor_color, actors, summary,
-        state, encryption, state_nonce, state_tag)
-     SELECT $1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10
+        state, encryption, state_nonce, state_tag, created_at)
+     SELECT $1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11
       WHERE EXISTS (SELECT 1 FROM documents WHERE id = $1)`,
     [
       documentId,
@@ -152,8 +157,19 @@ export async function insertVersion(
       ENCRYPTION_SCHEME,
       blob.nonce,
       blob.tag,
+      createdAt,
     ],
   );
+}
+
+export async function insertVersion(
+  documentId: string,
+  actor: Actor,
+  actors: Actor[],
+  summary: string,
+  state: Uint8Array,
+): Promise<void> {
+  await insertVersionAt(documentId, actor, actors, summary, state, new Date());
 }
 
 export async function listVersions(
@@ -193,9 +209,57 @@ export async function getVersion(
   return {...toSummary(row), state: await decryptState(documentId, row)};
 }
 
-export async function getLatestVersionState(
+export type VersionStateEntry = {
+  id: number;
+  actor: Actor;
+  actors: Actor[];
+  summary: string;
+  createdAt: string;
+  state: Buffer;
+};
+
+/**
+ * All versions of a document up to `limit`, oldest first, with decrypted
+ * states. The export flow walks history in creation order so the archive
+ * replays the document's actual chronology.
+ */
+export async function listVersionStates(
   documentId: string,
-): Promise<Buffer | null> {
+  limit: number,
+): Promise<VersionStateEntry[]> {
+  if (!Number.isInteger(limit) || limit <= 0) {
+    throw new Error('limit must be a positive integer');
+  }
+  const result = await pool.query<VersionStateRow>(
+    `SELECT v.id, v.document_id, v.actor_id, v.actor_name, v.actor_color,
+            v.actors, v.summary, v.created_at, v.state, v.encryption,
+            v.state_nonce, v.state_tag,
+            k.wrapped_dek, k.key_version, k.provider
+       FROM document_versions v
+       LEFT JOIN document_keys k ON k.document_id = v.document_id
+      WHERE v.document_id = $1
+      ORDER BY v.created_at ASC, v.id ASC
+      LIMIT $2`,
+    [documentId, limit],
+  );
+  const versions: VersionStateEntry[] = [];
+  for (const row of result.rows) {
+    const summary = toSummary(row);
+    versions.push({
+      id: summary.id,
+      actor: summary.actor,
+      actors: summary.actors,
+      summary: summary.summary,
+      createdAt: summary.createdAt,
+      state: await decryptState(documentId, row),
+    });
+  }
+  return versions;
+}
+
+export async function getLatestVersion(
+  documentId: string,
+): Promise<{id: number; state: Buffer} | null> {
   const result = await pool.query<VersionStateRow>(
     `SELECT v.id, v.document_id, v.actor_id, v.actor_name, v.actor_color,
             v.actors, v.summary, v.created_at, v.state, v.encryption,
@@ -209,5 +273,14 @@ export async function getLatestVersionState(
     [documentId],
   );
   const row = result.rows[0];
-  return row === undefined ? null : decryptState(documentId, row);
+  return row === undefined
+    ? null
+    : {id: Number(row.id), state: await decryptState(documentId, row)};
+}
+
+export async function getLatestVersionState(
+  documentId: string,
+): Promise<Buffer | null> {
+  const latest = await getLatestVersion(documentId);
+  return latest?.state ?? null;
 }

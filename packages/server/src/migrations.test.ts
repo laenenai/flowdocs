@@ -58,16 +58,17 @@ describeDb('migration runner', () => {
         '0001_baseline.sql',
         '0002_buckets_keys_expand.sql',
         '0003_buckets_keys_constraints.sql',
+        '0004_flowdoc_transfers.sql',
       ]);
 
       const status = await getMigrationStatus(options(harness));
       expect(status.pending).toEqual([]);
       expect(status.drifted).toEqual([]);
-      expect(status.applied).toHaveLength(3);
+      expect(status.applied).toHaveLength(4);
 
       const second = await runMigrations(options(harness));
       expect(second.applied).toEqual([]);
-      expect(second.alreadyApplied).toHaveLength(3);
+      expect(second.alreadyApplied).toHaveLength(4);
     } finally {
       await dropSchema(harness);
     }
@@ -105,9 +106,10 @@ describeDb('migration runner', () => {
         '0001_baseline.sql',
         '0002_buckets_keys_expand.sql',
         '0003_buckets_keys_constraints.sql',
+        '0004_flowdoc_transfers.sql',
       ]);
       const status = await getMigrationStatus(options(harness));
-      expect(status.applied).toHaveLength(3);
+      expect(status.applied).toHaveLength(4);
     } finally {
       await dropSchema(harness);
     }
@@ -165,6 +167,7 @@ describeDb('migration runner', () => {
       await runMigrations(options(harness));
       const result = await rollbackMigration(2, options(harness));
       expect(result.reverted).toEqual([
+        '0004_flowdoc_transfers.sql',
         '0003_buckets_keys_constraints.sql',
         '0002_buckets_keys_expand.sql',
       ]);
@@ -172,6 +175,7 @@ describeDb('migration runner', () => {
       expect(status.pending).toEqual([
         '0002_buckets_keys_expand.sql',
         '0003_buckets_keys_constraints.sql',
+        '0004_flowdoc_transfers.sql',
       ]);
     } finally {
       await dropSchema(harness);
