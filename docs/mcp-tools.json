@@ -51,6 +51,48 @@
       }
     },
     {
+      "name": "export_flowdoc",
+      "description": "Export a document as a .flowdoc archive — a ZIP containing the document's Lexical state and its image assets — and write it to a local file. The content profile omits comments and history (templates and interchange); the archive profile includes comments and optional history (backups). Provide outputPath (its parent directory must exist) or the tool writes a private temp file and returns its path. Archives are plaintext: handle the exported file like any sensitive document. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Document id, as returned by list_documents or create_document."
+          },
+          "profile": {
+            "default": "archive",
+            "description": "Export profile. archive (default) includes comments and optional history; content omits them.",
+            "type": "string",
+            "enum": [
+              "content",
+              "archive"
+            ]
+          },
+          "includeHistory": {
+            "default": false,
+            "description": "Include history versions in the archive (archive profile only).",
+            "type": "boolean"
+          },
+          "outputPath": {
+            "description": "Destination file path; its parent directory must exist. Omit to write a private temp file and return the path.",
+            "type": "string",
+            "minLength": 1
+          },
+          "overwrite": {
+            "default": false,
+            "description": "Atomically replace an existing regular file at outputPath. Default false fails instead of overwriting.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "documentId"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
       "name": "get_document",
       "description": "Fetch a document's metadata (title and timestamps) by id. Returns a human-readable summary plus the raw JSON. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {
@@ -88,6 +130,54 @@
         "required": [
           "documentId",
           "language"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "import_flowdoc",
+      "description": "Import a local .flowdoc archive — a ZIP containing a Lexical state and image assets — as a new document. Archives exported with the content profile carry no comments or history; archive exports include comments and optional history. Document, asset, and comment ids are remapped on import and block ids are preserved. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filePath": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Path to the local .flowdoc file to import."
+          },
+          "bucket": {
+            "description": "Bucket to import into. Defaults to COLLAB_BUCKET; if neither is provided the import fails before any request.",
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 63
+          },
+          "key": {
+            "description": "Destination key inside the token prefix. Omit to let the server allocate one.",
+            "type": "string",
+            "minLength": 1
+          },
+          "title": {
+            "description": "Optional title override for the new document.",
+            "type": "string",
+            "minLength": 1
+          },
+          "idempotencyKey": {
+            "description": "Optional Idempotency-Key (1-128 characters). Reuse the same value when retrying the same archive to the same destination so a retry returns the same document instead of creating a duplicate; omit it for a non-idempotent import.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "mode": {
+            "default": "new",
+            "description": "Import mode; v1 supports \"new\" only.",
+            "type": "string",
+            "enum": [
+              "new"
+            ]
+          }
+        },
+        "required": [
+          "filePath"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       }

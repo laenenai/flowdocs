@@ -80,6 +80,59 @@ export type TranslationSnapshot = {
   provider: string;
 };
 
+export type FlowdocProfile = 'content' | 'archive';
+
+export type FlowdocExportOptions = {
+  profile?: FlowdocProfile;
+  includeHistory?: boolean;
+};
+
+export type FlowdocExportResult = {
+  bytes: Uint8Array;
+  filename: string;
+  profile: string;
+  revision: number | null;
+};
+
+/**
+ * The manifest summary shared by the import response and the local export
+ * summary: counts only, never document or comment bodies.
+ */
+export type FlowdocManifestSummary = {
+  formatVersion: number;
+  profile: string;
+  sourceDocumentId: string;
+  sourceRevision: number | null;
+  comments: number;
+  historyVersions: number;
+  assets: number;
+};
+
+export type FlowdocImportResult = {
+  document: DocumentSummary;
+  manifest: FlowdocManifestSummary;
+  warnings: string[];
+};
+
+export type FlowdocImportInput = {
+  /**
+   * The archive bytes. Must be backed by a plain ArrayBuffer because the
+   * upload wraps them in a `Blob`.
+   */
+  bytes: Uint8Array<ArrayBuffer>;
+  bucket?: string;
+  key?: string;
+  title?: string;
+  mode?: 'new' | 'replace' | 'merge';
+  /**
+   * Optional `Idempotency-Key` for the import. The caller supplies and
+   * reuses it when retrying the same archive to the same destination so a
+   * retry returns the same document; no key is generated implicitly, and
+   * absence means the attempt is non-idempotent.
+   */
+  idempotencyKey?: string;
+};
+
 export type CollabApiClientOptions = {
   baseUrl?: string;
   token?: string;
@@ -363,48 +416,123 @@ export class CollabApiClient {
     return data.translation;
   }
 
+  /**
+   * Download a document as a `.flowdoc` ZIP archive. Profile and revision
+   * come from the FlowDoc response headers, the filename from
+   * Content-Disposition (with a `document.flowdoc` fallback).
+   */
+  async exportFlowdoc(
+    documentId: string,
+    options: FlowdocExportOptions = {},
+  ): Promise<FlowdocExportResult> {
+    const parameters = new URLSearchParams();
+    if (options.profile !== undefined) {
+      parameters.set('profile', options.profile);
+    }
+    if (options.includeHistory !== undefined) {
+      parameters.set('includeHistory', String(options.includeHistory));
+    }
+    const query = parameters.size > 0 ? `?${parameters.toString()}` : '';
+
+    const response = await this.requestRaw(
+      'GET',
+      `${documentPath(documentId)}/export${query}`,
+      { headers: { Accept: 'application/zip' } },
+    );
+
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const profileHeader = response.headers.get('x-flowdoc-profile')?.trim();
+    const revisionHeader =
+      response.headers.get('x-flowdoc-revision')?.trim() ?? '';
+    const parsedRevision =
+      revisionHeader === '' ? null : Number.parseInt(revisionHeader, 10);
+    const filename =
+      parseContentDisposition(response.headers.get('content-disposition')) ??
+      'document.flowdoc';
+
+    return {
+      bytes,
+      filename,
+      profile: profileHeader || options.profile || 'archive',
+      revision:
+        parsedRevision !== null && Number.isFinite(parsedRevision)
+          ? parsedRevision
+          : null,
+    };
+  }
+
+  /**
+   * Upload a `.flowdoc` archive as multipart form data, creating a new
+   * document. The bucket routes require a bucket: the explicit argument wins,
+   * then the client's configured `COLLAB_BUCKET`; otherwise the request fails
+   * before it is made.
+   */
+  async importFlowdoc(input: FlowdocImportInput): Promise<FlowdocImportResult> {
+    const requestedBucket = input.bucket?.trim();
+    const bucket =
+      requestedBucket === undefined || requestedBucket === ''
+        ? this.configuredBucket
+        : requestedBucket;
+    if (bucket === undefined) {
+      throw new CollabApiError(
+        'FlowDoc import requires a bucket: pass bucket to this tool or set COLLAB_BUCKET.',
+      );
+    }
+
+    const form = new FormData();
+    form.set(
+      'file',
+      new Blob([input.bytes], { type: 'application/zip' }),
+      'document.flowdoc',
+    );
+    if (input.key !== undefined && input.key !== '') {
+      form.set('key', input.key);
+    }
+    if (input.title !== undefined && input.title !== '') {
+      form.set('title', input.title);
+    }
+    form.set('mode', input.mode ?? 'new');
+
+    const headers: Record<string, string> = {};
+    if (input.idempotencyKey !== undefined && input.idempotencyKey !== '') {
+      headers['Idempotency-Key'] = input.idempotencyKey;
+    }
+
+    const importPath = `/api/buckets/${encodeURIComponent(bucket)}/documents/import`;
+    const response = await this.requestForm(importPath, form, headers);
+    const rawBody = await response.text();
+    if (rawBody.trim() === '') {
+      throw new CollabApiError(
+        `Collab API returned an empty body for POST ${importPath}.`,
+        { status: response.status, body: rawBody },
+      );
+    }
+
+    try {
+      return JSON.parse(rawBody) as FlowdocImportResult;
+    } catch {
+      throw new CollabApiError(
+        `Collab API returned invalid JSON for POST ${importPath}: ${truncate(rawBody)}`,
+        { status: response.status, body: rawBody },
+      );
+    }
+  }
+
   private async request<T>(
     method: string,
     path: string,
     body?: unknown,
   ): Promise<T> {
-    const headers: Record<string, string> = { Accept: 'application/json' };
+    const headers: Record<string, string> = {};
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
-    if (this.token) {
-      headers.Authorization = `Bearer ${this.token}`;
-    }
-    headers['X-Actor-Id'] = this.actor.id;
-    headers['X-Actor-Name'] = this.actor.name;
-    headers['X-Actor-Color'] = this.actor.color;
-
-    let response: Response;
-    try {
-      response = await fetch(`${this.baseUrl}${path}`, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (error) {
-      const cause = error instanceof Error ? error.message : String(error);
-      throw new CollabApiError(
-        `Could not reach the Collab API at ${this.baseUrl} while calling ${method} ${path}: ${cause}. Is the API server running?`,
-      );
-    }
+    const response = await this.requestRaw(method, path, {
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
 
     const rawBody = await response.text();
-
-    if (!response.ok) {
-      const statusText = response.statusText
-        ? ` ${response.statusText}`
-        : '';
-      throw new CollabApiError(
-        `Collab API request failed: ${method} ${path} returned HTTP ${response.status}${statusText}. ${describeBody(rawBody)}`,
-        { status: response.status, body: rawBody },
-      );
-    }
 
     if (response.status === 204 || rawBody.trim() === '') {
       return undefined as T;
@@ -419,10 +547,116 @@ export class CollabApiClient {
       );
     }
   }
+
+  /**
+   * Perform a request with the same base URL, bearer token, actor headers,
+   * timeout, and non-2xx error description as `request`, but return the raw
+   * `Response` so binary downloads and multipart uploads read the body
+   * themselves.
+   */
+  private async requestRaw(
+    method: string,
+    path: string,
+    init: { headers?: Record<string, string>; body?: BodyInit } = {},
+  ): Promise<Response> {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      ...init.headers,
+    };
+    if (this.token) {
+      headers.Authorization = `Bearer ${this.token}`;
+    }
+    headers['X-Actor-Id'] = this.actor.id;
+    headers['X-Actor-Name'] = this.actor.name;
+    headers['X-Actor-Color'] = this.actor.color;
+
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}${path}`, {
+        method,
+        headers,
+        body: init.body,
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch (error) {
+      const cause = error instanceof Error ? error.message : String(error);
+      throw new CollabApiError(
+        `Could not reach the Collab API at ${this.baseUrl} while calling ${method} ${path}: ${cause}. Is the API server running?`,
+      );
+    }
+
+    if (!response.ok) {
+      const rawBody = await response.text();
+      const statusText = response.statusText
+        ? ` ${response.statusText}`
+        : '';
+      throw new CollabApiError(
+        `Collab API request failed: ${method} ${path} returned HTTP ${response.status}${statusText}. ${describeBody(rawBody)}`,
+        { status: response.status, body: rawBody },
+      );
+    }
+
+    return response;
+  }
+
+  /**
+   * POST a `FormData` without a JSON Content-Type so the runtime supplies the
+   * multipart boundary itself; the body is never JSON-stringified. Extra
+   * headers (e.g. `Idempotency-Key`) ride along unchanged.
+   */
+  private async requestForm(
+    path: string,
+    form: FormData,
+    headers: Record<string, string> = {},
+  ): Promise<Response> {
+    return this.requestRaw('POST', path, { body: form, headers });
+  }
 }
 
 function documentPath(documentId: string): string {
   return `/api/documents/${encodeURIComponent(documentId)}`;
+}
+
+const FILENAME_STAR_PATTERN = /filename\*\s*=\s*(?:([^']*)'[^']*')?([^";]+)/i;
+const FILENAME_PATTERN = /filename\s*=\s*(?:"([^"]*)"|([^";]+))/i;
+
+/**
+ * Extract a safe archive filename from a Content-Disposition header,
+ * preferring the RFC 5987 `filename*` value over the plain `filename`.
+ * Path components and control characters are stripped so the value can never
+ * escape the directory it is written to. Returns null when the header has no
+ * usable filename.
+ */
+export function parseContentDisposition(header: string | null): string | null {
+  if (header === null || header === '') {
+    return null;
+  }
+
+  const star = header.match(FILENAME_STAR_PATTERN)?.[2];
+  if (star !== undefined) {
+    try {
+      const sanitized = sanitizeFilename(decodeURIComponent(star));
+      if (sanitized !== null) {
+        return sanitized;
+      }
+    } catch {
+      // An undecodable filename* falls through to the plain filename.
+    }
+  }
+
+  const plain = header.match(FILENAME_PATTERN);
+  const candidate = plain?.[1] ?? plain?.[2];
+  return candidate === undefined ? null : sanitizeFilename(candidate);
+}
+
+function sanitizeFilename(value: string): string | null {
+  const withoutControls = value.replace(/[\x00-\x1f\x7f]/g, '');
+  const base = withoutControls.split(/[\\/]/).pop() ?? '';
+  const trimmed = base.trim();
+  if (trimmed === '' || trimmed === '.' || trimmed === '..') {
+    return null;
+  }
+  return trimmed;
 }
 
 function describeBody(rawBody: string): string {

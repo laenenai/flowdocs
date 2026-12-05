@@ -1,4 +1,7 @@
 import {spawn} from 'node:child_process';
+import {mkdtemp, rm} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import readline from 'node:readline';
 
 // Translation checks below expect the deterministic mock provider. Start the
@@ -59,6 +62,8 @@ function json(result) {
   return JSON.parse(raw.slice(marker + 'JSON:\n'.length));
 }
 
+let flowdocDir;
+
 try {
   await request(1, 'initialize', {
     protocolVersion: '2024-11-05',
@@ -70,10 +75,10 @@ try {
   );
 
   const tools = await request(2, 'tools/list', {});
-  if (tools.result.tools.length !== 15) {
-    throw new Error(`Expected 15 tools, got ${tools.result.tools.length}`);
+  if (tools.result.tools.length !== 17) {
+    throw new Error(`Expected 17 tools, got ${tools.result.tools.length}`);
   }
-  console.log('tools/list: 15 tools ok');
+  console.log('tools/list: 17 tools ok');
 
   const buckets = await tool(15, 'list_buckets', {});
   if (!text(buckets).includes('default')) {
@@ -190,13 +195,61 @@ try {
   }
   console.log('get_translation: cached snapshot matches translate: ok');
 
-  const cleanup = await fetch(`${API_URL}/api/documents/${documentId}`, {
-    method: 'DELETE',
+  // FlowDoc round trip: export the document to a temp file, then import that
+  // archive back as a new document. The temp directory is 0700 (mkdtemp), the
+  // archive 0600 (written by the tool), and both are deleted after use.
+  flowdocDir = await mkdtemp(path.join(os.tmpdir(), 'mcp-smoke-flowdoc-'));
+  const exportPath = path.join(flowdocDir, 'roundtrip.flowdoc');
+  const exported = await tool(16, 'export_flowdoc', {
+    documentId,
+    outputPath: exportPath,
   });
-  if (!cleanup.ok) {
-    throw new Error(`Cleanup failed: ${cleanup.status}`);
+  const exportSummary = text(exported);
+  if (!exportSummary.includes(`path: ${exportPath}`)) {
+    throw new Error(`export_flowdoc did not name the output: ${exportSummary}`);
+  }
+  if (
+    !exportSummary.includes('sha256: ') ||
+    !exportSummary.includes('assets: ') ||
+    !exportSummary.includes('profile: archive')
+  ) {
+    throw new Error(`export_flowdoc summary was incomplete: ${exportSummary}`);
+  }
+  console.log('export_flowdoc: ok');
+
+  const imported = await tool(17, 'import_flowdoc', {
+    filePath: exportPath,
+    bucket: process.env.COLLAB_BUCKET ?? 'default',
+    key: 'mcp-smoke/roundtrip',
+    title: 'MCP smoke round trip',
+  });
+  const importSummary = text(imported);
+  const importedId = importSummary.match(/id: ([0-9a-f-]{36})/)?.[1];
+  if (!importedId) {
+    throw new Error(`import_flowdoc returned no document id: ${importSummary}`);
+  }
+  if (importedId === documentId) {
+    throw new Error(
+      `import_flowdoc must create a new document, got the same id ${importedId}`,
+    );
+  }
+  if (!importSummary.includes('address: ')) {
+    throw new Error(`import_flowdoc returned no address: ${importSummary}`);
+  }
+  console.log('import_flowdoc:', importedId);
+
+  for (const id of [documentId, importedId]) {
+    const cleanup = await fetch(`${API_URL}/api/documents/${id}`, {
+      method: 'DELETE',
+    });
+    if (!cleanup.ok) {
+      throw new Error(`Cleanup failed for ${id}: ${cleanup.status}`);
+    }
   }
   console.log('cleanup: ok');
 } finally {
+  if (flowdocDir !== undefined) {
+    await rm(flowdocDir, {recursive: true, force: true}).catch(() => {});
+  }
   child.kill();
 }
