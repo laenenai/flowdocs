@@ -1,6 +1,6 @@
 # ADR 0019: Versioned SQL migrations with AUTO_MIGRATE and a CLI
 
-- **Status:** Accepted; implementation in progress
+- **Status:** Accepted
 - **Date:** 2026-12-05
 - **Related:** ADR 0006, ADR 0016, ADR 0020
 

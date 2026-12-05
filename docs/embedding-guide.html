@@ -319,7 +319,7 @@
 <div class="layout">
   <aside>
     <div class="brand"><span class="brand-mark">F</span> FlowDoc</div>
-    <p class="brand-sub">Embedding guide · v0.1</p>
+    <p class="brand-sub">Embedding guide · v0.2</p>
     <nav aria-label="Contents">
       <div class="group">Start</div>
       <a href="#overview">Overview</a>
@@ -328,6 +328,7 @@
       <a href="#quickstart">Quick start</a>
       <div class="group">Server</div>
       <a href="#auth">Authentication &amp; roles</a>
+      <a href="#buckets">Buckets &amp; documents</a>
       <a href="#openbao">OpenBao encryption</a>
       <a href="#s3">S3 / SeaweedFS</a>
       <a href="#database">Database</a>
@@ -370,8 +371,12 @@
           <p>Collaborative rich text with presence, cursors, history, comments, tables, and Markdown import/export.</p>
         </div>
         <div class="card">
-          <h4>Signed access</h4>
-          <p>Document-scoped JWTs with viewer, commenter, editor, and owner roles enforced in REST and over the WebSocket.</p>
+          <h4>Bucket-scoped access</h4>
+          <p>Bucket- and prefix-scoped JWTs with viewer, commenter, editor, and owner roles enforced in REST and over the WebSocket. An optional <code>doc</code> claim narrows a token to one document.</p>
+        </div>
+        <div class="card">
+          <h4>Buckets &amp; prefixes</h4>
+          <p>S3-style <code>bucket/key</code> addresses with prefix listing, delimiter browsing, and server-enforced scope isolation.</p>
         </div>
         <div class="card">
           <h4>Encryption at rest</h4>
@@ -402,7 +407,7 @@
       <div class="flow">
         <div class="flow-row"><b>Browser</b><span>React editor, host anchor components, host API calls, blob URLs.</span></div>
         <div class="flow-row"><b>Your backend</b><span>Session/JWT minting, anchor resolution, authorization, audit.</span></div>
-        <div class="flow-row"><b>Collaboration API</b><span>Document CRUD, history, comments, translations, asset proxy.</span></div>
+        <div class="flow-row"><b>Collaboration API</b><span>Buckets, document CRUD, history, comments, translations, asset proxy.</span></div>
         <div class="flow-row"><b>Hocuspocus</b><span>Yjs WebSocket sync; read-only enforcement for viewers/commenters.</span></div>
         <div class="flow-row"><b>Postgres</b><span>Ciphertext for documents/history, metadata, comments, asset keys.</span></div>
         <div class="flow-row"><b>OpenBao</b><span>Transit KEK wraps per-document and per-asset DEKs.</span></div>
@@ -454,9 +459,11 @@ npm run e2e:infra:up
         <strong>Interactive API reference</strong>
         With the server running, open <a href="http://localhost:3000/docs">http://localhost:3000/docs</a>
         for Swagger UI, or download the OpenAPI 3.1 document from
-        <code>/openapi.json</code>. The source spec is
-        <code>docs/openapi.json</code>. Hocuspocus synchronization is a
-        separate WebSocket protocol and is not described by OpenAPI.
+        <code>/openapi.json</code>. <code>GET /api</code> returns a discovery
+        document with links to the spec, Swagger, MCP reference, and health.
+        The source spec is <code>docs/openapi.json</code>. Hocuspocus
+        synchronization is a separate WebSocket protocol and is not described
+        by OpenAPI.
         The stdio MCP tools have their own generated reference at
         <a href="http://localhost:3000/docs/mcp">/docs/mcp</a> (manifest:
         <code>/mcp-tools.json</code>); it is built from the server's
@@ -494,6 +501,12 @@ npm run e2e:infra:up
         uses the server-side service token, and a successful move closes live
         collaborations so clients reconnect and re-authenticate.
       </p>
+      <p>
+        Listing and creation use the bucket routes described below. The
+        service token is a bucket-administration credential for collection
+        routes and cross-bucket moves; it is not a document-content or
+        Hocuspocus credential.
+      </p>
       <table>
         <thead><tr><th>Capability</th><th>Viewer</th><th>Commenter</th><th>Editor</th><th>Owner</th></tr></thead>
         <tbody>
@@ -518,6 +531,45 @@ AUTH_DISABLE_COLLECTION_ROUTES=false
         <code>AUTH_MODE=dev</code> grants unauthenticated owner access and is
         refused when <code>NODE_ENV=production</code>. It exists only for the
         sandbox.
+      </div>
+    </section>
+
+    <section id="buckets">
+      <h2>Buckets &amp; documents</h2>
+      <p>
+        Every document has a stable id and an S3-style address
+        <code>bucket/key</code>. Buckets are security namespaces; keys are
+        prefix paths with <code>/</code> separators, not real folders. A token
+        scoped to <code>acme</code> and <code>contracts/</code> can only list,
+        create, read, or move documents under that prefix.
+      </p>
+      <table>
+        <thead><tr><th>Method</th><th>Path</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td>GET</td><td><code>/api/buckets</code></td><td>Buckets visible to the token.</td></tr>
+          <tr><td>GET</td><td><code>/api/buckets/:bucket/documents</code></td><td>List with <code>prefix</code>, <code>delimiter</code>, <code>max-keys</code>, and <code>continuation-token</code>.</td></tr>
+          <tr><td>POST</td><td><code>/api/buckets/:bucket/documents</code></td><td>Create <code>{key?, title?}</code>; a missing key is slugged from the title.</td></tr>
+          <tr><td>GET</td><td><code>/api/buckets/:bucket/documents/lookup?key=…</code></td><td>Resolve metadata by address.</td></tr>
+          <tr><td>POST</td><td><code>/api/documents/:id/move</code></td><td>Move or rename; requires <code>owner</code> and a token covering both sides.</td></tr>
+        </tbody>
+      </table>
+      <p>
+        <code>GET/POST /api/documents</code> remain as deprecated single-bucket
+        aliases. Existing installations backfill documents to
+        <code>default/&lt;id&gt;</code>; new deployments should use the bucket
+        routes. A document id outside the token scope returns
+        <code>404</code>, not <code>403</code>, so a token cannot enumerate
+        another bucket. Buckets are provisioned by the host or an
+        administrator; <code>POST /api/buckets</code> and
+        <code>DELETE /api/buckets/:bucket</code> require the service token.
+        The dev sandbox uses <code>default</code>.
+      </p>
+      <div class="callout info">
+        <strong>MCP</strong>
+        The stdio MCP tools are bucket-aware. Set <code>COLLAB_BUCKET</code>
+        to the default bucket (the example uses <code>default</code>);
+        deployments with multiple visible buckets should set it or pass
+        <code>bucket</code> on the tool call.
       </div>
     </section>
 
@@ -624,19 +676,25 @@ ASSET_MAX_PIXELS=40000000
     <section id="database">
       <h2>Database</h2>
       <p>
-        The server creates its schema idempotently at boot. The important
-        tables are:
+        The server applies versioned SQL migrations from
+        <code>migrations/</code>. <code>AUTO_MIGRATE</code> controls whether
+        startup applies pending files; production should run
+        <code>npm run db:migrate</code> as a deploy step. The important tables
+        are:
       </p>
       <table>
         <thead><tr><th>Table</th><th>Purpose</th></tr></thead>
         <tbody>
-          <tr><td><code>documents</code></td><td>Document state ciphertext, nonce, tag, encryption scheme.</td></tr>
+          <tr><td><code>buckets</code></td><td>Bucket names and metadata.</td></tr>
+          <tr><td><code>documents</code></td><td>State ciphertext plus the <code>bucket</code>/<code>key</code> address.</td></tr>
           <tr><td><code>document_keys</code></td><td>Wrapped document DEK, key version, provider.</td></tr>
           <tr><td><code>document_versions</code></td><td>Encrypted history snapshots.</td></tr>
           <tr><td><code>document_assets</code></td><td>Logical image + full encrypted object metadata.</td></tr>
           <tr><td><code>document_asset_variants</code></td><td>Encrypted thumb/medium objects, each with its own DEK.</td></tr>
           <tr><td><code>comment_threads</code></td><td>Thread body, author, text/image anchor, resolved state.</td></tr>
           <tr><td><code>document_translations</code></td><td>Cached read-only translation projection.</td></tr>
+          <tr><td><code>document_moves</code></td><td>Audited source and destination addresses for every move.</td></tr>
+          <tr><td><code>schema_migrations</code></td><td>Applied migration names, checksums, and timestamps.</td></tr>
         </tbody>
       </table>
       <p>Connection:</p>
@@ -646,7 +704,7 @@ ASSET_MAX_PIXELS=40000000
 
     <section id="editor">
       <h2>CollaborativeEditor</h2>
-      <p>Render the editor with a document-scoped access token:</p>
+      <p>Render the editor with a bucket/prefix access token (optionally narrowed with <code>doc</code>):</p>
 <pre><code>import {CollaborativeEditor} from '@lexical-collab/react';
 import '@lexical-collab/react/styles.css';
 
@@ -669,7 +727,7 @@ export function DocumentScreen({documentId, token, user}) {
           <tr><td><code>documentId</code></td><td>Hocuspocus room and API document id.</td></tr>
           <tr><td><code>collabUrl</code></td><td>WebSocket URL of the Hocuspocus server.</td></tr>
           <tr><td><code>user</code></td><td>Presence identity; the server still uses JWT claims for attribution.</td></tr>
-          <tr><td><code>accessToken</code></td><td>Signed document JWT. Required in JWT mode.</td></tr>
+          <tr><td><code>accessToken</code></td><td>Signed bucket/prefix JWT. Add <code>doc</code> to narrow it to this document. Required in JWT mode.</td></tr>
           <tr><td><code>comments</code></td><td>Comments adapter and author; enables text and image comments.</td></tr>
           <tr><td><code>assets</code></td><td>Image upload/fetch adapter; enables insert image.</td></tr>
           <tr><td><code>anchors</code></td><td>Host anchor create/render integration.</td></tr>
@@ -916,8 +974,10 @@ Authorization: Bearer &lt;user session&gt;
       <ul>
         <li><span class="tag danger">Required</span> Run <code>NODE_ENV=production</code>, <code>AUTH_MODE=jwt</code>, <code>ENCRYPTION_PROVIDER=openbao</code>, and <code>STORAGE_PROVIDER=s3</code>.</li>
         <li><span class="tag danger">Required</span> Require HTTPS for OpenBao and terminate TLS in front of the API and WebSocket.</li>
-        <li><span class="tag danger">Required</span> Verify JWT signature, issuer, audience, expiry, document id, and role. Never trust <code>X-Actor-*</code> headers in JWT mode.</li>
+        <li><span class="tag danger">Required</span> Verify JWT signature, issuer, audience, expiry, <code>bucket</code>, <code>prefix</code>, role, and the optional <code>doc</code> binding. Never trust <code>X-Actor-*</code> headers in JWT mode.</li>
+        <li><span class="tag danger">Required</span> Treat the bucket/prefix as a security boundary. Apply it on every document route and the Hocuspocus handshake; never let a request parameter widen it.</li>
         <li><span class="tag danger">Required</span> Enforce roles in the API and Hocuspocus, not just the UI. Viewers and commenters are read-only over the socket.</li>
+        <li><span class="tag danger">Required</span> Audit moves and grant/revoke operations; a move must be authorized against both source and destination.</li>
         <li><span class="tag danger">Required</span> Keep the S3 bucket private. Never issue presigned URLs or store plaintext image bytes.</li>
         <li><span class="tag warn">Important</span> Strip EXIF/GPS, validate the real image format, and reject decompression bombs. SVG is excluded.</li>
         <li><span class="tag warn">Important</span> Treat anchor refs as untrusted. Allowlist types, cap lengths, and never fetch arbitrary URLs from the editor.</li>
@@ -968,7 +1028,11 @@ Authorization: Bearer &lt;user session&gt;
       <table>
         <thead><tr><th>Symptom</th><th>Likely cause</th></tr></thead>
         <tbody>
-          <tr><td>401 on every document route</td><td>Missing/expired JWT, wrong audience/issuer, or the token&rsquo;s <code>doc</code> does not match the requested document.</td></tr>
+          <tr><td>401 on every document route</td><td>Missing/expired JWT, wrong audience/issuer, or an invalid signature.</td></tr>
+          <tr><td>404 on a document you expect</td><td>The document id is outside the token's bucket/prefix, or the key is missing. The server intentionally returns 404 to prevent bucket enumeration.</td></tr>
+          <tr><td>403 on list/create/move</td><td>The request bucket, prefix, or destination is outside the token scope; cross-bucket moves need the service token.</td></tr>
+          <tr><td>409 on create or move</td><td>The destination <code>(bucket, key)</code> already exists. Choose another key.</td></tr>
+          <tr><td>Server refuses to start after an upgrade</td><td>Migrations are pending or drifted. Run <code>npm run db:migrate</code>, then <code>npm run db:migrate:status</code>.</td></tr>
           <tr><td>Editor connects but is read-only</td><td>The token role is viewer/commenter. Check the role claim and the capability matrix.</td></tr>
           <tr><td><code>Plaintext document rejected</code></td><td>Legacy rows remain. Run <code>npm run migrate:encryption</code>; do not enable the legacy flag in production.</td></tr>
           <tr><td>OpenBao startup failure</td><td>Missing token file, wrong key name, plaintext <code>http://</code> in production, or transit not enabled.</td></tr>
@@ -981,7 +1045,8 @@ Authorization: Bearer &lt;user session&gt;
         <strong>Run the real-service suite</strong>
         <code>npm run e2e</code> exercises two browsers, OpenBao document
         encryption, encrypted image variants in SeaweedFS, the asset proxy,
-        host anchors, image annotations, and role enforcement.
+        host anchors, image annotations, two-bucket isolation, audited moves,
+        and role enforcement.
       </div>
     </section>
 

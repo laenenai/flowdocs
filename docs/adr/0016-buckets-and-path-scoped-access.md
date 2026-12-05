@@ -1,6 +1,6 @@
 # ADR 0016: Buckets, keys, and path-scoped access
 
-- **Status:** Accepted; implementation in progress
+- **Status:** Accepted
 - **Date:** 2026-12-05
 - **Related:** ADR 0012, ADR 0019, ADR 0020
 

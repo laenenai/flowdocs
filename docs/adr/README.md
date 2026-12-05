@@ -21,10 +21,10 @@ consequences, and source.
 | [0013](0013-envelope-encryption.md) | Envelope encryption for documents, history, and images | Accepted |
 | [0014](0014-host-anchors-and-image-annotations.md) | Host anchors and image annotations stay host-owned | Accepted |
 | [0015](0015-openapi-and-mcp-reference.md) | OpenAPI reference and generated MCP tool documentation | Accepted |
-| [0016](0016-buckets-and-path-scoped-access.md) | Buckets, keys, and path-scoped access | Accepted; in progress |
+| [0016](0016-buckets-and-path-scoped-access.md) | Buckets, keys, and path-scoped access | Accepted |
 | [0017](0017-flowdoc-import-export.md) | FlowDoc import/export container | Accepted; queued |
 | [0018](0018-locked-blocks-are-sealed.md) | Locked blocks are server-owned sealed content | Accepted; not implemented |
-| [0019](0019-versioned-migrations.md) | Versioned SQL migrations with AUTO_MIGRATE and a CLI | Accepted; in progress |
+| [0019](0019-versioned-migrations.md) | Versioned SQL migrations with AUTO_MIGRATE and a CLI | Accepted |
 | [0020](0020-single-region-document-affinity.md) | Single-region deployment with document affinity | Accepted |
 | [0021](0021-ci-and-executable-verification.md) | CI and executable verification | Accepted |
 
