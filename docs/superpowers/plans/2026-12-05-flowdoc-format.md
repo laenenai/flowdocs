@@ -1032,6 +1032,23 @@ git commit -m "feat(flowdoc): plan new-document imports and remap ids"
   - `storeProcessedAsset(documentId: string, processed: ProcessedImage, options?: {assetId?: string; createdBy?: string | null}): Promise<AssetSummary>`
   - `uploadAsset` delegates to `storeProcessedAsset` and keeps its current signature.
 
+**As shipped (review-amended, binding for Tasks 10–12):**
+
+- The id is claimed atomically *before* any storage write via
+  `claimAsset` (`INSERT ... ON CONFLICT (id) DO NOTHING`, row inserted with
+  `deleted_at = now()`). A taken id throws `AssetIdConflictError`.
+- All claim-owned writes are fenced by `{documentId, full wrappedDek, nonce}`:
+  `insertAssetVariant(record, claim)` returns `null` when the fence no longer
+  matches; `activateAsset` and `releaseAssetClaim` use the same fence.
+- Queries see the asset only after `activateAsset` clears `deleted_at`; a crash
+  leaves an invisible claim. Any sweep must only remove claims older than the
+  request timeout.
+- Storage keys are attempt-scoped:
+  `documents/<doc>/assets/<id>/<attemptUuid>/<variant>`. Never reconstruct a key
+  for new assets; use the `storageKey` stored in the row/variant.
+- The returned value is a public `AssetSummary`, never the internal
+  `AssetRecord` (no wrapped DEK, nonce, tag, or storage key).
+
 - [ ] **Step 1: Write the failing test**
 
 ```ts
@@ -1059,7 +1076,7 @@ it('rejects a non-UUID preassigned id', async () => {
 });
 ```
 
-Mock `./assets-db.js`, `./storage.js`, `./crypto.js`, and `./assets-variants.js` with `vi.mock` so the test does not need Postgres or object storage. Assert that `insertAsset` receives `id: '33333333-3333-4333-8333-333333333333'` and that `storeProcessedAsset` returns the summary produced by the mock. The second test asserts the UUID check before any storage call.
+Mock `./assets-db.js`, `./storage.js`, `./crypto.js`, and `./assets-variants.js` with `vi.mock` so the test does not need Postgres or object storage. Assert that `claimAsset` receives `id: '33333333-3333-4333-8333-333333333333'` and that `storeProcessedAsset` returns the summary produced by the mock. The second test asserts the UUID check before any storage call.
 
 - [ ] **Step 2: Run the test to verify it fails**
 
@@ -1068,7 +1085,7 @@ Expected: FAIL because `storeProcessedAsset` is not exported.
 
 - [ ] **Step 3: Refactor `uploadAsset`**
 
-Extract the body after `processImage` into `storeProcessedAsset`. Validate `options.assetId` with the existing UUID regex and throw `new Error('Invalid asset id')` if it fails. Use `options.assetId ?? randomUUID()`. Keep the existing cleanup on failure and the existing return shape. `uploadAsset` becomes:
+Extract the body after `processImage` into `storeProcessedAsset`. Validate `options.assetId` with the existing UUID regex and throw `new Error('Invalid asset id')` if it fails. Use `options.assetId ?? randomUUID()`. Keep the existing cleanup on failure and the existing return shape. The round-1 review changed the failure path to a claim/fence design — see “As shipped” above for the binding implementation. `uploadAsset` becomes:
 
 ```ts
 export async function uploadAsset(documentId, input, createdBy = null) {
