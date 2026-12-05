@@ -151,9 +151,14 @@ function zipForm(key = 'contracts/msa'): FormData {
   return form;
 }
 
-async function postImport(baseUrl: string, form: FormData): Promise<Response> {
+async function postImport(
+  baseUrl: string,
+  form: FormData,
+  headers: Record<string, string> = {},
+): Promise<Response> {
   return fetch(`${baseUrl}/api/buckets/acme/documents/import`, {
     body: form,
+    headers,
     method: 'POST',
   });
 }
@@ -414,6 +419,67 @@ describe('FlowDoc HTTP routes', () => {
       }),
       ACTOR,
     );
+  });
+
+  it('passes validated idempotency and request IDs to the import service', async () => {
+    const response = await postImport(testServer.baseUrl, zipForm(), {
+      'idempotency-key': 'import:batch_1.2026-12-05',
+      'x-request-id': 'req:01_ABC.xyz',
+    });
+
+    expect(response.status).toBe(201);
+    expect(mocks.importFlowdoc).toHaveBeenCalledWith(
+      Buffer.from('PK'),
+      expect.objectContaining({
+        idempotencyKey: 'import:batch_1.2026-12-05',
+        requestId: 'req:01_ABC.xyz',
+      }),
+      ACTOR,
+    );
+  });
+
+  it('generates a request ID when X-Request-Id is missing or unsafe', async () => {
+    const headerCases: Array<Record<string, string>> = [
+      {},
+      {'x-request-id': 'not safe/request'},
+    ];
+    for (const headers of headerCases) {
+      mocks.importFlowdoc.mockClear();
+      const response = await postImport(testServer.baseUrl, zipForm(), headers);
+      expect(response.status).toBe(201);
+      const options = mocks.importFlowdoc.mock.calls[0]?.[1];
+      expect(options.requestId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+    }
+  });
+
+  it.each(['', 'contains space', 'bad/value', 'x'.repeat(129)])(
+    'rejects invalid Idempotency-Key %j before reading the body',
+    async (idempotencyKey) => {
+      const response = await postImport(testServer.baseUrl, zipForm(), {
+        'idempotency-key': idempotencyKey,
+      });
+      expect(response.status).toBe(400);
+      expect((await response.json()).code).toBe('InvalidMultipart');
+      expect(mocks.query).not.toHaveBeenCalled();
+      expect(mocks.importFlowdoc).not.toHaveBeenCalled();
+    },
+  );
+
+  it('maps a service idempotency conflict to 409', async () => {
+    mocks.importFlowdoc.mockRejectedValueOnce(
+      new FlowdocError(409, 'KeyAlreadyExists', 'Idempotency replay conflict'),
+    );
+    const response = await postImport(testServer.baseUrl, zipForm(), {
+      'idempotency-key': 'import:duplicate-1',
+      'x-request-id': 'request:duplicate-1',
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      code: 'KeyAlreadyExists',
+      error: 'Idempotency replay conflict',
+    });
   });
 
   it('authorizes the bucket before reading multipart or checking quota', async () => {

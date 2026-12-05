@@ -6,6 +6,7 @@ import express, {
   type RequestHandler,
   type Response,
 } from 'express';
+import multer from 'multer';
 
 import {
   hasCapability,
@@ -37,12 +38,8 @@ const IMPORT_QUOTA = 10;
 const EXPORT_QUOTA = 30;
 const MAX_QUEUE_WAIT_MS = 30_000;
 const MAX_QUEUE_LENGTH = 100;
-const MAX_MULTIPART_OVERHEAD_BYTES = 256 * 1024;
-const MAX_PART_HEADER_BYTES = 16 * 1024;
-const MAX_FIELD_BYTES = 4096;
-const MAX_FIELDS = 8;
-const MAX_PARTS = 12;
 const REQUEST_ABORTED = Symbol('request-aborted');
+const SAFE_TRANSFER_HEADER_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -116,6 +113,32 @@ function readField(
     throw invalidMultipart(`${name} must be supplied once`);
   }
   return value;
+}
+
+type ImportRequestMetadata = {
+  idempotencyKey?: string;
+  requestId: string;
+};
+
+function readImportRequestMetadata(req: Request): ImportRequestMetadata {
+  const idempotencyHeader = req.headers['idempotency-key'];
+  const idempotencyKey =
+    typeof idempotencyHeader === 'string' &&
+    SAFE_TRANSFER_HEADER_RE.test(idempotencyHeader)
+      ? idempotencyHeader
+      : undefined;
+  if (idempotencyHeader !== undefined && idempotencyKey === undefined) {
+    throw invalidMultipart('Invalid Idempotency-Key header');
+  }
+  const requestHeader = req.headers['x-request-id'];
+  return {
+    ...(idempotencyKey === undefined ? {} : {idempotencyKey}),
+    requestId:
+      typeof requestHeader === 'string' &&
+      SAFE_TRANSFER_HEADER_RE.test(requestHeader)
+        ? requestHeader
+        : randomUUID(),
+  };
 }
 
 type QuotaRow = {count: number | string; oldest: Date | string | null};
@@ -304,318 +327,12 @@ function occupy(semaphore: RouteSemaphore): RequestHandler {
   };
 }
 
-type MultipartFile = {buffer: Buffer};
-type MultipartResult = {
-  body: Record<string, string | string[]>;
-  file?: MultipartFile;
-};
-
-type CurrentPart = {
-  chunks: Buffer[];
-  file: boolean;
-  name: string;
-  size: number;
-};
-
-/** Streaming multipart parser with Multer-compatible route limits. */
-class MultipartParser {
-  private buffer: Buffer = Buffer.alloc(0);
-  private current: CurrentPart | null = null;
-  private readonly delimiter: Buffer;
-  private fields = 0;
-  private files = 0;
-  private parts = 0;
-  private state: 'preamble' | 'headers' | 'body' | 'done' = 'preamble';
-  private readonly result: MultipartResult = {body: {}};
-
-  constructor(boundary: string, private readonly maxFileBytes: number) {
-    this.delimiter = Buffer.from(`--${boundary}`, 'utf8');
-  }
-
-  push(chunk: Buffer): void {
-    if (this.state === 'done') {
-      return;
-    }
-    this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
-    this.process();
-  }
-
-  end(): MultipartResult {
-    if (this.state !== 'done') {
-      throw invalidMultipart('Malformed or truncated multipart body');
-    }
-    return this.result;
-  }
-
-  private process(): void {
-    while (this.state !== 'done') {
-      if (this.state === 'preamble' && !this.readPreamble()) {
-        return;
-      }
-      if (this.state === 'headers' && !this.readHeaders()) {
-        return;
-      }
-      if (this.state === 'body' && !this.readBody()) {
-        return;
-      }
-    }
-  }
-
-  private readPreamble(): boolean {
-    const index = this.buffer.indexOf(this.delimiter);
-    if (index === -1) {
-      if (this.buffer.length > this.delimiter.length + 4) {
-        this.buffer = this.buffer.subarray(-this.delimiter.length);
-      }
-      return false;
-    }
-    const suffix = index + this.delimiter.length;
-    if (this.buffer.length < suffix + 2) {
-      return false;
-    }
-    if (this.buffer.subarray(suffix, suffix + 2).equals(Buffer.from('--'))) {
-      this.state = 'done';
-      this.buffer = Buffer.alloc(0);
-      return true;
-    }
-    if (this.buffer.subarray(suffix, suffix + 2).equals(Buffer.from('\r\n'))) {
-      this.buffer = this.buffer.subarray(suffix + 2);
-      this.state = 'headers';
-      return true;
-    }
-    throw invalidMultipart('Invalid multipart boundary');
-  }
-
-  private readHeaders(): boolean {
-    const end = this.buffer.indexOf('\r\n\r\n');
-    if (end === -1) {
-      if (this.buffer.length > MAX_PART_HEADER_BYTES) {
-        throw invalidMultipart('Multipart part headers are too large');
-      }
-      return false;
-    }
-    if (end > MAX_PART_HEADER_BYTES) {
-      throw invalidMultipart('Multipart part headers are too large');
-    }
-    const header = this.buffer.subarray(0, end).toString('utf8');
-    this.buffer = this.buffer.subarray(end + 4);
-    const disposition = header
-      .split('\r\n')
-      .find((line) => /^content-disposition\s*:/i.test(line));
-    if (disposition === undefined || !/form-data/i.test(disposition)) {
-      throw invalidMultipart('Multipart part has no form-data disposition');
-    }
-    const name = /(?:^|;)\s*name="([^"]*)"/i.exec(disposition)?.[1];
-    if (name === undefined) {
-      throw invalidMultipart('Multipart part has no field name');
-    }
-    const file = /(?:^|;)\s*filename="[^"]*"/i.test(disposition);
-
-    this.parts += 1;
-    if (this.parts > MAX_PARTS) {
-      throw invalidMultipart('Too many multipart parts');
-    }
-    if (file) {
-      this.files += 1;
-      if (this.files > 1 || name !== 'file') {
-        throw invalidMultipart('Expected exactly one file part named "file"');
-      }
-    } else {
-      this.fields += 1;
-      if (this.fields > MAX_FIELDS) {
-        throw invalidMultipart('Too many multipart fields');
-      }
-    }
-    this.current = {chunks: [], file, name, size: 0};
-    this.state = 'body';
-    return true;
-  }
-
-  private readBody(): boolean {
-    const marker = Buffer.concat([Buffer.from('\r\n'), this.delimiter]);
-    let index = this.buffer.indexOf(marker);
-    while (index !== -1) {
-      const suffix = index + marker.length;
-      if (this.buffer.length < suffix + 2) {
-        if (index > 0) {
-          this.append(this.buffer.subarray(0, index));
-          this.buffer = this.buffer.subarray(index);
-        }
-        return false;
-      }
-      const ending = this.buffer.subarray(suffix, suffix + 2);
-      if (ending.equals(Buffer.from('\r\n')) || ending.equals(Buffer.from('--'))) {
-        break;
-      }
-      index = this.buffer.indexOf(marker, index + 1);
-    }
-
-    if (index === -1) {
-      const keep = marker.length + 1;
-      if (this.buffer.length > keep) {
-        const emit = this.buffer.length - keep;
-        this.append(this.buffer.subarray(0, emit));
-        this.buffer = this.buffer.subarray(emit);
-      }
-      return false;
-    }
-
-    const suffix = index + marker.length;
-    const ending = this.buffer.subarray(suffix, suffix + 2);
-    this.append(this.buffer.subarray(0, index));
-    this.finishPart();
-    if (ending.equals(Buffer.from('--'))) {
-      this.state = 'done';
-      this.buffer = Buffer.alloc(0);
-    } else {
-      this.buffer = this.buffer.subarray(suffix + 2);
-      this.state = 'headers';
-    }
-    return true;
-  }
-
-  private append(bytes: Buffer): void {
-    if (this.current === null || bytes.length === 0) {
-      return;
-    }
-    this.current.size += bytes.length;
-    if (this.current.file && this.current.size > this.maxFileBytes) {
-      throw new FlowdocError(
-        413,
-        'PayloadTooLarge',
-        'FlowDoc archive exceeds the configured file size limit',
-      );
-    }
-    if (!this.current.file && this.current.size > MAX_FIELD_BYTES) {
-      throw invalidMultipart('Multipart field exceeds 4096 bytes');
-    }
-    this.current.chunks.push(bytes);
-  }
-
-  private finishPart(): void {
-    const part = this.current;
-    this.current = null;
-    if (part === null) {
-      return;
-    }
-    const bytes = Buffer.concat(part.chunks);
-    if (part.file) {
-      this.result.file = {buffer: bytes};
-      return;
-    }
-    const previous = this.result.body[part.name];
-    const value = bytes.toString('utf8');
-    this.result.body[part.name] =
-      previous === undefined
-        ? value
-        : Array.isArray(previous)
-          ? [...previous, value]
-          : [previous, value];
-  }
-}
-
-function multipartBoundary(contentType: string | undefined): string {
-  if (contentType === undefined || !/^multipart\/form-data\s*;/i.test(contentType)) {
-    throw invalidMultipart('Expected multipart/form-data');
-  }
-  const match = /(?:^|;)\s*boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(
-    contentType.slice(contentType.indexOf(';')),
-  );
-  const boundary = match?.[1] ?? match?.[2];
-  if (boundary === undefined || boundary.length === 0 || boundary.length > 70) {
-    throw invalidMultipart('Invalid multipart boundary');
-  }
-  return boundary;
-}
-
-function parseMultipart(req: Request): Promise<MultipartResult> {
-  const parser = new MultipartParser(
-    multipartBoundary(req.headers['content-type']),
-    env.FLOWDOC_LIMITS.maxBytes,
-  );
-  const maxBodyBytes = env.FLOWDOC_LIMITS.maxBytes + MAX_MULTIPART_OVERHEAD_BYTES;
-  let received = 0;
-
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const cleanup = (): void => {
-      req.removeListener('data', onData);
-      req.removeListener('end', onEnd);
-      req.removeListener('error', onError);
-      req.removeListener('aborted', onAborted);
-    };
-    const succeed = (): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      cleanup();
-      try {
-        resolve(parser.end());
-      } catch (error) {
-        reject(error);
-      }
-    };
-    const fail = (error: unknown): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      cleanup();
-      // Discard the untrusted remainder without buffering it so the error can
-      // still be returned on clients that are streaming an oversized upload.
-      req.once('error', () => undefined);
-      req.resume();
-      reject(error);
-    };
-    const onData = (chunk: Buffer): void => {
-      received += chunk.length;
-      if (received > maxBodyBytes) {
-        fail(
-          new FlowdocError(
-            413,
-            'PayloadTooLarge',
-            'Multipart request exceeds the configured size limit',
-          ),
-        );
-        return;
-      }
-      try {
-        parser.push(chunk);
-      } catch (error) {
-        fail(error);
-      }
-    };
-    const onEnd = (): void => succeed();
-    const onError = (error: unknown): void => fail(error);
-    const onAborted = (): void => fail(REQUEST_ABORTED);
-
-    req.on('data', onData);
-    req.once('end', onEnd);
-    req.once('error', onError);
-    req.once('aborted', onAborted);
-  });
-}
-
-function upload(): RequestHandler {
-  return (req, res, next) => {
+function setUploadTimeout(): RequestHandler {
+  return (req, _res, next) => {
     req.setTimeout(env.FLOWDOC_LIMITS.maxRequestDurationMs, () => {
       req.destroy();
     });
-    parseMultipart(req).then(
-      (parsed) => {
-        req.body = parsed.body;
-        if (parsed.file !== undefined) {
-          (req as Request & {file?: MultipartFile}).file = parsed.file;
-        }
-        next();
-      },
-      (error: unknown) => {
-        if (error !== REQUEST_ABORTED && !req.aborted && !res.destroyed) {
-          next(error);
-        }
-      },
-    );
+    next();
   };
 }
 
@@ -660,6 +377,31 @@ function flowdocErrorHandler(
   if (res.destroyed || res.writableEnded) {
     return;
   }
+  if (error instanceof multer.MulterError) {
+    if (error.code === 'LIMIT_FILE_SIZE') {
+      res.status(413).json({
+        code: 'PayloadTooLarge',
+        error: 'FlowDoc archive exceeds the configured file size limit',
+      });
+      return;
+    }
+    if (
+      [
+        'LIMIT_UNEXPECTED_FILE',
+        'LIMIT_FILE_COUNT',
+        'LIMIT_PART_COUNT',
+        'LIMIT_FIELD_COUNT',
+        'LIMIT_FIELD_KEY',
+        'LIMIT_FIELD_VALUE',
+      ].includes(error.code)
+    ) {
+      res.status(400).json({
+        code: 'InvalidMultipart',
+        error: 'Invalid multipart upload',
+      });
+      return;
+    }
+  }
   if (error instanceof RetryableHttpError) {
     res.setHeader('Retry-After', String(error.retryAfter));
   }
@@ -682,6 +424,16 @@ export function mountFlowdocRoutes(
   const limits = env.FLOWDOC_LIMITS;
   const exportSemaphore = new RouteSemaphore(limits.exportConcurrency);
   const importSemaphore = new RouteSemaphore(limits.importConcurrency);
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+      fileSize: limits.maxBytes,
+      files: 1,
+      fields: 8,
+      parts: 12,
+      fieldSize: 4096,
+    },
+  }).single('file');
 
   const authorizeExport = asyncRoute(async (req, res, next) => {
     const id = req.params.id;
@@ -764,6 +516,7 @@ export function mountFlowdocRoutes(
     }
     res.locals.flowdocScope = scope;
     res.locals.flowdocBucket = bucket;
+    res.locals.flowdocImportMetadata = readImportRequestMetadata(req);
     next();
   });
 
@@ -785,11 +538,13 @@ export function mountFlowdocRoutes(
     authorizeImport,
     importQuota,
     occupy(importSemaphore),
-    upload(),
+    setUploadTimeout(),
+    upload,
     asyncRoute(async (req, res) => {
       const scope = res.locals.flowdocScope as RequestScope;
       const bucket = res.locals.flowdocBucket as string;
-      const file = (req as Request & {file?: MultipartFile}).file;
+      const metadata = res.locals.flowdocImportMetadata as ImportRequestMetadata;
+      const file = req.file;
       if (file === undefined) {
         throw new FlowdocError(400, 'MissingFile', 'A FlowDoc file is required');
       }
@@ -820,6 +575,7 @@ export function mountFlowdocRoutes(
           ...(validatedKey === undefined ? {} : {key: validatedKey}),
           limits,
           mode,
+          ...metadata,
           ...(readField(body, 'title') === undefined
             ? {}
             : {title: readField(body, 'title')}),

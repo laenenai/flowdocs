@@ -72,9 +72,13 @@ describe('OpenAPI document', () => {
     const importOperation = document.paths[
       '/api/buckets/{bucket}/documents/import'
     ]?.post as {
+      parameters?: Array<{name?: string}>;
       requestBody?: {content?: Record<string, {schema?: {properties?: Record<string, unknown>}}>};
       responses?: Record<string, {content?: Record<string, {schema?: {$ref?: string}}>}>;
     };
+    expect(importOperation.parameters?.map((parameter) => parameter.name)).toEqual(
+      expect.arrayContaining(['Idempotency-Key', 'X-Request-Id']),
+    );
     const multipart =
       importOperation.requestBody?.content?.['multipart/form-data']?.schema?.properties;
     expect(multipart).toMatchObject({
