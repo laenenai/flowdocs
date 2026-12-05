@@ -228,3 +228,27 @@ ORDER BY updated_at DESC;
 5. Roll forward with a reviewed fix when validation or rollback logic itself is
    defective. Re-run `npm run smoke:flowdoc` only against a disposable stack,
    then perform an isolated restore drill before reopening production traffic.
+
+## Verifying the Postgres contract locally
+
+`packages/server/src/flowdoc/postgres.integration.test.ts` runs the FlowDoc
+schema, staging visibility, audit, staging lifecycle, and persistence helpers
+against a real Postgres. It is gated on `TEST_DATABASE_URL` and skips (with the
+rest of the suite unaffected) when that variable is unset; CI starts a
+disposable container and applies the migrations first (`scripts/ci.mjs`).
+
+Local recipe against a disposable container (no persisted data):
+
+```sh
+docker compose -p lexical-pg-tests --profile e2e up -d --wait db-e2e
+export TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/lexical
+export DATABASE_URL="$TEST_DATABASE_URL"   # used by npm run db:migrate
+npm run db:migrate
+npm test -w @lexical-collab/server -- src/flowdoc/postgres.integration.test.ts
+docker compose -p lexical-pg-tests --profile e2e down -v --remove-orphans
+```
+
+Every test creates uniquely named buckets, documents, actors, and import/audit
+rows and removes them in `finally`; shared tables are never truncated. Inside
+the suite `DATABASE_URL` is forced to `TEST_DATABASE_URL`, so a development
+`.env` can never point the tests at the wrong database.
