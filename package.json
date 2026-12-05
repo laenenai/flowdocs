@@ -11,6 +11,7 @@
     "dev:server": "npm run dev -w @lexical-collab/server",
     "dev:web": "npm run dev -w @lexical-collab/web",
     "build": "npm run build -ws --if-present",
+    "pretypecheck": "npm run build -w @lexical-collab/react",
     "typecheck": "npm run typecheck -ws --if-present",
     "test": "npm run test -ws --if-present",
     "db:up": "docker compose up -d --wait db",
