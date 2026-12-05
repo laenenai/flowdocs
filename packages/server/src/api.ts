@@ -28,22 +28,41 @@ import {
 } from './comments-db.js';
 import {
   getAuthMode,
+  hasCapability,
   isDocumentRole,
-  requireCollectionAccess,
+  requireBucketAdmin,
   requireDocumentAccess,
+  resolveScopeAccess,
   type DocumentRole,
+  type RequestScope,
 } from './auth.js';
 import {signDevToken} from './auth-dev.js';
+import {
+  assertBucketExists,
+  createBucket,
+  deleteBucket,
+  getBucket,
+  listBucketDocuments,
+  listBuckets,
+  lookupDocument,
+  parseListQuery,
+} from './buckets-db.js';
 import {
   createDocumentRecord,
   deleteDocumentRecord,
   getDocument,
   getDocumentLocation,
-  listDocuments,
+  moveDocumentRecord,
   pool,
   renameDocument,
 } from './db.js';
-import {validateBucketName, validateTokenPrefix} from './scope.js';
+import {
+  scopeContains,
+  slugify,
+  validateBucketName,
+  validateKey,
+  validateTokenPrefix,
+} from './scope.js';
 import {mountApiDocs} from './docs.js';
 import {env} from './env.js';
 import {getVersion, listVersions} from './history-db.js';
@@ -62,7 +81,13 @@ import {
 import {createInitialState, readStateAsJSON} from './seed.js';
 import {deleteTranslation, getTranslation, listTranslations} from './translation-db.js';
 import {translateDocument} from './translation.js';
-import {HttpError} from './types.js';
+import {
+  AccessDeniedError,
+  HttpError,
+  KeyAlreadyExistsError,
+  NoSuchBucketError,
+  NoSuchKeyError,
+} from './types.js';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -310,6 +335,82 @@ export function createApi(
   app.use(express.json({limit: '1mb'}));
   mountApiDocs(app);
 
+  function requireScopeCapability(
+    scope: RequestScope,
+    capability: 'read' | 'write',
+  ): void {
+    if (!scope.admin && !hasCapability(scope.role, capability)) {
+      throw new HttpError(403, 'Insufficient permissions');
+    }
+  }
+
+  function scopedKey(prefix: string, title: string): string {
+    const base = `${prefix}${slugify(title)}`;
+    return validateKey(base);
+  }
+
+  function nextGeneratedKey(base: string, suffix: number): string {
+    return validateKey(`${base}-${suffix}`);
+  }
+
+  async function createScopedDocument(
+    req: Request,
+    scope: RequestScope,
+    bucket: string,
+  ) {
+    requireScopeCapability(scope, 'write');
+    const title = readTitle(req.body?.title);
+
+    const explicitKey =
+      req.body?.key === undefined ? undefined : validateKey(req.body.key);
+    if (
+      explicitKey !== undefined &&
+      !scopeContains(scope, {bucket, key: explicitKey})
+    ) {
+      throw new AccessDeniedError('Key is outside the token scope');
+    }
+
+    let key = explicitKey ?? scopedKey(scope.prefix, title);
+    let suffix = 1;
+    if (explicitKey === undefined) {
+      while ((await lookupDocument(bucket, key)) !== null) {
+        suffix += 1;
+        if (suffix > 100) {
+          throw new KeyAlreadyExistsError(
+            'Could not allocate a unique key from the title',
+          );
+        }
+        key = nextGeneratedKey(scopedKey(scope.prefix, title), suffix);
+      }
+    }
+
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const id = randomUUID();
+      const state = createInitialState();
+      try {
+        const document = await createDocumentRecord(
+          id,
+          bucket,
+          key,
+          title,
+          state,
+        );
+        await history.recordCreated(id, state, scope.actor);
+        return document;
+      } catch (error) {
+        if (explicitKey !== undefined) {
+          throw error;
+        }
+        if (!(error instanceof KeyAlreadyExistsError)) {
+          throw error;
+        }
+        suffix += 1;
+        key = nextGeneratedKey(scopedKey(scope.prefix, title), suffix);
+      }
+    }
+    throw new KeyAlreadyExistsError('Could not allocate a unique key');
+  }
+
   app.get(
     '/api/health',
     asyncRoute(async (_req, res) => {
@@ -376,34 +477,200 @@ export function createApi(
     );
   }
 
+  // Canonical bucket surface -------------------------------------------------
+
+  app.get(
+    '/api/buckets',
+    asyncRoute(async (req, res) => {
+      const scope = await resolveScopeAccess(req);
+      if (scope.admin) {
+        res.json({buckets: await listBuckets()});
+        return;
+      }
+      const bucket = await getBucket(scope.bucket);
+      res.json({buckets: bucket === null ? [] : [bucket]});
+    }),
+  );
+
+  app.post(
+    '/api/buckets',
+    asyncRoute(async (req, res) => {
+      const scope = await requireBucketAdmin(req);
+      const name = validateBucketName(req.body?.name);
+      const displayName =
+        req.body?.displayName === undefined
+          ? undefined
+          : readTitle(req.body.displayName, 'Untitled bucket');
+      res.status(201).json({
+        bucket: await createBucket(name, displayName, scope.actor),
+      });
+    }),
+  );
+
+  app.get(
+    '/api/buckets/:bucket/documents/lookup',
+    asyncRoute(async (req, res) => {
+      const bucket = validateBucketName(pathParam(req, 'bucket'));
+      const scope = await resolveScopeAccess(req, bucket);
+      const rawKey = req.query.key;
+      if (typeof rawKey !== 'string') {
+        throw new HttpError(400, 'key is required', 'InvalidKey');
+      }
+      const key = validateKey(rawKey);
+      assertBucketExists(await getBucket(bucket));
+      requireScopeCapability(scope, 'read');
+      if (!scopeContains(scope, {bucket, key})) {
+        throw new NoSuchKeyError();
+      }
+      const document = await lookupDocument(bucket, key);
+      if (document === null) {
+        throw new NoSuchKeyError();
+      }
+      res.json(document);
+    }),
+  );
+
+  app.get(
+    '/api/buckets/:bucket/documents',
+    asyncRoute(async (req, res) => {
+      const bucket = validateBucketName(pathParam(req, 'bucket'));
+      const scope = await resolveScopeAccess(req, bucket);
+      assertBucketExists(await getBucket(bucket));
+      requireScopeCapability(scope, 'read');
+      const query = parseListQuery(req.query, scope);
+      res.json(await listBucketDocuments(scope, bucket, query));
+    }),
+  );
+
+  app.post(
+    '/api/buckets/:bucket/documents',
+    asyncRoute(async (req, res) => {
+      const bucket = validateBucketName(pathParam(req, 'bucket'));
+      const scope = await resolveScopeAccess(req, bucket);
+      assertBucketExists(await getBucket(bucket));
+      res.status(201).json(await createScopedDocument(req, scope, bucket));
+    }),
+  );
+
+  app.get(
+    '/api/buckets/:bucket',
+    asyncRoute(async (req, res) => {
+      const bucketName = validateBucketName(pathParam(req, 'bucket'));
+      const scope = await resolveScopeAccess(req);
+      if (!scope.admin && scope.bucket !== bucketName) {
+        throw new NoSuchBucketError();
+      }
+      const bucket = await getBucket(bucketName);
+      assertBucketExists(bucket);
+      res.json({bucket});
+    }),
+  );
+
+  app.delete(
+    '/api/buckets/:bucket',
+    asyncRoute(async (req, res) => {
+      await requireBucketAdmin(req);
+      const bucket = validateBucketName(pathParam(req, 'bucket'));
+      await deleteBucket(bucket);
+      res.status(204).end();
+    }),
+  );
+
+  // Deprecated flat aliases. They use the caller's scope and never cross a
+  // bucket on their own; `?bucket=` is only meaningful for the service token
+  // or the dev wildcard.
   if (!env.AUTH_DISABLE_COLLECTION_ROUTES) {
     app.get(
       '/api/documents',
       asyncRoute(async (req, res) => {
-        await requireCollectionAccess(req);
-        res.json({documents: await listDocuments()});
+        const requested =
+          req.query.bucket === undefined
+            ? undefined
+            : validateBucketName(req.query.bucket);
+        const scope = await resolveScopeAccess(req, requested);
+        assertBucketExists(await getBucket(scope.bucket));
+        requireScopeCapability(scope, 'read');
+        const page = await listBucketDocuments(scope, scope.bucket, {
+          maxKeys: 1000,
+          prefix: scope.prefix,
+          sort: 'updated',
+        });
+        res.json({documents: page.documents});
       }),
     );
 
     app.post(
       '/api/documents',
       asyncRoute(async (req, res) => {
-        const title = readTitle(req.body?.title);
-        const id = randomUUID();
-        const actor = await requireCollectionAccess(req);
-        const state = createInitialState();
-        const document = await createDocumentRecord(
-          id,
-          'default',
-          id,
-          title,
-          state,
-        );
-        await history.recordCreated(id, state, actor);
-        res.status(201).json(document);
+        const requested =
+          req.query.bucket === undefined
+            ? undefined
+            : validateBucketName(req.query.bucket);
+        const scope = await resolveScopeAccess(req, requested);
+        assertBucketExists(await getBucket(scope.bucket));
+        res
+          .status(201)
+          .json(await createScopedDocument(req, scope, scope.bucket));
       }),
     );
   }
+
+  app.post(
+    '/api/documents/:id/move',
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      const scope = await resolveScopeAccess(req);
+      const source = await getDocumentLocation(id);
+      if (source === null || (!scope.admin && !scopeContains(scope, source))) {
+        throw new NoSuchKeyError();
+      }
+      if (!scope.admin) {
+        if (!hasCapability(scope.role, 'owner')) {
+          throw new HttpError(403, 'Insufficient permissions');
+        }
+      }
+
+      const hasBucket = req.body?.bucket !== undefined;
+      const hasKey = req.body?.key !== undefined;
+      if (!hasBucket && !hasKey) {
+        throw new HttpError(400, 'bucket or key is required');
+      }
+      const destination = {
+        bucket: hasBucket
+          ? validateBucketName(req.body.bucket)
+          : source.bucket,
+        key: hasKey ? validateKey(req.body.key) : source.key,
+      };
+      if (
+        !scope.admin &&
+        !scopeContains(scope, destination)
+      ) {
+        throw new AccessDeniedError('Destination is outside the token scope');
+      }
+      assertBucketExists(await getBucket(destination.bucket));
+
+      if (
+        destination.bucket === source.bucket &&
+        destination.key === source.key
+      ) {
+        const current = await getDocument(id);
+        if (current === null) {
+          throw new NoSuchKeyError();
+        }
+        res.json(current);
+        return;
+      }
+
+      const document = await moveDocumentRecord(
+        id,
+        source,
+        destination,
+        scope.actor,
+      );
+      hocuspocus.closeConnections(id);
+      res.json(document);
+    }),
+  );
 
   app.get(
     '/api/documents/:id',

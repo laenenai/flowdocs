@@ -136,6 +136,27 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+vi.mock('./buckets-db.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./buckets-db.js')>();
+  return {
+    ...actual,
+    getBucket: vi.fn(async (name: string) => ({
+      createdAt: '2026-01-01T00:00:00.000Z',
+      name,
+    })),
+    listBucketDocuments: vi.fn(async (_scope, bucket: string) => ({
+      bucket,
+      commonPrefixes: [],
+      delimiter: '',
+      documents: [],
+      isTruncated: false,
+      maxKeys: 1000,
+      prefix: '',
+      sort: 'updated',
+    })),
+  };
+});
+
 vi.mock('./assets.js', () => ({
   AssetNotFoundError: class AssetNotFoundError extends Error {},
   AssetTooLargeError: class AssetTooLargeError extends Error {},

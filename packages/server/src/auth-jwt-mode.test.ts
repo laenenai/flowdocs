@@ -482,6 +482,7 @@ describe('api.ts route capability audit', () => {
       ['GET /api/documents/:id/history', 'read'],
       ['GET /api/documents/:id/history/:versionId', 'read'],
       ['POST /api/documents/:id/history/:versionId/restore', 'write'],
+      ['POST /api/documents/:id/move', 'owner'],
     ]);
 
     const source = await readFile(new URL('./api.ts', import.meta.url), 'utf8');
@@ -510,6 +511,12 @@ describe('api.ts route capability audit', () => {
     for (const route of routes) {
       const capability = expected.get(route.key);
       if (capability === undefined) {
+        continue;
+      }
+      if (route.key === 'POST /api/documents/:id/move') {
+        expect(route.block).toContain('scopeContains(scope, source)');
+        expect(route.block).toContain("hasCapability(scope.role, 'owner')");
+        expect(route.block).toContain('moveDocumentRecord(');
         continue;
       }
       expect(
