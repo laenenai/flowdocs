@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => {
     assets: new Map<string, Record<string, any>>(),
     failVariantInsert: false,
     hardDeleted: [] as string[],
+    released: [] as string[],
     objects: new Map<string, Buffer>(),
     variants: new Map<string, Record<string, any>>(),
   };
@@ -121,20 +122,75 @@ vi.mock('./assets-db.js', () => {
       asset: Record<string, any>,
       variants: Record<string, any>[],
     ) => attach(asset, variants),
-    async insertAsset(record: Record<string, any>) {
+    async claimAsset(record: Record<string, any>) {
+      if (mocks.assets.has(record.id)) {
+        return null;
+      }
       const stored = {
         ...record,
         createdAt: '2026-01-01T00:00:00.000Z',
         wrappedDek: record.wrappedDek,
+        deletedAt: true,
       };
       mocks.assets.set(record.id, stored);
-      return attach(summary(stored), []);
+      return {...summary(stored), variants: []};
     },
-    async insertAssetVariant(record: Record<string, any>) {
+    async activateAsset(
+      assetId: string,
+      documentId: string,
+      _wrappedDek: string,
+      _nonce: Buffer,
+    ) {
+      const stored = mocks.assets.get(assetId);
+      if (
+        stored === undefined ||
+        stored.documentId !== documentId ||
+        stored.deletedAt !== true
+      ) {
+        throw new Error('Asset claim is no longer active');
+      }
+      stored.deletedAt = false;
+      return {...summary(stored), variants: []};
+    },
+    async releaseAssetClaim(
+      assetId: string,
+      documentId: string,
+      _wrappedDek: string,
+      _nonce: Buffer,
+    ) {
+      const stored = mocks.assets.get(assetId);
+      if (
+        stored === undefined ||
+        stored.documentId !== documentId ||
+        stored.deletedAt !== true
+      ) {
+        return false;
+      }
+      mocks.assets.delete(assetId);
+      for (const key of [...mocks.variants.keys()]) {
+        if (key.startsWith(`${assetId}:`)) {
+          mocks.variants.delete(key);
+        }
+      }
+      mocks.released.push(assetId);
+      return true;
+    },
+    async insertAssetVariant(
+      record: Record<string, any>,
+      claim: Record<string, any>,
+    ) {
+      const asset = mocks.assets.get(record.assetId);
+      if (
+        asset === undefined ||
+        asset.documentId !== claim.documentId ||
+        asset.deletedAt !== true ||
+        asset.wrappedDek !== claim.wrappedDek
+      ) {
+        return null;
+      }
       if (mocks.failVariantInsert) {
         throw new Error('variant insert failed');
       }
-      const asset = mocks.assets.get(record.assetId);
       const stored = {
         ...record,
         createdAt: '2026-01-01T00:00:00.000Z',
@@ -252,6 +308,7 @@ beforeEach(() => {
   mocks.variants.clear();
   mocks.objects.clear();
   mocks.hardDeleted.length = 0;
+  mocks.released.length = 0;
   mocks.failVariantInsert = false;
 });
 
@@ -319,9 +376,15 @@ describe('encrypted variant upload and read', () => {
     ]);
 
     const prefix = `documents/${DOCUMENT_ID}/assets/${asset.id}`;
-    expect([...mocks.objects.keys()].sort()).toEqual(
-      [`${prefix}/full`, `${prefix}/medium`, `${prefix}/thumb`].sort(),
-    );
+    const keys = [...mocks.objects.keys()].sort();
+    expect(keys).toHaveLength(3);
+    for (const variant of ['full', 'medium', 'thumb']) {
+      expect(
+        keys.some(
+          (key) => key.startsWith(`${prefix}/`) && key.endsWith(`/${variant}`),
+        ),
+      ).toBe(true);
+    }
 
     const thumb = await readAsset(DOCUMENT_ID, asset.id, 'thumb');
     const medium = await readAsset(DOCUMENT_ID, asset.id, 'medium');
@@ -501,7 +564,7 @@ describe('encrypted variant upload and read', () => {
     expect(mocks.objects.size).toBe(0);
     expect(mocks.assets.size).toBe(0);
     expect(mocks.variants.size).toBe(0);
-    expect(mocks.hardDeleted).toHaveLength(1);
+    expect(mocks.released).toHaveLength(1);
   });
 
   it('crypto-shreds variant rows before object cleanup on delete', async () => {

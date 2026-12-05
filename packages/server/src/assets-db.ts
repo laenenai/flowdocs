@@ -151,16 +151,21 @@ const VARIANT_COLUMNS = `v.asset_id, d.document_id, v.variant, v.storage_key,
   v.mime_type, v.byte_size, v.sha256, v.width, v.height, v.encryption,
   v.wrapped_dek, v.key_version, v.provider, v.nonce, v.tag, v.created_at`;
 
-export async function insertAsset(
+export async function claimAsset(
   record: InsertAssetRecord,
-): Promise<AssetSummary> {
+): Promise<AssetRecord | null> {
+  // Insert as soft-deleted: the unique primary key is the atomic claim, and
+  // readers ignore the row until activateAsset runs, so nobody can observe a
+  // partially written asset. A competing writer with the same id gets null
+  // here before it can touch the shared storage keys.
   const result = await pool.query<AssetRow>(
     `INSERT INTO document_assets
        (id, document_id, storage_key, mime_type, byte_size, sha256, width,
         height, encryption, wrapped_dek, key_version, provider, nonce, tag,
-        created_by)
+        created_by, deleted_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-             $15)
+             $15, now())
+     ON CONFLICT (id) DO NOTHING
      RETURNING ${SUMMARY_COLUMNS}`,
     [
       record.id,
@@ -180,17 +185,94 @@ export async function insertAsset(
       record.createdBy,
     ],
   );
-  return assetSummaryWithVariants(toSummary(result.rows[0]!), []);
+  const row = result.rows[0];
+  return row === undefined ? null : toRecord(row);
 }
 
+/**
+ * Make a claimed asset visible once every object and variant row exists.
+ * Fenced by the claim's document, wrapped DEK, and nonce so a stale caller
+ * whose claim was cascaded away can never activate (or overwrite) a
+ * replacement row that reused the id.
+ */
+export async function activateAsset(
+  assetId: string,
+  documentId: string,
+  wrappedDek: string,
+  nonce: Buffer,
+): Promise<AssetRecord> {
+  const result = await pool.query<AssetRow>(
+    `UPDATE document_assets
+        SET deleted_at = NULL
+      WHERE id = $1
+        AND document_id = $2
+        AND deleted_at IS NOT NULL
+        AND wrapped_dek = $3
+        AND nonce = $4
+      RETURNING ${SUMMARY_COLUMNS}`,
+    [assetId, documentId, wrappedDek, nonce],
+  );
+  const row = result.rows[0];
+  if (row === undefined) {
+    throw new Error('Asset claim is no longer active');
+  }
+  return toRecord(row);
+}
+
+/**
+ * Release a claim after a failed upload. Returns true only when this caller
+ * still owned the claim; a stale caller whose document was deleted (cascading
+ * the claim) must not delete a replacement row that reused the id.
+ */
+export async function releaseAssetClaim(
+  assetId: string,
+  documentId: string,
+  wrappedDek: string,
+  nonce: Buffer,
+): Promise<boolean> {
+  const result = await pool.query<{id: string}>(
+    `DELETE FROM document_assets
+      WHERE id = $1
+        AND document_id = $2
+        AND deleted_at IS NOT NULL
+        AND wrapped_dek = $3
+        AND nonce = $4
+      RETURNING id`,
+    [assetId, documentId, wrappedDek, nonce],
+  );
+  return result.rows.length > 0;
+}
+
+export type AssetClaimFence = {
+  documentId: string;
+  wrappedDek: string;
+  nonce: Buffer;
+};
+
+/**
+ * Insert a variant only while its parent asset is still the caller's
+ * soft-deleted claim. Without this fence, a stale caller whose claim was
+ * cascaded away could attach variant rows to a replacement that reused the id.
+ * Returns null when the claim is no longer held.
+ */
 export async function insertAssetVariant(
   record: InsertAssetVariantRecord,
-): Promise<AssetVariantSummary> {
+  claim: AssetClaimFence,
+): Promise<AssetVariantSummary | null> {
   const result = await pool.query<StoredVariantRow>(
     `INSERT INTO document_asset_variants
        (asset_id, variant, storage_key, mime_type, byte_size, sha256, width,
         height, encryption, wrapped_dek, key_version, provider, nonce, tag)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+     SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+      WHERE EXISTS (
+        SELECT 1
+          FROM document_assets
+         WHERE id = $1
+           AND document_id = $15
+           AND deleted_at IS NOT NULL
+           AND wrapped_dek = $16
+           AND nonce = $17
+      )
      RETURNING asset_id, variant, storage_key, mime_type, byte_size, sha256,
                width, height, encryption, wrapped_dek, key_version, provider,
                nonce, tag, created_at`,
@@ -209,9 +291,13 @@ export async function insertAssetVariant(
       record.provider,
       record.nonce,
       record.tag,
+      claim.documentId,
+      claim.wrappedDek,
+      claim.nonce,
     ],
   );
-  return toVariantSummary(result.rows[0]!);
+  const row = result.rows[0];
+  return row === undefined ? null : toVariantSummary(row);
 }
 
 /** Load a live (not soft-deleted) asset row. */

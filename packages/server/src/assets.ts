@@ -18,13 +18,14 @@ import {
   parseAssetEnvelope,
 } from './assets-crypto.js';
 import {
+  activateAsset,
   assetSummaryWithVariants,
+  claimAsset,
   getAsset,
   getAssetVariant,
-  hardDeleteAsset,
-  insertAsset,
   insertAssetVariant,
   listAssetVariants,
+  releaseAssetClaim,
   softDeleteAsset,
 } from './assets-db.js';
 import type {
@@ -53,6 +54,17 @@ export class AssetTooLargeError extends Error {
   constructor(message = 'Asset is too large', options?: ErrorOptions) {
     super(message, options);
     this.name = 'AssetTooLargeError';
+  }
+}
+
+/**
+ * A caller-supplied asset id is already used. Ids are global primary keys, so
+ * this also covers an id owned by a different document.
+ */
+export class AssetIdConflictError extends Error {
+  constructor(message = 'Asset id already exists', options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'AssetIdConflictError';
   }
 }
 
@@ -238,8 +250,11 @@ async function prepareAssetObject(
     height: number;
     sha256: string;
   },
+  attemptId: string,
 ): Promise<PreparedAssetObject> {
-  const storageKey = `documents/${documentId}/assets/${assetId}/${variant}`;
+  // Attempt-scoped so a stale cleanup can only ever delete objects written by
+  // its own attempt, never a replacement that reused the asset id.
+  const storageKey = `documents/${documentId}/assets/${assetId}/${attemptId}/${variant}`;
   const context = assetEncryptionContext(
     assetId,
     documentId,
@@ -282,24 +297,62 @@ export async function storeProcessedAsset(
   const generated = await generateAssetVariants(processed);
   const assetId = options.assetId ?? randomUUID();
   const createdBy = options.createdBy ?? null;
+  const attemptId = randomUUID();
 
   const fullObject = await prepareAssetObject(
     assetId,
     documentId,
     'full',
     processed,
+    attemptId,
   );
   const variantObjects = await Promise.all(
     generated.map((variant) =>
-      prepareAssetObject(assetId, documentId, variant.name, variant),
+      prepareAssetObject(
+        assetId,
+        documentId,
+        variant.name,
+        variant,
+        attemptId,
+      ),
     ),
   );
   const objects = [fullObject, ...variantObjects];
   const storage = getStorageProvider();
+  const claimFence = {
+    documentId,
+    wrappedDek: fullObject.wrappedDek,
+    nonce: fullObject.nonce,
+  };
+
+  // Claim the id atomically before any storage write. The unique primary key
+  // is the concurrency gate: a same-id caller loses here and never reaches the
+  // shared, deterministic storage keys, so it cannot overwrite ciphertext that
+  // belongs to another document. The claim row is soft-deleted and therefore
+  // invisible until every object and variant is stored and activateAsset runs.
+  const claimed = await claimAsset({
+    id: assetId,
+    documentId,
+    storageKey: fullObject.storageKey,
+    mimeType: fullObject.mimeType,
+    byteSize: fullObject.byteSize,
+    sha256: fullObject.sha256,
+    width: fullObject.width,
+    height: fullObject.height,
+    encryption: ASSET_ENCRYPTION_SCHEME,
+    wrappedDek: fullObject.wrappedDek,
+    keyVersion: fullObject.keyVersion,
+    provider: fullObject.provider,
+    nonce: fullObject.nonce,
+    tag: fullObject.tag,
+    createdBy,
+  });
+  if (claimed === null) {
+    throw new AssetIdConflictError();
+  }
 
   try {
-    // Upload every object before the logical row becomes visible. Any failure
-    // below removes every object and the logical row, not just the last one.
+    // Upload every object before the logical row becomes visible.
     for (const object of objects) {
       await storage.put(
         object.storageKey,
@@ -308,28 +361,10 @@ export async function storeProcessedAsset(
       );
     }
 
-    const fullRecord = await insertAsset({
-      id: assetId,
-      documentId,
-      storageKey: fullObject.storageKey,
-      mimeType: fullObject.mimeType,
-      byteSize: fullObject.byteSize,
-      sha256: fullObject.sha256,
-      width: fullObject.width,
-      height: fullObject.height,
-      encryption: ASSET_ENCRYPTION_SCHEME,
-      wrappedDek: fullObject.wrappedDek,
-      keyVersion: fullObject.keyVersion,
-      provider: fullObject.provider,
-      nonce: fullObject.nonce,
-      tag: fullObject.tag,
-      createdBy,
-    });
-
     const variantSummaries: AssetVariantSummary[] = [];
     for (const object of variantObjects) {
-      variantSummaries.push(
-        await insertAssetVariant({
+      const insertedVariant = await insertAssetVariant(
+        {
           assetId,
           variant: object.variant as StoredAssetVariantName,
           storageKey: object.storageKey,
@@ -344,18 +379,45 @@ export async function storeProcessedAsset(
           provider: object.provider,
           nonce: object.nonce,
           tag: object.tag,
-        }),
+        },
+        claimFence,
       );
+      if (insertedVariant === null) {
+        throw new Error('Asset claim is no longer active');
+      }
+      variantSummaries.push(insertedVariant);
     }
 
+    // Only the claim owner reaches this point, so the row and the objects are
+    // unambiguously ours to activate. The fence re-checks the claim identity.
+    const activated = await activateAsset(
+      assetId,
+      claimFence.documentId,
+      claimFence.wrappedDek,
+      claimFence.nonce,
+    );
+    const fullVariant: AssetVariantSummary = {
+      name: 'full',
+      mimeType: activated.mimeType,
+      byteSize: activated.byteSize,
+      width: activated.width,
+      height: activated.height,
+      sha256: activated.sha256,
+    };
+    // Return the public summary shape only; `activated` is an AssetRecord with
+    // internal key material (storage key, wrapped DEK, nonce, tag).
     return {
-      ...fullRecord,
-      variants: sortAssetVariants([
-        ...fullRecord.variants,
-        ...variantSummaries,
-      ]),
+      ...summaryOf(activated),
+      variants: sortAssetVariants([fullVariant, ...variantSummaries]),
     };
   } catch (error) {
+    // The id is still claimed here, so no concurrent writer can be using these
+    // document-scoped keys. Remove every object this call uploaded, then
+    // release the claim with a fenced delete: if a document cascade or an
+    // operator already removed it and another caller reused the id, the fence
+    // makes this a no-op instead of deleting the replacement row. A crash
+    // before cleanup leaves an invisible soft-deleted row; sweep only claims
+    // older than the request timeout.
     await Promise.all(
       objects.map((object) =>
         storage.delete(object.storageKey).catch((cleanupError: unknown) => {
@@ -368,10 +430,14 @@ export async function storeProcessedAsset(
         }),
       ),
     );
-    // Cascade removes any variant rows that were already inserted.
-    await hardDeleteAsset(assetId).catch((cleanupError: unknown) => {
+    await releaseAssetClaim(
+      assetId,
+      claimFence.documentId,
+      claimFence.wrappedDek,
+      claimFence.nonce,
+    ).catch((cleanupError: unknown) => {
       console.warn(
-        'Could not clean up asset metadata after a failed upload:',
+        'Could not release asset claim after a failed upload:',
         cleanupError instanceof Error ? cleanupError.message : cleanupError,
       );
     });
