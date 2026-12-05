@@ -770,6 +770,13 @@ ordering: it must sort its entries into the documented order (manifest, then
 remaining paths sorted) before calling `writeFlowdocZip`, so identical input
 always produces identical archive bytes.
 
+**As shipped:** `BuildFlowdocInput` also takes `lexicalVersion` (the manifest
+requires it and the pure builder has no other source). The builder re-validates
+comments and history, verifies each asset's SHA-256/byte size, sorts assets by
+id, adds `maxAssets`/`maxHistoryVersions` count guards, and does not call
+`stripCommentMarks` separately — `validateDocumentState(..., {stripMarks:true})`
+already produces the stripped content document.
+
 - [ ] **Step 1: Write the failing builder tests**
 
 ```ts
@@ -865,6 +872,13 @@ git commit -m "feat(flowdoc): add the pure export builder"
 - Produces:
   - `parseFlowdoc(bytes: Buffer, limits: FlowdocLimits): Promise<ParsedFlowdoc>`
 
+**As shipped:** `FLOWDOC_LEXICAL_VERSION` is defined locally in `parse.ts` as
+`0.54.0` (lift to a shared module if Task 11 needs it). Checksum key-set
+mismatches use `InvalidManifest`. `processImage`'s own
+`UnsupportedImageError`/`AssetTooLargeError` propagate unwrapped for the HTTP
+layer to map. Manifest warnings, history validation warnings, and the
+content-mark warning are aggregated under `limits.maxWarnings`.
+
 - [ ] **Step 1: Write the failing parser tests**
 
 ```ts
@@ -956,8 +970,14 @@ git commit -m "feat(flowdoc): parse and validate untrusted archives"
 **Interfaces:**
 - Consumes: `ParsedFlowdoc`, `remapDocumentState`, `remapComments`, `remapHistory`, `randomUUID`.
 - Produces:
-  - `type ImportPlanOptions = {title: string; documentId?: string; generateId?: () => string}`
+  - `type ImportPlanOptions = {title: string; documentId?: string; generateId?: () => string; limits?: FlowdocLimits}`
   - `planImport(parsed: ParsedFlowdoc, options: ImportPlanOptions): ImportPlan`
+
+**As shipped:** `limits` is optional and defaults to
+`readFlowdocLimits(process.env)` per call so an operator-configured
+`FLOWDOC_MAX_WARNINGS` is honored. The returned title is trimmed. A supplied
+`documentId` equal to the source manifest id is rejected (import-new-only), and
+generated thread/reply ids are checked against every source comment id.
 
 - [ ] **Step 1: Write the failing plan tests**
 
@@ -1129,6 +1149,11 @@ git commit -m "feat(assets): store a processed image under a preassigned id"
   - `insertVersion` delegates to `insertVersionAt(..., new Date())`.
   - `createYStateFromJSON(json: SerializedEditorState): Uint8Array`
   - `recordFlowdocTransfer(input): Promise<void>`
+
+**As shipped:** `0004_flowdoc_transfers.sql` adds the staging fields Task 12
+needs (`title`, `profile`, `include_history`, `source_revision`, `warnings`) and
+a `(status, updated_at)` janitor index; `0004_flowdoc_transfers.down.sql` drops
+both tables. The audit idempotency test is comment-sensitive (deferred minor).
 
 - [ ] **Step 1: Write the failing persistence tests**
 
