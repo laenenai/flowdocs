@@ -1,0 +1,497 @@
+# Three templates, written to find out where the definition creaks
+#
+# Only one guard form is enforceable today: `!actor.is_author()`, which the
+# authorization model implements as "holder from permitted but not author"
+# (ADR 0054). The validator refuses every other guard rather than accept one
+# that would silently do nothing.
+#
+# Worth recording how these samples found that: all three of the ones with a
+# guard independently wrote the author exclusion in ROLE vocabulary --
+# `!actor.holds("requester")`, `"organiser"`, `"buyer"` -- each naming its own
+# on_create role. Three authors, the same confusion, which is why the accepted
+# spelling is `is_author()` and not `holds("author")`: `author` is a relation
+# on the transition, never a role a template declares. Any exclusion narrower
+# than the author's is not expressible until a rules engine exists.
+#
+# Author-facing prose is bilingual ({en, ar}), as the PO ruled: template
+# labels, help, role and state labels, transition labels and refusals, and
+# rule messages. Identifiers never translate -- rules and the authorization
+# model key on them. The Arabic here is illustrative and unchecked.
+#
+# Written in the PROPOSED schema, not the one that ships today: slots are
+# pure positions, policy sits in its own block, and a slot may declare named
+# positions inside it. Today's shipped schema puts `required` on the slot and
+# has no sub-slot naming. The point of writing these is to find out whether
+# the proposal survives three documents that are genuinely unalike.
+#
+# Choose unalike ones on purpose:
+#   budget-request   a sequential chain with money and thresholds
+#   meeting-minutes  a record, not a request: confirmed by a LATER meeting
+#   school-trip      parallel approvals and conditional structure
+#
+# What they found is at the bottom, under FINDINGS. Two of the three need
+# something the rule context cannot express.
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 1. Budget request — the sequential chain
+# ─────────────────────────────────────────────────────────────────────────────
+template:
+  id: budget-request
+  version: v1.0
+  label: {en: Budget request, ar: "طلب ميزانية"}
+
+  roles:
+    - {id: requester,     conferred: on_create}
+    - {id: finance_owner, conferred: by_grant}
+    - {id: budget_holder, conferred: by_grant}
+
+  lifecycle:
+    initial: drafting
+    states: [drafting, finance_review, awaiting_decision, approved, returned]
+    transitions:
+      - {id: submit,          from: [drafting, returned], to: finance_review,    by: [requester]}
+      - {id: finance_cleared, from: [finance_review],     to: awaiting_decision, by: [finance_owner]}
+      - {id: decide,          from: [awaiting_decision],  to: approved,          by: [budget_holder],
+         guard: '!actor.is_author()'}
+      - {id: send_back,       from: [finance_review, awaiting_decision], to: returned,
+         by: [finance_owner, budget_holder], requires_reason: true}
+      - {id: reopen,          from: [returned],           to: drafting,          by: [requester]}
+
+  # budget-request is worked through COMPLETELY, labels and help included, so
+  # one template shows the whole shape. The five below omit slot labels and
+  # help for brevity -- not because they would not have them.
+  slots:
+    - id: case
+      label: {en: The case, ar: "المسوّغ"}
+      help:
+        en: Why this spending is needed. Write for somebody who was not in the room.
+        ar: "سبب الحاجة إلى هذا الإنفاق. اكتب لمن لم يحضر النقاش."
+      positions:
+        - name: problem
+          accepts: txt
+          label: {en: What is wrong today, ar: "ما الخلل حالياً"}
+          help:
+            en: A paragraph or two. Say what happens if nothing changes.
+            ar: "فقرة أو فقرتان. وضّح ما سيحدث إذا لم يتغيّر شيء."
+        - name: options
+          accepts: txt
+          label: {en: Options considered, ar: "الخيارات المدروسة"}
+          help:
+            en: Include doing nothing, and say why you rejected each one.
+            ar: "أدرج خيار عدم القيام بشيء، ووضّح سبب استبعاد كل خيار."
+    - id: cost
+      label: {en: Cost breakdown, ar: "تفصيل التكاليف"}
+      help:
+        en: One line per item. Confirm each with the supplier before you submit.
+        ar: "سطر لكل بند. أكّد كل سطر مع المورّد قبل الإرسال."
+      signoff: true                       # a section here carries a decision record
+      positions:
+        - name: lines
+          accepts: cln
+          repeats: true
+          label: {en: Items, ar: "البنود"}
+          help:
+            en: Supplier, description, amount. Mark a line confirmed once you hold a quote.
+            ar: "المورّد والوصف والمبلغ. علّم السطر كمؤكَّد عند توفّر عرض سعر."
+        - name: total
+          accepts: cmp
+          computed: sum(lines.amount)
+          label: {en: Total, ar: "الإجمالي"}
+          # No help. See FINDINGS 9.
+
+  policy:
+    requirements:
+      - {position: case.problem,  filled: true,       gates: [submit]}
+      - {position: cost.lines,    at_least: 1,        gates: [submit]}
+      - {position: cost.lines,    every: confirmed,   gates: [submit],
+         message: "{{count}} cost lines are still unconfirmed."}
+      - {slot: cost,              signoff: approved,  gates: [decide]}
+    rules:
+      - id: within_delegated_limit
+        severity: blocking
+        gates: [decide]
+        expr: 'doc.computed.total <= doc.facets.delegated_limit'
+        message: "Above the delegated limit; this needs the board, not the budget holder."
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 2. Meeting minutes — a record, not a request
+#
+# The interesting part is that minutes are confirmed by the NEXT meeting, so
+# the document that approves them is a different document.
+# ─────────────────────────────────────────────────────────────────────────────
+template:
+  id: meeting-minutes
+  version: v1.0
+  label: {en: Meeting minutes, ar: "محضر اجتماع"}
+
+  roles:
+    - {id: secretary, conferred: on_create}
+    - {id: chair,     conferred: by_grant}
+
+  lifecycle:
+    initial: drafting
+    states: [drafting, circulated, confirmed, amended]
+    transitions:
+      - {id: circulate, from: [drafting, amended], to: circulated, by: [secretary]}
+      - {id: confirm,   from: [circulated],        to: confirmed,  by: [chair]}
+      - {id: amend,     from: [circulated],        to: amended,    by: [secretary],
+         requires_reason: true}
+
+  slots:
+    - id: header
+      positions:
+        - {name: held_on,   accepts: dat}
+        - {name: present,   accepts: ppl, repeats: true}
+        - {name: apologies, accepts: ppl, repeats: true}
+    - id: business
+      positions:
+        - {name: items,     accepts: sec, repeats: true}   # each item its own section
+    - id: actions
+      positions:
+        - {name: tasks,     accepts: tsk, repeats: true}   # tasks OUTLIVE this document
+
+  policy:
+    requirements:
+      - {position: header.held_on, filled: true,  gates: [circulate]}
+      - {position: header.present, at_least: 1,   gates: [circulate]}
+      - {position: actions.tasks,  every: has_owner_and_due, gates: [circulate],
+         message: "Every action needs an owner and a date."}
+    rules:
+      - id: confirmed_at_a_later_meeting
+        severity: blocking
+        gates: [confirm]
+        # NOT EXPRESSIBLE. See FINDINGS 1.
+        expr: 'UNEXPRESSIBLE: a later meeting-minutes document records this one as confirmed'
+        message: "Minutes are confirmed by the next meeting, not by this one."
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 3. School trip request — parallel approvals and conditional structure
+# ─────────────────────────────────────────────────────────────────────────────
+template:
+  id: school-trip-request
+  version: v1.0
+  label: {en: School trip request, ar: "طلب رحلة مدرسية"}
+
+  roles:
+    - {id: organiser,            conferred: on_create}
+    - {id: head_teacher,         conferred: by_grant}
+    - {id: safeguarding_lead,    conferred: by_grant}
+    - {id: finance_owner,        conferred: by_grant}
+
+  lifecycle:
+    initial: drafting
+    states: [drafting, in_review, approved, returned]
+    transitions:
+      # ONE review state, not one per approver. Parallel approval is three
+      # sign-offs gating one transition, which is what slot sign-off is for.
+      - {id: submit,    from: [drafting, returned], to: in_review, by: [organiser]}
+      - {id: approve,   from: [in_review],          to: approved,
+         by: [head_teacher], guard: '!actor.is_author()'}
+      - {id: send_back, from: [in_review],          to: returned,
+         by: [head_teacher, safeguarding_lead, finance_owner], requires_reason: true}
+      - {id: reopen,    from: [returned],           to: drafting,  by: [organiser]}
+
+  slots:
+    - id: trip
+      positions:
+        - {name: destination, accepts: txt}
+        - {name: departs,     accepts: dat}
+        - {name: returns,     accepts: dat}
+        - {name: overnight,   accepts: bln}
+    - id: safeguarding
+      signoff: true
+      positions:
+        - {name: risk_assessment, accepts: txt}
+        - {name: ratio,           accepts: cmp, computed: 'pupils / supervisors'}
+    - id: money
+      signoff: true
+      positions:
+        - {name: cost_per_pupil, accepts: cln}
+    - id: consent
+      positions:
+        - {name: forms, accepts: frm, repeats: true}
+
+  policy:
+    requirements:
+      - {position: trip.destination, filled: true, gates: [submit]}
+      - {position: trip.departs,     filled: true, gates: [submit]}
+      # Parallel approval: three sign-offs, one transition.
+      - {slot: safeguarding, signoff: approved, gates: [approve]}
+      - {slot: money,        signoff: approved, gates: [approve]}
+    rules:
+      - id: overnight_needs_a_risk_assessment
+        severity: blocking
+        gates: [submit]
+        # Conditional structure: a position required only when a fact holds.
+        expr: '!trip.overnight || safeguarding.risk_assessment.filled'
+        message: "An overnight trip needs a risk assessment."
+      - id: supervision_ratio
+        severity: blocking
+        gates: [approve]
+        expr: 'safeguarding.ratio <= doc.facets.max_ratio'
+        message: "Too few supervisors for the number of pupils."
+      - id: a_consent_form_per_pupil
+        severity: blocking
+        gates: [approve]
+        # NOT EXPRESSIBLE. See FINDINGS 2.
+        expr: 'UNEXPRESSIBLE: count(consent.forms) == size(the trip roster, which is not in this document)'
+        message: "Every pupil needs a signed consent form."
+      - id: approved_before_departure
+        severity: blocking
+        gates: [approve]
+        # Needs a clock. See FINDINGS 3.
+        expr: 'now() + doc.facets.notice_period <= trip.departs'
+        message: "Too late to approve: the trip departs inside the notice period."
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 4. Board pack — a document made almost entirely of other documents
+#
+# ADR 0044 gives every tree entry a role: `content` or `live_reference`, and
+# a live reference is NOT covered by the section's sign-off. Nothing else
+# exercises that column. A board pack is the case it was written for.
+# ─────────────────────────────────────────────────────────────────────────────
+template:
+  id: board-pack
+  version: v1.0
+  label: {en: Board pack, ar: "حزمة المجلس"}
+
+  roles:
+    - {id: secretary, conferred: on_create}
+    - {id: chair,     conferred: by_grant}
+
+  lifecycle:
+    initial: assembling
+    states: [assembling, issued, meeting_held]
+    transitions:
+      - {id: issue,  from: [assembling], to: issued,       by: [secretary], guard: 'true'}
+      - {id: held,   from: [issued],     to: meeting_held, by: [chair]}
+
+  slots:
+    - id: front
+      positions:
+        - {name: agenda, accepts: txt}            # content: the pack's own words
+    - id: papers
+      positions:
+        # live references. Each is another document, authored elsewhere,
+        # which may change after this pack is issued.
+        - {name: items, accepts: doc, repeats: true, role: live_reference}
+
+  policy:
+    requirements:
+      - {position: front.agenda, filled: true, gates: [issue]}
+      - {position: papers.items, at_least: 1,  gates: [issue]}
+    rules:
+      - id: every_paper_is_approved_when_issued
+        severity: blocking
+        gates: [issue]
+        # Reads the LIFECYCLE of other documents. See FINDINGS 5.
+        expr: 'UNEXPRESSIBLE: papers.items.all(d, d.lifecycle == "approved")'
+        message: "A pack cannot be issued with an unapproved paper in it."
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 5. Tender — a document the clock moves
+# ─────────────────────────────────────────────────────────────────────────────
+template:
+  id: tender
+  version: v1.0
+  label: {en: Tender, ar: "مناقصة"}
+
+  roles:
+    - {id: buyer,     conferred: on_create}
+    - {id: evaluator, conferred: by_grant}
+
+  lifecycle:
+    initial: drafting
+    states: [drafting, open, closed, awarded, cancelled]
+    transitions:
+      - {id: publish, from: [drafting], to: open,      by: [buyer]}
+      # NOBODY PRESSES THIS. See FINDINGS 6.
+      - {id: close,   from: [open],     to: closed,    by: [],
+         when: 'now() >= tender.closes_at'}
+      - {id: award,   from: [closed],   to: awarded,   by: [evaluator],
+         guard: '!actor.is_author()'}
+      - {id: cancel,  from: [drafting, open], to: cancelled, by: [buyer],
+         requires_reason: true}
+
+  slots:
+    - id: tender
+      positions:
+        - {name: scope,      accepts: txt}
+        - {name: closes_at,  accepts: dat}
+    - id: evaluation
+      signoff: true
+      positions:
+        - {name: criteria,   accepts: txt}
+        # Submissions arrive from OUTSIDE the organisation. See FINDINGS 7.
+        - {name: submissions, accepts: doc, repeats: true, role: live_reference,
+           readable_from: closed}
+
+  policy:
+    requirements:
+      - {position: tender.scope,     filled: true, gates: [publish]}
+      - {position: tender.closes_at, filled: true, gates: [publish]}
+      - {position: evaluation.criteria, filled: true, gates: [publish],
+         message: "Publish the criteria with the tender, not after bids arrive."}
+      - {slot: evaluation, signoff: approved, gates: [award]}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 6. Project — long-lived, and the one that asks an awkward question
+# ─────────────────────────────────────────────────────────────────────────────
+template:
+  id: project
+  version: v1.0
+  label: {en: Project, ar: "مشروع"}
+
+  roles:
+    - {id: manager, conferred: on_create}
+    - {id: sponsor, conferred: by_grant}
+
+  lifecycle:
+    initial: initiation
+    states: [initiation, delivery, closing, closed, stopped]
+    transitions:
+      - {id: start,  from: [initiation], to: delivery, by: [sponsor]}
+      - {id: finish, from: [delivery],   to: closing,  by: [manager]}
+      - {id: close,  from: [closing],    to: closed,   by: [sponsor]}
+      - {id: stop,   from: [initiation, delivery], to: stopped,
+         by: [sponsor], requires_reason: true}
+
+  slots:
+    - id: charter
+      signoff: true
+      positions:
+        - {name: outcome,    accepts: txt}
+        - {name: milestones, accepts: mls, repeats: true}
+    - id: record
+      positions:
+        # Accumulates over the project's life rather than being assembled
+        # once: budget requests, minutes, trip requests, all added as they
+        # happen.
+        - {name: documents, accepts: doc, repeats: true, role: live_reference}
+
+  policy:
+    requirements:
+      - {position: charter.outcome, filled: true, gates: [start]}
+      - {slot: charter, signoff: approved, gates: [start]}
+    rules:
+      - id: nothing_open_at_close
+        severity: blocking
+        gates: [close]
+        # Roll-up across referenced documents. See FINDINGS 5 and 8.
+        expr: 'UNEXPRESSIBLE: record.documents.all(d, d.lifecycle in terminal_states(d.template))'
+        message: "Close the open documents before closing the project."
+
+# ─────────────────────────────────────────────────────────────────────────────
+# FINDINGS — what three unalike documents showed
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# WHAT HELD UP
+#
+# Parallel approval needs no new machinery. Three approvers are not three
+# states; they are three slot sign-offs gating one transition. The state
+# explosion a reader fears (one state per combination of approvals) does not
+# happen. This is the strongest argument yet for keeping `signoff` on the
+# slot: it is what makes parallelism expressible without touching the FSM.
+#
+# Conditional structure works as a rule, and only as a rule. `required: true`
+# could never say "required only when the trip is overnight". That is the
+# second independent demonstration that `required` belongs in policy — the
+# first was the budget template's temperature-evidence rule.
+#
+# Named positions earn their place immediately. `cost.lines` and
+# `consent.forms` say what they mean; the shipped schema would express them
+# as a filter on a block prefix, which is the same thing said worse and which
+# breaks when a second block of that type appears in the section.
+#
+# WHAT CREAKED — three gaps, all in the rule context rather than the schema
+#
+# 1. A rule cannot reach another document. Minutes are confirmed by the NEXT
+#    meeting: the fact that authorises `confirm` lives in a different document
+#    that does not exist yet when these minutes are drafted. Options: a
+#    reference position (`confirmed_by: accepts: doc`) filled by the later
+#    meeting, which makes the dependency explicit and keeps the rule local; or
+#    a cross-document rule context, which is a much larger thing. The first
+#    looks right and should be tried before the second.
+#
+# 2. A rule cannot count against something outside the document. "A consent
+#    form per pupil" needs the roster, which is not in the document and should
+#    not be copied into it. Same shape as a task's status: the architecture
+#    review already says tasks and threads are entities OUTSIDE the document,
+#    so the evaluation context has to reach a projection rather than the
+#    aggregate. That is a decision about what the rule context IS, and it is
+#    the one the rules thread must take first.
+#
+# 3. A rule cannot see the clock. "Approved before departure" needs `now()`,
+#    and a rule that reads the clock is not a pure function of the document:
+#    the same document is compliant today and not tomorrow, with no event
+#    between. Findings are recomputed rather than stored, so this is
+#    survivable — but it means a finding has a timestamp, and an approval that
+#    pinned a computed value (ADR 0045) pinned one that was true at the time
+#    and is not now. Worth deciding deliberately rather than discovering.
+#
+# 5. A rule cannot read another document's LIFECYCLE. Three of the six want
+#    it: a pack may not be issued with an unapproved paper, a project may not
+#    close with an open document, and minutes are confirmed by a later
+#    meeting. This is finding 1 again and no longer incidental — half the
+#    templates need it, so the rule context must decide early whether a
+#    referenced document's state is readable. It should be: the alternative
+#    is every one of these checks living in a human's head.
+#
+#    Note what it is NOT: reading another document's CONTENT. State is a
+#    small, already-projected fact; content is sealed under that document's
+#    own DEK and reaching it would cross a boundary ADR 0009 draws. Read
+#    state, never content, and say so before someone implements the generous
+#    version.
+#
+# 6. A transition nobody presses. A tender closes because the clock passed.
+#    This contradicts the ruling made while writing these templates — "a step
+#    is pressed, not reached" — and the contradiction is real rather than
+#    verbal: a pressed step has an actor, and `close` has none. Options: a
+#    scheduled actor (the deployment's provisioner firing a due transition,
+#    which ADR 0050 decision 4 already allows, since a scheduler holding a
+#    grant is not an exemption); or keep every transition pressed and let the
+#    clock only BLOCK one, so a tender stays `open` until somebody closes it
+#    and bids after the date are refused by a rule. The second is smaller and
+#    keeps the FSM honest; the first is what a buyer expects. Worth deciding
+#    rather than discovering when the first tender does not close overnight.
+#
+# 7. Content that must not be readable before a date. Bids are sealed until
+#    the tender closes. `readable_from: closed` above is invented notation —
+#    nothing in the model expresses it. Enablement (ADR 0042) is about whether
+#    a document accepts commands, not about who may read part of it, and
+#    sparse block access is per-principal rather than per-time. This is a real
+#    gap and a tender cannot be run without it.
+#
+# 8. Is a project a document or a space? A project accumulates references to
+#    budget requests, minutes and trip requests over its life — which is what
+#    a SPACE already does in collab, as a boundary around one piece of work
+#    with its own members. Modelling a project as a document gives two
+#    containment mechanisms that overlap, and the question "where does this
+#    budget request live" gets two answers. The alternative is that a project
+#    is a space with a charter document in it, and `record.documents` above
+#    disappears because the space already holds them.
+#
+#    This is a PRODUCT question rather than a schema one, and it is the most
+#    consequential thing these six samples turned up. It should be answered
+#    before anything models a project.
+#
+# 9. Writing real help text showed what help is NOT for. Every position got
+#    a useful sentence except `total`, where the only thing worth saying is
+#    "this is calculated, you cannot edit it" — which is an affordance the UI
+#    already knows from `computed:` and should render without being told. A
+#    template author writing that sentence by hand would be duplicating the
+#    schema in prose, and the two would drift. So: help is for what the
+#    AUTHOR must decide, never for how the editor behaves. Worth saying in
+#    the authoring guide, because the temptation is obvious.
+#
+#    The same test suggests help wants a companion rather than more prose: an
+#    `example` showing one filled-in line would carry more than the sentence
+#    about suppliers and quotes. Not proposed yet — but if it is added, it is
+#    author-facing prose and therefore bilingual too.
+#
+# A fourth thing, smaller: `meeting-minutes` wants a repeating position whose
+# entries are themselves sections (`accepts: sec`), because an agenda item has
+# internal structure. Today the outline is a flat list with an explicit level,
+# so this is expressible — but the template cannot say "this position holds
+# sections" without the schema admitting a section as a position's type, which
+# blurs the slot/section line this design just drew. Worth a hard look.

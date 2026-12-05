@@ -8,6 +8,10 @@ This log records the product and architecture calls made while turning the
 original sandbox request into a standalone collaboration product: a server, a
 reusable React editor, an MCP server for agents, and a sandbox app.
 
+> The substantive decisions below are now recorded as architecture decision
+> records in [`docs/adr/`](adr/README.md). This log remains the chronological
+> MVP narrative and the source for their context.
+
 ## D1. Product shape: four packages, not one app
 
 **Decision:** Build an npm workspace with:
