@@ -340,6 +340,7 @@
       <div class="group">Operate</div>
       <a href="#anchor-backend">Anchor backend contract</a>
       <a href="#security">Security checklist</a>
+      <a href="#templates-backups">Templates &amp; backups</a>
       <a href="#operations">Operations</a>
       <a href="#troubleshooting">Troubleshooting</a>
     </nav>
@@ -986,6 +987,50 @@ Authorization: Bearer &lt;user session&gt;
         <li><span class="tag ok">Recommended</span> Audit asset reads, anchor resolutions, and role changes. Add rate limits and a virus scanner for hostile uploads.</li>
         <li><span class="tag ok">Recommended</span> Back up Postgres and test OpenBao key rotation and crypto-shred runbooks.</li>
       </ul>
+    </section>
+
+    <section id="templates-backups">
+      <h2>Templates and backups (.flowdoc)</h2>
+      <p>
+        A <code>.flowdoc</code> archive carries Lexical editor state rather than
+        a lossy Markdown rendering. Use HTTP export/import directly, or the MCP
+        <code>export_flowdoc</code> and <code>import_flowdoc</code> tools in a
+        local agent workflow.
+      </p>
+      <table>
+        <thead><tr><th>Profile</th><th>Use</th><th>Included</th></tr></thead>
+        <tbody>
+          <tr><td><code>content</code></td><td>Starter documents, templates, and interchange</td><td>Document and referenced images. Comment marks and threads are removed; history is never included. Export requires document read access.</td></tr>
+          <tr><td><code>archive</code></td><td>Backup and portability</td><td>Document, all live images, and comments. History is opt-in with <code>includeHistory=true</code>. Export requires document owner access.</td></tr>
+        </tbody>
+      </table>
+      <p>
+        Import supports <code>mode=new</code>: it rotates document, asset,
+        comment-thread, and reply ids while preserving block ids and remapping
+        references. Re-issue document-scoped tokens and bookmarks after a
+        restore. In-place <code>replace</code> is planned for v1.1, not shipped.
+      </p>
+      <div class="callout danger">
+        <strong>Exported archives are plaintext</strong>
+        The ZIP, Lexical JSON, and image bytes have no encryption at rest once
+        exported. Server-side OpenBao/S3 protections do not travel with the
+        file. Use approved encrypted storage, restrictive permissions, DLP,
+        and secure deletion; export responses use no-store, attachment, and
+        nosniff headers but remain plaintext downloads.
+      </div>
+      <div class="callout warn">
+        <strong>Host anchor refs remain opaque</strong>
+        FlowDoc preserves an anchor's type, ref, label, and display mode, but it
+        does not resolve the ref or export the referenced host record. Your host
+        backend still owns rendering, authorization, and referential integrity.
+        Never treat the ref as a URL or put credentials/personal data in it.
+      </div>
+      <p>
+        Container fields, limits, errors, and quotas are in
+        <a href="API.md#flowdoc-export-and-import">the API contract</a>. Restore,
+        staging cleanup, retention, RPO/RTO, and incident steps are in the
+        <a href="runbooks/flowdoc-import-export.md">operator runbook</a>.
+      </p>
     </section>
 
     <section id="operations">

@@ -334,6 +334,33 @@ not translation history. A production provider needs cost controls, rate
 limits, and key management; the HTTP provider currently sends changed blocks
 and a bearer key from server env.
 
+## D20. FlowDoc is a Lexical-state ZIP with two profiles
+
+**Decision:** Add `.flowdoc` as a versioned ZIP containing a pure Lexical
+`SerializedEditorState`, a manifest, and assets. It is not a Markdown format.
+The `content` profile supplies template/interchange exports and strips comment
+marks; the `archive` profile keeps comments for backup/portability and includes
+history only on explicit request. Both profiles preserve custom nodes, opaque
+host-anchor refs, block ids, and supported node state.
+
+**Why:** Markdown remains the low-friction agent format but cannot faithfully
+round-trip images, comments, anchors, block ids, or editor-only state. One
+container serves curated templates and restorable backups without making
+Markdown lossier or mixing FlowDoc metadata into Lexical document JSON.
+
+**Restore and security calls:** v1 import is `new` only. Document, asset,
+comment-thread, and reply ids rotate; block ids are preserved and references
+are remapped. A restore therefore requires new `doc`-claim tokens and
+bookmarks; `replace` is deferred to v1.1. Archives are plaintext ZIPs, so the
+server's encryption at rest does not protect exported files. Archive export is
+owner-gated and both transfer directions are audited.
+
+**Trade-off:** v1 builds ZIPs in memory under explicit import/export resource
+limits. History is opt-in because it dominates size; documents above the export
+ceiling cannot be backed up until streaming export lands. Operational restore,
+retention, quota, and recovery procedures live in
+[`docs/runbooks/flowdoc-import-export.md`](runbooks/flowdoc-import-export.md).
+
 ## Rejected options
 
 - **Stable v1 collaboration path:** faster to ship, but block IDs and

@@ -147,6 +147,179 @@ and a successful move is audited in `document_moves` and closes all live
 Hocuspocus connections for the document. Moving to the same address is a
 no-op.
 
+## FlowDoc export and import
+
+`.flowdoc` is a versioned ZIP containing a Lexical `SerializedEditorState`, not
+Markdown. It preserves custom nodes, host anchors, block ids, and supported
+Lexical node state. Translations are excluded. Import always creates a new
+document with new document, asset, comment-thread, and reply ids; block ids are
+preserved and asset/comment references are remapped.
+
+| Method | Path | Body / query | Success |
+| --- | --- | --- | --- |
+| GET | `/api/documents/:id/export` | `profile=archive\|content` (default `archive`), `includeHistory=true\|false` (default `false`) | `200` ZIP bytes |
+| POST | `/api/buckets/:bucket/documents/import` | multipart `file`; optional `key`, `title`, `mode=new`, `includeHistory=true\|false` (default `true`) | `201 {document, manifest, warnings}` |
+
+The multipart file field is required and only one file is accepted. An explicit
+`key` must be inside the caller's prefix and must not exist. Without a key, the
+server allocates one from the title and token prefix. `mode` supports only
+`new`; `replace` is not implemented. `includeHistory=true` with a `content`
+export is `400 InvalidProfileOption`. On import, `includeHistory=false` skips
+history present in an archive and adds a warning.
+
+### Profiles and authorization
+
+| Capability | `content` | `archive` |
+| --- | --- | --- |
+| Intended use | Templates / interchange | Backups / portability |
+| Export permission | document `read` | document `owner` |
+| `document.json` | yes; all comment `markIds` stripped | yes; comment `markIds` preserved |
+| Images | only images referenced by the document | every live document asset |
+| `comments.json` | absent | always present, possibly empty |
+| `history.json` | absent | included only when `includeHistory=true` |
+| Import result | new document + referenced images; no threads | new document + images + threads; optional history |
+
+Import requires `write` on the destination bucket/prefix. A token with a `doc`
+claim cannot import. Archive export includes bulk comment/asset egress and is
+therefore owner-only even when history is omitted. Both directions write audit
+records, including failures and denials.
+
+Exports return `Content-Type: application/zip`, a safe attachment
+`Content-Disposition`, `Cache-Control: no-store`, and
+`X-Content-Type-Options: nosniff`. They also return `X-FlowDoc-Format-Version`,
+`X-FlowDoc-Profile`, and `X-FlowDoc-Revision` (empty when the stored snapshot
+has no history revision). No ETag or byte ranges are emitted.
+
+**DLP warning:** exported ZIP and image bytes are plaintext. Server-side
+encryption at rest no longer protects the downloaded file; handle it as a
+sensitive document.
+
+### Manifest and container
+
+The only permitted entries are `manifest.json`, `document.json`, optional
+`comments.json` and `history.json`, and the indexed `assets/` files. JSON is
+UTF-8 with SHA-256 checksums for every non-manifest entry. The importer rejects
+unexpected paths, duplicates, unsafe paths, directories, symlinks, encrypted
+entries, unsupported compression, invalid metadata, and checksum mismatches.
+
+A minimal archive manifest has this shape:
+
+```json
+{
+  "format": "flowdoc",
+  "formatVersion": 1,
+  "profile": "archive",
+  "source": {
+    "documentId": "11111111-1111-4111-8111-111111111111",
+    "bucket": "default",
+    "key": "contracts/msa",
+    "title": "Master services agreement",
+    "createdAt": "2026-12-05T00:00:00.000Z",
+    "updatedAt": "2026-12-05T01:00:00.000Z",
+    "exportedAt": "2026-12-05T02:00:00.000Z",
+    "revision": null,
+    "revisionSource": "stored",
+    "exportedBy": {"id": "user_123", "name": "Ada Lovelace"}
+  },
+  "lexicalVersion": "0.54.0",
+  "nodeTypes": [
+    {"type": "root", "version": 1},
+    {"type": "paragraph", "version": 1}
+  ],
+  "features": {
+    "images": false,
+    "hostAnchors": false,
+    "blockIds": true,
+    "comments": true,
+    "history": false,
+    "sealedBlocks": false
+  },
+  "requiredFeatures": ["blockIds", "comments"],
+  "assets": [],
+  "comments": {"included": true, "file": "comments.json", "count": 0},
+  "history": {"included": false, "file": null, "versions": 0},
+  "checksumAlgorithm": "sha256",
+  "checksums": {
+    "document.json": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "comments.json": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  },
+  "warnings": []
+}
+```
+
+`source` is provenance only; it never chooses the import destination. An
+unknown required feature or unsupported format/node version is rejected.
+Unknown optional features produce warnings. When history export exceeds the
+configured version limit (default 200), only the latest versions are included,
+`historyTruncated` is set, and a manifest warning records the truncation.
+
+### Limits, idempotency, and quotas
+
+All limit values are positive integers read at server startup. The main
+operator defaults are:
+
+| Environment variable | Default | Purpose / hard cap |
+| --- | ---: | --- |
+| `FLOWDOC_MAX_BYTES` | 100 MiB | Multipart import archive bytes; maximum 250 MiB |
+| `FLOWDOC_EXPORT_MAX_BYTES` | 250 MiB | Built export estimate and response; independent of import, maximum 1 GiB |
+| `FLOWDOC_MAX_ENTRIES` | 600 | ZIP entries |
+| `FLOWDOC_MAX_TOTAL_UNCOMPRESSED_BYTES` | 250 MiB | Aggregate uncompressed ZIP bytes; maximum 500 MiB |
+| `FLOWDOC_MAX_ENTRY_BYTES` | 100 MiB | One ZIP entry |
+| `FLOWDOC_MAX_DOCUMENT_BYTES` | 20 MiB | `document.json` |
+| `FLOWDOC_MAX_MANIFEST_BYTES` | 256 KiB | `manifest.json` |
+| `FLOWDOC_MAX_COMMENTS_BYTES` | 20 MiB | `comments.json` |
+| `FLOWDOC_MAX_HISTORY_BYTES` | 100 MiB | `history.json` |
+| `FLOWDOC_MAX_ASSETS` | 200 | Asset entries |
+| `FLOWDOC_MAX_COMMENT_THREADS` | 2,000 | Comment threads |
+| `FLOWDOC_MAX_REPLIES_PER_THREAD` | 100 | Replies per thread |
+| `FLOWDOC_MAX_HISTORY_VERSIONS` | 200 | Exported history versions |
+| `FLOWDOC_MAX_DOCUMENT_NODES` / `FLOWDOC_MAX_DOCUMENT_DEPTH` | 100,000 / 100 | Per-document node count and nesting |
+| `FLOWDOC_MAX_COMPRESSION_RATIO` | 200 | ZIP expansion ratio |
+| `FLOWDOC_IMPORT_CONCURRENCY` / `FLOWDOC_EXPORT_CONCURRENCY` | 1 / 2 | Active transfers; maximum 4 / 8 |
+| `FLOWDOC_MAX_TOTAL_NODES` | 500,000 | Nodes across document + history; maximum 2,000,000 |
+| `FLOWDOC_MAX_WARNINGS` | 1,000 | Aggregate warnings; maximum 10,000 |
+| `FLOWDOC_MAX_TOTAL_PIXELS` | 80,000,000 | Aggregate image pixels; maximum 200,000,000 |
+| `FLOWDOC_MAX_DECRYPTED_BYTES` | 512 MiB | Decrypted import working set; maximum 1 GiB |
+| `FLOWDOC_MAX_REQUEST_MS` | 120,000 | Import request duration; maximum 600,000 |
+
+Export preflights metadata before decrypting image content and checks the built
+archive before responding. v1 builds archives in memory. Documents above the
+export ceiling cannot be exported until a later streaming implementation;
+lowering the import ceiling does not change the independent export ceiling.
+
+Import accepts `Idempotency-Key` matching `[A-Za-z0-9._:-]{1,128}`. For one
+actor, replaying the same key, archive, and destination returns the already
+ready document. Reusing the key for different bytes, another destination, or an
+in-progress import returns `409 KeyAlreadyExists`. Failed imports may be retried
+with the same key after cleanup. `X-Request-Id` with the same safe character
+set correlates the audit row; otherwise the server generates one.
+
+Quotas are per actor over a rolling hour: **10 imports** and **30 exports**.
+Attempts count toward the quota; additional quota-denial rows do not
+recursively extend it. Exceeding either returns `429 RateLimited` with
+`Retry-After` in seconds. A full timed-out concurrency queue returns
+`503 ServiceUnavailable`, also with `Retry-After`.
+
+### Errors
+
+Errors retain the standard `{error, code}` JSON shape. Common responses are:
+
+| Status | Codes / meaning |
+| --- | --- |
+| `400` | `InvalidProfileOption`, `UnsupportedImportMode`, `InvalidTitle`, `InvalidKey`, `MissingFile`, `InvalidMultipart`, `InvalidZip`, malformed container paths/entries |
+| `401` / `403` | Missing or invalid credentials; `AccessDenied` for insufficient role/scope |
+| `404` | `NoSuchKey` or `NoSuchBucket`; out-of-scope document ids remain `404` |
+| `409` | `KeyAlreadyExists` (including idempotency conflicts) or `DocumentMoved` during export |
+| `413` | `PayloadTooLarge`, `HistoryTooLarge`, or `CommentsTooLarge`; the message names the applicable limit |
+| `415` | `UnsupportedMedia` for an invalid or unsupported image |
+| `422` | Semantic validation and integrity failures, including `InvalidManifest`, `InvalidDocument`, `ChecksumMismatch`, `AssetIntegrityError`, `InvalidComments`, `InvalidHistory`, unsupported features/node versions, and invalid links/anchors/block ids |
+| `429` | `RateLimited`, with `Retry-After` |
+| `500` | `InternalStateUnavailable` or `InternalError` |
+| `503` | `ServiceUnavailable` when no concurrency slot becomes available, with `Retry-After` |
+
+See the [operator runbook](runbooks/flowdoc-import-export.md) for restore,
+failed-import cleanup, retention, RPO/RTO, and incident procedures.
+
 ## History
 
 Every document has an append-only version log. Versions are created from Yjs

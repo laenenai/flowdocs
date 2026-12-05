@@ -29,6 +29,7 @@
     "smoke:history": "node scripts/history-smoke.mjs",
     "smoke:crypto": "node scripts/crypto-smoke.mjs",
     "smoke:translation": "node scripts/translation-smoke.mjs",
+    "smoke:flowdoc": "node scripts/flowdoc-smoke.mjs",
     "smoke:mcp": "node scripts/mcp-smoke.mjs",
     "migrate:encryption": "tsx scripts/migrate-encryption.ts",
     "e2e": "node scripts/e2e-run.mjs",

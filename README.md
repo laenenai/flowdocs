@@ -32,6 +32,7 @@ server's `tools/list` response and checked in CI.
 - [API contract](docs/API.md) · [OpenAPI spec](docs/openapi.json) · Swagger at `/docs` · discovery at `/api`
 - [Architecture decisions](docs/adr/README.md) — the durable “why” behind the platform
 - [Security and encryption](docs/SECURITY.md)
+- [FlowDoc import/export runbook](docs/runbooks/flowdoc-import-export.md)
 - [Platform roadmap](docs/PLATFORM.md) · [translation details](docs/TRANSLATION.md)
 - [Template research](docs/research/2026-12-01-flowdoc-template-samples.yaml)
 
@@ -123,7 +124,8 @@ npm test             # package unit tests
 npm run smoke:collab  # two Hocuspocus clients, persistence, room auth
 npm run smoke:history # actor attribution, preview, restore, append-only log
 npm run smoke:crypto  # ciphertext at rest + authenticated reads
-npm run smoke:mcp     # all 15 MCP tools over stdio
+npm run smoke:flowdoc # two profiles, round-trip restore, tamper rejection
+npm run smoke:mcp     # all 17 MCP tools over stdio
 npm run e2e           # Playwright + real OpenBao + real SeaweedFS S3
 ```
 
@@ -359,7 +361,7 @@ Example MCP host configuration:
 }
 ```
 
-All 15 tools:
+All 17 tools:
 
 - `list_buckets` — the buckets this token can see
 - `list_documents` — bucket-aware listing with `prefix`, `delimiter`,
@@ -369,6 +371,7 @@ All 15 tools:
 - `read_document`, `replace_document`
 - `list_blocks`, `read_block`, `insert_blocks`, `replace_block`, `delete_block`
 - `list_translations`, `get_translation`, `translate_document`
+- `export_flowdoc`, `import_flowdoc`
 
 Bucket-scoped tools default to `COLLAB_BUCKET`; when it is unset they use the
 only visible bucket, or require an explicit `bucket` argument if several are
@@ -410,6 +413,19 @@ discovery document. The short version:
   requires `AUTH_SERVICE_TOKEN`, which also administers buckets but is never
   a document-content or Hocuspocus credential.
 - `GET /api/health`
+
+### Backups and templates
+
+Use `GET /api/documents/:id/export?profile=archive` for a backup that preserves
+Lexical state, block ids, images, and comments (`includeHistory=true` adds
+history), or `profile=content` for a template with comment marks and threads
+removed. Restore with multipart
+`POST /api/buckets/:bucket/documents/import`; v1 creates a new document id and
+preserves block ids. Archives are plaintext ZIPs, so store them with the same
+care as the source document. See the [API details](docs/API.md#flowdoc-export-and-import)
+and [operator runbook](docs/runbooks/flowdoc-import-export.md). The local
+round-trip/tamper check is `AUTH_MODE=dev COLLAB_API_URL=http://127.0.0.1:3000
+npm run smoke:flowdoc`.
 
 ## Persistence model
 
@@ -456,10 +472,15 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
-- `npm test` — 411 pass and 9 skip across the four workspaces (the nine
+- `npm test` — 812 pass and 9 skip across 55 files in all four workspaces:
+  server 708 pass / 9 skip, MCP 21 pass, React 71 pass, web 12 pass (the nine
   migration-runner tests need `TEST_DATABASE_URL`)
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
-- `npm run smoke:mcp` — all 15 tools over stdio: list buckets and
+- `npm run smoke:flowdoc` — real PNG + host-anchor setup, archive/content
+  exports, new-id archive and comment-free content imports, byte-identical image
+  restore, preserved block ids, and checksum-tamper rejection without a created
+  destination; finally cleanup passed against API 3199 and disposable Postgres
+- `npm run smoke:mcp` — all 17 tools over stdio: list buckets and
   bucket-scoped documents, create/insert/read/replace/delete by block ID,
   translate/list/get translations
 - `npm run e2e` — two users, bidirectional sync, presence, Markdown export and

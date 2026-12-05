@@ -1,9 +1,11 @@
 /**
  * CI database phase. Starts an empty, disposable PostgreSQL container, applies
  * migrations, checks status, runs the workspace tests with TEST_DATABASE_URL,
- * then removes the container.
+ * runs the FlowDoc smoke against the built server, checks migration
+ * idempotency, then removes the container and child server.
  */
-import {spawnSync} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
+import {rmSync} from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import {fileURLToPath} from 'node:url';
@@ -11,6 +13,8 @@ import {fileURLToPath} from 'node:url';
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const PROJECT = 'lexical-ci';
 const PORT = '5435';
+const API_URL = 'http://127.0.0.1:3199';
+const SMOKE_ASSET_DIR = path.join(ROOT, '.ci-flowdoc-smoke-assets');
 const DATABASE_URL = `postgres://lexical:lexical@127.0.0.1:${PORT}/lexical`;
 const env = {
   ...process.env,
@@ -24,12 +28,24 @@ const env = {
   DATABASE_URL,
   TEST_DATABASE_URL: DATABASE_URL,
 };
+const smokeEnv = {
+  ...env,
+  NODE_ENV: 'development',
+  AUTH_MODE: 'dev',
+  ENCRYPTION_PROVIDER: 'local',
+  STORAGE_PROVIDER: 'local',
+  API_PORT: '3199',
+  COLLAB_PORT: '1340',
+  COLLAB_API_URL: API_URL,
+  COLLAB_API_TOKEN: '',
+  ASSET_LOCAL_DIR: SMOKE_ASSET_DIR,
+};
 
-function run(command, args) {
+function run(command, args, childEnv = env) {
   const result = spawnSync(command, args, {
     cwd: ROOT,
     encoding: 'utf8',
-    env,
+    env: childEnv,
     stdio: 'inherit',
   });
   if (result.status !== 0) {
@@ -45,14 +61,73 @@ function compose(...args) {
   run('docker', ['compose', '-p', PROJECT, '-f', 'docker-compose.yml', ...args]);
 }
 
+function startSmokeServer() {
+  const child = spawn(process.execPath, ['packages/server/dist/index.js'], {
+    cwd: ROOT,
+    env: smokeEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stdout.on('data', (chunk) => process.stdout.write(`[flowdoc-ci] ${chunk}`));
+  child.stderr.on('data', (chunk) => process.stderr.write(`[flowdoc-ci] ${chunk}`));
+  return child;
+}
+
+async function waitForApi(child) {
+  const deadline = Date.now() + 60_000;
+  let lastError = 'server has not responded';
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error('Built server exited before the FlowDoc smoke could start');
+    }
+    try {
+      const response = await fetch(`${API_URL}/api/buckets`);
+      if (response.ok) {
+        return;
+      }
+      lastError = `HTTP ${response.status}`;
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`Timed out waiting for the built server: ${lastError}`);
+}
+
+async function stopServer(child) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+  const exited = new Promise((resolve) => {
+    child.once('exit', resolve);
+    child.once('error', resolve);
+  });
+  child.kill('SIGTERM');
+  const timer = setTimeout(() => child.kill('SIGKILL'), 8_000);
+  await exited;
+  clearTimeout(timer);
+}
+
 try {
   compose('--profile', 'e2e', 'up', '-d', '--wait', 'db-e2e');
   run('npm', ['run', 'db:migrate']);
   run('npm', ['run', 'db:migrate:status']);
   run('npm', ['test']);
+
+  rmSync(SMOKE_ASSET_DIR, {recursive: true, force: true});
+  const server = startSmokeServer();
+  try {
+    await waitForApi(server);
+    run('npm', ['run', 'smoke:flowdoc'], smokeEnv);
+  } finally {
+    await stopServer(server);
+    rmSync(SMOKE_ASSET_DIR, {recursive: true, force: true});
+  }
+
   run('npm', ['run', 'db:migrate']);
   run('npm', ['run', 'db:migrate:status']);
-  console.log('ci database: migrate, status, tests, and idempotent rerun are clean');
+  console.log(
+    'ci database: migrate, status, tests, FlowDoc smoke, and idempotent rerun are clean',
+  );
 } finally {
   compose('--profile', 'e2e', 'down', '-v', '--remove-orphans');
 }
