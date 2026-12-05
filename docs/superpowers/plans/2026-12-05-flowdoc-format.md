@@ -16,6 +16,39 @@ schema, 17 MCP tools, staging/atomic import, failure-path audit, export
 snapshot consistency, concurrency limits, stricter ZIP/content validation,
 idempotency, and the revised error codes. Read it before Task 1.
 
+**Approved decisions (binding):** The product owner approved D1–D7 on
+2026-12-05; the review document records the full text. These decisions bind
+this plan exactly like the review resolutions above.
+
+- **D1 — Export authorization.** `archive` export (and therefore any history
+  export) requires the document `owner` capability; `content` export requires
+  `read`. This is the v1 authorization model — a deliberate privacy gate on
+  comment, asset, and history egress. Task 13 enforces it at the route.
+- **D2 — Plaintext archives in v1.** Accepted with audit, `Cache-Control:
+  no-store`, `X-Content-Type-Options: nosniff`, `Content-Disposition:
+  attachment`, and a documented DLP warning. Encrypted archives are a later
+  addition. Task 13 sets the headers; Task 15 documents the warning.
+- **D3 — Export ceiling.** `FLOWDOC_EXPORT_MAX_BYTES`, default 250 MiB
+  (262,144,000 bytes), independent of the 100 MiB import cap. Preflight from
+  metadata before decrypt/build; a 413 names the env knob. Image-heavy
+  documents above the ceiling are not backup-able until streaming export. The
+  knob is added in **Task 11**, not Task 1.
+- **D4 — History truncation.** A document with more than 200 versions exports
+  the latest 200, re-indexed contiguously from 0, with `historyTruncated:
+  true` and a warning. `includeHistory=false` always works. Never fail the
+  whole export over version count and never truncate silently. Tasks 5 and 11
+  implement it.
+- **D5 — Restore semantics.** Document-id rotation on restore is accepted in
+  v1. `replace` (same key, new id, closes connections like move) goes on the
+  v1.1 roadmap and stays rejected in v1 with `UnsupportedImportMode`.
+- **D6 — Audit retention and alerting.** Retention default 365 days; the alert
+  destination is the existing operations/on-call channel once configured.
+  Recorded as an operational TODO in Task 15's runbook — not a code task.
+- **D7 — Quotas and recovery targets.** Import 10/hour/actor and export
+  30/hour/actor, enforced with 429 and `Retry-After` in Task 13; RPO 24h,
+  RTO 4h. Revisit after load testing. Task 15's runbook records the quotas,
+  RPO/RTO, and restore drill cadence.
+
 ## Global Constraints
 
 - Format name: `flowdoc`; `formatVersion: 1`; profiles exactly `content` and `archive`.
@@ -29,14 +62,17 @@ idempotency, and the revised error codes. Read it before Task 1.
 - Host anchor refs are opaque: validate length/shape, never resolve, keep label fallback on import.
 - Images are validated with `processImage`, re-encoded, and stored with new ids and new per-object DEKs.
 - ZIP limits: 100 MiB upload (hard cap 250 MiB), 600 entries, 250 MiB total uncompressed, 100 MiB per entry, 200:1 compression ratio.
+- Export ceiling: `FLOWDOC_EXPORT_MAX_BYTES`, default 250 MiB (262,144,000), independent of the import cap. Preflight before decrypt/build; the 413 names the knob. Added in Task 11.
 - JSON limits: manifest 256 KiB; document 20 MiB; comments 20 MiB; history 100 MiB; 100,000 nodes; depth 100.
 - Asset limits: 200 assets; existing `ASSET_MAX_BYTES` (10 MiB default) and `ASSET_MAX_PIXELS` (40,000,000 default).
 - Comment limits: 2,000 threads; 100 replies/thread; body 5,000; quote 2,000; author name 80; author id 200; color 32.
-- History limits: 200 versions; timestamps ISO 8601; future timestamps clamped to now with a warning.
+- History limits: 200 versions; timestamps ISO 8601; future timestamps clamped to now with a warning. Exports with more than 200 versions truncate to the latest 200, re-indexed from 0, with `historyTruncated: true` and a warning (D4); they never fail over version count.
 - Link rules: allow `http`, `https`, `mailto`, `tel`, and relative `#`, `/`, `?`, `./`, `../`; reject everything else and hrefs over 2,048 characters.
 - Host anchor limits: type 256, ref 4,096, label 4,096, no control characters, display `inline|block`.
 - Format errors are 422; request errors 400; conflicts 409; size 413; media 415; out-of-scope 403/404.
-- Export requires document `read`. Import requires bucket/prefix `write` with no `doc` claim.
+- Export requires the document `owner` capability for `archive` (the default
+  profile, and any history export) and `read` for `content`. Import requires
+  bucket/prefix `write` with no `doc` claim.
 - Both operations write a `flowdoc_transfers` audit row before responding.
 - No React or web-app changes in v1.
 - Sequence after the buckets/keys and migrations slice. Do not branch from a tree with flat `/api/documents` creation.
@@ -577,8 +613,15 @@ git commit -m "feat(flowdoc): validate and remap Lexical document state"
 
 ### Task 5: Comments and history file validation/remapping
 
+**Approved-decision override (D4):** an export of a document with more than
+200 versions carries a truncated history — the latest 200 versions, re-indexed
+contiguously from 0, with `historyTruncated: true` and a warning. This task
+adds the flag to the history file type and validator so a truncated archive
+parses, validates, and re-imports with a warning instead of failing.
+
 **Files:**
 - Create: `packages/server/src/flowdoc/comments.ts`, `packages/server/src/flowdoc/history.ts`, `packages/server/src/flowdoc/comments.test.ts`, `packages/server/src/flowdoc/history.test.ts`
+- Modify: `packages/server/src/flowdoc/types.ts` — add the optional `historyTruncated` flag to `FlowdocHistoryFile` (added here per D4, not in Task 1)
 
 **Interfaces:**
 - Consumes: `FlowdocCommentsFile`, `FlowdocCommentThread`, `FlowdocHistoryFile`, `FlowdocError`, `FlowdocLimits`, `remapDocumentState`, `validateDocumentState`.
@@ -657,6 +700,15 @@ it('remaps marks and assets in every version', () => {
   expect(JSON.stringify(result.file)).toContain('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
   expect(JSON.stringify(result.file)).toContain('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
 });
+
+it('accepts a D4-truncated history file and preserves the flag through remap', () => {
+  const truncated = {...makeHistory(), historyTruncated: true};
+  const file = validateHistoryFile(truncated, {limits});
+  expect(file.historyTruncated).toBe(true);
+  const remapped = remapHistory(file, {assetIds: new Map(), threadIds: new Map()});
+  expect(remapped.file.historyTruncated).toBe(true);
+  expect(remapped.warnings).toContain('history truncated at export; older versions absent');
+});
 ```
 
 Add `comments.test-helpers.ts` and `history.test-helpers.ts`.
@@ -672,9 +724,9 @@ Expected: FAIL with missing modules.
 
 `remapComments` maps ids, generates new reply ids with the injected `generateId`, maps image anchor asset ids, and preserves timestamps/resolved state.
 
-`validateHistoryFile` enforces version cap, contiguous `index` from 0, chronological `createdAt`, valid `sourceVersionId` (positive integer), and calls `validateDocumentState` with `mode: 'import'` and no `assetIds` (missing historical assets are allowed).
+`validateHistoryFile` enforces version cap, contiguous `index` from 0, chronological `createdAt`, valid `sourceVersionId` (positive integer), and calls `validateDocumentState` with `mode: 'import'` and no `assetIds` (missing historical assets are allowed). It also accepts the optional top-level `historyTruncated: boolean` (default `false`) added by D4: truncated exports re-index their versions contiguously from 0, so the contiguous-index rule already holds, and the flag must never make a file invalid.
 
-`remapHistory` calls `remapDocumentState` per version with `allowMissingAssets: true`, collects warnings, and returns the remapped file.
+`remapHistory` calls `remapDocumentState` per version with `allowMissingAssets: true`, collects warnings, preserves `historyTruncated`, and adds the warning `history truncated at export; older versions absent` when the flag is set, so the import response surfaces it. It returns the remapped file.
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
@@ -940,7 +992,7 @@ Expected: FAIL with "Cannot find module './plan.js'".
 
 - [ ] **Step 3: Implement `planImport`**
 
-Generate the new document id (provided or `randomUUID()`). Build an asset map and a thread map with `generateId` (default `randomUUID`). Remap the document, comments, and history. For content, force `comments: null` and strip marks. Collect warnings for orphan marks, orphan threads, and history asset references. Preserve block ids. Return the `ImportPlan`.
+Generate the new document id (provided or `randomUUID()`). Build an asset map and a thread map with `generateId` (default `randomUUID`). Remap the document, comments, and history. For content, force `comments: null` and strip marks. Collect warnings for orphan marks, orphan threads, history asset references, and the remappers' own warnings — including the D4 `history truncated at export; older versions absent` notice from `remapHistory`, which must reach the import response. Preserve block ids. Return the `ImportPlan`.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -1154,9 +1206,15 @@ comments, assets, and history in a repeatable-read transaction; fetch
 bucket/key and token scope before releasing the ZIP; return `409 DocumentMoved`
 on a concurrent move.
 
+**Approved-decision overrides (D3/D4):** the preflight checks
+`FLOWDOC_EXPORT_MAX_BYTES` — added in this task, not Task 1 — and a
+version-count history overage truncates to the latest 200 with
+`historyTruncated: true` and a warning instead of failing the export.
+
 **Files:**
 - Create: `packages/server/src/flowdoc/export-service.ts`, `packages/server/src/flowdoc/export-service.test.ts`
 - Modify: `packages/server/src/history.ts` (add `flush(documentId)`)
+- Modify: `packages/server/src/flowdoc/limits.ts`, `packages/server/src/env.ts`, `.env.example` — add `maxExportBytes` to `FlowdocLimits`, read from `FLOWDOC_EXPORT_MAX_BYTES` (default 262,144,000). This env knob belongs to Task 11; do not add it in Task 1.
 
 **Interfaces:**
 - Consumes: `getDocument`, `getLatestVersion`, `getDocumentState`, `listCommentThreads`, `listAssets`, `readAsset`, `listVersionStates`, `readStateAsJSON`, `buildFlowdoc`, `recordFlowdocTransfer`, `HistoryRecorder.flush(documentId)`.
@@ -1171,6 +1229,7 @@ on a concurrent move.
 import {describe, expect, it, vi} from 'vitest';
 import {exportFlowdoc} from './export-service.js';
 import {readFlowdocLimits} from './limits.js';
+import {readFlowdocZip} from './zip.js';
 import {
   imageThread,
   makeActor,
@@ -1214,9 +1273,27 @@ it('rejects content + includeHistory and missing state', async () => {
   const empty = mockExportDeps({latestVersion: null, storedState: null});
   await expect(exportFlowdoc(empty.history, '11111111-1111-4111-8111-111111111111', {profile: 'archive', includeHistory: false, limits}, makeActor())).rejects.toThrow(/state/i);
 });
+
+it('truncates history over 200 versions with the D4 flag instead of failing', async () => {
+  const deps = mockExportDeps({latestVersion: {id: 1, state: makeStoredState()}, historyVersions: 201});
+  const result = await exportFlowdoc(deps.history, '11111111-1111-4111-8111-111111111111', {profile: 'archive', includeHistory: true, limits}, makeActor());
+  expect(result.manifest.history.versions).toBe(200);
+  expect(result.manifest.warnings).toContain('history truncated to the latest 200 versions');
+  const files = readFlowdocZip(result.bytes, limits);
+  const history = JSON.parse(files.get('history.json')!.toString());
+  expect(history.historyTruncated).toBe(true);
+  expect(history.versions.map((v: {index: number}) => v.index)).toEqual(Array.from({length: 200}, (_, i) => i));
+});
+
+it('preflights FLOWDOC_EXPORT_MAX_BYTES before decrypting and names the knob', async () => {
+  const deps = mockExportDeps({latestVersion: {id: 1, state: makeStoredState()}, assetBytes: 300_000_000});
+  await expect(exportFlowdoc(deps.history, '11111111-1111-4111-8111-111111111111', {profile: 'archive', includeHistory: false, limits}, makeActor()))
+    .rejects.toThrow(/FLOWDOC_EXPORT_MAX_BYTES/);
+  expect(deps.readAsset).not.toHaveBeenCalled();
+});
 ```
 
-`export-service.test-helpers.ts` defines `makeActor`, `makeStoredState` (a Yjs state with one block), `twoAssets`, `imageThread`, and `mockExportDeps` (mocks the DB/assets/comments/history modules and returns the `history` stub).
+`export-service.test-helpers.ts` defines `makeActor`, `makeStoredState` (a Yjs state with one block), `twoAssets`, `imageThread`, and `mockExportDeps` (mocks the DB/assets/comments/history modules and returns the `history` stub). Extend `mockExportDeps` with `historyVersions` (ascending version fixtures; the stub returns `maxHistoryVersions + 1` rows when it exceeds the cap) and `assetBytes` (asset metadata byte sizes large enough to trip the preflight), and expose the `readAsset` mock for the preflight assertion.
 
 - [ ] **Step 2: Run the test to verify it fails**
 
@@ -1227,9 +1304,13 @@ Expected: FAIL with "Cannot find module './export-service.js'".
 
 Load `getDocument(documentId)`; if null, `FlowdocError(404, 'NoSuchKey', ...)`. Reject `content` + `includeHistory=true` with `FlowdocError(400, 'InvalidProfileOption', ...)`. Flush only this document's pending history. Read `getLatestVersion`; if present use `readStateAsJSON(version.state)` and `revision = version.id`; else `getDocumentState` and `revision = null`; if both null, `FlowdocError(500, 'InternalStateUnavailable', ...)`.
 
-Read comments; for each image anchor call `getAsset(documentId, assetId)`; if missing, replace the anchor with `{kind:'text'}` and add the warning. Keep the thread. Read assets: `content` uses the document's referenced asset ids; `archive` uses `listAssets(documentId)`. Require every document-referenced asset to be present. For each asset, `readAsset(documentId, id, 'full')`, verify `sha256` matches, and add `{entry, bytes}`. For history, `listVersionStates(documentId, limits.maxHistoryVersions)`, convert each state with `readStateAsJSON`, and fail with `HistoryTooLarge` if the count exceeds the cap or the serialized total exceeds `maxHistoryBytes`. If `includeHistory=true` but there are no versions, set `historyIncluded=false` in the build input and add the warning `no history versions available`.
+Read comments; for each image anchor call `getAsset(documentId, assetId)`; if missing, replace the anchor with `{kind:'text'}` and add the warning. Keep the thread. Read assets: `content` uses the document's referenced asset ids; `archive` uses `listAssets(documentId)`. Require every document-referenced asset to be present. For history (D4), fetch `listVersionStates(documentId, limits.maxHistoryVersions + 1)` in ascending order and convert each state with `readStateAsJSON`; if more than `maxHistoryVersions` come back, keep the latest `maxHistoryVersions`, re-index them contiguously from 0, set `historyTruncated: true` on the history file, and add the warning `history truncated to the latest 200 versions` — never fail over version count and never truncate silently. Fail with `HistoryTooLarge` only if the serialized history JSON exceeds `maxHistoryBytes`. If `includeHistory=true` but there are no versions, set `historyIncluded=false` in the build input and add the warning `no history versions available`.
+
+Before reading any asset bytes, preflight the export size (D3): sum the serialized document/comments/history JSON sizes and every planned asset's metadata `byteSize`, and throw `FlowdocError(413, 'PayloadTooLarge', ...)` naming `FLOWDOC_EXPORT_MAX_BYTES` and its configured value if the estimate exceeds `limits.maxExportBytes`. Then for each asset, `readAsset(documentId, id, 'full')`, verify `sha256` matches, and add `{entry, bytes}`. Re-check the built archive against `limits.maxExportBytes` after `buildFlowdoc` with the same 413.
 
 Call `buildFlowdoc`, insert the audit row with `kind:'export'`, and return `{bytes, manifest, filename}` where filename is `slugify(manifest.source.title) + '.flowdoc'`.
+
+Extend `readFlowdocLimits` in this task (not Task 1) with `maxExportBytes`, read from `FLOWDOC_EXPORT_MAX_BYTES` with a default of 262,144,000; add the name to `.env.example` with a comment that it bounds exports independently of `FLOWDOC_MAX_BYTES`.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -1241,7 +1322,8 @@ Expected: PASS.
 ```bash
 git add packages/server/src/flowdoc/export-service.ts \
   packages/server/src/flowdoc/export-service.test.ts \
-  packages/server/src/flowdoc/export-service.test-helpers.ts
+  packages/server/src/flowdoc/export-service.test-helpers.ts \
+  packages/server/src/flowdoc/limits.ts packages/server/src/env.ts .env.example
 git commit -m "feat(flowdoc): export a durable document revision"
 ```
 
@@ -1379,6 +1461,12 @@ multipart field/body/time limits independent of `Content-Length`; add
 `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and attachment
 headers; use the revised error codes.
 
+**Approved-decision overrides (D1/D7):** the export route is
+capability-gated by profile — `owner` for `archive` (the default, including
+history), `read` for `content` — and both routes enforce the per-actor quotas
+(import 10/hour, export 30/hour) with 429 and `Retry-After`, audited as
+denied attempts.
+
 **Files:**
 - Create: `packages/server/src/flowdoc-routes.ts`, `packages/server/src/flowdoc-routes.test.ts`
 - Modify: `packages/server/src/api.ts`, `packages/server/src/openapi.test.ts`, `docs/openapi.json`
@@ -1451,6 +1539,8 @@ it('rejects duplicate file parts', async () => {
 
 Start a local Express server like `docs-http.test.ts` does. Add a test that `importFlowdoc` rejecting `FlowdocError(409,'KeyAlreadyExists')` maps to 409. Add a test where the bucket-auth mock rejects with `FlowdocError(403,'AccessDenied')` and assert the response is 403 and `importFlowdoc` was not called (authorization ran before multer). The `vi.mock('./auth.js')` factory must expose the bucket-slice helper's actual name; rename `requireBucketWrite` in the mock and route together if that slice chose a different name.
 
+Also add approved-decision tests: a `read`-only actor exporting `archive` gets 403 and `exportFlowdoc` is not called, while the same actor exporting `content` succeeds (D1); the 11th import or 31st export by one actor within an hour returns 429 with a `Retry-After` header and a denied audit row (D7); and the export response carries `Cache-Control: no-store` alongside the existing header assertions (D2).
+
 - [ ] **Step 2: Run the test to verify it fails**
 
 Run: `npm test -w @lexical-collab/server -- src/flowdoc-routes.test.ts`
@@ -1461,15 +1551,17 @@ Expected: FAIL with "Cannot find module './flowdoc-routes.js'".
 `mountFlowdocRoutes` creates a `multer({storage: multer.memoryStorage(), limits: {fileSize: limits.maxBytes, files: 1, fields: 8, parts: 12}}).single('file')` and a `Router`. Register the import route as `router.post(path, authorizeImport, upload.single('file'), handler)`: authorization must run before multer reads the body, so an unauthorized caller cannot force a 100 MiB parse. `authorizeImport` calls the bucket helper, rejects a `doc` claim, and stores the claims in `res.locals.flowdocClaims`.
 
 Export handler:
-- `requireDocumentAccess(req, id, 'read')`
-- parse `profile` (default `archive`) and `includeHistory` (default false)
+- parse `profile` (default `archive`) and `includeHistory` (default false) first
+- authorize by profile (D1): `requireDocumentAccess(req, id, profile === 'archive' ? 'owner' : 'read')`; a `read`-only actor requesting `archive` gets 403 `AccessDenied`, and out-of-scope ids stay 404 for anti-enumeration
+- check the export quota (D7): at most 30 exports/hour/actor, counted from recent `flowdoc_transfers` rows (exclude rows denied for quota exhaustion so a 429 storm cannot extend the lockout); over quota → 429 with `Retry-After`, recorded as a denied audit attempt
 - reject content+history with `FlowdocError(400,'InvalidProfileOption',...)`
 - call `exportFlowdoc(deps.history, id, {profile, includeHistory, limits}, claims.actor)`
-- set `Content-Type`, `Content-Length`, `Content-Disposition` (ASCII + `filename*`), `X-FlowDoc-Format-Version`, `X-FlowDoc-Profile`, `X-FlowDoc-Revision` (empty when null), `X-Content-Type-Options: nosniff`
+- set `Content-Type`, `Content-Length`, `Content-Disposition` (ASCII + `filename*`), `Cache-Control: no-store`, `X-FlowDoc-Format-Version`, `X-FlowDoc-Profile`, `X-FlowDoc-Revision` (empty when null), `X-Content-Type-Options: nosniff`
 - `res.status(200).end(bytes)`
 
 Import handler:
 - call the bucket-slice write authorization helper with `:bucket`; reject `doc` claims
+- check the import quota (D7): at most 10 imports/hour/actor, counted like the export quota; over quota → 429 with `Retry-After`, recorded as a denied audit attempt
 - require `req.file` with `FlowdocError(400,'MissingFile',...)`
 - read `mode` (default `new`), `key`, `title`, `includeHistory` (default true)
 - build `allocateKey` from the bucket-slice helper
@@ -1591,7 +1683,7 @@ git commit -m "feat(mcp): add FlowDoc export and import tools"
 
 **Files:**
 - Modify: `docs/API.md`, `README.md`, `docs/embedding-guide.html`, `docs/DECISION_LOG.md`, root `package.json`
-- Create: `scripts/flowdoc-smoke.mjs`
+- Create: `scripts/flowdoc-smoke.mjs`, `docs/flowdoc-runbook.md`
 
 **Interfaces:**
 - Consumes: the running server from `npm run dev:server` or `npm run e2e:infra:up`.
@@ -1626,6 +1718,24 @@ Root `package.json`:
 
 `docs/DECISION_LOG.md`: add D20 "FlowDoc is a Lexical-state ZIP with two profiles" with the core calls (no Markdown, content strips marks, archive keeps comments, history opt-in, new ids on import, block ids preserved).
 
+`docs/flowdoc-runbook.md`: the operator runbook required by the review and the approved decisions. It must cover:
+
+- the DLP warning that `.flowdoc` archives are plaintext (D2): no
+  encryption-at-rest once exported, handle like any sensitive file;
+- env knobs, including `FLOWDOC_MAX_BYTES` and `FLOWDOC_EXPORT_MAX_BYTES`
+  (default 250 MiB), and the note that image-heavy documents above the export
+  ceiling are not backup-able until streaming export lands (D3);
+- restore with document-id rotation (D5): delete or move aside the existing
+  key, import, re-issue `doc`-claim tokens and bookmarks; `replace` is v1.1;
+- failed-import cleanup and rollback (staging sweep/janitor, manual cleanup);
+- audit retention of 365 days by default and transfer-failure alerts routed
+  to the existing operations/on-call channel once configured (D6 — operational
+  TODO: the destination must be configured before production);
+- the per-actor quotas (import 10/hour, export 30/hour) and the 429
+  `Retry-After` behavior (D7);
+- RPO 24h / RTO 4h targets, the restore drill cadence, and that quotas and
+  targets are revisited after load testing (D7).
+
 - [ ] **Step 3: Run the docs and smoke checks**
 
 Run: `npm run docs:mcp:check`
@@ -1640,7 +1750,7 @@ Expected: all PASS; `smoke:flowdoc` prints the import/export round-trip and tamp
 
 ```bash
 git add docs/API.md README.md docs/embedding-guide.html docs/DECISION_LOG.md \
-  package.json scripts/flowdoc-smoke.mjs
+  docs/flowdoc-runbook.md package.json scripts/flowdoc-smoke.mjs
 git commit -m "docs(flowdoc): document profiles, limits, and backup workflow"
 ```
 
@@ -1672,6 +1782,8 @@ git commit -m "docs(flowdoc): document profiles, limits, and backup workflow"
 **Type consistency**
 
 - `FlowdocLimits` field names are used identically in tasks 1, 2, 5, 6, 7, 11, 12.
+  `maxExportBytes` is deliberately absent from Task 1's list and is added by
+  Task 11 with `FLOWDOC_EXPORT_MAX_BYTES` (D3); do not move it earlier.
 - `FlowdocCommentThread`/`FlowdocCommentsFile` are the only comment types; `remapComments` and `insertImportedCommentThreads` both use them.
 - `FlowdocHistoryVersion`/`FlowdocHistoryFile` are the only history types; `remapHistory`, `insertVersionAt`, and the import service use them.
 - `DocumentValidationOptions`/`DocumentValidationResult` are defined in Task 4 and consumed by Tasks 6, 7, and 5.

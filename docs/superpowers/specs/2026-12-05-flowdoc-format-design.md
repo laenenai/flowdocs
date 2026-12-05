@@ -1,6 +1,7 @@
 # FlowDoc import/export format
 
-**Status:** accepted with review resolutions; not yet implemented
+**Status:** accepted with review resolutions and approved decisions (D1–D7);
+not yet implemented
 **Date:** 2026-12-05
 **Depends on:** `2026-12-05-buckets-keys-design.md` (approved, implemented in
 parallel). This work lands after that slice.
@@ -45,8 +46,9 @@ future sealed blocks, and comment marks — instead of reducing them to prose.
 - Validate every byte an import accepts: ZIP structure, paths, sizes, checksums,
   node types and versions, links, anchors, comment limits, image MIME and
   dimensions.
-- Authorize export with the document `read` capability and import with the
-  target bucket/prefix `write` scope; audit both.
+- Authorize `content` export with the document `read` capability and `archive`
+  (and therefore history) export with the document `owner` capability; import
+  with the target bucket/prefix `write` scope; audit both.
 - Expose export over HTTP, multipart import over HTTP, and two MCP tools.
 - Keep the format forward-compatible through an explicit `formatVersion` and a
   `requiredFeatures` list.
@@ -56,8 +58,9 @@ future sealed blocks, and comment marks — instead of reducing them to prose.
 - **Not** a Markdown replacement. Markdown stays the agent/text interchange
   format. FlowDoc is the fidelity format.
 - **Not** a merge format. Importing into an existing document (`merge`) is out
-  of scope. Importing over an existing document (`replace`) is reserved for a
-  later version and is rejected in v1.
+  of scope. Importing over an existing document (`replace` — same key, new id,
+  closing live connections like a move) is on the v1.1 roadmap and is rejected
+  in v1.
 - **Not** a translation export. `document_translations` are cached projections,
   not document content, and are not included.
 - **Not** an encrypted archive. The ZIP and its image bytes are plaintext. An
@@ -309,6 +312,7 @@ Node-state rules:
 
 ```json
 {
+  "historyTruncated": false,
   "versions": [
     {
       "index": 0,
@@ -325,10 +329,20 @@ Node-state rules:
 
 - `document` is a pure `SerializedEditorState` for that version.
 - `index` is 0-based and contiguous in chronological order.
-- Limits: 200 versions, 100 MiB total history JSON.
+- `historyTruncated` is an optional boolean, omitted or `false` by default. A
+  document with more than 200 versions exports only the latest 200, re-indexed
+  contiguously from 0, and sets `historyTruncated: true`; `sourceVersionId`
+  preserves each included version's original identity. The export adds a
+  manifest warning — it must never fail over version count and never truncate
+  silently, and `includeHistory=false` always works.
+- Limits: 200 versions per file, 100 MiB total history JSON. A version count
+  over 200 is an export-time truncation, not an import-time error, because
+  exports never emit more than 200.
 - Import rebuilds each version's Yjs state from the JSON and appends a final
   `"Imported from FlowDoc"` version containing the current document, so the
-  latest history version always matches the live content.
+  latest history version always matches the live content. A
+  `historyTruncated` file imports normally and adds a warning that older
+  versions are absent from the archive.
 
 ## Import / export semantics
 
@@ -336,9 +350,12 @@ Node-state rules:
 
 `GET /api/documents/:id/export?profile=archive&includeHistory=false`
 
-1. Require `read` on the document. Out-of-scope ids are 404, as everywhere else.
+1. Authorize by profile: `archive` — the default, including any history export —
+   requires the document `owner`; `content` requires `read`. Out-of-scope ids
+   are 404, as everywhere else; a `read`-capable actor without `owner` asking
+   for `archive` gets 403.
 2. Flush only this document's pending history (`HistoryRecorder.flush(documentId)`) so a recent keystroke
-   burst is captured. (A per-document flush is a later optimization.)
+   burst is captured.
 3. Choose the durable content:
    - latest history version state, `source.revision = version id`,
      `revisionSource = "history"`; otherwise
@@ -351,13 +368,25 @@ Node-state rules:
    thread. If an image comment anchor points at a missing/soft-deleted asset,
    downgrade that thread to a text anchor and add a manifest warning. A missing
    asset referenced by the document itself is a hard error.
-6. If `includeHistory=true` (archive only), read all versions, convert each
-   Yjs state to JSON, and include them chronologically. Exceeding the history
-   caps fails with `HistoryTooLarge`; the caller can retry with
-   `includeHistory=false`.
-7. Read each asset's `full` rendition, verify its SHA-256 against the asset
+6. If `includeHistory=true` (archive only), fetch `maxHistoryVersions + 1`
+   versions in chronological order and convert each Yjs state to JSON. If the
+   document has more than 200 versions, include only the latest 200, re-indexed
+   contiguously from 0, set `historyTruncated: true`, and add a manifest
+   warning: the export must not fail over version count and must not truncate
+   silently. `includeHistory=false` always works. Exceeding the 100 MiB
+   history JSON cap still fails with `HistoryTooLarge`; the caller can retry
+   with `includeHistory=false`.
+7. Preflight the export size from metadata before decrypting or building
+   anything: sum the document/comments/history JSON sizes and every planned
+   asset's byte size. If the estimate exceeds `FLOWDOC_EXPORT_MAX_BYTES`
+   (default 250 MiB, 262,144,000 bytes — independent of the 100 MiB import
+   cap), fail with 413 `PayloadTooLarge` naming `FLOWDOC_EXPORT_MAX_BYTES`.
+   The caller cannot shrink a document, so image-heavy documents above the
+   ceiling are not backup-able until streaming export lands. Re-check the
+   built archive against the same ceiling before responding.
+8. Read each asset's `full` rendition, verify its SHA-256 against the asset
    metadata, and write the bytes.
-8. Build the manifest, compute checksums, write the ZIP, insert an audit row,
+9. Build the manifest, compute checksums, write the ZIP, insert an audit row,
    and respond with `application/zip`.
 
 Comments and history are read at export time, not pinned to the document
@@ -404,11 +433,23 @@ part plus optional `key`, `title`, `mode`, `includeHistory` fields)
 `UnsupportedImportMode`. `includeHistory` defaults to true when the manifest
 contains history; false skips it and returns a warning.
 
+### Restore semantics
+
+Restoring a backup is an import. To restore in place, delete (or move aside)
+the existing document at the destination key and import the archive there; an
+existing key without the delete is a normal 409 `KeyAlreadyExists`. The
+restored document gets a **new document id** — v1 accepts this id rotation
+rather than blocking disaster recovery. Rotation invalidates `doc`-claim tokens
+and external bookmarks that reference the old id; the operator re-issues them
+after a restore, and the runbook documents the procedure. A `replace` import
+mode — same key, new id, closing live connections the way a move does — is on
+the v1.1 roadmap and stays rejected in v1.
+
 ## Id remapping
 
 | Entity | v1 `new` behavior |
 | --- | --- |
-| Document id | New UUID. The source id is never reused. |
+| Document id | New UUID. The source id is never reused, so a restore rotates the document id (accepted in v1; see Restore semantics). |
 | Block ids | Preserved exactly. Validated and unique. |
 | Asset ids | New UUID per asset. Document `assetId`, comment image anchors, and history image nodes are remapped. |
 | Comment thread ids | New id. `markIds` in the document and in history snapshots are remapped. |
@@ -433,6 +474,9 @@ Mark handling details:
 ### ZIP
 
 - Maximum upload: `FLOWDOC_MAX_BYTES` (default 100 MiB, hard cap 250 MiB).
+- Maximum export: `FLOWDOC_EXPORT_MAX_BYTES` (default 250 MiB, 262,144,000
+  bytes), independent of the import cap. Both the preflight estimate and the
+  built archive are checked, and the 413 message names the knob.
 - Maximum entries: 600.
 - Maximum total uncompressed bytes: 250 MiB.
 - Maximum single entry: 100 MiB (per-file caps below are stricter).
@@ -499,8 +543,13 @@ Mark handling details:
 
 ### Authorization and audit
 
-- Export requires the document `read` capability. A document id outside the
-  token scope is 404.
+- Export authorization is gated by profile, and this is the v1 authorization
+  model: `archive` — the default profile, including its opt-in history —
+  requires the document `owner` capability; `content` requires `read`. The
+  `owner` gate is a deliberate privacy gate: comments, all live assets, and
+  history are bulk egress that must not be available to every reader. A
+  document id outside the token scope is 404; a `read`-capable actor without
+  `owner` requesting `archive` gets 403.
 - Import requires a bucket/prefix `write` scope token with no `doc` claim. The
   destination key is checked against the token prefix before any write. The
   route authorizes before parsing the multipart body, so an unauthorized caller
@@ -548,7 +597,7 @@ delete, like `document_moves`.
 | 404 | `NoSuchBucket` | Import bucket missing |
 | 409 | `KeyAlreadyExists` | Import destination exists |
 | 409 | `DocumentMoved` | Source moved during export |
-| 413 | `PayloadTooLarge` | Upload/entry/total limit exceeded |
+| 413 | `PayloadTooLarge` | Upload/entry/total limit exceeded; or the export preflight or built archive exceeds `FLOWDOC_EXPORT_MAX_BYTES` (message names the knob) |
 | 415 | `UnsupportedMedia` | Unsupported image MIME |
 | 500 | `InternalStateUnavailable` | Export has neither history nor stored state |
 | 422 | `InvalidManifest` / `InvalidDocument` | Schema failure |
@@ -557,7 +606,7 @@ delete, like `document_moves`.
 | 422 | `ChecksumMismatch` / `AssetIntegrityError` | Tampering or corruption |
 | 422 | `InvalidLink` / `InvalidHostAnchor` / `InvalidBlockId` | Content safety failure |
 | 422 | `InvalidComments` / `InvalidHistory` | Comment/history schema or limit |
-| 422 | `HistoryTooLarge` / `CommentsTooLarge` | Section exceeds its cap |
+| 422 | `HistoryTooLarge` / `CommentsTooLarge` | Section exceeds its byte cap; a history **version-count** overage never fails — it truncates with `historyTruncated: true` and a warning |
 
 ## API surface
 
@@ -571,10 +620,16 @@ Export response headers:
 ```text
 Content-Type: application/zip
 Content-Disposition: attachment; filename="master-services-agreement.flowdoc"
+Cache-Control: no-store
+X-Content-Type-Options: nosniff
 X-FlowDoc-Format-Version: 1
 X-FlowDoc-Profile: archive
 X-FlowDoc-Revision: 42
 ```
+
+The archive is plaintext (see Non-goals). The no-store/nosniff/attachment
+headers plus the operator runbook's DLP warning are the approved v1 mitigations
+for that egress; encrypted archives are a later addition.
 
 Import response:
 
@@ -618,7 +673,7 @@ call. Extend the OpenAPI route-coverage test to scan both modules.
 - `import_flowdoc` caps the file size before reading and uses Node's global
   `FormData`/`Blob`; the MCP package stays a thin HTTP client.
 - `docs/mcp-tools.json` is regenerated; the tool count in
-  `docs-http.test.ts` and `scripts/mcp-smoke.mjs` becomes 16.
+  `docs-http.test.ts` and `scripts/mcp-smoke.mjs` becomes 17, per the review.
 
 ## CLI
 
@@ -701,7 +756,13 @@ remain valid for any reader that understands `formatVersion: 1`.
 ### HTTP
 
 - Export: 200 ZIP headers and body; 400 `includeHistory` with content; 403/404
-  scope; 409 `DocumentMoved`; 500 internal state failure; audit call.
+  scope; 403 for a `read`-only actor on `archive` and 200 for the same actor
+  on `content` (D1); 413 naming `FLOWDOC_EXPORT_MAX_BYTES` when the preflight
+  estimate or built archive is over the ceiling (D3); 409 `DocumentMoved`;
+  500 internal state failure; audit call.
+- History: a document with more than 200 versions exports the latest 200
+  re-indexed from 0 with `historyTruncated: true` and a warning (D4), and
+  `includeHistory=false` succeeds for the same document.
 - Import: 201 response; 400 missing file/mode replace/invalid multipart; 409 key
   exists; 413 oversized upload; 400 invalid ZIP; 422 invalid
   manifest/document/checksum; 403 out-of-scope bucket; duplicate file parts
@@ -719,7 +780,8 @@ remain valid for any reader that understands `formatVersion: 1`.
 - Export `content` and assert no `comments.json`, no `markIds`, only referenced
   images, and a clean re-import.
 - Export `archive` with `includeHistory=true`; import; assert versions are in
-  order and the latest version equals the current document.
+  order and the latest version equals the current document. A document with
+  201+ versions exports 200 with `historyTruncated: true` instead of failing.
 - Tamper with a byte in `document.json`; import fails with `ChecksumMismatch`
   and creates no document.
 
@@ -732,9 +794,12 @@ remain valid for any reader that understands `formatVersion: 1`.
   resolved state, and timestamps into a new document.
 - `includeHistory=true` exports history and restores it in order; the latest
   restored version matches the imported document; default export excludes it.
+  A document with more than 200 versions exports the latest 200 with
+  `historyTruncated: true` and a warning instead of failing, and
+  `includeHistory=false` always works.
 - Import always creates a new document in v1; `replace` and `merge` are
   rejected with a clear error; an existing destination key is 409 and creates
-  nothing.
+  nothing. Restoring in place rotates the document id, which v1 accepts.
 - Block ids survive import; document, asset, thread, and reply ids are new;
   comment marks and image anchors point at the new ids.
 - Host anchor refs survive unchanged and are never resolved; an invalid anchor
@@ -742,8 +807,12 @@ remain valid for any reader that understands `formatVersion: 1`.
 - Unknown node types/versions, unknown required features, unsafe links,
   checksum mismatches, path traversal, symlinks, and ZIP bombs fail with clear
   errors before any database write.
-- Export and import are authorized by document/bucket scope and leave an audit
+- `archive` export requires the document `owner` and `content` export requires
+  `read`; import requires bucket/prefix `write`; every attempt leaves an audit
   row.
+- An export whose preflight estimate or built archive exceeds
+  `FLOWDOC_EXPORT_MAX_BYTES` fails with a 413 naming the knob, having
+  decrypted and built nothing.
 - The web/MCP/OpenAPI/docs surfaces stay green; `mise run ci` and
   `npm run smoke:flowdoc` pass.
 
@@ -758,9 +827,18 @@ remain valid for any reader that understands `formatVersion: 1`.
   declarations, and checksums live only in `manifest.json`.
 - **Comment marks are stripped in `content`, preserved in `archive`.** This is
   the one intentional fidelity difference between the profiles.
-- **Import is `new` only in v1.** `replace` is reserved for a later version;
-  `merge` is out of scope. A new document id avoids cross-document id
-  collisions and makes rollback simple.
+- **Import is `new` only in v1.** `replace` (same key, new id, closing live
+  connections like a move) is on the v1.1 roadmap; `merge` is out of scope. A
+  new document id avoids cross-document id collisions, makes rollback simple,
+  and means restore rotates the id — accepted in v1.
+- **`archive` export requires `owner`; `content` export requires `read`.** The
+  backup profile carries comments, every live asset, and optional history — a
+  deliberate privacy gate on bulk egress, and a breaking change to loosen
+  later.
+- **Deep history truncates; oversized exports refuse.** More than 200 versions
+  exports the latest 200 with `historyTruncated: true` and a warning rather
+  than failing; an export over `FLOWDOC_EXPORT_MAX_BYTES` (default 250 MiB)
+  refuses before decrypt/build with a 413 naming the knob.
 - **Block ids are preserved; document/asset/thread/reply ids are new.** Block
   ids are stable within a document and are the API's addressing model. Other
   ids are database identities and must not collide across deployments.

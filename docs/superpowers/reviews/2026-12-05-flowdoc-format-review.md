@@ -149,17 +149,20 @@ These are CTPO/CISO decisions; implement them without further sign-off.
 - Add an operator runbook: plaintext egress warning, env knobs, restore with id
   rotation, failed-import cleanup, and rollback.
 
-## Decisions needing product/security sign-off
+## Approved product/security decisions
 
-| ID | Decision | Recommendation | Impact if wrong |
+The product owner approved D1–D7 on 2026-12-05. These resolutions are binding
+on the implementation plan, like the accepted resolutions above.
+
+| ID | Decision | Approved resolution | Impact if wrong |
 |---|---|---|---|
-| D1 | Who may export `archive` (comments, assets, optional history) | Require `owner` for `archive`/history; keep `content` at `read` | Viewers can bulk-export comment PII; changing later is a breaking API change |
-| D2 | Accept plaintext archives in v1 | Accept with audit, `no-store`, `attachment`, and DLP guidance; encrypted `.flowdoc` later | Confidentiality risk if users treat archives as safe by default |
-| D3 | Export size ceiling | Separate `FLOWDOC_EXPORT_MAX_BYTES` default 250 MiB, preflight, 413 names the knob; streaming later | Image-heavy documents may not be backup-able at defaults |
-| D4 | History >200 versions | Export latest 200 with `historyTruncated` warning; `includeHistory=false` always works; do not fail silently | Backup may omit older versions; failing hard makes long-lived docs unexportable |
-| D5 | Restore in place | Accept id rotation in v1; add `replace` (same key, new id, close connections) in v1.1 | DR restore changes document id and invalidates `doc`-claim tokens/bookmarks |
-| D6 | Audit retention and alert destination | Define owner, retention, and on-call destination before production | Audit evidence may expire or alerts go nowhere |
-| D7 | Per-actor quotas and RPO/RTO | Set import/export quotas and a restore drill cadence | Resource abuse or untested recovery |
+| D1 | Who may export `archive` (comments, assets, optional history) | **Approved:** `archive` and history export require the document `owner`; `content` export requires `read`. This is the v1 authorization model — a deliberate privacy gate on comment, asset, and history egress | Viewers can bulk-export comment PII; changing later is a breaking API change |
+| D2 | Accept plaintext archives in v1 | **Approved:** accept with audit, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Content-Disposition: attachment`, and a documented DLP warning. Encrypted `.flowdoc` archives are a later addition | Confidentiality risk if users treat archives as safe by default |
+| D3 | Export size ceiling | **Approved:** separate `FLOWDOC_EXPORT_MAX_BYTES`, default 250 MiB (262,144,000 bytes), independent of the 100 MiB import cap. Preflight before decrypt/build; a 413 names the env knob. Image-heavy documents above the ceiling are not backup-able until streaming export lands | Image-heavy documents may not be backup-able at defaults |
+| D4 | History >200 versions | **Approved:** export the latest 200 versions with `historyTruncated: true` and a warning; `includeHistory=false` always works. Do not fail the whole export and do not truncate silently | Backup may omit older versions; failing hard makes long-lived docs unexportable |
+| D5 | Restore in place | **Approved:** accept document-id rotation on restore in v1. Add `replace` (same key, new id, closes connections like move) to the v1.1 roadmap | DR restore changes document id and invalidates `doc`-claim tokens/bookmarks |
+| D6 | Audit retention and alert destination | **Approved:** audit retention default 365 days; the alert destination is the existing operations/on-call channel once configured. Recorded as an operational TODO, not a code task | Audit evidence may expire or alerts go nowhere |
+| D7 | Per-actor quotas and RPO/RTO | **Approved:** initial quotas import 10/hour/actor and export 30/hour/actor; RPO 24h, RTO 4h; revisit after load testing. Recorded in the runbook/acceptance sections | Resource abuse or untested recovery |
 
 ## Task-level deltas
 
