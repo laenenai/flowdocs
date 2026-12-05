@@ -27,6 +27,7 @@ consequences, and source.
 | [0019](0019-versioned-migrations.md) | Versioned SQL migrations with AUTO_MIGRATE and a CLI | Accepted |
 | [0020](0020-single-region-document-affinity.md) | Single-region deployment with document affinity | Accepted |
 | [0021](0021-ci-and-executable-verification.md) | CI and executable verification | Accepted |
+| [0022](0022-defer-yjs-14-migration.md) | Defer the Yjs 14 migration | Accepted |
 
 ## Mapping from the MVP decision log
 
@@ -58,4 +59,5 @@ decisions map to ADRs as follows:
 Later decisions are recorded directly in the ADRs: live comments (0008),
 encryption and assets (0013), host anchors and annotations (0014), OpenAPI and
 MCP docs (0015), buckets (0016), FlowDoc import/export (0017), sealed blocks
-(0018), migrations (0019), deployment topology (0020), and CI (0021).
+(0018), migrations (0019), deployment topology (0020), CI (0021), and the Yjs
+13 deferral (0022).
