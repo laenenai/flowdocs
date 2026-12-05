@@ -1,12 +1,14 @@
-# Lexical Collaboration MVP
+# FlowDoc
 
 A standalone collaboration server, a reusable React editor, and an MCP server
 that lets agents read and edit documents alongside people.
 
-The platform now includes signed document access, role enforcement,
+FlowDoc now includes signed bucket/prefix access with per-document roles,
 OpenBao-backed encryption at rest, encrypted image assets, host-rendered
-anchors, image annotations, and read-only translation. The architecture and
-the reasons behind it are in [`docs/DECISION_LOG.md`](docs/DECISION_LOG.md).
+anchors, image annotations, read-only translation, versioned SQL migrations,
+and S3-style document addresses. The decisions behind the platform are recorded
+as [ADRs](docs/adr/README.md); the original MVP narrative remains in
+[`docs/DECISION_LOG.md`](docs/DECISION_LOG.md).
 
 **Integrating it into your own app?** Start with the
 [`embedding guide`](docs/embedding-guide.html): React props, backend
@@ -23,6 +25,15 @@ the generated manifest at `/mcp-tools.json`; both are produced from the
 server's `tools/list` response and checked in CI.
 
 ![Editor after the two-client Playwright test](docs/screenshots/editor-e2e.png)
+
+## Documentation
+
+- [Embedding guide](docs/embedding-guide.html) — React props, backend setup, OpenBao/S3, anchors, security
+- [API contract](docs/API.md) · [OpenAPI spec](docs/openapi.json) · Swagger at `/docs` · discovery at `/api`
+- [Architecture decisions](docs/adr/README.md) — the durable “why” behind the platform
+- [Security and encryption](docs/SECURITY.md)
+- [Platform roadmap](docs/PLATFORM.md) · [translation details](docs/TRANSLATION.md)
+- [Template research](docs/research/2026-12-01-flowdoc-template-samples.yaml)
 
 ## What is in the box
 
@@ -50,8 +61,12 @@ Core choices:
 - Append-only history with actor attribution, Markdown preview, and restore
 - Hocuspocus `4.9.0` + Yjs 13 for the real-time transport
 - `@lexical/mdast` CommonMark + GFM for document/block import and export
-- Postgres 16 in Docker; `documents` for Yjs snapshots, `document_versions` for
-  history
+- Buckets and keys: S3-style `bucket/key` addresses, prefix listing, and
+  path-scoped JWTs enforced in REST and Hocuspocus
+- Versioned SQL migrations with checksums, an advisory lock, and an optional
+  `AUTO_MIGRATE` startup gate
+- Postgres 16 in Docker; `documents` for Yjs snapshots and addresses,
+  `document_versions` for history, `schema_migrations` for schema state
 
 ## Quick start
 
@@ -108,7 +123,7 @@ npm test             # package unit tests
 npm run smoke:collab  # two Hocuspocus clients, persistence, room auth
 npm run smoke:history # actor attribution, preview, restore, append-only log
 npm run smoke:crypto  # ciphertext at rest + authenticated reads
-npm run smoke:mcp     # all 14 MCP tools over stdio
+npm run smoke:mcp     # all 15 MCP tools over stdio
 npm run e2e           # Playwright + real OpenBao + real SeaweedFS S3
 ```
 
@@ -295,21 +310,24 @@ adding a column to the right, and deleting the active row or column.
 
 ### History and who changed what
 
-Every change is attributed to the actor sent by the browser or MCP client and
-coalesced into a version after a short quiet period. The sandbox's **History**
-button lists versions, shows a block-level summary (`added 1 block, edited 2
-blocks`), previews the version as Markdown, and restores it. Restoring appends a
-new history entry, so the previous content is never lost.
+Every change is attributed to the actor behind it and coalesced into a
+version after a short quiet period. The sandbox's **History** button lists
+versions, shows a block-level summary (`added 1 block, edited 2 blocks`),
+previews the version as Markdown, and restores it. Restoring appends a new
+history entry, so the previous content is never lost.
 
 History uses the same actor identity as editing:
 
-- The browser sends the local user's name/id/colour to Hocuspocus and to
-  mutating REST calls.
-- MCP sends `COLLAB_ACTOR_ID`, `COLLAB_ACTOR_NAME`, and `COLLAB_ACTOR_COLOR`.
-- Anything else can send `X-Actor-Id`, `X-Actor-Name`, and `X-Actor-Color`.
-
-These values are **not verified** in the MVP. The switch point for real auth is
-`packages/server/src/auth.ts`.
+- In the default `AUTH_MODE=jwt`, the host backend mints a short-lived JWT
+  scoped to a bucket, a folder prefix, a role, and optionally one document.
+  The server verifies the signature, issuer, audience, expiry, and role, and
+  takes the actor id, name, and colour from the verified claims — `X-Actor-*`
+  headers are ignored, and a token for one document cannot open another.
+- In `AUTH_MODE=dev` (local sandbox only; refused in production) identity is
+  self-asserted: the sandbox mints a short-lived dev token from a self-chosen
+  name and role via `POST /api/dev/token`, MCP sends `COLLAB_ACTOR_ID`,
+  `COLLAB_ACTOR_NAME`, and `COLLAB_ACTOR_COLOR` as `X-Actor-*` headers, and
+  requests without a token fall back to the built-in dev user.
 
 ![History drawer with actor attribution and Markdown preview](docs/screenshots/history.png)
 
@@ -333,19 +351,28 @@ Example MCP host configuration:
       "args": ["/absolute/path/to/lexical/packages/mcp/dist/index.js"],
       "env": {
         "COLLAB_API_URL": "http://localhost:3000",
-        "COLLAB_API_TOKEN": ""
+        "COLLAB_API_TOKEN": "",
+        "COLLAB_BUCKET": "default"
       }
     }
   }
 }
 ```
 
-Tools:
+All 15 tools:
 
-- `list_documents`, `create_document`, `get_document`, `rename_document`
+- `list_buckets` — the buckets this token can see
+- `list_documents` — bucket-aware listing with `prefix`, `delimiter`,
+  `maxKeys`, and `continuationToken` paging, grouping deeper keys into
+  `commonPrefixes` for S3-style browsing
+- `create_document`, `get_document`, `rename_document`
 - `read_document`, `replace_document`
 - `list_blocks`, `read_block`, `insert_blocks`, `replace_block`, `delete_block`
 - `list_translations`, `get_translation`, `translate_document`
+
+Bucket-scoped tools default to `COLLAB_BUCKET`; when it is unset they use the
+only visible bucket, or require an explicit `bucket` argument if several are
+visible.
 
 Agents should prefer block-level edits. Block ids are stable through edits and
 moves; array positions are not. Translations are cached read-only projections;
@@ -355,35 +382,62 @@ API, never to Postgres or the Yjs room directly.
 
 ## API
 
-The full contract is in [`docs/API.md`](docs/API.md). The short version:
+The full contract is in [`docs/API.md`](docs/API.md); the OpenAPI document is
+served at `/openapi.json`, Swagger UI at `/docs`, and `GET /api` returns a
+discovery document. The short version:
 
-- Document CRUD under `/api/documents`
-- Whole-document Markdown at `/api/documents/:id/markdown`
-- Block list/read/insert/replace/delete under `/api/documents/:id/blocks`
-- Cached translation list/read/refresh/delete under
-  `/api/documents/:id/translations`
+- Auth is on by default. In `AUTH_MODE=jwt` the server verifies a host-minted
+  token (JWKS URL or public key file) whose claims scope it to one `bucket`,
+  one folder-boundary `prefix`, an optional single `doc`, and a role —
+  `viewer`, `commenter`, `editor`, or `owner`. `AUTH_MODE=dev` is the local
+  sandbox: `POST /api/dev/token` mints the same shape of token, and tokenless
+  requests fall back to the dev user.
+- Errors are deliberate: `401` for missing or invalid credentials,
+  `403 AccessDenied` for explicit out-of-scope or over-capability requests,
+  `404 NoSuchKey` for out-of-scope document ids so scopes cannot be
+  enumerated, and `409` for address conflicts (`KeyAlreadyExists`,
+  `BucketNotEmpty`).
+- Buckets: `GET/POST /api/buckets`, `GET/DELETE /api/buckets/:bucket`, and
+  `GET/POST /api/buckets/:bucket/documents` (plus `lookup?key=…`) with
+  S3-style `prefix`, `delimiter`, `max-keys`, `continuation-token`, and `sort`
+  parameters.
+- Documents: CRUD, whole-document Markdown, blocks, history, comments,
+  assets, and translations under `/api/documents/:id/…`; the flat
+  `/api/documents` collection routes remain as deprecated single-bucket
+  aliases.
+- `POST /api/documents/:id/move` requires `owner` on the source and a token
+  covering both source and destination; crossing buckets additionally
+  requires `AUTH_SERVICE_TOKEN`, which also administers buckets but is never
+  a document-content or Hocuspocus credential.
 - `GET /api/health`
-
-There is no authentication in this MVP. `Authorization` headers are accepted
-but ignored. Do not expose the server publicly.
 
 ## Persistence model
 
-```sql
-CREATE TABLE documents (
-  id          text PRIMARY KEY,
-  title       text NOT NULL,
-  state       bytea,
-  created_at  timestamptz NOT NULL DEFAULT now(),
-  updated_at  timestamptz NOT NULL DEFAULT now()
-);
-```
+The schema is versioned SQL files in [`migrations/`](migrations), applied in
+filename order under a Postgres advisory lock and recorded in
+`schema_migrations` with SHA-256 checksums
+([ADR 0019](docs/adr/0019-versioned-migrations.md)). `AUTO_MIGRATE` applies
+pending migrations before the server listens (default on outside production);
+production deploys run `npm run db:migrate` first, and startup fails fast on a
+stale schema. Current tables:
 
-- New documents are seeded server-side with one empty paragraph.
-- Hocuspocus stores the encoded Yjs state on a 1s debounce (5s max).
-- The store path only runs `UPDATE`, so a late save cannot resurrect a deleted
-  document.
-- Graceful shutdown flushes pending stores.
+- `buckets` — security namespaces behind `bucket/key` addresses
+- `documents` — title, current `bucket`/`key` address, and the
+  envelope-encrypted Yjs snapshot
+- `document_keys` — one wrapped DEK per document, shared by its history rows
+- `document_versions` — append-only history with actor attribution and a full
+  encrypted Yjs snapshot per version
+- `document_assets` / `document_asset_variants` — image metadata and encrypted
+  renditions; the object store only holds ciphertext
+- `comment_threads` / `comment_replies` — comment bodies, text and image
+  anchors, authors, and replies
+- `document_translations` — cached block-keyed translation snapshots
+- `document_moves` — audit log for address changes
+
+New documents are seeded server-side with one empty paragraph. Hocuspocus
+stores the encoded Yjs state on a 1s debounce (5s max). The store path only
+runs `UPDATE`, so a late save cannot resurrect a deleted document. Graceful
+shutdown flushes pending stores.
 
 ## Docker
 
@@ -402,9 +456,11 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
-- `npm test` — server seed + Markdown round-trip tests pass
+- `npm test` — 420 tests pass across the four workspaces (the nine
+  migration-runner tests need `TEST_DATABASE_URL` and skip without it)
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
-- `npm run smoke:mcp` — 14 tools, create/insert/read/replace/delete by block ID,
+- `npm run smoke:mcp` — all 15 tools over stdio: list buckets and
+  bucket-scoped documents, create/insert/read/replace/delete by block ID,
   translate/list/get translations
 - `npm run e2e` — two users, bidirectional sync, presence, Markdown export and
   import, reload persistence, table insertion, table action bar, block-id
@@ -412,15 +468,22 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
   linking, inline comment composer and cancel/re-entry, floating selection
   toolbar, block type and gutter insert menus, gutter comment count, gutter
   insert + drag handle, history list/preview, comments reloaded from the
-  server, side-by-side translation, and the Arabic RTL translation pane
+  server, side-by-side translation, and the Arabic RTL translation pane —
+  plus two-bucket isolation, out-of-scope document ids and subresources
+  returning `404`, duplicate keys returning `409`, cross-bucket moves
+  rejected for scoped tokens and audited in `document_moves`, and Hocuspocus
+  rejecting a wrong-bucket token
 - History API smoke test — Alice creates, Bob edits, the version list attributes
   the change to Bob, preview returns Markdown, and restore appends a new version
   and reverts the document
 
 ## Current limitations
 
-- No auth, roles, or per-document permissions. The seam is `server/src/auth.ts`.
-- Single server process; no Redis or shared locking for horizontal scale.
+- Single region, one live copy per document: WebSocket rooms need
+  document-affinity routing at the ingress, and Yjs persistence, history
+  recording, and the per-document agent lock remain in-process single-writer
+  concerns
+  ([ADR 0020](docs/adr/0020-single-region-document-affinity.md)).
 - Comments are not live-synced through Yjs; the panel refreshes on mount, after
   mutations, and on an optional poll interval. Thread bodies live in the
   injected adapter/store.
@@ -434,9 +497,12 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
   some editor chrome still use a visually LTR layout.
 - Translation targets are read-only projections. Live mode refreshes on source
   edits, but editing the target language requires the Phase 3 conflict policy.
-- Actor identity is self-asserted; history says who *claimed* to make a change.
+- Self-asserted identity exists only in `AUTH_MODE=dev`; JWT mode takes the
+  actor and role from verified claims.
 - Markdown is lossy for underline, colors, merged cells, and column widths.
-- Yjs 14 `@lexical/y` is not used because it is incompatible with Hocuspocus's
-  Yjs 13 transport.
+- Yjs 14 is deliberately deferred until a supported backend and a stable
+  document layout exist; the platform stays on Yjs 13.6, `@lexical/yjs`, and
+  Hocuspocus 4.9.0
+  ([ADR 0022](docs/adr/0022-defer-yjs-14-migration.md)).
 - One deterministic initial block id is shared across new documents; block ids
   are unique within a document, not globally.
