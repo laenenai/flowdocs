@@ -102,7 +102,7 @@ beyond autofocus-on-open, focus-return-on-close, and Escape-to-close.
 | D4 | Filename from `Content-Disposition`, `document.flowdoc` fallback | The server already sanitizes and ASCII-folds; the client re-sanitizes anyway (path components, control characters) so a hostile header cannot escape the download directory. |
 | D5 | 100 MiB checked client-side before upload | The server limit matches its `FLOWDOC_MAX_BYTES` default; failing fast in the panel avoids a pointless multi-megabyte upload, while the server re-check keeps authority. |
 | D6 | Status-specific import error copy (403/409/413/422) | `AccessDenied`/`KeyAlreadyExists`/`PayloadTooLarge`/validation failures each have an obvious next step (permissions, new key, smaller export, broken archive); 422 appends the server's integrity message. |
-| D7 | Warnings shown for ~5 s, then auto-navigate | "Show returned warnings briefly and navigate": navigating immediately would erase the warnings before they can be read; the timer is cleared on unmount and on a new import so it can never hijack navigation. |
+| D7 | Warnings shown for ~5 s, then auto-navigate | "Show returned warnings briefly and navigate": navigating immediately would erase the warnings before they can be read. The timer is cleared on unmount; further imports are blocked while it is pending (D11), so it cannot hijack a second import's navigation. |
 | D8 | Optional key/title sent only when non-empty | The server treats an explicit empty string as a key validation error; trimmed empties are omitted so the server allocates from the title. |
 | D9 | Tests mock `fetch` at the node level | The client is a thin `fetch` wrapper; mocking `fetch` proves the query string, headers (auth present/absent, no manual content type), multipart fields, error parsing, and that tokens and archive bytes never reach the console. |
 | D10 | Import success merges the new document into the list immediately | The list must never be stale while navigation is delayed by warnings or cancelled by leaving the page; `mergeImportedDocument` prepends the returned document when its key matches the active prefix filter (replacing any same-id entry) and leaves the list alone otherwise. |
@@ -127,7 +127,6 @@ unaffected. Same-origin deployments (the sandbox default, dev proxy, or a
 server that adds the expose header) read the real filename. A server-side
 CORS change is deliberately **out of scope for this branch** and will be
 decided separately; the client keeps the safe fallback either way.
- |
 
 ## Surface summary
 
