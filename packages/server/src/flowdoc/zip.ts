@@ -26,23 +26,37 @@ const FILE_MODE = 0o100644;
 // ---------------------------------------------------------------------------
 
 /**
- * Reads a FlowDoc ZIP archive into memory.
+ * A validated, still-open FlowDoc ZIP archive.
+ *
+ * The whole central directory has been validated (no inflation happened);
+ * `read()` opens a read stream only for the requested path, so callers can
+ * read the manifest and compute the allowed entry set before inflating
+ * anything else. `close()` releases the archive; `read()`/`close()` after
+ * `close()` fail.
+ */
+export type FlowdocZip = {
+  /** Validated central-directory entry names, in archive order. */
+  paths: readonly string[];
+  has(path: string): boolean;
+  read(path: string): Promise<Buffer>;
+  close(): Promise<void>;
+};
+
+/**
+ * Opens a FlowDoc ZIP archive for selective extraction.
  *
  * Pass 1 walks the central directory and validates every entry's metadata
- * (count, names, duplicates after NFC normalization, Unix file type,
- * encryption, compression method, declared sizes, compression ratios, and
- * totals) without inflating anything. Pass 2 only starts once the whole
- * directory has passed, then inflates entries sequentially while enforcing
- * actual byte counts. Every failure path closes the ZIP and releases the
- * stream that was being read.
+ * (count, names, duplicates after NFC normalization, regular-file-only Unix
+ * type, encryption, compression method, declared sizes, compression ratios,
+ * and totals) without inflating anything. Only then is the handle returned;
+ * each `read()` enforces actual byte counts and the running actual total.
  */
-export async function readFlowdocZip(
+export async function openFlowdocZip(
   bytes: Buffer,
   limits: FlowdocLimits,
-): Promise<Map<string, Buffer>> {
-  let zipfile: yauzl.ZipFile | null = null;
+): Promise<FlowdocZip> {
+  const zipfile = await openZip(bytes);
   try {
-    zipfile = await openZip(bytes);
     if (zipfile.entryCount > limits.maxEntries) {
       throw tooManyEntries(zipfile.entryCount, limits.maxEntries);
     }
@@ -50,9 +64,85 @@ export async function readFlowdocZip(
     // a safety net so a stray yauzl "error" event can never crash the process.
     zipfile.on('error', () => {});
     const accepted = await validateCentralDirectory(zipfile, limits);
-    return await inflateEntries(zipfile, accepted, limits);
+    const byName = new Map<string, AcceptedEntry>(
+      accepted.map((candidate) => [candidate.name, candidate]),
+    );
+    const paths: readonly string[] = Object.freeze(
+      accepted.map((candidate) => candidate.name),
+    );
+    let totalActualBytes = 0;
+    let closed = false;
+
+    return {
+      paths,
+      has: (path: string) => byName.has(path),
+      read: async (path: string) => {
+        if (closed) {
+          throw new FlowdocError(
+            500,
+            'InternalStateUnavailable',
+            'ZIP archive is closed',
+          );
+        }
+        const found = byName.get(path);
+        if (found === undefined) {
+          throw new FlowdocError(
+            400,
+            'MissingEntry',
+            `ZIP does not contain entry '${path}'`,
+          );
+        }
+        const bytes = await inflateEntry(zipfile, found, limits, totalActualBytes);
+        totalActualBytes += bytes.length;
+        return bytes;
+      },
+      close: async () => {
+        if (!closed) {
+          closed = true;
+          zipfile.close();
+        }
+      },
+    };
+  } catch (error) {
+    zipfile.close();
+    throw error;
+  }
+}
+
+/**
+ * Reads a FlowDoc ZIP archive into memory.
+ *
+ * Convenience wrapper over {@link openFlowdocZip}. When `allowedPaths` is
+ * provided, every central-directory entry outside it is rejected with
+ * `UnexpectedEntry` before anything is inflated; otherwise every entry is
+ * read. The ZIP is always closed, including on error paths.
+ */
+export async function readFlowdocZip(
+  bytes: Buffer,
+  limits: FlowdocLimits,
+  allowedPaths?: readonly string[],
+): Promise<Map<string, Buffer>> {
+  const zip = await openFlowdocZip(bytes, limits);
+  try {
+    if (allowedPaths !== undefined) {
+      const allowed = new Set(allowedPaths);
+      for (const path of zip.paths) {
+        if (!allowed.has(path)) {
+          throw new FlowdocError(
+            400,
+            'UnexpectedEntry',
+            `ZIP contains unexpected entry '${path}'`,
+          );
+        }
+      }
+    }
+    const files = new Map<string, Buffer>();
+    for (const path of zip.paths) {
+      files.set(path, await zip.read(path));
+    }
+    return files;
   } finally {
-    zipfile?.close();
+    await zip.close();
   }
 }
 
@@ -182,6 +272,10 @@ function validateEntryMetadata(
     );
   }
   if (entry.compressedSize === 0 && entry.uncompressedSize > 0) {
+    // Zero compressed bytes with declared data is an infinite ratio. Note:
+    // for stored (method 0) entries yauzl's own size-consistency check can
+    // reject first with InvalidZip ("size mismatch"); either way the entry
+    // is refused before any inflation.
     throw new FlowdocError(
       413,
       'PayloadTooLarge',
@@ -201,27 +295,24 @@ function validateEntryMetadata(
   }
 }
 
-async function inflateEntries(
+async function inflateEntry(
   zipfile: yauzl.ZipFile,
-  accepted: AcceptedEntry[],
+  accepted: AcceptedEntry,
   limits: FlowdocLimits,
-): Promise<Map<string, Buffer>> {
-  const files = new Map<string, Buffer>();
-  let totalActualBytes = 0;
-
-  for (const {entry, name} of accepted) {
-    const stream = await openEntryStream(zipfile, entry);
-    try {
-      const bytes = await collectEntryBytes(entry, stream, limits, totalActualBytes);
-      totalActualBytes += bytes.length;
-      files.set(name, bytes);
-    } catch (error) {
-      stream.destroy();
-      throw error;
-    }
+  totalBytesSoFar: number,
+): Promise<Buffer> {
+  const stream = await openEntryStream(zipfile, accepted.entry);
+  try {
+    return await collectEntryBytes(
+      accepted.entry,
+      stream,
+      limits,
+      totalBytesSoFar,
+    );
+  } catch (error) {
+    stream.destroy();
+    throw error;
   }
-
-  return files;
 }
 
 function openEntryStream(
@@ -343,8 +434,13 @@ function mapYauzlError(error: Error): FlowdocError {
  * Entry paths run through the same validation rules as the reader, entry
  * count/size/total limits are mirrored, `assets/*` entries are stored
  * uncompressed by default, and every entry gets a fixed mtime (1980-01-01)
- * and mode (0o100644) so archives are deterministic. The collected output is
- * rejected as soon as it grows beyond `limits.maxBytes`.
+ * and mode (0o100644) so archives are deterministic. The output is bounded
+ * by `limits.maxBytes` twice: a preflight rejects inputs whose bytes already
+ * exceed the cap before any work starts, and output collection is attached
+ * before the first entry is added and aborts (destroying the stream, which
+ * stops the build) the moment the running byte count crosses the cap.
+ * The caller's entry order is preserved; callers that want deterministic
+ * ordering must sort before calling.
  */
 export async function writeFlowdocZip(
   entries: FlowdocZipEntry[],
@@ -352,7 +448,22 @@ export async function writeFlowdocZip(
 ): Promise<Buffer> {
   validateZipEntries(entries, limits);
 
+  // Preflight: if the uncompressed inputs alone already exceed the archive
+  // cap, the build can never be trusted to fit. Reject before any work.
+  const inputBytes = entries.reduce((sum, entry) => sum + entry.bytes.length, 0);
+  if (inputBytes > limits.maxBytes) {
+    throw new FlowdocError(
+      413,
+      'PayloadTooLarge',
+      `ZIP input already exceeds the maximum archive size ` +
+        `(${limits.maxBytes} bytes)`,
+    );
+  }
+
   const zip = new yazl.ZipFile();
+  // Attach data/error/end collection before adding any entry so output
+  // starts flowing (and is bounded) from the very first byte.
+  const collector = startZipOutputCollector(zip, limits.maxBytes);
   try {
     for (const entry of entries) {
       zip.addBuffer(entry.bytes, entry.path, {
@@ -361,11 +472,25 @@ export async function writeFlowdocZip(
         compress: entry.compress ?? !isAssetPath(entry.path),
         forceDosTimestamp: true,
       });
+      // Let yazl's writes flush into the collector, then stop the build at
+      // this entry if the running output has already crossed the cap.
+      await yieldToWrites();
+      collector.check();
     }
     zip.end();
-    return await collectZipOutput(zip, limits.maxBytes);
+    return await collector.promise;
   } catch (error) {
-    (zip.outputStream as Readable).destroy();
+    collector.fail(
+      error instanceof FlowdocError
+        ? error
+        : new FlowdocError(
+            500,
+            'InternalStateUnavailable',
+            `ZIP writer failed: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          ),
+    );
     throw error;
   }
 }
@@ -410,62 +535,101 @@ function validateZipEntries(
   }
 }
 
-function collectZipOutput(zip: yazl.ZipFile, maxBytes: number): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const output = zip.outputStream as Readable;
-    const chunks: Buffer[] = [];
-    let totalBytes = 0;
-    let settled = false;
+type ZipOutputCollector = {
+  promise: Promise<Buffer>;
+  /** Throws the recorded failure, if any, so loops can stop early. */
+  check(): void;
+  /** Records the failure, destroys the output stream, and rejects `promise`. */
+  fail(error: FlowdocError): void;
+};
 
-    const fail = (error: FlowdocError) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      output.destroy();
-      reject(error);
-    };
+function startZipOutputCollector(
+  zip: yazl.ZipFile,
+  maxBytes: number,
+): ZipOutputCollector {
+  const output = zip.outputStream as Readable;
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  let failure: FlowdocError | null = null;
+  let finished = false;
+  let resolvePromise!: (bytes: Buffer) => void;
+  let rejectPromise!: (error: FlowdocError) => void;
+  const promise = new Promise<Buffer>((resolve, reject) => {
+    resolvePromise = resolve;
+    rejectPromise = reject;
+  });
 
-    zip.on('error', (error: Error) => {
+  const fail = (error: FlowdocError) => {
+    if (failure !== null || finished) {
+      return;
+    }
+    failure = error;
+    output.destroy();
+    rejectPromise(error);
+  };
+
+  zip.on('error', (error: Error) => {
+    fail(
+      new FlowdocError(
+        500,
+        'InternalStateUnavailable',
+        `ZIP writer failed: ${error.message}`,
+      ),
+    );
+  });
+  output.on('data', (chunk: Buffer) => {
+    if (failure !== null) {
+      return;
+    }
+    totalBytes += chunk.length;
+    if (totalBytes > maxBytes) {
       fail(
         new FlowdocError(
-          500,
-          'InternalStateUnavailable',
-          `ZIP writer failed: ${error.message}`,
+          413,
+          'PayloadTooLarge',
+          `ZIP output exceeds the maximum archive size (${maxBytes} bytes) ` +
+            `after ${totalBytes} bytes`,
         ),
       );
-    });
-    output.on('data', (chunk: Buffer) => {
-      totalBytes += chunk.length;
-      if (totalBytes > maxBytes) {
-        fail(
-          new FlowdocError(
-            413,
-            'PayloadTooLarge',
-            `ZIP output exceeds the maximum archive size ` +
-              `(${maxBytes} bytes)`,
-          ),
-        );
-        return;
+      return;
+    }
+    chunks.push(chunk);
+  });
+  output.on('end', () => {
+    if (failure !== null || finished) {
+      return;
+    }
+    finished = true;
+    resolvePromise(Buffer.concat(chunks, totalBytes));
+  });
+  output.on('error', (error: Error) => {
+    fail(
+      new FlowdocError(
+        500,
+        'InternalStateUnavailable',
+        `ZIP writer failed: ${error.message}`,
+      ),
+    );
+  });
+  // If the build loop detects the failure via check() and rethrows before
+  // anyone awaits `promise`, this handler keeps the rejection from being
+  // reported as unhandled.
+  promise.catch(() => {});
+
+  return {
+    promise,
+    check() {
+      if (failure !== null) {
+        throw failure;
       }
-      chunks.push(chunk);
-    });
-    output.on('end', () => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      resolve(Buffer.concat(chunks, totalBytes));
-    });
-    output.on('error', (error: Error) => {
-      fail(
-        new FlowdocError(
-          500,
-          'InternalStateUnavailable',
-          `ZIP writer failed: ${error.message}`,
-        ),
-      );
-    });
+    },
+    fail,
+  };
+}
+
+function yieldToWrites(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve);
   });
 }
 

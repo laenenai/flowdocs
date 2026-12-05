@@ -263,10 +263,12 @@ enforce actual inflated bytes; close every stream on every error.
 
 **Interfaces:**
 - Consumes: `FlowdocLimits`, `FlowdocError`.
-- Produces:
+- Produces (as shipped after the fix reviews — all async; yauzl is async-only):
   - `type FlowdocZipEntry = {path: string; bytes: Buffer; compress?: boolean}`
-  - `writeFlowdocZip(entries: FlowdocZipEntry[], limits: FlowdocLimits): Buffer`
-  - `readFlowdocZip(bytes: Buffer, limits: FlowdocLimits): Map<string, Buffer>`
+  - `type FlowdocZip = {paths: readonly string[]; has(path: string): boolean; read(path: string): Promise<Buffer>; close(): Promise<void>}`
+  - `openFlowdocZip(bytes: Buffer, limits: FlowdocLimits): Promise<FlowdocZip>` — validates the whole central directory without inflating; `read()` opens a stream only for the requested path, so the manifest can be read and the allowed set checked before anything else is inflated
+  - `writeFlowdocZip(entries: FlowdocZipEntry[], limits: FlowdocLimits): Promise<Buffer>` — preserves caller order (Task 6 sorts before calling), preflights input bytes against `maxBytes`, and aborts the build the moment output crosses the cap
+  - `readFlowdocZip(bytes: Buffer, limits: FlowdocLimits, allowedPaths?: readonly string[]): Promise<Map<string, Buffer>>` — convenience wrapper; entries outside `allowedPaths` are rejected with `UnexpectedEntry` before any inflation; always closes the ZIP
 
 - [ ] **Step 1: Write the failing round-trip and safety tests**
 
@@ -751,10 +753,16 @@ git commit -m "feat(flowdoc): validate and remap comments and history"
 - Create: `packages/server/src/flowdoc/build.ts`, `packages/server/src/flowdoc/build.test.ts`
 
 **Interfaces:**
-- Consumes: `writeFlowdocZip`, `buildManifest`, `validateDocumentState`, `stripCommentMarks`, `FlowdocCommentsFile`, `FlowdocHistoryFile`.
+- Consumes: `writeFlowdocZip` (async — always `await` it), `buildManifest`, `validateDocumentState`, `stripCommentMarks`, `FlowdocCommentsFile`, `FlowdocHistoryFile`.
 - Produces:
   - `type BuildFlowdocInput = {profile; source; document; comments; history; assets: Array<{entry: FlowdocAssetEntry; bytes: Buffer}>; warnings; limits}`
-  - `buildFlowdoc(input: BuildFlowdocInput): {bytes: Buffer; manifest: FlowdocManifest}`
+  - `buildFlowdoc(input: BuildFlowdocInput): Promise<{bytes: Buffer; manifest: FlowdocManifest}>`
+
+**Entry-order ruling (fix review, 2026-12-05):** `writeFlowdocZip` preserves the
+caller's entry order. `buildFlowdoc` is therefore responsible for deterministic
+ordering: it must sort its entries into the documented order (manifest, then
+remaining paths sorted) before calling `writeFlowdocZip`, so identical input
+always produces identical archive bytes.
 
 - [ ] **Step 1: Write the failing builder tests**
 
@@ -768,21 +776,21 @@ import {makeBuildInput} from './build.test-helpers.js';
 
 const limits = readFlowdocLimits({} as NodeJS.ProcessEnv);
 
-it('builds a content archive without comments, history, or markIds', () => {
-  const {bytes, manifest} = buildFlowdoc(makeBuildInput({profile: 'content'}));
+it('builds a content archive without comments, history, or markIds', async () => {
+  const {bytes, manifest} = await buildFlowdoc(makeBuildInput({profile: 'content'}));
   expect(manifest.comments.included).toBe(false);
   expect(manifest.history.included).toBe(false);
-  const files = readFlowdocZip(bytes, limits);
+  const files = await readFlowdocZip(bytes, limits);
   expect(files.has('comments.json')).toBe(false);
   expect(files.has('history.json')).toBe(false);
   expect(files.get('document.json')!.toString()).not.toContain('markIds');
 });
 
-it('builds an archive with comments and history and checksums every file', () => {
-  const {bytes, manifest} = buildFlowdoc(makeBuildInput({profile: 'archive', includeHistory: true}));
+it('builds an archive with comments and history and checksums every file', async () => {
+  const {bytes, manifest} = await buildFlowdoc(makeBuildInput({profile: 'archive', includeHistory: true}));
   expect(manifest.comments.included).toBe(true);
   expect(manifest.history.included).toBe(true);
-  const files = readFlowdocZip(bytes, limits);
+  const files = await readFlowdocZip(bytes, limits);
   expect(files.has('comments.json')).toBe(true);
   expect(files.has('history.json')).toBe(true);
   expect(files.has('assets/33333333-3333-4333-8333-333333333333.png')).toBe(true);
@@ -791,22 +799,25 @@ it('builds an archive with comments and history and checksums every file', () =>
   }
 });
 
-it('fails when a referenced document asset is missing', () => {
-  expect(() => buildFlowdoc(makeBuildInput({profile: 'content', assets: []}))).toThrow(/asset/i);
+it('fails when a referenced document asset is missing', async () => {
+  await expect(buildFlowdoc(makeBuildInput({profile: 'content', assets: []}))).rejects.toThrow(/asset/i);
 });
 
-it('fails when a comment image anchor has no asset', () => {
-  expect(() => buildFlowdoc(makeBuildInput({profile: 'archive', assets: [], commentsWithImageAnchor: true}))).toThrow(/asset/i);
+it('fails when a comment image anchor has no asset', async () => {
+  await expect(buildFlowdoc(makeBuildInput({profile: 'archive', assets: [], commentsWithImageAnchor: true}))).rejects.toThrow(/asset/i);
 });
 
-it('writes stable entry order and a SHA-256 for every non-manifest file', () => {
-  const {bytes, manifest} = buildFlowdoc(makeBuildInput({profile: 'archive'}));
+it('writes stable entry order and a SHA-256 for every non-manifest file', async () => {
+  const {bytes, manifest} = await buildFlowdoc(makeBuildInput({profile: 'archive'}));
   expect(Object.keys(manifest.checksums).sort()).toEqual([
     'assets/33333333-3333-4333-8333-333333333333.png',
     'comments.json',
     'document.json',
   ]);
   expect(bytes.subarray(0, 2)).toEqual(Buffer.from('PK'));
+  // The builder sorted before writing: central-directory order is deterministic.
+  const files = await readFlowdocZip(bytes, limits);
+  expect(files.has('manifest.json')).toBe(true);
 });
 ```
 
@@ -819,7 +830,7 @@ Expected: FAIL with "Cannot find module './build.js'".
 
 - [ ] **Step 3: Implement `buildFlowdoc`**
 
-Order: validate the document in export mode with the provided asset ids and thread ids; for `content`, force `comments` and `history` to `null`, strip marks, and do not write their files; assert every referenced asset is present; for `archive`, assert every comment image anchor references a provided asset; serialize JSON with `JSON.stringify(value, null, 2) + '\n'`; compute SHA-256 for each file; build the manifest; write entries in the documented order; return bytes and manifest.
+Order: validate the document in export mode with the provided asset ids and thread ids; for `content`, force `comments` and `history` to `null`, strip marks, and do not write their files; assert every referenced asset is present; for `archive`, assert every comment image anchor references a provided asset; serialize JSON with `JSON.stringify(value, null, 2) + '\n'`; compute SHA-256 for each file; build the manifest; sort entries into the documented order (manifest first, then the remaining paths sorted) and `await writeFlowdocZip(sortedEntries, input.limits)`; return bytes and manifest.
 
 Do not read the database or storage. Missing comment-asset degradation is the export service's job, not the builder's.
 
@@ -844,7 +855,7 @@ git commit -m "feat(flowdoc): add the pure export builder"
 - Create: `packages/server/src/flowdoc/parse.ts`, `packages/server/src/flowdoc/parse.test.ts`
 
 **Interfaces:**
-- Consumes: `readFlowdocZip`, `parseManifest`, `validateDocumentState`, `validateCommentsFile`, `validateHistoryFile`, `processImage`, `FlowdocLimits`.
+- Consumes: `openFlowdocZip` (async, selective extraction — see Task 2), `parseManifest`, `validateDocumentState`, `validateCommentsFile`, `validateHistoryFile`, `processImage`, `FlowdocLimits`.
 - Produces:
   - `parseFlowdoc(bytes: Buffer, limits: FlowdocLimits): Promise<ParsedFlowdoc>`
 
@@ -868,7 +879,7 @@ import {
 const limits = readFlowdocLimits({} as NodeJS.ProcessEnv);
 
 it('round-trips a built archive', async () => {
-  const {bytes} = buildFlowdoc(makeBuildInput({profile: 'archive', includeHistory: true}));
+  const {bytes} = await buildFlowdoc(makeBuildInput({profile: 'archive', includeHistory: true}));
   const parsed = await parseFlowdoc(bytes, limits);
   expect(parsed.manifest.profile).toBe('archive');
   expect(parsed.document.root.type).toBe('root');
@@ -876,8 +887,8 @@ it('round-trips a built archive', async () => {
 });
 
 it('rejects a tampered document checksum', async () => {
-  const {bytes} = buildFlowdoc(makeBuildInput({profile: 'archive'}));
-  const files = readFlowdocZip(bytes, limits);
+  const {bytes} = await buildFlowdoc(makeBuildInput({profile: 'archive'}));
+  const files = await readFlowdocZip(bytes, limits);
   const document = JSON.parse(files.get('document.json')!.toString());
   document.root.children[0].children[0].text = 'Tampered';
   const tampered = rebuildZip({...Object.fromEntries(files), 'document.json': Buffer.from(JSON.stringify(document))});
@@ -885,25 +896,25 @@ it('rejects a tampered document checksum', async () => {
 });
 
 it('rejects undeclared files and missing required files', async () => {
-  const {bytes} = buildFlowdoc(makeBuildInput({profile: 'archive'}));
+  const {bytes} = await buildFlowdoc(makeBuildInput({profile: 'archive'}));
   const patched = appendZipEntry(bytes, 'notes.txt', Buffer.from('x'));
   await expect(parseFlowdoc(patched, limits)).rejects.toThrow(/unexpected/i);
 });
 
 it('rejects a manifest/asset MIME mismatch after the manifest checksum is made valid', async () => {
-  const {bytes} = buildFlowdoc(makeBuildInput({profile: 'archive'}));
+  const {bytes} = await buildFlowdoc(makeBuildInput({profile: 'archive'}));
   const patched = replaceAssetAndRechecksum(bytes, 'assets/33333333-3333-4333-8333-333333333333.png', makeJpegBytes());
   await expect(parseFlowdoc(patched, limits)).rejects.toThrow(/asset|mime/i);
 });
 
 it('rejects a content profile that carries comments', async () => {
-  const {bytes} = buildFlowdoc(makeBuildInput({profile: 'content'}));
+  const {bytes} = await buildFlowdoc(makeBuildInput({profile: 'content'}));
   const patched = appendZipEntry(bytes, 'comments.json', Buffer.from('{"threads":[]}'));
   await expect(parseFlowdoc(patched, limits)).rejects.toThrow(/manifest|unexpected/i);
 });
 ```
 
-Add `parse.test-helpers.ts` with `rebuildZip(files)`, `appendZipEntry`, `replaceZipEntry`, `replaceAssetAndRechecksum` (rewrites `manifest.json` checksum after replacing an asset), and `makeJpegBytes` (a 4×4 JPEG via `sharp`).
+Add `parse.test-helpers.ts` with `rebuildZip(files)`, `appendZipEntry`, `replaceZipEntry`, `replaceAssetAndRechecksum` (rewrites `manifest.json` checksum after replacing an asset), and `makeJpegBytes` (a 4×4 JPEG via `sharp`). The rebuild helpers must `await writeFlowdocZip` (it is async) or build raw ZIPs with `yauzl`-compatible structures.
 
 - [ ] **Step 2: Run the test to verify it fails**
 
@@ -912,7 +923,7 @@ Expected: FAIL with "Cannot find module './parse.js'".
 
 - [ ] **Step 3: Implement `parseFlowdoc`**
 
-Steps: `readFlowdocZip`; require `manifest.json`; `parseManifest`; compute the allowed file set (`manifest.json`, `document.json`, optional `comments.json`/`history.json`, every manifest asset path); reject any other entry with `UnexpectedEntry`; reject missing required entries with `MissingEntry`; verify every checksum; parse `document.json`; `validateDocumentState` in import mode with the manifest asset ids and comment thread ids; parse/validate comments and history; for every asset entry, verify SHA-256 and byte size, call `processImage(bytes, {maxBytes: env.ASSET_MAX_BYTES, maxPixels: env.ASSET_MAX_PIXELS})`, and require `processed.mimeType === entry.mimeType`; return a `ParsedFlowdoc`.
+Steps: `openFlowdocZip(bytes, limits)` and `await zip.read('manifest.json')` first; `parseManifest`; compute the allowed file set (`manifest.json`, `document.json`, optional `comments.json`/`history.json`, every manifest asset path); reject any other entry in `zip.paths` with `UnexpectedEntry` before inflating anything else; reject missing required entries with `MissingEntry`; then `await zip.read(...)` each remaining allowed entry and `await zip.close()` in a `finally`; verify every checksum; parse `document.json`; `validateDocumentState` in import mode with the manifest asset ids and comment thread ids; parse/validate comments and history; for every asset entry, verify SHA-256 and byte size, call `processImage(bytes, {maxBytes: env.ASSET_MAX_BYTES, maxPixels: env.ASSET_MAX_PIXELS})`, and require `processed.mimeType === entry.mimeType`; return a `ParsedFlowdoc`. Never use `readFlowdocZip(bytes, limits)` without an allowed set here — that inflates every entry before the manifest-derived set is known.
 
 Add a warning for an unknown optional feature and for a `lexicalVersion` newer than `FLOWDOC_LEXICAL_VERSION`.
 
@@ -1279,7 +1290,7 @@ it('truncates history over 200 versions with the D4 flag instead of failing', as
   const result = await exportFlowdoc(deps.history, '11111111-1111-4111-8111-111111111111', {profile: 'archive', includeHistory: true, limits}, makeActor());
   expect(result.manifest.history.versions).toBe(200);
   expect(result.manifest.warnings).toContain('history truncated to the latest 200 versions');
-  const files = readFlowdocZip(result.bytes, limits);
+  const files = await readFlowdocZip(result.bytes, limits);
   const history = JSON.parse(files.get('history.json')!.toString());
   expect(history.historyTruncated).toBe(true);
   expect(history.versions.map((v: {index: number}) => v.index)).toEqual(Array.from({length: 200}, (_, i) => i));
@@ -1308,7 +1319,7 @@ Read comments; for each image anchor call `getAsset(documentId, assetId)`; if mi
 
 Before reading any asset bytes, preflight the export size (D3): sum the serialized document/comments/history JSON sizes and every planned asset's metadata `byteSize`, and throw `FlowdocError(413, 'PayloadTooLarge', ...)` naming `FLOWDOC_EXPORT_MAX_BYTES` and its configured value if the estimate exceeds `limits.maxExportBytes`. Then for each asset, `readAsset(documentId, id, 'full')`, verify `sha256` matches, and add `{entry, bytes}`. Re-check the built archive against `limits.maxExportBytes` after `buildFlowdoc` with the same 413.
 
-Call `buildFlowdoc`, insert the audit row with `kind:'export'`, and return `{bytes, manifest, filename}` where filename is `slugify(manifest.source.title) + '.flowdoc'`.
+Call `buildFlowdoc` (it is async — it awaits `writeFlowdocZip`), insert the audit row with `kind:'export'`, and return `{bytes, manifest, filename}` where filename is `slugify(manifest.source.title) + '.flowdoc'`.
 
 Extend `readFlowdocLimits` in this task (not Task 1) with `maxExportBytes`, read from `FLOWDOC_EXPORT_MAX_BYTES` with a default of 262,144,000; add the name to `.env.example` with a comment that it bounds exports independently of `FLOWDOC_MAX_BYTES`.
 
@@ -1360,7 +1371,7 @@ const limits = readFlowdocLimits({} as NodeJS.ProcessEnv);
 
 it('creates a new document with remapped ids and preserved block ids', async () => {
   const deps = mockImportDeps();
-  const result = await importFlowdoc(makeImportBytes({profile: 'archive'}), {
+  const result = await importFlowdoc(await makeImportBytes({profile: 'archive'}), {
     bucket: 'acme', key: 'contracts/msa', includeHistory: true, mode: 'new', limits,
     generateId: deps.generateId,
   }, makeActor());
@@ -1372,7 +1383,7 @@ it('creates a new document with remapped ids and preserved block ids', async () 
 
 it('rolls back assets and the document when a later asset fails', async () => {
   const deps = mockImportDeps({failAssetAt: 2});
-  await expect(importFlowdoc(makeImportBytes({profile: 'archive', assets: 2}), {
+  await expect(importFlowdoc(await makeImportBytes({profile: 'archive', assets: 2}), {
     bucket: 'acme', key: 'contracts/msa', includeHistory: false, mode: 'new', limits,
     generateId: deps.generateId,
   }, makeActor())).rejects.toThrow(/storage/i);
@@ -1383,7 +1394,7 @@ it('rolls back assets and the document when a later asset fails', async () => {
 
 it('does not write anything when the destination key exists', async () => {
   const deps = mockImportDeps({createError: new FlowdocError(409, 'KeyAlreadyExists', 'exists')});
-  await expect(importFlowdoc(makeImportBytes({profile: 'archive'}), {
+  await expect(importFlowdoc(await makeImportBytes({profile: 'archive'}), {
     bucket: 'acme', key: 'contracts/msa', includeHistory: false, mode: 'new', limits,
     generateId: deps.generateId,
   }, makeActor())).rejects.toThrow(/exists/i);
@@ -1393,7 +1404,7 @@ it('does not write anything when the destination key exists', async () => {
 
 it('skips history when includeHistory is false and warns', async () => {
   const deps = mockImportDeps();
-  const result = await importFlowdoc(makeImportBytes({profile: 'archive', includeHistory: true}), {
+  const result = await importFlowdoc(await makeImportBytes({profile: 'archive', includeHistory: true}), {
     bucket: 'acme', key: 'contracts/msa', includeHistory: false, mode: 'new', limits,
     generateId: deps.generateId,
   }, makeActor());
@@ -1404,7 +1415,7 @@ it('skips history when includeHistory is false and warns', async () => {
 it('rejects replace and merge before parsing', async () => {
   const deps = mockImportDeps();
   for (const mode of ['replace', 'merge'] as const) {
-    await expect(importFlowdoc(makeImportBytes({profile: 'archive'}), {
+    await expect(importFlowdoc(await makeImportBytes({profile: 'archive'}), {
       bucket: 'acme', key: 'contracts/msa', includeHistory: false, mode: mode as any, limits,
       generateId: deps.generateId,
     }, makeActor())).rejects.toThrow(/mode/i);
@@ -1413,7 +1424,7 @@ it('rejects replace and merge before parsing', async () => {
 });
 ```
 
-`import-service.test-helpers.ts` builds a real `.flowdoc` with `buildFlowdoc` (`makeImportBytes`) and mocks the persistence modules (`createDocumentRecord`/bucket create, `storeProcessedAsset`, `insertImportedCommentThreads`, `insertVersionAt`, `deleteAsset`, `hardDeleteAsset`, `deleteDocumentRecord`, `recordFlowdocTransfer`) plus a deterministic `generateId` sequence. The destination-key test makes the create mock throw a `23505`/`FlowdocError(409)`.
+`import-service.test-helpers.ts` builds a real `.flowdoc` by awaiting the async `buildFlowdoc` (`makeImportBytes` is itself async — always `await` it) and mocks the persistence modules (`createDocumentRecord`/bucket create, `storeProcessedAsset`, `insertImportedCommentThreads`, `insertVersionAt`, `deleteAsset`, `hardDeleteAsset`, `deleteDocumentRecord`, `recordFlowdocTransfer`) plus a deterministic `generateId` sequence. The destination-key test makes the create mock throw a `23505`/`FlowdocError(409)`.
 
 - [ ] **Step 2: Run the test to verify it fails**
 

@@ -1,10 +1,11 @@
 import {describe, expect, it, vi, type MockInstance} from 'vitest';
 import yauzl from 'yauzl';
+import yazl from 'yazl';
 
 import {FlowdocError, type FlowdocErrorCode} from './errors.js';
 import {readFlowdocLimits} from './limits.js';
 import {makeRawZip} from './zip.test-helpers.js';
-import {readFlowdocZip, writeFlowdocZip} from './zip.js';
+import {openFlowdocZip, readFlowdocZip, writeFlowdocZip} from './zip.js';
 
 const limits = readFlowdocLimits({} as NodeJS.ProcessEnv);
 
@@ -13,7 +14,7 @@ async function expectFlowdocError(
   code: FlowdocErrorCode,
   match?: RegExp,
   label?: string,
-): Promise<void> {
+): Promise<FlowdocError> {
   const error = await promise.then(
     () => {
       throw new Error('expected the promise to reject');
@@ -25,6 +26,7 @@ async function expectFlowdocError(
   if (match) {
     expect((error as FlowdocError).message, label).toMatch(match);
   }
+  return error as FlowdocError;
 }
 
 describe('writeFlowdocZip / readFlowdocZip', () => {
@@ -210,6 +212,31 @@ describe('readFlowdocZip central directory validation', () => {
     );
   });
 
+  it('accepts a stored zero-size entry as an empty file', async () => {
+    const zip = makeRawZip([
+      {path: 'empty.txt', bytes: Buffer.alloc(0), method: 0},
+    ]);
+    const files = await readFlowdocZip(zip, limits);
+    expect(files.get('empty.txt')).toEqual(Buffer.alloc(0));
+  });
+
+  it('rejects stored entries with inconsistent sizes before the ratio check', async () => {
+    // Error-code precedence: yauzl validates stored (method 0) entries while
+    // reading the central directory and rejects inconsistent declared sizes
+    // with InvalidZip before our infinite-ratio (PayloadTooLarge) check can
+    // run. Either way the entry is refused before any inflation.
+    const zip = makeRawZip([
+      {
+        path: 'a',
+        bytes: Buffer.from('x'),
+        method: 0,
+        declaredCompressedSize: 0,
+        declaredUncompressedSize: 1,
+      },
+    ]);
+    await expectFlowdocError(readFlowdocZip(zip, limits), 'InvalidZip', /mismatch/i);
+  });
+
   it('rejects entries whose inflated data exceeds the declared size', async () => {
     const zip = makeRawZip([
       {path: 'a', bytes: Buffer.alloc(1024), declaredUncompressedSize: 1},
@@ -256,6 +283,97 @@ describe('readFlowdocZip central directory validation', () => {
       'InvalidEntryPath',
       /path/i,
     );
+  });
+});
+
+describe('openFlowdocZip selective extraction', () => {
+  it('reads only requested entries and never inflates undeclared ones', async () => {
+    const zipBytes = makeRawZip([
+      {path: 'manifest.json', bytes: Buffer.from('{}')},
+      {path: 'assets/bomb.bin', bytes: Buffer.alloc(64)},
+    ]);
+    const realFromBufferPromise = yauzl.fromBufferPromise;
+    const openReadStreamSpies: MockInstance[] = [];
+    const fromBufferPromiseSpy = vi.spyOn(yauzl, 'fromBufferPromise');
+    fromBufferPromiseSpy.mockImplementation(
+      async (buffer: Buffer, options?: yauzl.Options) => {
+        const zipfile = await realFromBufferPromise(buffer, options);
+        openReadStreamSpies.push(vi.spyOn(zipfile, 'openReadStream'));
+        return zipfile;
+      },
+    );
+
+    try {
+      const zip = await openFlowdocZip(zipBytes, limits);
+      try {
+        expect(zip.paths).toEqual(['manifest.json', 'assets/bomb.bin']);
+        expect(zip.has('manifest.json')).toBe(true);
+        expect(zip.has('assets/other.bin')).toBe(false);
+        expect((await zip.read('manifest.json')).toString()).toBe('{}');
+        await expectFlowdocError(
+          zip.read('assets/missing.bin'),
+          'MissingEntry',
+          /contain/i,
+        );
+      } finally {
+        await zip.close();
+      }
+      await expectFlowdocError(
+        zip.read('manifest.json'),
+        'InternalStateUnavailable',
+        /closed/i,
+      );
+      expect(openReadStreamSpies).toHaveLength(1);
+      expect(openReadStreamSpies[0].mock.calls).toHaveLength(1);
+      const openedEntry = openReadStreamSpies[0].mock.calls[0][0] as yauzl.Entry;
+      expect(openedEntry.fileName).toBe('manifest.json');
+    } finally {
+      fromBufferPromiseSpy.mockRestore();
+    }
+  });
+
+  it('rejects entries outside the allowed set before inflating anything', async () => {
+    const zipBytes = makeRawZip([
+      {path: 'manifest.json', bytes: Buffer.from('{}')},
+      {path: 'evil.bin', bytes: Buffer.from('x')},
+    ]);
+    const realFromBufferPromise = yauzl.fromBufferPromise;
+    const openReadStreamSpies: MockInstance[] = [];
+    const fromBufferPromiseSpy = vi.spyOn(yauzl, 'fromBufferPromise');
+    fromBufferPromiseSpy.mockImplementation(
+      async (buffer: Buffer, options?: yauzl.Options) => {
+        const zipfile = await realFromBufferPromise(buffer, options);
+        openReadStreamSpies.push(vi.spyOn(zipfile, 'openReadStream'));
+        return zipfile;
+      },
+    );
+
+    try {
+      await expectFlowdocError(
+        readFlowdocZip(zipBytes, limits, ['manifest.json']),
+        'UnexpectedEntry',
+        /unexpected/i,
+      );
+      expect(openReadStreamSpies).toHaveLength(1);
+      expect(openReadStreamSpies[0].mock.calls).toHaveLength(0);
+    } finally {
+      fromBufferPromiseSpy.mockRestore();
+    }
+  });
+
+  it('reads the full archive when every entry is declared', async () => {
+    const zipBytes = await writeFlowdocZip(
+      [
+        {path: 'manifest.json', bytes: Buffer.from('{}')},
+        {path: 'document.json', bytes: Buffer.from('{}')},
+      ],
+      limits,
+    );
+    const files = await readFlowdocZip(zipBytes, limits, [
+      'document.json',
+      'manifest.json',
+    ]);
+    expect([...files.keys()]).toEqual(['manifest.json', 'document.json']);
   });
 });
 
@@ -333,15 +451,65 @@ describe('writeFlowdocZip', () => {
     ).rejects.toThrow(/total/i);
   });
 
-  it('rejects ZIP output above maxBytes', async () => {
+  it('preflights the input size before building anything', async () => {
     const entries = Array.from({length: 100}, (_, index) => ({
       path: `f${index}.bin`,
       bytes: Buffer.alloc(10_000),
     }));
-    await expectFlowdocError(
-      writeFlowdocZip(entries, {...limits, maxBytes: 5_000}),
-      'PayloadTooLarge',
-      /size/i,
-    );
+    const addBufferSpy = vi.spyOn(yazl.ZipFile.prototype, 'addBuffer');
+    try {
+      await expectFlowdocError(
+        writeFlowdocZip(entries, {...limits, maxBytes: 5_000}),
+        'PayloadTooLarge',
+        /maximum archive size/i,
+      );
+      expect(addBufferSpy).not.toHaveBeenCalled();
+    } finally {
+      addBufferSpy.mockRestore();
+    }
+  });
+
+  it('stops a stored build at the output cap before adding every entry', async () => {
+    const entries = Array.from({length: 200}, (_, index) => ({
+      path: `assets/f${index}.bin`,
+      bytes: Buffer.alloc(45),
+    }));
+    const addBufferSpy = vi.spyOn(yazl.ZipFile.prototype, 'addBuffer');
+    try {
+      const error = await expectFlowdocError(
+        writeFlowdocZip(entries, {...limits, maxBytes: 10_000}),
+        'PayloadTooLarge',
+        /maximum archive size.*after \d+ bytes/i,
+      );
+      const abortedAt = Number(/after (\d+) bytes/.exec(error.message)![1]);
+      expect(abortedAt).toBeGreaterThan(10_000);
+      expect(abortedAt).toBeLessThanOrEqual(10_000 + 1_024);
+      expect(addBufferSpy.mock.calls.length).toBeGreaterThan(30);
+      expect(addBufferSpy.mock.calls.length).toBeLessThan(entries.length);
+    } finally {
+      addBufferSpy.mockRestore();
+    }
+  });
+
+  it('stops a deflated build at the output cap before adding every entry', async () => {
+    const entries = Array.from({length: 600}, (_, index) => ({
+      path: `f${index}`,
+      bytes: Buffer.from([index % 256]),
+    }));
+    const addBufferSpy = vi.spyOn(yazl.ZipFile.prototype, 'addBuffer');
+    try {
+      const error = await expectFlowdocError(
+        writeFlowdocZip(entries, {...limits, maxBytes: 8_000}),
+        'PayloadTooLarge',
+        /maximum archive size.*after \d+ bytes/i,
+      );
+      const abortedAt = Number(/after (\d+) bytes/.exec(error.message)![1]);
+      expect(abortedAt).toBeGreaterThan(8_000);
+      expect(abortedAt).toBeLessThanOrEqual(8_000 + 1_024);
+      expect(addBufferSpy.mock.calls.length).toBeGreaterThan(50);
+      expect(addBufferSpy.mock.calls.length).toBeLessThan(entries.length);
+    } finally {
+      addBufferSpy.mockRestore();
+    }
   });
 });
