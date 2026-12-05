@@ -76,6 +76,7 @@ const MAX_ANCHOR_TYPE_CHARS = 256;
 const MAX_ANCHOR_REF_CHARS = 4_096;
 const MAX_ANCHOR_LABEL_CHARS = 4_096;
 const MAX_MARK_IDS_PER_NODE = 1_024;
+const MAX_NODE_STATE_KEYS = 32;
 const MAX_TABLE_COLUMNS = 4_096;
 const MAX_INDENT = 1_000;
 const MAX_LIST_VALUE = 10_000_000;
@@ -305,13 +306,9 @@ function checkDocumentBounds(root: unknown, limits: FlowdocLimits): void {
   let nodes = 0;
   while (pending.length > 0) {
     const current = pending.pop() as {node: unknown; depth: number};
-    if (typeof current.node !== 'object' || current.node === null) {
-      continue;
-    }
-    if (visited.has(current.node)) {
-      throw invalidDocument('document contains a cycle or shared node object');
-    }
-    visited.add(current.node);
+    // Count every entry, including primitives: a huge `children` array of
+    // non-node values must not bypass the resource budget before per-node
+    // schema validation rejects it.
     nodes += 1;
     if (nodes > limits.maxDocumentNodes) {
       throw new FlowdocError(
@@ -320,6 +317,13 @@ function checkDocumentBounds(root: unknown, limits: FlowdocLimits): void {
         `Document has too many nodes (limit ${limits.maxDocumentNodes})`,
       );
     }
+    if (typeof current.node !== 'object' || current.node === null) {
+      continue;
+    }
+    if (visited.has(current.node)) {
+      throw invalidDocument('document contains a cycle or shared node object');
+    }
+    visited.add(current.node);
     if (current.depth > limits.maxDocumentDepth) {
       throw new FlowdocError(
         413,
@@ -328,8 +332,18 @@ function checkDocumentBounds(root: unknown, limits: FlowdocLimits): void {
       );
     }
     if (isObject(current.node) && Array.isArray(current.node.children)) {
-      for (let index = current.node.children.length - 1; index >= 0; index -= 1) {
-        pending.push({node: current.node.children[index], depth: current.depth + 1});
+      const children = current.node.children;
+      // Bound the queue before enqueuing; a single oversized array must not
+      // allocate one pending entry per primitive first.
+      if (children.length > limits.maxDocumentNodes) {
+        throw new FlowdocError(
+          413,
+          'PayloadTooLarge',
+          `Document has too many nodes (limit ${limits.maxDocumentNodes})`,
+        );
+      }
+      for (let index = children.length - 1; index >= 0; index -= 1) {
+        pending.push({node: children[index], depth: current.depth + 1});
       }
     }
   }
@@ -615,15 +629,25 @@ function sanitizeStyle(
   context: ValidationContext,
 ): string {
   requireBoundedString(style, field, Number.MAX_SAFE_INTEGER);
-  if (style.trim() === '') {
-    return style;
-  }
+  // Length and control checks must run before the whitespace fast path, or a
+  // string of spaces/newlines bypasses both the length cap and the control
+  // character rejection.
   if (style.length > MAX_STYLE_CHARS) {
     if (context.options.mode === 'export') {
       throw invalidDocument(`${field} contains unsafe CSS or exceeds 2048 characters`);
     }
     addWarning(context, `invalid CSS dropped in ${field}`);
     return '';
+  }
+  if (CONTROL_OR_LINE_BREAK_RE.test(style)) {
+    if (context.options.mode === 'export') {
+      throw invalidDocument(`${field} contains unsafe CSS or exceeds 2048 characters`);
+    }
+    addWarning(context, `invalid CSS dropped in ${field}`);
+    return '';
+  }
+  if (style.trim() === '') {
+    return style;
   }
 
   const valid: CssDeclaration[] = [];
@@ -715,6 +739,23 @@ function validateNodeState(node: NodeRecord, path: string, context: ValidationCo
       throw invalidBlockId(`duplicate block id '${state.blockId}'`);
     }
     context.blockIds.add(state.blockId);
+  }
+
+  // Unknown `$` state is preserved for forward compatibility but stays inert.
+  // On import, say so instead of silently retaining data a renderer may never
+  // read; cap the reporting so hostile key counts cannot flood the warning
+  // budget.
+  const unknownStateKeys = Object.keys(state).filter(
+    (key) => key !== 'blockId' && key !== 'markIds',
+  );
+  if (unknownStateKeys.length > 0 && context.options.mode === 'import') {
+    if (unknownStateKeys.length > MAX_NODE_STATE_KEYS) {
+      addWarning(context, `unknown node state keys preserved at ${path}`);
+    } else {
+      for (const key of unknownStateKeys) {
+        addWarning(context, `unknown node state '${key}' preserved at ${path}`);
+      }
+    }
   }
 
   if (!hasOwn(state, 'markIds')) {

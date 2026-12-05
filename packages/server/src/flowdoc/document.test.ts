@@ -64,6 +64,14 @@ it('preserves block ids and unknown $ state without mutating the input', () => {
   expect(result.document).not.toBe(input);
 });
 
+it('warns that preserved unknown $ state stays inert on import', () => {
+  const result = validate(makeDocument({state: {future: 'x'}}));
+  expect(firstParagraph(result.document).$).toEqual({future: 'x'});
+  expect(result.warnings).toContain(
+    "unknown node state 'future' preserved at root.children[0]",
+  );
+});
+
 it('strips markIds for content and leaves block ids', () => {
   const {document, stripped} = stripCommentMarks(
     makeDocument({blockId: 'b1', markIds: ['c-1']}),
@@ -291,6 +299,28 @@ describe('CSS allowlist', () => {
       /document|style/i,
     );
   });
+
+  it('checks length and control characters before the whitespace fast path', () => {
+    const spaces = ' '.repeat(2_049);
+    expect(() => validate(makeDocument({style: spaces}), 'export')).toThrow(
+      /style|2048/i,
+    );
+    const importedSpaces = validate(makeDocument({style: spaces}));
+    expect(firstText(importedSpaces.document).style).toBe('');
+    expect(
+      importedSpaces.warnings.some((warning) => /style/i.test(warning)),
+    ).toBe(true);
+
+    const newlines = '\n\n\n';
+    expect(() => validate(makeDocument({textStyle: newlines}), 'export')).toThrow(
+      /style/i,
+    );
+    const importedNewlines = validate(makeDocument({textStyle: newlines}));
+    expect(firstParagraph(importedNewlines.document).textStyle).toBe('');
+    expect(
+      importedNewlines.warnings.some((warning) => /style/i.test(warning)),
+    ).toBe(true);
+  });
 });
 
 describe('strict node schemas', () => {
@@ -396,6 +426,28 @@ describe('strict node schemas', () => {
     expect(() =>
       validate(deep, 'import', {limits: {...limits, maxDocumentDepth: 3}}),
     ).toThrow(/depth/i);
+  });
+
+  it('counts primitive children against the node budget', () => {
+    const primitives = makeDocument();
+    firstParagraph(primitives).children = ['a', 'b', 'c', 'd'];
+    try {
+      validate(primitives, 'import', {
+        limits: {...limits, maxDocumentNodes: 3},
+      });
+      expect.unreachable('primitive children must consume the node budget');
+    } catch (error) {
+      expect(error).toBeInstanceOf(FlowdocError);
+      expect((error as FlowdocError).code).toBe('PayloadTooLarge');
+    }
+
+    const oversized = makeDocument();
+    firstParagraph(oversized).children = new Array(
+      limits.maxDocumentNodes + 1,
+    ).fill('x');
+    expect(() =>
+      validate(oversized, 'import'),
+    ).toThrow(/too many nodes/i);
   });
 
   it('accepts every registered public node in a valid structure', () => {
