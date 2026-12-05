@@ -92,6 +92,20 @@ with `AUTH_MODE=dev`. Non-local URLs are refused unless
 `FLOWDOC_SMOKE_ALLOW_REMOTE=1`; use that override only for a verified disposable
 environment. Never point this destructive smoke at production.
 
+The **quarterly restore drill** is the following exact command against a
+disposable `AUTH_MODE=dev` server and storage stack:
+
+```bash
+COLLAB_API_URL=http://127.0.0.1:3000 AUTH_MODE=dev node scripts/flowdoc-smoke.mjs --drill
+```
+
+It creates content, a text comment, and a real PNG; exports an archive; deletes
+and confirms the absence of the source; imports the archive; and verifies a new
+document id, block ids, exact comment quote/body, and image bytes. It deletes
+created documents during cleanup. The drill consumes the dev actor's import and
+export quota and leaves transfer/import audit rows, so use a disposable database
+and record the run date, elapsed restore time, result, and any data-loss window.
+
 ## Restore with document-id rotation (D5)
 
 v1 never overwrites an existing document. Restoring creates a new document id,
@@ -133,6 +147,20 @@ The rolling per-actor quotas are:
 Exceeding a quota returns **429 `RateLimited` with `Retry-After`** in seconds.
 Wait for that interval; do not retry in a tight loop. Concurrency saturation
 can instead return 503 `ServiceUnavailable` with `Retry-After`.
+
+Verify both boundaries against a disposable local dev server with:
+
+```bash
+COLLAB_API_URL=http://127.0.0.1:3000 AUTH_MODE=dev node scripts/flowdoc-quota-smoke.mjs
+```
+
+The quota smoke requires 30 successful exports and a 429 on the 31st, followed
+by 10 successful imports and a 429 on the 11th; both denials must include
+`Retry-After`. It uses a unique named dev actor, isolating the check from other
+`dev-user` activity. It deletes created documents but consumes the test actor's
+hourly quotas and leaves audit/import rows. Use a disposable database. Non-local
+URLs are refused unless `FLOWDOC_SMOKE_ALLOW_REMOTE=1` is explicitly set for a
+verified disposable environment.
 
 Initial recovery objectives are **RPO 24 hours** and **RTO 4 hours**. Run a
 document-level restore drill **at least quarterly**, record the actual restore
@@ -189,13 +217,37 @@ Every import/export success, failure, and denial is represented in
 actor, direction, status, error code, object location, profile/history options,
 source revision, archive SHA-256, byte size, warnings, request id, and timestamp.
 
-The approved default audit retention is **365 days**. Configure authorized
-expired-row pruning and transfer-failure alert delivery to the existing
-operations/on-call destination **before production**. This scheduling/delivery
-configuration is an **operational TODO**, not a claim that the server ships a
-pruning scheduler or alerting integration. Alert on repeated transfer failures
-and repeated denials as well as stuck staging cleanup. Keep audit access
-restricted and never delete audit rows during an incident.
+The approved default audit retention is **365 days**. The pruning job deletes
+only expired `flowdoc_transfers` rows in batches of 1,000; it never deletes
+`flowdoc_imports` rows and performs no runtime DDL. First run the dry-run to
+count candidates without deleting:
+
+```bash
+DATABASE_URL='postgres://…' FLOWDOC_AUDIT_RETENTION_DAYS=365 \
+  node scripts/flowdoc-prune-audit.mjs --dry-run
+```
+
+After reviewing that count and confirming no incident requires the evidence,
+run the authorized deletion:
+
+```bash
+DATABASE_URL='postgres://…' FLOWDOC_AUDIT_RETENTION_DAYS=365 \
+  node scripts/flowdoc-prune-audit.mjs
+```
+
+Schedule the real command **daily during the database's off-peak window** using
+the platform's existing authorized job runner, with overlap prevention and its
+normal failure notification. No scheduler is installed by this repository. The
+script exits non-zero on database errors. Keep audit access restricted, review
+dry-run/deleted counts, and never run pruning during an incident.
+
+**D6 TODO — alert destination unconfigured:** before production, the service
+owner must provide the exact alert system/service name and routing target,
+authentication secret reference (not a secret in this runbook), and desired
+severity/escalation policy. No alert channel is configured here. Once those
+details are supplied, route repeated transfer failures, repeated denials,
+pruning failures, and stuck staging cleanup to that destination. Do not infer a
+channel from this document.
 
 Example investigation filters (read-only; adapt credentials to local policy):
 

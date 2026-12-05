@@ -1,3 +1,8 @@
+/**
+ * Destructive local FlowDoc smoke checks. These consume per-actor quotas and
+ * leave audit rows even after document cleanup; use a disposable database.
+ * `--drill` exports a real source, deletes it, and verifies archive restoration.
+ */
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import path from 'node:path';
@@ -21,6 +26,7 @@ const PNG = Buffer.from(
   'base64',
 );
 const createdDocuments = new Set();
+const DRILL = process.argv.includes('--drill');
 
 class SmokeError extends Error {}
 
@@ -239,6 +245,11 @@ async function verifyImportedArchive(sourceDocumentId, sourceArchive, imported) 
   const importedArchive = await exportArchive(imported.id, 'archive');
   const importedFiles = await readZip(importedArchive);
   const sourceDocument = documentFrom(sourceArchive);
+  const sourceImage = walkNodes(sourceDocument).find((node) => node.type === 'lce-image');
+  assert(sourceImage?.assetId, 'Source archive has no image node');
+  const sourceManifest = JSON.parse(sourceArchive.get('manifest.json').toString('utf8'));
+  const sourceAsset = sourceManifest.assets.find((candidate) => candidate.id === sourceImage.assetId);
+  assert(sourceAsset, 'Source image is absent from the archive manifest');
   const importedDocument = documentFrom(importedFiles);
   assert(
     JSON.stringify(blockIds(sourceDocument)) === JSON.stringify(blockIds(importedDocument)),
@@ -254,11 +265,71 @@ async function verifyImportedArchive(sourceDocumentId, sourceArchive, imported) 
   const response = await request('GET', `/api/documents/${imported.id}/assets/${importedImage.assetId}?variant=full`);
   const fetched = Buffer.from(await response.arrayBuffer());
   assert(fetched.equals(importedFiles.get(asset.path)), 'Imported image bytes differ from the archived bytes');
-  check('archive import rotates document id and preserves block ids, comments, and image bytes');
+  assert(fetched.equals(sourceArchive.get(sourceAsset.path)), 'Restored image bytes differ from the source archive bytes');
+  check('archive import rotates document id and preserves block ids, comments, and source image bytes');
+}
+
+async function runRestoreDrill() {
+  const suffix = randomUUID();
+  const sourceKey = `flowdoc-restore-drill/${suffix}/source`;
+  const restoredKey = `flowdoc-restore-drill/${suffix}/restored`;
+  const commentBody = 'Restore drill comment body';
+  const commentQuote = 'Restore drill text.';
+
+  const source = await jsonRequest('POST', '/api/buckets/default/documents', {
+    key: sourceKey,
+    title: 'FlowDoc restore drill source',
+  });
+  createdDocuments.add(source.id);
+  const uploaded = await (
+    await request('POST', `/api/documents/${source.id}/assets`, {
+      headers: {'Content-Type': 'image/png'},
+      body: PNG,
+    })
+  ).json();
+  await jsonRequest('PUT', `/api/documents/${source.id}/markdown`, {
+    markdown: [
+      '# FlowDoc restore drill',
+      '',
+      commentQuote,
+      '',
+      `![Restore drill pixel](asset:${uploaded.asset.id})`,
+    ].join('\n'),
+  });
+  await jsonRequest('POST', `/api/documents/${source.id}/comments`, {
+    id: randomUUID(),
+    quote: commentQuote,
+    body: commentBody,
+    author: {id: 'flowdoc-restore-drill', name: 'FlowDoc restore drill'},
+  });
+  const sourceComments = await comments(source.id);
+  assert(sourceComments.length === 1, 'Restore drill source comment was not created');
+  const sourceArchive = await exportArchive(source.id, 'archive');
+  const sourceFiles = await readZip(sourceArchive);
+  check('drill source with content, comment, and image exported');
+
+  const deleted = await request('DELETE', `/api/documents/${source.id}`, {
+    allowFailure: true,
+  });
+  assert(deleted.status === 204, `Source deletion returned HTTP ${deleted.status}, expected 204`);
+  createdDocuments.delete(source.id);
+  const missing = await request('GET', `/api/documents/${source.id}`, {allowFailure: true});
+  assert(missing.status === 404, `Deleted source lookup returned HTTP ${missing.status}, expected 404`);
+  check('drill source deleted and confirmed absent before restore');
+
+  const restored = await importArchive(sourceArchive, restoredKey, 'FlowDoc restore drill restored');
+  assert(restored.response.status === 201, `Restore import failed with HTTP ${restored.response.status}`);
+  await verifyImportedArchive(source.id, sourceFiles, restored.result.document);
+  const restoredComments = await comments(restored.result.document.id);
+  assert(
+    JSON.stringify(restoredComments.map(({quote, body}) => ({quote, body}))) ===
+      JSON.stringify(sourceComments.map(({quote, body}) => ({quote, body}))),
+    'Restored comment quote/body differs from the source',
+  );
+  check('restore drill recovered exact comment quote and body');
 }
 
 async function run() {
-  validateTarget();
   const suffix = randomUUID();
   const sourceKey = `flowdoc-smoke/${suffix}/source`;
   const archiveKey = `flowdoc-smoke/${suffix}/archive`;
@@ -351,7 +422,12 @@ function reportFailure(error) {
 
 let failed = false;
 try {
-  await run();
+  validateTarget();
+  if (DRILL) {
+    await runRestoreDrill();
+  } else {
+    await run();
+  }
 } catch (error) {
   reportFailure(error);
 } finally {
@@ -365,5 +441,5 @@ try {
 if (failed) {
   process.exitCode = 1;
 } else {
-  console.log('FlowDoc smoke: all checks passed');
+  console.log(`FlowDoc ${DRILL ? 'restore drill' : 'smoke'}: all checks passed`);
 }
