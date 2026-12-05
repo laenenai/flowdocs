@@ -630,8 +630,14 @@ parses, validates, and re-imports with a warning instead of failing.
 - Produces:
   - `validateCommentsFile(input: unknown, options: {assetIds: Set<string>; limits: FlowdocLimits}): FlowdocCommentsFile`
   - `remapComments(file: FlowdocCommentsFile, maps: {assetIds: Map<string,string>; threadIds: Map<string,string>; generateId: () => string}): FlowdocCommentsFile`
-  - `validateHistoryFile(input: unknown, options: {limits: FlowdocLimits}): FlowdocHistoryFile`
+  - `validateHistoryFile(input: unknown, options: {limits: FlowdocLimits; onWarning?: (warning: string) => void}): FlowdocHistoryFile`
   - `remapHistory(file, maps: {assetIds; threadIds}): {file: FlowdocHistoryFile; warnings: string[]}`
+
+**As shipped:** `historyTruncated` already existed on the type at the base
+commit. `validateHistoryFile` forwards each version document's
+`validateDocumentState` warnings through the optional `onWarning` collector so
+the import response can aggregate and cap them; `remapHistory` remains
+remap-warning-only and does not duplicate them.
 
 - [ ] **Step 1: Write the failing comments tests**
 
