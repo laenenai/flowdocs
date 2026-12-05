@@ -14,6 +14,13 @@ export type FlowdocLimits = {
   maxDocumentNodes: number;
   maxDocumentDepth: number;
   maxCompressionRatio: number;
+  importConcurrency: number;
+  exportConcurrency: number;
+  maxTotalNodes: number;
+  maxWarnings: number;
+  maxTotalPixels: number;
+  maxDecryptedBytes: number;
+  maxRequestDurationMs: number;
 };
 
 const KIB = 1024;
@@ -22,6 +29,13 @@ const MIB = 1024 * KIB;
 const HARD_CAPS = {
   FLOWDOC_MAX_BYTES: 262_144_000,
   FLOWDOC_MAX_TOTAL_UNCOMPRESSED_BYTES: 524_288_000,
+  FLOWDOC_IMPORT_CONCURRENCY: 4,
+  FLOWDOC_EXPORT_CONCURRENCY: 8,
+  FLOWDOC_MAX_TOTAL_NODES: 2_000_000,
+  FLOWDOC_MAX_WARNINGS: 10_000,
+  FLOWDOC_MAX_TOTAL_PIXELS: 200_000_000,
+  FLOWDOC_MAX_DECRYPTED_BYTES: 1_073_741_824,
+  FLOWDOC_MAX_REQUEST_MS: 600_000,
 } as const;
 
 function readLimit(
@@ -112,6 +126,48 @@ export function readFlowdocLimits(
       source,
       'FLOWDOC_MAX_COMPRESSION_RATIO',
       200,
+    ),
+    importConcurrency: readLimit(
+      source,
+      'FLOWDOC_IMPORT_CONCURRENCY',
+      1,
+      HARD_CAPS.FLOWDOC_IMPORT_CONCURRENCY,
+    ),
+    exportConcurrency: readLimit(
+      source,
+      'FLOWDOC_EXPORT_CONCURRENCY',
+      2,
+      HARD_CAPS.FLOWDOC_EXPORT_CONCURRENCY,
+    ),
+    maxTotalNodes: readLimit(
+      source,
+      'FLOWDOC_MAX_TOTAL_NODES',
+      500_000,
+      HARD_CAPS.FLOWDOC_MAX_TOTAL_NODES,
+    ),
+    maxWarnings: readLimit(
+      source,
+      'FLOWDOC_MAX_WARNINGS',
+      1_000,
+      HARD_CAPS.FLOWDOC_MAX_WARNINGS,
+    ),
+    maxTotalPixels: readLimit(
+      source,
+      'FLOWDOC_MAX_TOTAL_PIXELS',
+      80_000_000,
+      HARD_CAPS.FLOWDOC_MAX_TOTAL_PIXELS,
+    ),
+    maxDecryptedBytes: readLimit(
+      source,
+      'FLOWDOC_MAX_DECRYPTED_BYTES',
+      536_870_912,
+      HARD_CAPS.FLOWDOC_MAX_DECRYPTED_BYTES,
+    ),
+    maxRequestDurationMs: readLimit(
+      source,
+      'FLOWDOC_MAX_REQUEST_MS',
+      120_000,
+      HARD_CAPS.FLOWDOC_MAX_REQUEST_MS,
     ),
   };
 }
