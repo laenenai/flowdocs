@@ -177,7 +177,7 @@ export class HistoryRecorder {
     }, FLUSH_DELAY_MS);
   }
 
-  private async flush(documentName: string): Promise<void> {
+  async flush(documentName: string): Promise<void> {
     const pending = this.pending.get(documentName);
     if (!pending) {
       return;

@@ -21,6 +21,7 @@ export type FlowdocLimits = {
   maxTotalPixels: number;
   maxDecryptedBytes: number;
   maxRequestDurationMs: number;
+  maxExportBytes: number;
 };
 
 const KIB = 1024;
@@ -28,6 +29,7 @@ const MIB = 1024 * KIB;
 
 const HARD_CAPS = {
   FLOWDOC_MAX_BYTES: 262_144_000,
+  FLOWDOC_EXPORT_MAX_BYTES: 1_073_741_824,
   FLOWDOC_MAX_TOTAL_UNCOMPRESSED_BYTES: 524_288_000,
   FLOWDOC_IMPORT_CONCURRENCY: 4,
   FLOWDOC_EXPORT_CONCURRENCY: 8,
@@ -168,6 +170,12 @@ export function readFlowdocLimits(
       'FLOWDOC_MAX_REQUEST_MS',
       120_000,
       HARD_CAPS.FLOWDOC_MAX_REQUEST_MS,
+    ),
+    maxExportBytes: readLimit(
+      source,
+      'FLOWDOC_EXPORT_MAX_BYTES',
+      262_144_000,
+      HARD_CAPS.FLOWDOC_EXPORT_MAX_BYTES,
     ),
   };
 }

@@ -1,3 +1,5 @@
+import type {PoolClient} from 'pg';
+
 import type {
   AssetRecord,
   AssetSummary,
@@ -304,8 +306,9 @@ export async function insertAssetVariant(
 export async function getAsset(
   documentId: string,
   assetId: string,
+  client?: PoolClient,
 ): Promise<AssetRecord | null> {
-  const result = await pool.query<AssetRow>(
+  const result = await (client ?? pool).query<AssetRow>(
     `SELECT ${SUMMARY_COLUMNS}
        FROM document_assets
       WHERE id = $1
@@ -341,6 +344,7 @@ export async function getAssetVariant(
 export async function listAssetVariants(
   documentId: string,
   assetId?: string,
+  client?: PoolClient,
 ): Promise<AssetVariantRecord[]> {
   const params: string[] = [documentId];
   let assetFilter = '';
@@ -348,7 +352,7 @@ export async function listAssetVariants(
     params.push(assetId);
     assetFilter = 'AND v.asset_id = $2';
   }
-  const result = await pool.query<AssetVariantRow>(
+  const result = await (client ?? pool).query<AssetVariantRow>(
     `SELECT ${VARIANT_COLUMNS}
        FROM document_asset_variants v
        JOIN document_assets d ON d.id = v.asset_id
@@ -363,8 +367,9 @@ export async function listAssetVariants(
 
 export async function listAssets(
   documentId: string,
+  client?: PoolClient,
 ): Promise<AssetSummary[]> {
-  const assets = await pool.query<AssetRow>(
+  const assets = await (client ?? pool).query<AssetRow>(
     `SELECT ${SUMMARY_COLUMNS}
        FROM document_assets
       WHERE document_id = $1
@@ -372,7 +377,7 @@ export async function listAssets(
       ORDER BY created_at ASC`,
     [documentId],
   );
-  const variants = await listAssetVariants(documentId);
+  const variants = await listAssetVariants(documentId, undefined, client);
   const byAsset = new Map<string, AssetVariantRecord[]>();
   for (const variant of variants) {
     const rows = byAsset.get(variant.assetId) ?? [];

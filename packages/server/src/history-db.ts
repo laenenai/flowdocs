@@ -1,3 +1,5 @@
+import type {PoolClient} from 'pg';
+
 import type {Actor} from './auth.js';
 import {
   assertStoredStatePolicy,
@@ -218,28 +220,99 @@ export type VersionStateEntry = {
   state: Buffer;
 };
 
+export type VersionStateMeta = Omit<VersionStateEntry, 'state'> & {
+  encryptedBytes: number;
+};
+
+type VersionStateMetaRow = VersionRow & {encrypted_bytes: number};
+
+function toVersionStateMeta(row: VersionStateMetaRow): VersionStateMeta {
+  const summary = toSummary(row);
+  return {
+    id: summary.id,
+    actor: summary.actor,
+    actors: summary.actors,
+    summary: summary.summary,
+    createdAt: summary.createdAt,
+    encryptedBytes: Number(row.encrypted_bytes),
+  };
+}
+
+/** Revision identity and ciphertext size without reading or decrypting state. */
+export async function getLatestVersionMeta(
+  documentId: string,
+  client?: PoolClient,
+): Promise<{id: number; encryptedBytes: number} | null> {
+  const result = await (client ?? pool).query<{
+    id: string;
+    encrypted_bytes: number;
+  }>(
+    `SELECT v.id, octet_length(v.state) AS encrypted_bytes
+       FROM document_versions v
+      WHERE v.document_id = $1
+      ORDER BY v.created_at DESC, v.id DESC
+      LIMIT 1`,
+    [documentId],
+  );
+  const row = result.rows[0];
+  return row === undefined
+    ? null
+    : {id: Number(row.id), encryptedBytes: Number(row.encrypted_bytes)};
+}
+
+/** Newest history metadata up to `limit`, returned in chronological order. */
+export async function listVersionStateMetas(
+  documentId: string,
+  limit: number,
+  client?: PoolClient,
+): Promise<VersionStateMeta[]> {
+  if (!Number.isInteger(limit) || limit <= 0) {
+    throw new Error('limit must be a positive integer');
+  }
+  const result = await (client ?? pool).query<VersionStateMetaRow>(
+    `SELECT v.id, v.document_id, v.actor_id, v.actor_name, v.actor_color,
+            v.actors, v.summary, v.created_at,
+            octet_length(v.state) AS encrypted_bytes
+       FROM (
+         SELECT candidate.*
+           FROM document_versions candidate
+          WHERE candidate.document_id = $1
+          ORDER BY candidate.created_at DESC, candidate.id DESC
+          LIMIT $2
+       ) v
+       ORDER BY v.created_at ASC, v.id ASC`,
+    [documentId, limit],
+  );
+  return result.rows.map(toVersionStateMeta);
+}
+
 /**
- * All versions of a document up to `limit`, oldest first, with decrypted
- * states. The export flow walks history in creation order so the archive
- * replays the document's actual chronology.
+ * The latest `limit` versions, oldest first, with decrypted states. Selecting
+ * the newest rows in the subquery lets export discard an over-cap oldest row
+ * after reading metadata without decrypting that discarded state.
  */
 export async function listVersionStates(
   documentId: string,
   limit: number,
+  client?: PoolClient,
 ): Promise<VersionStateEntry[]> {
   if (!Number.isInteger(limit) || limit <= 0) {
     throw new Error('limit must be a positive integer');
   }
-  const result = await pool.query<VersionStateRow>(
+  const result = await (client ?? pool).query<VersionStateRow>(
     `SELECT v.id, v.document_id, v.actor_id, v.actor_name, v.actor_color,
             v.actors, v.summary, v.created_at, v.state, v.encryption,
             v.state_nonce, v.state_tag,
             k.wrapped_dek, k.key_version, k.provider
-       FROM document_versions v
+       FROM (
+         SELECT candidate.*
+           FROM document_versions candidate
+          WHERE candidate.document_id = $1
+          ORDER BY candidate.created_at DESC, candidate.id DESC
+          LIMIT $2
+       ) v
        LEFT JOIN document_keys k ON k.document_id = v.document_id
-      WHERE v.document_id = $1
-      ORDER BY v.created_at ASC, v.id ASC
-      LIMIT $2`,
+       ORDER BY v.created_at ASC, v.id ASC`,
     [documentId, limit],
   );
   const versions: VersionStateEntry[] = [];
@@ -259,8 +332,9 @@ export async function listVersionStates(
 
 export async function getLatestVersion(
   documentId: string,
+  client?: PoolClient,
 ): Promise<{id: number; state: Buffer} | null> {
-  const result = await pool.query<VersionStateRow>(
+  const result = await (client ?? pool).query<VersionStateRow>(
     `SELECT v.id, v.document_id, v.actor_id, v.actor_name, v.actor_color,
             v.actors, v.summary, v.created_at, v.state, v.encryption,
             v.state_nonce, v.state_tag,

@@ -1,3 +1,5 @@
+import type {PoolClient} from 'pg';
+
 import {
   assertStoredStatePolicy,
   clearDocumentKeyCache,
@@ -89,8 +91,11 @@ export async function listDocuments(): Promise<DocumentSummary[]> {
   return result.rows.map(toSummary);
 }
 
-export async function getDocument(id: string): Promise<DocumentSummary | null> {
-  const result = await pool.query<DocumentRow>(
+export async function getDocument(
+  id: string,
+  client?: PoolClient,
+): Promise<DocumentSummary | null> {
+  const result = await (client ?? pool).query<DocumentRow>(
     `SELECT id, bucket, key, title, created_at, updated_at
        FROM documents
       WHERE id = $1`,
@@ -245,8 +250,11 @@ export async function deleteDocumentRecord(id: string): Promise<boolean> {
   return deleted;
 }
 
-export async function getDocumentState(id: string): Promise<Buffer | null> {
-  const result = await pool.query<StoredStateRow>(
+export async function getDocumentState(
+  id: string,
+  client?: PoolClient,
+): Promise<Buffer | null> {
+  const result = await (client ?? pool).query<StoredStateRow>(
     `SELECT d.state, d.encryption, d.state_nonce, d.state_tag,
             k.wrapped_dek, k.key_version, k.provider
        FROM documents d

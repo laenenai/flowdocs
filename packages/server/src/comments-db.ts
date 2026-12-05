@@ -1,3 +1,5 @@
+import type {PoolClient} from 'pg';
+
 import {pool} from './db.js';
 import type {
   CommentAnchor,
@@ -126,8 +128,9 @@ function toThread(row: CommentThreadRow): CommentThread {
 
 export async function listCommentThreads(
   documentId: string,
+  client?: PoolClient,
 ): Promise<CommentThread[]> {
-  const result = await pool.query<CommentThreadRow>(
+  const result = await (client ?? pool).query<CommentThreadRow>(
     `${THREAD_SELECT}
      WHERE t.document_id = $1
      GROUP BY t.id
