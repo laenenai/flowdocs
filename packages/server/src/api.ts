@@ -65,6 +65,7 @@ import {
 } from './scope.js';
 import {mountApiDocs} from './docs.js';
 import {env} from './env.js';
+import {mountFlowdocRoutes} from './flowdoc-routes.js';
 import {getVersion, listVersions} from './history-db.js';
 import type {HistoryRecorder} from './history.js';
 import {
@@ -1075,6 +1076,8 @@ export function createApi(
       res.json({ok: true});
     }),
   );
+
+  mountFlowdocRoutes(app, {history});
 
   app.use(
     (

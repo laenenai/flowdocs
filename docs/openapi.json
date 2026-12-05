@@ -51,6 +51,10 @@
       "description": "Document lifecycle and Markdown"
     },
     {
+      "name": "FlowDoc",
+      "description": "Versioned ZIP archive export and multipart import"
+    },
+    {
       "name": "Health",
       "description": "Liveness and configuration"
     },
@@ -325,6 +329,141 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/export": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "FlowDoc"
+        ],
+        "summary": "Export a FlowDoc ZIP archive",
+        "description": "The archive profile requires owner capability; the content profile requires read capability. Responses are never cached.",
+        "operationId": "exportFlowdoc",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profile",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "archive",
+                "content"
+              ],
+              "default": "archive"
+            }
+          },
+          {
+            "name": "includeHistory",
+            "in": "query",
+            "required": false,
+            "description": "Include archived document history. Not valid with the content profile.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "FlowDoc archive bytes",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Attachment with a sanitized ASCII filename and an RFC 5987 UTF-8 filename."
+              },
+              "Content-Length": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string",
+                  "const": "nosniff"
+                }
+              },
+              "X-FlowDoc-Format-Version": {
+                "schema": {
+                  "type": "integer",
+                  "const": 1
+                }
+              },
+              "X-FlowDoc-Profile": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "archive",
+                    "content"
+                  ]
+                }
+              },
+              "X-FlowDoc-Revision": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Source revision as a decimal string, or empty when no history revision exists."
+              }
+            },
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/FlowdocTransferError"
+          },
+          "413": {
+            "$ref": "#/components/responses/FlowdocTransferError"
+          },
+          "422": {
+            "$ref": "#/components/responses/FlowdocTransferError"
+          },
+          "429": {
+            "$ref": "#/components/responses/FlowdocRateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/FlowdocTransferError"
+          },
+          "503": {
+            "$ref": "#/components/responses/FlowdocUnavailable"
           }
         }
       }
@@ -1682,6 +1821,114 @@
         }
       }
     },
+    "/api/buckets/{bucket}/documents/import": {
+      "post": {
+        "tags": [
+          "FlowDoc"
+        ],
+        "summary": "Import a new document from a FlowDoc archive",
+        "description": "Requires bucket write access and a bucket/prefix-scoped token. Exactly one file part is accepted; replace and merge modes are not supported.",
+        "operationId": "importFlowdoc",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "bucket",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 63
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "One FlowDoc ZIP archive."
+                  },
+                  "key": {
+                    "type": "string",
+                    "description": "Destination key inside the caller's bucket/prefix scope. If omitted, a collision-free key is allocated from the title."
+                  },
+                  "title": {
+                    "type": "string",
+                    "description": "Optional replacement document title."
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "new"
+                    ],
+                    "default": "new"
+                  },
+                  "includeHistory": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Imported document and archive metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowdocImportResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/FlowdocTransferError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/FlowdocTransferError"
+          },
+          "409": {
+            "$ref": "#/components/responses/FlowdocTransferError"
+          },
+          "413": {
+            "$ref": "#/components/responses/FlowdocTransferError"
+          },
+          "422": {
+            "$ref": "#/components/responses/FlowdocTransferError"
+          },
+          "429": {
+            "$ref": "#/components/responses/FlowdocRateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/FlowdocTransferError"
+          },
+          "503": {
+            "$ref": "#/components/responses/FlowdocUnavailable"
+          }
+        }
+      }
+    },
     "/api/buckets/{bucket}/documents/lookup": {
       "get": {
         "tags": [
@@ -1952,6 +2199,56 @@
           }
         }
       },
+      "FlowdocTransferError": {
+        "description": "FlowDoc transfer failure with a stable machine-readable code",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/FlowdocTransferError"
+            }
+          }
+        }
+      },
+      "FlowdocRateLimited": {
+        "description": "The caller exceeded the per-actor FlowDoc transfer quota",
+        "headers": {
+          "Retry-After": {
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "description": "Seconds until the oldest counted attempt leaves the one-hour quota window."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/FlowdocTransferError"
+            }
+          }
+        }
+      },
+      "FlowdocUnavailable": {
+        "description": "The in-process transfer queue is full or its bounded wait timed out",
+        "headers": {
+          "Retry-After": {
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "const": 5
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/FlowdocTransferError"
+            }
+          }
+        }
+      },
       "InternalError": {
         "description": "Internal server error",
         "content": {
@@ -1964,6 +2261,170 @@
       }
     },
     "schemas": {
+      "FlowdocManifestSummary": {
+        "type": "object",
+        "required": [
+          "format",
+          "formatVersion",
+          "profile",
+          "source",
+          "comments",
+          "history",
+          "warnings"
+        ],
+        "properties": {
+          "format": {
+            "type": "string",
+            "const": "flowdoc"
+          },
+          "formatVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "profile": {
+            "type": "string",
+            "enum": [
+              "archive",
+              "content"
+            ]
+          },
+          "source": {
+            "type": "object",
+            "required": [
+              "documentId",
+              "bucket",
+              "key",
+              "title",
+              "revision"
+            ],
+            "properties": {
+              "documentId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "bucket": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          },
+          "comments": {
+            "type": "object",
+            "required": [
+              "included",
+              "count"
+            ],
+            "properties": {
+              "included": {
+                "type": "boolean"
+              },
+              "file": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "comments.json"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "history": {
+            "type": "object",
+            "required": [
+              "included",
+              "versions"
+            ],
+            "properties": {
+              "included": {
+                "type": "boolean"
+              },
+              "file": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "history.json"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "versions": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "assets": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "FlowdocImportResponse": {
+        "type": "object",
+        "required": [
+          "document",
+          "manifest",
+          "warnings"
+        ],
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/DocumentSummary"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/FlowdocManifestSummary"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "FlowdocTransferError": {
+        "type": "object",
+        "required": [
+          "error",
+          "code"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "Stable FlowDoc or HTTP error code, including InvalidProfileOption, InvalidMultipart, MissingFile, PayloadTooLarge, UnsupportedImportMode, AccessDenied, NoSuchBucket, NoSuchKey, KeyAlreadyExists, RateLimited, ServiceUnavailable, and InternalError."
+          }
+        }
+      },
       "Error": {
         "type": "object",
         "required": [
