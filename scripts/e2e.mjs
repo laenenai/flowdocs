@@ -5,6 +5,7 @@ import path from 'node:path';
 
 const BASE = process.env.WEB_URL ?? 'http://localhost:5173';
 const API_URL = process.env.E2E_API_URL ?? 'http://localhost:3000';
+const COLLAB_URL = process.env.E2E_COLLAB_URL ?? 'ws://127.0.0.1:1334';
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const ASSET_MAGIC = 'LCEIMG1';
 
@@ -207,6 +208,240 @@ async function assertViewerCannotUpload(documentId, imageBuffer) {
   }
   console.log('asset capability: viewer upload forbidden');
 }
+async function jsonApi(pathname, {method = 'GET', token, body} = {}) {
+  const headers = {};
+  if (token !== undefined) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const response = await fetch(`${API_URL}${pathname}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  let parsed;
+  try {
+    parsed = text === '' ? null : JSON.parse(text);
+  } catch {
+    parsed = text;
+  }
+  return {status: response.status, body: parsed};
+}
+
+async function mintScopeToken(bucket, prefix, role = 'owner') {
+  const response = await fetch(`${API_URL}/api/dev/token`, {
+    method: 'POST',
+    headers: {'content-type': 'application/json'},
+    body: JSON.stringify({bucket, prefix, role, name: 'E2E Bucket'}),
+  });
+  if (!response.ok) {
+    throw new Error(`Could not mint bucket token: ${response.status}`);
+  }
+  return (await response.json()).token;
+}
+
+async function assertHocuspocusRejected(documentId, token) {
+  const {HocuspocusProvider} = await import('@hocuspocus/provider');
+  const Y = await import('yjs');
+  const document = new Y.Doc();
+
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    let provider;
+    let timeout;
+    const finish = (error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timeout);
+      provider?.destroy();
+      document.destroy();
+      if (error) {
+        reject(error);
+      } else {
+        resolve();
+      }
+    };
+    provider = new HocuspocusProvider({
+      url: COLLAB_URL,
+      name: documentId,
+      token,
+      document,
+      onAuthenticationFailed: () => finish(),
+      onSynced: () =>
+        finish(new Error('wrong-bucket Hocuspocus connection was accepted')),
+      onClose: ({event}) => {
+        const reason = event?.reason ?? '';
+        if (reason.includes('Document not found')) {
+          finish();
+        }
+      },
+    });
+    timeout = setTimeout(
+      () => finish(new Error('Hocuspocus rejection timed out')),
+      10000,
+    );
+  });
+}
+
+async function assertBucketIsolationAndMoves() {
+  const suffix = Date.now().toString(36);
+  const alpha = `e2e-alpha-${suffix}`;
+  const beta = `e2e-beta-${suffix}`;
+
+  for (const name of [alpha, beta]) {
+    const created = await jsonApi('/api/buckets', {
+      method: 'POST',
+      body: {name},
+    });
+    if (created.status !== 201) {
+      throw new Error(`Could not create bucket ${name}: ${created.status}`);
+    }
+  }
+
+  const alphaToken = await mintScopeToken(alpha, '');
+  const betaToken = await mintScopeToken(beta, '');
+
+  const alphaDoc = await jsonApi(`/api/buckets/${alpha}/documents`, {
+    method: 'POST',
+    token: alphaToken,
+    body: {key: 'alpha/doc', title: 'Alpha document'},
+  });
+  if (alphaDoc.status !== 201) {
+    throw new Error(`Could not create alpha document: ${alphaDoc.status}`);
+  }
+  const betaDoc = await jsonApi(`/api/buckets/${beta}/documents`, {
+    method: 'POST',
+    token: betaToken,
+    body: {key: 'beta/doc', title: 'Beta document'},
+  });
+  if (betaDoc.status !== 201) {
+    throw new Error(`Could not create beta document: ${betaDoc.status}`);
+  }
+
+  const alphaList = await jsonApi(`/api/buckets/${alpha}/documents`, {
+    token: alphaToken,
+  });
+  if (
+    alphaList.status !== 200 ||
+    alphaList.body.documents.length !== 1 ||
+    alphaList.body.documents[0].id !== alphaDoc.body.id
+  ) {
+    throw new Error('Alpha token saw the wrong documents');
+  }
+
+  const betaList = await jsonApi(`/api/buckets/${beta}/documents`, {
+    token: betaToken,
+  });
+  if (
+    betaList.status !== 200 ||
+    betaList.body.documents.length !== 1 ||
+    betaList.body.documents[0].id !== betaDoc.body.id
+  ) {
+    throw new Error('Beta token saw the wrong documents');
+  }
+  console.log('bucket isolation: two tokens see only their own documents');
+
+  const crossDocument = await jsonApi(`/api/documents/${betaDoc.body.id}`, {
+    token: alphaToken,
+  });
+  if (crossDocument.status !== 404 || crossDocument.body.code !== 'NoSuchKey') {
+    throw new Error(
+      `cross-bucket document id was not hidden: ${crossDocument.status}`,
+    );
+  }
+
+  const crossComments = await jsonApi(
+    `/api/documents/${betaDoc.body.id}/comments`,
+    {token: alphaToken},
+  );
+  if (crossComments.status !== 404) {
+    throw new Error(
+      `cross-bucket comments were not hidden: ${crossComments.status}`,
+    );
+  }
+  console.log('cross-bucket document id: 404 on document and subresources');
+
+  const duplicate = await jsonApi(`/api/buckets/${alpha}/documents`, {
+    method: 'POST',
+    token: alphaToken,
+    body: {key: 'alpha/doc'},
+  });
+  if (duplicate.status !== 409 || duplicate.body.code !== 'KeyAlreadyExists') {
+    throw new Error(`duplicate key was not a conflict: ${duplicate.status}`);
+  }
+
+  const moved = await jsonApi(`/api/documents/${alphaDoc.body.id}/move`, {
+    method: 'POST',
+    token: alphaToken,
+    body: {key: 'alpha/moved'},
+  });
+  if (moved.status !== 200 || moved.body.key !== 'alpha/moved') {
+    throw new Error(`in-scope move failed: ${moved.status}`);
+  }
+  console.log('move within bucket: ok');
+
+  const movedBetaByAlpha = await jsonApi(
+    `/api/documents/${betaDoc.body.id}/move`,
+    {
+      method: 'POST',
+      token: alphaToken,
+      body: {key: 'alpha/stolen'},
+    },
+  );
+  if (movedBetaByAlpha.status !== 404) {
+    throw new Error(
+      `out-of-scope source move was not hidden: ${movedBetaByAlpha.status}`,
+    );
+  }
+
+  const adminMove = await jsonApi(`/api/documents/${betaDoc.body.id}/move`, {
+    method: 'POST',
+    body: {bucket: alpha, key: 'imported/doc'},
+  });
+  if (adminMove.status !== 200 || adminMove.body.bucket !== alpha) {
+    throw new Error(`admin cross-bucket move failed: ${adminMove.status}`);
+  }
+  console.log('cross-bucket move: admin token ok, scoped token rejected');
+
+  if (process.env.E2E_DATABASE_URL) {
+    const pg = await import('pg');
+    const Client = pg.Client ?? pg.default?.Client;
+    const client = new Client({connectionString: process.env.E2E_DATABASE_URL});
+    await client.connect();
+    try {
+      const audit = await client.query(
+        `SELECT from_bucket, from_key, to_bucket, to_key, actor_id
+           FROM document_moves
+          WHERE document_id = $1
+          ORDER BY created_at DESC
+          LIMIT 1`,
+        [betaDoc.body.id],
+      );
+      const row = audit.rows[0];
+      if (
+        row?.from_bucket !== beta ||
+        row?.to_bucket !== alpha ||
+        row?.to_key !== 'imported/doc'
+      ) {
+        throw new Error(`move audit row is wrong: ${JSON.stringify(row)}`);
+      }
+    } finally {
+      await client.end();
+    }
+  }
+  console.log('move audit: document_moves row written');
+
+  await assertHocuspocusRejected(alphaDoc.body.id, betaToken);
+  console.log('Hocuspocus: wrong-bucket token rejected');
+}
+
+await assertBucketIsolationAndMoves();
+
 const browser = await chromium.launch({channel: 'chrome', headless: true});
 
 async function makeUser(context, name) {

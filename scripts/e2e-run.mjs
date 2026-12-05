@@ -69,6 +69,7 @@ const baseEnv = {
   S3_AUTO_CREATE_BUCKET: 'true',
   // Direct assertions in the Playwright suite inspect ciphertext at rest.
   E2E_API_URL: `http://127.0.0.1:${API_PORT}`,
+  E2E_COLLAB_URL: `ws://127.0.0.1:${COLLAB_PORT}`,
   E2E_DATABASE_URL: `postgres://lexical:lexical@127.0.0.1:${DB_PORT}/lexical`,
   E2E_S3_ENDPOINT: `http://127.0.0.1:${S3_PORT}`,
   E2E_S3_REGION: 'us-east-1',
