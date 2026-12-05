@@ -43,5 +43,5 @@ try {
   run('npm', ['run', 'db:migrate:status']);
   console.log('ci database: migrate, status, tests, and idempotent rerun are clean');
 } finally {
-  compose('down', '-v', '--remove-orphans');
+  compose('--profile', 'e2e', 'down', '-v', '--remove-orphans');
 }

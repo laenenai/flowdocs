@@ -42,5 +42,5 @@ try {
   run('npm', ['run', 'db:migrate'], {DATABASE_URL});
   console.log('migrations: fresh apply, status check, and rerun are clean');
 } finally {
-  compose('down', '-v', '--remove-orphans');
+  compose('--profile', 'e2e', 'down', '-v', '--remove-orphans');
 }
