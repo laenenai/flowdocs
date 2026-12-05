@@ -7,19 +7,20 @@ import {remapDocumentState, stripCommentMarks} from './document.js';
 import {FlowdocError} from './errors.js';
 import {remapHistory} from './history.js';
 import {readFlowdocLimits} from './limits.js';
+import type {FlowdocLimits} from './limits.js';
 import type {ImportPlan, ParsedFlowdoc} from './types.js';
 
 export type ImportPlanOptions = {
   title: string;
   documentId?: string;
   generateId?: () => string;
+  limits?: FlowdocLimits;
 };
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const THREAD_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/u;
-const limits = readFlowdocLimits({} as NodeJS.ProcessEnv);
 
 type NodeRecord = Record<string, unknown>;
 
@@ -124,12 +125,12 @@ function historyAssetWarnings(
   return warnings;
 }
 
-function checkWarningLimit(warnings: string[]): void {
-  if (warnings.length > limits.maxWarnings) {
+function checkWarningLimit(warnings: string[], maxWarnings: number): void {
+  if (warnings.length > maxWarnings) {
     throw new FlowdocError(
       413,
       'PayloadTooLarge',
-      `Import produced too many warnings (limit ${limits.maxWarnings})`,
+      `Import produced too many warnings (limit ${maxWarnings})`,
     );
   }
 }
@@ -156,15 +157,13 @@ export function planImport(parsed: ParsedFlowdoc, options: ImportPlanOptions): I
     throw invalidDocument('documentId must be a UUID');
   }
 
+  const limits = options.limits ?? readFlowdocLimits(process.env as NodeJS.ProcessEnv);
   const warnings = [...parsed.warnings];
-  checkWarningLimit(warnings);
+  checkWarningLimit(warnings, limits.maxWarnings);
   const generateId = options.generateId ?? randomUUID;
   const documentId = options.documentId ?? generateUuid(generateId, 'document');
-  if (
-    options.documentId === undefined &&
-    documentId === parsed.manifest.source.documentId
-  ) {
-    throw invalidDocument('generated document id reuses its source id');
+  if (documentId === parsed.manifest.source.documentId) {
+    throw invalidDocument('document id reuses its source id');
   }
 
   const assetIds = new Map<string, string>();
@@ -172,6 +171,10 @@ export function planImport(parsed: ParsedFlowdoc, options: ImportPlanOptions): I
   const sourceAssetIds = new Set(parsed.manifest.assets.map((entry) => entry.id));
   const newAssetIds = new Set<string>();
   for (const entry of parsed.manifest.assets) {
+    const asset = parsed.assets.get(entry.id);
+    if (asset === undefined) {
+      throw invalidAsset(`manifest asset '${entry.id}' has no parsed asset`);
+    }
     const newId = generateUuid(generateId, 'asset');
     if (sourceAssetIds.has(newId)) {
       throw invalidAsset(`generated asset id '${newId}' reuses a source id`);
@@ -184,7 +187,7 @@ export function planImport(parsed: ParsedFlowdoc, options: ImportPlanOptions): I
     assets.push({
       sourceId: entry.id,
       newId,
-      processed: parsed.assets.get(entry.id)!.processed,
+      processed: asset.processed,
     });
   }
 
@@ -195,11 +198,18 @@ export function planImport(parsed: ParsedFlowdoc, options: ImportPlanOptions): I
   const markedThreadIds = isContent ? new Set<string>() : collectMarkIds(parsed.document);
   const threadIds = new Map<string, string>();
   const newThreadIds = new Set<string>();
+  const sourceCommentIds = new Set<string>();
   if (!isContent) {
     for (const thread of parsed.comments?.threads ?? []) {
+      sourceCommentIds.add(thread.id);
+      for (const reply of thread.replies) {
+        sourceCommentIds.add(reply.id);
+      }
+    }
+    for (const thread of parsed.comments?.threads ?? []) {
       const newId = generateThreadId(generateId);
-      if (newId === thread.id) {
-        throw invalidComments(`generated thread id '${newId}' reuses its source id`);
+      if (sourceCommentIds.has(newId)) {
+        throw invalidComments(`generated thread id '${newId}' reuses a source id`);
       }
       if (newThreadIds.has(newId)) {
         throw invalidComments(`generated thread id '${newId}' is duplicated`);
@@ -211,19 +221,11 @@ export function planImport(parsed: ParsedFlowdoc, options: ImportPlanOptions): I
 
   const maps = {assetIds, threadIds};
   const remappedDocument = remapDocumentState(sourceDocument, maps);
-  const sourceReplyIds =
-    isContent || parsed.comments === null
-      ? []
-      : parsed.comments.threads.flatMap((thread) =>
-          thread.replies.map((reply) => reply.id),
-        );
-  let replyIndex = 0;
   const generateReplyId = () => {
     const id = generateId();
-    if (id === sourceReplyIds[replyIndex]) {
-      throw invalidComments(`generated reply id '${id}' reuses its source id`);
+    if (sourceCommentIds.has(id)) {
+      throw invalidComments(`generated reply id '${id}' reuses a source id`);
     }
-    replyIndex += 1;
     return id;
   };
   const comments =
@@ -238,7 +240,7 @@ export function planImport(parsed: ParsedFlowdoc, options: ImportPlanOptions): I
     isContent || parsed.history === null ? null : remapHistory(parsed.history, maps);
 
   warnings.push(...remappedDocument.warnings);
-  checkWarningLimit(warnings);
+  checkWarningLimit(warnings, limits.maxWarnings);
   if (!isContent) {
     for (const thread of parsed.comments?.threads ?? []) {
       if (!markedThreadIds.has(thread.id)) {
@@ -247,15 +249,15 @@ export function planImport(parsed: ParsedFlowdoc, options: ImportPlanOptions): I
     }
   }
   warnings.push(...missingHistoryWarnings);
-  checkWarningLimit(warnings);
+  checkWarningLimit(warnings, limits.maxWarnings);
   if (remappedHistory !== null) {
     warnings.push(...remappedHistory.warnings);
   }
-  checkWarningLimit(warnings);
+  checkWarningLimit(warnings, limits.maxWarnings);
 
   return {
     documentId,
-    title: options.title,
+    title: options.title.trim(),
     document: remappedDocument.document,
     assets,
     comments,

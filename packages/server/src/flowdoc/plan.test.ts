@@ -2,6 +2,7 @@ import {describe, expect, it} from 'vitest';
 
 import {FlowdocError} from './errors.js';
 import {makeVersionDocument} from './history.test-helpers.js';
+import {readFlowdocLimits} from './limits.js';
 import {makeAsset} from './manifest.test-helpers.js';
 import {planImport} from './plan.js';
 import {makeParsedFlowdoc, PLAN_ASSET_ID} from './plan.test-helpers.js';
@@ -87,8 +88,8 @@ it('strips marks and discards comments and history when the source is content', 
   expect(calls).toBe(2);
 });
 
-it('uses the request title over the manifest title', () => {
-  expect(planImport(makeParsedFlowdoc(), {title: 'Override', generateId: makeIds()}).title).toBe(
+it('uses the trimmed request title over the manifest title', () => {
+  expect(planImport(makeParsedFlowdoc(), {title: '  Override  ', generateId: makeIds()}).title).toBe(
     'Override',
   );
 });
@@ -151,6 +152,19 @@ describe('options and generated id validation', () => {
     },
   );
 
+  it('rejects a supplied document id that reuses the source document id', () => {
+    const parsed = makeParsedFlowdoc();
+    expectFlowdocError(
+      () =>
+        planImport(parsed, {
+          title: 'Imported',
+          documentId: parsed.manifest.source.documentId,
+          generateId: makeIds(),
+        }),
+      'InvalidDocument',
+    );
+  });
+
   it('rejects an invalid generated document id', () => {
     expectFlowdocError(
       () => planImport(makeParsedFlowdoc(), {title: 'Imported', generateId: () => 'bad'}),
@@ -211,6 +225,24 @@ describe('options and generated id validation', () => {
     );
   });
 
+  it.each([
+    {kind: 'thread from another thread', ids: [uuid(1), uuid(2), 'c-2']},
+    {kind: 'thread from a reply', ids: [uuid(1), uuid(2), 'r-1']},
+    {
+      kind: 'reply from a thread',
+      ids: [uuid(1), uuid(2), uuid(3), uuid(4), 'c-2'],
+    },
+  ])('rejects a generated $kind source id', ({ids}) => {
+    expectFlowdocError(
+      () =>
+        planImport(makeParsedFlowdoc(), {
+          title: 'Imported',
+          generateId: idSequence(...ids),
+        }),
+      'InvalidComments',
+    );
+  });
+
   it('never reuses a source asset or thread id', () => {
     expectFlowdocError(
       () =>
@@ -229,6 +261,16 @@ describe('options and generated id validation', () => {
       'InvalidComments',
     );
   });
+});
+
+it('rejects a manifest asset without a corresponding parsed asset', () => {
+  const parsed = makeParsedFlowdoc();
+  parsed.assets.delete(PLAN_ASSET_ID);
+
+  expectFlowdocError(
+    () => planImport(parsed, {title: 'Imported', generateId: makeIds()}),
+    'AssetIntegrityError',
+  );
 });
 
 it('returns assets in manifest order and rejects duplicate new asset ids', () => {
@@ -334,6 +376,31 @@ it('merges every warning once per source event and enforces the warning cap', ()
     () => planImport(excessive, {title: 'Imported', generateId: makeIds()}),
     'PayloadTooLarge',
   );
+});
+
+it('honors explicit warning limits and works without an explicit limits object', () => {
+  const parsed = makeParsedFlowdoc({warnings: ['parsed warning']});
+  const limits = readFlowdocLimits({} as NodeJS.ProcessEnv);
+
+  expectFlowdocError(
+    () =>
+      planImport(parsed, {
+        title: 'Imported',
+        generateId: makeIds(),
+        limits: {...limits, maxWarnings: 0},
+      }),
+    'PayloadTooLarge',
+  );
+  expect(
+    planImport(parsed, {
+      title: 'Imported',
+      generateId: makeIds(),
+      limits: {...limits, maxWarnings: 1},
+    }).warnings,
+  ).toEqual(['parsed warning']);
+  expect(
+    planImport(parsed, {title: 'Imported', generateId: makeIds()}).warnings,
+  ).toEqual(['parsed warning']);
 });
 
 it('does not mutate the parsed document, comments, history, assets, or warnings', () => {
