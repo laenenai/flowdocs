@@ -3,6 +3,8 @@ import {fileURLToPath} from 'node:url';
 
 import {config as loadEnv} from 'dotenv';
 
+import {readFlowdocLimits} from './flowdoc/limits.js';
+
 // Workspace scripts run with cwd=packages/server, while the repository's
 // documented config file lives at the repo root. Load a package-local .env
 // first (if present), then fall back to the root .env.
@@ -237,4 +239,5 @@ export const env = {
   S3_SECRET_ACCESS_KEY,
   S3_FORCE_PATH_STYLE,
   S3_AUTO_CREATE_BUCKET,
+  FLOWDOC_LIMITS: readFlowdocLimits(),
 };
