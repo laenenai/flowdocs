@@ -5,11 +5,13 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type KeyboardEvent,
 } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ApiError,
   createDevToken,
+  exportFlowdoc,
   fetchDocumentAsset,
   getAuthConfig,
   getDocument,
@@ -20,6 +22,7 @@ import {
   updateDocumentMarkdown,
   uploadDocumentAsset,
   type DocumentSummary,
+  type FlowdocProfile,
 } from '../api';
 import { formatDateTime, formatRelativeTime } from '../time';
 import { useLocalUser } from '../useLocalUser';
@@ -37,6 +40,7 @@ import {
 import {AnchorPicker} from '../AnchorPicker';
 import {ANCHOR_TYPE_IDS} from '../demoAnchors';
 import {DemoAnchor} from '../DemoAnchor';
+import {flowdocExportDeniedMessage} from '../flowdoc';
 
 const DEFAULT_COLLAB_URL = 'ws://localhost:1234';
 const collabUrl = import.meta.env.VITE_COLLAB_URL?.trim() || DEFAULT_COLLAB_URL;
@@ -67,6 +71,21 @@ function markdownFilename(title: string): string {
     .replace(/^[.\s]+|[.\s]+$/g, '');
 
   return `${cleaned || 'document'}.md`;
+}
+
+/**
+ * FlowDoc export errors stay readable: a 403 means different things per
+ * profile (archive needs the owner; content is a plain permission denial),
+ * so each gets its own guidance instead of the server's terse message.
+ */
+function describeFlowdocExportError(
+  error: unknown,
+  profile: FlowdocProfile,
+): string {
+  if (error instanceof ApiError && error.status === 403) {
+    return flowdocExportDeniedMessage(profile);
+  }
+  return `FlowDoc export failed. ${getErrorMessage(error)}`;
 }
 
 export function DocumentPage() {
@@ -206,6 +225,12 @@ export function DocumentPage() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const [flowdocPanelOpen, setFlowdocPanelOpen] = useState(false);
+  const [flowdocProfile, setFlowdocProfile] = useState<FlowdocProfile>('content');
+  const [flowdocIncludeHistory, setFlowdocIncludeHistory] = useState(false);
+  const [flowdocExporting, setFlowdocExporting] = useState(false);
+  const flowdocToggleRef = useRef<HTMLButtonElement>(null);
+
   useEffect(() => {
     let cancelled = false;
 
@@ -221,6 +246,11 @@ export function DocumentPage() {
     setSideBySide(false);
     setAccessToken(null);
     setApiAccessToken(null);
+    // Any open FlowDoc panel belongs to the previous document.
+    setFlowdocPanelOpen(false);
+    setFlowdocProfile('content');
+    setFlowdocIncludeHistory(false);
+    setFlowdocExporting(false);
     // Any picker left open belongs to the previous document.
     pendingAnchorRef.current?.resolve(null);
     pendingAnchorRef.current = null;
@@ -434,6 +464,57 @@ export function DocumentPage() {
     }
   }
 
+  function selectFlowdocProfile(profile: FlowdocProfile) {
+    setFlowdocProfile(profile);
+    // History rides only with the archive profile; content cannot carry it.
+    if (profile === 'content') {
+      setFlowdocIncludeHistory(false);
+    }
+  }
+
+  function closeFlowdocPanel() {
+    setFlowdocPanelOpen(false);
+    flowdocToggleRef.current?.focus();
+  }
+
+  function handleFlowdocPanelKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Escape' && !flowdocExporting) {
+      event.preventDefault();
+      closeFlowdocPanel();
+    }
+  }
+
+  async function handleFlowdocExport() {
+    if (!doc || flowdocExporting) {
+      return;
+    }
+
+    setFlowdocExporting(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const result = await exportFlowdoc(doc.id, {
+        profile: flowdocProfile,
+        includeHistory:
+          flowdocProfile === 'archive' ? flowdocIncludeHistory : false,
+      });
+      const url = URL.createObjectURL(result.blob);
+      const anchor = window.document.createElement('a');
+      anchor.href = url;
+      anchor.download = result.filename;
+      anchor.style.display = 'none';
+      window.document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+      setNotice(`FlowDoc exported as “${result.filename}”.`);
+    } catch (error) {
+      setActionError(describeFlowdocExportError(error, flowdocProfile));
+    } finally {
+      setFlowdocExporting(false);
+    }
+  }
+
   const header = (
     <header className="site-header">
       <Link to="/" className="back-link">
@@ -511,6 +592,17 @@ export function DocumentPage() {
         >
           {exporting ? 'Exporting…' : 'Export Markdown'}
         </button>
+        <button
+          type="button"
+          className="button button-small"
+          ref={flowdocToggleRef}
+          onClick={() => setFlowdocPanelOpen((open) => !open)}
+          disabled={loadState !== 'ready' || flowdocExporting}
+          aria-expanded={flowdocPanelOpen}
+          aria-controls="flowdoc-export-panel"
+        >
+          Export .flowdoc
+        </button>
         <input
           ref={fileInputRef}
           aria-label="Import Markdown file"
@@ -520,6 +612,83 @@ export function DocumentPage() {
           onChange={(event) => void handleImportFile(event)}
         />
       </div>
+
+      {flowdocPanelOpen && loadState === 'ready' ? (
+        <div
+          id="flowdoc-export-panel"
+          className="flowdoc-panel"
+          role="group"
+          aria-label="Export FlowDoc"
+          onKeyDown={handleFlowdocPanelKeyDown}
+        >
+          <fieldset className="flowdoc-fieldset">
+            <legend>Profile</legend>
+            <label className="flowdoc-choice">
+              <input
+                type="radio"
+                name="flowdoc-export-profile"
+                value="content"
+                checked={flowdocProfile === 'content'}
+                onChange={() => selectFlowdocProfile('content')}
+                autoFocus
+              />
+              <span className="flowdoc-choice-copy">
+                <strong>Content</strong>
+                <span>Document and referenced images; no comments or history.</span>
+              </span>
+            </label>
+            <label className="flowdoc-choice">
+              <input
+                type="radio"
+                name="flowdoc-export-profile"
+                value="archive"
+                checked={flowdocProfile === 'archive'}
+                onChange={() => selectFlowdocProfile('archive')}
+              />
+              <span className="flowdoc-choice-copy">
+                <strong>Archive</strong>
+                <span>Document, all images, and comments. Owner-only export.</span>
+              </span>
+            </label>
+          </fieldset>
+          <label
+            className={`flowdoc-choice${
+              flowdocProfile === 'content' ? ' is-disabled' : ''
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={flowdocIncludeHistory}
+              disabled={flowdocProfile === 'content'}
+              onChange={(event) =>
+                setFlowdocIncludeHistory(event.target.checked)
+              }
+            />
+            <span className="flowdoc-choice-copy">
+              <strong>Include history</strong>
+              <span>Version history, archived with the document. Archive profile only.</span>
+            </span>
+          </label>
+          <div className="flowdoc-panel-actions">
+            <button
+              type="button"
+              className="button button-small button-primary"
+              onClick={() => void handleFlowdocExport()}
+              disabled={flowdocExporting}
+            >
+              {flowdocExporting ? 'Exporting…' : 'Download'}
+            </button>
+            <button
+              type="button"
+              className="button button-small button-quiet"
+              onClick={closeFlowdocPanel}
+              disabled={flowdocExporting}
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      ) : null}
     </header>
   );
 

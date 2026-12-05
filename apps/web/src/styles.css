@@ -764,6 +764,132 @@ button {
   justify-content: center;
 }
 
+/* FlowDoc import/export panels */
+
+.flowdoc-panel {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 14px 18px;
+  margin-top: 10px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+}
+
+.flowdoc-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.flowdoc-fieldset legend {
+  margin: 0 0 2px;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.flowdoc-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.flowdoc-choice input {
+  margin: 2px 0 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.flowdoc-choice.is-disabled {
+  cursor: not-allowed;
+  color: var(--muted);
+}
+
+.flowdoc-choice-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.flowdoc-choice-copy strong {
+  font-weight: 600;
+}
+
+.flowdoc-choice-copy span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.flowdoc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.flowdoc-field input {
+  min-width: 180px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.flowdoc-field input[type='file'] {
+  padding: 6px 7px;
+  min-width: 240px;
+}
+
+.flowdoc-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+@media (max-width: 720px) {
+  .flowdoc-panel {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .flowdoc-panel-actions {
+    justify-content: flex-end;
+    margin-left: 0;
+  }
+
+  .flowdoc-field input,
+  .flowdoc-field input[type='file'] {
+    min-width: 0;
+    width: 100%;
+  }
+}
+
 /* Loading skeletons */
 
 .skeleton-line {

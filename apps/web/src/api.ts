@@ -7,6 +7,13 @@
  */
 
 import type {AssetSummary, AssetVariantName} from '@lexical-collab/react';
+import {
+  FLOWDOC_FALLBACK_FILENAME,
+  parseFlowdocFilename,
+  type FlowdocProfile,
+} from './flowdoc';
+
+export type {FlowdocProfile};
 
 export type DocumentSummary = {
   id: string;
@@ -564,4 +571,176 @@ export async function deleteDocumentAsset(
   if (!response.ok) {
     throw await apiErrorFromResponse(response);
   }
+}
+
+// FlowDoc import/export
+
+export type FlowdocExportOptions = {
+  profile?: FlowdocProfile;
+  includeHistory?: boolean;
+};
+
+export type FlowdocExportResult = {
+  /** The raw ZIP bytes; the caller turns them into an object URL. */
+  blob: Blob;
+  /** Safe filename from Content-Disposition, or the fallback. */
+  filename: string;
+  /** Profile echoed by the server, or the requested/default profile. */
+  profile: FlowdocProfile;
+  /** History revision the snapshot is based on, null when there is none. */
+  revision: number | null;
+};
+
+export type FlowdocImportOptions = {
+  /** Explicit destination key; must be inside the caller's scope and unused. */
+  key?: string;
+  /** Overrides the title stored in the archive. */
+  title?: string;
+  /** Skips history present in the archive when false. The server defaults to true. */
+  includeHistory?: boolean;
+};
+
+export type FlowdocImportResult = {
+  document: DocumentSummary;
+  warnings: string[];
+};
+
+/**
+ * Downloads a document as a `.flowdoc` ZIP. The `content` profile needs
+ * document `read`; the `archive` profile (comments, optional history) needs
+ * `owner`. Like the asset endpoints, this bypasses `request()`: the body is
+ * ZIP bytes, not JSON, and the filename comes from Content-Disposition.
+ */
+export async function exportFlowdoc(
+  id: string,
+  options: FlowdocExportOptions = {},
+): Promise<FlowdocExportResult> {
+  const parameters = new URLSearchParams();
+  if (options.profile !== undefined) {
+    parameters.set('profile', options.profile);
+  }
+  if (options.includeHistory !== undefined) {
+    parameters.set('includeHistory', String(options.includeHistory));
+  }
+  const query = parameters.size > 0 ? `?${parameters.toString()}` : '';
+
+  const headers = new Headers();
+  if (apiAccessToken !== null) {
+    headers.set('Authorization', `Bearer ${apiAccessToken}`);
+  }
+  headers.set('Accept', 'application/zip');
+
+  let response: Response;
+  try {
+    response = await fetch(
+      apiUrl(`/api/documents/${encodeURIComponent(id)}/export${query}`),
+      { headers },
+    );
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : 'Unknown network error';
+    throw new ApiError(0, `Could not reach the API: ${detail}`, cause);
+  }
+
+  if (!response.ok) {
+    throw await apiErrorFromResponse(response);
+  }
+
+  const profileHeader = response.headers.get('x-flowdoc-profile')?.trim() ?? '';
+  const revisionHeader = response.headers.get('x-flowdoc-revision')?.trim() ?? '';
+  const parsedRevision =
+    revisionHeader === '' ? null : Number.parseInt(revisionHeader, 10);
+
+  return {
+    blob: await response.blob(),
+    filename:
+      parseFlowdocFilename(response.headers.get('content-disposition')) ??
+      FLOWDOC_FALLBACK_FILENAME,
+    profile:
+      profileHeader === 'content' || profileHeader === 'archive'
+        ? profileHeader
+        : (options.profile ?? 'archive'),
+    revision:
+      parsedRevision !== null && Number.isFinite(parsedRevision)
+        ? parsedRevision
+        : null,
+  };
+}
+
+/**
+ * Uploads a `.flowdoc` archive as multipart form data, creating a new
+ * document. The FormData body deliberately bypasses `request()`: setting a
+ * JSON Content-Type would strip the multipart boundary the browser adds.
+ */
+export async function importFlowdoc(
+  bucket: string,
+  file: File,
+  options: FlowdocImportOptions = {},
+): Promise<FlowdocImportResult> {
+  const form = new FormData();
+  form.set('file', file);
+  if (options.key !== undefined) {
+    form.set('key', options.key);
+  }
+  if (options.title !== undefined) {
+    form.set('title', options.title);
+  }
+  if (options.includeHistory !== undefined) {
+    form.set('includeHistory', String(options.includeHistory));
+  }
+
+  const headers = new Headers();
+  if (apiAccessToken !== null) {
+    headers.set('Authorization', `Bearer ${apiAccessToken}`);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(
+      apiUrl(`/api/buckets/${encodeURIComponent(bucket)}/documents/import`),
+      { method: 'POST', headers, body: form },
+    );
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : 'Unknown network error';
+    throw new ApiError(0, `Could not reach the API: ${detail}`, cause);
+  }
+
+  if (!response.ok) {
+    throw await apiErrorFromResponse(response);
+  }
+
+  const text = await response.text();
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new ApiError(
+      response.status,
+      'The server returned an invalid FlowDoc import response.',
+      text,
+    );
+  }
+
+  if (
+    body === null ||
+    typeof body !== 'object' ||
+    !('document' in body) ||
+    typeof (body as { document?: unknown }).document !== 'object' ||
+    (body as { document?: unknown }).document === null
+  ) {
+    throw new ApiError(
+      response.status,
+      'The server did not return the imported document.',
+      body,
+    );
+  }
+
+  const parsed = body as { document: DocumentSummary; warnings?: unknown };
+  return {
+    document: parsed.document,
+    warnings: Array.isArray(parsed.warnings)
+      ? parsed.warnings.filter((warning): warning is string =>
+          typeof warning === 'string',
+        )
+      : [],
+  };
 }
