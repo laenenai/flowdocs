@@ -25,6 +25,10 @@ import {
   recordFlowdocTransfer,
   type FlowdocTransferDirection,
 } from './flowdoc/audit-db.js';
+import {
+  acquireFlowdocLease,
+  releaseFlowdocLease,
+} from './flowdoc/concurrency.js';
 import {FlowdocError} from './flowdoc/errors.js';
 import {exportFlowdoc} from './flowdoc/export-service.js';
 import {importFlowdoc} from './flowdoc/import-service.js';
@@ -282,57 +286,175 @@ class RouteSemaphore {
   }
 }
 
-function occupy(semaphore: RouteSemaphore): RequestHandler {
+type FlowdocRequestContext = {
+  signal: AbortSignal;
+  acquire: () => Promise<void>;
+  direction: FlowdocTransferDirection;
+  limit: number;
+  ttlMs: number;
+  markSlotAcquired: () => void;
+  setLeaseId: (leaseId: string) => void;
+  releaseSlot: () => void;
+  releaseLease: () => void;
+};
+
+function requestLifecycle(
+  direction: FlowdocTransferDirection,
+  semaphore: RouteSemaphore,
+  limit: number,
+  maxRequestDurationMs: number,
+): RequestHandler {
   return (req, res, next) => {
     const controller = new AbortController();
-    const abort = (): void => controller.abort();
-    let acquired = false;
-    let released = false;
-    const release = (): void => {
-      if (acquired && !released) {
-        released = true;
+    let settled = false;
+    let slotAcquired = false;
+    let slotReleaseRequested = false;
+    let slotReleased = false;
+    let leaseId: string | null = null;
+    let leaseReleaseRequested = false;
+    let leaseReleaseStarted = false;
+
+    const releaseSlot = (): void => {
+      slotReleaseRequested = true;
+      if (slotAcquired && !slotReleased) {
+        slotReleased = true;
         semaphore.release();
       }
     };
-    const cleanup = (): void => {
-      req.removeListener('aborted', abort);
-      res.removeListener('close', abort);
-      res.removeListener('finish', release);
-      res.removeListener('close', release);
+    const releaseLease = (): void => {
+      leaseReleaseRequested = true;
+      if (leaseId !== null && !leaseReleaseStarted) {
+        leaseReleaseStarted = true;
+        const acquiredLeaseId = leaseId;
+        leaseId = null;
+        void releaseFlowdocLease(direction, acquiredLeaseId).catch(
+          (error: unknown) => {
+            console.warn('Could not release a FlowDoc concurrency lease:', error);
+          },
+        );
+      }
     };
-
-    req.once('aborted', abort);
-    res.once('close', abort);
-    res.once('finish', release);
-    res.once('close', release);
-
-    semaphore.acquire(controller.signal).then(
-      () => {
-        acquired = true;
-        cleanupWaitListeners();
-        next();
-      },
-      (error: unknown) => {
-        cleanup();
-        if (error !== REQUEST_ABORTED && !req.aborted && !res.destroyed) {
-          next(error);
+    const context: FlowdocRequestContext = {
+      signal: controller.signal,
+      acquire: () => semaphore.acquire(controller.signal),
+      direction,
+      limit,
+      ttlMs: maxRequestDurationMs + 30_000,
+      markSlotAcquired: () => {
+        slotAcquired = true;
+        if (slotReleaseRequested) {
+          releaseSlot();
         }
       },
-    );
+      setLeaseId: (acquiredLeaseId) => {
+        leaseId = acquiredLeaseId;
+        if (leaseReleaseRequested) {
+          releaseLease();
+        }
+      },
+      releaseSlot,
+      releaseLease,
+    };
+    res.locals.flowdocRequest = context;
 
-    function cleanupWaitListeners(): void {
+    const removeListeners = (): void => {
       req.removeListener('aborted', abort);
-      res.removeListener('close', abort);
-    }
+      res.removeListener('close', close);
+      res.removeListener('finish', finish);
+    };
+    const releaseAll = (): void => {
+      releaseSlot();
+      releaseLease();
+    };
+    const finish = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      removeListeners();
+      releaseAll();
+    };
+    const close = (): void => {
+      controller.abort();
+      finish();
+    };
+    const abort = (): void => {
+      controller.abort();
+      releaseAll();
+    };
+    const timer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      controller.abort();
+      removeListeners();
+      releaseAll();
+      if (!req.destroyed) {
+        req.destroy();
+      }
+      if (!res.destroyed) {
+        res.destroy();
+      }
+    }, maxRequestDurationMs);
+    timer.unref();
+
+    req.once('aborted', abort);
+    res.once('close', close);
+    res.once('finish', finish);
+    next();
   };
 }
 
-function setUploadTimeout(): RequestHandler {
-  return (req, _res, next) => {
-    req.setTimeout(env.FLOWDOC_LIMITS.maxRequestDurationMs, () => {
-      req.destroy();
+function requestContext(res: Response): FlowdocRequestContext {
+  return res.locals.flowdocRequest as FlowdocRequestContext;
+}
+
+function occupy(): RequestHandler {
+  return (_req, res, next) => {
+    const context = requestContext(res);
+    if (context.signal.aborted || res.destroyed) {
+      return;
+    }
+
+    context.acquire().then(async () => {
+      context.markSlotAcquired();
+      if (context.signal.aborted || res.destroyed) {
+        context.releaseSlot();
+        return;
+      }
+      const leaseId = await acquireFlowdocLease({
+        direction: context.direction,
+        leaseId: randomUUID(),
+        limit: context.limit,
+        ttlMs: context.ttlMs,
+      });
+      if (leaseId === null) {
+        context.releaseSlot();
+        if (!context.signal.aborted && !res.destroyed) {
+          next(serviceUnavailable());
+        }
+        return;
+      }
+      context.setLeaseId(leaseId);
+      if (context.signal.aborted || res.destroyed) {
+        context.releaseSlot();
+        context.releaseLease();
+        return;
+      }
+      next();
+    }).catch((error: unknown) => {
+      context.releaseSlot();
+      context.releaseLease();
+      if (
+        error !== REQUEST_ABORTED &&
+        !context.signal.aborted &&
+        !res.destroyed
+      ) {
+        next(error);
+      }
     });
-    next();
   };
 }
 
@@ -432,6 +554,18 @@ export function mountFlowdocRoutes(
   const limits = env.FLOWDOC_LIMITS;
   const exportSemaphore = new RouteSemaphore(limits.exportConcurrency);
   const importSemaphore = new RouteSemaphore(limits.importConcurrency);
+  const exportLifecycle = requestLifecycle(
+    'export',
+    exportSemaphore,
+    limits.exportConcurrency,
+    limits.maxRequestDurationMs,
+  );
+  const importLifecycle = requestLifecycle(
+    'import',
+    importSemaphore,
+    limits.importConcurrency,
+    limits.maxRequestDurationMs,
+  );
   const upload = multer({
     storage: multer.memoryStorage(),
     limits: {
@@ -480,16 +614,21 @@ export function mountFlowdocRoutes(
 
   router.get(
     '/api/documents/:id/export',
+    exportLifecycle,
     authorizeExport,
-    occupy(exportSemaphore),
+    occupy(),
     asyncRoute(async (_req, res) => {
+      const context = requestContext(res);
       const {claims, id, includeHistory, profile} = res.locals.flowdocExport;
       const result = await exportFlowdoc(
         deps.history,
         id,
-        {includeHistory, limits, profile},
+        {includeHistory, limits, profile, signal: context.signal},
         claims.actor,
       );
+      if (context.signal.aborted || res.destroyed) {
+        return;
+      }
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader('Content-Length', String(result.bytes.length));
       res.setHeader('Content-Disposition', contentDisposition(result.filename));
@@ -543,12 +682,13 @@ export function mountFlowdocRoutes(
 
   router.post(
     '/api/buckets/:bucket/documents/import',
+    importLifecycle,
     authorizeImport,
     importQuota,
-    occupy(importSemaphore),
-    setUploadTimeout(),
+    occupy(),
     upload,
     asyncRoute(async (req, res) => {
+      const context = requestContext(res);
       const scope = res.locals.flowdocScope as RequestScope;
       const bucket = res.locals.flowdocBucket as string;
       const metadata = res.locals.flowdocImportMetadata as ImportRequestMetadata;
@@ -583,6 +723,7 @@ export function mountFlowdocRoutes(
           ...(validatedKey === undefined ? {} : {key: validatedKey}),
           limits,
           mode,
+          signal: context.signal,
           ...metadata,
           ...(readField(body, 'title') === undefined
             ? {}
@@ -590,6 +731,9 @@ export function mountFlowdocRoutes(
         },
         scope.actor,
       );
+      if (context.signal.aborted || res.destroyed) {
+        return;
+      }
       res.status(201).json(result);
     }),
   );

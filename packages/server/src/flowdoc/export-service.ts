@@ -49,6 +49,7 @@ export type ExportFlowdocOptions = {
   profile: FlowdocProfile;
   includeHistory: boolean;
   limits: FlowdocLimits;
+  signal?: AbortSignal;
 };
 
 export type ExportFlowdocResult = {

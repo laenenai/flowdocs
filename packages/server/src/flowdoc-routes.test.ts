@@ -50,12 +50,14 @@ function manifest(profile: 'archive' | 'content' = 'content'): FlowdocManifest {
 }
 
 const mocks = vi.hoisted(() => ({
+  acquireFlowdocLease: vi.fn(),
   exportFlowdoc: vi.fn(),
   getBucket: vi.fn(),
   importFlowdoc: vi.fn(),
   lookupDocument: vi.fn(),
   query: vi.fn(),
   recordFlowdocTransfer: vi.fn(),
+  releaseFlowdocLease: vi.fn(),
   requireDocumentAccess: vi.fn(),
   resolveScopeAccess: vi.fn(),
 }));
@@ -68,6 +70,10 @@ vi.mock('./flowdoc/import-service.js', () => ({
 }));
 vi.mock('./flowdoc/audit-db.js', () => ({
   recordFlowdocTransfer: mocks.recordFlowdocTransfer,
+}));
+vi.mock('./flowdoc/concurrency.js', () => ({
+  acquireFlowdocLease: mocks.acquireFlowdocLease,
+  releaseFlowdocLease: mocks.releaseFlowdocLease,
 }));
 vi.mock('./db-pool.js', () => ({pool: {query: mocks.query}}));
 vi.mock('./auth.js', async (importOriginal) => ({
@@ -214,7 +220,7 @@ describe('FlowDoc HTTP routes', () => {
       exportConcurrency: 1,
       importConcurrency: 1,
       maxBytes: 64,
-      maxRequestDurationMs: 5000,
+      maxRequestDurationMs: 60_000,
     });
     testServer = await startServer();
   });
@@ -226,6 +232,12 @@ describe('FlowDoc HTTP routes', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    let leaseSequence = 0;
+    mocks.acquireFlowdocLease.mockImplementation(async ({direction}) => {
+      leaseSequence += 1;
+      return `${direction}-lease-${leaseSequence}`;
+    });
+    mocks.releaseFlowdocLease.mockResolvedValue(undefined);
     mocks.exportFlowdoc.mockImplementation(async () => exportResult());
     mocks.importFlowdoc.mockImplementation(async () => importResult());
     mocks.getBucket.mockImplementation(async (name: string) =>
@@ -269,6 +281,53 @@ describe('FlowDoc HTTP routes', () => {
       DOCUMENT_ID,
       expect.objectContaining({includeHistory: false, profile: 'content'}),
       ACTOR,
+    );
+  });
+
+  it('uses a shared export lease and releases it exactly once on success', async () => {
+    const response = await fetch(`${testServer.baseUrl}${exportPath()}`);
+
+    expect(response.status).toBe(200);
+    await response.arrayBuffer();
+    expect(mocks.acquireFlowdocLease).toHaveBeenCalledWith(
+      expect.objectContaining({
+        direction: 'export',
+        limit: 1,
+        ttlMs: 90_000,
+      }),
+    );
+    expect(mocks.releaseFlowdocLease).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseFlowdocLease).toHaveBeenCalledWith(
+      'export',
+      'export-lease-1',
+    );
+  });
+
+  it('returns 503 with Retry-After when the shared database limit is full', async () => {
+    mocks.acquireFlowdocLease.mockResolvedValueOnce(null);
+
+    const response = await fetch(`${testServer.baseUrl}${exportPath()}`);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('5');
+    expect((await response.json()).code).toBe('ServiceUnavailable');
+    expect(mocks.exportFlowdoc).not.toHaveBeenCalled();
+    expect(mocks.releaseFlowdocLease).not.toHaveBeenCalled();
+
+    const next = await fetch(`${testServer.baseUrl}${exportPath()}`);
+    expect(next.status).toBe(200);
+    await next.arrayBuffer();
+  });
+
+  it('releases a shared lease exactly once when the service fails', async () => {
+    mocks.exportFlowdoc.mockRejectedValueOnce(new Error('export failed'));
+
+    const response = await fetch(`${testServer.baseUrl}${exportPath()}`);
+    expect(response.status).toBe(500);
+    await response.json();
+    expect(mocks.releaseFlowdocLease).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseFlowdocLease).toHaveBeenCalledWith(
+      'export',
+      'export-lease-1',
     );
   });
 
@@ -653,6 +712,95 @@ describe('FlowDoc HTTP routes', () => {
     });
   });
 
+  it('releases the lease once on client abort and never writes a late response', async () => {
+    let finish!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    mocks.exportFlowdoc.mockImplementationOnce(async () => {
+      await blocked;
+      return exportResult();
+    });
+    let responded = false;
+    const request = http.get(
+      `${testServer.baseUrl}${exportPath()}`,
+      () => {
+        responded = true;
+      },
+    );
+    request.on('error', () => undefined);
+    const closed = new Promise<void>((resolve) => request.once('close', resolve));
+    while (mocks.exportFlowdoc.mock.calls.length === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+
+    request.destroy();
+    await closed;
+    await vi.waitFor(() => {
+      expect(mocks.releaseFlowdocLease).toHaveBeenCalledTimes(1);
+    });
+    expect(mocks.releaseFlowdocLease).toHaveBeenCalledWith(
+      'export',
+      'export-lease-1',
+    );
+
+    finish();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(responded).toBe(false);
+    expect(mocks.releaseFlowdocLease).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces a wall-clock deadline, aborts the service, and releases the lease', async () => {
+    const originalDuration = env.FLOWDOC_LIMITS.maxRequestDurationMs;
+    env.FLOWDOC_LIMITS.maxRequestDurationMs = 1000;
+    const shortServer = await startServer();
+    let finish!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    mocks.exportFlowdoc.mockImplementationOnce(async () => {
+      await blocked;
+      return exportResult();
+    });
+    let responded = false;
+    try {
+      vi.useFakeTimers({toFake: ['clearTimeout', 'setTimeout']});
+      const request = http.get(
+        `${shortServer.baseUrl}${exportPath()}`,
+        () => {
+          responded = true;
+        },
+      );
+      request.on('error', () => undefined);
+      const closed = new Promise<void>((resolve) => request.once('close', resolve));
+      while (mocks.exportFlowdoc.mock.calls.length === 0) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await closed;
+      expect(mocks.releaseFlowdocLease).toHaveBeenCalledTimes(1);
+      expect(mocks.releaseFlowdocLease).toHaveBeenCalledWith(
+        'export',
+        'export-lease-1',
+      );
+      const signal = mocks.exportFlowdoc.mock.calls[0]?.[2].signal as AbortSignal;
+      expect(signal.aborted).toBe(true);
+
+      finish();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(responded).toBe(false);
+      expect(mocks.releaseFlowdocLease).toHaveBeenCalledTimes(1);
+    } finally {
+      finish();
+      vi.useRealTimers();
+      await stopServer(shortServer);
+      env.FLOWDOC_LIMITS.maxRequestDurationMs = originalDuration;
+    }
+  });
+
   it('destroys timed-out uploads and releases the import slot without calling the service', async () => {
     const originalDuration = env.FLOWDOC_LIMITS.maxRequestDurationMs;
     env.FLOWDOC_LIMITS.maxRequestDurationMs = 25;
@@ -667,17 +815,29 @@ describe('FlowDoc HTTP routes', () => {
             method: 'POST',
           },
         );
-        request.on('error', () => resolve());
-        request.on('close', () => resolve());
+        const keepActive = setInterval(() => request.write('x'), 5);
+        const finish = (): void => {
+          clearInterval(keepActive);
+          resolve();
+        };
+        request.on('error', finish);
+        request.on('close', finish);
         request.write('--slow\r\nContent-Disposition: form-data; name="file"; filename="x"\r\n\r\n');
         setTimeout(() => request.destroy(), 200).unref();
       });
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(mocks.importFlowdoc).not.toHaveBeenCalled();
+      expect(mocks.releaseFlowdocLease).toHaveBeenCalledTimes(1);
+      expect(mocks.releaseFlowdocLease).toHaveBeenCalledWith(
+        'import',
+        'import-lease-1',
+      );
 
       const next = await postImport(shortServer.baseUrl, zipForm());
       expect(next.status).toBe(201);
+      await next.json();
       expect(mocks.importFlowdoc).toHaveBeenCalledOnce();
+      expect(mocks.releaseFlowdocLease).toHaveBeenCalledTimes(2);
     } finally {
       await stopServer(shortServer);
       env.FLOWDOC_LIMITS.maxRequestDurationMs = originalDuration;

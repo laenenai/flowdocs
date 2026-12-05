@@ -54,6 +54,7 @@ export type ImportFlowdocOptions = {
   idempotencyKey?: string;
   /** Correlates the audit row with the caller's request. */
   requestId?: string;
+  signal?: AbortSignal;
 };
 
 export type ImportFlowdocResult = {
