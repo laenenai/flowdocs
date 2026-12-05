@@ -18,7 +18,9 @@ checklist.
 <http://localhost:3000/docs>). The source spec is
 [`docs/openapi.json`](docs/openapi.json). Hocuspocus WebSocket
 synchronization is a separate protocol and is not part of the OpenAPI
-surface.
+surface. The stdio MCP tools are documented separately at `/docs/mcp`, with
+the generated manifest at `/mcp-tools.json`; both are produced from the
+server's `tools/list` response and checked in CI.
 
 ![Editor after the two-client Playwright test](docs/screenshots/editor-e2e.png)
 

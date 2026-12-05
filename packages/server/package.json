@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
-    "build": "rm -rf dist && tsc -p tsconfig.build.json && node ../../scripts/copy-openapi.mjs",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && node ../../scripts/copy-api-docs.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"
   },

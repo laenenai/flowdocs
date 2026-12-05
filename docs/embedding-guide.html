@@ -448,6 +448,10 @@ npm run e2e:infra:up
         <code>/openapi.json</code>. The source spec is
         <code>docs/openapi.json</code>. Hocuspocus synchronization is a
         separate WebSocket protocol and is not described by OpenAPI.
+        The stdio MCP tools have their own generated reference at
+        <a href="http://localhost:3000/docs/mcp">/docs/mcp</a> (manifest:
+        <code>/mcp-tools.json</code>); it is built from the server's
+        <code>tools/list</code> response and checked in CI.
       </div>
     </section>
 

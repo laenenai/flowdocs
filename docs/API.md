@@ -3,9 +3,18 @@
 Base URL: `http://localhost:3000`.
 
 An OpenAPI 3.1 document is served at `/openapi.json` and rendered with
-Swagger UI at `/docs`. The source file is
-[`docs/openapi.json`](openapi.json). Hocuspocus WebSocket synchronization is a
-separate protocol and is not part of this HTTP contract.
+Swagger UI at `/docs`. The same surface is available under `/api`
+(`/api/openapi.json`, `/api/docs`), and `GET /api` returns a discovery
+document. The source file is [`docs/openapi.json`](openapi.json). Hocuspocus
+WebSocket synchronization is a separate protocol and is not part of this HTTP
+contract.
+
+The stdio MCP tools are not HTTP operations and are therefore not in the
+OpenAPI document. Their generated reference is served at `/docs/mcp` (or
+`/api/docs/mcp`), and the raw manifest is `/mcp-tools.json` (or
+`/api/mcp-tools.json`). Both come from the MCP server's real `tools/list`
+response; `npm run docs:mcp` regenerates them and
+`npm run docs:mcp:check` fails if they drift.
 
 All responses are JSON unless noted. Errors are `{ "error": "message" }` with a
 4xx/5xx status. Document routes require `Authorization: Bearer <jwt>` in JWT

@@ -1,0 +1,306 @@
+{
+  "generatedFrom": "tools/list",
+  "tools": [
+    {
+      "name": "create_document",
+      "description": "Create a new empty document. If title is omitted, the API chooses a default title. Returns the created document. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "description": "Optional title for the new document.",
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "delete_block",
+      "description": "Delete a single block from a document. Deleting the last remaining block leaves an empty paragraph. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Document id, as returned by list_documents or create_document."
+          },
+          "blockId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Stable block id, as returned by list_blocks or insert_blocks."
+          }
+        },
+        "required": [
+          "documentId",
+          "blockId"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "get_document",
+      "description": "Fetch a document's metadata (title and timestamps) by id. Returns a human-readable summary plus the raw JSON. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Document id, as returned by list_documents or create_document."
+          }
+        },
+        "required": [
+          "documentId"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "get_translation",
+      "description": "Fetch a cached translation snapshot for one language. Returns a clear \"no translation\" result instead of an error when none is cached; use translate_document to create one. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Document id, as returned by list_documents or create_document."
+          },
+          "language": {
+            "type": "string",
+            "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$",
+            "description": "Target language tag such as \"ar\", \"fr\", or \"pt-BR\"."
+          }
+        },
+        "required": [
+          "documentId",
+          "language"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "insert_blocks",
+      "description": "Insert Markdown as one or more new top-level blocks. Omit afterBlockId to append the new blocks to the end of the document. Returns the new block ids. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Document id, as returned by list_documents or create_document."
+          },
+          "markdown": {
+            "type": "string",
+            "description": "Markdown to insert."
+          },
+          "afterBlockId": {
+            "description": "Insert after this block id. Omit to append to the end of the document.",
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "documentId",
+          "markdown"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "list_blocks",
+      "description": "List a document's top-level blocks with their stable ids, indexes, types, and plain-text previews. Use this before editing blocks to discover ids. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Document id, as returned by list_documents or create_document."
+          }
+        },
+        "required": [
+          "documentId"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "list_documents",
+      "description": "List every document in the collaboration workspace. Returns a human-readable summary plus the raw JSON. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "list_translations",
+      "description": "List the cached translation snapshots for a document, one per target language. Translations are read-only projections of the current blocks; use translate_document to create or refresh one. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Document id, as returned by list_documents or create_document."
+          }
+        },
+        "required": [
+          "documentId"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "read_block",
+      "description": "Read a single block as Markdown. Block ids are stable, so this is the preferred way to inspect one part of a document. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Document id, as returned by list_documents or create_document."
+          },
+          "blockId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Stable block id, as returned by list_blocks or insert_blocks."
+          }
+        },
+        "required": [
+          "documentId",
+          "blockId"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "read_document",
+      "description": "Read an entire document as Markdown. Prefer read_block for targeted inspection when you already know the block ids. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Document id, as returned by list_documents or create_document."
+          }
+        },
+        "required": [
+          "documentId"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "rename_document",
+      "description": "Rename a document. Only the title changes; its content and block ids are unaffected. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Document id, as returned by list_documents or create_document."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "description": "New document title."
+          }
+        },
+        "required": [
+          "documentId",
+          "title"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "replace_block",
+      "description": "Replace one block's Markdown content in place. The block keeps its position; if the Markdown produces multiple blocks, the old block is replaced by all of them. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Document id, as returned by list_documents or create_document."
+          },
+          "blockId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Stable block id, as returned by list_blocks or insert_blocks."
+          },
+          "markdown": {
+            "type": "string",
+            "description": "New Markdown content for the block."
+          }
+        },
+        "required": [
+          "documentId",
+          "blockId",
+          "markdown"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "replace_document",
+      "description": "Replace the ENTIRE contents of a document with Markdown. This is destructive to all existing blocks; prefer block-level edits whenever possible. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Document id, as returned by list_documents or create_document."
+          },
+          "markdown": {
+            "type": "string",
+            "description": "New Markdown content that replaces the whole document."
+          }
+        },
+        "required": [
+          "documentId",
+          "markdown"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "translate_document",
+      "description": "Translate a document into a target language and return the refreshed snapshot. Unchanged blocks are reused from the cache and only changed blocks are sent to the configured provider, so calling this again is cheap when the source has not changed. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Document id, as returned by list_documents or create_document."
+          },
+          "language": {
+            "type": "string",
+            "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$",
+            "description": "Target language tag such as \"ar\", \"fr\", or \"pt-BR\"."
+          },
+          "sourceLanguage": {
+            "description": "Language of the source document. Defaults to \"en\" on the server.",
+            "type": "string",
+            "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$"
+          }
+        },
+        "required": [
+          "documentId",
+          "language"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    }
+  ]
+}
