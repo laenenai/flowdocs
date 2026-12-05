@@ -23,6 +23,9 @@ const env = {
   NODE_ENV: process.env.NODE_ENV ?? 'test',
   AUTH_MODE: process.env.AUTH_MODE ?? 'dev',
   ENCRYPTION_PROVIDER: process.env.ENCRYPTION_PROVIDER ?? 'local',
+  // Deterministic test-only key for disposable CI data, never a deployment secret.
+  ENCRYPTION_DEV_KEY:
+    process.env.ENCRYPTION_DEV_KEY ?? Buffer.alloc(32, 7).toString('base64'),
   STORAGE_PROVIDER: process.env.STORAGE_PROVIDER ?? 'local',
   TRANSLATION_PROVIDER: process.env.TRANSLATION_PROVIDER ?? 'mock',
   DATABASE_URL,
