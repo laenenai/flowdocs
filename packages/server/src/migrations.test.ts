@@ -79,8 +79,45 @@ describeDb('migration runner', () => {
 
   it('applies 0007 and backfills history sequence order', async () => {
     const harness = await createSchema();
+    const dir = await mkdtemp(path.join(tmpdir(), 'flowdoc-0007-'));
     try {
-      await runMigrations({...options(harness), migrationsDir: MIGRATIONS_DIR});
+      // Apply 0001–0006 only, so fixtures exist when 0007 backfills.
+      for (const name of [
+        '0001_baseline.sql',
+        '0002_buckets_keys_expand.sql',
+        '0003_buckets_keys_constraints.sql',
+        '0004_flowdoc_transfers.sql',
+        '0005_flowdoc_concurrency.sql',
+        '0006_flowdoc_audit_created_idx.sql',
+      ]) {
+        await writeFile(
+          path.join(dir, name),
+          readFileSync(path.join(MIGRATIONS_DIR, name)),
+          'utf8',
+        );
+      }
+      await runMigrations(options(harness, dir));
+      await harness.client.query(`SET search_path TO "${harness.schema}"`);
+
+      // Insert out of created_at order to prove ordering does not rely on id.
+      await harness.client.query(
+        `INSERT INTO documents (id, title, state, bucket, key) VALUES
+           ('doc-a', 'A', decode('01','hex'), 'default', 'doc-a'),
+           ('doc-b', 'B', decode('02','hex'), 'default', 'doc-b')`,
+      );
+      await harness.client.query(
+        `INSERT INTO document_versions
+           (document_id, actor_id, actor_name, summary, state, created_at)
+         VALUES
+           ('doc-a', 'u1', 'User One', 'third',  decode('03','hex'), now() - interval '1 day'),
+           ('doc-b', 'u2', 'User Two', 'only',   decode('04','hex'), now()),
+           ('doc-a', 'u1', 'User One', 'first',  decode('01','hex'), now() - interval '3 days'),
+           ('doc-a', 'u1', 'User One', 'second', decode('02','hex'), now() - interval '2 days')`,
+      );
+
+      const applied = await runMigrations(options(harness));
+      expect(applied.applied).toEqual(['0007_multi_instance.sql']);
+
       const columns = await harness.client.query(
         `SELECT table_name, column_name FROM information_schema.columns
           WHERE table_schema = $1
@@ -99,7 +136,67 @@ describeDb('migration runner', () => {
         'documents.state_revision',
         'documents.state_vector',
       ]);
+
+      const versions = await harness.client.query(
+        `SELECT document_id, version_seq, summary
+           FROM document_versions
+          ORDER BY document_id, version_seq`,
+      );
+      expect(
+        versions.rows.map(
+          (r) => `${r.document_id}:${r.version_seq}:${r.summary}`,
+        ),
+      ).toEqual([
+        'doc-a:1:first',
+        'doc-a:2:second',
+        'doc-a:3:third',
+        'doc-b:1:only',
+      ]);
+
+      const history = await harness.client.query(
+        `SELECT id, history_seq FROM documents ORDER BY id`,
+      );
+      expect(history.rows.map((r) => `${r.id}:${r.history_seq}`)).toEqual([
+        'doc-a:3',
+        'doc-b:1',
+      ]);
+
+      await expect(
+        harness.client.query(
+          `INSERT INTO document_versions
+             (document_id, actor_id, actor_name, summary, state, version_seq)
+           VALUES ('doc-a', 'u1', 'User One', 'dup seq', decode('05','hex'), 1)`,
+        ),
+      ).rejects.toMatchObject({
+        code: '23505',
+        constraint: 'document_versions_document_seq_idx',
+      });
+
+      await harness.client.query(
+        `INSERT INTO document_versions
+           (document_id, actor_id, actor_name, summary, state, version_seq, state_sha256)
+         VALUES ('doc-a', 'u1', 'User One', 'hash one', decode('06','hex'), 4, 'sha-a')`,
+      );
+      await expect(
+        harness.client.query(
+          `INSERT INTO document_versions
+             (document_id, actor_id, actor_name, summary, state, version_seq, state_sha256)
+           VALUES ('doc-a', 'u1', 'User One', 'hash two', decode('07','hex'), 5, 'sha-a')`,
+        ),
+      ).rejects.toMatchObject({
+        code: '23505',
+        constraint: 'document_versions_document_state_sha256_idx',
+      });
+
+      const nullHashes = await harness.client.query(
+        `INSERT INTO document_versions
+           (document_id, actor_id, actor_name, summary, state, version_seq)
+         VALUES ('doc-a', 'u1', 'User One', 'null one', decode('08','hex'), 6),
+                ('doc-a', 'u1', 'User One', 'null two', decode('09','hex'), 7)`,
+      );
+      expect(nullHashes.rowCount).toBe(2);
     } finally {
+      await rm(dir, {force: true, recursive: true});
       await dropSchema(harness);
     }
   });
