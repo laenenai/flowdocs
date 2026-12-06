@@ -1,0 +1,1115 @@
+// Real-database gate for the template lifecycle and its security invariants.
+//
+// The unit suites pin SQL shapes against a mocked pool and the service tests
+// pin pure decisions. This file runs the whole path against Postgres:
+// publish a bucket-scoped template, create a document from it through the
+// HTTP API, verify the block registry and digests, submit, approve, accept,
+// then exercise stale digests, cross-bucket access, self-approval, blocking
+// comments, concurrent decisions, and the accept/blocking lock race.
+//
+// Gating: the suite only runs with TEST_DATABASE_URL set (scripts/ci.mjs
+// starts a disposable database and applies the migrations first). Without the
+// variable every test below skips and the normal suite is unaffected.
+//
+// Local recipe (the environment used for this task):
+//
+//   initdb -D .task12-pgdata -U lexical --auth=trust
+//   pg_ctl -D .task12-pgdata -o "-p 55432 -k /tmp/f12s" start
+//   createdb -h 127.0.0.1 -p 55432 -U lexical lexical
+//   export TEST_DATABASE_URL=postgres://lexical@127.0.0.1:55432/lexical
+//   export DATABASE_URL="$TEST_DATABASE_URL"
+//   npm run db:migrate
+//   npm test -w @lexical-collab/server -- src/templates/postgres.integration.test.ts
+//
+// Isolation: every run uses unique buckets, a unique template id, unique
+// document titles, and a unique migration schema. Cleanup deletes every row it
+// created (documents cascade their blocks, sign-offs, events, threads, keys,
+// and versions) and the suite asserts zero rows remain. It never truncates a
+// shared table and never points DATABASE_URL at a developer's .env.
+
+// Must stay the first import: it forces DATABASE_URL to TEST_DATABASE_URL and
+// fills the safe local provider defaults before env.ts or db-pool.ts load.
+import {TEST_DATABASE_URL} from '../flowdoc/postgres-integration-env.js';
+
+import {randomUUID} from 'node:crypto';
+import type {Server} from 'node:http';
+import type {AddressInfo} from 'node:net';
+
+import {Database} from '@hocuspocus/extension-database';
+import {Hocuspocus} from '@hocuspocus/server';
+import {Client} from 'pg';
+import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+
+import {createApi} from '../api.js';
+import {signDevToken} from '../auth-dev.js';
+import type {Actor, DocumentRole} from '../auth-types.js';
+import {createBucket, deleteBucket} from '../buckets-db.js';
+import {getDocumentState, pool, updateDocumentState} from '../db.js';
+import {HistoryRecorder} from '../history.js';
+import {
+  getMigrationStatus,
+  rollbackMigration,
+  runMigrations,
+} from '../migrations.js';
+import {publishTemplate} from './db.js';
+import type {
+  RequirementsProjection,
+  TemplateBlockInstance,
+  TemplateManifest,
+} from './types.js';
+
+const MIGRATIONS_DIR = new URL('../../../../migrations', import.meta.url)
+  .pathname;
+
+const SUFFIX = randomUUID().replaceAll('-', '').slice(0, 12);
+const BUCKET = `task12-${SUFFIX}`;
+const OTHER_BUCKET = `task12-other-${SUFFIX}`;
+const TEMPLATE_ID = `task12-policy-${SUFFIX}`;
+const TEMPLATE_VERSION = '1.0.0';
+
+const AUTHOR = {name: 'Task Twelve Author', role: 'owner' as DocumentRole};
+const REVIEWER = {
+  name: 'Task Twelve Reviewer',
+  role: 'reviewer' as DocumentRole,
+};
+const SECOND_REVIEWER = {
+  name: 'Task Twelve Second Reviewer',
+  role: 'reviewer' as DocumentRole,
+};
+
+const AUTHOR_ACTOR: Actor = {id: `dev:${AUTHOR.name}`, name: AUTHOR.name};
+const REVIEWER_ACTOR: Actor = {
+  id: `dev:${REVIEWER.name}`,
+  name: REVIEWER.name,
+};
+const SECOND_REVIEWER_ACTOR: Actor = {
+  id: `dev:${SECOND_REVIEWER.name}`,
+  name: SECOND_REVIEWER.name,
+};
+
+const MANIFEST: TemplateManifest = {
+  schema: 1,
+  id: TEMPLATE_ID,
+  version: TEMPLATE_VERSION,
+  defaultLocale: 'en',
+  label: {en: 'Task twelve controlled policy'},
+  approval: {mode: 'single', role: 'reviewer'},
+  blocks: [
+    {
+      key: 'purpose',
+      type: 'heading',
+      level: 1,
+      label: {en: 'Purpose'},
+      required: true,
+      instructions: {en: 'State why this policy exists.'},
+    },
+    {
+      key: 'scope',
+      type: 'paragraph',
+      label: {en: 'Scope'},
+      required: true,
+      instructions: {en: 'Say what is in scope.'},
+      initialText: {en: 'This policy covers the controlled process.'},
+    },
+  ],
+  checks: [],
+};
+
+type ApiResult = {status: number; body: any};
+
+type RequirementBlock = RequirementsProjection['blocks'][number];
+
+let server: Server | undefined;
+let baseUrl = '';
+let hocuspocus: Hocuspocus | undefined;
+let admin: Client | undefined;
+let migrationAdmin: Client | undefined;
+
+const createdDocumentIds: string[] = [];
+
+function requireHarness(): {
+  hocuspocus: Hocuspocus;
+  admin: Client;
+} {
+  if (hocuspocus === undefined || admin === undefined) {
+    throw new Error('The template Postgres harness was not initialized');
+  }
+  return {hocuspocus, admin};
+}
+
+async function request(
+  path: string,
+  {
+    method = 'GET',
+    token,
+    body,
+  }: {method?: string; token?: string; body?: unknown} = {},
+): Promise<ApiResult> {
+  const headers: Record<string, string> = {};
+  if (token !== undefined) {
+    headers.authorization = `Bearer ${token}`;
+  }
+  if (body !== undefined) {
+    headers['content-type'] = 'application/json';
+  }
+  const response = await fetch(`${baseUrl}${path}`, {
+    body: body === undefined ? undefined : JSON.stringify(body),
+    headers,
+    method,
+  });
+  const text = await response.text();
+  let parsed: unknown = null;
+  if (text !== '') {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = text;
+    }
+  }
+  return {body: parsed, status: response.status};
+}
+
+async function tokenFor(
+  role: DocumentRole,
+  name: string,
+  bucket = BUCKET,
+): Promise<string> {
+  return signDevToken({bucket, name, prefix: '', role});
+}
+
+async function createDocument(title: string): Promise<string> {
+  const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+  const created = await request(`/api/buckets/${BUCKET}/documents`, {
+    body: {
+      templateId: TEMPLATE_ID,
+      templateVersion: TEMPLATE_VERSION,
+      title,
+    },
+    method: 'POST',
+    token: authorToken,
+  });
+  expect(created.status, JSON.stringify(created.body)).toBe(201);
+  const id = String(created.body.id);
+  createdDocumentIds.push(id);
+  return id;
+}
+
+async function requirements(
+  documentId: string,
+  token: string,
+): Promise<RequirementsProjection> {
+  const result = await request(`/api/documents/${documentId}/requirements`, {
+    token,
+  });
+  expect(result.status, JSON.stringify(result.body)).toBe(200);
+  return result.body as RequirementsProjection;
+}
+
+function blockByKey(
+  projection: RequirementsProjection,
+  key: string,
+): RequirementBlock {
+  const block = projection.blocks.find((candidate) => candidate.key === key);
+  if (block === undefined) {
+    throw new Error(`Requirement block ${key} is missing`);
+  }
+  return block;
+}
+
+async function submit(
+  documentId: string,
+  token: string,
+  manifestDigest: string,
+): Promise<ApiResult> {
+  return request(`/api/documents/${documentId}/submit`, {
+    body: {expectedManifestDigest: manifestDigest},
+    method: 'POST',
+    token,
+  });
+}
+
+async function approve(
+  documentId: string,
+  token: string,
+  blockId: string,
+  expectedDigest: string,
+  decision: 'approved' | 'changes_requested' = 'approved',
+): Promise<ApiResult> {
+  return request(`/api/documents/${documentId}/blocks/${blockId}/approval`, {
+    body: {
+      decision,
+      expectedDigest,
+      ...(decision === 'changes_requested'
+        ? {reason: 'Please revise this section'}
+        : {}),
+    },
+    method: 'POST',
+    token,
+  });
+}
+
+async function accept(
+  documentId: string,
+  token: string,
+  manifestDigest: string,
+): Promise<ApiResult> {
+  return request(`/api/documents/${documentId}/accept`, {
+    body: {expectedManifestDigest: manifestDigest},
+    method: 'POST',
+    token,
+  });
+}
+
+async function approveAllRequired(
+  documentId: string,
+  projection: RequirementsProjection,
+  token: string,
+): Promise<void> {
+  for (const block of projection.blocks.filter((row) => row.required)) {
+    const result = await approve(documentId, token, block.blockId, block.digest);
+    expect(result.status, JSON.stringify(result.body)).toBe(200);
+  }
+}
+
+async function statusEvents(
+  documentId: string,
+): Promise<Array<{event: string; actor_id: string; reason: string | null}>> {
+  const {admin: db} = requireHarness();
+  const result = await db.query<{
+    event: string;
+    actor_id: string;
+    reason: string | null;
+  }>(
+    `SELECT event, actor_id, reason
+       FROM document_status_events
+      WHERE document_id = $1
+      ORDER BY created_at ASC, id ASC`,
+    [documentId],
+  );
+  return result.rows;
+}
+
+async function signoffCount(documentId: string): Promise<number> {
+  const {admin: db} = requireHarness();
+  const result = await db.query<{count: number}>(
+    `SELECT count(*)::int AS count
+       FROM document_block_signoffs
+      WHERE document_id = $1`,
+    [documentId],
+  );
+  return result.rows[0]!.count;
+}
+
+async function waitForLockWaiter(): Promise<void> {
+  const {admin: db} = requireHarness();
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const result = await db.query<{count: number}>(
+      `SELECT count(*)::int AS count
+         FROM pg_stat_activity
+        WHERE datname = current_database()
+          AND wait_event_type = 'Lock'`,
+    );
+    if (result.rows[0]!.count > 0) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error('The accept request never waited on the document lock');
+}
+
+describe('TEST_DATABASE_URL gating', () => {
+  it('gates on the trimmed TEST_DATABASE_URL value', () => {
+    expect(TEST_DATABASE_URL).toBe(
+      (process.env.TEST_DATABASE_URL ?? '').trim(),
+    );
+    expect(TEST_DATABASE_URL.trim()).toBe(TEST_DATABASE_URL);
+  });
+});
+
+describe.skipIf(!TEST_DATABASE_URL)(
+  'template lifecycle (real Postgres)',
+  () => {
+    beforeAll(async () => {
+      const schemaCheck = new Client({connectionString: TEST_DATABASE_URL});
+      await schemaCheck.connect();
+      try {
+        // One actionable failure instead of per-test pg errors when the
+        // variable points at a database without the migrations applied.
+        const tables = await schemaCheck.query<{table_name: string}>(
+          `SELECT table_name FROM information_schema.tables
+            WHERE table_schema = current_schema()
+              AND table_name IN ('templates', 'document_blocks',
+                                 'document_block_signoffs',
+                                 'document_status_events',
+                                 'comment_blocking_events')`,
+        );
+        expect(
+          tables.rows.map((row) => row.table_name).sort(),
+          'TEST_DATABASE_URL is set but the template migrations are not applied; run DATABASE_URL="$TEST_DATABASE_URL" npm run db:migrate first',
+        ).toEqual([
+          'comment_blocking_events',
+          'document_block_signoffs',
+          'document_blocks',
+          'document_status_events',
+          'templates',
+        ]);
+      } finally {
+        await schemaCheck.end();
+      }
+
+      admin = new Client({connectionString: TEST_DATABASE_URL});
+      await admin.connect();
+
+      hocuspocus = new Hocuspocus({
+        quiet: true,
+        extensions: [
+          new Database({
+            fetch: ({documentName}) => getDocumentState(documentName),
+            store: ({documentName, state}) =>
+              updateDocumentState(documentName, state),
+          }),
+        ],
+      });
+
+      const app = createApi(hocuspocus, new HistoryRecorder());
+      server = app.listen(0);
+      await new Promise<void>((resolve, reject) => {
+        server!.once('listening', () => resolve());
+        server!.once('error', reject);
+      });
+      const address = server.address() as AddressInfo;
+      baseUrl = `http://127.0.0.1:${address.port}`;
+
+      await createBucket(BUCKET, undefined, {
+        id: 'task12-ops',
+        name: 'Task Twelve Ops',
+      });
+      await createBucket(OTHER_BUCKET, undefined, {
+        id: 'task12-ops',
+        name: 'Task Twelve Ops',
+      });
+      await publishTemplate({
+        bucket: BUCKET,
+        createdBy: 'task12-ops',
+        manifest: MANIFEST,
+        scope: 'bucket',
+      });
+    });
+
+    afterAll(async () => {
+      if (hocuspocus !== undefined) {
+        for (const live of [...hocuspocus.documents.values()]) {
+          await hocuspocus.unloadDocument(live);
+        }
+      }
+      if (server !== undefined) {
+        await new Promise<void>((resolve, reject) => {
+          server!.close((error) => (error ? reject(error) : resolve()));
+        });
+      }
+      if (admin !== undefined) {
+        if (createdDocumentIds.length > 0) {
+          await admin.query(
+            'DELETE FROM documents WHERE id = ANY($1::text[])',
+            [createdDocumentIds],
+          );
+        }
+        await admin.query(
+          'DELETE FROM templates WHERE template_id = $1 AND version = $2',
+          [TEMPLATE_ID, TEMPLATE_VERSION],
+        );
+        await deleteBucket(BUCKET).catch(() => undefined);
+        await deleteBucket(OTHER_BUCKET).catch(() => undefined);
+
+        // Zero leaked rows: the suite owns these unique names only.
+        const leakedDocuments = await admin.query<{count: number}>(
+          'SELECT count(*)::int AS count FROM documents WHERE bucket = ANY($1::text[])',
+          [[BUCKET, OTHER_BUCKET]],
+        );
+        const leakedTemplates = await admin.query<{count: number}>(
+          'SELECT count(*)::int AS count FROM templates WHERE template_id = $1',
+          [TEMPLATE_ID],
+        );
+        const leakedBuckets = await admin.query<{count: number}>(
+          'SELECT count(*)::int AS count FROM buckets WHERE name = ANY($1::text[])',
+          [[BUCKET, OTHER_BUCKET]],
+        );
+        expect(leakedDocuments.rows[0]!.count).toBe(0);
+        expect(leakedTemplates.rows[0]!.count).toBe(0);
+        expect(leakedBuckets.rows[0]!.count).toBe(0);
+        await admin.end();
+      }
+      await pool.end();
+    });
+
+    it('publishes, creates, submits, approves, and accepts with a pinned snapshot', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const reviewerToken = await tokenFor(REVIEWER.role, REVIEWER.name);
+      const documentId = await createDocument('Controlled policy lifecycle');
+
+      // The document is pinned to the exact published version and records
+      // the author from the verified token, never a request field.
+      const pinned = await admin!.query<{
+        template_id: string;
+        template_version: string;
+        created_by: string;
+        created_by_name: string;
+      }>(
+        `SELECT template_id, template_version, created_by, created_by_name
+           FROM documents
+          WHERE id = $1`,
+        [documentId],
+      );
+      expect(pinned.rows[0]).toEqual({
+        created_by: AUTHOR_ACTOR.id,
+        created_by_name: AUTHOR.name,
+        template_id: TEMPLATE_ID,
+        template_version: TEMPLATE_VERSION,
+      });
+
+      const first = await requirements(documentId, authorToken);
+      expect(first.template).toMatchObject({
+        id: TEMPLATE_ID,
+        version: TEMPLATE_VERSION,
+      });
+      expect(first.status).toBe('ready');
+      expect(first.manifestDigest).toMatch(/^[0-9a-f]{64}$/);
+      expect(first.blocks).toHaveLength(MANIFEST.blocks.length);
+
+      // Block ids and registry rows are the same instance: the registry is
+      // not a parallel, independently generated set of identifiers.
+      const registry = await admin!.query<TemplateBlockInstance & {
+        block_id: string;
+        position_key: string;
+        block_type: string;
+        ordinal: number;
+        required: boolean;
+      }>(
+        `SELECT block_id, position_key, block_type, ordinal, required
+           FROM document_blocks
+          WHERE document_id = $1
+          ORDER BY ordinal ASC, block_id ASC`,
+        [documentId],
+      );
+      expect(registry.rows.map((row) => row.position_key)).toEqual([
+        'purpose',
+        'scope',
+      ]);
+      expect(registry.rows.map((row) => row.ordinal)).toEqual([0, 1]);
+      expect(registry.rows.every((row) => row.required)).toBe(true);
+      expect(registry.rows.map((row) => row.block_id).sort()).toEqual(
+        first.blocks.map((block) => block.blockId).sort(),
+      );
+      for (const block of first.blocks) {
+        expect(block.present).toBe(true);
+        expect(block.tracked).toBe(true);
+        expect(block.digest).toMatch(/^[0-9a-f]{64}$/);
+      }
+
+      // Digests are derived from live content, not stored once: two reads
+      // agree and differ between blocks.
+      const second = await requirements(documentId, authorToken);
+      expect(second.manifestDigest).toBe(first.manifestDigest);
+      expect(
+        Object.fromEntries(
+          second.blocks.map((block) => [block.blockId, block.digest]),
+        ),
+      ).toEqual(
+        Object.fromEntries(
+          first.blocks.map((block) => [block.blockId, block.digest]),
+        ),
+      );
+      expect(blockByKey(first, 'purpose').digest).not.toBe(
+        blockByKey(first, 'scope').digest,
+      );
+
+      // A stale manifest digest cannot submit, and writes no event.
+      const staleSubmit = await submit(documentId, authorToken, 'feedface');
+      expect(staleSubmit.status).toBe(409);
+      expect(staleSubmit.body.code).toBe('DocumentChanged');
+      expect(await statusEvents(documentId)).toEqual([]);
+
+      const submitted = await submit(
+        documentId,
+        authorToken,
+        first.manifestDigest,
+      );
+      expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
+
+      // A stale block digest cannot approve, and writes no sign-off.
+      const staleApprove = await approve(
+        documentId,
+        reviewerToken,
+        blockByKey(first, 'purpose').blockId,
+        'deadbeef',
+      );
+      expect(staleApprove.status).toBe(409);
+      expect(staleApprove.body.code).toBe('BlockChanged');
+      expect(await signoffCount(documentId)).toBe(0);
+
+      const purpose = blockByKey(first, 'purpose');
+      const scope = blockByKey(first, 'scope');
+      for (const block of [purpose, scope]) {
+        const result = await approve(
+          documentId,
+          reviewerToken,
+          block.blockId,
+          block.digest,
+        );
+        expect(result.status, JSON.stringify(result.body)).toBe(200);
+      }
+      expect(await signoffCount(documentId)).toBe(2);
+
+      // A stale manifest digest cannot accept, and writes no event.
+      const staleAccept = await accept(documentId, reviewerToken, 'cafebabe');
+      expect(staleAccept.status).toBe(409);
+      expect(staleAccept.body.code).toBe('DocumentChanged');
+      expect((await statusEvents(documentId)).map((row) => row.event)).toEqual(
+        ['submit'],
+      );
+
+      const accepted = await accept(
+        documentId,
+        reviewerToken,
+        first.manifestDigest,
+      );
+      expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+      const snapshot = accepted.body.snapshot as {
+        template: {id: string; version: string};
+        manifestDigest: string;
+        blocks: Array<{
+          blockId: string;
+          type: string;
+          required: boolean;
+          digest: string;
+        }>;
+        signoffs: Array<{
+          blockId: string;
+          decision: string;
+          reviewerId: string;
+          contentDigest: string;
+        }>;
+        blockingThreadIds: string[];
+        checks: unknown[];
+        acceptedAt: string;
+      };
+      expect(snapshot.template).toEqual({
+        id: TEMPLATE_ID,
+        version: TEMPLATE_VERSION,
+      });
+      expect(snapshot.manifestDigest).toBe(first.manifestDigest);
+      expect(snapshot.blocks).toHaveLength(first.blocks.length);
+      expect(snapshot.blocks.map((block) => block.blockId)).toEqual(
+        first.blocks.map((block) => block.blockId),
+      );
+      for (const block of snapshot.blocks) {
+        const projected = first.blocks.find(
+          (candidate) => candidate.blockId === block.blockId,
+        )!;
+        expect(block).toMatchObject({
+          digest: projected.digest,
+          required: projected.required,
+          type: projected.blockType,
+        });
+      }
+      expect(snapshot.signoffs).toHaveLength(2);
+      expect(
+        Object.fromEntries(
+          snapshot.signoffs.map((signoff) => [
+            signoff.blockId,
+            {
+              contentDigest: signoff.contentDigest,
+              decision: signoff.decision,
+              reviewerId: signoff.reviewerId,
+            },
+          ]),
+        ),
+      ).toEqual(
+        Object.fromEntries(
+          first.blocks.map((block) => [
+            block.blockId,
+            {
+              contentDigest: block.digest,
+              decision: 'approved',
+              reviewerId: REVIEWER_ACTOR.id,
+            },
+          ]),
+        ),
+      );
+      expect(snapshot.blockingThreadIds).toEqual([]);
+      expect(snapshot.checks).toEqual([]);
+      expect(Number.isNaN(Date.parse(snapshot.acceptedAt))).toBe(false);
+
+      const after = await requirements(documentId, authorToken);
+      expect(after.status).toBe('accepted');
+      expect(after.summary).toMatchObject({
+        requiredApproved: 2,
+        requiredMet: 2,
+        requiredTotal: 2,
+        submissionMet: true,
+      });
+      expect((await statusEvents(documentId)).map((row) => row.event)).toEqual(
+        ['submit', 'accept'],
+      );
+    });
+
+    it('returns 404 when a template is used from another bucket', async () => {
+      const otherToken = await tokenFor(AUTHOR.role, AUTHOR.name, OTHER_BUCKET);
+
+      const create = await request(
+        `/api/buckets/${OTHER_BUCKET}/documents`,
+        {
+          body: {
+            templateId: TEMPLATE_ID,
+            templateVersion: TEMPLATE_VERSION,
+            title: 'Cross bucket attempt',
+          },
+          method: 'POST',
+          token: otherToken,
+        },
+      );
+      expect(create.status).toBe(404);
+      expect(create.body.code).toBe('TemplateNotFound');
+
+      // No document row leaked into the other bucket.
+      const leaked = await admin!.query<{count: number}>(
+        'SELECT count(*)::int AS count FROM documents WHERE bucket = $1',
+        [OTHER_BUCKET],
+      );
+      expect(leaked.rows[0]!.count).toBe(0);
+
+      const foreignRead = await request(
+        `/api/templates/${TEMPLATE_ID}/versions/${TEMPLATE_VERSION}`,
+        {token: otherToken},
+      );
+      expect(foreignRead.status).toBe(404);
+      expect(foreignRead.body.code).toBe('TemplateNotFound');
+
+      const ownerRead = await request(
+        `/api/templates/${TEMPLATE_ID}/versions/${TEMPLATE_VERSION}`,
+        {token: await tokenFor(AUTHOR.role, AUTHOR.name)},
+      );
+      expect(ownerRead.status).toBe(200);
+      expect(ownerRead.body.manifest.blocks).toHaveLength(
+        MANIFEST.blocks.length,
+      );
+    });
+
+    it('rejects author self-approval and self-acceptance with 403', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createDocument('Self approval attempt');
+      const projection = await requirements(documentId, authorToken);
+      const submitted = await submit(
+        documentId,
+        authorToken,
+        projection.manifestDigest,
+      );
+      expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
+
+      const purpose = blockByKey(projection, 'purpose');
+      const selfApprove = await approve(
+        documentId,
+        authorToken,
+        purpose.blockId,
+        purpose.digest,
+      );
+      expect(selfApprove.status).toBe(403);
+      expect(selfApprove.body.code).toBe('SelfApproval');
+      expect(await signoffCount(documentId)).toBe(0);
+
+      const selfAccept = await accept(
+        documentId,
+        authorToken,
+        projection.manifestDigest,
+      );
+      expect(selfAccept.status).toBe(403);
+      expect(selfAccept.body.code).toBe('SelfApproval');
+      expect((await statusEvents(documentId)).map((row) => row.event)).toEqual(
+        ['submit'],
+      );
+
+      // The projection also withholds the actions for the author.
+      const forAuthor = await requirements(documentId, authorToken);
+      expect(forAuthor.allowedActions).not.toContain('accept');
+      for (const block of forAuthor.blocks) {
+        expect(block.allowedActions).not.toContain('approve');
+      }
+    });
+
+    it('reopens on a blocking comment after acceptance and stays reopened after resolution', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const reviewerToken = await tokenFor(REVIEWER.role, REVIEWER.name);
+      const documentId = await createDocument('Blocking comment reopen');
+      const projection = await requirements(documentId, authorToken);
+      expect(
+        (await submit(documentId, authorToken, projection.manifestDigest))
+          .status,
+      ).toBe(200);
+      await approveAllRequired(documentId, projection, reviewerToken);
+      const accepted = await accept(
+        documentId,
+        reviewerToken,
+        projection.manifestDigest,
+      );
+      expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+      expect((await requirements(documentId, authorToken)).status).toBe(
+        'accepted',
+      );
+
+      const thread = await request(`/api/documents/${documentId}/comments`, {
+        body: {
+          body: 'This needs legal review before acceptance.',
+          quote: 'This policy covers',
+        },
+        method: 'POST',
+        token: reviewerToken,
+      });
+      expect(thread.status, JSON.stringify(thread.body)).toBe(201);
+      const threadId = String(thread.body.thread.id);
+
+      // Marking the thread blocking is itself a review assertion that the
+      // accepted document is no longer approved.
+      const blocking = await request(
+        `/api/documents/${documentId}/comments/${threadId}/blocking`,
+        {
+          body: {blocking: true, reason: 'Legal review required'},
+          method: 'POST',
+          token: reviewerToken,
+        },
+      );
+      expect(blocking.status, JSON.stringify(blocking.body)).toBe(200);
+      expect(blocking.body.thread.blocking).toBe(true);
+
+      const reopenedEvents = await statusEvents(documentId);
+      expect(reopenedEvents.map((row) => row.event)).toEqual([
+        'submit',
+        'accept',
+        'reopen',
+      ]);
+      expect(reopenedEvents[2]).toMatchObject({
+        actor_id: REVIEWER_ACTOR.id,
+        reason: 'Legal review required',
+      });
+      const reopened = await requirements(documentId, authorToken);
+      expect(reopened.status).toBe('reopened');
+      expect(reopened.summary.blockingComments).toBe(1);
+
+      // Resolving clears the blocker but cannot restore acceptance.
+      const resolved = await request(
+        `/api/documents/${documentId}/comments/${threadId}`,
+        {
+          body: {resolved: true},
+          method: 'PATCH',
+          token: reviewerToken,
+        },
+      );
+      expect(resolved.status, JSON.stringify(resolved.body)).toBe(200);
+      expect(resolved.body.thread).toMatchObject({
+        blocking: false,
+        resolved: true,
+      });
+      expect((await statusEvents(documentId)).map((row) => row.event)).toEqual(
+        ['submit', 'accept', 'reopen'],
+      );
+      const afterResolve = await requirements(documentId, authorToken);
+      expect(afterResolve.status).toBe('reopened');
+      expect(afterResolve.summary.blockingComments).toBe(0);
+      expect(afterResolve.allowedActions).not.toContain('accept');
+
+      // Accept without a fresh submit is not a legal transition.
+      const prematureAccept = await accept(
+        documentId,
+        reviewerToken,
+        afterResolve.manifestDigest,
+      );
+      expect(prematureAccept.status).toBe(409);
+      expect(prematureAccept.body.code).toBe('NotSubmitted');
+      expect((await statusEvents(documentId)).map((row) => row.event)).toEqual(
+        ['submit', 'accept', 'reopen'],
+      );
+
+      // A new submit + accept is the only path forward.
+      const resubmitted = await submit(
+        documentId,
+        authorToken,
+        afterResolve.manifestDigest,
+      );
+      expect(resubmitted.status, JSON.stringify(resubmitted.body)).toBe(200);
+      const reaccepted = await accept(
+        documentId,
+        reviewerToken,
+        afterResolve.manifestDigest,
+      );
+      expect(reaccepted.status, JSON.stringify(reaccepted.body)).toBe(200);
+      expect((await statusEvents(documentId)).map((row) => row.event)).toEqual(
+        ['submit', 'accept', 'reopen', 'submit', 'accept'],
+      );
+      expect((await requirements(documentId, authorToken)).status).toBe(
+        'accepted',
+      );
+    });
+
+    it('serializes concurrent decisions to exactly one current sign-off', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const reviewerToken = await tokenFor(REVIEWER.role, REVIEWER.name);
+      const secondToken = await tokenFor(
+        SECOND_REVIEWER.role,
+        SECOND_REVIEWER.name,
+      );
+
+      // Two independent reviewers approve the same block concurrently.
+      const documentId = await createDocument('Concurrent approvals');
+      const projection = await requirements(documentId, authorToken);
+      expect(
+        (await submit(documentId, authorToken, projection.manifestDigest))
+          .status,
+      ).toBe(200);
+      const purpose = blockByKey(projection, 'purpose');
+      const [firstApproval, secondApproval] = await Promise.all([
+        approve(documentId, reviewerToken, purpose.blockId, purpose.digest),
+        approve(documentId, secondToken, purpose.blockId, purpose.digest),
+      ]);
+      expect(firstApproval.status, JSON.stringify(firstApproval.body)).toBe(200);
+      expect(secondApproval.status, JSON.stringify(secondApproval.body)).toBe(
+        200,
+      );
+
+      const signoffs = await admin!.query<{
+        id: string;
+        reviewer_id: string;
+        decision: string;
+        content_digest: string;
+      }>(
+        `SELECT id, reviewer_id, decision, content_digest
+           FROM document_block_signoffs
+          WHERE document_id = $1 AND block_id = $2
+          ORDER BY created_at ASC, id ASC`,
+        [documentId, purpose.blockId],
+      );
+      expect(signoffs.rows).toHaveLength(2);
+      expect(signoffs.rows.map((row) => row.reviewer_id).sort()).toEqual(
+        [REVIEWER_ACTOR.id, SECOND_REVIEWER_ACTOR.id].sort(),
+      );
+      const afterApprovals = await requirements(documentId, authorToken);
+      expect(blockByKey(afterApprovals, 'purpose').status).toBe('approved');
+      expect(afterApprovals.summary.requiredApproved).toBe(1);
+
+      // An approval racing a change request keeps append-only history, but
+      // the projection reads exactly the latest (created_at, id) decision.
+      const conflictId = await createDocument('Concurrent conflict');
+      const conflictProjection = await requirements(conflictId, authorToken);
+      expect(
+        (
+          await submit(
+            conflictId,
+            authorToken,
+            conflictProjection.manifestDigest,
+          )
+        ).status,
+      ).toBe(200);
+      const conflictPurpose = blockByKey(conflictProjection, 'purpose');
+      const [approved, changesRequested] = await Promise.all([
+        approve(
+          conflictId,
+          reviewerToken,
+          conflictPurpose.blockId,
+          conflictPurpose.digest,
+        ),
+        approve(
+          conflictId,
+          secondToken,
+          conflictPurpose.blockId,
+          conflictPurpose.digest,
+          'changes_requested',
+        ),
+      ]);
+      expect(approved.status, JSON.stringify(approved.body)).toBe(200);
+      expect(changesRequested.status, JSON.stringify(changesRequested.body)).toBe(
+        200,
+      );
+
+      const conflictRows = await admin!.query<{
+        id: string;
+        decision: string;
+      }>(
+        `SELECT id, decision
+           FROM document_block_signoffs
+          WHERE document_id = $1 AND block_id = $2
+          ORDER BY created_at ASC, id ASC`,
+        [conflictId, conflictPurpose.blockId],
+      );
+      expect(conflictRows.rows).toHaveLength(2);
+      const current = conflictRows.rows.at(-1)!;
+      const conflictRequirements = await requirements(conflictId, authorToken);
+      expect(blockByKey(conflictRequirements, 'purpose').status).toBe(
+        current.decision === 'approved' ? 'approved' : 'changes_requested',
+      );
+      expect(conflictRequirements.summary.requiredApproved).toBe(
+        current.decision === 'approved' ? 1 : 0,
+      );
+    });
+
+    it('serializes accept against a committed blocking comment and writes no accept event', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const reviewerToken = await tokenFor(REVIEWER.role, REVIEWER.name);
+      const documentId = await createDocument('Accept blocking race');
+      const projection = await requirements(documentId, authorToken);
+      expect(
+        (await submit(documentId, authorToken, projection.manifestDigest))
+          .status,
+      ).toBe(200);
+      await approveAllRequired(documentId, projection, reviewerToken);
+
+      const thread = await request(`/api/documents/${documentId}/comments`, {
+        body: {body: 'Race blocker', quote: 'Race'},
+        method: 'POST',
+        token: reviewerToken,
+      });
+      expect(thread.status, JSON.stringify(thread.body)).toBe(201);
+      const threadId = String(thread.body.thread.id);
+
+      const blocker = new Client({connectionString: TEST_DATABASE_URL});
+      await blocker.connect();
+      let committed = false;
+      try {
+        await blocker.query('BEGIN');
+        await blocker.query(
+          'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
+          [documentId],
+        );
+        await blocker.query(
+          `UPDATE comment_threads
+              SET blocking = true,
+                  blocking_marked_by = $3,
+                  blocking_marked_at = now(),
+                  updated_at = now()
+            WHERE document_id = $1 AND id = $2`,
+          [documentId, threadId, REVIEWER_ACTOR.id],
+        );
+        await blocker.query(
+          `INSERT INTO comment_blocking_events
+             (id, document_id, thread_id, blocking, actor_id, actor_name, reason)
+           VALUES ($1, $2, $3, true, $4, $5, 'Race blocker')`,
+          [
+            randomUUID(),
+            documentId,
+            threadId,
+            REVIEWER_ACTOR.id,
+            REVIEWER_ACTOR.name,
+          ],
+        );
+
+        let acceptOutcome: ApiResult | null = null;
+        const accepting = accept(
+          documentId,
+          reviewerToken,
+          projection.manifestDigest,
+        ).then((result) => {
+          acceptOutcome = result;
+        });
+
+        // Accept is queued behind the document row lock, not racing past it.
+        await waitForLockWaiter();
+        expect(acceptOutcome).toBeNull();
+
+        await blocker.query('COMMIT');
+        committed = true;
+        await accepting;
+
+        expect(acceptOutcome).toMatchObject({
+          body: {code: 'NotSubmitted'},
+          status: 409,
+        });
+      } finally {
+        if (!committed) {
+          await blocker.query('ROLLBACK');
+        }
+        await blocker.end();
+      }
+
+      expect((await statusEvents(documentId)).map((row) => row.event)).toEqual(
+        ['submit'],
+      );
+    });
+  },
+);
+
+describe.skipIf(!TEST_DATABASE_URL)(
+  'template migrations (real Postgres)',
+  () => {
+    const schema = `task12_migrations_${randomUUID().replaceAll('-', '_')}`;
+
+    beforeAll(async () => {
+      migrationAdmin = new Client({connectionString: TEST_DATABASE_URL});
+      await migrationAdmin.connect();
+      await migrationAdmin.query(`CREATE SCHEMA "${schema}"`);
+    });
+
+    afterAll(async () => {
+      if (migrationAdmin !== undefined) {
+        await migrationAdmin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+        await migrationAdmin.end();
+      }
+    });
+
+    it('applies nine migrations, reruns idempotently, and rolls 0009 back and forward', async () => {
+      const options = {
+        connectionString: TEST_DATABASE_URL,
+        migrationsDir: MIGRATIONS_DIR,
+        schema,
+      };
+
+      const firstRun = await runMigrations(options);
+      expect(firstRun.applied).toHaveLength(9);
+      expect(firstRun.applied).toContain('0009_comment_blocking_events.sql');
+      expect(firstRun.alreadyApplied).toEqual([]);
+
+      const status = await getMigrationStatus(options);
+      expect(status.pending).toEqual([]);
+      expect(status.drifted).toEqual([]);
+      expect(status.applied).toHaveLength(9);
+
+      // A second run is a no-op: every file is already recorded.
+      const secondRun = await runMigrations(options);
+      expect(secondRun.applied).toEqual([]);
+      expect(secondRun.alreadyApplied).toHaveLength(9);
+
+      await migrationAdmin!.query(`SET search_path TO "${schema}"`);
+      const tableBefore = await migrationAdmin!.query<{exists: boolean}>(
+        `SELECT to_regclass('comment_blocking_events') IS NOT NULL AS exists`,
+      );
+      expect(tableBefore.rows[0]!.exists).toBe(true);
+      const indexBefore = await migrationAdmin!.query<{indexname: string}>(
+        `SELECT indexname FROM pg_indexes
+          WHERE schemaname = current_schema()
+            AND tablename = 'comment_blocking_events'`,
+      );
+      expect(indexBefore.rows.map((row) => row.indexname)).toContain(
+        'comment_blocking_events_thread_idx',
+      );
+
+      const rolledBack = await rollbackMigration(9, options);
+      expect(rolledBack.reverted).toEqual([
+        '0009_comment_blocking_events.sql',
+      ]);
+      const tableAfter = await migrationAdmin!.query<{exists: boolean}>(
+        `SELECT to_regclass('comment_blocking_events') IS NOT NULL AS exists`,
+      );
+      expect(tableAfter.rows[0]!.exists).toBe(false);
+      const pendingAfterRollback = await getMigrationStatus(options);
+      expect(pendingAfterRollback.pending).toEqual([
+        '0009_comment_blocking_events.sql',
+      ]);
+
+      const reapplied = await runMigrations(options);
+      expect(reapplied.applied).toEqual([
+        '0009_comment_blocking_events.sql',
+      ]);
+      const tableRestored = await migrationAdmin!.query<{exists: boolean}>(
+        `SELECT to_regclass('comment_blocking_events') IS NOT NULL AS exists`,
+      );
+      expect(tableRestored.rows[0]!.exists).toBe(true);
+    });
+  },
+);
