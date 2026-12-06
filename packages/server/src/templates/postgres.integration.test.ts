@@ -66,6 +66,7 @@ const BUCKET = `task12-${SUFFIX}`;
 const OTHER_BUCKET = `task12-other-${SUFFIX}`;
 const MOVE_BUCKET = `task12-move-${SUFFIX}`;
 const TEMPLATE_ID = `task12-policy-${SUFFIX}`;
+const SCHEMA2_TEMPLATE_ID = `task12-sections-${SUFFIX}`;
 const TEMPLATE_VERSION = '1.0.0';
 
 const AUTHOR = {name: 'Task Twelve Author', role: 'owner' as DocumentRole};
@@ -115,6 +116,73 @@ const MANIFEST: TemplateManifest = {
   ],
   checks: [],
 };
+
+// Raw schema-2 fixture: ACL capabilities use the authoring vocabulary
+// (`edit`); `parseTemplateManifest` normalizes them to `write`.
+const SCHEMA2_MANIFEST: TemplateManifest = {
+  schema: 2,
+  id: SCHEMA2_TEMPLATE_ID,
+  version: TEMPLATE_VERSION,
+  defaultLocale: 'en',
+  label: {en: 'Task twelve sectioned policy'},
+  workflow: {id: 'flowdoc/single-review', version: 1},
+  sections: [
+    {
+      key: 'finance',
+      label: {en: 'Finance'},
+      instructions: {en: 'Budget, assumptions, and financial risks.'},
+      lockOverrideRoles: ['finance-reviewer'],
+    },
+    {
+      key: 'legal',
+      label: {en: 'Legal'},
+      instructions: {en: 'Jurisdiction, obligations, and approvals.'},
+    },
+  ],
+  acl: {
+    'finance-reviewer': {
+      label: {en: 'Finance reviewer'},
+      sections: {finance: ['edit']},
+    },
+    'legal-person': {
+      label: {en: 'Legal counsel'},
+      sections: {legal: ['edit']},
+    },
+  },
+  blocks: [
+    {
+      key: 'budget',
+      section: 'finance',
+      type: 'table',
+      required: true,
+      readonly: true,
+      label: {en: 'Budget'},
+      instructions: {en: 'One row per cost centre.'},
+      table: {
+        columns: ['Cost centre', 'Amount'],
+        initialRows: [['Platform', '120000']],
+      },
+    },
+    {
+      key: 'assumptions',
+      section: 'finance',
+      type: 'paragraph',
+      required: false,
+      label: {en: 'Assumptions'},
+      initialText: {en: 'Modeling notes'},
+    },
+    {
+      key: 'jurisdiction',
+      section: 'legal',
+      type: 'paragraph',
+      required: true,
+      label: {en: 'Jurisdiction'},
+      instructions: {en: 'State the governing law.'},
+      initialText: {en: 'Governing law'},
+    },
+  ],
+  checks: [],
+} as unknown as TemplateManifest;
 
 type ApiResult = {status: number; body: any};
 
@@ -400,6 +468,12 @@ describe.skipIf(!TEST_DATABASE_URL)(
         manifest: MANIFEST,
         scope: 'bucket',
       });
+      await publishTemplate({
+        bucket: BUCKET,
+        createdBy: 'task12-ops',
+        manifest: SCHEMA2_MANIFEST,
+        scope: 'bucket',
+      });
     });
 
     afterAll(async () => {
@@ -424,6 +498,10 @@ describe.skipIf(!TEST_DATABASE_URL)(
           'DELETE FROM templates WHERE template_id = $1 AND version = $2',
           [TEMPLATE_ID, TEMPLATE_VERSION],
         );
+        await admin.query(
+          'DELETE FROM templates WHERE template_id = $1 AND version = $2',
+          [SCHEMA2_TEMPLATE_ID, TEMPLATE_VERSION],
+        );
         await deleteBucket(BUCKET).catch(() => undefined);
         await deleteBucket(OTHER_BUCKET).catch(() => undefined);
         await deleteBucket(MOVE_BUCKET).catch(() => undefined);
@@ -434,8 +512,8 @@ describe.skipIf(!TEST_DATABASE_URL)(
           [[BUCKET, OTHER_BUCKET, MOVE_BUCKET]],
         );
         const leakedTemplates = await admin.query<{count: number}>(
-          'SELECT count(*)::int AS count FROM templates WHERE template_id = $1',
-          [TEMPLATE_ID],
+          'SELECT count(*)::int AS count FROM templates WHERE template_id = ANY($1::text[])',
+          [[TEMPLATE_ID, SCHEMA2_TEMPLATE_ID]],
         );
         const leakedBuckets = await admin.query<{count: number}>(
           'SELECT count(*)::int AS count FROM buckets WHERE name = ANY($1::text[])',
@@ -461,8 +539,14 @@ describe.skipIf(!TEST_DATABASE_URL)(
         template_version: string;
         created_by: string;
         created_by_name: string;
+        template_schema_version: number | null;
+        workflow_id: string | null;
+        workflow_version: number | null;
+        digest_version: number;
       }>(
-        `SELECT template_id, template_version, created_by, created_by_name
+        `SELECT template_id, template_version, created_by, created_by_name,
+                template_schema_version, workflow_id, workflow_version,
+                digest_version
            FROM documents
           WHERE id = $1`,
         [documentId],
@@ -470,8 +554,12 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(pinned.rows[0]).toEqual({
         created_by: AUTHOR_ACTOR.id,
         created_by_name: AUTHOR.name,
+        digest_version: 1,
         template_id: TEMPLATE_ID,
+        template_schema_version: 1,
         template_version: TEMPLATE_VERSION,
+        workflow_id: null,
+        workflow_version: null,
       });
 
       const first = await requirements(documentId, authorToken);
@@ -658,6 +746,114 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect((await statusEvents(documentId)).map((row) => row.event)).toEqual(
         ['submit', 'accept'],
       );
+    });
+
+    it('persists schema-2 sections, workflow stamps, and initial lock state', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const created = await request(`/api/buckets/${BUCKET}/documents`, {
+        body: {
+          templateId: SCHEMA2_TEMPLATE_ID,
+          templateVersion: TEMPLATE_VERSION,
+          title: 'Sectioned policy',
+        },
+        method: 'POST',
+        token: authorToken,
+      });
+      expect(created.status, JSON.stringify(created.body)).toBe(201);
+      const documentId = String(created.body.id);
+      createdDocumentIds.push(documentId);
+
+      const document = await admin!.query<{
+        template_id: string;
+        template_schema_version: number | null;
+        workflow_id: string | null;
+        workflow_version: number | null;
+        digest_version: number;
+      }>(
+        `SELECT template_id, template_schema_version, workflow_id,
+                workflow_version, digest_version
+           FROM documents
+          WHERE id = $1`,
+        [documentId],
+      );
+      expect(document.rows[0]).toEqual({
+        digest_version: 2,
+        template_id: SCHEMA2_TEMPLATE_ID,
+        template_schema_version: 2,
+        workflow_id: 'flowdoc/single-review',
+        workflow_version: 1,
+      });
+
+      const sections = await admin!.query<{
+        section_key: string;
+        ordinal: number;
+        label: unknown;
+        instructions: unknown;
+        lock_override_roles: unknown;
+      }>(
+        `SELECT section_key, ordinal, label, instructions, lock_override_roles
+           FROM document_sections
+          WHERE document_id = $1
+          ORDER BY ordinal ASC`,
+        [documentId],
+      );
+      expect(sections.rows).toEqual([
+        {
+          instructions: {en: 'Budget, assumptions, and financial risks.'},
+          label: {en: 'Finance'},
+          lock_override_roles: ['finance-reviewer'],
+          ordinal: 0,
+          section_key: 'finance',
+        },
+        {
+          instructions: {en: 'Jurisdiction, obligations, and approvals.'},
+          label: {en: 'Legal'},
+          lock_override_roles: null,
+          ordinal: 1,
+          section_key: 'legal',
+        },
+      ]);
+
+      const blocks = await admin!.query<{
+        position_key: string;
+        section_key: string | null;
+        ordinal: number;
+        readonly: boolean;
+        locked: boolean;
+      }>(
+        `SELECT position_key, section_key, ordinal, readonly, locked
+           FROM document_blocks
+          WHERE document_id = $1
+          ORDER BY position_key ASC`,
+        [documentId],
+      );
+      expect(blocks.rows).toEqual([
+        {
+          locked: false,
+          ordinal: 1,
+          position_key: 'assumptions',
+          readonly: false,
+          section_key: 'finance',
+        },
+        {
+          locked: true,
+          ordinal: 0,
+          position_key: 'budget',
+          readonly: true,
+          section_key: 'finance',
+        },
+        {
+          locked: false,
+          ordinal: 0,
+          position_key: 'jurisdiction',
+          readonly: false,
+          section_key: 'legal',
+        },
+      ]);
+
+      // The seeded rows are the ones the live build produced: three blocks
+      // across two sections, with the readonly table already locked.
+      expect(blocks.rows).toHaveLength(3);
     });
 
     it('restores a deleted required block at the registry position with the same id', async () => {
@@ -1123,7 +1319,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
         `SELECT id, decision
            FROM document_block_signoffs
           WHERE document_id = $1 AND block_id = $2
-          ORDER BY created_at ASC, id ASC`,
+          ORDER BY seq ASC`,
         [conflictId, conflictPurpose.blockId],
       );
       expect(conflictRows.rows).toHaveLength(2);
@@ -1240,7 +1436,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
       }
     });
 
-    it('applies ten migrations, reruns idempotently, and rolls 0010 and 0009 back and forward', async () => {
+    it('applies eleven migrations, reruns idempotently, and rolls 0011–0009 back and forward', async () => {
       const options = {
         connectionString: TEST_DATABASE_URL,
         migrationsDir: MIGRATIONS_DIR,
@@ -1248,20 +1444,21 @@ describe.skipIf(!TEST_DATABASE_URL)(
       };
 
       const firstRun = await runMigrations(options);
-      expect(firstRun.applied).toHaveLength(10);
+      expect(firstRun.applied).toHaveLength(11);
       expect(firstRun.applied).toContain('0009_comment_blocking_events.sql');
       expect(firstRun.applied).toContain('0010_lifecycle_sequences.sql');
+      expect(firstRun.applied).toContain('0011_template_sections.sql');
       expect(firstRun.alreadyApplied).toEqual([]);
 
       const status = await getMigrationStatus(options);
       expect(status.pending).toEqual([]);
       expect(status.drifted).toEqual([]);
-      expect(status.applied).toHaveLength(10);
+      expect(status.applied).toHaveLength(11);
 
       // A second run is a no-op: every file is already recorded.
       const secondRun = await runMigrations(options);
       expect(secondRun.applied).toEqual([]);
-      expect(secondRun.alreadyApplied).toHaveLength(10);
+      expect(secondRun.alreadyApplied).toHaveLength(11);
 
       await migrationAdmin!.query(`SET search_path TO "${schema}"`);
       const tableBefore = await migrationAdmin!.query<{exists: boolean}>(
@@ -1279,8 +1476,24 @@ describe.skipIf(!TEST_DATABASE_URL)(
 
       const rolledBack = await rollbackMigration(10, options);
       expect(rolledBack.reverted).toEqual([
+        '0011_template_sections.sql',
         '0010_lifecycle_sequences.sql',
       ]);
+      const sectionsAfterRollback = await migrationAdmin!.query<{exists: boolean}>(
+        `SELECT to_regclass('document_sections') IS NOT NULL AS exists`,
+      );
+      expect(sectionsAfterRollback.rows[0]!.exists).toBe(false);
+      const schemaColumnAfterRollback = await migrationAdmin!.query<{
+        exists: boolean;
+      }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = 'documents'
+              AND column_name = 'template_schema_version'
+         ) AS exists`,
+      );
+      expect(schemaColumnAfterRollback.rows[0]!.exists).toBe(false);
       const seqAfterRollback = await migrationAdmin!.query<{exists: boolean}>(
         `SELECT EXISTS (
            SELECT 1 FROM information_schema.columns
@@ -1302,17 +1515,23 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(pendingAfterRollback.pending).toEqual([
         '0009_comment_blocking_events.sql',
         '0010_lifecycle_sequences.sql',
+        '0011_template_sections.sql',
       ]);
 
       const reapplied = await runMigrations(options);
       expect(reapplied.applied).toEqual([
         '0009_comment_blocking_events.sql',
         '0010_lifecycle_sequences.sql',
+        '0011_template_sections.sql',
       ]);
       const tableRestored = await migrationAdmin!.query<{exists: boolean}>(
         `SELECT to_regclass('comment_blocking_events') IS NOT NULL AS exists`,
       );
       expect(tableRestored.rows[0]!.exists).toBe(true);
+      const sectionsRestored = await migrationAdmin!.query<{exists: boolean}>(
+        `SELECT to_regclass('document_sections') IS NOT NULL AS exists`,
+      );
+      expect(sectionsRestored.rows[0]!.exists).toBe(true);
     });
   },
 );

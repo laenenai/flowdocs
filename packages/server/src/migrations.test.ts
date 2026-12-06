@@ -65,16 +65,17 @@ describeDb('migration runner', () => {
         '0008_document_workflow.sql',
         '0009_comment_blocking_events.sql',
         '0010_lifecycle_sequences.sql',
+        '0011_template_sections.sql',
       ]);
 
       const status = await getMigrationStatus(options(harness));
       expect(status.pending).toEqual([]);
       expect(status.drifted).toEqual([]);
-      expect(status.applied).toHaveLength(10);
+      expect(status.applied).toHaveLength(11);
 
       const second = await runMigrations(options(harness));
       expect(second.applied).toEqual([]);
-      expect(second.alreadyApplied).toHaveLength(10);
+      expect(second.alreadyApplied).toHaveLength(11);
     } finally {
       await dropSchema(harness);
     }
@@ -119,9 +120,10 @@ describeDb('migration runner', () => {
         '0008_document_workflow.sql',
         '0009_comment_blocking_events.sql',
         '0010_lifecycle_sequences.sql',
+        '0011_template_sections.sql',
       ]);
       const status = await getMigrationStatus(options(harness));
-      expect(status.applied).toHaveLength(10);
+      expect(status.applied).toHaveLength(11);
     } finally {
       await dropSchema(harness);
     }
@@ -179,6 +181,7 @@ describeDb('migration runner', () => {
       await runMigrations(options(harness));
       const result = await rollbackMigration(2, options(harness));
       expect(result.reverted).toEqual([
+        '0011_template_sections.sql',
         '0010_lifecycle_sequences.sql',
         '0009_comment_blocking_events.sql',
         '0008_document_workflow.sql',
@@ -200,6 +203,7 @@ describeDb('migration runner', () => {
         '0008_document_workflow.sql',
         '0009_comment_blocking_events.sql',
         '0010_lifecycle_sequences.sql',
+        '0011_template_sections.sql',
       ]);
     } finally {
       await dropSchema(harness);
@@ -219,6 +223,7 @@ describeDb('migration runner', () => {
         expect.arrayContaining([
           'templates', 'document_blocks', 'document_block_signoffs',
           'document_status_events', 'comment_blocking_events',
+          'document_sections', 'document_block_lock_events',
         ]),
       );
       const cols = await harness.client.query(
@@ -325,6 +330,53 @@ describe('lifecycle sequences migration', () => {
     expect(down).toContain('DROP COLUMN IF EXISTS acceptance_invalidated_at');
     expect(down).toContain('ON DELETE CASCADE');
     expect(down).toContain('document_status_events_latest_idx');
+  });
+});
+
+describe('template sections migration', () => {
+  const up = readFileSync(
+    path.join(MIGRATIONS_DIR, '0011_template_sections.sql'),
+    'utf8',
+  );
+  const down = readFileSync(
+    path.join(MIGRATIONS_DIR, '0011_template_sections.down.sql'),
+    'utf8',
+  );
+
+  it('adds schema-2 document, event, sign-off, section, and lock columns', () => {
+    expect(up).toContain('template_schema_version');
+    expect(up).toContain('workflow_id');
+    expect(up).toContain('workflow_version');
+    expect(up).toContain('digest_version');
+    expect(up).toContain('guard_results');
+    expect(up).toContain('decision_context');
+    expect(up).toContain('review_unit');
+    expect(up).toContain('CREATE TABLE IF NOT EXISTS document_sections');
+    expect(up).toContain('lock_override_roles');
+    expect(up).toContain('ADD COLUMN IF NOT EXISTS section_key');
+    expect(up).toContain('ADD COLUMN IF NOT EXISTS readonly');
+    expect(up).toContain('ADD COLUMN IF NOT EXISTS locked');
+    expect(up).toContain(
+      'CREATE TABLE IF NOT EXISTS document_block_lock_events',
+    );
+    expect(up).toContain('document_blocks_section_idx');
+    expect(up).toContain('document_block_lock_events_seq_idx');
+  });
+
+  it('drops every added object idempotently on rollback', () => {
+    expect(down).toContain('DROP TABLE IF EXISTS document_block_lock_events');
+    expect(down).toContain('DROP TABLE IF EXISTS document_sections');
+    expect(down).toContain('DROP INDEX IF EXISTS document_blocks_section_idx');
+    expect(down).toContain(
+      'DROP INDEX IF EXISTS document_block_lock_events_seq_idx',
+    );
+    expect(down).toContain('DROP COLUMN IF EXISTS template_schema_version');
+    expect(down).toContain('DROP COLUMN IF EXISTS digest_version');
+    expect(down).toContain('DROP COLUMN IF EXISTS from_state');
+    expect(down).toContain('DROP COLUMN IF EXISTS review_unit');
+    expect(down).toContain('DROP COLUMN IF EXISTS section_key');
+    expect(down).toContain('DROP COLUMN IF EXISTS readonly');
+    expect(down).toContain('DROP COLUMN IF EXISTS locked');
   });
 });
 

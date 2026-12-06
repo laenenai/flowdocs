@@ -140,6 +140,70 @@ const MANIFEST: TemplateManifest = {
   checks: [],
 };
 
+// Raw schema-2 fixture: ACL capabilities use the authoring vocabulary
+// (`edit`); `parseTemplateManifest` normalizes them to `write`.
+const SCHEMA2_MANIFEST: TemplateManifest = {
+  schema: 2,
+  id: 'controlled-policy',
+  version: '2.0.0',
+  defaultLocale: 'en',
+  label: {en: 'Controlled policy'},
+  workflow: {id: 'flowdoc/single-review', version: 1},
+  sections: [
+    {
+      key: 'finance',
+      label: {en: 'Finance'},
+      instructions: {en: 'Budget, assumptions, and financial risks.'},
+      lockOverrideRoles: ['finance-reviewer'],
+    },
+    {
+      key: 'legal',
+      label: {en: 'Legal'},
+      instructions: {en: 'Jurisdiction, obligations, and approvals.'},
+    },
+  ],
+  acl: {
+    'finance-reviewer': {
+      label: {en: 'Finance reviewer'},
+      sections: {finance: ['edit']},
+    },
+    'legal-person': {
+      label: {en: 'Legal counsel'},
+      sections: {legal: ['edit']},
+    },
+  },
+  blocks: [
+    {
+      key: 'budget',
+      section: 'finance',
+      type: 'table',
+      required: true,
+      readonly: true,
+      label: {en: 'Budget'},
+      instructions: {en: 'One row per cost centre.'},
+      table: {columns: ['Cost centre', 'Amount']},
+    },
+    {
+      key: 'assumptions',
+      section: 'finance',
+      type: 'paragraph',
+      required: false,
+      label: {en: 'Assumptions'},
+      initialText: {en: 'Modeling notes'},
+    },
+    {
+      key: 'jurisdiction',
+      section: 'legal',
+      type: 'paragraph',
+      required: true,
+      label: {en: 'Jurisdiction'},
+      instructions: {en: 'State the governing law.'},
+      initialText: {en: 'Governing law'},
+    },
+  ],
+  checks: [],
+} as unknown as TemplateManifest;
+
 function templateRecord(
   overrides: Partial<TemplateRecord> = {},
 ): TemplateRecord {
@@ -332,6 +396,7 @@ describe('POST documents from a template', () => {
         positionKey: 'scope',
       }),
     ]);
+    expect(input.sections).toEqual([]);
     expect(input.state).toBeInstanceOf(Uint8Array);
     expect(mocks.recordCreated).toHaveBeenCalledWith(
       input.id,
@@ -507,6 +572,55 @@ describe('POST documents from a template', () => {
       children: Array<{text?: string}>;
     };
     expect(heading.children[0]?.text).toBe('الغرض');
+  });
+
+  it('forwards schema-2 sections and block membership to persistence', async () => {
+    mocks.getTemplate.mockResolvedValueOnce(
+      templateRecord({
+        version: SCHEMA2_MANIFEST.version,
+        label: SCHEMA2_MANIFEST.label,
+        manifest: SCHEMA2_MANIFEST,
+        schemaVersion: 2,
+      }),
+    );
+    mocks.latestPublishedVersion.mockResolvedValueOnce(
+      SCHEMA2_MANIFEST.version,
+    );
+
+    const response = await request('/api/buckets/acme/documents', {
+      body: JSON.stringify({
+        templateId: 'controlled-policy',
+        title: 'Sectioned policy',
+      }),
+      headers: jsonHeaders(await token()),
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(201);
+    const input = mocks.createDocumentFromTemplate.mock
+      .calls[0]![0] as {
+      sections: Array<{key: string; ordinal: number}>;
+      blocks: Array<{
+        positionKey: string;
+        sectionKey: string | null;
+        readonly: boolean;
+      }>;
+    };
+    expect(input.sections.map((section) => [section.key, section.ordinal])).toEqual([
+      ['finance', 0],
+      ['legal', 1],
+    ]);
+    expect(
+      input.blocks.map((block) => [
+        block.positionKey,
+        block.sectionKey,
+        block.readonly,
+      ]),
+    ).toEqual([
+      ['budget', 'finance', true],
+      ['assumptions', 'finance', false],
+      ['jurisdiction', 'legal', false],
+    ]);
   });
 
   it('keeps the empty-document path when no template is requested', async () => {

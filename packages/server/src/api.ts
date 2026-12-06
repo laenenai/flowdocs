@@ -528,6 +528,7 @@ export function createApi(
             title,
             state,
             template,
+            sections: built.sections,
             blocks: built.blocks,
             createdBy: author.id,
             createdByName: author.name,

@@ -62,17 +62,80 @@ const MANIFEST: TemplateManifest = {
   checks: [],
 };
 
-function template(): TemplateRecord {
+// Raw schema-2 fixture: ACL capabilities use the authoring vocabulary
+// (`edit`); `parseTemplateManifest` normalizes them to `write`.
+const SCHEMA2_MANIFEST: TemplateManifest = {
+  schema: 2,
+  id: 'controlled-policy',
+  version: '2.0.0',
+  defaultLocale: 'en',
+  label: {en: 'Controlled policy'},
+  workflow: {id: 'flowdoc/single-review', version: 1},
+  sections: [
+    {
+      key: 'finance',
+      label: {en: 'Finance'},
+      instructions: {en: 'Budget, assumptions, and financial risks.'},
+      lockOverrideRoles: ['finance-reviewer'],
+    },
+    {
+      key: 'legal',
+      label: {en: 'Legal'},
+      instructions: {en: 'Jurisdiction, obligations, and approvals.'},
+    },
+  ],
+  acl: {
+    'finance-reviewer': {
+      label: {en: 'Finance reviewer'},
+      sections: {finance: ['edit']},
+    },
+    'legal-person': {
+      label: {en: 'Legal counsel'},
+      sections: {legal: ['edit']},
+    },
+  },
+  blocks: [
+    {
+      key: 'budget',
+      section: 'finance',
+      type: 'table',
+      required: true,
+      readonly: true,
+      label: {en: 'Budget'},
+      instructions: {en: 'One row per cost centre.'},
+      table: {columns: ['Cost centre', 'Amount']},
+    },
+    {
+      key: 'assumptions',
+      section: 'finance',
+      type: 'paragraph',
+      required: false,
+      label: {en: 'Assumptions'},
+      initialText: {en: 'Modeling notes'},
+    },
+    {
+      key: 'jurisdiction',
+      section: 'legal',
+      type: 'paragraph',
+      required: true,
+      label: {en: 'Jurisdiction'},
+      initialText: {en: 'Governing law'},
+    },
+  ],
+  checks: [],
+} as unknown as TemplateManifest;
+
+function template(manifest: TemplateManifest = MANIFEST): TemplateRecord {
   return {
-    templateId: MANIFEST.id,
-    version: MANIFEST.version,
+    templateId: manifest.id,
+    version: manifest.version,
     scope: 'bucket',
     bucket: 'acme',
     status: 'published',
-    label: MANIFEST.label,
-    manifest: MANIFEST,
+    label: manifest.label,
+    manifest,
     manifestHash: 'hash',
-    schemaVersion: 1,
+    schemaVersion: manifest.schema,
     createdBy: 'ops',
     createdAt: '2026-12-06T09:00:00.000Z',
     publishedAt: '2026-12-06T09:00:00.000Z',
@@ -108,13 +171,17 @@ function makeClient(
   return {client, statements};
 }
 
-function callCreate(blocksAndState = buildTemplateState(MANIFEST)) {
+function callCreate(
+  blocksAndState = buildTemplateState(MANIFEST),
+  record: TemplateRecord = template(),
+) {
   return createDocumentFromTemplate({
     id: DOCUMENT_ID,
     bucket: 'acme',
     key: 'policies/controlled',
     title: 'Controlled policy',
-    template: template(),
+    template: record,
+    sections: blocksAndState.sections,
     blocks: blocksAndState.blocks,
     state: blocksAndState.state,
     createdBy: 'user_123',
@@ -161,6 +228,10 @@ describe('createDocumentFromTemplate', () => {
     expect(documentInsert.sql).toContain('template_id');
     expect(documentInsert.sql).toContain('template_version');
     expect(documentInsert.sql).toContain('created_by');
+    expect(documentInsert.sql).toContain('template_schema_version');
+    expect(documentInsert.sql).toContain('workflow_id');
+    expect(documentInsert.sql).toContain('workflow_version');
+    expect(documentInsert.sql).toContain('digest_version');
     expect(documentInsert.params).toEqual([
       DOCUMENT_ID,
       'acme',
@@ -174,6 +245,10 @@ describe('createDocumentFromTemplate', () => {
       '1.0.0',
       'user_123',
       'Ada Lovelace',
+      1,
+      null,
+      null,
+      1,
     ]);
 
     expect(statements[2]?.sql).toContain('INSERT INTO document_keys');
@@ -183,6 +258,13 @@ describe('createDocumentFromTemplate', () => {
       3,
       'local',
     ]);
+
+    // A schema-1 document stays flat: no section rows at all.
+    expect(
+      statements.filter((statement) =>
+        statement.sql.includes('INSERT INTO document_sections'),
+      ),
+    ).toEqual([]);
 
     const blockInserts = statements.filter((statement) =>
       statement.sql.includes('INSERT INTO document_blocks'),
@@ -200,12 +282,113 @@ describe('createDocumentFromTemplate', () => {
         block.instructions === null
           ? null
           : JSON.stringify(block.instructions),
+        null,
+        false,
+        false,
       ]),
     );
 
     expect(statements.at(-1)?.sql).toBe('COMMIT');
     expect(
       statements.some((statement) => statement.sql === 'ROLLBACK'),
+    ).toBe(false);
+    expect(client.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('persists sections and block lock columns for a schema-2 template', async () => {
+    const built = buildTemplateState(SCHEMA2_MANIFEST);
+    const {client, statements} = makeClient();
+    mocks.connect.mockResolvedValue(client);
+
+    await callCreate(built, template(SCHEMA2_MANIFEST));
+
+    const documentInsert = statements.find((statement) =>
+      statement.sql.startsWith('INSERT INTO documents'),
+    )!;
+    // template_schema_version, workflow_id, workflow_version, digest_version
+    expect(documentInsert.params.slice(12)).toEqual([
+      2,
+      'flowdoc/single-review',
+      1,
+      2,
+    ]);
+
+    const sectionInserts = statements.filter((statement) =>
+      statement.sql.includes('INSERT INTO document_sections'),
+    );
+    expect(sectionInserts.map((statement) => statement.params)).toEqual(
+      built.sections.map((section) => [
+        DOCUMENT_ID,
+        section.key,
+        section.ordinal,
+        JSON.stringify(section.label),
+        section.instructions === null
+          ? null
+          : JSON.stringify(section.instructions),
+        section.lockOverrideRoles === null
+          ? null
+          : JSON.stringify(section.lockOverrideRoles),
+      ]),
+    );
+    expect(sectionInserts.map((statement) => statement.params.slice(1, 3))).toEqual(
+      [
+        ['finance', 0],
+        ['legal', 1],
+      ],
+    );
+
+    const blockInserts = statements.filter((statement) =>
+      statement.sql.includes('INSERT INTO document_blocks'),
+    );
+    expect(blockInserts).toHaveLength(built.blocks.length);
+    // section_key, readonly, locked: the lone readonly block starts locked.
+    expect(blockInserts.map((statement) => statement.params.slice(8))).toEqual([
+      ['finance', true, true],
+      ['finance', false, false],
+      ['legal', false, false],
+    ]);
+    // Per-section ordinals from instantiation are preserved on the rows.
+    expect(blockInserts.map((statement) => statement.params[4])).toEqual([
+      0, 1, 0,
+    ]);
+  });
+
+  it('refuses a schema-2 template without a workflow before writing anything', async () => {
+    const broken = template({...SCHEMA2_MANIFEST, workflow: undefined});
+
+    await expect(
+      callCreate(buildTemplateState(SCHEMA2_MANIFEST), broken),
+    ).rejects.toThrow(/workflow/i);
+    expect(mocks.createDocumentKey).not.toHaveBeenCalled();
+    expect(mocks.connect).not.toHaveBeenCalled();
+  });
+
+  it('rolls back the whole insert when a section row fails', async () => {
+    let sectionInserts = 0;
+    const {client, statements} = makeClient((sql) => {
+      if (sql.includes('INSERT INTO document_sections')) {
+        sectionInserts += 1;
+        if (sectionInserts === 2) {
+          throw new Error('section insert failed');
+        }
+      }
+    });
+    mocks.connect.mockResolvedValue(client);
+
+    await expect(
+      callCreate(buildTemplateState(SCHEMA2_MANIFEST), template(SCHEMA2_MANIFEST)),
+    ).rejects.toThrow('section insert failed');
+
+    expect(
+      statements.some((statement) => statement.sql === 'ROLLBACK'),
+    ).toBe(true);
+    expect(
+      statements.some((statement) => statement.sql === 'COMMIT'),
+    ).toBe(false);
+    expect(
+      statements.some((statement) =>
+        statement.sql.includes('INSERT INTO document_blocks'),
+      ),
     ).toBe(false);
     expect(client.release).toHaveBeenCalledTimes(1);
   });

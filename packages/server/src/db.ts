@@ -18,6 +18,7 @@ import {FLOWDOC_STAGING_KEY_PREFIX} from './flowdoc/types.js';
 import type {
   TemplateBlockInstance,
   TemplateRecord,
+  TemplateSectionInstance,
 } from './templates/types.js';
 import {
   addressOf,
@@ -209,16 +210,53 @@ export type CreateDocumentFromTemplateInput = {
   title: string;
   state: Uint8Array;
   template: TemplateRecord;
+  sections: TemplateSectionInstance[];
   blocks: TemplateBlockInstance[];
   createdBy: string;
   createdByName: string;
 };
 
 /**
- * Insert a template-backed document, its block registry, and its key in one
- * transaction. The caller builds the state (and block ids) with
- * `buildTemplateState`, so the registry rows and the live Yjs state agree.
- * A failure at any point leaves neither a document nor a block row.
+ * The schema, workflow, and digest versions a document pins at creation.
+ * Schema 1 documents stay flat with digest version 1 and no workflow; schema 2
+ * names the manifest's workflow. A schema-2 record without one is an invalid
+ * template and fails closed before any row is written.
+ */
+function templateVersionStamp(template: TemplateRecord): {
+  schemaVersion: 1 | 2;
+  workflowId: string | null;
+  workflowVersion: number | null;
+  digestVersion: number;
+} {
+  const schemaVersion = template.manifest.schema;
+  if (schemaVersion === 2) {
+    const workflow = template.manifest.workflow;
+    if (workflow === undefined) {
+      throw new Error(
+        `Schema-2 template ${template.templateId}@${template.version} has no workflow`,
+      );
+    }
+    return {
+      schemaVersion,
+      workflowId: workflow.id,
+      workflowVersion: workflow.version,
+      digestVersion: 2,
+    };
+  }
+  return {
+    schemaVersion: 1,
+    workflowId: null,
+    workflowVersion: null,
+    digestVersion: 1,
+  };
+}
+
+/**
+ * Insert a template-backed document, its section metadata, its block registry,
+ * and its key in one transaction. The caller builds the state (and section and
+ * block ids) with `buildTemplateState`, so the registry rows and the live Yjs
+ * state agree. A failure at any point leaves neither a document, a section, nor
+ * a block row.
  */
 export async function createDocumentFromTemplate({
   id,
@@ -227,10 +265,13 @@ export async function createDocumentFromTemplate({
   title,
   state,
   template,
+  sections,
   blocks,
   createdBy,
   createdByName,
 }: CreateDocumentFromTemplateInput): Promise<DocumentSummary> {
+  // Validate the pinned versions before touching the key cache or database.
+  const stamp = templateVersionStamp(template);
   clearDocumentKeyCache(id);
   const {dek, wrapped} = await createDocumentKey(id);
   const blob = encryptWithKey(
@@ -245,8 +286,11 @@ export async function createDocumentFromTemplate({
     const result = await client.query<DocumentRow>(
       `INSERT INTO documents
          (id, bucket, key, title, state, encryption, state_nonce, state_tag,
-          template_id, template_version, created_by, created_by_name)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+          template_id, template_version, created_by, created_by_name,
+          template_schema_version, workflow_id, workflow_version,
+          digest_version)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+               $13, $14, $15, $16)
        RETURNING id, bucket, key, title, created_at, updated_at`,
       [
         id,
@@ -261,6 +305,10 @@ export async function createDocumentFromTemplate({
         template.version,
         createdBy,
         createdByName,
+        stamp.schemaVersion,
+        stamp.workflowId,
+        stamp.workflowVersion,
+        stamp.digestVersion,
       ],
     );
     await client.query(
@@ -269,12 +317,32 @@ export async function createDocumentFromTemplate({
        VALUES ($1, $2, $3, $4)`,
       [id, wrapped.wrapped, wrapped.keyVersion, wrapped.provider],
     );
+    for (const section of sections) {
+      await client.query(
+        `INSERT INTO document_sections
+           (document_id, section_key, ordinal, label, instructions,
+            lock_override_roles)
+         VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb)`,
+        [
+          id,
+          section.key,
+          section.ordinal,
+          JSON.stringify(section.label),
+          section.instructions === null
+            ? null
+            : JSON.stringify(section.instructions),
+          section.lockOverrideRoles === null
+            ? null
+            : JSON.stringify(section.lockOverrideRoles),
+        ],
+      );
+    }
     for (const block of blocks) {
       await client.query(
         `INSERT INTO document_blocks
            (document_id, block_id, position_key, block_type, ordinal,
-            required, label, instructions)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb)`,
+            required, label, instructions, section_key, readonly, locked)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11)`,
         [
           id,
           block.blockId,
@@ -286,6 +354,11 @@ export async function createDocumentFromTemplate({
           block.instructions === null
             ? null
             : JSON.stringify(block.instructions),
+          block.sectionKey,
+          block.readonly,
+          // A readonly block starts locked; unlocked state is server-owned
+          // and changes only through the audited lock route.
+          block.readonly,
         ],
       );
     }
