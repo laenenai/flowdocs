@@ -99,8 +99,9 @@ const REJECTION_TIMEOUT_MS = 10_000;
 const HISTORY_TIMEOUT_MS = 20_000;
 // The collaboration server stores with a 1s debounce. To prove the initial
 // peer sync carries an UNSAVED edit, the second client must be created (and
-// server-2's room therefore loaded) inside that window; 800ms leaves the
-// handshake and the load's DB fetch their own margin below the 1000ms mark.
+// server-2's room load therefore started) inside that window; the early
+// 800ms construction bound fails fast, and the decisive guard after the
+// first sync requires the served time itself to land before the flush.
 const STORE_DEBOUNCE_MS = 1_000;
 const UNSAVED_WINDOW_MS = 800;
 // The coalescing flush fires 1.5s after the last edit; history assertions
@@ -555,13 +556,26 @@ async function proveInitialPeerSyncAndEviction() {
     }
 
     const served = await syncAndCapture(b.provider, b.doc);
+    const servedInMs = Date.now() - editedAt;
     if (!served.includes(unsavedFragment)) {
       throw new Error(
         `server-2 served stale state to the first client: expected ${JSON.stringify(unsavedFragment)}, served ${JSON.stringify(served)}`,
       );
     }
+    // The decisive anti-vacuity guard: the connect gap above only bounds
+    // provider construction, while server-2's load-time DB fetch happens at
+    // the WebSocket handshake. If the first sync were served after the 1s
+    // store debounce could have flushed, the row may have come from
+    // Postgres and the run would prove nothing — fail instead of passing
+    // vacuously.
+    if (servedInMs >= STORE_DEBOUNCE_MS) {
+      throw new Error(
+        `cannot prove the unsaved-edit path: server-2 served the first sync ${servedInMs}ms after the edit, ` +
+          `outside the ${STORE_DEBOUNCE_MS}ms store-debounce window`,
+      );
+    }
     log(
-      `initial peer sync: ok (server-2 served server-1's unpersisted edit; connect gap ${connectGapMs}ms, served in ${Date.now() - editedAt}ms)`,
+      `initial peer sync: ok (server-2 served server-1's unpersisted edit; connect gap ${connectGapMs}ms, served in ${servedInMs}ms)`,
     );
 
     // --- lifecycle eviction: delete while rooms are open on 1 and 2 -------
