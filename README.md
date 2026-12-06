@@ -403,7 +403,7 @@ discovery document. The short version:
 - Auth is on by default. In `AUTH_MODE=jwt` the server verifies a host-minted
   token (JWKS URL or public key file) whose claims scope it to one `bucket`,
   one folder-boundary `prefix`, an optional single `doc`, and a role —
-  `viewer`, `commenter`, `editor`, or `owner`. `AUTH_MODE=dev` is the local
+  `viewer`, `commenter`, `editor`, `reviewer`, or `owner`. `AUTH_MODE=dev` is the local
   sandbox: `POST /api/dev/token` mints the same shape of token, and tokenless
   requests fall back to the dev user.
 - Errors are deliberate: `401` for missing or invalid credentials,
@@ -483,11 +483,12 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
-- `npm test` — 873 pass and 22 skip across 59 files in all four workspaces
-  without a database: server 733 pass / 22 skip, MCP 21 pass, React 71 pass,
-  web 48 pass. With a disposable `TEST_DATABASE_URL` (as CI runs it) the
-  Postgres-gated tests run too: server 755 pass, 895 total (the migration and
-  Postgres integration tests are the skip set)
+- `npm test` — 1198 pass and 40 skip across 73 files in all four workspaces
+  without a database: server 1005 pass / 40 skip, MCP 30 pass, React 71 pass,
+  web 92 pass. With a disposable `TEST_DATABASE_URL` (as CI runs it) the
+  Postgres-gated tests run too: server 1045 pass and 1238 pass overall, with
+  no skipped suites (the migration and Postgres integration tests are the
+  gated set)
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
 - `npm run smoke:flowdoc` — real PNG + host-anchor setup, archive/content
   exports, new-id archive and comment-free content imports, byte-identical image

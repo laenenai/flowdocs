@@ -19,7 +19,7 @@ response; `npm run docs:mcp` regenerates them and
 All responses are JSON unless noted. Errors are `{ "error": "message", "code"?: string }`
 with a 4xx/5xx status. Document routes require `Authorization: Bearer <jwt>` in
 JWT mode. A token is scoped to one `bucket`, one folder-boundary `prefix`, and
-one role (`viewer`, `commenter`, `editor`, `owner`); it may additionally carry
+one role (`viewer`, `commenter`, `editor`, `reviewer`, `owner`); it may additionally carry
 an optional `doc` claim narrowing it to one document. Capabilities are enforced
 by the server and by Hocuspocus, not just the UI. In `AUTH_MODE=dev` the sandbox
 mints a short-lived token from `POST /api/dev/token` and uses the same paths.
@@ -113,6 +113,9 @@ type BucketSummary = {
 };
 ```
 
+Comment create accepts `{id, quote, body, author?, assetId?, x?, y?, blockId?}` on
+`POST /api/documents/:id/comments`; `blockId` must name a live block.
+
 Creating at an existing key returns `409 KeyAlreadyExists` and never replaces
 content. A missing key is generated as `prefix + slug(title)` with `-2`, `-3`,
 … on collision. Lookup applies the token prefix and returns `404 NoSuchKey` for
@@ -157,13 +160,16 @@ and inspects templates visible to the caller.
 
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
-| GET | `/api/templates` | – | `{ templates: TemplateSummary[] }` |
+| GET | `/api/templates` | `?bucket=` optional | `{ templates: TemplateSummary[] }` |
 | GET | `/api/templates/:id/versions/:version` | – | `TemplateDetail` |
+| POST | `/api/buckets/:bucket/documents` | `{ title?, key?, templateId, templateVersion?, locale?, author? }` | `201 DocumentSummary` |
+| POST | `/api/documents/:id/blocks/:blockId/restore` | – | `{ blockId }` |
 
 The caller's token selects the bucket scope; deployment-wide templates are
-always included. The service token and dev wildcard use `default` for the
-bucket scope, matching the flat collection routes. A template outside the
-caller scope returns `404 TemplateNotFound`.
+always included. A `bucket` query may name another bucket only for the service
+token or dev wildcard; an ordinary token naming a different bucket is rejected
+with `403 AccessDenied`. A template outside the caller scope returns
+`404 TemplateNotFound`.
 
 ```ts
 type LocalizedText = string | {en?: string; ar?: string};
@@ -225,11 +231,13 @@ type TemplateDetail = {
 };
 ```
 
-Both create routes accept `templateId`, optional `templateVersion`, and
-optional `locale`. Omitting `templateVersion` pins the latest published
-version. When a service token creates from a template it must also send
-`author: {id, name}` so self-approval checks compare against the real author.
-The template id, version, and author are stored on the document.
+Create from a template on the canonical bucket route
+(`POST /api/buckets/:bucket/documents`) with `templateId`, optional
+`templateVersion`, and optional `locale`. Omitting `templateVersion` pins the
+latest published version. When a service token creates from a template it must
+also send `author: {id, name}` so self-approval checks compare against the real
+author. The template id, version, and author are stored on the document. The
+deprecated flat `POST /api/documents` alias uses the token's own bucket.
 
 ## Review requirements and lifecycle
 
@@ -243,6 +251,7 @@ approve or accept their own document (`403`).
 | --- | --- | --- | --- |
 | GET | `/api/documents/:id/requirements` | – | `RequirementsProjection` |
 | POST | `/api/documents/:id/blocks/:blockId/approval` | `{ decision: 'approved' \| 'changes_requested', expectedDigest: string, reason?: string }` | `Signoff` |
+| POST | `/api/documents/:id/blocks/:blockId/restore` | – | `{ blockId }` |
 | POST | `/api/documents/:id/submit` | `{ expectedManifestDigest: string }` | `StatusEvent` |
 | POST | `/api/documents/:id/accept` | `{ expectedManifestDigest: string, reason?: string }` | `StatusEvent` |
 | POST | `/api/documents/:id/return` | `{ expectedManifestDigest: string, reason: string }` | `StatusEvent` |
@@ -274,6 +283,13 @@ type RequirementsProjection = {
     stale: boolean;
     tracked: boolean;
     submissionMet: boolean;
+    latestSignoff: {
+      blockId: string;
+      decision: 'approved' | 'changes_requested';
+      reason: string | null;
+      reviewerName: string;
+      createdAt: string;
+    } | null;
     allowedActions: RequirementAction[];
   }>;
   checks: Array<{
@@ -291,6 +307,19 @@ type RequirementsProjection = {
     resolved: boolean;
     quote?: string;
   }>;
+  latestSignoff: {
+    blockId: string;
+    decision: 'approved' | 'changes_requested';
+    reason: string | null;
+    reviewerName: string;
+    createdAt: string;
+  } | null;
+  latestStatusEvent: {
+    event: 'submit' | 'accept' | 'return' | 'reopen';
+    reason: string | null;
+    actorName: string;
+    createdAt: string;
+  } | null;
   allowedActions: RequirementAction[];
   canManageBlockingComments: boolean;
 };
@@ -300,7 +329,6 @@ type RequirementAction =
   | 'restore'
   | 'approve'
   | 'request_changes'
-  | 'mark_blocking'
   | 'submit'
   | 'accept'
   | 'return'
@@ -338,14 +366,24 @@ document is submitted; before that the approval action is rejected. Submit
 requires every required block to be present, every blocking check to pass, and
 no open blocking comment. Accept requires every required block `approved` at
 the current digest, all blocking checks passing, and no open blocking comment.
-`409 BlockChanged` / `409 ManifestChanged` mean the document moved under the
-caller: re-read the requirements and retry.
+`409 BlockChanged` / `409 DocumentChanged` mean the document moved under the
+caller: re-read the requirements and retry. `409 RequirementsNotMet` and
+`409 AcceptanceNotMet` include `details.blocks`, `details.checks`, and
+`details.blockingComments` with the failing rows.
 
 Post-acceptance edits change the manifest digest and derive status `reopened`;
-they never mutate the acceptance row. Marking a blocking comment after
-acceptance appends a `reopen` event. Resolving or clearing that comment does
-not restore `accepted`; the author resubmits and a reviewer accepts again. An
-explicit reviewer reopen uses the same event and is audited.
+they never mutate the acceptance row. The first observed mismatch is recorded
+durably in `acceptance_invalidated_at`, so an undo back to the accepted bytes
+still derives `reopened` until a new accept clears it. Marking a blocking
+comment after acceptance appends a `reopen` event. Resolving or clearing that
+comment does not restore `accepted`; the author resubmits and a reviewer
+accepts again. An explicit reviewer reopen uses the same event and is audited.
+
+Restoring a deleted template block re-seeds the pinned manifest at its registry
+position with the same block id. Identical restored bytes may legitimately match
+an old approval; different bytes cannot. A resolved comment thread cannot be
+marked blocking; un-resolve it first. A non-empty bucket that still owns
+templates returns `409 BucketNotEmpty` rather than deleting them.
 
 `changes_requested` requires a reason. Return and reopen take a required
 reason; accept's reason is optional.

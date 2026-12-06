@@ -2284,6 +2284,66 @@
         }
       }
     },
+    "/api/documents/{id}/blocks/{blockId}/restore": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "$ref": "#/components/parameters/BlockId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Restore a deleted template block",
+        "description": "Requires write authority. Re-seeds the pinned manifest block at its registry position using the original block id. Returns 404 when the block is not tracked and 409 when it is already present or the pinned template is unavailable.",
+        "operationId": "restoreBlock",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Restored block id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["blockId"],
+                  "properties": {
+                    "blockId": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "BlockAlreadyPresent or TemplateUnavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/documents/{id}/submit": {
       "parameters": [
         {
@@ -2327,7 +2387,7 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "409": {
-            "description": "RequirementsNotMet, InvalidTransition, or ManifestChanged",
+            "description": "RequirementsNotMet, InvalidTransition, or DocumentChanged",
             "content": {
               "application/json": {
                 "schema": {
@@ -2391,7 +2451,7 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "409": {
-            "description": "NotSubmitted, RequirementsNotMet, or ManifestChanged",
+            "description": "NotSubmitted, RequirementsNotMet, or DocumentChanged",
             "content": {
               "application/json": {
                 "schema": {
@@ -2455,7 +2515,7 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "409": {
-            "description": "NotSubmitted or ManifestChanged",
+            "description": "NotSubmitted or DocumentChanged",
             "content": {
               "application/json": {
                 "schema": {
@@ -2604,7 +2664,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT",
-        "description": "Bucket/prefix-scoped JWT with claims iss, aud, sub, name, color, bucket, prefix, optional doc, role, exp."
+        "description": "Bucket/prefix-scoped JWT with claims iss, aud, sub, name, color, bucket, prefix, optional doc, role (viewer, commenter, editor, reviewer, owner), exp. Reviewer adds the review capability; owner also administers the bucket/prefix."
       },
       "serviceToken": {
         "type": "http",

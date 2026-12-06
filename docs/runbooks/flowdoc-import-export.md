@@ -322,3 +322,14 @@ its own fixture rows — including a deliberately unrelated stale row it
 asserts is left untouched — so the suite stays isolated even on a test
 database shared with other rows. Production sweeps omit the option and remain
 global.
+
+## Publishing FlowDoc templates
+
+Template publishing is an ops action, not an HTTP admin route. Publish the
+reviewed manifest with `npm run templates:publish -- <manifest.json> --scope bucket --bucket <bucket>` (or `--scope deployment` for a shared
+template), then verify `GET /api/templates?bucket=<bucket>` returns the pinned
+version for that bucket. A published `template_id@version` is immutable: fix a
+mistake by publishing a new SemVer version. Documents pin the version they were
+created from, so do not edit migration rows or delete a bucket that still owns
+templates; the FK is `ON DELETE RESTRICT` and the API returns
+`409 BucketNotEmpty`.
