@@ -61,16 +61,44 @@ describeDb('migration runner', () => {
         '0004_flowdoc_transfers.sql',
         '0005_flowdoc_concurrency.sql',
         '0006_flowdoc_audit_created_idx.sql',
+        '0007_multi_instance.sql',
       ]);
 
       const status = await getMigrationStatus(options(harness));
       expect(status.pending).toEqual([]);
       expect(status.drifted).toEqual([]);
-      expect(status.applied).toHaveLength(6);
+      expect(status.applied).toHaveLength(7);
 
       const second = await runMigrations(options(harness));
       expect(second.applied).toEqual([]);
-      expect(second.alreadyApplied).toHaveLength(6);
+      expect(second.alreadyApplied).toHaveLength(7);
+    } finally {
+      await dropSchema(harness);
+    }
+  });
+
+  it('applies 0007 and backfills history sequence order', async () => {
+    const harness = await createSchema();
+    try {
+      await runMigrations({...options(harness), migrationsDir: MIGRATIONS_DIR});
+      const columns = await harness.client.query(
+        `SELECT table_name, column_name FROM information_schema.columns
+          WHERE table_schema = $1
+            AND ((table_name = 'documents' AND column_name IN ('state_vector','state_revision','history_seq'))
+              OR (table_name = 'document_versions' AND column_name IN ('version_seq','state_sha256','instance_id')))
+          ORDER BY table_name, column_name`,
+        [harness.schema],
+      );
+      expect(
+        columns.rows.map((r) => `${r.table_name}.${r.column_name}`),
+      ).toEqual([
+        'document_versions.instance_id',
+        'document_versions.state_sha256',
+        'document_versions.version_seq',
+        'documents.history_seq',
+        'documents.state_revision',
+        'documents.state_vector',
+      ]);
     } finally {
       await dropSchema(harness);
     }
@@ -111,9 +139,10 @@ describeDb('migration runner', () => {
         '0004_flowdoc_transfers.sql',
         '0005_flowdoc_concurrency.sql',
         '0006_flowdoc_audit_created_idx.sql',
+        '0007_multi_instance.sql',
       ]);
       const status = await getMigrationStatus(options(harness));
-      expect(status.applied).toHaveLength(6);
+      expect(status.applied).toHaveLength(7);
     } finally {
       await dropSchema(harness);
     }
@@ -171,6 +200,7 @@ describeDb('migration runner', () => {
       await runMigrations(options(harness));
       const result = await rollbackMigration(2, options(harness));
       expect(result.reverted).toEqual([
+        '0007_multi_instance.sql',
         '0006_flowdoc_audit_created_idx.sql',
         '0005_flowdoc_concurrency.sql',
         '0004_flowdoc_transfers.sql',
@@ -184,6 +214,7 @@ describeDb('migration runner', () => {
         '0004_flowdoc_transfers.sql',
         '0005_flowdoc_concurrency.sql',
         '0006_flowdoc_audit_created_idx.sql',
+        '0007_multi_instance.sql',
       ]);
     } finally {
       await dropSchema(harness);
