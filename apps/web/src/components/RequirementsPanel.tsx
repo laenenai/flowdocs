@@ -22,9 +22,9 @@ import {
   blockOpenHref,
   blockStatusLabel,
   blockStatusTone,
-  canManageBlockingComments,
   checkStatusLabel,
   checkStatusTone,
+  commentBlockingControl,
   describeReviewError,
   formatDigest,
   hasAction,
@@ -125,6 +125,27 @@ export function RequirementsPanel({
     if (alive.current) {
       setProjection(next);
       setLoadError(null);
+    }
+  }
+
+  async function handleRefresh() {
+    if (busy !== null) {
+      return;
+    }
+    setBusy('refresh');
+    setActionError(null);
+    try {
+      await refreshProjection();
+    } catch (error) {
+      if (alive.current) {
+        setActionError(
+          `Could not refresh the checklist. ${getErrorMessage(error)}`,
+        );
+      }
+    } finally {
+      if (alive.current) {
+        setBusy(null);
+      }
     }
   }
 
@@ -420,7 +441,12 @@ export function RequirementsPanel({
   const openComments = projection.comments.filter(
     (comment) => !comment.resolved,
   );
-  const canManageComments = canManageBlockingComments(projection);
+  const blockLabels = new Map(
+    projection.blocks.map((block) => [
+      block.blockId,
+      requirementBlockLabel(block, locale),
+    ]),
+  );
   const statusTone = requirementStatusTone(projection.status);
 
   return (
@@ -439,10 +465,10 @@ export function RequirementsPanel({
         <button
           type="button"
           className="button button-small button-quiet"
-          onClick={() => void refreshProjection()}
+          onClick={() => void handleRefresh()}
           disabled={busy !== null}
         >
-          Refresh
+          {busy === 'refresh' ? 'Refreshing…' : 'Refresh'}
         </button>
       </header>
 
@@ -584,6 +610,7 @@ export function RequirementsPanel({
                       onClick={(event) =>
                         handleOpenBlock(event, block.blockId)
                       }
+                      aria-label={`Open ${blockLabel} in the document`}
                     >
                       Open block
                     </a>
@@ -684,6 +711,11 @@ export function RequirementsPanel({
                 comment.quote !== undefined && comment.quote.trim() !== ''
                   ? comment.quote
                   : `Comment ${comment.threadId}`;
+              const control = commentBlockingControl(projection, comment);
+              const commentBlockLabel =
+                comment.blockId === null
+                  ? 'referenced block'
+                  : (blockLabels.get(comment.blockId) ?? 'referenced block');
               return (
                 <li
                   className={`requirements-comment${
@@ -706,6 +738,7 @@ export function RequirementsPanel({
                         onClick={(event) =>
                           handleOpenBlock(event, comment.blockId ?? '')
                         }
+                        aria-label={`Open ${commentBlockLabel} in the document`}
                       >
                         Open block
                       </a>
@@ -714,21 +747,23 @@ export function RequirementsPanel({
                   <blockquote className="requirements-quote">
                     {quote}
                   </blockquote>
-                  {canManageComments ? (
+                  {control !== null ? (
                     <button
                       type="button"
                       className="button button-small button-quiet"
                       onClick={() =>
-                        handleCommentBlocking(comment, !comment.blocking)
+                        handleCommentBlocking(comment, control === 'mark')
                       }
                       disabled={busy !== null}
                       aria-label={`${
-                        comment.blocking ? 'Clear blocking on' : 'Mark blocking on'
+                        control === 'clear'
+                          ? 'Clear blocking on'
+                          : 'Mark blocking on'
                       } ${quote}`}
                     >
                       {busyHere
                         ? 'Updating…'
-                        : comment.blocking
+                        : control === 'clear'
                           ? 'Clear blocking'
                           : 'Mark blocking'}
                     </button>

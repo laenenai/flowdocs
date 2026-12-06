@@ -167,7 +167,15 @@ export type RequirementsProjection = {
   checks: CheckResult[];
   comments: RequirementComment[];
   allowedActions: RequirementAction[];
+  /**
+   * The caller may mark or clear comment blockers. The server derives this
+   * from the raw review capability, so the document author keeps it even
+   * though self-approval hints are withheld.
+   */
+  canManageBlockingComments: boolean;
 };
+
+export type CommentBlockingControl = 'mark' | 'clear' | null;
 
 export type RequirementTone =
   | 'neutral'
@@ -190,13 +198,6 @@ const LIFECYCLE_ACTIONS: readonly RequirementAction[] = [
   'return',
   'reopen',
 ];
-
-const REVIEW_ACTIONS: ReadonlySet<RequirementAction> = new Set([
-  'accept',
-  'return',
-  'reopen',
-  'mark_blocking',
-]);
 
 const ACTION_LABELS: Record<RequirementAction, string> = {
   open: 'Open block',
@@ -383,22 +384,26 @@ export function primaryAction(
   return visibleDocumentActions(actions)[0] ?? null;
 }
 
-/**
- * Comment blocking is a review assertion. The projection only advertises
- * `mark_blocking` when an open non-blocking comment exists, so fall back to
- * the other review-only hints when only unmarking is possible.
- */
+/** The server's explicit comment-blocking capability for the current actor. */
 export function canManageBlockingComments(
-  projection: Pick<RequirementsProjection, 'allowedActions' | 'blocks'>,
+  projection: Pick<RequirementsProjection, 'canManageBlockingComments'>,
 ): boolean {
-  if (projection.allowedActions.some((action) => REVIEW_ACTIONS.has(action))) {
-    return true;
+  return projection.canManageBlockingComments;
+}
+
+/**
+ * Which blocking control an open comment needs, or `null` when the actor
+ * cannot manage blockers or the thread is resolved. Clearing is never gated on
+ * another non-blocking comment existing.
+ */
+export function commentBlockingControl(
+  projection: Pick<RequirementsProjection, 'canManageBlockingComments'>,
+  comment: Pick<RequirementComment, 'blocking' | 'resolved'>,
+): CommentBlockingControl {
+  if (!projection.canManageBlockingComments || comment.resolved) {
+    return null;
   }
-  return projection.blocks.some(
-    (block) =>
-      block.allowedActions.includes('approve') ||
-      block.allowedActions.includes('request_changes'),
-  );
+  return comment.blocking ? 'clear' : 'mark';
 }
 
 /** Shortens a SHA-256 digest for inline display while keeping it inspectable. */

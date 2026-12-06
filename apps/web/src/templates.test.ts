@@ -22,6 +22,7 @@ import {
   blockStatusLabel,
   canManageBlockingComments,
   checkStatusLabel,
+  commentBlockingControl,
   describeReviewError,
   describeTemplateError,
   formatDigest,
@@ -169,6 +170,7 @@ const PROJECTION: RequirementsProjection = {
     },
   ],
   allowedActions: ['accept', 'return', 'mark_blocking'],
+  canManageBlockingComments: true,
 };
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -501,7 +503,13 @@ describe('requirements API', () => {
 
     await acceptDocument(DOC_ID, 'manifest-1', '  Looks good.  ');
 
-    expect(JSON.parse(String(lastFetchCall().init.body))).toEqual({
+    const {url, init} = lastFetchCall();
+    expect(url).toBe('/api/documents/doc-1/accept');
+    expect(init.method).toBe('POST');
+    expect(new Headers(init.headers).get('Content-Type')).toBe(
+      'application/json',
+    );
+    expect(JSON.parse(String(init.body))).toEqual({
       expectedManifestDigest: 'manifest-1',
       reason: 'Looks good.',
     });
@@ -522,8 +530,13 @@ describe('requirements API', () => {
 
     await returnDocument(DOC_ID, 'manifest-1', '  Fix section 2.  ');
 
-    expect(lastFetchCall().url).toBe('/api/documents/doc-1/return');
-    expect(JSON.parse(String(lastFetchCall().init.body))).toEqual({
+    const {url, init} = lastFetchCall();
+    expect(url).toBe('/api/documents/doc-1/return');
+    expect(init.method).toBe('POST');
+    expect(new Headers(init.headers).get('Content-Type')).toBe(
+      'application/json',
+    );
+    expect(JSON.parse(String(init.body))).toEqual({
       expectedManifestDigest: 'manifest-1',
       reason: 'Fix section 2.',
     });
@@ -534,8 +547,13 @@ describe('requirements API', () => {
 
     await reopenDocument(DOC_ID, '  New evidence arrived.  ');
 
-    expect(lastFetchCall().url).toBe('/api/documents/doc-1/reopen');
-    expect(JSON.parse(String(lastFetchCall().init.body))).toEqual({
+    const {url, init} = lastFetchCall();
+    expect(url).toBe('/api/documents/doc-1/reopen');
+    expect(init.method).toBe('POST');
+    expect(new Headers(init.headers).get('Content-Type')).toBe(
+      'application/json',
+    );
+    expect(JSON.parse(String(init.body))).toEqual({
       reason: 'New evidence arrived.',
     });
   });
@@ -684,19 +702,53 @@ describe('requirement presentation helpers', () => {
     expect(primaryAction(['mark_blocking'])).toBeNull();
   });
 
-  it('shows blocking-comment controls only to reviewers', () => {
+  it('reads the explicit blocking-comment capability from the projection', () => {
     expect(canManageBlockingComments(PROJECTION)).toBe(true);
     expect(
-      canManageBlockingComments({allowedActions: [], blocks: []}),
-    ).toBe(false);
-    expect(
-      canManageBlockingComments({
-        allowedActions: [],
-        blocks: [
-          {...PROJECTION.blocks[0]!, allowedActions: ['approve']},
-        ],
-      }),
+      canManageBlockingComments({canManageBlockingComments: true}),
     ).toBe(true);
+    expect(
+      canManageBlockingComments({canManageBlockingComments: false}),
+    ).toBe(false);
+  });
+
+  it('shows Mark blocking to an author-owner on an open comment', () => {
+    expect(
+      commentBlockingControl(
+        {canManageBlockingComments: true},
+        {blocking: false, resolved: false},
+      ),
+    ).toBe('mark');
+  });
+
+  it('shows Clear blocking after a comment was marked blocking', () => {
+    expect(
+      commentBlockingControl(
+        {canManageBlockingComments: true},
+        {blocking: true, resolved: false},
+      ),
+    ).toBe('clear');
+  });
+
+  it('hides blocking controls from non-reviewers and on resolved threads', () => {
+    expect(
+      commentBlockingControl(
+        {canManageBlockingComments: false},
+        {blocking: false, resolved: false},
+      ),
+    ).toBeNull();
+    expect(
+      commentBlockingControl(
+        {canManageBlockingComments: false},
+        {blocking: true, resolved: false},
+      ),
+    ).toBeNull();
+    expect(
+      commentBlockingControl(
+        {canManageBlockingComments: true},
+        {blocking: false, resolved: true},
+      ),
+    ).toBeNull();
   });
 
   it('formats digests and block links', () => {
@@ -722,6 +774,16 @@ describe('requirement presentation helpers', () => {
 });
 
 describe('describeReviewError', () => {
+  it('does not show stale guidance for a non-digest 409', () => {
+    const message = describeReviewError(
+      new ApiError(409, 'Submission requirements are not met'),
+    );
+
+    expect(message).toContain('Submission requirements are not met');
+    expect(message).toContain('refresh the checklist');
+    expect(message).not.toContain('This changed since it was approved');
+  });
+
   it('keeps server messages readable across review statuses', () => {
     expect(
       describeReviewError(new ApiError(403, 'Insufficient permissions')),

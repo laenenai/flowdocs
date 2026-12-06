@@ -170,6 +170,7 @@ const PROJECTION: RequirementsProjection = {
   ],
   comments: [],
   allowedActions: ['submit'],
+  canManageBlockingComments: true,
 };
 
 type TestServer = {baseUrl: string; server: Server};
@@ -407,6 +408,7 @@ describe('GET /api/documents/:id/requirements', () => {
     mocks.getRequirements.mockResolvedValueOnce({
       ...PROJECTION,
       allowedActions: [],
+      canManageBlockingComments: false,
     });
 
     const response = await get(

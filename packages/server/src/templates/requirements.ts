@@ -536,6 +536,7 @@ export async function getRequirements({
       checks: [],
       comments,
       allowedActions: [],
+      canManageBlockingComments: capabilities.review,
     };
   }
 
@@ -588,5 +589,8 @@ export async function getRequirements({
       {status, submissionMet, acceptanceMet, comments},
       effectiveCapabilities,
     ),
+    // Blocking is a review assertion, not an approval, so the author keeps
+    // this capability even though their review action hints are withheld.
+    canManageBlockingComments: capabilities.review,
   };
 }

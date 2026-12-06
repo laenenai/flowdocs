@@ -1153,6 +1153,33 @@ describe('getRequirements', () => {
     ).toEqual(['open', 'approve', 'request_changes']);
   });
 
+  it('reports blocking-comment management from the raw review capability', async () => {
+    await seedLive(baseLiveBlocks());
+
+    const authorOwner = await project(
+      currentDocumentId,
+      {write: true, review: true},
+      ACTOR,
+    );
+    expect(authorOwner.canManageBlockingComments).toBe(true);
+    // Self-approval hints stay withheld from the author.
+    expect(authorOwner.allowedActions).toEqual(['submit']);
+
+    const nonReviewer = await project(
+      currentDocumentId,
+      {write: true, review: false},
+      REVIEWER,
+    );
+    expect(nonReviewer.canManageBlockingComments).toBe(false);
+
+    const readOnly = await project(
+      currentDocumentId,
+      {write: false, review: false},
+      REVIEWER,
+    );
+    expect(readOnly.canManageBlockingComments).toBe(false);
+  });
+
   it('fails loudly when an image asset has no document_assets row', async () => {
     const assetId = '22222222-2222-4222-8222-222222222222';
     await seedLive(baseLiveBlocks({image: assetId}));

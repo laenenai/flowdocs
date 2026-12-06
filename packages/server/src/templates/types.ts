@@ -212,6 +212,12 @@ export type RequirementsProjection = {
   checks: CheckResult[];
   comments: RequirementComment[];
   allowedActions: RequirementAction[];
+  /**
+   * The caller may mark or clear comment blockers. This is the raw `review`
+   * capability, independent of the self-approval action hints withheld from
+   * the document author.
+   */
+  canManageBlockingComments: boolean;
 };
 
 export type SignoffDecision = 'approved' | 'changes_requested';
