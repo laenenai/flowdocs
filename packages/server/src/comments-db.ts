@@ -8,8 +8,10 @@ import type {
   CommentThread,
   CreateCommentReplyInput,
   CreateCommentThreadInput,
+  SetCommentBlockingInput,
 } from './comments-types.js';
 import type {FlowdocCommentThread} from './flowdoc/types.js';
+import {recordBlockingCommentReopen} from './templates/reviews.js';
 
 type CommentReplyJson = {
   id: string;
@@ -32,6 +34,10 @@ type CommentThreadRow = {
   asset_x: number | null;
   asset_y: number | null;
   resolved: boolean;
+  block_id: string | null;
+  blocking: boolean;
+  blocking_marked_by: string | null;
+  blocking_marked_at: Date | null;
   created_at: Date;
   updated_at: Date;
   replies: CommentReplyJson[];
@@ -51,6 +57,10 @@ const THREAD_SELECT = `
     t.asset_x,
     t.asset_y,
     t.resolved,
+    t.block_id,
+    t.blocking,
+    t.blocking_marked_by,
+    t.blocking_marked_at,
     t.created_at,
     t.updated_at,
     COALESCE(
@@ -119,6 +129,13 @@ function toThread(row: CommentThreadRow): CommentThread {
     body: row.body,
     author: authorOf(row.author_id, row.author_name, row.author_color),
     anchor: anchorOf(row),
+    blockId: row.block_id ?? null,
+    blocking: row.blocking ?? false,
+    blockingMarkedBy: row.blocking_marked_by ?? null,
+    blockingMarkedAt:
+      row.blocking_marked_at === null || row.blocking_marked_at === undefined
+        ? null
+        : new Date(row.blocking_marked_at).toISOString(),
     resolved: row.resolved,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
@@ -164,8 +181,8 @@ export async function createCommentThread(
   await pool.query(
     `INSERT INTO comment_threads
        (id, document_id, quote, body, author_id, author_name, author_color,
-        anchor_kind, asset_id, asset_x, asset_y)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        anchor_kind, asset_id, asset_x, asset_y, block_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
     [
       input.id,
       documentId,
@@ -178,6 +195,7 @@ export async function createCommentThread(
       isImage ? input.assetId : null,
       isImage ? input.x : null,
       isImage ? input.y : null,
+      input.blockId ?? null,
     ],
   );
   const thread = await getCommentThread(documentId, input.id);
@@ -225,6 +243,53 @@ export async function setCommentResolved(
   );
   if (result.rowCount !== 1) {
     return null;
+  }
+  return getCommentThread(documentId, threadId);
+}
+
+/**
+ * Set or clear a thread's blocking assertion. The actor and timestamp are
+ * stored for both directions so the last review action is auditable. Marking
+ * a thread blocking after acceptance appends a sticky `reopen` event in the
+ * same transaction; clearing or resolving the thread never undoes it.
+ */
+export async function setCommentBlocking({
+  documentId,
+  threadId,
+  blocking,
+  actor,
+  reason,
+}: SetCommentBlockingInput): Promise<CommentThread | null> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await client.query(
+      `UPDATE comment_threads
+          SET blocking = $3,
+              blocking_marked_by = $4,
+              blocking_marked_at = now(),
+              updated_at = now()
+        WHERE document_id = $1 AND id = $2`,
+      [documentId, threadId, blocking, actor.id],
+    );
+    if (result.rowCount !== 1) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    if (blocking) {
+      await recordBlockingCommentReopen(client, {
+        documentId,
+        threadId,
+        actor,
+        reason,
+      });
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
   }
   return getCommentThread(documentId, threadId);
 }

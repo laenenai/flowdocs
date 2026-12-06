@@ -63,7 +63,11 @@ const mocks = vi.hoisted(() => {
     getVersion: vi.fn(async () => null),
     importDocumentMarkdown: vi.fn(async () => undefined),
     insertBlocks: vi.fn(async () => ({blockIds: [], inserted: 0})),
-    listBlocks: vi.fn(async () => []),
+    listBlocks: vi.fn(
+      async (): Promise<
+        Array<{id: string; index: number; text: string; type: string}>
+      > => [],
+    ),
     listCommentThreads: vi.fn(async (): Promise<unknown[]> => []),
     listDocuments: vi.fn(async () => []),
     listTranslations: vi.fn(async () => []),
@@ -518,6 +522,48 @@ describe('real HTTP auth boundaries', () => {
     expect(mocks.createCommentThread.mock.calls[0]?.[1]).not.toHaveProperty(
       'assetId',
     );
+  });
+
+  it('stores a block association when the block is live', async () => {
+    mocks.createCommentThread.mockClear();
+    mocks.listBlocks.mockClear().mockResolvedValueOnce([
+      {id: 'block-purpose', index: 0, text: 'Purpose', type: 'heading'},
+    ]);
+
+    const response = await postComment('commenter', {
+      blockId: 'block-purpose',
+      body: 'Please cite this',
+      id: 'block-thread',
+      quote: 'Please cite this',
+    });
+
+    expect(response.status).toBe(201);
+    expect(mocks.listBlocks).toHaveBeenCalledWith(
+      expect.anything(),
+      DOCUMENT_ID,
+    );
+    expect(mocks.createCommentThread).toHaveBeenCalledWith(
+      DOCUMENT_ID,
+      expect.objectContaining({blockId: 'block-purpose'}),
+    );
+  });
+
+  it('rejects an unknown block association with 422', async () => {
+    mocks.createCommentThread.mockClear();
+    mocks.listBlocks.mockClear().mockResolvedValueOnce([]);
+
+    const response = await postComment('commenter', {
+      blockId: 'block-missing',
+      body: 'Please cite this',
+      id: 'unknown-block',
+      quote: 'Please cite this',
+    });
+
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'BlockNotFound',
+    });
+    expect(mocks.createCommentThread).not.toHaveBeenCalled();
   });
 
   it.each([

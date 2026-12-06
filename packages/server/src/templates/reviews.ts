@@ -733,6 +733,52 @@ export async function returnDocument({
   });
 }
 
+export type RecordBlockingCommentReopenInput = {
+  documentId: string;
+  threadId: string;
+  actor: Actor;
+  reason?: string;
+};
+
+/**
+ * Marking a comment blocking after acceptance is itself a review assertion
+ * that the document is no longer approved. The regular `reopenDocument` gate
+ * rejects the document author, but the author is allowed to flag a blocker, so
+ * the reopen event is appended directly with the acting reviewer's identity.
+ *
+ * The event is sticky: resolving the thread or clearing `blocking` never
+ * removes it, and only a fresh submit + accept moves the document forward.
+ */
+export async function recordBlockingCommentReopen(
+  client: PoolClient,
+  {documentId, threadId, actor, reason}: RecordBlockingCommentReopenInput,
+): Promise<StatusEvent | null> {
+  const latest = await client.query<StatusEventRow>(
+    `SELECT id, document_id, event, actor_id, actor_name, reason,
+            manifest_digest, snapshot, created_at
+       FROM document_status_events
+      WHERE document_id = $1
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1`,
+    [documentId],
+  );
+  const latestEvent = latest.rows[0];
+  if (latestEvent === undefined || latestEvent.event !== 'accept') {
+    return null;
+  }
+
+  return insertStatusEvent(client, {
+    documentId,
+    event: 'reopen',
+    actor,
+    reason:
+      normalizedReason(reason) ??
+      `Blocking comment ${threadId} was opened after acceptance`,
+    digest: latestEvent.manifest_digest,
+    snapshot: null,
+  });
+}
+
 export type ReopenDocumentInput = {
   documentId: string;
   actor: Actor;

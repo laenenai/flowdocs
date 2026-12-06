@@ -12,6 +12,7 @@ import {
   resolveScopeAccess,
   type AccessClaims,
 } from '../auth.js';
+import {setCommentBlocking} from '../comments-db.js';
 import {HttpError} from '../types.js';
 import {getTemplate, listTemplates} from './db.js';
 import {getRequirements, type RequirementCapabilities} from './requirements.js';
@@ -238,6 +239,36 @@ export function mountTemplateRoutes(
         reason: optionalReason(req) ?? '',
       });
       res.json(event);
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/comments/:threadId/blocking',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const threadId = pathParam(req, 'threadId');
+      // Blocking is a review assertion, not an approval: the document author
+      // may hold `review` here even though self-approval stays forbidden.
+      const claims = await requireDocumentAccess(req, documentId, 'review');
+      const blocking = bodyRecord(req).blocking;
+      if (typeof blocking !== 'boolean') {
+        throw new HttpError(
+          422,
+          'blocking must be a boolean',
+          'InvalidBlocking',
+        );
+      }
+      const thread = await setCommentBlocking({
+        documentId,
+        threadId,
+        blocking,
+        actor: claims.actor,
+        reason: optionalReason(req),
+      });
+      if (!thread) {
+        throw new HttpError(404, 'Comment thread not found');
+      }
+      res.json({thread});
     }),
   );
 

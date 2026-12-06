@@ -298,6 +298,16 @@ function readCommentId(value: unknown): string {
   return value;
 }
 
+function readBlockAssociation(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === '') {
+    return undefined;
+  }
+  if (typeof value !== 'string') {
+    throw new HttpError(400, 'blockId must be a string');
+  }
+  return value;
+}
+
 function requireCommentId(value: string): string {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(value)) {
     throw new HttpError(400, 'Invalid comment id');
@@ -1069,6 +1079,19 @@ export function createApi(
       const id = requireUuid(pathParam(req, 'id'));
       const claims = await requireDocumentAccess(req, id, 'comment');
       const anchor = readImageAnchor(req.body);
+      const blockId = readBlockAssociation(req.body?.blockId);
+      if (blockId !== undefined) {
+        // Validate against the live block list: the association points at
+        // template content the reviewer can actually see right now.
+        const blocks = await listBlocks(hocuspocus, id);
+        if (!blocks.some((block) => block.id === blockId)) {
+          throw new HttpError(
+            422,
+            `Block not found: ${blockId}`,
+            'BlockNotFound',
+          );
+        }
+      }
       // Image threads may omit the quote; text threads still require one.
       const quote = anchor
         ? readOptionalCommentText(req.body?.quote, 'quote', 2000)
@@ -1087,6 +1110,7 @@ export function createApi(
         body: readCommentText(req.body?.body, 'body', 5000),
         author: claims.actor,
         ...(anchor ?? {}),
+        ...(blockId === undefined ? {} : {blockId}),
       });
       res.status(201).json({thread});
     }),

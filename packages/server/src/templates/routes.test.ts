@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   requireDocumentAccess: vi.fn(),
   resolveScopeAccess: vi.fn(),
   returnDocument: vi.fn(),
+  setCommentBlocking: vi.fn(),
   submitDocument: vi.fn(),
 }));
 
@@ -32,6 +33,9 @@ vi.mock('./db.js', () => ({
 }));
 vi.mock('./requirements.js', () => ({
   getRequirements: mocks.getRequirements,
+}));
+vi.mock('../comments-db.js', () => ({
+  setCommentBlocking: mocks.setCommentBlocking,
 }));
 vi.mock('./reviews.js', () => ({
   acceptDocument: mocks.acceptDocument,
@@ -489,6 +493,107 @@ const EVENT = {
   snapshot: null,
   createdAt: '2026-12-06T10:00:00.000Z',
 };
+
+const THREAD = {
+  id: 'thread-1',
+  documentId: '11111111-1111-4111-8111-111111111111',
+  quote: 'Needs a citation',
+  body: 'Please cite this',
+  author: {color: '#2563eb', id: 'u1', name: 'Ada'},
+  anchor: {kind: 'text' as const},
+  blockId: 'block-purpose',
+  blocking: true,
+  blockingMarkedBy: 'u1',
+  blockingMarkedAt: '2026-12-06T10:00:00.000Z',
+  resolved: false,
+  createdAt: '2026-12-06T10:00:00.000Z',
+  updatedAt: '2026-12-06T10:00:00.000Z',
+  replies: [],
+};
+
+describe('POST /api/documents/:id/comments/:threadId/blocking', () => {
+  it('marks a thread blocking with review access', async () => {
+    mocks.setCommentBlocking.mockResolvedValueOnce(THREAD);
+
+    const response = await post(`${DOC}/comments/thread-1/blocking`, {
+      blocking: true,
+      reason: 'Needs a citation',
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({thread: THREAD});
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'review',
+    );
+    expect(mocks.setCommentBlocking).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      threadId: 'thread-1',
+      blocking: true,
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      reason: 'Needs a citation',
+    });
+  });
+
+  it('clears blocking with review access', async () => {
+    mocks.setCommentBlocking.mockResolvedValueOnce({
+      ...THREAD,
+      blocking: false,
+    });
+
+    const response = await post(`${DOC}/comments/thread-1/blocking`, {
+      blocking: false,
+    });
+
+    expect(response.status).toBe(200);
+    expect(mocks.setCommentBlocking).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      threadId: 'thread-1',
+      blocking: false,
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      reason: undefined,
+    });
+  });
+
+  it('rejects callers without review access', async () => {
+    mocks.requireDocumentAccess.mockRejectedValueOnce(
+      new HttpError(403, 'Review access required', 'AccessDenied'),
+    );
+
+    const response = await post(`${DOC}/comments/thread-1/blocking`, {
+      blocking: true,
+    });
+
+    expect(response.status).toBe(403);
+    expect(mocks.setCommentBlocking).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-boolean blocking value with 422', async () => {
+    const response = await post(`${DOC}/comments/thread-1/blocking`, {
+      blocking: 'yes',
+    });
+
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'InvalidBlocking',
+    });
+    expect(mocks.setCommentBlocking).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 for a thread outside the document scope', async () => {
+    mocks.setCommentBlocking.mockResolvedValueOnce(null);
+
+    const response = await post(`${DOC}/comments/thread-1/blocking`, {
+      blocking: true,
+    });
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'Comment thread not found',
+    });
+  });
+});
 
 describe('POST review routes', () => {
   it('records a block decision for a reviewer', async () => {

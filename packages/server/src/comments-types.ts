@@ -27,6 +27,13 @@ export type CommentThread = {
   body: string;
   author: CommentAuthor;
   anchor: CommentAnchor;
+  /** The template block this thread is about, when the caller supplied one. */
+  blockId: string | null;
+  /** A reviewer assertion that this thread blocks submission/acceptance. */
+  blocking: boolean;
+  /** Whoever last set or cleared `blocking`. */
+  blockingMarkedBy: string | null;
+  blockingMarkedAt: string | null;
   resolved: boolean;
   createdAt: string;
   updatedAt: string;
@@ -43,6 +50,16 @@ export type CreateCommentThreadInput = {
   assetId?: string;
   x?: number;
   y?: number;
+  /** Optional association with a live template block. */
+  blockId?: string;
+};
+
+export type SetCommentBlockingInput = {
+  documentId: string;
+  threadId: string;
+  blocking: boolean;
+  actor: CommentAuthor;
+  reason?: string;
 };
 
 export type CreateCommentReplyInput = {

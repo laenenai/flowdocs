@@ -739,6 +739,72 @@ describe('getRequirements', () => {
     expect(resolved.status).toBe('ready');
   });
 
+  it('leaves readiness untouched for a non-blocking comment', async () => {
+    await seedLive(baseLiveBlocks());
+    state.comments = [
+      comment({blocking: false, quote: 'Could be clearer'}),
+    ];
+
+    const projection = await project();
+
+    expect(projection.summary).toMatchObject({
+      blockingComments: 0,
+      submissionMet: true,
+    });
+    expect(projection.status).toBe('ready');
+  });
+
+  it('restores submitted readiness when a blocking thread is unblocked', async () => {
+    await seedLive(baseLiveBlocks());
+    const seeded = await project();
+    state.events = [statusEvent('submit', seeded.manifestDigest)];
+    state.comments = [comment({blocking: true})];
+
+    const blocked = await project();
+    expect(blocked.status).toBe('draft');
+    expect(blocked.summary).toMatchObject({
+      blockingComments: 1,
+      submissionMet: false,
+    });
+
+    state.comments[0]!.blocking = false;
+    const unblocked = await project();
+
+    expect(unblocked.status).toBe('submitted');
+    expect(unblocked.summary).toMatchObject({
+      blockingComments: 0,
+      submissionMet: true,
+    });
+  });
+
+  it('does not restore accepted after the blocking thread is resolved', async () => {
+    await seedLive(baseLiveBlocks());
+    const seeded = await project();
+    const digests = digestMap(seeded.blocks);
+    state.signoffs = [
+      signoff(BLOCK_IDS.purpose, digests.get(BLOCK_IDS.purpose)!),
+      signoff(BLOCK_IDS.scope, digests.get(BLOCK_IDS.scope)!),
+      signoff(BLOCK_IDS.risks, digests.get(BLOCK_IDS.risks)!),
+    ];
+    state.events = [
+      statusEvent('submit', seeded.manifestDigest),
+      statusEvent('accept', seeded.manifestDigest),
+      statusEvent('reopen', seeded.manifestDigest, 'Blocker'),
+    ];
+    state.comments = [
+      comment({blocking: true, resolved: true, quote: 'Resolved blocker'}),
+    ];
+
+    const projection = await project();
+
+    expect(projection.summary).toMatchObject({
+      blockingComments: 0,
+      submissionMet: true,
+    });
+    // Resolving clears the readiness blocker but the reopen event is sticky.
+    expect(projection.status).toBe('reopened');
+  });
+
   it('marks missing required blocks present:false and offers restore', async () => {
     await seedLive(baseLiveBlocks({includeScope: false}));
 
