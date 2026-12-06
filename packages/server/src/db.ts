@@ -11,6 +11,7 @@ import {pool} from './db-pool.js';
 import type {Actor} from './auth-types.js';
 import {storeDocumentRevision} from './document-persistence.js';
 import {readStoredState} from './document-store.js';
+import {publishDocumentLifecycleEvent} from './document-events.js';
 import {getInstanceState} from './instance.js';
 import {FLOWDOC_STAGING_KEY_PREFIX} from './flowdoc/types.js';
 import {
@@ -64,6 +65,10 @@ function isBucketKeyConflict(error: unknown): boolean {
     isUniqueViolation(error) &&
     (error as {constraint?: string}).constraint === 'documents_bucket_key_idx'
   );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export async function listDocuments(): Promise<DocumentSummary[]> {
@@ -229,14 +234,68 @@ export async function moveDocumentRecord(
   }
 }
 
-export async function deleteDocumentRecord(id: string): Promise<boolean> {
-  const result = await pool.query('DELETE FROM documents WHERE id = $1', [id]);
-  const deleted = result.rowCount === 1;
-  if (deleted) {
-    // A later recreated document with the same id must not reuse the old DEK.
+/**
+ * Delete a document in one transaction under the same per-document
+ * advisory lock the revision store takes, so an in-flight store either
+ * commits before this delete or finds no row and no-ops. The wrapped DEK
+ * (and the versions) go with the row via cascade. Only after COMMIT is the
+ * `document_lifecycle` event published — a subscriber must never be told
+ * about a delete that rolled back — and the local DEK cache is cleared
+ * with it; other instances learn through their LISTEN connection.
+ *
+ * The optional client is the connection the transaction runs on (tests and
+ * future callers); it is used, never released, and must not already be
+ * inside a caller-owned transaction because this function issues its own
+ * BEGIN/COMMIT. The one-argument form keeps its existing behaviour for the
+ * API delete route and the FlowDoc import rollback, which own neither a
+ * transaction nor a client when they call it.
+ */
+export async function deleteDocumentRecord(
+  id: string,
+  client?: PoolClient,
+): Promise<boolean> {
+  const ownsClient = client === undefined;
+  const active = client ?? (await pool.connect());
+  try {
+    await active.query('BEGIN');
+    await active.query(
+      'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+      [`document:${id}`],
+    );
+    const result = await active.query(
+      'DELETE FROM documents WHERE id = $1',
+      [id],
+    );
+    const deleted = result.rowCount === 1;
+    if (!deleted) {
+      // Nothing changed: release the transaction (and its lock) quietly.
+      await active.query('ROLLBACK');
+      return false;
+    }
+    await active.query('COMMIT');
+    // The delete is durable. Drop the local DEK first, then tell every
+    // instance to do the same and evict the room. The publish is
+    // best-effort: a lost notification is bounded by the DEK TTL and the
+    // rooms' reconnect flow, and must not fail a delete that committed.
     clearDocumentKeyCache(id);
+    await publishDocumentLifecycleEvent(active, {
+      documentId: id,
+      kind: 'deleted',
+    }).catch((error: unknown) => {
+      console.warn(
+        `Could not publish the document lifecycle event for ${id}:`,
+        errorMessage(error),
+      );
+    });
+    return true;
+  } catch (error) {
+    await active.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    if (ownsClient) {
+      active.release();
+    }
   }
-  return deleted;
 }
 
 export async function getDocumentState(

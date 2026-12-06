@@ -7,8 +7,12 @@ import {Redis as RedisClient} from 'ioredis';
 import {createApi} from './api.js';
 import {assertStorageConfigured} from './assets.js';
 import {startCollaborationServer} from './collab.js';
-import {assertEncryptionConfigured} from './crypto.js';
+import {
+  assertEncryptionConfigured,
+  clearDocumentKeyCache,
+} from './crypto.js';
 import {pool} from './db.js';
+import {startDocumentEventBridge} from './document-events.js';
 import {storeDocumentRevision} from './document-persistence.js';
 import {env} from './env.js';
 import {startFlowdocImportJanitor} from './flowdoc/import-service.js';
@@ -111,6 +115,20 @@ export async function main(): Promise<void> {
   });
   heartbeat.start();
 
+  // Document lifecycle fan-out over Postgres LISTEN/NOTIFY: a delete or
+  // key rotation committed on ANY instance must invalidate the DEK cache
+  // and evict the live room on every instance. A live room already holds
+  // decrypted state, so clearing the cache alone would leave it serving
+  // and accepting edits. The dedicated listener connection is not the
+  // collaboration Redis, so deletion keeps working while Redis is down.
+  const documentEvents = await startDocumentEventBridge({
+    connectionString: env.DATABASE_URL,
+    onEvent: (event) => {
+      clearDocumentKeyCache(event.documentId);
+      collab.hocuspocus.closeConnections(event.documentId);
+    },
+  });
+
   const readiness = createReadiness({
     instance,
     postgres: async () => {
@@ -162,6 +180,9 @@ export async function main(): Promise<void> {
     console.log(`\n${signal}: shutting down…`);
 
     stopImportJanitor();
+    // Stop the lifecycle listener first: no eviction event should arrive
+    // while the servers below are tearing down.
+    await documentEvents.stop();
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     await new Promise<void>((resolve) =>
       wsHealthServer.close(() => resolve()),
