@@ -599,6 +599,7 @@ describe('setCommentBlocking', () => {
       threadId: 'thread-1',
       resolved: true,
       actor: REVIEWER,
+      canClearBlocking: true,
     });
 
     expect(thread?.resolved).toBe(true);
@@ -623,17 +624,57 @@ describe('setCommentBlocking', () => {
       threadId: 'thread-1',
       resolved: true,
       actor: REVIEWER,
+      canClearBlocking: true,
     });
     const thread = await setCommentResolved({
       documentId: DOCUMENT_ID,
       threadId: 'thread-1',
       resolved: false,
       actor: REVIEWER,
+      canClearBlocking: true,
     });
 
     expect(thread?.resolved).toBe(false);
     expect(thread?.blocking).toBe(false);
     expect(blockingEvents.map((event) => event.blocking)).toEqual([false]);
+  });
+
+  it('refuses to let a commenter clear a reviewer blocker', async () => {
+    const commenter = {color: '#2563eb', id: 'user-commenter', name: 'Cory'};
+    threads[0]!.blocking = true;
+
+    await expect(
+      setCommentResolved({
+        documentId: DOCUMENT_ID,
+        threadId: 'thread-1',
+        resolved: true,
+        actor: commenter,
+        canClearBlocking: false,
+      }),
+    ).rejects.toMatchObject({
+      status: 403,
+      message: 'Resolving a blocking comment requires review access',
+    });
+
+    expect(threads[0]!.blocking).toBe(true);
+    expect(threads[0]!.resolved).toBe(false);
+    expect(blockingEvents).toHaveLength(0);
+  });
+
+  it('lets a commenter resolve a non-blocking thread', async () => {
+    const commenter = {color: '#2563eb', id: 'user-commenter', name: 'Cory'};
+
+    const thread = await setCommentResolved({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      resolved: true,
+      actor: commenter,
+      canClearBlocking: false,
+    });
+
+    expect(thread?.resolved).toBe(true);
+    expect(thread?.blocking).toBe(false);
+    expect(blockingEvents).toHaveLength(0);
   });
 
   it('does not let a commenter recreate a blocker by un-resolving', async () => {
@@ -644,18 +685,20 @@ describe('setCommentBlocking', () => {
       documentId: DOCUMENT_ID,
       threadId: 'thread-1',
       resolved: true,
-      actor: commenter,
+      actor: REVIEWER,
+      canClearBlocking: true,
     });
     const thread = await setCommentResolved({
       documentId: DOCUMENT_ID,
       threadId: 'thread-1',
       resolved: false,
       actor: commenter,
+      canClearBlocking: false,
     });
 
     expect(thread?.blocking).toBe(false);
     expect(blockingEvents.map((event) => event.blocking)).toEqual([false]);
-    expect(blockingEvents.at(-1)?.actor_id).toBe(commenter.id);
+    expect(blockingEvents.at(-1)?.actor_id).toBe(REVIEWER.id);
   });
 
   it('returns null for a thread outside the document scope', async () => {

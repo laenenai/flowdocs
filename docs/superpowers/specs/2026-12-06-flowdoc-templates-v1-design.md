@@ -577,11 +577,12 @@ FlowDoc stores only the evidence.
   `comment_threads.blocking_*` only caches the latest value.
 - An open (`resolved = false`) blocking thread makes `ready` false and
   acceptance impossible. It does not change any block's approval digest.
-- Resolving a thread that is currently blocking clears `blocking` and records a
-  `blocking = false` event (reason `resolved`) with the resolver as actor.
-  Un-resolving the thread only reopens the normal comment thread; it never
-  restores `blocking`. An open blocker can only be created through the
-  review-only blocking route.
+- A reviewer resolving a thread that is currently blocking clears `blocking`
+  and records a `blocking = false` event (reason `resolved`) with the resolver
+  as actor. A commenter resolving the same thread gets `403`; commenters may
+  still resolve non-blocking threads. Un-resolving the thread only reopens the
+  normal comment thread; it never restores `blocking`. An open blocker can only
+  be created through the review-only blocking route.
 - Resolving the thread, or clearing `blocking`, restores readiness without a
   new approval if the content is unchanged.
 - A blocking comment marked after acceptance records a `reopen` event and the

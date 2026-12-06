@@ -241,6 +241,7 @@ describeDb('accept vs. comment blocking (real Postgres)', () => {
       threadId,
       resolved: true,
       actor: REVIEWER,
+      canClearBlocking: true,
     });
     expect(resolved?.resolved).toBe(true);
     expect(resolved?.blocking).toBe(false);
@@ -260,9 +261,60 @@ describeDb('accept vs. comment blocking (real Postgres)', () => {
       threadId,
       resolved: false,
       actor: REVIEWER,
+      canClearBlocking: true,
     });
     expect(reopened?.resolved).toBe(false);
     expect(reopened?.blocking).toBe(false);
+  });
+
+  it('waits for the document lock before resolving a blocking thread', async () => {
+    const threadId = 'thread-resolve-lock';
+    await harness.admin.query(
+      `INSERT INTO comment_threads
+         (id, document_id, quote, body, author_id, author_name, blocking)
+       VALUES ($1, $2, 'Locked', 'Locked', $3, $4, true)`,
+      [threadId, DOCUMENT_ID, AUTHOR.id, AUTHOR.name],
+    );
+
+    await harness.blocker.query('BEGIN');
+    let committed = false;
+    try {
+      await harness.blocker.query(
+        'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
+        [DOCUMENT_ID],
+      );
+
+      let outcome: unknown = null;
+      const resolving = harness.comments
+        .setCommentResolved({
+          documentId: DOCUMENT_ID,
+          threadId,
+          resolved: true,
+          actor: REVIEWER,
+          canClearBlocking: true,
+        })
+        .then(
+          (thread) => {
+            outcome = thread;
+          },
+          (error: unknown) => {
+            outcome = error;
+          },
+        );
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(outcome).toBeNull();
+
+      await harness.blocker.query('COMMIT');
+      committed = true;
+      await resolving;
+
+      expect(outcome).toMatchObject({blocking: false, resolved: true});
+    } finally {
+      if (!committed) {
+        await harness.blocker.query('ROLLBACK');
+      }
+    }
   });
 
   it('waits for a blocker commit, then sees it and refuses acceptance', async () => {

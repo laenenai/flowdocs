@@ -1148,6 +1148,7 @@ export function createApi(
         threadId,
         resolved: req.body.resolved,
         actor: claims.actor,
+        canClearBlocking: hasCapability(claims.role, 'review'),
       });
       if (!thread) {
         throw new HttpError(404, 'Comment thread not found');

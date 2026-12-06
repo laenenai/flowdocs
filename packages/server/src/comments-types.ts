@@ -67,6 +67,12 @@ export type SetCommentResolvedInput = {
   threadId: string;
   resolved: boolean;
   actor: CommentAuthor;
+  /**
+   * Explicit server-side authorization: resolving a currently blocking thread
+   * clears a reviewer assertion, so callers must hold `review`. A direct
+   * service caller cannot bypass this by omitting the route check.
+   */
+  canClearBlocking: boolean;
 };
 
 export type CreateCommentReplyInput = {

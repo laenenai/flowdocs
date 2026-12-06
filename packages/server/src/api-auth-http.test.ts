@@ -562,7 +562,60 @@ describe('real HTTP auth boundaries', () => {
       threadId: 'thread-1',
       resolved: false,
       actor: {color: '#2563eb', id: 'user_123', name: 'Ada Lovelace'},
+      canClearBlocking: false,
     });
+  });
+
+  it('grants clear-blocking authority only with review capability', async () => {
+    mocks.setCommentResolved.mockClear();
+    mocks.setCommentResolved.mockResolvedValue({
+      anchor: {kind: 'text'},
+      author: {id: 'user_123', name: 'Ada Lovelace'},
+      blockId: null,
+      blocking: false,
+      blockingMarkedAt: null,
+      blockingMarkedBy: 'user_123',
+      body: 'Resolved',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      documentId: DOCUMENT_ID,
+      id: 'thread-1',
+      quote: 'Resolved',
+      replies: [],
+      resolved: true,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    const commenter = await request(
+      `/api/documents/${DOCUMENT_ID}/comments/thread-1`,
+      {
+        body: JSON.stringify({resolved: true}),
+        headers: {
+          ...bearer(await token('commenter')),
+          'content-type': 'application/json',
+        },
+        method: 'PATCH',
+      },
+    );
+    expect(commenter.status).toBe(200);
+    expect(mocks.setCommentResolved).toHaveBeenLastCalledWith(
+      expect.objectContaining({canClearBlocking: false}),
+    );
+
+    const owner = await request(
+      `/api/documents/${DOCUMENT_ID}/comments/thread-1`,
+      {
+        body: JSON.stringify({resolved: true}),
+        headers: {
+          ...bearer(await token('owner')),
+          'content-type': 'application/json',
+        },
+        method: 'PATCH',
+      },
+    );
+    expect(owner.status).toBe(200);
+    expect(mocks.setCommentResolved).toHaveBeenLastCalledWith(
+      expect.objectContaining({canClearBlocking: true}),
+    );
   });
 
   it('stores a block association when the block is live', async () => {

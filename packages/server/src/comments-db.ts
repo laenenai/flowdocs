@@ -15,6 +15,7 @@ import type {
 } from './comments-types.js';
 import type {FlowdocCommentThread} from './flowdoc/types.js';
 import {recordBlockingCommentReopen} from './templates/reviews.js';
+import {HttpError} from './types.js';
 
 type CommentReplyJson = {
   id: string;
@@ -234,16 +235,19 @@ export async function addCommentReply(
 }
 
 /**
- * Resolving a blocking thread clears the blocker and records the clear in the
- * append-only history. Un-resolving only reopens the normal comment thread: it
- * never restores `blocking`, so an open blocker can only be created through the
- * review-only blocking route. Both paths take the document row lock first.
+ * A reviewer resolving a blocking thread clears the blocker and records the
+ * clear in the append-only history. Resolving one requires `review` because it
+ * clears a reviewer assertion. Un-resolving only reopens the normal comment
+ * thread: it never restores `blocking`, so an open blocker can only be created
+ * through the review-only blocking route. Both paths take the document row lock
+ * first.
  */
 export async function setCommentResolved({
   documentId,
   threadId,
   resolved,
   actor,
+  canClearBlocking,
 }: SetCommentResolvedInput): Promise<CommentThread | null> {
   const client = await pool.connect();
   try {
@@ -263,6 +267,13 @@ export async function setCommentResolved({
     if (row === undefined) {
       await client.query('ROLLBACK');
       return null;
+    }
+
+    if (resolved && row.blocking && !canClearBlocking) {
+      throw new HttpError(
+        403,
+        'Resolving a blocking comment requires review access',
+      );
     }
 
     if (resolved && row.blocking) {
