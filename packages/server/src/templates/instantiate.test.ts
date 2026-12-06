@@ -59,12 +59,67 @@ function manifest(
   };
 }
 
+function schema2Fixture(): TemplateManifest {
+  return {
+    schema: 2,
+    id: 'controlled-policy',
+    version: '2.0.0',
+    defaultLocale: 'en',
+    label: {en: 'Controlled policy'},
+    workflow: {id: 'flowdoc/single-review', version: 1},
+    sections: [
+      {
+        key: 'finance',
+        label: {en: 'Finance'},
+        instructions: {en: 'Budget, assumptions, and financial risks.'},
+      },
+      {
+        key: 'legal',
+        label: {en: 'Legal'},
+        instructions: {en: 'Jurisdiction, obligations, and approvals.'},
+      },
+    ],
+    blocks: [
+      {
+        key: 'budget',
+        section: 'finance',
+        type: 'table',
+        required: true,
+        readonly: true,
+        label: {en: 'Budget'},
+        table: {columns: ['Cost centre', 'Amount']},
+      },
+      {
+        key: 'assumptions',
+        section: 'finance',
+        type: 'paragraph',
+        required: false,
+        label: {en: 'Assumptions'},
+        initialText: {en: 'Modeling notes'},
+      },
+      {
+        key: 'jurisdiction',
+        section: 'legal',
+        type: 'paragraph',
+        required: true,
+        label: {en: 'Jurisdiction'},
+        initialText: {en: 'Governing law'},
+      },
+    ],
+    checks: [],
+  };
+}
+
 type SerializedNode = {
   type: string;
   tag?: string;
   listType?: string;
+  sectionKey?: string;
+  label?: string;
+  instructions?: string | null;
   children?: SerializedNode[];
   text?: string;
+  $?: {blockId?: string};
 };
 
 function children(state: Uint8Array): SerializedNode[] {
@@ -202,5 +257,75 @@ describe('buildTemplateState', () => {
     const nodes = children(buildTemplateState(value, 'ar').state);
     expect(nodes[0]?.tag).toBe('h3');
     expect(textOf(nodes[0]!)).toBe('الغرض');
+  });
+
+  it('keeps schema-1 documents flat with no sections', () => {
+    const value = manifest();
+    const {state, sections, blocks} = buildTemplateState(value);
+
+    expect(sections).toEqual([]);
+    expect(blocks.map((block) => block.ordinal)).toEqual([0, 1, 2, 3, 4]);
+    expect(blocks.every((block) => block.sectionKey === null)).toBe(true);
+    expect(blocks.every((block) => block.readonly === false)).toBe(true);
+    expect(children(state).every((node) => node.type !== 'section')).toBe(true);
+  });
+
+  it('seeds schema-2 blocks inside their sections and returns section instances', () => {
+    const {state, sections, blocks} = buildTemplateState(schema2Fixture());
+
+    expect(sections.map((section) => section.key)).toEqual(['finance', 'legal']);
+    expect(sections.map((section) => section.ordinal)).toEqual([0, 1]);
+    expect(sections[0]).toMatchObject({
+      key: 'finance',
+      label: {en: 'Finance'},
+      instructions: {en: 'Budget, assumptions, and financial risks.'},
+    });
+    expect(blocks.find((block) => block.positionKey === 'budget')?.sectionKey).toBe(
+      'finance',
+    );
+    expect(
+      blocks.find((block) => block.positionKey === 'jurisdiction')?.sectionKey,
+    ).toBe('legal');
+    expect(blocks.find((block) => block.positionKey === 'budget')?.readonly).toBe(
+      true,
+    );
+    expect(
+      blocks.find((block) => block.positionKey === 'assumptions')?.readonly,
+    ).toBe(false);
+
+    const rootNodes = children(state);
+    expect(rootNodes.map((node) => node.type)).toEqual(['section', 'section']);
+    expect(rootNodes.map((node) => node.sectionKey)).toEqual([
+      'finance',
+      'legal',
+    ]);
+    expect(rootNodes[0]?.label).toBe('Finance');
+    expect(rootNodes[0]?.instructions).toBe(
+      'Budget, assumptions, and financial risks.',
+    );
+    expect(rootNodes[0]?.children?.map((node) => node.type)).toEqual([
+      'table',
+      'paragraph',
+    ]);
+    expect(rootNodes[1]?.children?.map((node) => node.type)).toEqual([
+      'paragraph',
+    ]);
+
+    // Blocks are seeded in manifest order within their own section.
+    expect(blocks.map((block) => block.positionKey)).toEqual([
+      'budget',
+      'assumptions',
+      'jurisdiction',
+    ]);
+    expect(blocks.map((block) => block.ordinal)).toEqual([0, 1, 0]);
+
+    // The section wrapper is structural, not a block: only its children carry
+    // block ids in the seeded state.
+    const seededIds = rootNodes.flatMap((node) =>
+      (node.children ?? []).map((child) => child.$?.blockId),
+    );
+    expect(seededIds).toEqual(blocks.map((block) => block.blockId));
+    expect(new Set(seededIds).size).toBe(seededIds.length);
+    expect(rootNodes.every((node) => node.$?.blockId === undefined)).toBe(true);
   });
 });

@@ -12,6 +12,10 @@ import {
 } from 'lexical';
 import {ImageNode} from './assets/ImageNode';
 import {HostAnchorNode} from './anchors/HostAnchorNode';
+import {
+  $isIdentifiedBlock,
+  SectionNodeExtension,
+} from './sections/SectionNode';
 
 /**
  * All editor classes are namespaced with `lce-` so the package can be dropped
@@ -99,9 +103,12 @@ export const collaborativeEditorExtension = defineExtension({
     LinkExtension,
     TableExtension,
     MarkStateExtension,
-    BlockIdExtension,
+    configExtension(BlockIdExtension, {
+      $isIdentifiedBlock,
+    }),
     ImageExtension,
     HostAnchorExtension,
+    SectionNodeExtension,
   ],
   name: 'flowdoc',
   namespace: 'flowdoc',

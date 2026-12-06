@@ -48,6 +48,38 @@ it('keeps the known-node registry in sync with the server headless editor', () =
   );
 });
 
+it('accepts section containers and rejects nested sections', () => {
+  const makeSection = (): TestDocumentNode => ({
+    type: 'section',
+    version: 1,
+    sectionKey: 'finance',
+    label: 'Finance',
+    instructions: 'Budget',
+    children: [makeParagraph()],
+    direction: null,
+    format: '',
+    indent: 0,
+  });
+  const state = {
+    root: {
+      type: 'root',
+      version: 1,
+      children: [makeSection()],
+      direction: null,
+      format: '',
+      indent: 0,
+    },
+  } as unknown as SerializedEditorState;
+
+  const result = validate(state);
+  expect(asRecord(result.document.root.children[0]).type).toBe('section');
+
+  const nested = structuredClone(state);
+  const section = asRecord(nested.root.children[0]);
+  section.children.push(makeSection());
+  expect(() => validate(nested)).toThrow(/cannot contain section/);
+});
+
 it('preserves block ids and unknown $ state without mutating the input', () => {
   const input = makeDocument({
     blockId: 'b1',

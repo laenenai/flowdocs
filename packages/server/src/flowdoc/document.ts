@@ -22,6 +22,7 @@ export const KNOWN_NODE_TYPES: Record<string, number> = {
   tablecell: 1,
   'lce-image': 1,
   'host-anchor': 1,
+  section: 1,
 };
 
 export type DocumentValidationOptions = {
@@ -75,6 +76,9 @@ const MAX_STYLE_CHARS = 2_048;
 const MAX_ANCHOR_TYPE_CHARS = 256;
 const MAX_ANCHOR_REF_CHARS = 4_096;
 const MAX_ANCHOR_LABEL_CHARS = 4_096;
+const MAX_SECTION_KEY_CHARS = 64;
+const MAX_SECTION_LABEL_CHARS = 4_096;
+const MAX_SECTION_INSTRUCTIONS_CHARS = 100_000;
 const MAX_MARK_IDS_PER_NODE = 1_024;
 const MAX_NODE_STATE_KEYS = 32;
 const MAX_TABLE_COLUMNS = 4_096;
@@ -137,6 +141,12 @@ const NODE_FIELDS: Record<string, ReadonlySet<string>> = {
     'label',
     'ref',
   ),
+  section: fieldSet(
+    ...ELEMENT_FIELDS,
+    'sectionKey',
+    'label',
+    'instructions',
+  ),
 };
 
 const INLINE_CHILDREN = new Set([
@@ -159,9 +169,11 @@ const BLOCK_CHILDREN = new Set([
   'host-anchor',
 ]);
 const LIST_ITEM_CHILDREN = new Set([...INLINE_CHILDREN, 'list']);
+const ROOT_CHILDREN = new Set([...BLOCK_CHILDREN, 'section']);
 
 const ALLOWED_CHILDREN: Record<string, ReadonlySet<string>> = {
-  root: BLOCK_CHILDREN,
+  root: ROOT_CHILDREN,
+  section: BLOCK_CHILDREN,
   paragraph: INLINE_CHILDREN,
   heading: INLINE_CHILDREN,
   quote: INLINE_CHILDREN,
@@ -840,6 +852,31 @@ function validateElementFields(
   }
 
   switch (type) {
+    case 'section':
+      requireBoundedString(
+        node.sectionKey,
+        `${path}.sectionKey`,
+        MAX_SECTION_KEY_CHARS,
+        {allowEmpty: false, rejectControls: true},
+      );
+      if (!/^[a-z][a-z0-9-]{0,63}$/.test(node.sectionKey)) {
+        throw invalidDocument(
+          `${path}.sectionKey must match ^[a-z][a-z0-9-]{0,63}$`,
+        );
+      }
+      requireBoundedString(node.label, `${path}.label`, MAX_SECTION_LABEL_CHARS, {
+        allowEmpty: false,
+        rejectControls: true,
+      });
+      if (hasOwn(node, 'instructions') && node.instructions !== null) {
+        requireBoundedString(
+          node.instructions,
+          `${path}.instructions`,
+          MAX_SECTION_INSTRUCTIONS_CHARS,
+          {rejectControls: true},
+        );
+      }
+      break;
     case 'heading':
       requireEnum(node.tag, ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'], `${path}.tag`);
       break;
@@ -1099,7 +1136,12 @@ function assertAllowedChild(parent: NodeRecord, child: NodeRecord, path: string)
     );
   }
   if (childType === 'host-anchor') {
-    const expected = parentType === 'root' || parentType === 'tablecell' ? 'block' : 'inline';
+    const expected =
+      parentType === 'root' ||
+      parentType === 'section' ||
+      parentType === 'tablecell'
+        ? 'block'
+        : 'inline';
     if (child.display !== expected) {
       throw invalidDocument(
         `${path}: ${parentType} requires a ${expected} host anchor`,

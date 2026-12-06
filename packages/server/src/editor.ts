@@ -18,6 +18,7 @@ import {
   type Provider,
 } from '@lexical/yjs';
 import {
+  configExtension,
   defineExtension,
   SKIP_COLLAB_TAG,
   type LexicalEditor,
@@ -26,6 +27,10 @@ import type {Doc, Transaction, XmlElement, XmlText, YEvent} from 'yjs';
 
 import {ImageNodeExtension} from './image-node.js';
 import {HostAnchorNodeExtension} from './host-anchor-node.js';
+import {
+  $isIdentifiedBlock,
+  SectionNodeExtension,
+} from './section-node.js';
 
 const noop = () => {};
 
@@ -62,12 +67,15 @@ export function createHeadlessEditor(): LexicalEditor {
         LinkExtension,
         TableExtension,
         MarkStateExtension,
-        BlockIdExtension,
+        configExtension(BlockIdExtension, {
+          $isIdentifiedBlock,
+        }),
         MdastCommonMarkExtension,
         MdastGfmExtension,
         MdastExtension,
         ImageNodeExtension,
         HostAnchorNodeExtension,
+        SectionNodeExtension,
       ],
     }),
   );

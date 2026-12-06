@@ -133,11 +133,11 @@ beforeEach(() => {
 
 describe('createDocumentFromTemplate', () => {
   it('inserts the document and every block row in one transaction', async () => {
-    const {blocks, state} = buildTemplateState(MANIFEST);
+    const {blocks, sections, state} = buildTemplateState(MANIFEST);
     const {client, statements} = makeClient();
     mocks.connect.mockResolvedValue(client);
 
-    const document = await callCreate({blocks, state});
+    const document = await callCreate({blocks, sections, state});
 
     expect(document).toEqual({
       address: 'acme/policies/controlled',

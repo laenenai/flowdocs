@@ -167,6 +167,17 @@ export type TemplateBlockInstance = {
   readonly: boolean;
 };
 
+/** One ordered section copied from a schema-2 manifest into an instance. */
+export type TemplateSectionInstance = {
+  /** The manifest section key; the live node stores it as `sectionKey`. */
+  key: string;
+  ordinal: number;
+  label: LocalizedText;
+  instructions: LocalizedText | null;
+  /** `null` when the section has no override list. */
+  lockOverrideRoles: string[] | null;
+};
+
 export type ProjectedAsset = {
   id: string;
   sha256: string;

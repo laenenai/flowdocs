@@ -15,10 +15,22 @@ export {
   IMAGE_THUMB_MAX_WIDTH,
   ImageNode,
 } from './assets/ImageNode';
+export type {ImageNodePayload, SerializedImageNode} from './assets/ImageNode';
+export {
+  $createSectionNode,
+  $isIdentifiedBlock,
+  $isSectionNode,
+  SECTION_NODE_TYPE,
+  SECTION_NODE_VERSION,
+  SectionNode,
+  SectionNodeExtension,
+} from './sections/SectionNode';
 export type {
-  ImageNodePayload,
-  SerializedImageNode,
-} from './assets/ImageNode';
+  SectionNodePayload,
+  SerializedSectionNode,
+} from './sections/SectionNode';
+export {$walkDocumentBlocks} from './sections/walk';
+export type {DocumentBlock} from './sections/walk';
 export {ImageLightbox} from './assets/ImageLightbox';
 export type {
   ImageLightboxAsset,

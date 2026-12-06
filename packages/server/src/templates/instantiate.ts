@@ -15,19 +15,29 @@ import {
   $createTextNode,
   $getRoot,
   $setState,
+  type ElementNode,
   type LexicalNode,
 } from 'lexical';
 import * as Y from 'yjs';
 
 import {bindHeadlessDocument, createHeadlessEditor} from '../editor.js';
+import {$createSectionNode, type SectionNode} from '../section-node.js';
+import {$walkDocumentBlocks} from '../section-walk.js';
 import type {
   LocalizedText,
   TemplateBlock,
   TemplateBlockInstance,
   TemplateManifest,
+  TemplateSectionInstance,
 } from './types.js';
 
 const FALLBACK_LOCALE = 'en';
+
+type PendingBlock = {
+  block: TemplateBlock;
+  blockId: string;
+  ordinal: number;
+};
 
 function resolveLocale(manifest: TemplateManifest, locale?: string): string {
   if (locale !== undefined && locale !== '') {
@@ -149,12 +159,17 @@ export function buildTemplateBlockNode(
  * transforms, and the block-id extension produce state the live editor can
  * load without translation. Every manifest block gets a fresh server-side
  * block id; the returned instances are the rows to insert into
- * `document_blocks`.
+ * `document_blocks`. Schema 2 also returns the ordered section instances and
+ * seeds every block inside its `SectionNode`.
  */
 export function buildTemplateState(
   manifest: TemplateManifest,
   locale?: string,
-): {state: Uint8Array; blocks: TemplateBlockInstance[]} {
+): {
+  state: Uint8Array;
+  sections: TemplateSectionInstance[];
+  blocks: TemplateBlockInstance[];
+} {
   const resolvedLocale = resolveLocale(manifest, locale);
   const defaultLocale = manifest.defaultLocale || FALLBACK_LOCALE;
 
@@ -162,6 +177,7 @@ export function buildTemplateState(
   const editor = createHeadlessEditor();
   const bound = bindHeadlessDocument(editor, doc, 'template-seed');
   const usedIds = new Set<string>();
+  const sections: TemplateSectionInstance[] = [];
   const blocks: TemplateBlockInstance[] = [];
 
   try {
@@ -169,27 +185,92 @@ export function buildTemplateState(
       () => {
         const root = $getRoot();
         root.clear();
-        manifest.blocks.forEach((block, ordinal) => {
+        const pending = new Map<string, PendingBlock>();
+
+        const seedBlock = (
+          block: TemplateBlock,
+          parent: ElementNode,
+          ordinal: number,
+        ) => {
           const blockId = newBlockId(usedIds);
           const node = buildBlockNode(block, resolvedLocale, defaultLocale);
           $setState(node, blockIdState, blockId);
-          root.append(node);
-          blocks.push({
-            blockId,
-            positionKey: block.key,
-            blockType: block.type,
-            ordinal,
-            required: block.required,
-            label: block.label,
-            instructions: block.instructions ?? null,
-            sectionKey: block.section ?? null,
-            readonly: block.readonly ?? false,
+          parent.append(node);
+          pending.set(node.getKey(), {block, blockId, ordinal});
+        };
+
+        if (manifest.schema === 2) {
+          const sectionNodes = new Map<string, SectionNode>();
+          const sectionOrdinals = new Map<string, number>();
+
+          (manifest.sections ?? []).forEach((section, ordinal) => {
+            const node = $createSectionNode({
+              sectionKey: section.key,
+              label: resolveText(section.label, resolvedLocale, defaultLocale),
+              instructions:
+                section.instructions === undefined
+                  ? null
+                  : resolveText(
+                      section.instructions,
+                      resolvedLocale,
+                      defaultLocale,
+                    ),
+            });
+            root.append(node);
+            sectionNodes.set(section.key, node);
+            sections.push({
+              key: section.key,
+              ordinal,
+              label: section.label,
+              instructions: section.instructions ?? null,
+              lockOverrideRoles: section.lockOverrideRoles ?? null,
+            });
           });
-        });
+
+          for (const block of manifest.blocks) {
+            const sectionKey = block.section;
+            const parent =
+              sectionKey === undefined
+                ? undefined
+                : sectionNodes.get(sectionKey);
+            if (sectionKey === undefined || parent === undefined) {
+              throw new Error(
+                `Block "${block.key}" has no declared section to seed into`,
+              );
+            }
+            const ordinal = sectionOrdinals.get(sectionKey) ?? 0;
+            sectionOrdinals.set(sectionKey, ordinal + 1);
+            seedBlock(block, parent, ordinal);
+          }
+        } else {
+          manifest.blocks.forEach((block, ordinal) => {
+            seedBlock(block, root, ordinal);
+          });
+        }
+
+        // Read the seeded membership back from the live tree so the returned
+        // instances and the document can never disagree about a section.
+        for (const {sectionKey, node} of $walkDocumentBlocks()) {
+          const entry = pending.get(node.getKey());
+          if (entry === undefined) {
+            continue;
+          }
+          blocks.push({
+            blockId: entry.blockId,
+            positionKey: entry.block.key,
+            blockType: entry.block.type,
+            ordinal: entry.ordinal,
+            required: entry.block.required,
+            label: entry.block.label,
+            instructions: entry.block.instructions ?? null,
+            sectionKey,
+            readonly: entry.block.readonly ?? false,
+          });
+        }
       },
       {discrete: true},
     );
-    return {state: Y.encodeStateAsUpdate(doc), blocks};
+    return {state: Y.encodeStateAsUpdate(doc), sections, blocks};
   } finally {
     bound.dispose();
   }
