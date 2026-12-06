@@ -1,0 +1,237 @@
+import {pool} from '../db-pool.js';
+import type {
+  LocalizedText,
+  TemplateManifest,
+  TemplateRecord,
+  TemplateScope,
+  TemplateStatus,
+} from './types.js';
+import {templateManifestHash} from './validate.js';
+
+/** A publish tried to replace an existing `(template_id, version)` row. */
+export class TemplateVersionExists extends Error {
+  readonly templateId: string;
+  readonly version: string;
+
+  constructor(templateId: string, version: string) {
+    super(
+      `Template ${templateId}@${version} already exists with a different manifest`,
+    );
+    this.name = 'TemplateVersionExists';
+    this.templateId = templateId;
+    this.version = version;
+  }
+}
+
+type TemplateRow = {
+  template_id: string;
+  version: string;
+  scope: string;
+  bucket: string | null;
+  status: string;
+  label: unknown;
+  manifest: unknown;
+  manifest_hash: string;
+  schema_version: number;
+  created_by: string | null;
+  created_at: Date | string;
+  published_at: Date | string | null;
+};
+
+const TEMPLATE_COLUMNS = `template_id, version, scope, bucket, status, label,
+  manifest, manifest_hash, schema_version, created_by, created_at,
+  published_at`;
+
+/**
+ * Bucket templates are visible only to their bucket; deployment templates are
+ * visible everywhere. `$n` is the bucket parameter.
+ */
+function visibilityPredicate(bucketParameter: number): string {
+  return `(scope = 'deployment' OR (scope = 'bucket' AND bucket = $${bucketParameter}))`;
+}
+
+function toIsoString(value: Date | string): string {
+  return new Date(value).toISOString();
+}
+
+function toRecord(row: TemplateRow): TemplateRecord {
+  return {
+    templateId: row.template_id,
+    version: row.version,
+    scope: row.scope as TemplateScope,
+    bucket: row.bucket,
+    status: row.status as TemplateStatus,
+    label: row.label as LocalizedText,
+    manifest: row.manifest as TemplateManifest,
+    manifestHash: row.manifest_hash,
+    schemaVersion: row.schema_version,
+    createdBy: row.created_by,
+    createdAt: toIsoString(row.created_at),
+    publishedAt:
+      row.published_at === null ? null : toIsoString(row.published_at),
+  };
+}
+
+export type PublishTemplateInput = {
+  manifest: TemplateManifest;
+  scope: TemplateScope;
+  bucket?: string | null;
+  createdBy?: string | null;
+};
+
+/**
+ * Insert an immutable published template version.
+ *
+ * Republishing the exact same manifest is idempotent. Republishing the same
+ * `(template_id, version)` with different content is rejected because
+ * documents reference the version they were created from.
+ */
+export async function publishTemplate({
+  manifest,
+  scope,
+  bucket = null,
+  createdBy = null,
+}: PublishTemplateInput): Promise<TemplateRecord> {
+  if (scope === 'bucket' && (bucket === null || bucket === '')) {
+    throw new Error('bucket-scoped templates require a bucket');
+  }
+  if (scope === 'deployment' && bucket !== null) {
+    throw new Error('deployment-scoped templates must not set a bucket');
+  }
+
+  const manifestHash = templateManifestHash(manifest);
+  const inserted = await pool.query<TemplateRow>(
+    `INSERT INTO templates
+       (template_id, version, scope, bucket, status, label, manifest,
+        manifest_hash, schema_version, created_by, published_at)
+     VALUES ($1, $2, $3, $4, 'published', $5::jsonb, $6::jsonb, $7, $8, $9, now())
+     ON CONFLICT (template_id, version) DO NOTHING
+     RETURNING ${TEMPLATE_COLUMNS}`,
+    [
+      manifest.id,
+      manifest.version,
+      scope,
+      bucket,
+      JSON.stringify(manifest.label),
+      JSON.stringify(manifest),
+      manifestHash,
+      manifest.schema,
+      createdBy,
+    ],
+  );
+
+  const insertedRow = inserted.rows[0];
+  if (insertedRow !== undefined) {
+    return toRecord(insertedRow);
+  }
+
+  const existing = await pool.query<TemplateRow>(
+    `SELECT ${TEMPLATE_COLUMNS}
+       FROM templates
+      WHERE template_id = $1 AND version = $2`,
+    [manifest.id, manifest.version],
+  );
+  const existingRow = existing.rows[0];
+  if (existingRow === undefined) {
+    throw new Error(
+      `Template ${manifest.id}@${manifest.version} disappeared during publish`,
+    );
+  }
+  if (existingRow.manifest_hash !== manifestHash) {
+    throw new TemplateVersionExists(manifest.id, manifest.version);
+  }
+  return toRecord(existingRow);
+}
+
+/** Read one published version, never crossing the caller's bucket boundary. */
+export async function getTemplate(
+  templateId: string,
+  version: string,
+  {bucket}: {bucket: string},
+): Promise<TemplateRecord | null> {
+  const result = await pool.query<TemplateRow>(
+    `SELECT ${TEMPLATE_COLUMNS}
+       FROM templates
+      WHERE template_id = $1
+        AND version = $2
+        AND status = 'published'
+        AND ${visibilityPredicate(3)}`,
+    [templateId, version, bucket],
+  );
+  const row = result.rows[0];
+  return row === undefined ? null : toRecord(row);
+}
+
+/** Published templates visible to a bucket: its own plus deployment rows. */
+export async function listTemplates({
+  bucket,
+}: {
+  bucket: string;
+}): Promise<TemplateRecord[]> {
+  const result = await pool.query<TemplateRow>(
+    `SELECT ${TEMPLATE_COLUMNS}
+       FROM templates
+      WHERE status = 'published'
+        AND ${visibilityPredicate(1)}
+      ORDER BY template_id ASC, version ASC`,
+    [bucket],
+  );
+  return result.rows.map(toRecord);
+}
+
+function parseSemver(version: string): [number, number, number] | null {
+  const parts = version.split('.');
+  if (parts.length !== 3) {
+    return null;
+  }
+  const numbers = parts.map((part) =>
+    /^\d+$/.test(part) ? Number(part) : Number.NaN,
+  );
+  if (!numbers.every((value) => Number.isSafeInteger(value))) {
+    return null;
+  }
+  return [numbers[0]!, numbers[1]!, numbers[2]!];
+}
+
+function compareSemver(left: string, right: string): number {
+  const a = parseSemver(left);
+  const b = parseSemver(right);
+  if (a === null || b === null) {
+    return 0;
+  }
+  for (let index = 0; index < 3; index += 1) {
+    if (a[index]! !== b[index]!) {
+      return a[index]! - b[index]!;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Highest published SemVer visible to the bucket. `published_at` is audit
+ * metadata and deliberately not the ordering key.
+ */
+export async function latestPublishedVersion(
+  templateId: string,
+  {bucket}: {bucket: string},
+): Promise<string | null> {
+  const result = await pool.query<{status: string; version: string}>(
+    `SELECT version, status
+       FROM templates
+      WHERE template_id = $1
+        AND status = 'published'
+        AND ${visibilityPredicate(2)}`,
+    [templateId, bucket],
+  );
+
+  let latest: string | null = null;
+  for (const row of result.rows) {
+    if (row.status !== 'published') {
+      continue;
+    }
+    if (latest === null || compareSemver(row.version, latest) > 0) {
+      latest = row.version;
+    }
+  }
+  return latest;
+}

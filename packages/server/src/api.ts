@@ -80,6 +80,7 @@ import {
   restoreDocumentFromJSON,
 } from './markdown.js';
 import {createInitialState, readStateAsJSON} from './seed.js';
+import {mountTemplateRoutes} from './templates/routes.js';
 import {deleteTranslation, getTranslation, listTranslations} from './translation-db.js';
 import {translateDocument} from './translation.js';
 import {
@@ -1078,6 +1079,7 @@ export function createApi(
   );
 
   mountFlowdocRoutes(app, {history});
+  mountTemplateRoutes(app);
 
   app.use(
     (
