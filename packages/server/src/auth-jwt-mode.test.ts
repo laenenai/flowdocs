@@ -19,6 +19,7 @@ import type {
   Capability,
   DocumentRole,
 } from './auth-types.js';
+import type {TemplateManifest} from './templates/types.js';
 
 // Authorization helpers call documentExists after the token and capability
 // checks. Mock it so these tests stay focused on security boundaries and do
@@ -84,6 +85,7 @@ type TokenOverrides = {
   prefix?: string | null;
   role?: string;
   subject?: string | null;
+  templateRoles?: unknown;
 };
 
 async function signToken(overrides: TokenOverrides = {}): Promise<string> {
@@ -92,6 +94,9 @@ async function signToken(overrides: TokenOverrides = {}): Promise<string> {
     color: '#2563eb',
     role: overrides.role ?? 'editor',
   };
+  if (overrides.templateRoles !== undefined) {
+    payload.templateRoles = overrides.templateRoles;
+  }
   if (overrides.bucket !== null) {
     payload.bucket = overrides.bucket ?? 'acme';
   }
@@ -336,6 +341,20 @@ describe('JWT-mode REST boundaries', () => {
     expect(claims.documentId).toBeUndefined();
   });
 
+  it('rejects malformed templateRoles claims with 401', async () => {
+    const token = await signToken({
+      templateRoles: {'controlled-policy': ['Finance Reviewer']},
+    });
+    await expectStatus(
+      auth.requireDocumentAccess(
+        fakeRequest(`Bearer ${token}`),
+        DOCUMENT_ID,
+        'read',
+      ),
+      401,
+    );
+  });
+
   it('rejects an alg=none token with 401', async () => {
     await expectStatus(
       auth.requireDocumentAccess(
@@ -530,6 +549,35 @@ describe('api.ts route capability audit', () => {
 });
 
 describe('Hocuspocus authorization', () => {
+  const sectionManifest: TemplateManifest = {
+    schema: 2,
+    id: 'controlled-policy',
+    version: '2.0.0',
+    defaultLocale: 'en',
+    label: {en: 'Controlled policy'},
+    workflow: {id: 'flowdoc/single-review', version: 1},
+    sections: [
+      {key: 'finance', label: {en: 'Finance'}},
+      {key: 'legal', label: {en: 'Legal'}},
+    ],
+    acl: {
+      'finance-reviewer': {
+        label: {en: 'Finance reviewer'},
+        sections: {finance: ['read', 'comment', 'write', 'review']},
+      },
+      'finance-reader': {
+        label: {en: 'Finance reader'},
+        sections: {finance: ['read']},
+      },
+    },
+    blocks: [],
+    checks: [],
+  };
+
+  async function withPinnedTemplate() {
+    return {manifest: sectionManifest, templateId: 'controlled-policy'};
+  }
+
   it('rejects a missing token', async () => {
     await expect(
       collab.authorizeCollaborationConnection(
@@ -617,11 +665,118 @@ describe('Hocuspocus authorization', () => {
       token,
       connectionConfig,
       async () => locationOf(),
+      async () => null,
     );
 
     expect(connectionConfig.readOnly).toBe(readOnly);
     expect(context.role).toBe(role);
     expect(context.user.name).toBe('Ada Lovelace');
+  });
+
+  it('grants a writable connection to a viewer with a section write grant', async () => {
+    const token = await signToken({
+      role: 'viewer',
+      templateRoles: {'controlled-policy': ['finance-reviewer']},
+    });
+    const connectionConfig = {readOnly: false};
+    const context = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID,
+      token,
+      connectionConfig,
+      async () => locationOf(),
+      withPinnedTemplate,
+    );
+
+    expect(connectionConfig.readOnly).toBe(false);
+    expect(context.role).toBe('viewer');
+  });
+
+  it('keeps a viewer read-only when the named role grants no write', async () => {
+    const token = await signToken({
+      role: 'viewer',
+      templateRoles: {'controlled-policy': ['finance-reader']},
+    });
+    const connectionConfig = {readOnly: false};
+    await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID,
+      token,
+      connectionConfig,
+      async () => locationOf(),
+      withPinnedTemplate,
+    );
+
+    expect(connectionConfig.readOnly).toBe(true);
+  });
+
+  it('ignores grants for a template other than the pinned template', async () => {
+    const token = await signToken({
+      role: 'viewer',
+      templateRoles: {'another-template': ['finance-reviewer']},
+    });
+    const connectionConfig = {readOnly: false};
+    await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID,
+      token,
+      connectionConfig,
+      async () => locationOf(),
+      withPinnedTemplate,
+    );
+
+    expect(connectionConfig.readOnly).toBe(true);
+  });
+
+  it('fails closed to read-only when the pinned template is missing', async () => {
+    const token = await signToken({
+      role: 'viewer',
+      templateRoles: {'controlled-policy': ['finance-reviewer']},
+    });
+    const connectionConfig = {readOnly: false};
+    await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID,
+      token,
+      connectionConfig,
+      async () => locationOf(),
+      async () => null,
+    );
+
+    expect(connectionConfig.readOnly).toBe(true);
+  });
+
+  it('fails closed to read-only when the template cannot be loaded', async () => {
+    const token = await signToken({
+      role: 'commenter',
+      templateRoles: {'controlled-policy': ['finance-reviewer']},
+    });
+    const connectionConfig = {readOnly: false};
+    await expect(
+      collab.authorizeCollaborationConnection(
+        DOCUMENT_ID,
+        token,
+        connectionConfig,
+        async () => locationOf(),
+        async () => {
+          throw new Error('template unavailable');
+        },
+      ),
+    ).resolves.toMatchObject({role: 'commenter'});
+
+    expect(connectionConfig.readOnly).toBe(true);
+  });
+
+  it('keeps base writers writable without resolving template grants', async () => {
+    const token = await signToken({role: 'editor'});
+    const connectionConfig = {readOnly: false};
+    await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID,
+      token,
+      connectionConfig,
+      async () => locationOf(),
+      async () => {
+        throw new Error('must not load the template for a base writer');
+      },
+    );
+
+    expect(connectionConfig.readOnly).toBe(false);
   });
 });
 

@@ -2,9 +2,11 @@ import {jwtVerify, type JWTVerifyGetKey} from 'jose';
 
 import {
   isDocumentRole,
+  parseTemplateRoleGrants,
   type AccessClaims,
   type Actor,
   type DocumentRole,
+  type TemplateRoleGrants,
 } from './auth-types.js';
 import {
   validateBucketName,
@@ -115,12 +117,22 @@ function toAccessClaims(payload: Record<string, unknown>): AccessClaims {
     ...(color !== undefined ? {color} : {}),
   };
 
+  let templateRoles: TemplateRoleGrants | undefined;
+  try {
+    templateRoles = parseTemplateRoleGrants(payload.templateRoles);
+  } catch {
+    // A malformed grant is an invalid token, never silently ignored: an
+    // attacker could otherwise rely on partial parsing.
+    throw new AccessTokenError();
+  }
+
   return {
     actor,
     bucket,
     ...(documentId === undefined ? {} : {documentId}),
     prefix,
     role: role as DocumentRole,
+    ...(templateRoles === undefined ? {} : {templateRoles}),
   };
 }
 

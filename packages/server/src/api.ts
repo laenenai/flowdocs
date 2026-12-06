@@ -38,6 +38,10 @@ import {
 } from './auth.js';
 import {signDevToken} from './auth-dev.js';
 import {
+  parseTemplateRoleGrants,
+  type TemplateRoleGrants,
+} from './auth-types.js';
+import {
   assertBucketExists,
   createBucket,
   deleteBucket,
@@ -339,6 +343,24 @@ function readOptionalName(value: unknown): string | undefined {
   return name;
 }
 
+/**
+ * Validates the host-shaped section-role claim before signing a dev token. The
+ * real issuer is responsible for this shape in production; the route mirrors
+ * it so the showcase exercises the same limits and failure modes.
+ */
+function readOptionalTemplateRoles(
+  value: unknown,
+): TemplateRoleGrants | undefined {
+  try {
+    return parseTemplateRoleGrants(value);
+  } catch {
+    throw new HttpError(
+      400,
+      'templateRoles must map template ids to lowercase role keys',
+    );
+  }
+}
+
 function readOptionalTemplateId(value: unknown): string | undefined {
   if (value === undefined || value === null || value === '') {
     return undefined;
@@ -582,6 +604,7 @@ export function createApi(
       asyncRoute(async (req, res) => {
         const role = readDocumentRole(req.body?.role);
         const name = readOptionalName(req.body?.name);
+        const templateRoles = readOptionalTemplateRoles(req.body?.templateRoles);
         const hasDocument = req.body?.documentId !== undefined;
         const hasScope =
           req.body?.bucket !== undefined || req.body?.prefix !== undefined;
@@ -606,6 +629,7 @@ export function createApi(
             name,
             prefix,
             role,
+            ...(templateRoles === undefined ? {} : {templateRoles}),
           });
           res.json({token});
           return;
@@ -619,7 +643,13 @@ export function createApi(
         }
         const bucket = validateBucketName(req.body.bucket);
         const prefix = validateTokenPrefix(req.body?.prefix ?? '');
-        const token = await signDevToken({bucket, name, prefix, role});
+        const token = await signDevToken({
+          bucket,
+          name,
+          prefix,
+          role,
+          ...(templateRoles === undefined ? {} : {templateRoles}),
+        });
         res.json({token});
       }),
     );

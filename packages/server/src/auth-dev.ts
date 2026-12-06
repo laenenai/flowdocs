@@ -2,8 +2,10 @@ import {generateKeyPair, SignJWT} from 'jose';
 
 import {
   isDocumentRole,
+  parseTemplateRoleGrants,
   type Actor,
   type DocumentRole,
+  type TemplateRoleGrants,
 } from './auth-types.js';
 import {env} from './env.js';
 
@@ -53,6 +55,8 @@ export type DevTokenInput = {
   documentId?: string;
   role: DocumentRole;
   name?: string;
+  /** Optional host-signed named-role assignments for section grants. */
+  templateRoles?: TemplateRoleGrants;
 };
 
 /**
@@ -64,6 +68,15 @@ export async function signDevToken(input: DevTokenInput): Promise<string> {
     throw new Error('Invalid document role');
   }
   const prefix = input.prefix ?? '';
+
+  let templateRoles: TemplateRoleGrants | undefined;
+  try {
+    templateRoles = parseTemplateRoleGrants(input.templateRoles);
+  } catch {
+    // The route validates first and returns 400; this guard keeps direct
+    // callers from ever signing a token that verification would reject.
+    throw new Error('Invalid template roles');
+  }
 
   const rawName =
     typeof input.name === 'string' ? input.name.trim().slice(0, 80) : '';
@@ -86,6 +99,7 @@ export async function signDevToken(input: DevTokenInput): Promise<string> {
     name: actor.name,
     prefix,
     role: input.role,
+    ...(templateRoles === undefined ? {} : {templateRoles}),
   })
     .setProtectedHeader({alg: 'EdDSA', typ: 'JWT'})
     .setSubject(actor.id)
