@@ -94,6 +94,10 @@ export function buildCollaborationServerConfiguration(
     quiet: true,
     debounce: 1000,
     maxDebounce: 5000,
+    // Hocuspocus's built-in signal handler destroys the server and exits 0
+    // immediately, which would pre-empt the drain delay. The graceful
+    // shutdown sequence in index.ts owns SIGINT/SIGTERM exclusively.
+    stopOnSignals: false,
     async onAuthenticate({documentName, token, connectionConfig}) {
       return authorizeCollaborationConnection(
         documentName,

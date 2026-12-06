@@ -88,6 +88,15 @@ describe('collaboration server configuration', () => {
     expect(server.configuration.extensions[1]).toBeInstanceOf(Database);
   });
 
+  it('does not register its own signal handlers (the drain sequence owns shutdown)', () => {
+    const server = buildServer();
+
+    // Hocuspocus's built-in SIGINT/SIGTERM handler destroys the server and
+    // exits 0 immediately — with it armed, the graceful sequence never gets
+    // past its drain delay. index.ts owns signal handling exclusively.
+    expect(server.configuration.stopOnSignals).toBe(false);
+  });
+
   it('ignores redis-origin updates when recording history', async () => {
     const history = stubHistory();
     const server = buildServer(history);

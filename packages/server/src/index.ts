@@ -26,6 +26,7 @@ import {
   createRedisHeartbeat,
   fenceCollaborationConnections,
 } from './redis-health.js';
+import {createShutdown} from './shutdown.js';
 import {startWsHealthServer} from './ws-health.js';
 
 // The heartbeat fence cadence. The instance echoes its own heartbeat every
@@ -171,37 +172,63 @@ export async function main(): Promise<void> {
   // an unref'd interval. A sweep failure is logged, never fatal.
   const stopImportJanitor = startFlowdocImportJanitor();
 
-  let shuttingDown = false;
-  const shutdown = async (signal: string) => {
-    if (shuttingDown) {
-      return;
-    }
-    shuttingDown = true;
-    console.log(`\n${signal}: shutting down…`);
+  // Graceful drain and shutdown: readiness fails first, the ingress has
+  // DRAIN_DELAY_MS to remove the instance, then the listeners close, the
+  // pending stores flush, and collaboration tears down — the whole
+  // envelope bounded by SHUTDOWN_TIMEOUT_MS, inside the orchestrator's
+  // kill timeout. The sequence lives in shutdown.ts; the steps only this
+  // wiring owns (the lifecycle listener, the heartbeat fence, and its
+  // Redis pair) are composed into the injected dependencies so they run
+  // at the same points the previous ad-hoc handler ran them.
+  const shutdown = createShutdown({
+    instance,
+    // Stop the lifecycle listener as the teardown begins, before the API
+    // listener closes: no eviction event may arrive while the servers
+    // below are tearing down.
+    httpServer: {
+      close: (callback) => {
+        void documentEvents
+          .stop()
+          .catch(() => undefined)
+          .then(() => {
+            httpServer.close(callback);
+          });
+      },
+    },
+    wsHealthServer,
+    hocuspocus: {
+      flushPendingStores: () => collab.hocuspocus.flushPendingStores(),
+      closeConnections: () => collab.hocuspocus.closeConnections(),
+      // Stop the fence before the collaboration server dies, so a trip
+      // during teardown cannot re-close the sockets the sequence just
+      // closed. disconnect() force-closes the pub/sub pair: a blackholed
+      // Redis would make a graceful QUIT hang the shutdown.
+      destroy: async () => {
+        await heartbeat.stop();
+        redisPublisher.disconnect();
+        redisSubscriber.disconnect();
+        await collab.server.destroy();
+      },
+    },
+    history,
+    pool,
+    delayMs: env.DRAIN_DELAY_MS,
+    timeoutMs: env.SHUTDOWN_TIMEOUT_MS,
+    exit: (code) => {
+      process.exit(code);
+    },
+  });
 
+  const handleSignal = (signal: string): void => {
+    // The import janitor owns no connections, but its sweeps ride the
+    // pool — stop it before any teardown step can end the pool.
+    // Idempotent, so a second signal is harmless.
     stopImportJanitor();
-    // Stop the lifecycle listener first: no eviction event should arrive
-    // while the servers below are tearing down.
-    await documentEvents.stop();
-    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
-    await new Promise<void>((resolve) =>
-      wsHealthServer.close(() => resolve()),
-    );
-    // Stop the fence before tearing down the collaboration server, so a
-    // trip during shutdown cannot close the sockets destroy() closes next.
-    // disconnect() force-closes the pair: a blackholed Redis would make a
-    // graceful QUIT hang the shutdown.
-    await heartbeat.stop();
-    redisPublisher.disconnect();
-    redisSubscriber.disconnect();
-    await collab.server.destroy();
-    await history.flushAll();
-    await pool.end();
-    process.exit(0);
+    void shutdown(signal);
   };
 
-  process.once('SIGINT', () => void shutdown('SIGINT'));
-  process.once('SIGTERM', () => void shutdown('SIGTERM'));
+  process.once('SIGINT', () => handleSignal('SIGINT'));
+  process.once('SIGTERM', () => handleSignal('SIGTERM'));
 }
 
 if (
