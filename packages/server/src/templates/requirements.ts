@@ -491,6 +491,17 @@ export async function getRequirements({
     documentId,
     assetHashes,
   );
+  const digestVersion = Number(document.digest_version);
+  if (digestVersion === 2 && projections.sections === null) {
+    // The live tree is authoritative. A schema-2 document whose sections were
+    // removed must surface a controlled error, not a 500 or a silent flat
+    // digest that drops every block's section membership.
+    throw new HttpError(
+      409,
+      'The live document no longer contains its section structure',
+      'SectionStructureMissing',
+    );
+  }
   const projectionByBlockId = new Map(
     projections.blocks.map((projection) => [projection.blockId, projection]),
   );
@@ -505,7 +516,7 @@ export async function getRequirements({
   const documentManifestDigest = manifestDigestForDocument({
     templateId: templateId ?? '',
     templateVersion: templateVersion ?? '',
-    digestVersion: Number(document.digest_version),
+    digestVersion,
     sections: projections.sections,
     blocks: projections.blocks,
     requiredByBlockId,

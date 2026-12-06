@@ -922,6 +922,17 @@ describe('manifestDigestForDocument', () => {
     );
   });
 
+  it('rejects a v2 digest when the live tree has no section structure', () => {
+    expect(() =>
+      manifestDigestForDocument({
+        ...base,
+        digestVersion: 2,
+        sections: null,
+        blocks: [blockA],
+      }),
+    ).toThrow(/section structure/i);
+  });
+
   it('rejects an unknown digest version', () => {
     expect(() =>
       manifestDigestForDocument({

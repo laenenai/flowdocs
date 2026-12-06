@@ -1058,6 +1058,39 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(restored.body.code).toBe('SectionMissing');
     });
 
+    it('returns 409 when a schema-2 document loses its live section structure', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createSectionedDocument('Sectioned flat tree');
+
+      // The live tree is authoritative: removing every section leaves a
+      // schema-2 document whose digest cannot be computed. That must stay a
+      // controlled 409 on both the read and the write path, never a 500.
+      await withLiveDocument(
+        requireHarness().hocuspocus,
+        documentId,
+        ({editor, transact}) =>
+          transact(() => {
+            editor.update(
+              () => {
+                $getRoot().clear();
+              },
+              {discrete: true},
+            );
+          }),
+      );
+
+      const projection = await request(
+        `/api/documents/${documentId}/requirements`,
+        {token: authorToken},
+      );
+      expect(projection.status, JSON.stringify(projection.body)).toBe(409);
+      expect(projection.body.code).toBe('SectionStructureMissing');
+
+      const submitted = await submit(documentId, authorToken, 'feedface');
+      expect(submitted.status, JSON.stringify(submitted.body)).toBe(409);
+      expect(submitted.body.code).toBe('SectionStructureMissing');
+    });
+
     it('restores a deleted required block at the registry position with the same id', async () => {
       const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
       const documentId = await createDocument('Restore required block');

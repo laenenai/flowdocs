@@ -321,6 +321,16 @@ async function loadContext({
     throw new Error(`Live projection missing for templated document ${documentId}`);
   }
   const projections = projected.blocks;
+  const digestVersion = Number(document.digest_version);
+  if (digestVersion === 2 && projected.sections === null) {
+    // Same boundary check as the read path: a schema-2 document with a flat
+    // live tree stays reviewable only as a controlled 409.
+    throw new HttpError(
+      409,
+      'The live document no longer contains its section structure',
+      'SectionStructureMissing',
+    );
+  }
 
   const templateResult = await db.query<TemplateRow>(
     `SELECT label, manifest
@@ -388,7 +398,7 @@ async function loadContext({
   const currentManifestDigest = manifestDigestForDocument({
     templateId,
     templateVersion,
-    digestVersion: Number(document.digest_version),
+    digestVersion,
     sections: projected.sections,
     blocks: projections,
     requiredByBlockId,
