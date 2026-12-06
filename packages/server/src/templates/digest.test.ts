@@ -28,8 +28,16 @@ import {getDevUser} from '../auth.js';
 import {bindHeadlessDocument, createHeadlessEditor} from '../editor.js';
 import {$createHostAnchorNode} from '../host-anchor-node.js';
 import {$createImageNode} from '../image-node.js';
-import {blockDigest, manifestDigest} from './digest.js';
-import {projectBlocks} from './projection.js';
+import {$createSectionNode} from '../section-node.js';
+import {
+  blockDigest,
+  manifestDigest,
+  manifestDigestForDocument,
+} from './digest.js';
+import {
+  projectBlocks,
+  projectDocument as projectLiveDocument,
+} from './projection.js';
 import type {BlockProjection} from './types.js';
 
 const BLOCK = {
@@ -205,6 +213,62 @@ function buildDocument(options: DocOptions = {}): void {
     media.append(image).append(anchor);
   }
   appendBlock(media, BLOCK.media);
+}
+
+function buildSectionedDocument({
+  emptyFinance = false,
+}: {emptyFinance?: boolean} = {}): void {
+  $getRoot().clear();
+  const finance = $createSectionNode({
+    sectionKey: 'finance',
+    label: 'Finance',
+  });
+  const legal = $createSectionNode({sectionKey: 'legal', label: 'Legal'});
+  $getRoot().append(finance, legal);
+
+  if (!emptyFinance) {
+    const budget = $createParagraphNode().append($createTextNode('Budget'));
+    $setState(budget, blockIdState, 'block-budget');
+    const assumptions = $createParagraphNode().append(
+      $createTextNode('Assumptions'),
+    );
+    $setState(assumptions, blockIdState, 'block-assumptions');
+    finance.append(budget, assumptions);
+  }
+
+  const jurisdiction = $createParagraphNode().append(
+    $createTextNode('Jurisdiction'),
+  );
+  $setState(jurisdiction, blockIdState, 'block-jurisdiction');
+  legal.append(jurisdiction);
+}
+
+async function seedSectionedDocument(
+  options: {emptyFinance?: boolean} = {},
+): Promise<string> {
+  const documentId = `doc-${randomUUID()}`;
+  await editLiveDocument(documentId, () => buildSectionedDocument(options));
+  return documentId;
+}
+
+function projection(
+  blockId: string,
+  text: string,
+  type = 'paragraph',
+  attrs: Record<string, unknown> = {},
+): BlockProjection {
+  return {
+    blockId,
+    type,
+    attrs,
+    text,
+    format: [],
+    inline: [{type: 'text', text, format: []}],
+    listItems: null,
+    table: null,
+    assets: [],
+    anchors: [],
+  };
 }
 
 async function editLiveDocument(
@@ -429,6 +493,61 @@ describe('projectBlocks', () => {
     const list = blocks.find((block) => block.blockId === BLOCK.list);
     expect(list?.type).toBe('numbered-list');
     expect(list?.attrs).toEqual({listType: 'number'});
+  });
+});
+
+describe('projectDocument', () => {
+  it('returns sections: null and the flat live order for a flat document', async () => {
+    const documentId = await seedDocument();
+    const projected = await projectLiveDocument(
+      hocuspocus,
+      documentId,
+      ASSET_HASHES,
+    );
+
+    expect(projected.sections).toBeNull();
+    expect(projected.blocks.map((block) => block.blockId)).toEqual(BLOCK_ORDER);
+  });
+
+  it('projects live sections in order and flattens their blocks', async () => {
+    const documentId = await seedSectionedDocument();
+    const projected = await projectLiveDocument(
+      hocuspocus,
+      documentId,
+      ASSET_HASHES,
+    );
+
+    expect(
+      projected.sections?.map((section) => ({
+        key: section.key,
+        blockIds: section.blocks.map((block) => block.blockId),
+      })),
+    ).toEqual([
+      {key: 'finance', blockIds: ['block-budget', 'block-assumptions']},
+      {key: 'legal', blockIds: ['block-jurisdiction']},
+    ]);
+    expect(projected.blocks.map((block) => block.blockId)).toEqual([
+      'block-budget',
+      'block-assumptions',
+      'block-jurisdiction',
+    ]);
+  });
+
+  it('keeps an empty section in the projection', async () => {
+    const documentId = await seedSectionedDocument({emptyFinance: true});
+    const projected = await projectLiveDocument(
+      hocuspocus,
+      documentId,
+      ASSET_HASHES,
+    );
+
+    expect(projected.sections).toEqual([
+      {key: 'finance', blocks: []},
+      {
+        key: 'legal',
+        blocks: [expect.objectContaining({blockId: 'block-jurisdiction'})],
+      },
+    ]);
   });
 });
 
@@ -668,6 +787,150 @@ describe('blockDigest', () => {
     };
 
     expect(blockDigest(decomposed)).toBe(blockDigest(composed));
+  });
+});
+
+describe('manifestDigestForDocument', () => {
+  const blockA = projection('block-1', 'Policy', 'heading', {level: 1});
+  const blockB = projection('block-2', 'Body');
+  const requiredByBlockId = new Map<string, boolean>([
+    ['block-1', true],
+    ['block-2', false],
+  ]);
+  const base = {
+    templateId: 'controlled-policy',
+    templateVersion: '1.0.0',
+    requiredByBlockId,
+  };
+
+  it('keeps the schema-1 digest byte-identical', () => {
+    const digest = manifestDigestForDocument({
+      ...base,
+      digestVersion: 1,
+      sections: null,
+      blocks: [blockA, blockB],
+    });
+
+    // Pinned golden: the v1 preimage must never change or old approvals break.
+    expect(digest).toBe(
+      '3f63311b4f825a7134e08b3da40befdc3622ec7d4992de57ccebfa1f94eafe48',
+    );
+    expect(digest).toBe(
+      manifestDigest('controlled-policy', '1.0.0', [
+        {
+          blockId: 'block-1',
+          type: 'heading',
+          required: true,
+          digest: blockDigest(blockA),
+        },
+        {
+          blockId: 'block-2',
+          type: 'paragraph',
+          required: false,
+          digest: blockDigest(blockB),
+        },
+      ]),
+    );
+  });
+
+  it('changes the v2 digest when a block moves between sections', () => {
+    const finance = {key: 'finance', blocks: [blockA, blockB]};
+    const legal = {key: 'legal', blocks: [] as BlockProjection[]};
+    const before = manifestDigestForDocument({
+      ...base,
+      digestVersion: 2,
+      sections: [finance, legal],
+      blocks: [blockA, blockB],
+    });
+    const after = manifestDigestForDocument({
+      ...base,
+      digestVersion: 2,
+      sections: [
+        {...finance, blocks: [blockA]},
+        {...legal, blocks: [blockB]},
+      ],
+      blocks: [blockA, blockB],
+    });
+
+    // The flattened block order is identical; only membership changed.
+    expect(after).not.toBe(before);
+  });
+
+  it('binds section order, keys, and empty sections in the v2 digest', () => {
+    const finance = {key: 'finance', blocks: [blockA]};
+    const legal = {key: 'legal', blocks: [blockB]};
+    const digest = manifestDigestForDocument({
+      ...base,
+      digestVersion: 2,
+      sections: [finance, legal],
+      blocks: [blockA, blockB],
+    });
+
+    expect(
+      manifestDigestForDocument({
+        ...base,
+        digestVersion: 2,
+        sections: [legal, finance],
+        blocks: [blockA, blockB],
+      }),
+    ).not.toBe(digest);
+    expect(
+      manifestDigestForDocument({
+        ...base,
+        digestVersion: 2,
+        sections: [{...finance, key: 'legal'}, {...legal, key: 'finance'}],
+        blocks: [blockA, blockB],
+      }),
+    ).not.toBe(digest);
+    expect(
+      manifestDigestForDocument({
+        ...base,
+        digestVersion: 2,
+        sections: [...[finance, legal], {key: 'empty', blocks: []}],
+        blocks: [blockA, blockB],
+      }),
+    ).not.toBe(digest);
+  });
+
+  it('keeps the schema-1 and schema-2 digests distinct for the same blocks', () => {
+    const v1 = manifestDigestForDocument({
+      ...base,
+      digestVersion: 1,
+      sections: null,
+      blocks: [blockA, blockB],
+    });
+    const v2 = manifestDigestForDocument({
+      ...base,
+      digestVersion: 2,
+      sections: [{key: 'finance', blocks: [blockA, blockB]}],
+      blocks: [blockA, blockB],
+    });
+
+    expect(v2).not.toBe(v1);
+  });
+
+  it('is stable for the same v2 structure', () => {
+    const input = {
+      ...base,
+      digestVersion: 2,
+      sections: [{key: 'finance', blocks: [blockA, blockB]}],
+      blocks: [blockA, blockB],
+    };
+
+    expect(manifestDigestForDocument(input)).toBe(
+      manifestDigestForDocument({...input}),
+    );
+  });
+
+  it('rejects an unknown digest version', () => {
+    expect(() =>
+      manifestDigestForDocument({
+        ...base,
+        digestVersion: 3,
+        sections: null,
+        blocks: [blockA],
+      }),
+    ).toThrow(/digest version/i);
   });
 });
 

@@ -281,6 +281,7 @@ type DbState = {
     template_version: string | null;
     created_by: string | null;
     acceptance_invalidated_at: Date | null;
+    digest_version: number;
   };
   manifest: TemplateManifest | null;
   instances: TemplateBlockInstance[];
@@ -302,6 +303,7 @@ function resetState(manifest: TemplateManifest | null = baseManifest(CHECKS)) {
       template_version: manifest?.version ?? null,
       created_by: AUTHOR.id,
       acceptance_invalidated_at: null,
+      digest_version: 1,
     },
     manifest,
     instances: manifest === null ? [] : blockInstances(manifest),
@@ -1336,6 +1338,7 @@ describe('document access', () => {
       template_version: null,
       created_by: null,
       acceptance_invalidated_at: null,
+      digest_version: 1,
     };
     const missing = async (sql: string) => {
       if (

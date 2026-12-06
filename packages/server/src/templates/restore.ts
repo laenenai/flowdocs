@@ -1,11 +1,17 @@
 import {$getBlockId, $getBlockById, blockIdState} from '@lexical/extension';
 import type {Hocuspocus} from '@hocuspocus/server';
-import {$getRoot, $isElementNode, $setState} from 'lexical';
+import {
+  $getRoot,
+  $isElementNode,
+  $setState,
+  type ElementNode,
+} from 'lexical';
 
 import type {Actor} from '../auth.js';
 import {pool} from '../db-pool.js';
 import {withLiveDocument} from '../live-document.js';
 import {withDocumentLock} from '../locks.js';
+import {$isSectionNode} from '../section-node.js';
 import {HttpError} from '../types.js';
 import {buildTemplateBlockNode} from './instantiate.js';
 import type {TemplateManifest} from './types.js';
@@ -27,6 +33,7 @@ type RegistryRow = {
   block_id: string;
   position_key: string;
   ordinal: number;
+  section_key: string | null;
 };
 
 type TemplateRow = {
@@ -67,7 +74,7 @@ export async function restoreDocumentBlock({
   }
 
   const registryResult = await pool.query<RegistryRow>(
-    `SELECT block_id, position_key, ordinal
+    `SELECT block_id, position_key, ordinal, section_key
        FROM document_blocks
       WHERE document_id = $1
       ORDER BY ordinal ASC, block_id ASC`,
@@ -129,8 +136,31 @@ export async function restoreDocumentBlock({
                   'BlockAlreadyPresent',
                 );
               }
-              const root = $getRoot();
-              const children = root.getChildren();
+
+              // Schema 1 restores at the root; a sectioned document restores
+              // inside the section the registry pinned, at its per-section
+              // ordinal. The live tree is authoritative for where that section
+              // currently sits.
+              let container: ElementNode = $getRoot();
+              if (target.section_key !== null) {
+                const section = $getRoot()
+                  .getChildren()
+                  .find(
+                    (child) =>
+                      $isSectionNode(child) &&
+                      child.getSectionKey() === target.section_key,
+                  );
+                if (section === undefined || !$isSectionNode(section)) {
+                  throw new HttpError(
+                    409,
+                    `Section "${target.section_key}" is missing from the live document`,
+                    'SectionMissing',
+                  );
+                }
+                container = section;
+              }
+
+              const children = container.getChildren();
               let index = children.length;
               for (let position = 0; position < children.length; position += 1) {
                 const existingId = $getBlockId(children[position]!);
@@ -155,13 +185,13 @@ export async function restoreDocumentBlock({
               );
               $setState(node, blockIdState, blockId);
               if (index >= children.length) {
-                root.append(node);
+                container.append(node);
               } else {
                 const anchor = children[index]!;
                 if ($isElementNode(anchor)) {
                   anchor.insertBefore(node);
                 } else {
-                  root.append(node);
+                  container.append(node);
                 }
               }
             },

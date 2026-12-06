@@ -37,6 +37,8 @@ import type {AddressInfo} from 'node:net';
 
 import {Database} from '@hocuspocus/extension-database';
 import {Hocuspocus} from '@hocuspocus/server';
+import {$getBlockById} from '@lexical/extension';
+import {$getRoot} from 'lexical';
 import {Client} from 'pg';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
@@ -46,12 +48,16 @@ import type {Actor, DocumentRole} from '../auth-types.js';
 import {createBucket, deleteBucket} from '../buckets-db.js';
 import {getDocumentState, pool, updateDocumentState} from '../db.js';
 import {HistoryRecorder} from '../history.js';
+import {withLiveDocument} from '../live-document.js';
 import {
   getMigrationStatus,
   rollbackMigration,
   runMigrations,
 } from '../migrations.js';
+import {$isSectionNode} from '../section-node.js';
 import {publishTemplate} from './db.js';
+import {manifestDigestForDocument} from './digest.js';
+import {projectDocument} from './projection.js';
 import type {
   RequirementsProjection,
   TemplateBlockInstance,
@@ -251,6 +257,23 @@ async function createDocument(title: string): Promise<string> {
   const created = await request(`/api/buckets/${BUCKET}/documents`, {
     body: {
       templateId: TEMPLATE_ID,
+      templateVersion: TEMPLATE_VERSION,
+      title,
+    },
+    method: 'POST',
+    token: authorToken,
+  });
+  expect(created.status, JSON.stringify(created.body)).toBe(201);
+  const id = String(created.body.id);
+  createdDocumentIds.push(id);
+  return id;
+}
+
+async function createSectionedDocument(title: string): Promise<string> {
+  const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+  const created = await request(`/api/buckets/${BUCKET}/documents`, {
+    body: {
+      templateId: SCHEMA2_TEMPLATE_ID,
       templateVersion: TEMPLATE_VERSION,
       title,
     },
@@ -854,6 +877,185 @@ describe.skipIf(!TEST_DATABASE_URL)(
       // The seeded rows are the ones the live build produced: three blocks
       // across two sections, with the readonly table already locked.
       expect(blocks.rows).toHaveLength(3);
+    });
+
+    it('digests a schema-2 document by its live section structure', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createSectionedDocument('Sectioned digest');
+      const before = await requirements(documentId, authorToken);
+      const requiredByBlockId = new Map(
+        before.blocks.map((block) => [block.blockId, block.required]),
+      );
+      const beforeLive = await projectDocument(
+        requireHarness().hocuspocus,
+        documentId,
+        new Map(),
+      );
+      expect(beforeLive.sections?.map((section) => section.key)).toEqual([
+        'finance',
+        'legal',
+      ]);
+
+      // The persisted digest_version selects the schema-2 preimage; the same
+      // live blocks hashed as schema 1 would be a different value.
+      const asSchemaOne = manifestDigestForDocument({
+        templateId: SCHEMA2_TEMPLATE_ID,
+        templateVersion: TEMPLATE_VERSION,
+        digestVersion: 1,
+        sections: null,
+        blocks: beforeLive.blocks,
+        requiredByBlockId,
+      });
+      expect(before.manifestDigest).not.toBe(asSchemaOne);
+      expect(
+        manifestDigestForDocument({
+          templateId: SCHEMA2_TEMPLATE_ID,
+          templateVersion: TEMPLATE_VERSION,
+          digestVersion: 2,
+          sections: beforeLive.sections,
+          blocks: beforeLive.blocks,
+          requiredByBlockId,
+        }),
+      ).toBe(before.manifestDigest);
+
+      // Move `assumptions` from the end of finance to the start of legal. The
+      // flattened block order is unchanged, so only the section binding can
+      // make the digest differ.
+      const assumptions = blockByKey(before, 'assumptions');
+      const flatOrder = beforeLive.blocks.map((block) => block.blockId);
+      await withLiveDocument(
+        requireHarness().hocuspocus,
+        documentId,
+        ({editor, transact}) =>
+          transact(() => {
+            editor.update(
+              () => {
+                const node = $getBlockById(assumptions.blockId);
+                if (node === null) {
+                  throw new Error('assumptions block is missing');
+                }
+                const legal = $getRoot()
+                  .getChildren()
+                  .find(
+                    (child) =>
+                      $isSectionNode(child) &&
+                      child.getSectionKey() === 'legal',
+                  );
+                if (legal === undefined || !$isSectionNode(legal)) {
+                  throw new Error('legal section is missing');
+                }
+                node.remove();
+                const first = legal.getFirstChild();
+                if (first === null) {
+                  legal.append(node);
+                } else {
+                  first.insertBefore(node);
+                }
+              },
+              {discrete: true},
+            );
+          }),
+      );
+
+      const after = await requirements(documentId, authorToken);
+      const afterLive = await projectDocument(
+        requireHarness().hocuspocus,
+        documentId,
+        new Map(),
+      );
+      expect(afterLive.blocks.map((block) => block.blockId)).toEqual(flatOrder);
+      expect(afterLive.sections?.map((section) => section.key)).toEqual([
+        'finance',
+        'legal',
+      ]);
+      expect(
+        afterLive.sections?.find((section) => section.key === 'legal')?.blocks,
+      ).toHaveLength(2);
+      expect(after.manifestDigest).not.toBe(before.manifestDigest);
+    });
+
+    it('restores a deleted schema-2 block inside its live section', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createSectionedDocument('Sectioned restore');
+      const before = await requirements(documentId, authorToken);
+      const budget = blockByKey(before, 'budget');
+      const assumptions = blockByKey(before, 'assumptions');
+
+      const deleted = await request(
+        `/api/documents/${documentId}/blocks/${assumptions.blockId}`,
+        {method: 'DELETE', token: authorToken},
+      );
+      expect(deleted.status, JSON.stringify(deleted.body)).toBe(204);
+
+      const restored = await request(
+        `/api/documents/${documentId}/blocks/${assumptions.blockId}/restore`,
+        {method: 'POST', token: authorToken},
+      );
+      expect(restored.status, JSON.stringify(restored.body)).toBe(200);
+      expect(restored.body).toEqual({blockId: assumptions.blockId});
+
+      const live = await projectDocument(
+        requireHarness().hocuspocus,
+        documentId,
+        new Map(),
+      );
+      const finance = live.sections?.find(
+        (section) => section.key === 'finance',
+      );
+      expect(finance?.blocks.map((block) => block.blockId)).toEqual([
+        budget.blockId,
+        assumptions.blockId,
+      ]);
+      const after = await requirements(documentId, authorToken);
+      expect(blockByKey(after, 'assumptions')).toMatchObject({
+        present: true,
+        blockId: assumptions.blockId,
+      });
+    });
+
+    it('returns a controlled error when a restored block has no live section', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createSectionedDocument(
+        'Sectioned missing section',
+      );
+      const before = await requirements(documentId, authorToken);
+      const jurisdiction = blockByKey(before, 'jurisdiction');
+
+      const deleted = await request(
+        `/api/documents/${documentId}/blocks/${jurisdiction.blockId}`,
+        {method: 'DELETE', token: authorToken},
+      );
+      expect(deleted.status, JSON.stringify(deleted.body)).toBe(204);
+
+      // Simulate a corrupt live tree: the registry still pins `legal`, but
+      // the wrapper is gone. Restore must report the missing section, not 500.
+      await withLiveDocument(
+        requireHarness().hocuspocus,
+        documentId,
+        ({editor, transact}) =>
+          transact(() => {
+            editor.update(
+              () => {
+                const legal = $getRoot()
+                  .getChildren()
+                  .find(
+                    (child) =>
+                      $isSectionNode(child) &&
+                      child.getSectionKey() === 'legal',
+                  );
+                legal?.remove();
+              },
+              {discrete: true},
+            );
+          }),
+      );
+
+      const restored = await request(
+        `/api/documents/${documentId}/blocks/${jurisdiction.blockId}/restore`,
+        {method: 'POST', token: authorToken},
+      );
+      expect(restored.status, JSON.stringify(restored.body)).toBe(409);
+      expect(restored.body.code).toBe('SectionMissing');
     });
 
     it('restores a deleted required block at the registry position with the same id', async () => {

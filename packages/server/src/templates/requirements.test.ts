@@ -308,6 +308,7 @@ type DbState = {
     template_version: string | null;
     created_by: string | null;
     acceptance_invalidated_at: Date | null;
+    digest_version: number;
   };
   manifest: TemplateManifest | null;
   templateLabel: unknown;
@@ -331,6 +332,7 @@ function resetState(manifest: TemplateManifest | null = baseManifest(DEFAULT_CHE
       template_version: manifest?.version ?? null,
       created_by: 'user-author',
       acceptance_invalidated_at: null,
+      digest_version: 1,
     },
     manifest,
     templateLabel: manifest?.label ?? '',

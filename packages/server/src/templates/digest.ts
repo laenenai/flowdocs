@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 
+import type {ProjectedSection} from './projection.js';
 import type {BlockProjection} from './types.js';
 import {canonicalJson} from './validate.js';
 
@@ -49,4 +50,68 @@ export function manifestDigest(
       digest: block.digest,
     })),
   });
+}
+
+function digestTuples(
+  blocks: readonly BlockProjection[],
+  requiredByBlockId: ReadonlyMap<string, boolean>,
+): ManifestDigestBlock[] {
+  return blocks.map((block) => ({
+    blockId: block.blockId,
+    type: block.type,
+    required: requiredByBlockId.get(block.blockId) ?? false,
+    digest: blockDigest(block),
+  }));
+}
+
+/**
+ * The manifest digest for a live document, selected by its persisted
+ * `digest_version`.
+ *
+ * Version 1 is byte-identical to `manifestDigest` over the flat block list, so
+ * existing schema-1 approvals never change. Version 2 binds the canonical
+ * section structure: keys, section order, block membership, and the same block
+ * tuple, but not section labels or instructions. Moving a block between
+ * sections therefore changes the digest even when the flattened block order
+ * does not.
+ */
+export function manifestDigestForDocument({
+  templateId,
+  templateVersion,
+  digestVersion,
+  sections,
+  blocks,
+  requiredByBlockId,
+}: {
+  templateId: string;
+  templateVersion: string;
+  digestVersion: number;
+  sections: ProjectedSection[] | null;
+  blocks: readonly BlockProjection[];
+  requiredByBlockId: ReadonlyMap<string, boolean>;
+}): string {
+  if (digestVersion === 1) {
+    return manifestDigest(
+      templateId,
+      templateVersion,
+      digestTuples(blocks, requiredByBlockId),
+    );
+  }
+  if (digestVersion === 2) {
+    if (sections === null) {
+      throw new Error(
+        'A schema-2 manifest digest requires the live section structure',
+      );
+    }
+    return sha256({
+      digestVersion: 2,
+      templateId,
+      templateVersion,
+      sections: sections.map((section) => ({
+        key: section.key,
+        blocks: digestTuples(section.blocks, requiredByBlockId),
+      })),
+    });
+  }
+  throw new Error(`Unsupported digest version: ${digestVersion}`);
 }

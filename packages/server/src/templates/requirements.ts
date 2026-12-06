@@ -4,8 +4,12 @@ import type {Actor} from '../auth.js';
 import {pool} from '../db-pool.js';
 import {HttpError} from '../types.js';
 import {allBlockingChecksPass, evaluateChecks, isBlockFilled} from './checks.js';
-import {blockDigest, manifestDigest} from './digest.js';
-import {projectBlocks} from './projection.js';
+import {
+  blockDigest,
+  manifestDigest,
+  manifestDigestForDocument,
+} from './digest.js';
+import {projectDocument} from './projection.js';
 import type {
   BlockStatus,
   DocumentStatus,
@@ -50,6 +54,7 @@ type DocumentRow = {
   template_version: string | null;
   created_by: string | null;
   acceptance_invalidated_at: Date | string | null;
+  digest_version: number;
 };
 
 type TemplateRow = {
@@ -348,7 +353,7 @@ export function deriveDocumentStatus(
 async function loadDocument(documentId: string): Promise<DocumentRow> {
   const result = await pool.query<DocumentRow>(
     `SELECT template_id, template_version, created_by,
-            acceptance_invalidated_at
+            acceptance_invalidated_at, digest_version
        FROM documents
       WHERE id = $1`,
     [documentId],
@@ -481,32 +486,30 @@ export async function getRequirements({
   const assetHashes = new Map(
     assetsResult.rows.map((asset) => [asset.id, asset.sha256]),
   );
-  const projections = await projectBlocks(
+  const projections = await projectDocument(
     hocuspocus,
     documentId,
     assetHashes,
   );
   const projectionByBlockId = new Map(
-    projections.map((projection) => [projection.blockId, projection]),
+    projections.blocks.map((projection) => [projection.blockId, projection]),
   );
 
   const digestByBlockId = new Map<string, string>();
-  for (const projection of projections) {
+  for (const projection of projections.blocks) {
     digestByBlockId.set(projection.blockId, blockDigest(projection));
   }
   const requiredByBlockId = new Map(
     instances.map((instance) => [instance.blockId, instance.required]),
   );
-  const documentManifestDigest = manifestDigest(
-    templateId ?? '',
-    templateVersion ?? '',
-    projections.map((projection) => ({
-      blockId: projection.blockId,
-      type: projection.type,
-      required: requiredByBlockId.get(projection.blockId) ?? false,
-      digest: digestByBlockId.get(projection.blockId)!,
-    })),
-  );
+  const documentManifestDigest = manifestDigestForDocument({
+    templateId: templateId ?? '',
+    templateVersion: templateVersion ?? '',
+    digestVersion: Number(document.digest_version),
+    sections: projections.sections,
+    blocks: projections.blocks,
+    requiredByBlockId,
+  });
 
   const latestSignoff = new Map<string, Signoff>();
   let latestSignoffRow: Signoff | null = null;
@@ -519,7 +522,7 @@ export async function getRequirements({
   const checks =
     manifest === null
       ? []
-      : evaluateChecks(manifest, instances, projections);
+      : evaluateChecks(manifest, instances, projections.blocks);
   const comments = commentsResult.rows.map(toComment);
   const blockingComments = comments.filter(
     (comment) => comment.blocking && !comment.resolved,
@@ -600,7 +603,7 @@ export async function getRequirements({
     };
   });
 
-  for (const projection of projections) {
+  for (const projection of projections.blocks) {
     if (registryBlockIds.has(projection.blockId)) {
       continue;
     }

@@ -37,6 +37,8 @@ import {$isHostAnchorNode, type HostAnchorNode} from '../host-anchor-node.js';
 import {$isImageNode} from '../image-node.js';
 import {withLiveDocument} from '../live-document.js';
 import {withDocumentLock} from '../locks.js';
+import {$isSectionNode} from '../section-node.js';
+import {$walkDocumentBlocks} from '../section-walk.js';
 import type {
   BlockProjection,
   ProjectedAnchor,
@@ -441,31 +443,89 @@ function $projectBlock(
   };
 }
 
+/** One live section and its ordered blocks. Empty sections are preserved. */
+export type ProjectedSection = {
+  key: string;
+  blocks: BlockProjection[];
+};
+
 /**
- * Project every live root block into the canonical, reviewable shape used by
- * approval digests. Order is the live root order; nodes without a block id are
- * skipped because they cannot be approved.
+ * A document projection. `sections` is `null` for a flat (schema-1) document;
+ * for a sectioned document it follows the live root section order, while
+ * `blocks` is always the flattened live order.
  */
-export async function projectBlocks(
+export type ProjectedDocument = {
+  sections: ProjectedSection[] | null;
+  blocks: BlockProjection[];
+};
+
+/**
+ * Project the live tree into the canonical, reviewable shape used by approval
+ * digests. The live tree is authoritative for section membership: the section
+ * wrapper itself is never projected, and a block belongs to the section that
+ * contains it, not to its registry row.
+ */
+export async function projectDocument(
   hocuspocus: Hocuspocus,
   documentId: string,
   assetHashes: AssetHashLookup,
-): Promise<BlockProjection[]> {
+): Promise<ProjectedDocument> {
   return withDocumentLock(documentId, () =>
     withLiveDocument(
       hocuspocus,
       documentId,
       ({editor}) =>
         editor.read('latest', () => {
-          const blocks: BlockProjection[] = [];
+          // Read the section keys from the live root first so empty sections
+          // are part of the projection (and therefore of the digest).
+          const sectionKeys: string[] = [];
           for (const node of $getRoot().getChildren()) {
-            const block = $projectBlock(node, assetHashes);
-            if (block !== null) {
-              blocks.push(block);
+            if ($isSectionNode(node)) {
+              sectionKeys.push(node.getSectionKey());
             }
           }
-          return blocks;
+
+          const blocksBySection = new Map<string, BlockProjection[]>();
+          for (const key of sectionKeys) {
+            blocksBySection.set(key, []);
+          }
+          const blocks: BlockProjection[] = [];
+          for (const {sectionKey, node} of $walkDocumentBlocks()) {
+            const block = $projectBlock(node, assetHashes);
+            if (block === null) {
+              continue;
+            }
+            blocks.push(block);
+            if (sectionKey !== null) {
+              blocksBySection.get(sectionKey)?.push(block);
+            }
+          }
+
+          return {
+            sections:
+              sectionKeys.length === 0
+                ? null
+                : sectionKeys.map((key) => ({
+                    key,
+                    blocks: blocksBySection.get(key) ?? [],
+                  })),
+            blocks,
+          };
         }),
     ),
   );
+}
+
+/**
+ * Backwards-compatible wrapper for callers that only need the flat list.
+ * Order is the live document order; nodes without a block id are skipped
+ * because they cannot be approved.
+ */
+export async function projectBlocks(
+  hocuspocus: Hocuspocus,
+  documentId: string,
+  assetHashes: AssetHashLookup,
+): Promise<BlockProjection[]> {
+  const projected = await projectDocument(hocuspocus, documentId, assetHashes);
+  return projected.blocks;
 }
