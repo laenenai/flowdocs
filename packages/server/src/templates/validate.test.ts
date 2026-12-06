@@ -1,6 +1,7 @@
 import {describe, expect, it} from 'vitest';
 
 import {
+  canonicalJson,
   parseTemplateManifest,
   templateManifestHash,
 } from './validate.js';
@@ -90,6 +91,71 @@ function expectValidationError(
     return validationError;
   }
   throw new Error('expected parseTemplateManifest to reject the input');
+}
+
+function hashFixture(): TemplateManifest {
+  return {
+    schema: 1,
+    id: 'controlled-policy',
+    version: '1.0.0',
+    defaultLocale: 'en',
+    label: {en: 'Controlled policy', ar: 'سياسة مضبوطة'},
+    instructions: {en: 'Complete every required section.'},
+    approval: {mode: 'single', role: 'reviewer'},
+    blocks: [
+      {
+        key: 'purpose',
+        type: 'heading',
+        level: 1,
+        label: {en: 'Purpose', ar: 'الغرض'},
+        required: true,
+        instructions: {en: 'State why this policy exists.'},
+        initialText: {en: 'Purpose'},
+      },
+      {
+        key: 'risks',
+        type: 'table',
+        required: true,
+        label: {en: 'Risks', ar: 'المخاطر'},
+        instructions: {en: 'One risk per row.'},
+        table: {columns: ['Risk', 'Mitigation', 'Owner']},
+      },
+    ],
+    checks: [
+      {
+        id: 'purpose_words',
+        kind: 'block_min_words',
+        block: 'purpose',
+        min: 20,
+        message: 'The purpose needs at least 20 words.',
+        severity: 'blocking',
+      },
+      {
+        id: 'risks_rows',
+        kind: 'table_min_rows',
+        block: 'risks',
+        min: 3,
+        message: 'List at least three risks.',
+        severity: 'blocking',
+      },
+    ],
+  };
+}
+
+/** Rebuild every object with the opposite key insertion order. */
+function reverseKeys(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => reverseKeys(item));
+  }
+  if (value !== null && typeof value === 'object') {
+    const source = value as Record<string, unknown>;
+    const reversed: Record<string, unknown> = {};
+    for (const key of Object.keys(source).reverse()) {
+      reversed[key] = reverseKeys(source[key]);
+    }
+    return reversed;
+  }
+  return value;
 }
 
 describe('parseTemplateManifest', () => {
@@ -335,6 +401,79 @@ describe('parseTemplateManifest', () => {
     expectValidationError(manifest, /level/i);
   });
 
+  it('accepts exactly 64 blocks', () => {
+    const manifest = validManifest();
+    manifest.blocks = Array.from({length: 64}, (_, index) => ({
+      key: `block-${index}`,
+      type: 'paragraph' as const,
+      required: true,
+      label: {en: `Block ${index}`},
+      instructions: {en: 'Fill this in.'},
+    }));
+    manifest.checks = [];
+
+    expect(parseTemplateManifest(manifest).blocks).toHaveLength(64);
+  });
+
+  it('accepts exactly 64 checks', () => {
+    const manifest = validManifest();
+    manifest.checks = Array.from({length: 64}, (_, index) => ({
+      id: `check-${index}`,
+      kind: 'block_filled' as const,
+      block: 'scope',
+      message: 'The scope is empty.',
+    }));
+
+    expect(parseTemplateManifest(manifest).checks).toHaveLength(64);
+  });
+
+  it('accepts zero checks', () => {
+    const manifest = validManifest();
+    manifest.checks = [];
+
+    expect(parseTemplateManifest(manifest).checks).toEqual([]);
+  });
+
+  it('accepts list blocks with initialItems', () => {
+    const manifest = validManifest();
+    manifest.blocks.push(
+      {
+        key: 'steps',
+        type: 'bulleted-list',
+        required: false,
+        label: {en: 'Steps'},
+        initialItems: ['First', 'Second'],
+      },
+      {
+        key: 'sequence',
+        type: 'numbered-list',
+        required: false,
+        label: {en: 'Sequence'},
+        initialItems: ['One', 'Two'],
+      },
+    );
+
+    const parsed = parseTemplateManifest(manifest);
+    expect(parsed.blocks[4].initialItems).toEqual(['First', 'Second']);
+    expect(parsed.blocks[5].initialItems).toEqual(['One', 'Two']);
+  });
+
+  it('accepts a block_present check', () => {
+    const manifest = validManifest();
+    manifest.checks = [
+      {
+        id: 'purpose_present',
+        kind: 'block_present',
+        block: 'purpose',
+        message: 'The purpose block is missing.',
+      },
+    ];
+
+    expect(parseTemplateManifest(manifest).checks[0].kind).toBe(
+      'block_present',
+    );
+  });
+
   it('rejects a non-object manifest', () => {
     expectValidationError(null, /manifest must be an object/i);
     expectValidationError([], /manifest must be an object/i);
@@ -349,36 +488,42 @@ describe('templateManifestHash', () => {
   });
 
   it('does not depend on object key order', () => {
-    const first = validManifest();
-    const second: ManifestInput = {
-      checks: first.checks.map((check) => ({
-        message: check.message,
-        min: check.min,
-        block: check.block,
-        kind: check.kind,
-        id: check.id,
-      })),
-      blocks: first.blocks.map((block) => ({
-        table: block.table,
-        instructions: block.instructions,
-        label: block.label,
-        required: block.required,
-        type: block.type,
-        key: block.key,
-        level: block.level,
-        initialText: block.initialText,
-      })),
-      approval: {role: 'reviewer', mode: 'single'},
-      instructions: first.instructions,
-      label: {ar: 'سياسة مضبوطة', en: 'Controlled policy'},
-      version: first.version,
-      id: first.id,
-      schema: 1,
-    };
+    // Deliberately bypass parseTemplateManifest: parsing rebuilds objects in a
+    // fixed order and would hide a canonicalizer that never sorts keys.
+    const first = hashFixture();
+    const second = reverseKeys(first) as TemplateManifest;
 
-    expect(templateManifestHash(parseTemplateManifest(first))).toBe(
-      templateManifestHash(parseTemplateManifest(second)),
+    expect(canonicalJson(second)).toBe(canonicalJson(first));
+    expect(templateManifestHash(second)).toBe(templateManifestHash(first));
+
+    const changed: TemplateManifest = {
+      ...first,
+      checks: first.checks.map((check, index) =>
+        index === 0
+          ? {...check, message: 'The purpose needs at least 25 words.'}
+          : check,
+      ),
+    };
+    expect(templateManifestHash(changed)).not.toBe(
+      templateManifestHash(first),
     );
+  });
+
+  it('normalizes CRLF line endings to LF', () => {
+    const unix = hashFixture();
+    unix.instructions = {en: 'Line one\nLine two'};
+    const windows = hashFixture();
+    windows.instructions = {en: 'Line one\r\nLine two'};
+
+    expect(canonicalJson(windows)).toBe(canonicalJson(unix));
+    expect(templateManifestHash(windows)).toBe(templateManifestHash(unix));
+  });
+
+  it('normalizes NFC in object keys as well as values', () => {
+    const composed = {'caf\u00e9': 'caf\u00e9'};
+    const decomposed = {'cafe\u0301': 'cafe\u0301'};
+
+    expect(canonicalJson(decomposed)).toBe(canonicalJson(composed));
   });
 
   it('normalizes strings to NFC', () => {

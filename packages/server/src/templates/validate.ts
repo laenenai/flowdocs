@@ -523,9 +523,13 @@ export function parseTemplateManifest(input: unknown): TemplateManifest {
   };
 }
 
+function normalizeText(value: string): string {
+  return value.replace(/\r\n/g, '\n').normalize('NFC');
+}
+
 function canonicalize(value: unknown): unknown {
   if (typeof value === 'string') {
-    return value.normalize('NFC');
+    return normalizeText(value);
   }
   if (Array.isArray(value)) {
     return value.map((item) => canonicalize(item));
@@ -534,19 +538,28 @@ function canonicalize(value: unknown): unknown {
     // Null-prototype avoids treating a literal "__proto__" key as the
     // prototype, which would silently drop it from the canonical JSON.
     const sorted = Object.create(null) as Record<string, unknown>;
-    for (const key of Object.keys(value).sort()) {
-      const item = value[key];
-      if (item === undefined) {
+    const entries = Object.keys(value).map((key) => ({
+      key: normalizeText(key),
+      value: value[key],
+    }));
+    entries.sort((left, right) =>
+      left.key < right.key ? -1 : left.key > right.key ? 1 : 0,
+    );
+    for (const entry of entries) {
+      if (entry.value === undefined) {
         continue;
       }
-      sorted[key] = canonicalize(item);
+      sorted[entry.key] = canonicalize(entry.value);
     }
     return sorted;
   }
   return value;
 }
 
-/** Canonical JSON: recursively sorted object keys and NFC strings. */
+/**
+ * Canonical JSON: recursively sorted object keys, NFC strings and keys, and
+ * LF line endings. Suitable as the preimage for SHA-256 digests.
+ */
 export function canonicalJson(value: unknown): string {
   return JSON.stringify(canonicalize(value)) ?? 'null';
 }

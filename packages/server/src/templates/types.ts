@@ -131,7 +131,7 @@ export type BlockProjection = {
   anchors: ProjectedAnchor[];
 };
 
-export type CheckStatus = 'pass' | 'fail';
+export type CheckStatus = 'pass' | 'fail' | 'skipped' | 'pending' | 'unknown';
 
 export type CheckResult = {
   id: string;
@@ -170,7 +170,8 @@ export type RequirementAction =
 
 export type RequirementBlock = {
   blockId: string;
-  key: string;
+  /** `null` for live blocks that are not tracked by the template. */
+  key: string | null;
   label: LocalizedText;
   blockType: string;
   required: boolean;
