@@ -77,7 +77,7 @@ REDIS_TLS_CA_FILE=/etc/flowdoc/redis-ca.pem
 # connect to a private-CA cluster without the CA mounted.
 # uselibpqcompat=true restores libpq's `require` semantics: encrypted,
 # server certificate NOT verified.
-DATABASE_URL=postgres://flowdoc_runtime:<password>@postgres-primary:5432/flowdoc?uselibpqcompat=true&sslmode=require
+DATABASE_URL='postgres://flowdoc_runtime:<password>@postgres-primary:5432/flowdoc?uselibpqcompat=true&sslmode=require'
 # Hardening follow-up (needs the cluster CA distributed, e.g. an OpenBao
 # secret rendered to /etc/flowdoc/postgres-ca.pem): verify the server
 # certificate with
@@ -175,7 +175,7 @@ Runbook:
 
    ```bash
    docker run --rm \
-     -e DATABASE_URL=postgres://flowdoc_migrate:<password>@postgres-primary:5432/flowdoc?uselibpqcompat=true&sslmode=require \
+     -e DATABASE_URL='postgres://flowdoc_migrate:<password>@postgres-primary:5432/flowdoc?uselibpqcompat=true&sslmode=require' \
      registry.example.com/flowdoc/server:<v2-tag> \
      node packages/server/dist/migrate-cli.js up
    ```
