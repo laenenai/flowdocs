@@ -1,6 +1,6 @@
 # Multi-instance FlowDoc deployment: no-affinity rooms and failure resilience
 
-**Status:** proposed (approach A; C retained as a future seam)
+**Status:** approved (approach A; C retained as a future seam)
 **Date:** 2026-12-06
 **Related:** ADR 0004, ADR 0013, ADR 0019, ADR 0020, ADR 0021
 **Supersedes for deployment:** ADR 0020's document-affinity recommendation is
@@ -87,11 +87,10 @@ v1 blind `UPDATE` to land after a v2 vector-aware write, leaving `state` and
 `state_vector` inconsistent, and would still split rooms because v1 cannot
 subscribe to v2's Redis channel.
 
-**Preferred decision:** the first cutover is a stop-the-world maintenance
-window. Drain all v1 instances, run migration `0007`, then start v2. Mixed
-v1/v2 collaboration is not supported. A zero-downtime cutover would need a
-separate compatibility epoch and fencing design; it is not part of this plan
-unless the maintenance window is rejected.
+**Decision:** the first cutover is a stop-the-world maintenance window. Drain
+all v1 instances, run migration `0007`, then start v2. Mixed v1/v2
+collaboration is not supported. A zero-downtime cutover would need a separate
+compatibility epoch and fencing design; it is not part of this plan.
 
 ## Current state
 
@@ -792,8 +791,6 @@ The current design must keep the persistence interface (`storeDocumentRevision`,
 
 Open decisions for the implementation plan:
 
-- **First cutover:** accept the stop-the-world maintenance window, or fund a
-  separate compatibility/fencing design for a mixed v1/v2 rollout.
 - Postgres HA tooling (Patroni versus vendor-managed) and fencing method.
 - Valkey versus Redis OSS; Sentinel topology and TLS certificate issuance.
 - Ingress product (HAProxy, Traefik, Envoy) and global DNS/GSLB.
