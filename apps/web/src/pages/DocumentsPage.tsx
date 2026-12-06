@@ -337,6 +337,9 @@ export function DocumentsPage() {
           </span>
         </Link>
         <div className="header-actions">
+          <Link className="button" to="/templates">
+            New from template
+          </Link>
           <button
             type="button"
             className="button button-primary"
@@ -569,14 +572,19 @@ export function DocumentsPage() {
               Create your first document and share the link with a collaborator. Edits sync
               live while you both have it open.
             </p>
-            <button
-              type="button"
-              className="button button-primary"
-              onClick={handleCreate}
-              disabled={creating || !bucket}
-            >
-              {creating ? 'Creating…' : 'Create a document'}
-            </button>
+            <div className="inline-actions">
+              <button
+                type="button"
+                className="button button-primary"
+                onClick={handleCreate}
+                disabled={creating || !bucket}
+              >
+                {creating ? 'Creating…' : 'Create a document'}
+              </button>
+              <Link className="button" to="/templates">
+                Start from a template
+              </Link>
+            </div>
           </div>
         ) : null}
 

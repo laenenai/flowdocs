@@ -12,8 +12,15 @@ import {
   parseFlowdocFilename,
   type FlowdocProfile,
 } from './flowdoc';
+import {
+  templateCreateBody,
+  type TemplateCreateInput,
+  type TemplateDetail,
+  type TemplateSummary,
+} from './templates';
 
 export type {FlowdocProfile};
+export type {TemplateDetail, TemplateSummary};
 
 export type DocumentSummary = {
   id: string;
@@ -291,6 +298,38 @@ export function createDocument(
       }),
     },
   );
+}
+
+// Templates
+
+export async function listTemplates(): Promise<TemplateSummary[]> {
+  const result = await request<{templates: TemplateSummary[]}>('/api/templates');
+  return result.templates;
+}
+
+export function getTemplate(
+  id: string,
+  version: string,
+): Promise<TemplateDetail> {
+  return request<TemplateDetail>(
+    `/api/templates/${encodeURIComponent(id)}/versions/${encodeURIComponent(
+      version,
+    )}`,
+  );
+}
+
+/**
+ * Creates a document in the caller's scope from a pinned template version.
+ * The server resolves the bucket from the token (or the dev wildcard), so the
+ * body matches the documented `POST /api/documents` contract exactly.
+ */
+export function createDocumentFromTemplate(
+  input: TemplateCreateInput,
+): Promise<DocumentSummary> {
+  return request<DocumentSummary>('/api/documents', {
+    method: 'POST',
+    body: JSON.stringify(templateCreateBody(input)),
+  });
 }
 
 /** Deprecated flat alias retained for callers outside the sandbox. */
