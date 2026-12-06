@@ -690,6 +690,20 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(restored.status, JSON.stringify(restored.body)).toBe(200);
       expect(restored.body).toEqual({blockId: scope.blockId});
 
+      const alreadyPresent = await request(
+        `/api/documents/${documentId}/blocks/${scope.blockId}/restore`,
+        {method: 'POST', token: authorToken},
+      );
+      expect(alreadyPresent.status).toBe(409);
+      expect(alreadyPresent.body.code).toBe('BlockAlreadyPresent');
+
+      const untracked = await request(
+        `/api/documents/${documentId}/blocks/not-a-tracked-block/restore`,
+        {method: 'POST', token: authorToken},
+      );
+      expect(untracked.status).toBe(404);
+      expect(untracked.body.code).toBe('BlockNotFound');
+
       const after = await requirements(documentId, authorToken);
       expect(after.status).toBe('ready');
       expect(blockByKey(after, 'scope')).toMatchObject({

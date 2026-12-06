@@ -148,6 +148,12 @@ export type ProjectedListItem = {
   inline: ProjectedInline[];
 };
 
+export type ProjectedTableCellAttrs = {
+  colSpan: number;
+  rowSpan: number;
+  header: boolean;
+};
+
 export type ProjectedTable = {
   columns: string[];
   rows: string[][];
@@ -155,6 +161,10 @@ export type ProjectedTable = {
   columnInline?: ProjectedInline[][];
   /** Inline content of each body row, cell by cell. Always set by projection. */
   rowInline?: ProjectedInline[][][];
+  /** Structural cell attributes (spans/header) for the header row. */
+  columnCellAttrs?: ProjectedTableCellAttrs[];
+  /** Structural cell attributes (spans/header) for each body row. */
+  rowCellAttrs?: ProjectedTableCellAttrs[][];
 };
 
 /** The canonical, reviewable shape of one live document block. */

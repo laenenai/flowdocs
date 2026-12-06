@@ -712,6 +712,12 @@ describe('getRequirements', () => {
       actorName: 'Rae',
       createdAt: expect.any(String),
     });
+    expect(projection.latestSignoff?.createdAt).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
+    );
+    expect(projection.latestStatusEvent?.createdAt).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
+    );
     expect(
       projection.blocks.find((block) => block.blockId === BLOCK_IDS.scope)
         ?.latestSignoff,
@@ -1312,6 +1318,17 @@ describe('getRequirements', () => {
     await expect(project()).rejects.toThrow(
       /partial template identity/,
     );
+  });
+
+  it('returns a controlled 409 when the pinned template row is missing', async () => {
+    resetState(baseManifest(DEFAULT_CHECKS));
+    await seedLive(baseLiveBlocks());
+    state.manifest = null;
+
+    await expect(project()).rejects.toMatchObject({
+      status: 409,
+      code: 'TemplateUnavailable',
+    });
   });
 
   it('reports no requirements or actions for an untemplated document', async () => {

@@ -36,6 +36,7 @@ import {
   requirementStatusLabel,
   requirementStatusTone,
   reviewActionLabel,
+  reviewTimestampLabel,
   submissionProgress,
   templateLabel,
   visibleDocumentActions,
@@ -532,6 +533,10 @@ export function RequirementsPanel({
         <p className="requirements-latest-review">
           Last event: <strong>{projection.latestStatusEvent.event}</strong> by{' '}
           {projection.latestStatusEvent.actorName}
+          {' '}
+          <span className="muted small-text">
+            {reviewTimestampLabel(projection.latestStatusEvent.createdAt)}
+          </span>
           {projection.latestStatusEvent.reason !== null
             ? ` — ${projection.latestStatusEvent.reason}`
             : '.'}
@@ -637,7 +642,10 @@ export function RequirementsPanel({
                         ? 'Approved'
                         : 'Changes requested'}
                     </strong>{' '}
-                    by {block.latestSignoff.reviewerName}
+                    by {block.latestSignoff.reviewerName}{' '}
+                    <span className="muted small-text">
+                      {reviewTimestampLabel(block.latestSignoff.createdAt)}
+                    </span>
                     {block.latestSignoff.reason !== null
                       ? `: ${block.latestSignoff.reason}`
                       : '.'}

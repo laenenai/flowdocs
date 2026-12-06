@@ -160,7 +160,7 @@ export function createMcpServer(): McpServer {
       `latest signoff: ${
         projection.latestSignoff === null
           ? '(none)'
-          : `${projection.latestSignoff.blockId} ${projection.latestSignoff.decision} by ${projection.latestSignoff.reviewerName}${
+          : `${projection.latestSignoff.blockId} ${projection.latestSignoff.decision} by ${projection.latestSignoff.reviewerName} (${projection.latestSignoff.createdAt})${
               projection.latestSignoff.reason === null
                 ? ''
                 : `: ${projection.latestSignoff.reason}`
@@ -169,7 +169,7 @@ export function createMcpServer(): McpServer {
       `latest status event: ${
         projection.latestStatusEvent === null
           ? '(none)'
-          : `${projection.latestStatusEvent.event} by ${projection.latestStatusEvent.actorName}${
+          : `${projection.latestStatusEvent.event} by ${projection.latestStatusEvent.actorName} (${projection.latestStatusEvent.createdAt})${
               projection.latestStatusEvent.reason === null
                 ? ''
                 : `: ${projection.latestStatusEvent.reason}`

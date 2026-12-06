@@ -435,6 +435,16 @@ export function formatDigest(digest: string, length = 10): string {
   return digest.length <= width ? digest : `${digest.slice(0, width)}…`;
 }
 
+/** Compact, deterministic UTC label for a review timestamp. */
+export function reviewTimestampLabel(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  const iso = date.toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+
 /** The hash a block row links to; the editor exposes `data-block-id`. */
 export function blockOpenHref(blockId: string): string {
   return `#block-${encodeURIComponent(blockId)}`;

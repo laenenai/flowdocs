@@ -105,7 +105,14 @@ function blockTypeAndAttrs(node: LexicalNode): {
         : listType === 'number'
           ? 'numbered-list'
           : 'check-list';
-    return {type, attrs: {listType}};
+    const attrs: Record<string, unknown> = {listType};
+    if (listType === 'number') {
+      const start = node.getStart();
+      if (start !== 1) {
+        attrs.start = start;
+      }
+    }
+    return {type, attrs};
   }
   if ($isTableNode(node)) {
     return {type: 'table', attrs: {}};
@@ -304,20 +311,28 @@ function $cellText(cell: TableCellNode): string {
 function $projectTable(table: TableNode): ProjectedTable {
   const rows: string[][] = [];
   const rowInline: ProjectedInline[][][] = [];
+  const rowCellAttrs: Array<Array<{colSpan: number; rowSpan: number; header: boolean}>> = [];
   for (const row of table.getChildren()) {
     if (!$isTableRowNode(row)) {
       continue;
     }
     const cells: string[] = [];
     const cellInline: ProjectedInline[][] = [];
+    const cellAttrs: Array<{colSpan: number; rowSpan: number; header: boolean}> = [];
     for (const cell of row.getChildren()) {
       if ($isTableCellNode(cell)) {
         cells.push($cellText(cell));
         cellInline.push($cellInline(cell));
+        cellAttrs.push({
+          colSpan: cell.getColSpan(),
+          rowSpan: cell.getRowSpan(),
+          header: cell.hasHeader(),
+        });
       }
     }
     rows.push(cells);
     rowInline.push(cellInline);
+    rowCellAttrs.push(cellAttrs);
   }
 
   const first = table.getFirstChild();
@@ -333,8 +348,17 @@ function $projectTable(table: TableNode): ProjectedTable {
         rows: rows.slice(1),
         columnInline: rowInline[0] ?? [],
         rowInline: rowInline.slice(1),
+        columnCellAttrs: rowCellAttrs[0] ?? [],
+        rowCellAttrs: rowCellAttrs.slice(1),
       }
-    : {columns: [], rows, columnInline: [], rowInline};
+    : {
+        columns: [],
+        rows,
+        columnInline: [],
+        rowInline,
+        columnCellAttrs: [],
+        rowCellAttrs,
+      };
 }
 
 function $projectAnchor(node: HostAnchorNode): ProjectedAnchor {

@@ -1135,6 +1135,7 @@ describe('Template and review tools', () => {
     expect(result.text).toContain('block-purpose');
     expect(result.text).toContain('latest signoff:');
     expect(result.text).toContain('Add a source.');
+    expect(result.text).toContain('2026-12-06T10:00:00.000Z');
     expect(result.text).toContain('latest status event: submit');
     expect(lastRequest().url).toBe(
       `/api/documents/${TEMPLATE_DOCUMENT_ID}/requirements`,

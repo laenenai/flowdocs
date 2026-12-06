@@ -328,9 +328,8 @@ export function getTemplate(
 }
 
 /**
- * Creates a document in the caller's scope from a pinned template version.
- * The server resolves the bucket from the token (or the dev wildcard), so the
- * body matches the documented `POST /api/documents` contract exactly.
+ * Creates a document in the selected bucket from a pinned template version.
+ * The canonical route embeds the bucket; the body carries the template fields.
  */
 export function createDocumentFromTemplate(
   input: TemplateCreateInput,

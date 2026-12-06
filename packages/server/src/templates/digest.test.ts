@@ -72,6 +72,9 @@ type DocOptions = {
   mediaOrder?: 'image-first' | 'anchor-first';
   listShape?: 'flat' | 'nested' | 'checked';
   listChecks?: boolean[];
+  listIndent?: number;
+  listType?: 'bullet' | 'number';
+  listStart?: number;
 };
 
 let hocuspocus: Hocuspocus;
@@ -144,7 +147,9 @@ function buildDocument(options: DocOptions = {}): void {
   const list =
     options.listShape === 'checked'
       ? $createListNode('check')
-      : $createListNode('bullet');
+      : options.listType === 'number'
+        ? $createListNode('number').setStart(options.listStart ?? 1)
+        : $createListNode('bullet');
   if (options.listShape === 'nested') {
     const nested = $createListItemNode().append($createTextNode('one'));
     nested.append(
@@ -167,7 +172,11 @@ function buildDocument(options: DocOptions = {}): void {
         .append($createTextNode('two')),
     );
   } else {
-    list.append($createListItemNode().append($createTextNode('one')));
+    const first = $createListItemNode().append($createTextNode('one'));
+    list.append(first);
+    if (options.listIndent !== undefined) {
+      first.setIndent(options.listIndent);
+    }
     list.append($createListItemNode().append($createTextNode('two')));
   }
   appendBlock(list, BLOCK.list);
@@ -332,6 +341,16 @@ describe('projectBlocks', () => {
             [
               [{type: 'text', text: 'Ada', format: []}],
               [{type: 'text', text: 'Draft', format: []}],
+            ],
+          ],
+          columnCellAttrs: [
+            {colSpan: 1, rowSpan: 1, header: true},
+            {colSpan: 1, rowSpan: 1, header: true},
+          ],
+          rowCellAttrs: [
+            [
+              {colSpan: 1, rowSpan: 1, header: true},
+              {colSpan: 1, rowSpan: 1, header: false},
             ],
           ],
         },
@@ -507,6 +526,20 @@ describe('blockDigest', () => {
     expect(second).not.toEqual(first);
   });
 
+  it('changes when list indentation changes without adding an item', async () => {
+    const flat = await digestsFor({});
+    const indented = await digestsFor({listIndent: 2});
+
+    expect(indented).not.toEqual(flat);
+  });
+
+  it('changes when a numbered list start changes', async () => {
+    const first = await digestsFor({listType: 'number', listStart: 1});
+    const second = await digestsFor({listType: 'number', listStart: 2});
+
+    expect(second).not.toEqual(first);
+  });
+
   it('changes when the asset sha256 changes', async () => {
     const documentId = await seedDocument();
     const base = (await projectDocument(documentId)).map(blockDigest);
@@ -541,6 +574,8 @@ describe('blockDigest', () => {
         rows: [['1']],
         columnInline: [[{type: 'text', text: 'A', format: []}]],
         rowInline: [[[{type: 'text', text: '1', format: []}]]],
+        columnCellAttrs: [{colSpan: 1, rowSpan: 1, header: true}],
+        rowCellAttrs: [[{colSpan: 1, rowSpan: 1, header: false}]],
       },
       assets: [{id: ASSET_A, sha256: 'sha'}],
       anchors: [
@@ -567,6 +602,8 @@ describe('blockDigest', () => {
         columns: ['A'],
         rowInline: [[[{type: 'text', text: '1', format: []}]]],
         columnInline: [[{type: 'text', text: 'A', format: []}]],
+        columnCellAttrs: [{colSpan: 1, rowSpan: 1, header: true}],
+        rowCellAttrs: [[{colSpan: 1, rowSpan: 1, header: false}]],
       },
       listItems: null,
       inline: [{type: 'text', text: 'Hello', format: ['bold', 'italic']}],
@@ -578,6 +615,37 @@ describe('blockDigest', () => {
     };
 
     expect(blockDigest(second)).toBe(blockDigest(first));
+  });
+
+  it('changes when a table cell span changes', () => {
+    const base: BlockProjection = {
+      blockId: 'block-1',
+      type: 'table',
+      attrs: {},
+      text: '',
+      format: [],
+      inline: [],
+      listItems: null,
+      table: {
+        columns: ['Owner'],
+        rows: [['Ada']],
+        columnInline: [[{type: 'text', text: 'Owner', format: []}]],
+        rowInline: [[[{type: 'text', text: 'Ada', format: []}]]],
+        columnCellAttrs: [{colSpan: 1, rowSpan: 1, header: true}],
+        rowCellAttrs: [[{colSpan: 1, rowSpan: 1, header: false}]],
+      },
+      assets: [],
+      anchors: [],
+    };
+    const merged: BlockProjection = {
+      ...base,
+      table: {
+        ...base.table!,
+        rowCellAttrs: [[{colSpan: 2, rowSpan: 1, header: false}]],
+      },
+    };
+
+    expect(blockDigest(merged)).not.toBe(blockDigest(base));
   });
 
   it('normalizes line endings and Unicode before hashing', () => {

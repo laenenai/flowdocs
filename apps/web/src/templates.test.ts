@@ -35,6 +35,7 @@ import {
   requirementBlockLabel,
   requirementStatusHint,
   requirementStatusLabel,
+  reviewTimestampLabel,
   submissionProgress,
   templateBlockSummary,
   templateCreateBody,
@@ -811,6 +812,13 @@ describe('requirement presentation helpers', () => {
     expect(formatDigest('')).toBe('No digest');
     expect(formatDigest('abcdef0123456789', 4)).toBe('abcd…');
     expect(blockOpenHref('block/1')).toBe('#block-block%2F1');
+  });
+
+  it('formats reviewer timestamps for the panel', () => {
+    expect(reviewTimestampLabel('2026-12-06T10:05:00.000Z')).toBe(
+      '2026-12-06 10:05 UTC',
+    );
+    expect(reviewTimestampLabel('not-a-date')).toBe('');
   });
 
   it('localizes block labels and instructions with fallbacks', () => {

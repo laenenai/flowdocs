@@ -822,6 +822,24 @@ describe('POST review routes', () => {
     });
   });
 
+  it('maps an untracked restore to 404 and an already-present restore to 409', async () => {
+    mocks.restoreDocumentBlock.mockRejectedValueOnce(
+      new HttpError(404, 'Block is not tracked by this document', 'BlockNotFound'),
+    );
+    const missing = await post(`${DOC}/blocks/missing/restore`);
+    expect(missing.status).toBe(404);
+    await expect(missing.json()).resolves.toMatchObject({code: 'BlockNotFound'});
+
+    mocks.restoreDocumentBlock.mockRejectedValueOnce(
+      new HttpError(409, 'Block is already present', 'BlockAlreadyPresent'),
+    );
+    const present = await post(`${DOC}/blocks/block-purpose/restore`);
+    expect(present.status).toBe(409);
+    await expect(present.json()).resolves.toMatchObject({
+      code: 'BlockAlreadyPresent',
+    });
+  });
+
   it('maps a stale digest to 409 BlockChanged', async () => {
     mocks.recordBlockDecision.mockRejectedValueOnce(
       new HttpError(409, 'Block content changed', 'BlockChanged'),
