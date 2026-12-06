@@ -404,7 +404,7 @@ Precedence, highest first:
 
 | Status | Meaning |
 | --- | --- |
-| `reopened` | An `accept` exists, but the manifest digest changed afterwards or a `reopen` event was recorded after it. Sticky until a new accept. |
+| `reopened` | An `accept` exists, but the manifest digest changed afterwards or a `reopen` event was recorded after it. Sticky until a new submit or accept. |
 | `returned` | The latest event is `return` and the digest still matches. Cleared by a new submit. |
 | `accepted` | The latest event is `accept`; every required block is `approved` at the accepted digest; checks pass; no blocking comment is open; the manifest digest matches; no `reopen` follows. |
 | `submitted` | The latest event is `submit`, the submission requirements still hold, and review is in progress. |
@@ -427,8 +427,8 @@ but the approval action is disabled and the server rejects it.
 Post-acceptance edits do not mutate the acceptance row. They change the current
 manifest digest, so the derived status becomes `reopened`. Marking a blocking
 comment after acceptance records a `reopen` event; resolving that comment does
-not silently restore `accepted`. The reviewer must accept again, which appends a
-new accept event with the new manifest digest. An explicit reviewer reopen uses
+not silently restore `accepted`. The author resubmits and the reviewer accepts again; a new submit
+restarts review, and the new accept event carries the new manifest digest. An explicit reviewer reopen uses
 the same event and is audited. This prevents a blocker from being cleared and
 the document sliding back to `accepted` without a reviewer decision.
 
