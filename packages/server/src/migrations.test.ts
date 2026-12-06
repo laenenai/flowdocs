@@ -312,6 +312,9 @@ describe('comment blocking events migration', () => {
       'CREATE TABLE IF NOT EXISTS comment_blocking_events',
     );
     expect(up).toContain('blocking    boolean NOT NULL');
+    expect(up).not.toMatch(
+      /thread_id[^,]*REFERENCES\s+comment_threads/,
+    );
     expect(up).toContain(
       'ON comment_blocking_events (document_id, thread_id, created_at DESC)',
     );

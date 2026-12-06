@@ -424,6 +424,40 @@ async function loadContext({
   };
 }
 
+/**
+ * Every review write takes the document row lock first, so the lock order is
+ * documents -> comment_threads/signoffs/events. Comment blocking takes the
+ * same lock, which makes acceptance observe any blocker that committed first.
+ */
+async function takeDocumentLock(
+  client: Queryable,
+  documentId: string,
+): Promise<void> {
+  await client.query(
+    'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
+    [documentId],
+  );
+}
+
+async function withDocumentLock<T>(
+  documentId: string,
+  work: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await takeDocumentLock(client, documentId);
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 function assertNotAuthor(context: ReviewContext, actor: Actor): void {
   if (context.document.created_by === actor.id) {
     throw selfApproval();
@@ -571,36 +605,38 @@ export async function recordBlockDecision({
     );
   }
 
-  const context = await loadContext({documentId});
-  assertNotAuthor(context, actor);
+  return withDocumentLock(documentId, async (client) => {
+    const context = await loadContext({documentId, client});
+    assertNotAuthor(context, actor);
 
-  if (!context.instances.some((instance) => instance.blockId === blockId)) {
-    throw new HttpError(404, `Block not found: ${blockId}`, 'BlockNotFound');
-  }
-  assertSubmitted(context);
+    if (!context.instances.some((instance) => instance.blockId === blockId)) {
+      throw new HttpError(404, `Block not found: ${blockId}`, 'BlockNotFound');
+    }
+    assertSubmitted(context);
 
-  const currentDigest = context.digestByBlockId.get(blockId);
-  if (currentDigest === undefined || expectedDigest !== currentDigest) {
-    throw new HttpError(
-      409,
-      'Block content changed since it was loaded',
-      'BlockChanged',
-    );
-  }
+    const currentDigest = context.digestByBlockId.get(blockId);
+    if (currentDigest === undefined || expectedDigest !== currentDigest) {
+      throw new HttpError(
+        409,
+        'Block content changed since it was loaded',
+        'BlockChanged',
+      );
+    }
 
-  const normalized = normalizedReason(reason);
-  if (decision === 'changes_requested' && normalized === null) {
-    throw reasonRequired();
-  }
+    const normalized = normalizedReason(reason);
+    if (decision === 'changes_requested' && normalized === null) {
+      throw reasonRequired();
+    }
 
-  return insertSignoff(pool, {
-    documentId,
-    blockId,
-    decision,
-    actor,
-    contentDigest: currentDigest,
-    templateVersion: context.templateVersion,
-    reason: normalized,
+    return insertSignoff(client, {
+      documentId,
+      blockId,
+      decision,
+      actor,
+      contentDigest: currentDigest,
+      templateVersion: context.templateVersion,
+      reason: normalized,
+    });
   });
 }
 
@@ -615,36 +651,38 @@ export async function submitDocument({
   expectedManifestDigest,
   actor,
 }: SubmitDocumentInput): Promise<StatusEvent> {
-  const context = await loadContext({documentId});
-  assertManifestDigest(context, expectedManifestDigest);
+  return withDocumentLock(documentId, async (client) => {
+    const context = await loadContext({documentId, client});
+    assertManifestDigest(context, expectedManifestDigest);
 
-  if (!context.submissionMet) {
-    throw new HttpError(
-      409,
-      'Submission requirements are not met',
-      'RequirementsNotMet',
-    );
-  }
-  if (
-    context.status !== 'draft' &&
-    context.status !== 'ready' &&
-    context.status !== 'returned' &&
-    context.status !== 'reopened'
-  ) {
-    throw new HttpError(
-      409,
-      `Cannot submit a document in status ${context.status}`,
-      'InvalidTransition',
-    );
-  }
+    if (!context.submissionMet) {
+      throw new HttpError(
+        409,
+        'Submission requirements are not met',
+        'RequirementsNotMet',
+      );
+    }
+    if (
+      context.status !== 'draft' &&
+      context.status !== 'ready' &&
+      context.status !== 'returned' &&
+      context.status !== 'reopened'
+    ) {
+      throw new HttpError(
+        409,
+        `Cannot submit a document in status ${context.status}`,
+        'InvalidTransition',
+      );
+    }
 
-  return insertStatusEvent(pool, {
-    documentId,
-    event: 'submit',
-    actor,
-    reason: null,
-    digest: context.manifestDigest,
-    snapshot: null,
+    return insertStatusEvent(client, {
+      documentId,
+      event: 'submit',
+      actor,
+      reason: null,
+      digest: context.manifestDigest,
+      snapshot: null,
+    });
   });
 }
 
@@ -661,17 +699,11 @@ export async function acceptDocument({
   actor,
   reason,
 }: AcceptDocumentInput): Promise<StatusEvent> {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
-    // Serialize acceptance with comment blocking. The blocker write takes the
-    // same document row lock, so either accept sees the open blocker or the
-    // blocker sees the freshly accepted event and records a reopen.
-    await client.query(
-      'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
-      [documentId],
-    );
-
+  // Plain READ COMMITTED plus the document row lock: a blocker that commits
+  // while accept waits is visible to the next statement after the lock is
+  // granted, so accept cannot land with an open blocker. A REPEATABLE READ
+  // snapshot would be taken before the lock wait and miss that commit.
+  return withDocumentLock(documentId, async (client) => {
     const context = await loadContext({documentId, client});
     // Status-first contract: an unsubmitted document is NotSubmitted even
     // when approvals happen to be missing or stale.
@@ -680,9 +712,8 @@ export async function acceptDocument({
     assertManifestDigest(context, expectedManifestDigest);
     assertAcceptanceMet(context);
 
-    // Re-verify against the same repeatable-read snapshot immediately before
-    // the write. The whole accept path reads through this one client, so the
-    // stored evidence cannot be assembled from different read times.
+    // Re-verify immediately before the write. The document lock keeps comment
+    // blockers stable across both loads.
     const verified = await loadContext({documentId, client});
     assertNotAuthor(verified, actor);
     assertSubmitted(verified);
@@ -693,7 +724,7 @@ export async function acceptDocument({
       verified,
       new Date().toISOString(),
     );
-    const event = await insertStatusEvent(client, {
+    return insertStatusEvent(client, {
       documentId,
       event: 'accept',
       actor,
@@ -701,14 +732,7 @@ export async function acceptDocument({
       digest: verified.manifestDigest,
       snapshot,
     });
-    await client.query('COMMIT');
-    return event;
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
+  });
 }
 
 export type ReturnDocumentInput = {
@@ -724,19 +748,21 @@ export async function returnDocument({
   actor,
   reason,
 }: ReturnDocumentInput): Promise<StatusEvent> {
-  const context = await loadContext({documentId});
-  assertNotAuthor(context, actor);
-  assertManifestDigest(context, expectedManifestDigest);
-  assertSubmitted(context);
   const normalized = requireReason(reason);
+  return withDocumentLock(documentId, async (client) => {
+    const context = await loadContext({documentId, client});
+    assertNotAuthor(context, actor);
+    assertManifestDigest(context, expectedManifestDigest);
+    assertSubmitted(context);
 
-  return insertStatusEvent(pool, {
-    documentId,
-    event: 'return',
-    actor,
-    reason: normalized,
-    digest: context.manifestDigest,
-    snapshot: null,
+    return insertStatusEvent(client, {
+      documentId,
+      event: 'return',
+      actor,
+      reason: normalized,
+      digest: context.manifestDigest,
+      snapshot: null,
+    });
   });
 }
 
@@ -800,26 +826,33 @@ export async function reopenDocument({
   reason,
   client,
 }: ReopenDocumentInput): Promise<StatusEvent> {
-  const db = client ?? pool;
-  const context = await loadContext({documentId, client: db});
-  assertNotAuthor(context, actor);
   const normalized = requireReason(reason);
-  if (context.status !== 'accepted' && context.status !== 'reopened') {
-    throw new HttpError(
-      409,
-      `Cannot reopen a document in status ${context.status}`,
-      'InvalidTransition',
-    );
-  }
+  const reopen = async (db: PoolClient): Promise<StatusEvent> => {
+    const context = await loadContext({documentId, client: db});
+    assertNotAuthor(context, actor);
+    if (context.status !== 'accepted' && context.status !== 'reopened') {
+      throw new HttpError(
+        409,
+        `Cannot reopen a document in status ${context.status}`,
+        'InvalidTransition',
+      );
+    }
 
-  return insertStatusEvent(db, {
-    documentId,
-    event: 'reopen',
-    actor,
-    reason: normalized,
-    digest: context.manifestDigest,
-    snapshot: null,
-  });
+    return insertStatusEvent(db, {
+      documentId,
+      event: 'reopen',
+      actor,
+      reason: normalized,
+      digest: context.manifestDigest,
+      snapshot: null,
+    });
+  };
+
+  if (client !== undefined) {
+    await takeDocumentLock(client, documentId);
+    return reopen(client);
+  }
+  return withDocumentLock(documentId, reopen);
 }
 
 /**

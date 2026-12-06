@@ -326,6 +326,9 @@ created_at  timestamptz NOT NULL DEFAULT now()
 
 The event table is the durable audit trail for both directions; the columns on
 `comment_threads` are only the cache the requirements projection reads.
+`thread_id` is stored as text without a foreign key so deleting a comment
+thread does not erase its blocking history; the document foreign key still
+cascades when the whole document is deleted.
 
 The existing `quote`, `anchor_kind`, `asset_id`, `asset_x`, `asset_y`, and
 `resolved` columns stay. `block_id` is supplied at thread creation and validated

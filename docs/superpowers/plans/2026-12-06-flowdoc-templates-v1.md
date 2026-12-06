@@ -14,7 +14,7 @@
 
 - No new runtime dependencies.
 - All SQL parameterized; no runtime DDL outside `migrations/`.
-- Migrations `0007_templates` and `0008_document_workflow`, each with a `.down.sql`; idempotent; `migrations.test.ts` expects eight.
+- Migrations `0007_templates`, `0008_document_workflow`, and `0009_comment_blocking_events`, each with a `.down.sql`; idempotent; `migrations.test.ts` expects nine.
 - Never trust a client-supplied status, digest, or actor. Recompute digests server-side; store the computed value.
 - Every document-scoped route calls `requireDocumentAccess`; out-of-scope returns 404, not 403.
 - Template scope is `bucket` or `deployment`; create rejects a template that is neither the document's bucket nor deployment scope.
@@ -86,7 +86,7 @@ Modify:
 
 - [ ] **Step 1: Write the failing migration test update**
 
-In `migrations.test.ts`, extend the apply list to `0007_templates.sql` and `0008_document_workflow.sql`, change both `toHaveLength(6)` to `8`, and add `0008` then `0007` to the rollback and pending lists. Add:
+In `migrations.test.ts`, extend the apply list to `0007_templates.sql`, `0008_document_workflow.sql`, and `0009_comment_blocking_events.sql`, change both `toHaveLength(6)` to `9`, and add `0009`, then `0008`, then `0007` to the rollback and pending lists. Add:
 
 ```ts
 it('creates the template and workflow tables', async () => {
@@ -579,7 +579,7 @@ Expected: pass twice with zero leaked rows; skip cleanly without a DB.
 - [ ] **Step 3: Run the whole gate**
 
 `npm run typecheck`, `npm test`, `node scripts/ci.mjs`.
-Expected: all pass; eight migrations applied and idempotent.
+Expected: all pass; nine migrations applied and idempotent.
 
 - [ ] **Step 4: Commit**
 

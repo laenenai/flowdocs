@@ -5,10 +5,13 @@
 -- Every statement is idempotent (IF NOT EXISTS) so the versioned runner can
 -- adopt an existing installation and rerun cleanly.
 
+-- thread_id deliberately has no foreign key: deleting a thread must not erase
+-- the audit of its blocking assertions. The document FK still cascades when
+-- the whole document is deleted.
 CREATE TABLE IF NOT EXISTS comment_blocking_events (
   id          text PRIMARY KEY,
   document_id text NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-  thread_id   text NOT NULL REFERENCES comment_threads(id) ON DELETE CASCADE,
+  thread_id   text NOT NULL,
   blocking    boolean NOT NULL,
   actor_id    text NOT NULL,
   actor_name  text NOT NULL,

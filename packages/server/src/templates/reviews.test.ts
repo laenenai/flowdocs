@@ -494,6 +494,16 @@ function installQueries(): void {
   }));
 }
 
+function expectDocumentLock(): void {
+  const sql = mocks.clientQuery.mock.calls.map(([query]) => String(query));
+  expect(
+    sql.some(
+      (query) =>
+        query.includes('FROM documents') && query.includes('FOR UPDATE'),
+    ),
+  ).toBe(true);
+}
+
 async function seedLive(blocks: LiveBlock[]): Promise<string> {
   const documentId = `doc-${randomUUID()}`;
   currentDocumentId = documentId;
@@ -610,6 +620,7 @@ describe('recordBlockDecision', () => {
   it('records an approval after submission with the server digest', async () => {
     const seeded = await seedReady();
     state.events = [eventRow('submit', seeded.digest)];
+    mocks.query.mockClear();
 
     const signoff = await recordBlockDecision({
       documentId: currentDocumentId,
@@ -633,7 +644,11 @@ describe('recordBlockDecision', () => {
     });
     expect(signoff.id).not.toBe('');
     expect(state.signoffs).toHaveLength(1);
-    expect(mocks.connect).not.toHaveBeenCalled();
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+    expect(mocks.query).not.toHaveBeenCalled();
+    const clientSql = mocks.clientQuery.mock.calls.map(([sql]) => String(sql));
+    expect(clientSql.some((sql) => sql.includes('FOR UPDATE'))).toBe(true);
+    expect(clientSql.at(-1)).toContain('COMMIT');
   });
 
   it('rejects approval before submission with 409 NotSubmitted', async () => {
@@ -787,6 +802,7 @@ describe('submitDocument', () => {
       snapshot: null,
     });
     expect(state.events).toHaveLength(1);
+    expectDocumentLock();
   });
 
   it('rejects a stale manifest digest with 409 DocumentChanged', async () => {
@@ -1038,9 +1054,8 @@ describe('acceptDocument', () => {
     // one transaction client; the pool is never used mid-transaction.
     expect(mocks.query).not.toHaveBeenCalled();
     const clientSql = mocks.clientQuery.mock.calls.map(([sql]) => String(sql));
-    expect(clientSql[0]).toContain(
-      'BEGIN ISOLATION LEVEL REPEATABLE READ',
-    );
+    expect(clientSql[0]).toContain('BEGIN');
+    expect(clientSql[0]).not.toContain('REPEATABLE READ');
     expect(
       clientSql.filter((sql) => sql.includes('FROM documents')),
     ).toHaveLength(3);
@@ -1143,6 +1158,7 @@ describe('returnDocument', () => {
       manifestDigest: seeded.digest,
     });
     expect((await project()).status).toBe('returned');
+    expectDocumentLock();
   });
 
   it('rejects returning a document that is not submitted', async () => {
@@ -1235,6 +1251,7 @@ describe('reopenDocument', () => {
     });
     expect(second.event).toBe('reopen');
     expect((await project()).status).toBe('reopened');
+    expectDocumentLock();
 
     await submitDocument({
       documentId: currentDocumentId,
@@ -1270,12 +1287,21 @@ describe('document access', () => {
       template_version: null,
       created_by: null,
     };
-    mocks.query.mockImplementation(async (sql: string) => {
+    const missing = async (sql: string) => {
+      if (
+        sql === 'BEGIN' ||
+        sql === 'COMMIT' ||
+        sql === 'ROLLBACK'
+      ) {
+        return {rowCount: 0, rows: []};
+      }
       if (sql.includes('FROM documents')) {
         return {rowCount: 0, rows: []};
       }
       throw new Error(`Unexpected SQL: ${sql}`);
-    });
+    };
+    mocks.query.mockImplementation(missing);
+    mocks.clientQuery.mockImplementation(missing);
 
     await expect(
       submitDocument({

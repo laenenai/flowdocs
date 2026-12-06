@@ -1,0 +1,288 @@
+import {randomUUID} from 'node:crypto';
+
+import {Hocuspocus} from '@hocuspocus/server';
+import {blockIdState} from '@lexical/extension';
+import {$createHeadingNode} from '@lexical/rich-text';
+import {$createTextNode, $getRoot, $setState} from 'lexical';
+import {Client} from 'pg';
+import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+
+import {runMigrations} from '../migrations.js';
+
+const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL?.trim() ?? '';
+const describeDb = TEST_DATABASE_URL === '' ? describe.skip : describe;
+
+const DOCUMENT_ID = `doc-${randomUUID()}`;
+const THREAD_ID = 'thread-blocking';
+const AUTHOR = {color: '#2563eb', id: 'user-author', name: 'Ada'};
+const REVIEWER = {color: '#db2777', id: 'user-reviewer', name: 'Rae'};
+const BLOCK_ID = 'block-purpose';
+
+const MANIFEST = {
+  schema: 1,
+  id: 'controlled-policy',
+  version: '1.0.0',
+  defaultLocale: 'en',
+  label: {en: 'Controlled policy'},
+  approval: {mode: 'single', role: 'reviewer'},
+  blocks: [
+    {
+      key: 'purpose',
+      type: 'heading',
+      level: 1,
+      label: {en: 'Purpose'},
+      required: true,
+      instructions: {en: 'State the purpose.'},
+    },
+  ],
+  checks: [],
+};
+
+type Harness = {
+  schema: string;
+  admin: Client;
+  blocker: Client;
+  pool: {end: () => Promise<void>};
+  hocuspocus: Hocuspocus;
+  reviews: typeof import('./reviews.js');
+  manifestDigest: string;
+  stop: () => Promise<void>;
+};
+
+function schemaUrl(schema: string): string {
+  const url = new URL(TEST_DATABASE_URL);
+  url.searchParams.set('options', `-csearch_path=${schema}`);
+  return url.toString();
+}
+
+async function buildHarness(): Promise<Harness> {
+  const schema = `task8_concurrency_${randomUUID().replaceAll('-', '_')}`;
+  const admin = new Client({connectionString: TEST_DATABASE_URL});
+  await admin.connect();
+  await admin.query(`CREATE SCHEMA "${schema}"`);
+  await admin.query(`SET search_path TO "${schema}"`);
+  await runMigrations({
+    connectionString: TEST_DATABASE_URL,
+    migrationsDir: new URL('../../../../migrations', import.meta.url).pathname,
+    schema,
+  });
+
+  process.env.DATABASE_URL = schemaUrl(schema);
+  const reviews = await import('./reviews.js');
+  const requirements = await import('./requirements.js');
+  const {pool} = await import('../db-pool.js');
+  const {bindHeadlessDocument, createHeadlessEditor} = await import(
+    '../editor.js'
+  );
+
+  const hocuspocus = new Hocuspocus({quiet: true});
+  reviews.setReviewHocuspocus(hocuspocus);
+
+  // Seed the document, pinned template, and block registry.
+  await admin.query(
+    `INSERT INTO documents
+       (id, title, bucket, key, template_id, template_version, created_by,
+        created_by_name)
+     VALUES ($1, 'Controlled policy', 'default', $2, $3, $4, $5, $6)`,
+    [
+      DOCUMENT_ID,
+      DOCUMENT_ID,
+      MANIFEST.id,
+      MANIFEST.version,
+      AUTHOR.id,
+      AUTHOR.name,
+    ],
+  );
+  await admin.query(
+    `INSERT INTO templates
+       (template_id, version, scope, status, label, manifest, manifest_hash)
+     VALUES ($1, $2, 'deployment', 'published', $3::jsonb, $4::jsonb, 'hash')`,
+    [
+      MANIFEST.id,
+      MANIFEST.version,
+      JSON.stringify(MANIFEST.label),
+      JSON.stringify(MANIFEST),
+    ],
+  );
+  await admin.query(
+    `INSERT INTO document_blocks
+       (document_id, block_id, position_key, block_type, ordinal, required,
+        label, instructions)
+     VALUES ($1, $2, 'purpose', 'heading', 0, true, $3::jsonb, NULL)`,
+    [DOCUMENT_ID, BLOCK_ID, JSON.stringify({en: 'Purpose'})],
+  );
+
+  // Seed the live editable document.
+  const connection = await hocuspocus.openDirectConnection(DOCUMENT_ID, {
+    user: AUTHOR,
+  });
+  const document = connection.document;
+  if (!document) {
+    throw new Error('Live document did not open');
+  }
+  const editor = createHeadlessEditor();
+  const bound = bindHeadlessDocument(editor, document, DOCUMENT_ID);
+  try {
+    await connection.transact(() => {
+      editor.update(
+        () => {
+          $getRoot().clear();
+          const heading = $createHeadingNode('h1').append(
+            $createTextNode('Controlled policy'),
+          );
+          $setState(heading, blockIdState, BLOCK_ID);
+          $getRoot().append(heading);
+        },
+        {discrete: true},
+      );
+    });
+  } finally {
+    bound.dispose();
+    await connection.disconnect({unloadImmediately: false});
+  }
+
+  const projection = await requirements.getRequirements({
+    documentId: DOCUMENT_ID,
+    hocuspocus,
+    actor: REVIEWER,
+    capabilities: {write: false, review: true},
+  });
+  await admin.query(
+    `INSERT INTO document_status_events
+       (id, document_id, event, actor_id, actor_name, reason, manifest_digest)
+     VALUES ($1, $2, 'submit', $3, $4, NULL, $5)`,
+    [randomUUID(), DOCUMENT_ID, AUTHOR.id, AUTHOR.name, projection.manifestDigest],
+  );
+  await admin.query(
+    `INSERT INTO comment_threads
+       (id, document_id, quote, body, author_id, author_name)
+     VALUES ($1, $2, 'Needs a citation', 'Please cite this', $3, $4)`,
+    [THREAD_ID, DOCUMENT_ID, AUTHOR.id, AUTHOR.name],
+  );
+
+  const blocker = new Client({connectionString: schemaUrl(schema)});
+  await blocker.connect();
+
+  return {
+    schema,
+    admin,
+    blocker,
+    pool,
+    hocuspocus,
+    reviews,
+    manifestDigest: projection.manifestDigest,
+    stop: async () => {
+      await blocker.end();
+      for (const live of [...hocuspocus.documents.values()]) {
+        await hocuspocus.unloadDocument(live);
+      }
+      await pool.end();
+      await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await admin.end();
+    },
+  };
+}
+
+describeDb('accept vs. comment blocking (real Postgres)', () => {
+  let harness: Harness;
+
+  beforeAll(async () => {
+    harness = await buildHarness();
+  });
+
+  afterAll(async () => {
+    if (harness !== undefined) {
+      await harness.stop();
+    }
+  });
+
+  it('keeps blocking audit when the comment thread is deleted', async () => {
+    const threadId = 'thread-audit';
+    await harness.admin.query(
+      `INSERT INTO comment_threads
+         (id, document_id, quote, body, author_id, author_name)
+       VALUES ($1, $2, 'Audit', 'Audit', $3, $4)`,
+      [threadId, DOCUMENT_ID, AUTHOR.id, AUTHOR.name],
+    );
+    await harness.admin.query(
+      `INSERT INTO comment_blocking_events
+         (id, document_id, thread_id, blocking, actor_id, actor_name, reason)
+       VALUES ($1, $2, $3, true, $4, $5, 'Deleted thread')`,
+      [randomUUID(), DOCUMENT_ID, threadId, REVIEWER.id, REVIEWER.name],
+    );
+
+    await harness.admin.query(
+      'DELETE FROM comment_threads WHERE document_id = $1 AND id = $2',
+      [DOCUMENT_ID, threadId],
+    );
+
+    const events = await harness.admin.query(
+      `SELECT blocking FROM comment_blocking_events
+        WHERE document_id = $1 AND thread_id = $2`,
+      [DOCUMENT_ID, threadId],
+    );
+    expect(events.rows).toEqual([{blocking: true}]);
+  });
+
+  it('waits for a blocker commit, then sees it and refuses acceptance', async () => {
+    await harness.blocker.query('BEGIN');
+    let committed = false;
+    try {
+      await harness.blocker.query(
+        'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
+        [DOCUMENT_ID],
+      );
+      await harness.blocker.query(
+        `UPDATE comment_threads
+            SET blocking = true,
+                blocking_marked_by = $3,
+                blocking_marked_at = now(),
+                updated_at = now()
+          WHERE document_id = $1 AND id = $2`,
+        [DOCUMENT_ID, THREAD_ID, REVIEWER.id],
+      );
+      await harness.blocker.query(
+        `INSERT INTO comment_blocking_events
+           (id, document_id, thread_id, blocking, actor_id, actor_name, reason)
+         VALUES ($1, $2, $3, true, $4, $5, 'Real DB race')`,
+        [randomUUID(), DOCUMENT_ID, THREAD_ID, REVIEWER.id, REVIEWER.name],
+      );
+
+      let outcome: unknown = null;
+      const accept = harness.reviews
+        .acceptDocument({
+          documentId: DOCUMENT_ID,
+          expectedManifestDigest: harness.manifestDigest,
+          actor: REVIEWER,
+        })
+        .then(
+          (event) => {
+            outcome = event;
+          },
+          (error: unknown) => {
+            outcome = error;
+          },
+        );
+
+      // Accept is waiting on the document row lock, not racing past it.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(outcome).toBeNull();
+
+      await harness.blocker.query('COMMIT');
+      committed = true;
+      await accept;
+
+      expect(outcome).toMatchObject({status: 409, code: 'NotSubmitted'});
+      const events = await harness.admin.query(
+        `SELECT event FROM document_status_events
+          WHERE document_id = $1 ORDER BY created_at ASC, id ASC`,
+        [DOCUMENT_ID],
+      );
+      expect(events.rows.map((row) => row.event)).toEqual(['submit']);
+    } finally {
+      if (!committed) {
+        await harness.blocker.query('ROLLBACK');
+      }
+    }
+  });
+});
