@@ -1,5 +1,6 @@
 import type {Hocuspocus} from '@hocuspocus/server';
 import {$getBlockId} from '@lexical/extension';
+import {$isLinkNode} from '@lexical/link';
 import {
   $isListItemNode,
   $isListNode,
@@ -40,6 +41,8 @@ import type {
   BlockProjection,
   ProjectedAnchor,
   ProjectedAsset,
+  ProjectedInline,
+  ProjectedListItem,
   ProjectedTable,
 } from './types.js';
 
@@ -59,6 +62,12 @@ const FORMAT_BITS: ReadonlyArray<readonly [TextFormatType, number]> = [
   ['superscript', IS_SUPERSCRIPT],
   ['highlight', IS_HIGHLIGHT],
 ];
+
+function formatNames(mask: number): string[] {
+  return FORMAT_BITS.filter(([, bit]) => (mask & bit) !== 0).map(
+    ([name]) => name,
+  );
+}
 
 function normalizeText(value: string): string {
   return value.replace(/\r\n?/g, '\n').normalize('NFC');
@@ -179,6 +188,106 @@ function $collectFormats(node: LexicalNode, formats: Set<string>): void {
   }
 }
 
+/**
+ * Ordered inline representation. This is the digest's content binding: text
+ * runs keep their own format mask, links keep `href`/`title`, and image/anchor
+ * placeholders stay exactly where they appear in the run.
+ */
+function $inlineNodes(node: LexicalNode): ProjectedInline[] {
+  if ($isTextNode(node)) {
+    return [
+      {
+        type: 'text',
+        text: normalizeText(node.getTextContent()),
+        format: formatNames(node.getFormat()),
+      },
+    ];
+  }
+  if ($isLineBreakNode(node)) {
+    return [{type: 'linebreak'}];
+  }
+  if (node.getType() === 'tab') {
+    return [{type: 'tab'}];
+  }
+  if ($isLinkNode(node)) {
+    const title = node.getTitle();
+    return [
+      {
+        type: 'link',
+        href: node.getURL(),
+        title: typeof title === 'string' && title !== '' ? title : null,
+        children: node.getChildren().flatMap((child) => $inlineNodes(child)),
+      },
+    ];
+  }
+  if ($isImageNode(node)) {
+    return [{type: 'image', assetId: node.getAssetId()}];
+  }
+  if ($isHostAnchorNode(node)) {
+    const anchor = $projectAnchor(node);
+    return [
+      {
+        type: 'anchor',
+        anchorType: anchor.anchorType,
+        ref: anchor.ref,
+        label: anchor.label ?? '',
+        display: anchor.display ?? '',
+      },
+    ];
+  }
+  if ($isElementNode(node)) {
+    return node.getChildren().flatMap((child) => $inlineNodes(child));
+  }
+  const text = node.getTextContent();
+  return text === ''
+    ? []
+    : [{type: 'text', text: normalizeText(text), format: []}];
+}
+
+/** Cell content keeps paragraph boundaries so splitting text changes the hash. */
+function $cellInline(cell: TableCellNode): ProjectedInline[] {
+  const inline: ProjectedInline[] = [];
+  const children = cell.getChildren();
+  children.forEach((child, index) => {
+    if (index > 0) {
+      inline.push({type: 'linebreak'});
+    }
+    inline.push(...$inlineNodes(child));
+  });
+  return inline;
+}
+
+function $collectListItems(
+  list: ListNode,
+  depth: number,
+  items: ProjectedListItem[],
+): void {
+  for (const child of list.getChildren()) {
+    if (!$isListItemNode(child)) {
+      continue;
+    }
+    const inline: ProjectedInline[] = [];
+    const nested: ListNode[] = [];
+    for (const itemChild of child.getChildren()) {
+      if ($isListNode(itemChild)) {
+        nested.push(itemChild);
+      } else {
+        inline.push(...$inlineNodes(itemChild));
+      }
+    }
+    const checked = child.getChecked();
+    items.push({
+      depth,
+      indent: child.getIndent(),
+      checked: typeof checked === 'boolean' ? checked : null,
+      inline,
+    });
+    for (const nestedList of nested) {
+      $collectListItems(nestedList, depth + 1, items);
+    }
+  }
+}
+
 function $cellText(cell: TableCellNode): string {
   return normalizeText(
     cell
@@ -194,17 +303,21 @@ function $cellText(cell: TableCellNode): string {
  */
 function $projectTable(table: TableNode): ProjectedTable {
   const rows: string[][] = [];
+  const rowInline: ProjectedInline[][][] = [];
   for (const row of table.getChildren()) {
     if (!$isTableRowNode(row)) {
       continue;
     }
     const cells: string[] = [];
+    const cellInline: ProjectedInline[][] = [];
     for (const cell of row.getChildren()) {
       if ($isTableCellNode(cell)) {
         cells.push($cellText(cell));
+        cellInline.push($cellInline(cell));
       }
     }
     rows.push(cells);
+    rowInline.push(cellInline);
   }
 
   const first = table.getFirstChild();
@@ -215,8 +328,13 @@ function $projectTable(table: TableNode): ProjectedTable {
     );
 
   return hasHeader
-    ? {columns: rows[0] ?? [], rows: rows.slice(1)}
-    : {columns: [], rows};
+    ? {
+        columns: rows[0] ?? [],
+        rows: rows.slice(1),
+        columnInline: rowInline[0] ?? [],
+        rowInline: rowInline.slice(1),
+      }
+    : {columns: [], rows, columnInline: [], rowInline};
 }
 
 function $projectAnchor(node: HostAnchorNode): ProjectedAnchor {
@@ -278,6 +396,11 @@ function $projectBlock(
     return {id, sha256};
   });
 
+  const listItems: ProjectedListItem[] = [];
+  if ($isListNode(node)) {
+    $collectListItems(node, 0, listItems);
+  }
+
   return {
     blockId,
     type,
@@ -286,6 +409,8 @@ function $projectBlock(
     format: FORMAT_BITS.map(([name]) => name).filter((name) =>
       formatSet.has(name),
     ),
+    inline: $isListNode(node) || $isTableNode(node) ? [] : $inlineNodes(node),
+    listItems: $isListNode(node) ? listItems : null,
     table: $isTableNode(node) ? $projectTable(node) : null,
     assets,
     anchors,

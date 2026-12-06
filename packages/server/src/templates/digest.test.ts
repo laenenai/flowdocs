@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 
 import {Hocuspocus} from '@hocuspocus/server';
 import {$getBlockById, blockIdState} from '@lexical/extension';
+import {$createLinkNode} from '@lexical/link';
 import {$createListItemNode, $createListNode} from '@lexical/list';
 import {$addMarkID, $removeMarkID} from '@lexical/mark';
 import {$createHeadingNode, type HeadingTagType} from '@lexical/rich-text';
@@ -19,6 +20,7 @@ import {
   $setSelection,
   $setState,
   type LexicalNode,
+  type TextFormatType,
 } from 'lexical';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 
@@ -60,10 +62,16 @@ type DocOptions = {
   paragraphText?: string;
   formattedText?: string;
   formattedStyle?: 'bold' | 'italic';
+  formattedRuns?: Array<{text: string; format?: TextFormatType}>;
+  linkHref?: string;
+  linkTitle?: string;
   tableCell?: string;
   assetId?: string;
   anchorRef?: string;
   anchorLabel?: string;
+  mediaOrder?: 'image-first' | 'anchor-first';
+  listShape?: 'flat' | 'nested' | 'checked';
+  listChecks?: boolean[];
 };
 
 let hocuspocus: Hocuspocus;
@@ -108,18 +116,60 @@ function buildDocument(options: DocOptions = {}): void {
     BLOCK.paragraph,
   );
 
-  const formattedText = $createTextNode(options.formattedText ?? 'Emphasis');
-  if (options.formattedStyle !== undefined) {
-    formattedText.setFormat(options.formattedStyle);
+  const formatted = $createParagraphNode();
+  if (options.formattedRuns !== undefined) {
+    for (const run of options.formattedRuns) {
+      const node = $createTextNode(run.text);
+      formatted.append(
+        run.format === undefined ? node : node.setFormat(run.format),
+      );
+    }
+  } else {
+    const formattedText = $createTextNode(options.formattedText ?? 'Emphasis');
+    if (options.formattedStyle !== undefined) {
+      formattedText.setFormat(options.formattedStyle);
+    }
+    formatted.append(formattedText);
   }
-  appendBlock(
-    $createParagraphNode().append(formattedText),
-    BLOCK.formatted,
-  );
+  if (options.linkHref !== undefined) {
+    const link = $createLinkNode(options.linkHref);
+    if (options.linkTitle !== undefined) {
+      link.setTitle(options.linkTitle);
+    }
+    link.append($createTextNode('Read more'));
+    formatted.append(link);
+  }
+  appendBlock(formatted, BLOCK.formatted);
 
-  const list = $createListNode('bullet');
-  list.append($createListItemNode().append($createTextNode('one')));
-  list.append($createListItemNode().append($createTextNode('two')));
+  const list =
+    options.listShape === 'checked'
+      ? $createListNode('check')
+      : $createListNode('bullet');
+  if (options.listShape === 'nested') {
+    const nested = $createListItemNode().append($createTextNode('one'));
+    nested.append(
+      $createListNode('bullet').append(
+        $createListItemNode().append($createTextNode('one.a')),
+      ),
+    );
+    list.append(nested);
+    list.append($createListItemNode().append($createTextNode('two')));
+  } else if (options.listShape === 'checked') {
+    const checks = options.listChecks ?? [true, false];
+    list.append(
+      $createListItemNode()
+        .setChecked(checks[0] ?? true)
+        .append($createTextNode('one')),
+    );
+    list.append(
+      $createListItemNode()
+        .setChecked(checks[1] ?? false)
+        .append($createTextNode('two')),
+    );
+  } else {
+    list.append($createListItemNode().append($createTextNode('one')));
+    list.append($createListItemNode().append($createTextNode('two')));
+  }
   appendBlock(list, BLOCK.list);
 
   const table = $createTableNodeWithDimensions(2, 2, true);
@@ -132,19 +182,20 @@ function buildDocument(options: DocOptions = {}): void {
   }
   appendBlock(table, BLOCK.table);
 
-  appendBlock(
-    $createParagraphNode()
-      .append($createImageNode(options.assetId ?? ASSET_A, 'Logo', null, null))
-      .append(
-        $createHostAnchorNode({
-          anchorType: 'customer',
-          ref: options.anchorRef ?? 'customer-42',
-          label: options.anchorLabel ?? 'Acme Corp',
-          display: 'inline',
-        }),
-      ),
-    BLOCK.media,
-  );
+  const media = $createParagraphNode();
+  const image = $createImageNode(options.assetId ?? ASSET_A, 'Logo', null, null);
+  const anchor = $createHostAnchorNode({
+    anchorType: 'customer',
+    ref: options.anchorRef ?? 'customer-42',
+    label: options.anchorLabel ?? 'Acme Corp',
+    display: 'inline',
+  });
+  if (options.mediaOrder === 'anchor-first') {
+    media.append(anchor).append(image);
+  } else {
+    media.append(image).append(anchor);
+  }
+  appendBlock(media, BLOCK.media);
 }
 
 async function editLiveDocument(
@@ -205,6 +256,10 @@ describe('projectBlocks', () => {
         attrs: {level: 2},
         text: 'Controlled policy',
         format: [],
+        inline: [
+          {type: 'text', text: 'Controlled policy', format: []},
+        ],
+        listItems: null,
         table: null,
         assets: [],
         anchors: [],
@@ -215,6 +270,8 @@ describe('projectBlocks', () => {
         attrs: {},
         text: 'Hello world',
         format: [],
+        inline: [{type: 'text', text: 'Hello world', format: []}],
+        listItems: null,
         table: null,
         assets: [],
         anchors: [],
@@ -225,6 +282,8 @@ describe('projectBlocks', () => {
         attrs: {},
         text: 'Emphasis',
         format: [],
+        inline: [{type: 'text', text: 'Emphasis', format: []}],
+        listItems: null,
         table: null,
         assets: [],
         anchors: [],
@@ -235,6 +294,21 @@ describe('projectBlocks', () => {
         attrs: {listType: 'bullet'},
         text: 'one\ntwo',
         format: [],
+        inline: [],
+        listItems: [
+          {
+            depth: 0,
+            indent: 0,
+            checked: null,
+            inline: [{type: 'text', text: 'one', format: []}],
+          },
+          {
+            depth: 0,
+            indent: 0,
+            checked: null,
+            inline: [{type: 'text', text: 'two', format: []}],
+          },
+        ],
         table: null,
         assets: [],
         anchors: [],
@@ -245,9 +319,21 @@ describe('projectBlocks', () => {
         attrs: {},
         text: '',
         format: [],
+        inline: [],
+        listItems: null,
         table: {
           columns: ['Owner', 'Status'],
           rows: [['Ada', 'Draft']],
+          columnInline: [
+            [{type: 'text', text: 'Owner', format: []}],
+            [{type: 'text', text: 'Status', format: []}],
+          ],
+          rowInline: [
+            [
+              [{type: 'text', text: 'Ada', format: []}],
+              [{type: 'text', text: 'Draft', format: []}],
+            ],
+          ],
         },
         assets: [],
         anchors: [],
@@ -258,6 +344,17 @@ describe('projectBlocks', () => {
         attrs: {},
         text: '',
         format: [],
+        inline: [
+          {type: 'image', assetId: ASSET_A},
+          {
+            type: 'anchor',
+            anchorType: 'customer',
+            ref: 'customer-42',
+            label: 'Acme Corp',
+            display: 'inline',
+          },
+        ],
+        listItems: null,
         table: null,
         assets: [{id: ASSET_A, sha256: 'sha-asset-a'}],
         anchors: [
@@ -358,6 +455,23 @@ describe('blockDigest', () => {
     ['asset id', {}, {assetId: ASSET_B}],
     ['anchor ref', {}, {anchorRef: 'customer-43'}],
     ['anchor label', {}, {anchorLabel: 'Other customer'}],
+    [
+      'link href',
+      {linkHref: 'https://example.test/a'},
+      {linkHref: 'https://example.test/b'},
+    ],
+    [
+      'link title',
+      {linkHref: 'https://example.test/a', linkTitle: 'A'},
+      {linkHref: 'https://example.test/a', linkTitle: 'B'},
+    ],
+    ['image position', {}, {mediaOrder: 'anchor-first'}],
+    ['list nesting depth', {}, {listShape: 'nested'}],
+    [
+      'list checked state',
+      {listShape: 'checked', listChecks: [true, false]},
+      {listShape: 'checked', listChecks: [false, false]},
+    ],
   ];
 
   it.each(changes)(
@@ -368,6 +482,30 @@ describe('blockDigest', () => {
       expect(changed).not.toEqual(base);
     },
   );
+
+  it('changes when bold moves between runs with identical text', async () => {
+    const first = await digestsFor({
+      formattedRuns: [
+        {text: 'Alpha '},
+        {text: 'Beta', format: 'bold'},
+      ],
+    });
+    const second = await digestsFor({
+      formattedRuns: [
+        {text: 'Alpha', format: 'bold'},
+        {text: ' Beta'},
+      ],
+    });
+
+    expect(second).not.toEqual(first);
+  });
+
+  it('changes when an anchor moves within the inline run', async () => {
+    const first = await digestsFor({mediaOrder: 'image-first'});
+    const second = await digestsFor({mediaOrder: 'anchor-first'});
+
+    expect(second).not.toEqual(first);
+  });
 
   it('changes when the asset sha256 changes', async () => {
     const documentId = await seedDocument();
@@ -396,7 +534,14 @@ describe('blockDigest', () => {
       attrs: {level: 1, listType: 'bullet'},
       text: 'Hello',
       format: ['bold', 'italic'],
-      table: {columns: ['A'], rows: [['1']]},
+      inline: [{type: 'text', text: 'Hello', format: ['bold', 'italic']}],
+      listItems: null,
+      table: {
+        columns: ['A'],
+        rows: [['1']],
+        columnInline: [[{type: 'text', text: 'A', format: []}]],
+        rowInline: [[[{type: 'text', text: '1', format: []}]]],
+      },
       assets: [{id: ASSET_A, sha256: 'sha'}],
       anchors: [
         {
@@ -417,7 +562,14 @@ describe('blockDigest', () => {
         },
       ],
       assets: [{sha256: 'sha', id: ASSET_A}],
-      table: {rows: [['1']], columns: ['A']},
+      table: {
+        rows: [['1']],
+        columns: ['A'],
+        rowInline: [[[{type: 'text', text: '1', format: []}]]],
+        columnInline: [[{type: 'text', text: 'A', format: []}]],
+      },
+      listItems: null,
+      inline: [{type: 'text', text: 'Hello', format: ['bold', 'italic']}],
       format: ['bold', 'italic'],
       text: 'Hello',
       attrs: {listType: 'bullet', level: 1},
@@ -435,6 +587,8 @@ describe('blockDigest', () => {
       attrs: {},
       text: 'caf\u00e9\r\nnext',
       format: [],
+      inline: [{type: 'text', text: 'caf\u00e9\r\nnext', format: []}],
+      listItems: null,
       table: null,
       assets: [],
       anchors: [],
@@ -442,6 +596,7 @@ describe('blockDigest', () => {
     const decomposed: BlockProjection = {
       ...composed,
       text: 'cafe\u0301\nnext',
+      inline: [{type: 'text', text: 'cafe\u0301\nnext', format: []}],
     };
 
     expect(blockDigest(decomposed)).toBe(blockDigest(composed));

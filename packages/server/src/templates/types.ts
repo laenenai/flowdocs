@@ -114,9 +114,47 @@ export type ProjectedAnchor = {
   pinnedVersion?: string;
 };
 
+/**
+ * One ordered inline token. The digest binds this representation rather than
+ * flattened text: a link URL, a format change on one run, or moving an image or
+ * anchor within a paragraph must stale the approval.
+ */
+export type ProjectedInline =
+  | {type: 'text'; text: string; format: string[]}
+  | {type: 'linebreak'}
+  | {type: 'tab'}
+  | {
+      type: 'link';
+      href: string;
+      title: string | null;
+      children: ProjectedInline[];
+    }
+  | {type: 'image'; assetId: string}
+  | {
+      type: 'anchor';
+      anchorType: string;
+      ref: string;
+      label: string;
+      display: string;
+    };
+
+export type ProjectedListItem = {
+  /** Nesting depth; 0 for a top-level item. */
+  depth: number;
+  /** Lexical's visual indent, which can differ from nesting depth. */
+  indent: number;
+  /** Check-list state, or null for bullet/numbered lists. */
+  checked: boolean | null;
+  inline: ProjectedInline[];
+};
+
 export type ProjectedTable = {
   columns: string[];
   rows: string[][];
+  /** Inline content of the header row, cell by cell. Always set by projection. */
+  columnInline?: ProjectedInline[][];
+  /** Inline content of each body row, cell by cell. Always set by projection. */
+  rowInline?: ProjectedInline[][][];
 };
 
 /** The canonical, reviewable shape of one live document block. */
@@ -126,6 +164,10 @@ export type BlockProjection = {
   attrs: Record<string, unknown>;
   text: string;
   format: string[];
+  /** Ordered inline content for non-list, non-table blocks (always set). */
+  inline?: ProjectedInline[];
+  /** Ordered list items with depth/checked state (always set for lists). */
+  listItems?: ProjectedListItem[] | null;
   table: ProjectedTable | null;
   assets: ProjectedAsset[];
   anchors: ProjectedAnchor[];
@@ -182,6 +224,8 @@ export type RequirementBlock = {
   stale: boolean;
   tracked: boolean;
   submissionMet: boolean;
+  /** The latest decision recorded for this block, with its reviewer reason. */
+  latestSignoff: ReviewerSignoff | null;
   allowedActions: RequirementAction[];
 };
 
@@ -202,6 +246,23 @@ export type RequirementComment = {
   quote?: string;
 };
 
+/** The reviewer-facing projection of one sign-off. */
+export type ReviewerSignoff = {
+  blockId: string;
+  decision: SignoffDecision;
+  reason: string | null;
+  reviewerName: string;
+  createdAt: string;
+};
+
+/** The reviewer-facing projection of one lifecycle event. */
+export type ReviewerStatusEvent = {
+  event: StatusEventType;
+  reason: string | null;
+  actorName: string;
+  createdAt: string;
+};
+
 export type RequirementsProjection = {
   status: DocumentStatus;
   manifestDigest: string;
@@ -211,6 +272,10 @@ export type RequirementsProjection = {
   blocks: RequirementBlock[];
   checks: CheckResult[];
   comments: RequirementComment[];
+  /** The most recent sign-off across all blocks, if any. */
+  latestSignoff: ReviewerSignoff | null;
+  /** The most recent lifecycle event, if any. */
+  latestStatusEvent: ReviewerStatusEvent | null;
   allowedActions: RequirementAction[];
   /**
    * The caller may mark or clear comment blockers. This is the raw `review`
