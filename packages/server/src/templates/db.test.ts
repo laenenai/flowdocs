@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({query: vi.fn()}));
 vi.mock('../db-pool.js', () => ({pool: {query: mocks.query}}));
 
 import {
+  TemplateVersionConflict,
   TemplateVersionExists,
   getTemplate,
   latestPublishedVersion,
@@ -171,10 +172,68 @@ describe('publishTemplate', () => {
     ).rejects.toBeInstanceOf(TemplateVersionExists);
   });
 
+  it('rejects a same-hash republish into a different bucket', async () => {
+    mocks.query
+      .mockResolvedValueOnce({rows: []})
+      .mockResolvedValueOnce({rows: [row({bucket: 'other'})]});
+
+    await expect(
+      publishTemplate({
+        manifest: manifest(),
+        scope: 'bucket',
+        bucket: 'acme',
+      }),
+    ).rejects.toBeInstanceOf(TemplateVersionConflict);
+  });
+
+  it('rejects a same-hash republish from deployment into a bucket', async () => {
+    mocks.query
+      .mockResolvedValueOnce({rows: []})
+      .mockResolvedValueOnce({
+        rows: [row({bucket: null, scope: 'deployment'})],
+      });
+
+    await expect(
+      publishTemplate({
+        manifest: manifest(),
+        scope: 'bucket',
+        bucket: 'acme',
+      }),
+    ).rejects.toBeInstanceOf(TemplateVersionConflict);
+  });
+
+  it.each(['draft', 'deprecated'] as const)(
+    'rejects republishing over an existing %s row',
+    async (status) => {
+      mocks.query
+        .mockResolvedValueOnce({rows: []})
+        .mockResolvedValueOnce({rows: [row({status})]});
+
+      await expect(
+        publishTemplate({
+          manifest: manifest(),
+          scope: 'bucket',
+          bucket: 'acme',
+        }),
+      ).rejects.toBeInstanceOf(TemplateVersionConflict);
+    },
+  );
+
   it('requires a bucket for bucket-scoped templates', async () => {
     await expect(
       publishTemplate({manifest: manifest(), scope: 'bucket'}),
     ).rejects.toThrow(/bucket/i);
+    expect(mocks.query).not.toHaveBeenCalled();
+  });
+
+  it('rejects a bucket on deployment-scoped templates', async () => {
+    await expect(
+      publishTemplate({
+        manifest: manifest(),
+        scope: 'deployment',
+        bucket: 'acme',
+      }),
+    ).rejects.toThrow(/deployment/i);
     expect(mocks.query).not.toHaveBeenCalled();
   });
 });
@@ -252,6 +311,18 @@ describe('latestPublishedVersion', () => {
     await expect(
       latestPublishedVersion('controlled-policy', {bucket: 'acme'}),
     ).resolves.toBe('1.10.0');
+  });
+
+  it('scopes versions to deployment or the caller bucket', async () => {
+    mocks.query.mockResolvedValueOnce({rows: []});
+
+    await latestPublishedVersion('controlled-policy', {bucket: 'acme'});
+
+    const [sql, params] = mocks.query.mock.calls[0] as [string, unknown[]];
+    expect(sql).toMatch(
+      /scope = 'deployment' OR \(scope = 'bucket' AND bucket = \$2\)/,
+    );
+    expect(params).toEqual(['controlled-policy', 'acme']);
   });
 
   it('excludes deprecated versions', async () => {

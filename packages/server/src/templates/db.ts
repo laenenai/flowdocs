@@ -23,6 +23,25 @@ export class TemplateVersionExists extends Error {
   }
 }
 
+/**
+ * A publish collided with the same `(template_id, version)` in another scope,
+ * bucket, or lifecycle state. Template ids are globally unique per version, so
+ * that row cannot be adopted for the requested publish.
+ */
+export class TemplateVersionConflict extends Error {
+  readonly templateId: string;
+  readonly version: string;
+
+  constructor(templateId: string, version: string, detail: string) {
+    super(
+      `Template ${templateId}@${version} cannot be published: ${detail}`,
+    );
+    this.name = 'TemplateVersionConflict';
+    this.templateId = templateId;
+    this.version = version;
+  }
+}
+
 type TemplateRow = {
   template_id: string;
   version: string;
@@ -135,6 +154,30 @@ export async function publishTemplate({
   if (existingRow === undefined) {
     throw new Error(
       `Template ${manifest.id}@${manifest.version} disappeared during publish`,
+    );
+  }
+
+  if (
+    existingRow.scope !== scope ||
+    existingRow.bucket !== bucket
+  ) {
+    const existingScope =
+      existingRow.scope === 'deployment'
+        ? 'deployment'
+        : `bucket ${existingRow.bucket}`;
+    const requestedScope =
+      scope === 'deployment' ? 'deployment' : `bucket ${bucket}`;
+    throw new TemplateVersionConflict(
+      manifest.id,
+      manifest.version,
+      `already published as ${existingScope}, not ${requestedScope}`,
+    );
+  }
+  if (existingRow.status !== 'published') {
+    throw new TemplateVersionConflict(
+      manifest.id,
+      manifest.version,
+      `existing row is ${existingRow.status}, not published`,
     );
   }
   if (existingRow.manifest_hash !== manifestHash) {

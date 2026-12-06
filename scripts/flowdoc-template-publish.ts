@@ -11,12 +11,7 @@
  */
 import {readFile} from 'node:fs/promises';
 
-import {pool} from '../packages/server/src/db-pool.js';
 import {validateBucketName} from '../packages/server/src/scope.js';
-import {
-  publishTemplate,
-  TemplateVersionExists,
-} from '../packages/server/src/templates/db.js';
 import type {TemplateScope} from '../packages/server/src/templates/types.js';
 import {parseTemplateManifest} from '../packages/server/src/templates/validate.js';
 
@@ -91,25 +86,45 @@ async function main(): Promise<void> {
   const raw = JSON.parse(await readFile(args.file, 'utf8')) as unknown;
   const manifest = parseTemplateManifest(raw);
 
-  const record = await publishTemplate({
-    manifest,
-    scope: args.scope,
-    bucket: args.bucket,
-    createdBy: args.createdBy,
-  });
+  let pool: {end: () => Promise<void>} | null = null;
+  try {
+    const [dbModule, poolModule] = await Promise.all([
+      import('../packages/server/src/templates/db.js'),
+      import('../packages/server/src/db-pool.js'),
+    ]);
+    pool = poolModule.pool;
 
-  console.log(`${record.templateId} ${record.version} ${record.scope}`);
+    const record = await dbModule.publishTemplate({
+      manifest,
+      scope: args.scope,
+      bucket: args.bucket,
+      createdBy: args.createdBy,
+    });
+
+    const output =
+      record.scope === 'bucket'
+        ? `${record.templateId} ${record.version} ${record.scope} ${record.bucket}`
+        : `${record.templateId} ${record.version} ${record.scope}`;
+    console.log(output);
+  } catch (error) {
+    if (pool === null) {
+      throw new Error(
+        `Could not initialise the database connection; check DATABASE_URL and the server auth/storage environment. ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    throw error;
+  } finally {
+    if (pool !== null) {
+      await pool.end();
+    }
+  }
 }
 
 try {
   await main();
 } catch (error) {
-  if (error instanceof TemplateVersionExists) {
-    console.error(error.message);
-  } else {
-    console.error(error instanceof Error ? error.message : String(error));
-  }
+  console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
-} finally {
-  await pool.end();
 }
