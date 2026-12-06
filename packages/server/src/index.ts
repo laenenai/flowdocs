@@ -18,7 +18,10 @@ import {getMigrationStatus} from './migrations.js';
 import {prepareDatabase} from './migrations-startup.js';
 import {createReadiness} from './readiness.js';
 import {buildRedisConfig} from './redis-extension.js';
-import {createRedisHeartbeat} from './redis-health.js';
+import {
+  createRedisHeartbeat,
+  fenceCollaborationConnections,
+} from './redis-health.js';
 import {startWsHealthServer} from './ws-health.js';
 
 // The heartbeat fence cadence. The instance echoes its own heartbeat every
@@ -27,6 +30,9 @@ import {startWsHealthServer} from './ws-health.js';
 const REDIS_HEARTBEAT_INTERVAL_MS = 2000;
 const REDIS_HEARTBEAT_MISSES = 3;
 const REDIS_HEARTBEAT_ERROR = 'redis heartbeat missed';
+// 1013 (Try Again Later): the client reconnects — on another instance, or
+// back here once the subscription has recovered and readiness re-admits it.
+const REDIS_FENCE_CLOSE_CODE = 1013;
 
 export async function main(): Promise<void> {
   // Fail closed before accepting traffic if the configured key provider or
@@ -90,15 +96,14 @@ export async function main(): Promise<void> {
       redisReportedHealthy = false;
       markRedisDependency(false);
       // The subscription cannot fan updates out, so open rooms would serve
-      // stale state. 1013 (Try Again Later) sends clients to another
-      // instance instead of dropping them without an explanation.
-      let closed = 0;
-      for (const document of [...collab.hocuspocus.documents.values()]) {
-        for (const connection of [...document.connections.keys()]) {
-          connection.close({code: 1013, reason: REDIS_HEARTBEAT_ERROR});
-          closed += 1;
-        }
-      }
+      // stale state. The fence closes every connection (library cleanup
+      // hooks plus the raw 1013 close frame on each distinct socket, so
+      // clients genuinely reconnect instead of lingering).
+      const closed = fenceCollaborationConnections(
+        collab.hocuspocus,
+        REDIS_FENCE_CLOSE_CODE,
+        REDIS_HEARTBEAT_ERROR,
+      );
       console.error(
         `Redis heartbeat: ${REDIS_HEARTBEAT_MISSES} missed — redis unhealthy, readiness off, closed ${closed} collaboration socket(s) with 1013`,
       );

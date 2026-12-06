@@ -24,6 +24,62 @@ function heartbeatChannel(instanceId: string): string {
   return `hocuspocus:health:${instanceId}`;
 }
 
+/**
+ * The per-document connection shape the fence walks: the protocol-level
+ * `close` the library's cleanup hooks fire on, and the raw socket that
+ * carries the real close frame.
+ */
+export type FencedConnection = {
+  close(event?: {code: number; reason: string}): void;
+  webSocket: {close(code?: number, reason?: string): void};
+};
+
+/**
+ * Closes every collaboration connection on the server with `code`.
+ *
+ * Hocuspocus's `Connection.close(event)` is protocol-level only: it removes
+ * the connection from its document, fires the library's `onClose` hooks,
+ * and sends a binary close message carrying just the `reason` — it discards
+ * `code` and never calls `websocket.close(code, reason)`. The fence needs
+ * both: the protocol close so library cleanup runs, and a real `code` close
+ * frame on each **distinct raw socket** (one socket can host connections to
+ * several documents, so the sockets are deduplicated) so the client
+ * reconnects instead of lingering on a fenced instance.
+ *
+ * Every close is guarded individually: one broken connection or socket is
+ * logged and skipped, never allowed to leave the rest un-fenced. Returns
+ * the number of distinct sockets closed.
+ */
+export function fenceCollaborationConnections<C extends FencedConnection>(
+  server: {documents: Map<string, {connections: Map<C, unknown>}>},
+  code: number,
+  reason: string,
+): number {
+  const sockets = new Set<FencedConnection['webSocket']>();
+  for (const document of [...server.documents.values()]) {
+    for (const connection of [...document.connections.keys()]) {
+      try {
+        connection.close({code, reason});
+      } catch (error) {
+        console.error('redis heartbeat: protocol close failed', error);
+      }
+      // Collected even when the protocol close threw: a connection whose
+      // cleanup failed is exactly one whose socket must still die.
+      sockets.add(connection.webSocket);
+    }
+  }
+  let closed = 0;
+  for (const socket of sockets) {
+    try {
+      socket.close(code, reason);
+      closed += 1;
+    } catch (error) {
+      console.error('redis heartbeat: socket close failed', error);
+    }
+  }
+  return closed;
+}
+
 export function createRedisHeartbeat(input: {
   instanceId: string;
   publish(channel: string, payload: string): Promise<unknown>;

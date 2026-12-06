@@ -1,6 +1,10 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 
-import {createRedisHeartbeat} from './redis-health.js';
+import {
+  createRedisHeartbeat,
+  fenceCollaborationConnections,
+  type FencedConnection,
+} from './redis-health.js';
 
 /**
  * Builds the injected `subscribe` for the tests: it captures the handler
@@ -22,6 +26,7 @@ function capturingSubscribe() {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe('redis heartbeat fence', () => {
@@ -255,5 +260,96 @@ describe('redis heartbeat fence', () => {
       'redis heartbeat: onUnhealthy callback failed',
       expect.any(Error),
     );
+  });
+});
+
+describe('fenceCollaborationConnections', () => {
+  /**
+   * A server shaped like Hocuspocus: documents mapping to connections. The
+   * fakes carry only what the fence touches — the protocol-level `close`
+   * and the raw socket behind it.
+   */
+  function fencedServer<C extends FencedConnection>(
+    documents: Array<[string, Array<C>]>,
+  ) {
+    return {
+      documents: new Map(
+        documents.map(([name, connections]) => [
+          name,
+          {connections: new Map(connections.map((c) => [c, null]))},
+        ]),
+      ),
+    };
+  }
+
+  it('sends the close code on every distinct raw socket after the protocol close', () => {
+    const socketA = {close: vi.fn()};
+    const socketB = {close: vi.fn()};
+    const conn1 = {close: vi.fn(), webSocket: socketA};
+    const conn2 = {close: vi.fn(), webSocket: socketB};
+    // One raw socket can host connections to several documents; the fence
+    // must still send exactly one close frame per socket.
+    const conn3 = {close: vi.fn(), webSocket: socketA};
+    const server = fencedServer([
+      ['doc-1', [conn1, conn2]],
+      ['doc-2', [conn3]],
+    ]);
+    const closed = fenceCollaborationConnections(
+      server,
+      1013,
+      'redis heartbeat missed',
+    );
+    // Protocol-level cleanup runs the library's close hooks with the code.
+    expect(conn1.close).toHaveBeenCalledWith({
+      code: 1013,
+      reason: 'redis heartbeat missed',
+    });
+    expect(conn2.close).toHaveBeenCalledWith({
+      code: 1013,
+      reason: 'redis heartbeat missed',
+    });
+    expect(conn3.close).toHaveBeenCalledWith({
+      code: 1013,
+      reason: 'redis heartbeat missed',
+    });
+    // The real close frame goes out once per distinct socket, code first.
+    expect(socketA.close).toHaveBeenCalledTimes(1);
+    expect(socketA.close).toHaveBeenCalledWith(1013, 'redis heartbeat missed');
+    expect(socketB.close).toHaveBeenCalledTimes(1);
+    expect(socketB.close).toHaveBeenCalledWith(1013, 'redis heartbeat missed');
+    expect(closed).toBe(2);
+  });
+
+  it('keeps fencing the remaining sockets when one close throws', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const socketA = {
+      close: vi.fn(() => {
+        throw new Error('socket bug');
+      }),
+    };
+    const socketB = {close: vi.fn()};
+    const bad = {
+      close: vi.fn(() => {
+        throw new Error('library bug');
+      }),
+      webSocket: socketA,
+    };
+    const good = {close: vi.fn(), webSocket: socketB};
+    const server = fencedServer([['doc-1', [bad, good]]]);
+    const closed = fenceCollaborationConnections(
+      server,
+      1013,
+      'redis heartbeat missed',
+    );
+    // The bad connection did not abort the loop: the good pair is fenced,
+    // the failing socket is still attempted, and nothing is silent.
+    expect(good.close).toHaveBeenCalledWith({
+      code: 1013,
+      reason: 'redis heartbeat missed',
+    });
+    expect(socketA.close).toHaveBeenCalledTimes(1);
+    expect(socketB.close).toHaveBeenCalledWith(1013, 'redis heartbeat missed');
+    expect(closed).toBe(1);
+    expect(console.error).toHaveBeenCalledTimes(2);
   });
 });
