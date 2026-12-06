@@ -10,6 +10,8 @@ import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
+
 let api: typeof import('./api.js');
 let metrics: typeof import('./metrics.js');
 let server: Server;
@@ -150,6 +152,27 @@ describe('request identity', () => {
     expect(response.status).toBe(400);
     expect(UUID_RE.test(response.headers.get('x-request-id') ?? '')).toBe(
       true,
+    );
+  });
+});
+
+describe('body-parse failures', () => {
+  it('still carry a request id and are recorded as unmatched routes', async () => {
+    const response = await get(`/api/documents/${DOCUMENT_ID}/comments`, {
+      body: '{not json',
+      headers: {'content-type': 'application/json'},
+      method: 'POST',
+    });
+    // The parse error skips every route, but the id was assigned before
+    // the body parser ran, so the client can still quote it.
+    expect(UUID_RE.test(response.headers.get('x-request-id') ?? '')).toBe(
+      true,
+    );
+    // Duration tracking also ran before the parser, so the failed parse
+    // is observed (no route matched → `unmatched`).
+    const text = await scrape();
+    expect(text).toMatch(
+      /flowdoc_http_request_seconds_count\{[^}]*route="unmatched"[^}]*\} [1-9]/,
     );
   });
 });

@@ -548,10 +548,20 @@ function flowdocErrorHandler(
 
 export function mountFlowdocRoutes(
   app: express.Express,
-  deps: {history: HistoryRecorder},
+  deps: {
+    history: HistoryRecorder;
+    /**
+     * Per-instance rate limiter for these expensive transfers, applied
+     * before the semaphores (api.ts passes its expensive-endpoint bucket).
+     * Optional so tests can mount the routes bare.
+     */
+    expensiveRateLimit?: RequestHandler;
+  },
 ): void {
   const router = express.Router();
   const limits = env.FLOWDOC_LIMITS;
+  const expensive =
+    deps.expensiveRateLimit === undefined ? [] : [deps.expensiveRateLimit];
   const exportSemaphore = new RouteSemaphore(limits.exportConcurrency);
   const importSemaphore = new RouteSemaphore(limits.importConcurrency);
   const exportLifecycle = requestLifecycle(
@@ -614,6 +624,7 @@ export function mountFlowdocRoutes(
 
   router.get(
     '/api/documents/:id/export',
+    ...expensive,
     exportLifecycle,
     authorizeExport,
     occupy(),
@@ -682,6 +693,7 @@ export function mountFlowdocRoutes(
 
   router.post(
     '/api/buckets/:bucket/documents/import',
+    ...expensive,
     importLifecycle,
     authorizeImport,
     importQuota,

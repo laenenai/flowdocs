@@ -447,8 +447,10 @@ export function createApi(
   // Request identity first, before anything can fail: every response —
   // including body-parse errors — carries the id the client can quote.
   app.use(requestIdHandler);
-  app.use(express.json({limit: '1mb'}));
+  // Duration tracking runs before the body parser too, so parse time is
+  // included and parse errors are recorded (as `unmatched` routes).
   app.use(httpRequestMetrics);
+  app.use(express.json({limit: '1mb'}));
 
   // Operational metrics. Intentionally unauthenticated: the endpoint is
   // private-network only, and the deployment's ingress must never expose
@@ -1251,13 +1253,14 @@ export function createApi(
     }),
   );
 
-  // FlowDoc transfers move whole archives: the same per-client budget as
-  // the other expensive endpoints, mounted before the router so both the
-  // export and the import pay for it. (Param patterns in app.use match
-  // whole segments only, so no other route is caught.)
-  app.use('/api/documents/:id/export', expensiveEndpointLimiter);
-  app.use('/api/buckets/:bucket/import', expensiveEndpointLimiter);
-  mountFlowdocRoutes(app, {history});
+  // FlowDoc transfers move whole archives, so they share the same
+  // per-client expensive budget: the limiter is passed into the router
+  // and applied to the export and import routes themselves — no separate
+  // mount path that could drift from the real route patterns.
+  mountFlowdocRoutes(app, {
+    history,
+    expensiveRateLimit: expensiveEndpointLimiter,
+  });
 
   app.use(
     (
