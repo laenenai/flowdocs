@@ -2,6 +2,8 @@ import {pathToFileURL} from 'node:url';
 
 import type {Server as HttpServer} from 'node:http';
 
+import {Redis as RedisClient} from 'ioredis';
+
 import {createApi} from './api.js';
 import {assertStorageConfigured} from './assets.js';
 import {startCollaborationServer} from './collab.js';
@@ -15,7 +17,16 @@ import {createInstanceState} from './instance.js';
 import {getMigrationStatus} from './migrations.js';
 import {prepareDatabase} from './migrations-startup.js';
 import {createReadiness} from './readiness.js';
+import {buildRedisConfig} from './redis-extension.js';
+import {createRedisHeartbeat} from './redis-health.js';
 import {startWsHealthServer} from './ws-health.js';
+
+// The heartbeat fence cadence. The instance echoes its own heartbeat every
+// 2s and trips after 3 silent intervals (6s) — inside the 8s window the HA
+// proof allows a blackholed subscription to fail /ws/ready.
+const REDIS_HEARTBEAT_INTERVAL_MS = 2000;
+const REDIS_HEARTBEAT_MISSES = 3;
+const REDIS_HEARTBEAT_ERROR = 'redis heartbeat missed';
 
 export async function main(): Promise<void> {
   // Fail closed before accepting traffic if the configured key provider or
@@ -35,6 +46,66 @@ export async function main(): Promise<void> {
     id: env.INSTANCE_ID,
     dc: env.INSTANCE_DC,
   });
+
+  // Application-level Redis heartbeat fence. A socket that answers PING can
+  // still blackhole the document subscription, so the instance proves
+  // delivery by echoing its own heartbeat through a dedicated pub/sub pair
+  // (never the extension's private clients) and fences collaboration once
+  // the echo stops arriving.
+  const heartbeatRedisConfig = buildRedisConfig(env);
+  const connectHeartbeatClient = () =>
+    heartbeatRedisConfig.redis
+      ? heartbeatRedisConfig.redis.duplicate()
+      : new RedisClient({
+          host: heartbeatRedisConfig.host,
+          port: heartbeatRedisConfig.port,
+          ...heartbeatRedisConfig.options,
+        });
+  const redisPublisher = connectHeartbeatClient();
+  const redisSubscriber = connectHeartbeatClient();
+
+  let redisReportedHealthy = true;
+  const markRedisDependency = (ok: boolean): void => {
+    instance.dependencies.redis = {
+      ok,
+      checkedAt: Date.now(),
+      ...(ok ? {} : {error: REDIS_HEARTBEAT_ERROR}),
+    };
+  };
+
+  const heartbeat = createRedisHeartbeat({
+    instanceId: instance.id,
+    publish: (channel, payload) => redisPublisher.publish(channel, payload),
+    subscribe: async (channel, onMessage) => {
+      redisSubscriber.on('message', (received, payload) => {
+        if (received === channel) {
+          onMessage(payload);
+        }
+      });
+      await redisSubscriber.subscribe(channel);
+    },
+    intervalMs: REDIS_HEARTBEAT_INTERVAL_MS,
+    misses: REDIS_HEARTBEAT_MISSES,
+    onUnhealthy: () => {
+      redisReportedHealthy = false;
+      markRedisDependency(false);
+      // The subscription cannot fan updates out, so open rooms would serve
+      // stale state. 1013 (Try Again Later) sends clients to another
+      // instance instead of dropping them without an explanation.
+      let closed = 0;
+      for (const document of [...collab.hocuspocus.documents.values()]) {
+        for (const connection of [...document.connections.keys()]) {
+          connection.close({code: 1013, reason: REDIS_HEARTBEAT_ERROR});
+          closed += 1;
+        }
+      }
+      console.error(
+        `Redis heartbeat: ${REDIS_HEARTBEAT_MISSES} missed — redis unhealthy, readiness off, closed ${closed} collaboration socket(s) with 1013`,
+      );
+    },
+  });
+  heartbeat.start();
+
   const readiness = createReadiness({
     instance,
     postgres: async () => {
@@ -47,8 +118,20 @@ export async function main(): Promise<void> {
       });
       return status.pending.length === 0 && status.drifted.length === 0;
     },
-    // TODO(task-8): replace with the real Redis subscription probe.
-    redis: async () => false,
+    // The heartbeat is the real Redis subscription probe: readiness follows
+    // the fence, and the dependency record is kept in sync — recovery sets
+    // it back to true here.
+    redis: async () => {
+      const healthy = heartbeat.isHealthy();
+      markRedisDependency(healthy);
+      if (healthy && !redisReportedHealthy) {
+        console.log(
+          'Redis heartbeat: subscription recovered — readiness re-admits the instance',
+        );
+      }
+      redisReportedHealthy = healthy;
+      return healthy;
+    },
   });
   const app = createApi(collab.hocuspocus, history, {readiness, instance});
   const httpServer: HttpServer = app.listen(env.API_PORT, () => {
@@ -78,6 +161,13 @@ export async function main(): Promise<void> {
     await new Promise<void>((resolve) =>
       wsHealthServer.close(() => resolve()),
     );
+    // Stop the fence before tearing down the collaboration server, so a
+    // trip during shutdown cannot close the sockets destroy() closes next.
+    // disconnect() force-closes the pair: a blackholed Redis would make a
+    // graceful QUIT hang the shutdown.
+    await heartbeat.stop();
+    redisPublisher.disconnect();
+    redisSubscriber.disconnect();
     await collab.server.destroy();
     await history.flushAll();
     await pool.end();
