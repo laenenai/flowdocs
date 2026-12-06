@@ -28,6 +28,8 @@ export type RedisEnv = {
   REDIS_URL: string;
   REDIS_SENTINELS: string;
   REDIS_NAME: string;
+  REDIS_PASSWORD: string;
+  REDIS_SENTINEL_PASSWORD: string;
   REDIS_PREFIX: string;
   REDIS_AWAIT_INITIAL_SYNC_MS: number;
   REDIS_TLS_CA_FILE: string;
@@ -156,6 +158,14 @@ function parseRedisUrl(
  * Sentinel client (passed as `redis`) or the host/port pair of `REDIS_URL`.
  * A Sentinel list takes precedence over `REDIS_URL`. Pure given the env
  * values and the TLS files they name — building it never opens a socket.
+ *
+ * Credentials: `REDIS_PASSWORD` authenticates the data nodes in both
+ * connection modes and takes precedence over a password embedded in
+ * `REDIS_URL` (OpenBao rotates it, so the env is the source of truth).
+ * `REDIS_SENTINEL_PASSWORD` authenticates the Sentinel processes
+ * themselves when the cluster requires it. Both are optional: when empty,
+ * direct connections keep any `REDIS_URL` credentials and Sentinel
+ * connections send no auth.
  */
 export function buildRedisConfig(
   env: RedisEnv,
@@ -178,6 +188,12 @@ export function buildRedisConfig(
       // connection must start on the first command, not at construction.
       lazyConnect: true,
     };
+    if (env.REDIS_PASSWORD !== '') {
+      options.password = env.REDIS_PASSWORD;
+    }
+    if (env.REDIS_SENTINEL_PASSWORD !== '') {
+      options.sentinelPassword = env.REDIS_SENTINEL_PASSWORD;
+    }
     if (tls) {
       options.tls = tls;
       // ioredis only applies `tls` to sentinel-resolved hosts with this.
@@ -187,6 +203,10 @@ export function buildRedisConfig(
   }
 
   const {host, port, options} = parseRedisUrl(env.REDIS_URL, tls);
+  // Explicit env credentials win over any password embedded in the URL.
+  if (env.REDIS_PASSWORD !== '') {
+    options.password = env.REDIS_PASSWORD;
+  }
   return {...base, host, port, options};
 }
 

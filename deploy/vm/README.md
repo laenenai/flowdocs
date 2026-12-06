@@ -65,8 +65,16 @@ INSTANCE_ID=vm-1                 # unique per instance (or rely on hostname)
 INSTANCE_DC=dc1
 REDIS_SENTINELS=sentinel-1:26379,sentinel-2:26379,sentinel-3:26379
 REDIS_NAME=flowdoc               # required with REDIS_SENTINELS
+REDIS_PASSWORD=<data-node password from OpenBao>   # both connection modes;
+                                   # overrides any password inside REDIS_URL
+REDIS_SENTINEL_PASSWORD=<sentinel password>       # only if the Sentinels
+                                   # themselves require authentication
 REDIS_TLS_CA_FILE=/etc/flowdoc/redis-ca.pem
-DATABASE_URL=postgres://flowdoc_runtime:<password>@postgres-primary:5432/flowdoc
+# TLS is mandatory for the database roles (see "Postgres roles"): the
+# connection URL must carry sslmode, or node-postgres stays on plaintext.
+DATABASE_URL=postgres://flowdoc_runtime:<password>@postgres-primary:5432/flowdoc?sslmode=require
+# For a stricter posture mount the cluster CA and verify the server
+# certificate: ...?sslmode=verify-full&sslrootcert=/etc/flowdoc/postgres-ca.pem
 DB_POOL_MAX=20                   # keep 3 * DB_POOL_MAX well under max_connections
 MAX_WS_CONNECTIONS=2000
 DRAIN_DELAY_MS=30000             # ingress removal window after readiness flips
@@ -92,15 +100,20 @@ psql -h postgres-primary -U admin -d flowdoc -f deploy/postgres/roles.sql
 Bootstrap order for a fresh database:
 
 ```sql
-CREATE DATABASE flowdoc OWNER flowdoc_migrate;
+CREATE DATABASE flowdoc;                        -- plain create
+\i deploy/postgres/roles.sql                    -- roles, grants, TLS floor
+ALTER DATABASE flowdoc OWNER TO flowdoc_migrate; -- migration role owns the schema
 ```
 
-then apply `roles.sql`, then run the migrations **as
-`flowdoc_migrate`** (below), then start the instances as
-`flowdoc_runtime`. The runtime role has DML only — it cannot create or
-alter tables — and both roles require TLS (`sslmin_protocol_version` is
-pinned in the file; `pg_hba.conf` must hold the `hostssl`/`hostnossl
-... reject` lines documented there).
+then run the migrations **as `flowdoc_migrate`** (below), then start the
+instances as `flowdoc_runtime`. The runtime role has DML only — it cannot
+create or alter tables — and both roles require TLS: `pg_hba.conf` must
+hold the `hostssl`/`hostnossl ... reject` lines documented in the file,
+and the file pins the cluster-wide protocol floor
+(`ALTER SYSTEM SET ssl_min_protocol_version = 'TLSv1.2'` — the parameter
+is SIGHUP-context, so a per-role `ALTER ROLE ... SET` cannot set it).
+Every connection URL must therefore carry `sslmode=require` (or
+`sslmode=verify-full` with a mounted CA).
 
 ## Redis ACL
 
@@ -116,9 +129,11 @@ docker run -d --name redis \
 The application user can only `ping`, `quit`, `subscribe`, `psubscribe`,
 `publish`, and `pubsub`, restricted to the `hocuspocus:*` / `hocuspocus#*`
 namespaces. No keyspace or admin commands — Redis is the transport, never
-the source of truth. Provision the password from OpenBao; clients carry it
-in `REDIS_URL` (`rediss://app:<password>@...`), while
-`REDIS_SENTINELS` deployments resolve the primary through the Sentinels.
+the source of truth. Provision the data-node password from OpenBao into
+`REDIS_PASSWORD` (it works for both direct and Sentinel deployments and
+overrides any password embedded in `REDIS_URL`); if the Sentinels
+themselves require authentication, set `REDIS_SENTINEL_PASSWORD` too.
+Connections without the password are rejected.
 
 ## First cutover: stop-the-world
 
@@ -146,7 +161,7 @@ Runbook:
 
    ```bash
    docker run --rm \
-     -e DATABASE_URL=postgres://flowdoc_migrate:<password>@postgres-primary:5432/flowdoc \
+     -e DATABASE_URL=postgres://flowdoc_migrate:<password>@postgres-primary:5432/flowdoc?sslmode=require \
      registry.example.com/flowdoc/server:<v2-tag> \
      node packages/server/dist/migrate-cli.js up
    ```
@@ -199,8 +214,11 @@ What the config guarantees:
 - **TLS termination** on :443 (API) and :444 (WSS) with the on-prem
   chain; :80 redirects.
 - **`/metrics` is not publicly exposed**: the API frontend answers 403
-  for it. Metrics are scraped on the private network directly from the
-  instances; keep the firewall rule below as the second layer.
+  for it, and it normalizes the request target first and rejects any
+  path built from `.`/`..` segments, so encoded or dot-segment variants
+  cannot reach the handler (verified against a live HAProxy). Metrics are
+  scraped on the private network directly from the instances; keep the
+  firewall rule below as the second layer.
 
 Replace the three `10.20.30.x` server lines with the real VM addresses
 (or generate them from Consul in Phase 2).
@@ -208,7 +226,12 @@ Replace the three `10.20.30.x` server lines with the real VM addresses
 ## Firewall
 
 ```
-ingress (443/444)          -> VMs 3000 1234
+# The ingress (HAProxy hosts) reaches all three listener ports: 3000 for
+# the API pool, 1234 for the WebSocket pool, and 1235 because the
+# flowdoc_collab backend probes GET /ws/ready there — if the firewall
+# blocks 1235 from the ingress, every collab backend goes DOWN and the
+# WS pool drains to zero.
+ingress/HAProxy hosts (443/444) -> VMs 3000 1234 1235
 VMs                        -> postgres-primary/standby 5432 (TLS)
 VMs                        -> redis-primary/replica 6379, sentinels 26379 (TLS)
 VMs                        -> openbao 8200 (TLS)
@@ -217,7 +240,9 @@ monitoring network only    -> VMs 3000 (/metrics), 1235 (/ws/ready)
 all other inbound          -> drop
 ```
 
-Never publish 3000, 1234, or 1235 beyond the ingress/monitoring networks.
+Never publish 3000, 1234, or 1235 beyond the ingress/monitoring networks:
+the ingress configuration is the only thing that must reach them, and it
+denies `/metrics` from the public side.
 
 ## Validation
 

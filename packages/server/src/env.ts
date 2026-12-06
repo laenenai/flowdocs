@@ -231,6 +231,13 @@ const MAX_WS_CONNECTIONS = readInt('MAX_WS_CONNECTIONS', 2000);
 const REDIS_URL = process.env.REDIS_URL?.trim() ?? '';
 const REDIS_SENTINELS = process.env.REDIS_SENTINELS?.trim() ?? '';
 const REDIS_NAME = process.env.REDIS_NAME?.trim() ?? '';
+// ACL credentials, preferred over any password embedded in REDIS_URL
+// because OpenBao rotates them. REDIS_PASSWORD authenticates the data
+// nodes in both connection modes (direct and Sentinel); REDIS_SENTINEL_PASSWORD
+// authenticates the Sentinel processes themselves when they require it.
+const REDIS_PASSWORD = process.env.REDIS_PASSWORD?.trim() ?? '';
+const REDIS_SENTINEL_PASSWORD =
+  process.env.REDIS_SENTINEL_PASSWORD?.trim() ?? '';
 const REDIS_PREFIX = process.env.REDIS_PREFIX?.trim() || 'hocuspocus';
 const REDIS_TLS_CA_FILE = process.env.REDIS_TLS_CA_FILE?.trim() ?? '';
 const REDIS_TLS_CERT_FILE = process.env.REDIS_TLS_CERT_FILE?.trim() ?? '';
@@ -265,6 +272,8 @@ export const env = {
   REDIS_URL: REDIS_URL || 'redis://localhost:6379',
   REDIS_SENTINELS,
   REDIS_NAME,
+  REDIS_PASSWORD,
+  REDIS_SENTINEL_PASSWORD,
   REDIS_PREFIX,
   REDIS_AWAIT_INITIAL_SYNC_MS,
   REDIS_TLS_CA_FILE,

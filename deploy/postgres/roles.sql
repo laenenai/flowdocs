@@ -5,15 +5,16 @@
 -- re-running it after adding migrations that create new tables: every
 -- statement is idempotent. Bootstrap order for a fresh database:
 --
---   1. CREATE DATABASE flowdoc OWNER flowdoc_migrate;
+--   1. CREATE DATABASE flowdoc;
+--   2. run this file as the bootstrap admin (roles, grants, TLS floor);
+--   3. ALTER DATABASE flowdoc OWNER TO flowdoc_migrate;
 --      (the migration role must own the schema objects so ALTER TABLE in
 --       later migrations is permitted; the runtime role never owns
 --       anything)
---   2. run this file as the bootstrap admin;
---   3. run migrations AS flowdoc_migrate
+--   4. run migrations AS flowdoc_migrate
 --      (node packages/server/dist/migrate-cli.js up with
---       DATABASE_URL=postgres://flowdoc_migrate:...@host/flowdoc);
---   4. start the API instances AS flowdoc_runtime.
+--       DATABASE_URL=postgres://flowdoc_migrate:...@host/flowdoc?sslmode=require);
+--   5. start the API instances AS flowdoc_runtime.
 --
 --   The runtime role: DML only (SELECT/INSERT/UPDATE/DELETE) on the
 --   application tables and the migration bookkeeping table (read-only —
@@ -27,13 +28,15 @@
 --   itself with a session advisory lock, so exactly one migration job can
 --   apply at a time.
 --
--- TLS-required connections: both roles refuse TLS 1.0/1.1 via the
--- per-role sslmin_protocol_version below, and pg_hba.conf must gate the
--- flowdoc database to TLS-only for them (plaintext is rejected explicitly):
+-- TLS-required connections: pg_hba.conf must gate the flowdoc database to
+-- TLS-only for these roles (plaintext is rejected explicitly), and the
+-- cluster must run with ssl=on plus server certificate material:
 --
 --   hostssl   flowdoc  flowdoc_runtime   10.20.30.0/24  scram-sha-256
 --   hostssl   flowdoc  flowdoc_migrate   10.20.30.0/24  scram-sha-256
 --   hostnossl flowdoc  all               0.0.0.0/0     reject
+--
+-- The protocol floor (TLSv1.2) is pinned cluster-wide further below.
 --
 -- Passwords are placeholders: provision real values through OpenBao's
 -- database secrets engine (static roles rotate these on a schedule):
@@ -69,10 +72,16 @@ $create_roles$;
 ALTER ROLE flowdoc_runtime NOCREATEDB NOCREATEROLE NOSUPERUSER NOREPLICATION NOBYPASSRLS;
 ALTER ROLE flowdoc_migrate NOCREATEDB NOCREATEROLE NOSUPERUSER NOREPLICATION NOBYPASSRLS;
 
--- TLS is required for both roles (see pg_hba.conf above): refuse weak
--- protocols even before pg_hba is consulted.
-ALTER ROLE flowdoc_runtime SET sslmin_protocol_version = 'TLSv1.2';
-ALTER ROLE flowdoc_migrate SET sslmin_protocol_version = 'TLSv1.2';
+-- TLS is required for both roles. The per-role gate lives in pg_hba.conf
+-- (hostssl only for these roles, hostnossl ... reject — see the lines at
+-- the top of this file). The protocol floor is cluster-wide:
+-- ssl_min_protocol_version is a SIGHUP-context parameter, so per-role
+-- ALTER ROLE ... SET cannot pin it (PostgreSQL rejects it with
+-- "parameter cannot be changed now" — verified on PG 17). ALTER SYSTEM is
+-- the SQL-reachable mechanism and applies on reload; the cluster must
+-- also be configured with ssl=on and server certificate material.
+ALTER SYSTEM SET ssl_min_protocol_version = 'TLSv1.2';
+SELECT pg_reload_conf();
 
 GRANT CONNECT ON DATABASE flowdoc TO flowdoc_runtime, flowdoc_migrate;
 
@@ -117,8 +126,16 @@ BEGIN
   FOREACH app_table IN ARRAY app_tables LOOP
     IF to_regclass('public.' || app_table) IS NOT NULL THEN
       IF app_table = 'schema_migrations' THEN
+        -- Read-only bookkeeping: the API reports pending migrations in
+        -- /api/ready but never writes migration records. ALTER DEFAULT
+        -- PRIVILEGES below grants DML on every table the migration role
+        -- creates — including this one, which the runner creates — so
+        -- re-pin it read-only on every run of this file.
         EXECUTE format(
           'GRANT SELECT ON TABLE public.%I TO flowdoc_runtime', app_table);
+        EXECUTE format(
+          'REVOKE INSERT, UPDATE, DELETE ON TABLE public.%I FROM flowdoc_runtime',
+          app_table);
       ELSE
         EXECUTE format(
           'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO flowdoc_runtime',

@@ -119,6 +119,8 @@ const baseEnv: RedisEnv = {
   REDIS_URL: 'redis://redis:6379',
   REDIS_SENTINELS: '',
   REDIS_NAME: '',
+  REDIS_PASSWORD: '',
+  REDIS_SENTINEL_PASSWORD: '',
   REDIS_PREFIX: 'hocuspocus',
   REDIS_AWAIT_INITIAL_SYNC_MS: 2000,
   REDIS_TLS_CA_FILE: '',
@@ -167,6 +169,26 @@ describe('buildRedisConfig', () => {
     });
   });
 
+  it('prefers REDIS_PASSWORD over the URL password for the direct client', () => {
+    const config = buildRedisConfig({
+      ...baseEnv,
+      REDIS_URL: 'redis://app:from-url@cache.internal:6379',
+      REDIS_PASSWORD: 'from-env',
+    });
+    expect(config.options?.password).toBe('from-env');
+    // The URL username still applies: explicit env only overrides the
+    // password, matching the ACL contract (user + rotated secret).
+    expect(config.options?.username).toBe('app');
+  });
+
+  it('keeps the URL credentials when REDIS_PASSWORD is empty', () => {
+    const config = buildRedisConfig({
+      ...baseEnv,
+      REDIS_URL: 'redis://app:from-url@cache.internal:6379',
+    });
+    expect(config.options?.password).toBe('from-url');
+  });
+
   it('rejects a REDIS_URL with an unsupported scheme', () => {
     expect(() =>
       buildRedisConfig({...baseEnv, REDIS_URL: 'postgres://db:5432'}),
@@ -191,6 +213,36 @@ describe('buildRedisConfig', () => {
     // Building the configuration must never open sockets: the client
     // connects lazily, when the extension issues its first command.
     expect(options.lazyConnect).toBe(true);
+    await config.redis!.disconnect();
+  });
+
+  it('authenticates sentinel data nodes and sentinels from the password env', async () => {
+    const config = buildRedisConfig({
+      ...baseEnv,
+      REDIS_SENTINELS: 'sentinel-1:26379',
+      REDIS_NAME: 'mymaster',
+      REDIS_PASSWORD: 'data-node-secret',
+      REDIS_SENTINEL_PASSWORD: 'sentinel-secret',
+    });
+    const options = config.redis!.options;
+    // The resolved primary/replica data nodes authenticate with the ACL
+    // password; the Sentinel processes themselves use the separate one.
+    expect(options.password).toBe('data-node-secret');
+    expect(options.sentinelPassword).toBe('sentinel-secret');
+    await config.redis!.disconnect();
+  });
+
+  it('sends no auth to sentinels or data nodes when the password env is empty', async () => {
+    const config = buildRedisConfig({
+      ...baseEnv,
+      REDIS_SENTINELS: 'sentinel-1:26379',
+      REDIS_NAME: 'mymaster',
+    });
+    const options = config.redis!.options;
+    // ioredis only authenticates when a non-empty password is configured;
+    // with the env unset both stay nullish, so no AUTH is sent.
+    expect(options.password).toBeFalsy();
+    expect(options.sentinelPassword).toBeFalsy();
     await config.redis!.disconnect();
   });
 

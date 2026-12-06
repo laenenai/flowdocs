@@ -93,7 +93,7 @@ job "flowdoc-api" {
     # OpenBao workload-identity role for every task in this group. The
     # role maps to policies that may read:
     #   database/static-creds/flowdoc-runtime   (runtime DB role)
-    #   kv/data/flowdoc/redis                   (Redis topology + TLS CA)
+    #   kv/data/flowdoc/redis                   (Redis ACL + Sentinel passwords, TLS CA)
     #   kv/data/flowdoc/openbao                  (transit token)
     #   kv/data/flowdoc/s3                      (object-storage keys)
     vault {
@@ -205,22 +205,25 @@ job "flowdoc-api" {
       # database engine with static roles rotating the Postgres passwords
       # (deploy/postgres/roles.sql).
       #
-      # KNOWN GAP (app seam, flagged to the deployment owner): the app
-      # carries Redis credentials only inside REDIS_URL (direct mode).
-      # REDIS_SENTINELS below gives the production failover topology, but
-      # the app has no password env for sentinel mode yet, so against the
-      # production ACL (deploy/redis/acl.txt) the data nodes reject it with
-      # NOAUTH. Closing it needs a REDIS_PASSWORD/REDIS_SENTINEL_PASSWORD
-      # env in the app; until then either run with REDIS_URL (direct, ACL
-      # authenticated, no automatic failover) or exempt the internal app
-      # network from the ACL. Rendered for the target topology regardless,
-      # because the secrets layout does not change.
+      # Postgres connections are TLS-only (roles.sql pins the pg_hba gate):
+      # node-postgres only negotiates TLS when the URL says so, so the
+      # DATABASE_URL carries sslmode. For a stricter posture, render the
+      # cluster CA the same way as the Redis CA below and use
+      #   ...?sslmode=verify-full&sslrootcert=/secrets/postgres-ca.pem
+      #
+      # Redis: REDIS_PASSWORD authenticates the data nodes (OpenBao-rotated,
+      # matching deploy/redis/acl.txt) for both direct and Sentinel
+      # deployments and overrides any password embedded in REDIS_URL;
+      # REDIS_SENTINEL_PASSWORD authenticates the Sentinel processes
+      # themselves when they require it.
       template {
         data = <<EOT
-DATABASE_URL=postgres://{{ with secret "database/static-creds/flowdoc-runtime" }}{{ .Data.username }}:{{ .Data.password }}{{ end }}@postgres.flowdoc.internal:5432/flowdoc
+DATABASE_URL=postgres://{{ with secret "database/static-creds/flowdoc-runtime" }}{{ .Data.username }}:{{ .Data.password }}{{ end }}@postgres.flowdoc.internal:5432/flowdoc?sslmode=require
 INSTANCE_ID={{ env "NOMAD_ALLOC_ID" }}
 REDIS_SENTINELS=sentinel-1.flowdoc.internal:26379,sentinel-2.flowdoc.internal:26379,sentinel-3.flowdoc.internal:26379
 REDIS_NAME=flowdoc
+REDIS_PASSWORD={{ with secret "kv/data/flowdoc/redis" }}{{ .Data.data.password }}{{ end }}
+REDIS_SENTINEL_PASSWORD={{ with secret "kv/data/flowdoc/redis" }}{{ .Data.data.sentinel_password }}{{ end }}
 REDIS_TLS_CA_FILE=/secrets/redis-ca.pem
 OPENBAO_ADDR=https://openbao.flowdoc.internal:8200
 OPENBAO_TOKEN={{ with secret "kv/data/flowdoc/openbao" }}{{ .Data.data.token }}{{ end }}

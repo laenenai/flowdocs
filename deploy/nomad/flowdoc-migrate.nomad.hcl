@@ -68,9 +68,12 @@ job "flowdoc-migrate" {
         change_mode = "noop"
       }
 
+      # TLS-only Postgres (roles.sql pg_hba gate): node-postgres only
+      # negotiates TLS when the URL says so, so the migration URL carries
+      # sslmode like the API job's.
       template {
         data = <<EOT
-DATABASE_URL=postgres://{{ with secret "database/static-creds/flowdoc-migrate" }}{{ .Data.username }}:{{ .Data.password }}{{ end }}@postgres.flowdoc.internal:5432/flowdoc
+DATABASE_URL=postgres://{{ with secret "database/static-creds/flowdoc-migrate" }}{{ .Data.username }}:{{ .Data.password }}{{ end }}@postgres.flowdoc.internal:5432/flowdoc?sslmode=require
 EOT
         destination = "secrets/env"
         env         = true
