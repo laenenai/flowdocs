@@ -666,18 +666,21 @@ export async function acceptDocument({
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
 
     const context = await loadContext({documentId, client});
+    // Status-first contract: an unsubmitted document is NotSubmitted even
+    // when approvals happen to be missing or stale.
     assertNotAuthor(context, actor);
+    assertSubmitted(context);
     assertManifestDigest(context, expectedManifestDigest);
     assertAcceptanceMet(context);
-    assertSubmitted(context);
 
     // Re-verify against the same repeatable-read snapshot immediately before
     // the write. The whole accept path reads through this one client, so the
     // stored evidence cannot be assembled from different read times.
     const verified = await loadContext({documentId, client});
+    assertNotAuthor(verified, actor);
+    assertSubmitted(verified);
     assertManifestDigest(verified, expectedManifestDigest);
     assertAcceptanceMet(verified);
-    assertSubmitted(verified);
 
     const snapshot = acceptanceSnapshot(
       verified,

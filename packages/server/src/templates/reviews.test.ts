@@ -959,7 +959,20 @@ describe('acceptDocument', () => {
     expect(state.events).toHaveLength(0);
   });
 
-  it('reports an open blocking comment as 409 AcceptanceNotMet', async () => {
+  it('checks status before acceptance with no submit and no sign-offs', async () => {
+    const seeded = await seedReady();
+
+    await expect(
+      acceptDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: seeded.digest,
+        actor: REVIEWER,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'NotSubmitted'});
+    expect(state.events).toHaveLength(0);
+  });
+
+  it('rejects accept while an open blocking comment has dropped it out of review', async () => {
     const seeded = await seedReady();
     approveAll(seeded.blockDigests);
     state.events = [eventRow('submit', seeded.digest)];
@@ -975,13 +988,15 @@ describe('acceptDocument', () => {
       },
     ];
 
+    // The blocker makes the derived status draft, so status-first asks for a
+    // fresh submission before acceptance requirements are even considered.
     await expect(
       acceptDocument({
         documentId: currentDocumentId,
         expectedManifestDigest: seeded.digest,
         actor: REVIEWER,
       }),
-    ).rejects.toMatchObject({status: 409, code: 'AcceptanceNotMet'});
+    ).rejects.toMatchObject({status: 409, code: 'NotSubmitted'});
     expect(state.events).toHaveLength(1);
   });
 
