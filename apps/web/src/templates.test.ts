@@ -2,21 +2,44 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {
   ApiError,
+  acceptDocument,
+  approveBlock,
   createDocumentFromTemplate,
+  getRequirements,
   getTemplate,
   listTemplates,
+  reopenDocument,
+  returnDocument,
   setApiAccessToken,
+  setCommentBlocking,
+  submitDocument,
   type DocumentSummary,
 } from './api';
 import {
+  approvalProgress,
   blockCountLabel,
+  blockOpenHref,
+  blockStatusLabel,
+  canManageBlockingComments,
+  checkStatusLabel,
+  describeReviewError,
   describeTemplateError,
+  formatDigest,
   groupTemplateBlocks,
+  hasAction,
   localizedText,
+  primaryAction,
+  requirementBlockInstructions,
+  requirementBlockLabel,
+  requirementStatusHint,
+  requirementStatusLabel,
+  submissionProgress,
   templateBlockSummary,
   templateCreateBody,
   templateLabel,
   templateScopeLabel,
+  visibleDocumentActions,
+  type RequirementsProjection,
   type TemplateDetail,
   type TemplateSummary,
 } from './templates';
@@ -75,6 +98,77 @@ const DETAIL: TemplateDetail = {
     ],
     checks: [],
   },
+};
+
+const DOC_ID = 'doc-1';
+
+const PROJECTION: RequirementsProjection = {
+  status: 'submitted',
+  manifestDigest: 'a'.repeat(64),
+  template: {
+    id: TEMPLATE_ID,
+    version: VERSION,
+    label: {en: 'Mutual NDA'},
+  },
+  summary: {
+    requiredTotal: 2,
+    requiredMet: 2,
+    requiredApproved: 1,
+    blockingComments: 1,
+    submissionMet: true,
+  },
+  blocks: [
+    {
+      blockId: 'block-1',
+      key: 'parties',
+      label: {en: 'Parties', ar: 'الأطراف'},
+      blockType: 'paragraph',
+      required: true,
+      present: true,
+      status: 'approved',
+      instructions: {en: 'Name both parties.'},
+      digest: 'b'.repeat(64),
+      stale: false,
+      tracked: true,
+      submissionMet: true,
+      allowedActions: ['open', 'approve', 'request_changes'],
+    },
+    {
+      blockId: 'block-2',
+      key: 'governing-law',
+      label: {en: 'Governing law'},
+      blockType: 'paragraph',
+      required: true,
+      present: true,
+      status: 'stale',
+      instructions: null,
+      digest: 'c'.repeat(64),
+      stale: true,
+      tracked: true,
+      submissionMet: true,
+      allowedActions: ['open', 'approve', 'request_changes'],
+    },
+  ],
+  checks: [
+    {
+      id: 'check-1',
+      kind: 'block_filled',
+      blockId: 'block-1',
+      status: 'pass',
+      message: 'Parties is filled.',
+      severity: 'blocking',
+    },
+  ],
+  comments: [
+    {
+      threadId: 'thread-1',
+      blockId: 'block-1',
+      blocking: true,
+      resolved: false,
+      quote: 'Name both parties.',
+    },
+  ],
+  allowedActions: ['accept', 'return', 'mark_blocking'],
 };
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -331,5 +425,317 @@ describe('templateCreateBody', () => {
       templateId: 'legal-nda',
       templateVersion: '2026.1',
     });
+  });
+});
+
+describe('requirements API', () => {
+  it('GETs the exact requirements URL with the bearer token', async () => {
+    setApiAccessToken('review-token');
+    fetchMock.mockResolvedValueOnce(jsonResponse(PROJECTION));
+
+    await expect(getRequirements('doc/1')).resolves.toEqual(PROJECTION);
+
+    const {url, init} = lastFetchCall();
+    expect(url).toBe('/api/documents/doc%2F1/requirements');
+    expect(init.method ?? 'GET').toBe('GET');
+    expect(new Headers(init.headers).get('Authorization')).toBe(
+      'Bearer review-token',
+    );
+  });
+
+  it('POSTs a block approval with decision, digest and optional reason', async () => {
+    setApiAccessToken('review-token');
+    fetchMock.mockResolvedValueOnce(jsonResponse({id: 'signoff-1'}));
+
+    await approveBlock(
+      DOC_ID,
+      'block/1',
+      'digest-1',
+      'changes_requested',
+      '  Needs a date.  ',
+    );
+
+    const {url, init} = lastFetchCall();
+    expect(url).toBe('/api/documents/doc-1/blocks/block%2F1/approval');
+    expect(init.method).toBe('POST');
+    const headers = new Headers(init.headers);
+    expect(headers.get('Authorization')).toBe('Bearer review-token');
+    expect(headers.get('Content-Type')).toBe('application/json');
+    expect(JSON.parse(String(init.body))).toEqual({
+      decision: 'changes_requested',
+      expectedDigest: 'digest-1',
+      reason: 'Needs a date.',
+    });
+  });
+
+  it('omits a blank block-approval reason', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({id: 'signoff-1'}));
+
+    await approveBlock(DOC_ID, 'block-1', 'digest-1', 'approved', '   ');
+
+    expect(JSON.parse(String(lastFetchCall().init.body))).toEqual({
+      decision: 'approved',
+      expectedDigest: 'digest-1',
+    });
+  });
+
+  it('submits the expected manifest digest only', async () => {
+    setApiAccessToken('author-token');
+    fetchMock.mockResolvedValueOnce(jsonResponse({id: 'event-1'}));
+
+    await submitDocument(DOC_ID, 'manifest-1');
+
+    const {url, init} = lastFetchCall();
+    expect(url).toBe('/api/documents/doc-1/submit');
+    expect(init.method).toBe('POST');
+    expect(new Headers(init.headers).get('Authorization')).toBe(
+      'Bearer author-token',
+    );
+    expect(JSON.parse(String(init.body))).toEqual({
+      expectedManifestDigest: 'manifest-1',
+    });
+  });
+
+  it('accepts a document with an optional reason', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({id: 'event-1'}));
+
+    await acceptDocument(DOC_ID, 'manifest-1', '  Looks good.  ');
+
+    expect(JSON.parse(String(lastFetchCall().init.body))).toEqual({
+      expectedManifestDigest: 'manifest-1',
+      reason: 'Looks good.',
+    });
+  });
+
+  it('omits a blank accept reason', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({id: 'event-1'}));
+
+    await acceptDocument(DOC_ID, 'manifest-1');
+
+    expect(JSON.parse(String(lastFetchCall().init.body))).toEqual({
+      expectedManifestDigest: 'manifest-1',
+    });
+  });
+
+  it('returns a document with the required reason', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({id: 'event-1'}));
+
+    await returnDocument(DOC_ID, 'manifest-1', '  Fix section 2.  ');
+
+    expect(lastFetchCall().url).toBe('/api/documents/doc-1/return');
+    expect(JSON.parse(String(lastFetchCall().init.body))).toEqual({
+      expectedManifestDigest: 'manifest-1',
+      reason: 'Fix section 2.',
+    });
+  });
+
+  it('reopens a document with the required reason and no digest', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({id: 'event-1'}));
+
+    await reopenDocument(DOC_ID, '  New evidence arrived.  ');
+
+    expect(lastFetchCall().url).toBe('/api/documents/doc-1/reopen');
+    expect(JSON.parse(String(lastFetchCall().init.body))).toEqual({
+      reason: 'New evidence arrived.',
+    });
+  });
+
+  it('marks a comment blocking at the exact thread URL', async () => {
+    setApiAccessToken('review-token');
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({thread: {id: 'thread/1', blocking: true, resolved: false}}),
+    );
+
+    await setCommentBlocking(DOC_ID, 'thread/1', true, '  Blocker.  ');
+
+    const {url, init} = lastFetchCall();
+    expect(url).toBe('/api/documents/doc-1/comments/thread%2F1/blocking');
+    expect(init.method).toBe('POST');
+    expect(new Headers(init.headers).get('Authorization')).toBe(
+      'Bearer review-token',
+    );
+    expect(JSON.parse(String(init.body))).toEqual({
+      blocking: true,
+      reason: 'Blocker.',
+    });
+  });
+
+  it('clears blocking without a blank reason field', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({thread: {id: 'thread-1', blocking: false, resolved: false}}),
+    );
+
+    await setCommentBlocking(DOC_ID, 'thread-1', false, ' ');
+
+    expect(JSON.parse(String(lastFetchCall().init.body))).toEqual({
+      blocking: false,
+    });
+  });
+
+  it('preserves server 403/409/422 review messages', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({error: 'Authors cannot review their own document'}, 403),
+    );
+    const forbidden = await acceptDocument(DOC_ID, 'manifest-1').catch(
+      (cause: unknown) => cause,
+    );
+    expect(forbidden).toBeInstanceOf(ApiError);
+    expect((forbidden as ApiError).status).toBe(403);
+    expect(describeReviewError(forbidden)).toContain(
+      'Authors cannot review their own document',
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({error: 'The document changed since it was loaded'}, 409),
+    );
+    const conflict = await submitDocument(DOC_ID, 'manifest-1').catch(
+      (cause: unknown) => cause,
+    );
+    expect(conflict).toBeInstanceOf(ApiError);
+    expect(conflict).toMatchObject({status: 409});
+    expect(describeReviewError(conflict)).toContain(
+      'The document changed since it was loaded',
+    );
+    expect(describeReviewError(conflict)).toContain(
+      'This changed since it was approved',
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({error: 'A reason is required'}, 422),
+    );
+    const invalid = await returnDocument(DOC_ID, 'manifest-1', '  ').catch(
+      (cause: unknown) => cause,
+    );
+    expect(invalid).toBeInstanceOf(ApiError);
+    expect(invalid).toMatchObject({status: 422});
+    expect(describeReviewError(invalid)).toContain('A reason is required');
+  });
+});
+
+describe('requirement presentation helpers', () => {
+  it('labels every document status', () => {
+    expect(requirementStatusLabel('draft')).toBe('Draft');
+    expect(requirementStatusLabel('ready')).toBe('Ready to submit');
+    expect(requirementStatusLabel('submitted')).toBe('Submitted for review');
+    expect(requirementStatusLabel('accepted')).toBe('Accepted');
+    expect(requirementStatusLabel('returned')).toBe('Returned for changes');
+    expect(requirementStatusLabel('reopened')).toBe('Reopened');
+    expect(requirementStatusHint('submitted')).toContain('reviewer');
+  });
+
+  it('says a stale block changed since it was approved', () => {
+    expect(blockStatusLabel('approved')).toBe('Approved');
+    expect(blockStatusLabel('changes_requested')).toBe('Changes requested');
+    expect(blockStatusLabel('stale')).toBe('Changed since it was approved');
+  });
+
+  it('labels every check status', () => {
+    expect(checkStatusLabel('pass')).toBe('Passed');
+    expect(checkStatusLabel('fail')).toBe('Failed');
+    expect(checkStatusLabel('skipped')).toBe('Not applicable');
+    expect(checkStatusLabel('pending')).toBe('Pending');
+    expect(checkStatusLabel('unknown')).toBe('Unknown');
+  });
+
+  it('computes submission and approval progress', () => {
+    expect(
+      submissionProgress({
+        requiredMet: 2,
+        requiredTotal: 4,
+        submissionMet: false,
+      }),
+    ).toEqual({
+      met: 2,
+      total: 4,
+      percent: 50,
+      complete: false,
+      label: '2 of 4 required blocks complete',
+    });
+    expect(
+      submissionProgress({
+        requiredMet: 0,
+        requiredTotal: 0,
+        submissionMet: true,
+      }),
+    ).toEqual({
+      met: 0,
+      total: 0,
+      percent: 100,
+      complete: true,
+      label: 'No required blocks',
+    });
+    expect(approvalProgress({requiredApproved: 1, requiredTotal: 4})).toEqual({
+      met: 1,
+      total: 4,
+      percent: 25,
+      complete: false,
+      label: '1 of 4 required blocks approved',
+    });
+  });
+
+  it('exposes only the lifecycle actions the server offered', () => {
+    expect(visibleDocumentActions(['mark_blocking', 'return', 'accept'])).toEqual(
+      ['accept', 'return'],
+    );
+    expect(hasAction(PROJECTION.allowedActions, 'accept')).toBe(true);
+    expect(hasAction(PROJECTION.allowedActions, 'submit')).toBe(false);
+    expect(primaryAction(['mark_blocking', 'return', 'accept'])).toBe('accept');
+    expect(primaryAction(['return'])).toBe('return');
+    expect(primaryAction(['mark_blocking'])).toBeNull();
+  });
+
+  it('shows blocking-comment controls only to reviewers', () => {
+    expect(canManageBlockingComments(PROJECTION)).toBe(true);
+    expect(
+      canManageBlockingComments({allowedActions: [], blocks: []}),
+    ).toBe(false);
+    expect(
+      canManageBlockingComments({
+        allowedActions: [],
+        blocks: [
+          {...PROJECTION.blocks[0]!, allowedActions: ['approve']},
+        ],
+      }),
+    ).toBe(true);
+  });
+
+  it('formats digests and block links', () => {
+    expect(formatDigest('abcdef0123456789')).toBe('abcdef0123…');
+    expect(formatDigest('abc')).toBe('abc');
+    expect(formatDigest('')).toBe('No digest');
+    expect(formatDigest('abcdef0123456789', 4)).toBe('abcd…');
+    expect(blockOpenHref('block/1')).toBe('#block-block%2F1');
+  });
+
+  it('localizes block labels and instructions with fallbacks', () => {
+    expect(requirementBlockLabel(PROJECTION.blocks[0]!, 'ar')).toBe('الأطراف');
+    expect(
+      requirementBlockInstructions(PROJECTION.blocks[0]!, 'ar'),
+    ).toBe('Name both parties.');
+    expect(
+      requirementBlockLabel({label: {en: '  '}}, 'en'),
+    ).toBe('Untitled block');
+    expect(
+      requirementBlockInstructions({instructions: null}, 'en'),
+    ).toBeNull();
+  });
+});
+
+describe('describeReviewError', () => {
+  it('keeps server messages readable across review statuses', () => {
+    expect(
+      describeReviewError(new ApiError(403, 'Insufficient permissions')),
+    ).toContain('Insufficient permissions');
+    expect(
+      describeReviewError(new ApiError(409, 'Submission requirements are not met')),
+    ).toContain('Submission requirements are not met');
+    expect(
+      describeReviewError(new ApiError(422, 'A reason is required')),
+    ).toContain('A reason is required');
+    expect(
+      describeReviewError(new ApiError(404, 'Comment thread not found')),
+    ).toContain('Comment thread not found');
+    expect(describeReviewError(new Error('offline'))).toBe('offline');
+    expect(describeReviewError('nope')).toBe('Something went wrong.');
   });
 });

@@ -14,13 +14,14 @@ import {
 } from './flowdoc';
 import {
   templateCreateBody,
+  type RequirementsProjection,
   type TemplateCreateInput,
   type TemplateDetail,
   type TemplateSummary,
 } from './templates';
 
 export type {FlowdocProfile};
-export type {TemplateDetail, TemplateSummary};
+export type {RequirementsProjection, TemplateDetail, TemplateSummary};
 
 export type DocumentSummary = {
   id: string;
@@ -330,6 +331,162 @@ export function createDocumentFromTemplate(
     method: 'POST',
     body: JSON.stringify(templateCreateBody(input)),
   });
+}
+
+// Requirements and review lifecycle
+
+export type SignoffDecision = 'approved' | 'changes_requested';
+
+export type ReviewSignoff = {
+  id: string;
+  documentId: string;
+  blockId: string;
+  stage: string;
+  decision: SignoffDecision;
+  reviewerId: string;
+  reviewerName: string;
+  contentDigest: string;
+  templateVersion: string;
+  reason: string | null;
+  createdAt: string;
+};
+
+export type ReviewStatusEvent = {
+  id: string;
+  documentId: string;
+  event: 'submit' | 'accept' | 'return' | 'reopen';
+  actorId: string;
+  actorName: string;
+  reason: string | null;
+  manifestDigest: string;
+  createdAt: string;
+};
+
+export type CommentBlockingThread = {
+  id: string;
+  blocking: boolean;
+  resolved: boolean;
+};
+
+export type CommentBlockingResponse = {thread: CommentBlockingThread};
+
+/** The checklist and the actions the current actor may take on it. */
+export function getRequirements(id: string): Promise<RequirementsProjection> {
+  return request<RequirementsProjection>(
+    `/api/documents/${encodeURIComponent(id)}/requirements`,
+  );
+}
+
+function reasonField(reason: string | undefined): {reason?: string} {
+  const trimmed = reason?.trim() ?? '';
+  return trimmed === '' ? {} : {reason: trimmed};
+}
+
+/**
+ * Records a reviewer decision for one block. `expectedDigest` is the block
+ * digest the reviewer saw; a mismatch is the server's stale-content 409.
+ */
+export function approveBlock(
+  id: string,
+  blockId: string,
+  expectedDigest: string,
+  decision: SignoffDecision,
+  reason?: string,
+): Promise<ReviewSignoff> {
+  return request<ReviewSignoff>(
+    `/api/documents/${encodeURIComponent(id)}/blocks/${encodeURIComponent(
+      blockId,
+    )}/approval`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        decision,
+        expectedDigest,
+        ...reasonField(reason),
+      }),
+    },
+  );
+}
+
+export function submitDocument(
+  id: string,
+  expectedManifestDigest: string,
+): Promise<ReviewStatusEvent> {
+  return request<ReviewStatusEvent>(
+    `/api/documents/${encodeURIComponent(id)}/submit`,
+    {
+      method: 'POST',
+      body: JSON.stringify({expectedManifestDigest}),
+    },
+  );
+}
+
+export function acceptDocument(
+  id: string,
+  expectedManifestDigest: string,
+  reason?: string,
+): Promise<ReviewStatusEvent> {
+  return request<ReviewStatusEvent>(
+    `/api/documents/${encodeURIComponent(id)}/accept`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        expectedManifestDigest,
+        ...reasonField(reason),
+      }),
+    },
+  );
+}
+
+export function returnDocument(
+  id: string,
+  expectedManifestDigest: string,
+  reason: string,
+): Promise<ReviewStatusEvent> {
+  return request<ReviewStatusEvent>(
+    `/api/documents/${encodeURIComponent(id)}/return`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        expectedManifestDigest,
+        ...reasonField(reason),
+      }),
+    },
+  );
+}
+
+/** The server requires a reason even though the route marks it optional. */
+export function reopenDocument(
+  id: string,
+  reason: string,
+): Promise<ReviewStatusEvent> {
+  return request<ReviewStatusEvent>(
+    `/api/documents/${encodeURIComponent(id)}/reopen`,
+    {
+      method: 'POST',
+      body: JSON.stringify(reasonField(reason)),
+    },
+  );
+}
+
+export function setCommentBlocking(
+  id: string,
+  threadId: string,
+  blocking: boolean,
+  reason?: string,
+): Promise<CommentBlockingResponse> {
+  return request<CommentBlockingResponse>(
+    `/api/documents/${encodeURIComponent(id)}/comments/${encodeURIComponent(
+      threadId,
+    )}/blocking`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        blocking,
+        ...reasonField(reason),
+      }),
+    },
+  );
 }
 
 /** Deprecated flat alias retained for callers outside the sandbox. */
