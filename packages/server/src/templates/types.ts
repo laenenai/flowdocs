@@ -205,7 +205,8 @@ export type RequirementComment = {
 export type RequirementsProjection = {
   status: DocumentStatus;
   manifestDigest: string;
-  template: {id: string; version: string; label: LocalizedText};
+  /** `null` for a document that was not created from a template. */
+  template: {id: string; version: string; label: LocalizedText} | null;
   summary: RequirementSummary;
   blocks: RequirementBlock[];
   checks: CheckResult[];

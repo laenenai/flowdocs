@@ -449,7 +449,7 @@ describe('evaluateChecks', () => {
       expect(results[0]?.status).toBe('fail');
     });
 
-    it('passes vacuously when there are no body rows', () => {
+    it('fails on a header-only table with no body rows to verify', () => {
       const results = run(
         [checkWithColumns],
         [PURPOSE],
@@ -464,7 +464,7 @@ describe('evaluateChecks', () => {
         ],
       );
 
-      expect(results[0]?.status).toBe('pass');
+      expect(results[0]?.status).toBe('fail');
     });
   });
 

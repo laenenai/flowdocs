@@ -201,7 +201,13 @@ function documentActions(
   capabilities: RequirementCapabilities,
 ): RequirementAction[] {
   const actions: RequirementAction[] = [];
-  if (capabilities.write && input.status === 'ready' && input.submissionMet) {
+  if (
+    capabilities.write &&
+    input.submissionMet &&
+    (input.status === 'ready' ||
+      input.status === 'returned' ||
+      input.status === 'reopened')
+  ) {
     actions.push('submit');
   }
   if (
@@ -242,29 +248,41 @@ export type DeriveDocumentStatusInput = {
  * Derive the document status with the spec's precedence:
  * reopened > returned > accepted > submitted > ready > draft.
  *
- * Reopened is sticky until a new accept: a reopen after the latest accept, or
- * a manifest digest that no longer matches the latest accept, wins. A digest
- * change after submit or return is not silently "ready" again; it falls back
- * to draft so the author must resubmit.
+ * Reopened is sticky for display: a reopen after the latest accept, or a
+ * manifest digest that no longer matches the latest accept, keeps it reopened
+ * until the document re-enters review. A new submit after that reopen point
+ * restarts the review cycle (submitted), otherwise the author could never get
+ * the document approved again. Merely resolving a blocker or editing content
+ * does not restore `accepted`.
+ *
+ * A digest change after submit or return falls back to draft so the author
+ * must resubmit; it is never silently `ready` again.
  */
 export function deriveDocumentStatus(
   input: DeriveDocumentStatusInput,
 ): DocumentStatus {
-  let lastAccept = -1;
-  for (let index = input.events.length - 1; index >= 0; index -= 1) {
-    if (input.events[index]?.event === 'accept') {
-      lastAccept = index;
-      break;
+  const lastIndexOf = (event: StatusEventType): number => {
+    for (let index = input.events.length - 1; index >= 0; index -= 1) {
+      if (input.events[index]?.event === event) {
+        return index;
+      }
     }
-  }
+    return -1;
+  };
+
+  const lastAccept = lastIndexOf('accept');
+  const lastReopen = lastIndexOf('reopen');
 
   if (lastAccept >= 0) {
     const accept = input.events[lastAccept]!;
-    const reopenedAfter = input.events
-      .slice(lastAccept + 1)
-      .some((event) => event.event === 'reopen');
+    const reopenedAfter = lastReopen > lastAccept;
     if (reopenedAfter || accept.manifestDigest !== input.manifestDigest) {
-      return 'reopened';
+      const reopenPoint = Math.max(lastAccept, lastReopen);
+      const resubmitted = lastIndexOf('submit') > reopenPoint;
+      if (!resubmitted) {
+        return 'reopened';
+      }
+      // A fresh submit re-enters review; fall through to the latest event.
     }
   }
 
@@ -322,6 +340,12 @@ export async function getRequirements({
 
   let manifest: TemplateManifest | null = null;
   let templateLabel: LocalizedText = '';
+  if ((templateId === null) !== (templateVersion === null)) {
+    // A half-pinned identity cannot be evaluated; never silently drop checks.
+    throw new Error(
+      `Document ${documentId} has a partial template identity: id=${String(templateId)}, version=${String(templateVersion)}`,
+    );
+  }
   if (templateId !== null && templateVersion !== null) {
     const result = await pool.query<TemplateRow>(
       `SELECT label, manifest
@@ -479,6 +503,27 @@ export async function getRequirements({
       submissionMet: true,
       allowedActions: [],
     });
+  }
+
+  if (manifest === null) {
+    // No template means no requirements: do not show a spurious "ready" or
+    // offer lifecycle actions for a plain document.
+    return {
+      status: 'draft',
+      manifestDigest: documentManifestDigest,
+      template: null,
+      summary: {
+        requiredTotal: 0,
+        requiredMet: 0,
+        requiredApproved: 0,
+        blockingComments,
+        submissionMet: false,
+      },
+      blocks: rows.map((row) => ({...row, allowedActions: []})),
+      checks: [],
+      comments,
+      allowedActions: [],
+    };
   }
 
   const requiredRows = rows.filter((row) => row.required);

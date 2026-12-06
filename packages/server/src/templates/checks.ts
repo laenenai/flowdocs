@@ -67,6 +67,12 @@ function requiredCellsFilled(
   table: ProjectedTable,
   columns: string[],
 ): boolean {
+  // A header-only template table has no populated row to verify. Treat that
+  // as a failure with the check's own message ("Add at least one row")
+  // instead of showing a green check on an empty table.
+  if (table.rows.length === 0) {
+    return false;
+  }
   const indexes = columns.map((column) => table.columns.indexOf(column));
   if (indexes.some((index) => index < 0)) {
     return false;

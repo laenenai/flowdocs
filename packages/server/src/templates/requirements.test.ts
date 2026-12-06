@@ -23,8 +23,10 @@ import type {Actor} from '../auth.js';
 import {bindHeadlessDocument, createHeadlessEditor} from '../editor.js';
 import {$createImageNode} from '../image-node.js';
 import {manifestDigest} from './digest.js';
-import {getRequirements} from './requirements.js';
+import {deriveDocumentStatus, getRequirements} from './requirements.js';
 import type {
+  StatusEvent,
+  StatusEventType,
   TemplateBlockInstance,
   TemplateCheck,
   TemplateManifest,
@@ -376,6 +378,23 @@ function statusEvent(
     manifest_digest: digest,
     snapshot: null,
     created_at: stamp(),
+  };
+}
+
+function statusEventFixture(
+  event: StatusEventType,
+  digest: string,
+): StatusEvent {
+  return {
+    id: `fixture-${event}`,
+    documentId: DOCUMENT_ID,
+    event,
+    actorId: 'user-reviewer',
+    actorName: 'Rae',
+    reason: null,
+    manifestDigest: digest,
+    snapshot: null,
+    createdAt: '2026-12-06T10:00:00.000Z',
   };
 }
 
@@ -981,5 +1000,162 @@ describe('getRequirements', () => {
     const changed = await project(documentId);
 
     expect(changed.manifestDigest).not.toBe(first.manifestDigest);
+  });
+
+  it('hashes live block order, not registry order', async () => {
+    const blocks = baseLiveBlocks();
+    const orderedDocument = await seedLive(blocks);
+    const ordered = await project(orderedDocument);
+    const reorderedDocument = await seedLive([
+      blocks[3]!,
+      blocks[2]!,
+      blocks[1]!,
+      blocks[0]!,
+    ]);
+    const reordered = await project(reorderedDocument);
+
+    // Registry ordinals are unchanged; only the live order differs.
+    expect(reordered.blocks.map((block) => block.key)).toEqual([
+      'purpose',
+      'scope',
+      'risks',
+      'appendix',
+    ]);
+    expect(reordered.manifestDigest).not.toBe(ordered.manifestDigest);
+  });
+
+  it('rejects a partial template identity instead of skipping checks', async () => {
+    resetState(baseManifest(DEFAULT_CHECKS));
+    state.document.template_version = null;
+    await seedLive(baseLiveBlocks());
+
+    await expect(project()).rejects.toThrow(
+      /partial template identity/,
+    );
+  });
+
+  it('reports no requirements or actions for an untemplated document', async () => {
+    resetState(null);
+    await seedLive(baseLiveBlocks());
+
+    const projection = await project(currentDocumentId, {
+      write: true,
+      review: true,
+    });
+
+    expect(projection.template).toBeNull();
+    expect(projection.status).toBe('draft');
+    expect(projection.summary).toEqual({
+      requiredTotal: 0,
+      requiredMet: 0,
+      requiredApproved: 0,
+      blockingComments: 0,
+      submissionMet: false,
+    });
+    expect(projection.checks).toEqual([]);
+    expect(projection.allowedActions).toEqual([]);
+    expect(projection.blocks.every((block) => block.tracked === false)).toBe(
+      true,
+    );
+    expect(
+      projection.blocks.every((block) => block.allowedActions.length === 0),
+    ).toBe(true);
+  });
+
+  it('offers submit after return and allows re-entering review', async () => {
+    await seedLive(baseLiveBlocks());
+    const first = await project();
+    state.events = [
+      statusEvent('submit', first.manifestDigest),
+      statusEvent('return', first.manifestDigest, 'Needs work'),
+    ];
+
+    const returned = await project(currentDocumentId, {
+      write: true,
+      review: false,
+    });
+    expect(returned.status).toBe('returned');
+    expect(returned.allowedActions).toEqual(['submit']);
+
+    state.events.push(statusEvent('submit', first.manifestDigest));
+    const resubmitted = await project(currentDocumentId, {
+      write: true,
+      review: false,
+    });
+    expect(resubmitted.status).toBe('submitted');
+  });
+
+  it('lets a reopened document submit again and be accepted', async () => {
+    await seedLive(baseLiveBlocks());
+    const first = await project();
+    const digests = digestMap(first.blocks);
+    state.signoffs = [
+      signoff(BLOCK_IDS.purpose, digests.get(BLOCK_IDS.purpose)!),
+      signoff(BLOCK_IDS.scope, digests.get(BLOCK_IDS.scope)!),
+      signoff(BLOCK_IDS.risks, digests.get(BLOCK_IDS.risks)!),
+    ];
+    state.events = [
+      statusEvent('submit', first.manifestDigest),
+      statusEvent('accept', first.manifestDigest),
+      statusEvent('reopen', first.manifestDigest),
+    ];
+
+    const reopened = await project(currentDocumentId, {
+      write: true,
+      review: true,
+    });
+    expect(reopened.status).toBe('reopened');
+    expect(reopened.allowedActions).toEqual(['submit']);
+
+    state.events.push(statusEvent('submit', first.manifestDigest));
+    const submitted = await project(currentDocumentId, {
+      write: true,
+      review: true,
+    });
+    expect(submitted.status).toBe('submitted');
+    expect(submitted.allowedActions).toEqual(['accept', 'return']);
+
+    state.events.push(statusEvent('accept', first.manifestDigest));
+    const accepted = await project(currentDocumentId, {
+      write: true,
+      review: true,
+    });
+    expect(accepted.status).toBe('accepted');
+    expect(accepted.summary.requiredApproved).toBe(3);
+  });
+});
+
+describe('deriveDocumentStatus', () => {
+  const digest = 'a'.repeat(64);
+
+  function derive(events: StatusEvent[]) {
+    return deriveDocumentStatus({
+      manifestDigest: digest,
+      requiredMet: true,
+      submissionMet: true,
+      acceptanceMet: true,
+      events,
+    });
+  }
+
+  it('keeps reopened ahead of a later return event', () => {
+    const events = [
+      statusEventFixture('accept', digest),
+      statusEventFixture('reopen', digest),
+      statusEventFixture('return', digest),
+    ];
+
+    expect(derive(events)).toBe('reopened');
+    expect(derive(events.slice(0, 1).concat(events[2]!))).toBe('returned');
+  });
+
+  it('restarts review on a submit after the reopen point', () => {
+    const events = [
+      statusEventFixture('accept', digest),
+      statusEventFixture('reopen', digest),
+      statusEventFixture('submit', digest),
+    ];
+
+    expect(derive(events)).toBe('submitted');
   });
 });
