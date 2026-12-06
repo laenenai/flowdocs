@@ -1,0 +1,337 @@
+import express, {
+  type NextFunction,
+  type Request,
+  type RequestHandler,
+  type Response,
+} from 'express';
+import type {Hocuspocus} from '@hocuspocus/server';
+
+import {
+  hasCapability,
+  requireDocumentAccess,
+  resolveScopeAccess,
+  type AccessClaims,
+} from '../auth.js';
+import {setCommentBlocking} from '../comments-db.js';
+import {validateBucketName} from '../scope.js';
+import {HttpError} from '../types.js';
+import {getTemplate, listTemplates} from './db.js';
+import {getRequirements, type RequirementCapabilities} from './requirements.js';
+import {restoreDocumentBlock} from './restore.js';
+import {
+  acceptDocument,
+  recordBlockDecision,
+  reopenDocument,
+  returnDocument,
+  setReviewHocuspocus,
+  submitDocument,
+} from './reviews.js';
+import type {
+  LocalizedText,
+  SignoffDecision,
+  TemplateRecord,
+  TemplateScope,
+} from './types.js';
+
+/** A gallery card: enough metadata to preview and pin a version. */
+export type TemplateSummary = {
+  id: string;
+  version: string;
+  scope: TemplateScope;
+  label: LocalizedText;
+  requiredCount: number;
+  optionalCount: number;
+};
+
+function asyncRoute(
+  handler: (req: Request, res: Response, next: NextFunction) => Promise<unknown>,
+): RequestHandler {
+  return (req, res, next) => {
+    handler(req, res, next).catch(next);
+  };
+}
+
+function pathParam(req: Request, name: string): string {
+  const value = req.params[name];
+  if (typeof value !== 'string' || value === '') {
+    throw new HttpError(400, `Invalid ${name}`);
+  }
+  return value;
+}
+
+function commentThreadId(req: Request): string {
+  const value = pathParam(req, 'threadId');
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(value)) {
+    throw new HttpError(400, 'Invalid threadId');
+  }
+  return value;
+}
+
+function summarize(record: TemplateRecord): TemplateSummary {
+  const requiredCount = record.manifest.blocks.filter(
+    (block) => block.required,
+  ).length;
+  return {
+    id: record.templateId,
+    version: record.version,
+    scope: record.scope,
+    label: record.label,
+    requiredCount,
+    optionalCount: record.manifest.blocks.length - requiredCount,
+  };
+}
+
+/**
+ * Projection hints only: the action routes re-check every capability. The
+ * author still sees write actions, but `getRequirements` withholds review
+ * hints because self-approval is rejected.
+ */
+function capabilitiesFor(claims: AccessClaims): RequirementCapabilities {
+  return {
+    write: hasCapability(claims.role, 'write'),
+    review: hasCapability(claims.role, 'review'),
+  };
+}
+
+function bodyRecord(req: Request): Record<string, unknown> {
+  const body: unknown = req.body;
+  return typeof body === 'object' && body !== null
+    ? (body as Record<string, unknown>)
+    : {};
+}
+
+function requiredBodyString(
+  req: Request,
+  name: string,
+  code: string,
+): string {
+  const value = bodyRecord(req)[name];
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new HttpError(422, `${name} is required`, code);
+  }
+  return value;
+}
+
+function optionalReason(req: Request): string | undefined {
+  const value = bodyRecord(req).reason;
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== 'string') {
+    throw new HttpError(422, 'reason must be a string', 'ReasonRequired');
+  }
+  return value;
+}
+
+function blockDecision(req: Request): SignoffDecision {
+  const value = bodyRecord(req).decision;
+  if (value !== 'approved' && value !== 'changes_requested') {
+    throw new HttpError(
+      422,
+      'decision must be approved or changes_requested',
+      'InvalidDecision',
+    );
+  }
+  return value;
+}
+
+/**
+ * Read-only template registry plus the document review lifecycle. Publishing
+ * stays on the service/ops path; the HTTP surface can only list and inspect
+ * templates visible to the caller and act on documents the caller can access.
+ */
+export function mountTemplateRoutes(
+  app: express.Express,
+  hocuspocus: Hocuspocus,
+): void {
+  setReviewHocuspocus(hocuspocus);
+  app.get(
+    '/api/documents/:id/requirements',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const claims = await requireDocumentAccess(req, documentId, 'read');
+      const projection = await getRequirements({
+        documentId,
+        hocuspocus,
+        actor: claims.actor,
+        capabilities: capabilitiesFor(claims),
+      });
+      res.json(projection);
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/blocks/:blockId/approval',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const blockId = pathParam(req, 'blockId');
+      const claims = await requireDocumentAccess(req, documentId, 'review');
+      const signoff = await recordBlockDecision({
+        documentId,
+        blockId,
+        decision: blockDecision(req),
+        expectedDigest: requiredBodyString(
+          req,
+          'expectedDigest',
+          'DigestRequired',
+        ),
+        actor: claims.actor,
+        reason: optionalReason(req),
+      });
+      res.json(signoff);
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/blocks/:blockId/restore',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const blockId = pathParam(req, 'blockId');
+      const claims = await requireDocumentAccess(req, documentId, 'write');
+      const restored = await restoreDocumentBlock({
+        documentId,
+        blockId,
+        hocuspocus,
+        actor: claims.actor,
+      });
+      res.json(restored);
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/submit',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const claims = await requireDocumentAccess(req, documentId, 'write');
+      const event = await submitDocument({
+        documentId,
+        expectedManifestDigest: requiredBodyString(
+          req,
+          'expectedManifestDigest',
+          'DigestRequired',
+        ),
+        actor: claims.actor,
+      });
+      res.json(event);
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/accept',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const claims = await requireDocumentAccess(req, documentId, 'review');
+      const event = await acceptDocument({
+        documentId,
+        expectedManifestDigest: requiredBodyString(
+          req,
+          'expectedManifestDigest',
+          'DigestRequired',
+        ),
+        actor: claims.actor,
+        reason: optionalReason(req),
+      });
+      res.json(event);
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/return',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const claims = await requireDocumentAccess(req, documentId, 'review');
+      const event = await returnDocument({
+        documentId,
+        expectedManifestDigest: requiredBodyString(
+          req,
+          'expectedManifestDigest',
+          'DigestRequired',
+        ),
+        actor: claims.actor,
+        reason: optionalReason(req) ?? '',
+      });
+      res.json(event);
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/reopen',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const claims = await requireDocumentAccess(req, documentId, 'review');
+      const event = await reopenDocument({
+        documentId,
+        actor: claims.actor,
+        reason: optionalReason(req) ?? '',
+      });
+      res.json(event);
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/comments/:threadId/blocking',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const threadId = commentThreadId(req);
+      // Blocking is a review assertion, not an approval: the document author
+      // may hold `review` here even though self-approval stays forbidden.
+      const claims = await requireDocumentAccess(req, documentId, 'review');
+      const blocking = bodyRecord(req).blocking;
+      if (typeof blocking !== 'boolean') {
+        throw new HttpError(
+          422,
+          'blocking must be a boolean',
+          'InvalidBlocking',
+        );
+      }
+      const thread = await setCommentBlocking({
+        documentId,
+        threadId,
+        blocking,
+        actor: claims.actor,
+        reason: optionalReason(req),
+      });
+      if (!thread) {
+        throw new HttpError(404, 'Comment thread not found');
+      }
+      res.json({thread});
+    }),
+  );
+
+  app.get(
+    '/api/templates',
+    asyncRoute(async (req, res) => {
+      const requested =
+        req.query.bucket === undefined
+          ? undefined
+          : validateBucketName(req.query.bucket);
+      // Scope/admin callers may name a bucket; an ordinary token naming a
+      // different bucket is rejected by resolveScopeAccess.
+      const scope = await resolveScopeAccess(req, requested);
+      const records = await listTemplates({bucket: scope.bucket});
+      res.json({templates: records.map(summarize)});
+    }),
+  );
+
+  app.get(
+    '/api/templates/:id/versions/:version',
+    asyncRoute(async (req, res) => {
+      const scope = await resolveScopeAccess(req);
+      const templateId = pathParam(req, 'id');
+      const version = pathParam(req, 'version');
+      const record = await getTemplate(templateId, version, {
+        bucket: scope.bucket,
+      });
+      if (record === null) {
+        throw new HttpError(404, 'Template not found', 'TemplateNotFound');
+      }
+      res.json({
+        templateId: record.templateId,
+        version: record.version,
+        scope: record.scope,
+        label: record.label,
+        manifest: record.manifest,
+      });
+    }),
+  );
+}

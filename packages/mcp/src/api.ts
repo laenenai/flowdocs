@@ -133,6 +133,228 @@ export type FlowdocImportInput = {
   idempotencyKey?: string;
 };
 
+/** A string, or the locales a template currently supports. */
+export type LocalizedText = string | {en?: string; ar?: string};
+
+export type TemplateScope = 'bucket' | 'deployment';
+
+export type TemplateBlockType =
+  | 'heading'
+  | 'paragraph'
+  | 'bulleted-list'
+  | 'numbered-list'
+  | 'table';
+
+export type TemplateBlock = {
+  key: string;
+  type: TemplateBlockType;
+  level?: number;
+  label: LocalizedText;
+  required: boolean;
+  instructions?: LocalizedText;
+  initialText?: LocalizedText;
+  initialItems?: string[];
+  table?: {columns: string[]};
+};
+
+export type TemplateCheck = {
+  id: string;
+  kind: string;
+  block: string;
+  min?: number;
+  columns?: string[];
+  message: string;
+  severity?: 'blocking' | 'advisory';
+};
+
+export type TemplateManifest = {
+  schema: number;
+  id: string;
+  version: string;
+  defaultLocale: string;
+  label: LocalizedText;
+  instructions?: LocalizedText;
+  approval: {mode: 'single'; role: 'reviewer'};
+  blocks: TemplateBlock[];
+  checks: TemplateCheck[];
+};
+
+/** A gallery card returned by `GET /api/templates`. */
+export type TemplateSummary = {
+  id: string;
+  version: string;
+  scope: TemplateScope;
+  label: LocalizedText;
+  requiredCount: number;
+  optionalCount: number;
+};
+
+export type TemplateDetail = {
+  templateId: string;
+  version: string;
+  scope: TemplateScope;
+  label: LocalizedText;
+  manifest: TemplateManifest;
+};
+
+export type DocumentStatus =
+  | 'draft'
+  | 'ready'
+  | 'submitted'
+  | 'accepted'
+  | 'returned'
+  | 'reopened';
+
+export type BlockStatus =
+  | 'draft'
+  | 'approved'
+  | 'changes_requested'
+  | 'stale';
+
+export type RequirementAction =
+  | 'open'
+  | 'restore'
+  | 'approve'
+  | 'request_changes'
+  | 'mark_blocking'
+  | 'submit'
+  | 'accept'
+  | 'return'
+  | 'reopen';
+
+export type RequirementBlock = {
+  blockId: string;
+  key: string | null;
+  label: LocalizedText;
+  blockType: string;
+  required: boolean;
+  present: boolean;
+  status: BlockStatus;
+  instructions: LocalizedText | null;
+  digest: string;
+  stale: boolean;
+  tracked: boolean;
+  submissionMet: boolean;
+  latestSignoff: ReviewerSignoff | null;
+  allowedActions: RequirementAction[];
+};
+
+export type RequirementSummary = {
+  requiredTotal: number;
+  requiredMet: number;
+  requiredApproved: number;
+  blockingComments: number;
+  submissionMet: boolean;
+};
+
+export type RequirementComment = {
+  threadId: string;
+  blockId: string | null;
+  blocking: boolean;
+  resolved: boolean;
+  quote?: string;
+};
+
+export type ReviewerSignoff = {
+  blockId: string;
+  decision: SignoffDecision;
+  reason: string | null;
+  reviewerName: string;
+  createdAt: string;
+};
+
+export type ReviewerStatusEvent = {
+  event: StatusEventType;
+  reason: string | null;
+  actorName: string;
+  createdAt: string;
+};
+
+export type CheckResult = {
+  id: string;
+  kind: string;
+  blockId: string;
+  status: 'pass' | 'fail' | 'skipped' | 'pending' | 'unknown';
+  message: string;
+  severity: 'blocking' | 'advisory';
+};
+
+export type RequirementsProjection = {
+  status: DocumentStatus;
+  manifestDigest: string;
+  template: {id: string; version: string; label: LocalizedText} | null;
+  summary: RequirementSummary;
+  blocks: RequirementBlock[];
+  checks: CheckResult[];
+  comments: RequirementComment[];
+  latestSignoff: ReviewerSignoff | null;
+  latestStatusEvent: ReviewerStatusEvent | null;
+  allowedActions: RequirementAction[];
+  canManageBlockingComments: boolean;
+};
+
+export type SignoffDecision = 'approved' | 'changes_requested';
+
+export type Signoff = {
+  id: string;
+  documentId: string;
+  blockId: string;
+  stage: string;
+  decision: SignoffDecision;
+  reviewerId: string;
+  reviewerName: string;
+  contentDigest: string;
+  templateVersion: string;
+  reason: string | null;
+  createdAt: string;
+};
+
+export type StatusEventType = 'submit' | 'accept' | 'return' | 'reopen';
+
+export type StatusEvent = {
+  id: string;
+  documentId: string;
+  event: StatusEventType;
+  actorId: string;
+  actorName: string;
+  reason: string | null;
+  manifestDigest: string;
+  snapshot: Record<string, unknown> | null;
+  createdAt: string;
+};
+
+export type CommentThread = {
+  id: string;
+  documentId: string;
+  quote?: string;
+  body: string;
+  author: {id: string; name: string; color?: string};
+  anchor: Record<string, unknown>;
+  blockId?: string | null;
+  blocking?: boolean;
+  resolved: boolean;
+  createdAt: string;
+  updatedAt: string;
+  replies: unknown[];
+};
+
+export type CreateDocumentFromTemplateOptions = {
+  bucket?: string;
+  title?: string;
+  key?: string;
+  templateId: string;
+  templateVersion?: string;
+  locale?: string;
+  /** Service-token deployments only; the server rejects it for ordinary tokens. */
+  author?: {id: string; name: string};
+};
+
+export type ApproveBlockOptions = {
+  decision: SignoffDecision;
+  expectedDigest: string;
+  reason?: string;
+};
+
 export type CollabApiClientOptions = {
   baseUrl?: string;
   token?: string;
@@ -265,6 +487,49 @@ export class CollabApiClient {
     );
   }
 
+  async listTemplates(): Promise<TemplateSummary[]> {
+    const data = await this.request<{templates?: TemplateSummary[]}>(
+      'GET',
+      '/api/templates',
+    );
+    return data.templates ?? [];
+  }
+
+  async getTemplate(
+    templateId: string,
+    version: string,
+  ): Promise<TemplateDetail> {
+    return this.request<TemplateDetail>(
+      'GET',
+      `/api/templates/${encodeURIComponent(templateId)}/versions/${encodeURIComponent(version)}`,
+    );
+  }
+
+  /**
+   * Create a document from a published template. This is the same
+   * bucket-scoped create route as `createDocument`, with the template body
+   * fields; the HTTP handler decides the version, locale, and empty state.
+   */
+  async createDocumentFromTemplate(
+    options: CreateDocumentFromTemplateOptions,
+  ): Promise<DocumentSummary> {
+    const bucket = await this.resolveBucket(options.bucket);
+    return this.request<DocumentSummary>(
+      'POST',
+      `/api/buckets/${encodeURIComponent(bucket)}/documents`,
+      {
+        ...(options.title === undefined ? {} : {title: options.title}),
+        ...(options.key === undefined ? {} : {key: options.key}),
+        templateId: options.templateId,
+        ...(options.templateVersion === undefined
+          ? {}
+          : {templateVersion: options.templateVersion}),
+        ...(options.locale === undefined ? {} : {locale: options.locale}),
+        ...(options.author === undefined ? {} : {author: options.author}),
+      },
+    );
+  }
+
   async getDocument(documentId: string): Promise<DocumentSummary> {
     return this.request<DocumentSummary>('GET', documentPath(documentId));
   }
@@ -358,6 +623,101 @@ export class CollabApiClient {
       'DELETE',
       `${documentPath(documentId)}/blocks/${encodeURIComponent(blockId)}`,
     );
+  }
+
+  async getRequirements(
+    documentId: string,
+  ): Promise<RequirementsProjection> {
+    return this.request<RequirementsProjection>(
+      'GET',
+      `${documentPath(documentId)}/requirements`,
+    );
+  }
+
+  async approveBlock(
+    documentId: string,
+    blockId: string,
+    options: ApproveBlockOptions,
+  ): Promise<Signoff> {
+    return this.request<Signoff>(
+      'POST',
+      `${documentPath(documentId)}/blocks/${encodeURIComponent(blockId)}/approval`,
+      {
+        decision: options.decision,
+        expectedDigest: options.expectedDigest,
+        ...(options.reason === undefined ? {} : {reason: options.reason}),
+      },
+    );
+  }
+
+  async submitDocument(
+    documentId: string,
+    expectedManifestDigest: string,
+  ): Promise<StatusEvent> {
+    return this.request<StatusEvent>(
+      'POST',
+      `${documentPath(documentId)}/submit`,
+      {expectedManifestDigest},
+    );
+  }
+
+  async acceptDocument(
+    documentId: string,
+    expectedManifestDigest: string,
+    reason?: string,
+  ): Promise<StatusEvent> {
+    return this.request<StatusEvent>(
+      'POST',
+      `${documentPath(documentId)}/accept`,
+      {
+        expectedManifestDigest,
+        ...(reason === undefined ? {} : {reason}),
+      },
+    );
+  }
+
+  async returnDocument(
+    documentId: string,
+    expectedManifestDigest: string,
+    reason: string,
+  ): Promise<StatusEvent> {
+    return this.request<StatusEvent>(
+      'POST',
+      `${documentPath(documentId)}/return`,
+      {expectedManifestDigest, reason},
+    );
+  }
+
+  async reopenDocument(
+    documentId: string,
+    reason: string,
+  ): Promise<StatusEvent> {
+    return this.request<StatusEvent>(
+      'POST',
+      `${documentPath(documentId)}/reopen`,
+      {reason},
+    );
+  }
+
+  async setCommentBlocking(
+    documentId: string,
+    threadId: string,
+    options: {blocking: boolean; reason?: string},
+  ): Promise<CommentThread> {
+    const data = await this.request<{thread?: CommentThread}>(
+      'POST',
+      `${documentPath(documentId)}/comments/${encodeURIComponent(threadId)}/blocking`,
+      {
+        blocking: options.blocking,
+        ...(options.reason === undefined ? {} : {reason: options.reason}),
+      },
+    );
+    if (!data.thread) {
+      throw new CollabApiError(
+        `Collab API returned no thread for ${documentId} (${threadId}).`,
+      );
+    }
+    return data.thread;
   }
 
   async listTranslations(documentId: string): Promise<TranslationSnapshot[]> {

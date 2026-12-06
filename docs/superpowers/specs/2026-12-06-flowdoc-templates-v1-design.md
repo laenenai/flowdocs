@@ -301,14 +301,34 @@ recomputing the manifest digest, not by trusting the event.
 
 ### Comments
 
-`comment_threads` gains:
+`comment_threads` gains a latest-value cache of the blocking assertion:
 
 ```
 block_id          text,             -- resolved block, null for document-level
 blocking          boolean NOT NULL DEFAULT false,
-blocking_marked_by text,
-blocking_marked_at timestamptz
+blocking_marked_by text,            -- actor of the latest set/clear
+blocking_marked_at timestamptz      -- time of the latest set/clear
 ```
+
+Every successful set or clear also appends a row to the new append-only
+`comment_blocking_events` table:
+
+```
+id          text PRIMARY KEY,
+document_id text NOT NULL,
+thread_id   text NOT NULL,
+blocking    boolean NOT NULL,
+actor_id    text NOT NULL,
+actor_name  text NOT NULL,
+reason      text,
+created_at  timestamptz NOT NULL DEFAULT now()
+```
+
+The event table is the durable audit trail for both directions; the columns on
+`comment_threads` are only the cache the requirements projection reads.
+`thread_id` is stored as text without a foreign key so deleting a comment
+thread does not erase its blocking history; the document foreign key still
+cascades when the whole document is deleted.
 
 The existing `quote`, `anchor_kind`, `asset_id`, `asset_x`, `asset_y`, and
 `resolved` columns stay. `block_id` is supplied at thread creation and validated
@@ -404,7 +424,7 @@ Precedence, highest first:
 
 | Status | Meaning |
 | --- | --- |
-| `reopened` | An `accept` exists, but the manifest digest changed afterwards or a `reopen` event was recorded after it. Sticky until a new accept. |
+| `reopened` | An `accept` exists, but the manifest digest changed afterwards or a `reopen` event was recorded after it. Sticky until a new submit or accept. |
 | `returned` | The latest event is `return` and the digest still matches. Cleared by a new submit. |
 | `accepted` | The latest event is `accept`; every required block is `approved` at the accepted digest; checks pass; no blocking comment is open; the manifest digest matches; no `reopen` follows. |
 | `submitted` | The latest event is `submit`, the submission requirements still hold, and review is in progress. |
@@ -427,8 +447,8 @@ but the approval action is disabled and the server rejects it.
 Post-acceptance edits do not mutate the acceptance row. They change the current
 manifest digest, so the derived status becomes `reopened`. Marking a blocking
 comment after acceptance records a `reopen` event; resolving that comment does
-not silently restore `accepted`. The reviewer must accept again, which appends a
-new accept event with the new manifest digest. An explicit reviewer reopen uses
+not silently restore `accepted`. The author resubmits and the reviewer accepts again; a new submit
+restarts review, and the new accept event carries the new manifest digest. An explicit reviewer reopen uses
 the same event and is audited. This prevents a blocker from being cleared and
 the document sliding back to `accepted` without a reviewer decision.
 
@@ -552,10 +572,20 @@ FlowDoc stores only the evidence.
 - A comment is created with a `blockId` where possible. The server validates
   that the block belongs to the document.
 - Any commenter may comment. The thread is advisory by default.
-- Only a caller with the `review` capability may set or clear `blocking`. Both
-  actions are stored with actor and timestamp.
+- Only a caller with the `review` capability may set or clear `blocking`. Every
+  action appends to `comment_blocking_events` with the actor and timestamp;
+  `comment_threads.blocking_*` only caches the latest value.
 - An open (`resolved = false`) blocking thread makes `ready` false and
   acceptance impossible. It does not change any block's approval digest.
+- A reviewer resolving a thread that is currently blocking clears `blocking`
+  and records a `blocking = false` event (reason `resolved`) with the resolver
+  as actor. A commenter resolving the same thread gets `403`; commenters may
+  still resolve non-blocking threads. Un-resolving the thread only reopens the
+  normal comment thread; it never restores `blocking`. An open blocker can only
+  be created through the review-only blocking route.
+- Deleting an unresolved blocking thread requires `review`; the delete appends
+  a `blocking = false` event with reason `thread deleted`, so the audit survives
+  the thread row. Commenters may delete non-blocking threads.
 - Resolving the thread, or clearing `blocking`, restores readiness without a
   new approval if the content is unchanged.
 - A blocking comment marked after acceptance records a `reopen` event and the
@@ -638,9 +668,13 @@ MCP exposes the same operations as tools; no separate path or authority.
   - `comment_threads.block_id`, `blocking`, `blocking_marked_by`,
     `blocking_marked_at`;
   - indexes for checklist and latest-sign-off lookups.
+- `0009_comment_blocking_events.sql` / `.down.sql` — the append-only
+  `comment_blocking_events` table and its `(document_id, thread_id,
+  created_at DESC)` index.
 
-All statements idempotent; no runtime DDL. The migration tests move to eight
-migrations and the rollback expectations include `0008` then `0007`.
+All statements idempotent; no runtime DDL. The migration tests move to nine
+migrations and the rollback expectations include `0009`, then `0008`, then
+`0007`.
 
 ## Failure and concurrency behaviour
 

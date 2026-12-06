@@ -75,10 +75,10 @@ try {
   );
 
   const tools = await request(2, 'tools/list', {});
-  if (tools.result.tools.length !== 17) {
-    throw new Error(`Expected 17 tools, got ${tools.result.tools.length}`);
+  if (tools.result.tools.length !== 27) {
+    throw new Error(`Expected 27 tools, got ${tools.result.tools.length}`);
   }
-  console.log('tools/list: 17 tools ok');
+  console.log('tools/list: 27 tools ok');
 
   const buckets = await tool(15, 'list_buckets', {});
   if (!text(buckets).includes('default')) {

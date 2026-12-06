@@ -125,7 +125,7 @@ npm run smoke:collab  # two Hocuspocus clients, persistence, room auth
 npm run smoke:history # actor attribution, preview, restore, append-only log
 npm run smoke:crypto  # ciphertext at rest + authenticated reads
 npm run smoke:flowdoc # two profiles, round-trip restore, tamper rejection
-npm run smoke:mcp     # all 17 MCP tools over stdio
+npm run smoke:mcp     # all 27 MCP tools over stdio
 npm run e2e           # Playwright + real OpenBao + real SeaweedFS S3
 ```
 
@@ -366,7 +366,7 @@ Example MCP host configuration:
 }
 ```
 
-All 17 tools:
+All 27 tools:
 
 - `list_buckets` — the buckets this token can see
 - `list_documents` — bucket-aware listing with `prefix`, `delimiter`,
@@ -376,6 +376,9 @@ All 17 tools:
 - `read_document`, `replace_document`
 - `list_blocks`, `read_block`, `insert_blocks`, `replace_block`, `delete_block`
 - `list_translations`, `get_translation`, `translate_document`
+- `list_templates`, `get_template`, `create_document_from_template`
+- `get_requirements`, `approve_block`, `submit_document`, `accept_document`,
+  `return_document`, `reopen_document`, `set_comment_blocking`
 - `export_flowdoc`, `import_flowdoc`
 
 Bucket-scoped tools default to `COLLAB_BUCKET`; when it is unset they use the
@@ -385,8 +388,11 @@ visible.
 Agents should prefer block-level edits. Block ids are stable through edits and
 moves; array positions are not. Translations are cached read-only projections;
 `translate_document` refreshes only changed blocks. `get_translation` reports a
-missing snapshot without raising an error. The MCP server talks only to the HTTP
-API, never to Postgres or the Yjs room directly.
+missing snapshot without raising an error. Review tools mirror the HTTP routes
+with their own capabilities: `get_requirements` returns the digests that
+`approve_block`, `submit_document`, `accept_document`, and `return_document`
+require, and the server rejects stale digests and author self-approval. The MCP
+server talks only to the HTTP API, never to Postgres or the Yjs room directly.
 
 ## API
 
@@ -397,7 +403,7 @@ discovery document. The short version:
 - Auth is on by default. In `AUTH_MODE=jwt` the server verifies a host-minted
   token (JWKS URL or public key file) whose claims scope it to one `bucket`,
   one folder-boundary `prefix`, an optional single `doc`, and a role —
-  `viewer`, `commenter`, `editor`, or `owner`. `AUTH_MODE=dev` is the local
+  `viewer`, `commenter`, `editor`, `reviewer`, or `owner`. `AUTH_MODE=dev` is the local
   sandbox: `POST /api/dev/token` mints the same shape of token, and tokenless
   requests fall back to the dev user.
 - Errors are deliberate: `401` for missing or invalid credentials,
@@ -477,17 +483,18 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
-- `npm test` — 873 pass and 22 skip across 59 files in all four workspaces
-  without a database: server 733 pass / 22 skip, MCP 21 pass, React 71 pass,
-  web 48 pass. With a disposable `TEST_DATABASE_URL` (as CI runs it) the
-  Postgres-gated tests run too: server 755 pass, 895 total (the migration and
-  Postgres integration tests are the skip set)
+- `npm test` — 1198 pass and 40 skip across 73 files in all four workspaces
+  without a database: server 1005 pass / 40 skip, MCP 30 pass, React 71 pass,
+  web 92 pass. With a disposable `TEST_DATABASE_URL` (as CI runs it) the
+  Postgres-gated tests run too: server 1045 pass and 1238 pass overall, with
+  no skipped suites (the migration and Postgres integration tests are the
+  gated set)
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
 - `npm run smoke:flowdoc` — real PNG + host-anchor setup, archive/content
   exports, new-id archive and comment-free content imports, byte-identical image
   restore, preserved block ids, and checksum-tamper rejection without a created
   destination; finally cleanup passed against API 3199 and disposable Postgres
-- `npm run smoke:mcp` — all 17 tools over stdio: list buckets and
+- `npm run smoke:mcp` — all 27 tools over stdio: list buckets and
   bucket-scoped documents, create/insert/read/replace/delete by block ID,
   translate/list/get translations
 - `npm run e2e` — two users, bidirectional sync, presence, Markdown export and

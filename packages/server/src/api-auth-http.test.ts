@@ -63,7 +63,11 @@ const mocks = vi.hoisted(() => {
     getVersion: vi.fn(async () => null),
     importDocumentMarkdown: vi.fn(async () => undefined),
     insertBlocks: vi.fn(async () => ({blockIds: [], inserted: 0})),
-    listBlocks: vi.fn(async () => []),
+    listBlocks: vi.fn(
+      async (): Promise<
+        Array<{id: string; index: number; text: string; type: string}>
+      > => [],
+    ),
     listCommentThreads: vi.fn(async (): Promise<unknown[]> => []),
     listDocuments: vi.fn(async () => []),
     listTranslations: vi.fn(async () => []),
@@ -172,6 +176,7 @@ vi.mock('./assets-db.js', () => ({
 }));
 
 vi.mock('./db.js', () => ({
+  createDocumentFromTemplate: vi.fn(),
   createDocumentRecord: mocks.createDocumentRecord,
   deleteDocumentRecord: mocks.deleteDocumentRecord,
   documentExists: mocks.documentExists,
@@ -517,6 +522,174 @@ describe('real HTTP auth boundaries', () => {
     expect(mocks.createCommentThread.mock.calls[0]?.[1]).not.toHaveProperty(
       'assetId',
     );
+  });
+
+  it('cannot recreate a blocker by un-resolving a thread as a commenter', async () => {
+    mocks.setCommentResolved.mockClear();
+    mocks.setCommentResolved.mockResolvedValueOnce({
+      anchor: {kind: 'text'},
+      author: {id: 'user_123', name: 'Ada Lovelace'},
+      blockId: null,
+      blocking: false,
+      blockingMarkedAt: null,
+      blockingMarkedBy: null,
+      body: 'Resolved earlier',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      documentId: DOCUMENT_ID,
+      id: 'thread-1',
+      quote: 'Resolved earlier',
+      replies: [],
+      resolved: false,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/comments/thread-1`,
+      {
+        body: JSON.stringify({resolved: false}),
+        headers: {
+          ...bearer(await token('commenter')),
+          'content-type': 'application/json',
+        },
+        method: 'PATCH',
+      },
+    );
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).thread.blocking).toBe(false);
+    expect(mocks.setCommentResolved).toHaveBeenCalledWith({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      resolved: false,
+      actor: {color: '#2563eb', id: 'user_123', name: 'Ada Lovelace'},
+      canClearBlocking: false,
+    });
+  });
+
+  it('grants clear-blocking authority only with review capability', async () => {
+    mocks.setCommentResolved.mockClear();
+    mocks.setCommentResolved.mockResolvedValue({
+      anchor: {kind: 'text'},
+      author: {id: 'user_123', name: 'Ada Lovelace'},
+      blockId: null,
+      blocking: false,
+      blockingMarkedAt: null,
+      blockingMarkedBy: 'user_123',
+      body: 'Resolved',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      documentId: DOCUMENT_ID,
+      id: 'thread-1',
+      quote: 'Resolved',
+      replies: [],
+      resolved: true,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    const commenter = await request(
+      `/api/documents/${DOCUMENT_ID}/comments/thread-1`,
+      {
+        body: JSON.stringify({resolved: true}),
+        headers: {
+          ...bearer(await token('commenter')),
+          'content-type': 'application/json',
+        },
+        method: 'PATCH',
+      },
+    );
+    expect(commenter.status).toBe(200);
+    expect(mocks.setCommentResolved).toHaveBeenLastCalledWith(
+      expect.objectContaining({canClearBlocking: false}),
+    );
+
+    const owner = await request(
+      `/api/documents/${DOCUMENT_ID}/comments/thread-1`,
+      {
+        body: JSON.stringify({resolved: true}),
+        headers: {
+          ...bearer(await token('owner')),
+          'content-type': 'application/json',
+        },
+        method: 'PATCH',
+      },
+    );
+    expect(owner.status).toBe(200);
+    expect(mocks.setCommentResolved).toHaveBeenLastCalledWith(
+      expect.objectContaining({canClearBlocking: true}),
+    );
+  });
+
+  it('grants delete-blocking authority only with review capability', async () => {
+    mocks.deleteCommentThread.mockClear();
+    mocks.deleteCommentThread.mockResolvedValue(true);
+
+    const commenter = await request(
+      `/api/documents/${DOCUMENT_ID}/comments/thread-1`,
+      {
+        headers: bearer(await token('commenter')),
+        method: 'DELETE',
+      },
+    );
+    expect(commenter.status).toBe(204);
+    expect(mocks.deleteCommentThread).toHaveBeenLastCalledWith({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      actor: {color: '#2563eb', id: 'user_123', name: 'Ada Lovelace'},
+      canDeleteBlocking: false,
+    });
+
+    const owner = await request(
+      `/api/documents/${DOCUMENT_ID}/comments/thread-1`,
+      {
+        headers: bearer(await token('owner')),
+        method: 'DELETE',
+      },
+    );
+    expect(owner.status).toBe(204);
+    expect(mocks.deleteCommentThread).toHaveBeenLastCalledWith(
+      expect.objectContaining({canDeleteBlocking: true}),
+    );
+  });
+
+  it('stores a block association when the block is live', async () => {
+    mocks.createCommentThread.mockClear();
+    mocks.listBlocks.mockClear().mockResolvedValueOnce([
+      {id: 'block-purpose', index: 0, text: 'Purpose', type: 'heading'},
+    ]);
+
+    const response = await postComment('commenter', {
+      blockId: 'block-purpose',
+      body: 'Please cite this',
+      id: 'block-thread',
+      quote: 'Please cite this',
+    });
+
+    expect(response.status).toBe(201);
+    expect(mocks.listBlocks).toHaveBeenCalledWith(
+      expect.anything(),
+      DOCUMENT_ID,
+    );
+    expect(mocks.createCommentThread).toHaveBeenCalledWith(
+      DOCUMENT_ID,
+      expect.objectContaining({blockId: 'block-purpose'}),
+    );
+  });
+
+  it('rejects an unknown block association with 422', async () => {
+    mocks.createCommentThread.mockClear();
+    mocks.listBlocks.mockClear().mockResolvedValueOnce([]);
+
+    const response = await postComment('commenter', {
+      blockId: 'block-missing',
+      body: 'Please cite this',
+      id: 'unknown-block',
+      quote: 'Please cite this',
+    });
+
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'BlockNotFound',
+    });
+    expect(mocks.createCommentThread).not.toHaveBeenCalled();
   });
 
   it.each([

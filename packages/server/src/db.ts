@@ -15,6 +15,10 @@ import {pool} from './db-pool.js';
 import {env} from './env.js';
 import type {Actor} from './auth-types.js';
 import {FLOWDOC_STAGING_KEY_PREFIX} from './flowdoc/types.js';
+import type {
+  TemplateBlockInstance,
+  TemplateRecord,
+} from './templates/types.js';
 import {
   addressOf,
   type DocumentLocation,
@@ -186,6 +190,108 @@ export async function createDocumentRecord(
     await client.query('COMMIT');
     clearDocumentKeyCache(id);
     return toSummary(result.rows[0]);
+  } catch (error) {
+    await client.query('ROLLBACK');
+    clearDocumentKeyCache(id);
+    if (isBucketKeyConflict(error)) {
+      throw new KeyAlreadyExistsError();
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export type CreateDocumentFromTemplateInput = {
+  id: string;
+  bucket: string;
+  key: string;
+  title: string;
+  state: Uint8Array;
+  template: TemplateRecord;
+  blocks: TemplateBlockInstance[];
+  createdBy: string;
+  createdByName: string;
+};
+
+/**
+ * Insert a template-backed document, its block registry, and its key in one
+ * transaction. The caller builds the state (and block ids) with
+ * `buildTemplateState`, so the registry rows and the live Yjs state agree.
+ * A failure at any point leaves neither a document nor a block row.
+ */
+export async function createDocumentFromTemplate({
+  id,
+  bucket,
+  key,
+  title,
+  state,
+  template,
+  blocks,
+  createdBy,
+  createdByName,
+}: CreateDocumentFromTemplateInput): Promise<DocumentSummary> {
+  clearDocumentKeyCache(id);
+  const {dek, wrapped} = await createDocumentKey(id);
+  const blob = encryptWithKey(
+    dek,
+    Buffer.from(state),
+    encryptionContext(id, 'state'),
+  );
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await client.query<DocumentRow>(
+      `INSERT INTO documents
+         (id, bucket, key, title, state, encryption, state_nonce, state_tag,
+          template_id, template_version, created_by, created_by_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       RETURNING id, bucket, key, title, created_at, updated_at`,
+      [
+        id,
+        bucket,
+        key,
+        title,
+        blob.ciphertext,
+        ENCRYPTION_SCHEME,
+        blob.nonce,
+        blob.tag,
+        template.templateId,
+        template.version,
+        createdBy,
+        createdByName,
+      ],
+    );
+    await client.query(
+      `INSERT INTO document_keys
+         (document_id, wrapped_dek, key_version, provider)
+       VALUES ($1, $2, $3, $4)`,
+      [id, wrapped.wrapped, wrapped.keyVersion, wrapped.provider],
+    );
+    for (const block of blocks) {
+      await client.query(
+        `INSERT INTO document_blocks
+           (document_id, block_id, position_key, block_type, ordinal,
+            required, label, instructions)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb)`,
+        [
+          id,
+          block.blockId,
+          block.positionKey,
+          block.blockType,
+          block.ordinal,
+          block.required,
+          JSON.stringify(block.label),
+          block.instructions === null
+            ? null
+            : JSON.stringify(block.instructions),
+        ],
+      );
+    }
+    await client.query('COMMIT');
+    clearDocumentKeyCache(id);
+    return toSummary(result.rows[0]!);
   } catch (error) {
     await client.query('ROLLBACK');
     clearDocumentKeyCache(id);

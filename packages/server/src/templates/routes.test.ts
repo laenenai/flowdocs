@@ -1,0 +1,875 @@
+import type {Server} from 'node:http';
+
+import type {Hocuspocus} from '@hocuspocus/server';
+import express, {
+  type NextFunction,
+  type Request,
+  type Response,
+} from 'express';
+import {afterAll, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  acceptDocument: vi.fn(),
+  getRequirements: vi.fn(),
+  getTemplate: vi.fn(),
+  listTemplates: vi.fn(),
+  recordBlockDecision: vi.fn(),
+  reopenDocument: vi.fn(),
+  requireDocumentAccess: vi.fn(),
+  resolveScopeAccess: vi.fn(),
+  returnDocument: vi.fn(),
+  restoreDocumentBlock: vi.fn(),
+  setCommentBlocking: vi.fn(),
+  submitDocument: vi.fn(),
+}));
+
+vi.mock('../auth.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../auth.js')>()),
+  requireDocumentAccess: mocks.requireDocumentAccess,
+  resolveScopeAccess: mocks.resolveScopeAccess,
+}));
+vi.mock('./db.js', () => ({
+  getTemplate: mocks.getTemplate,
+  listTemplates: mocks.listTemplates,
+}));
+vi.mock('./requirements.js', () => ({
+  getRequirements: mocks.getRequirements,
+}));
+vi.mock('../comments-db.js', () => ({
+  setCommentBlocking: mocks.setCommentBlocking,
+}));
+vi.mock('./restore.js', () => ({
+  restoreDocumentBlock: mocks.restoreDocumentBlock,
+}));
+vi.mock('./reviews.js', () => ({
+  acceptDocument: mocks.acceptDocument,
+  recordBlockDecision: mocks.recordBlockDecision,
+  reopenDocument: mocks.reopenDocument,
+  returnDocument: mocks.returnDocument,
+  setReviewHocuspocus: vi.fn(),
+  submitDocument: mocks.submitDocument,
+}));
+
+import {mountTemplateRoutes} from './routes.js';
+import type {
+  RequirementsProjection,
+  TemplateManifest,
+  TemplateRecord,
+} from './types.js';
+import {AccessDeniedError, HttpError, NoSuchKeyError} from '../types.js';
+
+const MANIFEST: TemplateManifest = {
+  schema: 1,
+  id: 'controlled-policy',
+  version: '1.0.0',
+  defaultLocale: 'en',
+  label: {en: 'Controlled policy', ar: 'سياسة مضبوطة'},
+  approval: {mode: 'single', role: 'reviewer'},
+  blocks: [
+    {
+      key: 'purpose',
+      type: 'heading',
+      level: 1,
+      label: {en: 'Purpose'},
+      required: true,
+      instructions: {en: 'State why this policy exists.'},
+    },
+    {
+      key: 'scope',
+      type: 'paragraph',
+      label: {en: 'Scope'},
+      required: true,
+      instructions: {en: 'Say what is in scope.'},
+    },
+    {
+      key: 'appendix',
+      type: 'paragraph',
+      label: {en: 'Appendix'},
+      required: false,
+    },
+  ],
+  checks: [],
+};
+
+function record(overrides: Partial<TemplateRecord> = {}): TemplateRecord {
+  return {
+    templateId: 'controlled-policy',
+    version: '1.0.0',
+    scope: 'bucket',
+    bucket: 'acme',
+    status: 'published',
+    label: MANIFEST.label,
+    manifest: MANIFEST,
+    manifestHash: 'hash',
+    schemaVersion: 1,
+    createdBy: 'ops',
+    createdAt: '2026-12-06T10:00:00.000Z',
+    publishedAt: '2026-12-06T10:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function bucketScope(bucket = 'acme') {
+  return {
+    actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+    admin: false,
+    bucket,
+    prefix: '',
+    role: 'owner' as const,
+    service: false,
+    wildcard: false,
+  };
+}
+
+function claims(
+  role: 'viewer' | 'commenter' | 'editor' | 'reviewer' | 'owner' = 'owner',
+) {
+  return {
+    actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+    bucket: 'acme',
+    prefix: '',
+    role,
+  };
+}
+
+const HOCUSPOCUS = {} as Hocuspocus;
+
+const PROJECTION: RequirementsProjection = {
+  status: 'ready',
+  manifestDigest: 'a'.repeat(64),
+  template: {id: 'controlled-policy', version: '1.0.0', label: MANIFEST.label},
+  summary: {
+    requiredTotal: 2,
+    requiredMet: 2,
+    requiredApproved: 0,
+    blockingComments: 0,
+    submissionMet: true,
+  },
+  blocks: [
+    {
+      blockId: 'block-purpose',
+      key: 'purpose',
+      label: {en: 'Purpose'},
+      blockType: 'heading',
+      required: true,
+      present: true,
+      status: 'draft',
+      instructions: {en: 'State why this policy exists.'},
+      digest: 'b'.repeat(64),
+      stale: false,
+      tracked: true,
+      submissionMet: true,
+      latestSignoff: null,
+      allowedActions: ['open'],
+    },
+  ],
+  checks: [
+    {
+      id: 'purpose_present',
+      kind: 'block_present',
+      blockId: 'block-purpose',
+      status: 'pass',
+      message: 'The purpose is present.',
+      severity: 'blocking',
+    },
+  ],
+  comments: [],
+  latestSignoff: null,
+  latestStatusEvent: null,
+  allowedActions: ['submit'],
+  canManageBlockingComments: true,
+};
+
+type TestServer = {baseUrl: string; server: Server};
+
+async function startServer(): Promise<TestServer> {
+  const app = express();
+  app.use(express.json());
+  mountTemplateRoutes(app, HOCUSPOCUS);
+  app.use(
+    (
+      error: unknown,
+      _req: Request,
+      res: Response,
+      _next: NextFunction,
+    ) => {
+      if (error instanceof HttpError) {
+        res.status(error.status).json({
+          error: error.message,
+          ...(error.code === undefined ? {} : {code: error.code}),
+        });
+        return;
+      }
+      res.status(500).json({error: 'Internal server error'});
+    },
+  );
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', resolve);
+    server.once('error', reject);
+  });
+  const address = server.address();
+  if (address === null || typeof address === 'string') {
+    throw new Error('Test server did not bind to a TCP port');
+  }
+  return {baseUrl: `http://127.0.0.1:${address.port}`, server};
+}
+
+async function get(path: string) {
+  return fetch(`${testServer.baseUrl}${path}`);
+}
+
+async function post(path: string, body?: unknown) {
+  return fetch(`${testServer.baseUrl}${path}`, {
+    method: 'POST',
+    headers: {'content-type': 'application/json'},
+    body: JSON.stringify(body ?? {}),
+  });
+}
+
+let testServer: TestServer;
+
+beforeAll(async () => {
+  testServer = await startServer();
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve, reject) => {
+    testServer.server.close((error) => (error ? reject(error) : resolve()));
+  });
+});
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocks.resolveScopeAccess.mockResolvedValue(bucketScope());
+  mocks.requireDocumentAccess.mockResolvedValue(claims());
+});
+
+describe('GET /api/templates', () => {
+  it('lists summaries for the caller bucket and deployment templates', async () => {
+    mocks.listTemplates.mockResolvedValueOnce([
+      record(),
+      record({bucket: null, scope: 'deployment', templateId: 'shared-policy'}),
+    ]);
+
+    const response = await get('/api/templates');
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      templates: [
+        {
+          id: 'controlled-policy',
+          version: '1.0.0',
+          scope: 'bucket',
+          label: MANIFEST.label,
+          requiredCount: 2,
+          optionalCount: 1,
+        },
+        {
+          id: 'shared-policy',
+          version: '1.0.0',
+          scope: 'deployment',
+          label: MANIFEST.label,
+          requiredCount: 2,
+          optionalCount: 1,
+        },
+      ],
+    });
+    expect(mocks.listTemplates).toHaveBeenCalledWith({bucket: 'acme'});
+    expect(mocks.resolveScopeAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('honours a bucket query for scope and admin callers', async () => {
+    mocks.resolveScopeAccess.mockResolvedValueOnce(bucketScope('beta'));
+    mocks.listTemplates.mockResolvedValueOnce([]);
+
+    const response = await get('/api/templates?bucket=beta');
+
+    expect(response.status).toBe(200);
+    expect(mocks.resolveScopeAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      'beta',
+    );
+    expect(mocks.listTemplates).toHaveBeenCalledWith({bucket: 'beta'});
+  });
+
+  it('returns 401 when the caller is unauthenticated', async () => {
+    mocks.resolveScopeAccess.mockRejectedValueOnce(
+      new HttpError(401, 'Authentication required'),
+    );
+
+    const response = await get('/api/templates');
+
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Authentication required',
+    });
+  });
+
+  it('refuses document-narrowed tokens', async () => {
+    mocks.resolveScopeAccess.mockRejectedValueOnce(
+      new AccessDeniedError('Document tokens cannot list or create documents'),
+    );
+
+    const response = await get('/api/templates');
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      code: 'AccessDenied',
+      error: 'Document tokens cannot list or create documents',
+    });
+  });
+});
+
+describe('GET /api/templates/:id/versions/:version', () => {
+  it('returns the manifest for a template in the caller bucket', async () => {
+    mocks.getTemplate.mockResolvedValueOnce(record());
+
+    const response = await get(
+      '/api/templates/controlled-policy/versions/1.0.0',
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body).toEqual({
+      templateId: 'controlled-policy',
+      version: '1.0.0',
+      scope: 'bucket',
+      label: MANIFEST.label,
+      manifest: MANIFEST,
+    });
+    expect(Object.keys(body).sort()).toEqual([
+      'label',
+      'manifest',
+      'scope',
+      'templateId',
+      'version',
+    ]);
+    expect(mocks.getTemplate).toHaveBeenCalledWith(
+      'controlled-policy',
+      '1.0.0',
+      {bucket: 'acme'},
+    );
+  });
+
+  it('returns a deployment template to any bucket', async () => {
+    mocks.getTemplate.mockResolvedValueOnce(
+      record({bucket: null, scope: 'deployment'}),
+    );
+
+    const response = await get(
+      '/api/templates/controlled-policy/versions/1.0.0',
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      scope: 'deployment',
+      templateId: 'controlled-policy',
+    });
+  });
+
+  it('returns 404 for another bucket template without leaking it', async () => {
+    mocks.getTemplate.mockResolvedValueOnce(null);
+
+    const response = await get(
+      '/api/templates/controlled-policy/versions/1.0.0',
+    );
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toEqual({
+      code: 'TemplateNotFound',
+      error: 'Template not found',
+    });
+    expect(mocks.getTemplate).toHaveBeenCalledWith(
+      'controlled-policy',
+      '1.0.0',
+      {bucket: 'acme'},
+    );
+  });
+
+  it('returns 401 when the caller is unauthenticated', async () => {
+    mocks.resolveScopeAccess.mockRejectedValueOnce(
+      new HttpError(401, 'Authentication required'),
+    );
+
+    const response = await get(
+      '/api/templates/controlled-policy/versions/1.0.0',
+    );
+
+    expect(response.status).toBe(401);
+    expect(mocks.getTemplate).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /api/documents/:id/requirements', () => {
+  it('returns the projection for an accessible document', async () => {
+    mocks.getRequirements.mockResolvedValueOnce(PROJECTION);
+
+    const response = await get(
+      '/api/documents/11111111-1111-4111-8111-111111111111/requirements',
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual(PROJECTION);
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'read',
+    );
+    expect(mocks.getRequirements).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      hocuspocus: HOCUSPOCUS,
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      capabilities: {write: true, review: true},
+    });
+  });
+
+  it('projects read-only capabilities for a viewer', async () => {
+    mocks.requireDocumentAccess.mockResolvedValueOnce(claims('viewer'));
+    mocks.getRequirements.mockResolvedValueOnce({
+      ...PROJECTION,
+      allowedActions: [],
+      canManageBlockingComments: false,
+    });
+
+    const response = await get(
+      '/api/documents/11111111-1111-4111-8111-111111111111/requirements',
+    );
+
+    expect(response.status).toBe(200);
+    expect(mocks.getRequirements).toHaveBeenCalledWith(
+      expect.objectContaining({
+        capabilities: {write: false, review: false},
+      }),
+    );
+  });
+
+  it('returns 404 when the document is outside the caller scope', async () => {
+    mocks.requireDocumentAccess.mockRejectedValueOnce(new NoSuchKeyError());
+
+    const response = await get(
+      '/api/documents/11111111-1111-4111-8111-111111111111/requirements',
+    );
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toEqual({
+      code: 'NoSuchKey',
+      error: 'Document not found',
+    });
+    expect(mocks.getRequirements).not.toHaveBeenCalled();
+  });
+
+  it('returns 401 when the caller is unauthenticated', async () => {
+    mocks.requireDocumentAccess.mockRejectedValueOnce(
+      new HttpError(401, 'Authentication required'),
+    );
+
+    const response = await get(
+      '/api/documents/11111111-1111-4111-8111-111111111111/requirements',
+    );
+
+    expect(response.status).toBe(401);
+    expect(mocks.getRequirements).not.toHaveBeenCalled();
+  });
+
+  it('projects review without write for a reviewer', async () => {
+    mocks.requireDocumentAccess.mockResolvedValueOnce(claims('reviewer'));
+    mocks.getRequirements.mockResolvedValueOnce(PROJECTION);
+
+    const response = await get(
+      '/api/documents/11111111-1111-4111-8111-111111111111/requirements',
+    );
+
+    expect(response.status).toBe(200);
+    expect(mocks.getRequirements).toHaveBeenCalledWith(
+      expect.objectContaining({
+        capabilities: {write: false, review: true},
+      }),
+    );
+  });
+});
+
+const DOC = '/api/documents/11111111-1111-4111-8111-111111111111';
+
+const SIGNOFF = {
+  id: 'signoff-1',
+  documentId: '11111111-1111-4111-8111-111111111111',
+  blockId: 'block-purpose',
+  stage: 'approval',
+  decision: 'approved' as const,
+  reviewerId: 'u1',
+  reviewerName: 'Ada',
+  contentDigest: 'b'.repeat(64),
+  templateVersion: '1.0.0',
+  reason: null,
+  createdAt: '2026-12-06T10:00:00.000Z',
+};
+
+const EVENT = {
+  id: 'event-1',
+  documentId: '11111111-1111-4111-8111-111111111111',
+  event: 'submit' as const,
+  actorId: 'u1',
+  actorName: 'Ada',
+  reason: null,
+  manifestDigest: 'a'.repeat(64),
+  snapshot: null,
+  createdAt: '2026-12-06T10:00:00.000Z',
+};
+
+const THREAD = {
+  id: 'thread-1',
+  documentId: '11111111-1111-4111-8111-111111111111',
+  quote: 'Needs a citation',
+  body: 'Please cite this',
+  author: {color: '#2563eb', id: 'u1', name: 'Ada'},
+  anchor: {kind: 'text' as const},
+  blockId: 'block-purpose',
+  blocking: true,
+  blockingMarkedBy: 'u1',
+  blockingMarkedAt: '2026-12-06T10:00:00.000Z',
+  resolved: false,
+  createdAt: '2026-12-06T10:00:00.000Z',
+  updatedAt: '2026-12-06T10:00:00.000Z',
+  replies: [],
+};
+
+describe('POST /api/documents/:id/comments/:threadId/blocking', () => {
+  it('marks a thread blocking with review access', async () => {
+    mocks.setCommentBlocking.mockResolvedValueOnce(THREAD);
+
+    const response = await post(`${DOC}/comments/thread-1/blocking`, {
+      blocking: true,
+      reason: 'Needs a citation',
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({thread: THREAD});
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'review',
+    );
+    expect(mocks.setCommentBlocking).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      threadId: 'thread-1',
+      blocking: true,
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      reason: 'Needs a citation',
+    });
+  });
+
+  it('clears blocking with review access', async () => {
+    mocks.setCommentBlocking.mockResolvedValueOnce({
+      ...THREAD,
+      blocking: false,
+    });
+
+    const response = await post(`${DOC}/comments/thread-1/blocking`, {
+      blocking: false,
+    });
+
+    expect(response.status).toBe(200);
+    expect(mocks.setCommentBlocking).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      threadId: 'thread-1',
+      blocking: false,
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      reason: undefined,
+    });
+  });
+
+  it('lets the document author mark blocking without a self-approval gate', async () => {
+    const author = {color: '#2563eb', id: 'user-author', name: 'Ada'};
+    mocks.requireDocumentAccess.mockResolvedValueOnce({
+      actor: author,
+      bucket: 'acme',
+      prefix: '',
+      role: 'owner',
+    });
+    mocks.setCommentBlocking.mockResolvedValueOnce({
+      ...THREAD,
+      blockingMarkedBy: author.id,
+    });
+
+    const response = await post(`${DOC}/comments/thread-1/blocking`, {
+      blocking: true,
+      reason: 'Author spotted a regression',
+    });
+
+    expect(response.status).toBe(200);
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'review',
+    );
+    expect(mocks.setCommentBlocking).toHaveBeenCalledWith(
+      expect.objectContaining({actor: author, blocking: true}),
+    );
+  });
+
+  it('rejects callers without review access', async () => {
+    mocks.requireDocumentAccess.mockRejectedValueOnce(
+      new HttpError(403, 'Review access required', 'AccessDenied'),
+    );
+
+    const response = await post(`${DOC}/comments/thread-1/blocking`, {
+      blocking: true,
+    });
+
+    expect(response.status).toBe(403);
+    expect(mocks.setCommentBlocking).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-boolean blocking value with 422', async () => {
+    const response = await post(`${DOC}/comments/thread-1/blocking`, {
+      blocking: 'yes',
+    });
+
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'InvalidBlocking',
+    });
+    expect(mocks.setCommentBlocking).not.toHaveBeenCalled();
+  });
+
+  it('rejects a malformed thread id with 400', async () => {
+    const response = await post(
+      `${DOC}/comments/not%20a%20thread/blocking`,
+      {blocking: true},
+    );
+
+    expect(response.status).toBe(400);
+    expect(mocks.setCommentBlocking).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 for a thread outside the document scope', async () => {
+    mocks.setCommentBlocking.mockResolvedValueOnce(null);
+
+    const response = await post(`${DOC}/comments/thread-1/blocking`, {
+      blocking: true,
+    });
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'Comment thread not found',
+    });
+  });
+});
+
+describe('POST review routes', () => {
+  it('records a block decision for a reviewer', async () => {
+    mocks.recordBlockDecision.mockResolvedValueOnce(SIGNOFF);
+
+    const response = await post(`${DOC}/blocks/block-purpose/approval`, {
+      decision: 'approved',
+      expectedDigest: 'b'.repeat(64),
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual(SIGNOFF);
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'review',
+    );
+    expect(mocks.recordBlockDecision).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      blockId: 'block-purpose',
+      decision: 'approved',
+      expectedDigest: 'b'.repeat(64),
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      reason: undefined,
+    });
+  });
+
+  it('requires review for approval even when the body forges a role', async () => {
+    mocks.recordBlockDecision.mockResolvedValueOnce(SIGNOFF);
+
+    const response = await post(`${DOC}/blocks/block-purpose/approval`, {
+      decision: 'approved',
+      expectedDigest: 'b'.repeat(64),
+      role: 'reviewer',
+    });
+
+    expect(response.status).toBe(200);
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'review',
+    );
+  });
+
+  it('rejects an invalid block decision with 422', async () => {
+    const response = await post(`${DOC}/blocks/block-purpose/approval`, {
+      decision: 'looks-good',
+      expectedDigest: 'b'.repeat(64),
+      role: 'reviewer',
+    });
+
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'InvalidDecision',
+    });
+    expect(mocks.recordBlockDecision).not.toHaveBeenCalled();
+  });
+
+  it('submits with write, not review, even when the body forges a role', async () => {
+    mocks.submitDocument.mockResolvedValueOnce(EVENT);
+
+    const response = await post(`${DOC}/submit`, {
+      expectedManifestDigest: 'a'.repeat(64),
+      role: 'reviewer',
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual(EVENT);
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'write',
+    );
+    expect(mocks.submitDocument).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      expectedManifestDigest: 'a'.repeat(64),
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+    });
+  });
+
+  it('accepts with review and passes the reason', async () => {
+    mocks.acceptDocument.mockResolvedValueOnce({
+      ...EVENT,
+      event: 'accept',
+      reason: 'Looks good',
+    });
+
+    const response = await post(`${DOC}/accept`, {
+      expectedManifestDigest: 'a'.repeat(64),
+      reason: 'Looks good',
+    });
+
+    expect(response.status).toBe(200);
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'review',
+    );
+    expect(mocks.acceptDocument).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      expectedManifestDigest: 'a'.repeat(64),
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      reason: 'Looks good',
+    });
+  });
+
+  it('returns with review', async () => {
+    mocks.returnDocument.mockResolvedValueOnce({
+      ...EVENT,
+      event: 'return',
+      reason: 'Needs work',
+    });
+
+    const response = await post(`${DOC}/return`, {
+      expectedManifestDigest: 'a'.repeat(64),
+      reason: 'Needs work',
+    });
+
+    expect(response.status).toBe(200);
+    expect(mocks.returnDocument).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      expectedManifestDigest: 'a'.repeat(64),
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      reason: 'Needs work',
+    });
+  });
+
+  it('reopens with review', async () => {
+    mocks.reopenDocument.mockResolvedValueOnce({
+      ...EVENT,
+      event: 'reopen',
+      reason: 'New evidence',
+    });
+
+    const response = await post(`${DOC}/reopen`, {reason: 'New evidence'});
+
+    expect(response.status).toBe(200);
+    expect(mocks.reopenDocument).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      reason: 'New evidence',
+    });
+  });
+
+  it('restores a deleted block with write access and the original id', async () => {
+    mocks.restoreDocumentBlock.mockResolvedValueOnce({
+      blockId: 'block-purpose',
+    });
+
+    const response = await post(`${DOC}/blocks/block-purpose/restore`);
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({blockId: 'block-purpose'});
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'write',
+    );
+    expect(mocks.restoreDocumentBlock).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      blockId: 'block-purpose',
+      hocuspocus: HOCUSPOCUS,
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+    });
+  });
+
+  it('maps an untracked restore to 404 and an already-present restore to 409', async () => {
+    mocks.restoreDocumentBlock.mockRejectedValueOnce(
+      new HttpError(404, 'Block is not tracked by this document', 'BlockNotFound'),
+    );
+    const missing = await post(`${DOC}/blocks/missing/restore`);
+    expect(missing.status).toBe(404);
+    await expect(missing.json()).resolves.toMatchObject({code: 'BlockNotFound'});
+
+    mocks.restoreDocumentBlock.mockRejectedValueOnce(
+      new HttpError(409, 'Block is already present', 'BlockAlreadyPresent'),
+    );
+    const present = await post(`${DOC}/blocks/block-purpose/restore`);
+    expect(present.status).toBe(409);
+    await expect(present.json()).resolves.toMatchObject({
+      code: 'BlockAlreadyPresent',
+    });
+  });
+
+  it('maps a stale digest to 409 BlockChanged', async () => {
+    mocks.recordBlockDecision.mockRejectedValueOnce(
+      new HttpError(409, 'Block content changed', 'BlockChanged'),
+    );
+
+    const response = await post(`${DOC}/blocks/block-purpose/approval`, {
+      decision: 'approved',
+      expectedDigest: 'c'.repeat(64),
+    });
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      code: 'BlockChanged',
+      error: 'Block content changed',
+    });
+  });
+
+  it('maps self-approval to 403 SelfApproval', async () => {
+    mocks.acceptDocument.mockRejectedValueOnce(
+      new HttpError(403, 'Authors cannot review their own document', 'SelfApproval'),
+    );
+
+    const response = await post(`${DOC}/accept`, {
+      expectedManifestDigest: 'a'.repeat(64),
+    });
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      code: 'SelfApproval',
+      error: 'Authors cannot review their own document',
+    });
+  });
+});

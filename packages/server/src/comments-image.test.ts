@@ -146,6 +146,7 @@ describe('comment anchor DB mapping', () => {
         ASSET_ID,
         0.25,
         0.75,
+        null,
       ],
     );
     expect(thread.anchor).toEqual({
@@ -182,6 +183,7 @@ describe('comment anchor DB mapping', () => {
         'Ada Lovelace',
         null,
         'text',
+        null,
         null,
         null,
         null,

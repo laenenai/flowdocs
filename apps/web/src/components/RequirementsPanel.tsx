@@ -1,0 +1,949 @@
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type MouseEvent,
+} from 'react';
+import {
+  acceptDocument,
+  approveBlock,
+  getErrorMessage,
+  getRequirements,
+  reopenDocument,
+  restoreBlock,
+  returnDocument,
+  setCommentBlocking,
+  submitDocument,
+  type RequirementsProjection,
+} from '../api';
+import {
+  approvalProgress,
+  blockOpenHref,
+  blockStatusLabel,
+  blockStatusTone,
+  checkStatusLabel,
+  checkStatusTone,
+  commentBlockingControl,
+  describeReviewError,
+  formatDigest,
+  hasAction,
+  primaryAction,
+  requirementBlockInstructions,
+  requirementBlockLabel,
+  requirementStatusHint,
+  requirementStatusLabel,
+  requirementStatusTone,
+  reviewActionLabel,
+  reviewTimestampLabel,
+  submissionProgress,
+  templateLabel,
+  visibleDocumentActions,
+  type RequirementAction,
+  type RequirementBlock,
+  type RequirementComment,
+} from '../templates';
+
+type RequirementsPanelProps = {
+  documentId: string;
+  locale?: string;
+};
+
+type ReasonRequest =
+  | {kind: 'return'}
+  | {kind: 'reopen'}
+  | {kind: 'request_changes'; blockId: string; label: string};
+
+const BUSY_LABELS: Partial<Record<RequirementAction, string>> = {
+  submit: 'Submitting…',
+  accept: 'Accepting…',
+  return: 'Returning…',
+  reopen: 'Reopening…',
+};
+
+function pillClass(tone: string): string {
+  return `requirements-pill requirements-pill-${tone}`;
+}
+
+export function RequirementsPanel({
+  documentId,
+  locale = 'en',
+}: RequirementsPanelProps) {
+  const [projection, setProjection] = useState<RequirementsProjection | null>(
+    null,
+  );
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [reasonRequest, setReasonRequest] = useState<ReasonRequest | null>(null);
+  const [reasonDraft, setReasonDraft] = useState('');
+  const [reasonError, setReasonError] = useState<string | null>(null);
+
+  const alive = useRef(true);
+  const actionTrigger = useRef<HTMLElement | null>(null);
+  const reasonRef = useRef<HTMLTextAreaElement>(null);
+  const reasonId = useId();
+  const statusHintId = useId();
+
+  useEffect(() => {
+    alive.current = true;
+    setProjection(null);
+    setLoadError(null);
+    setActionError(null);
+    setNotice(null);
+    setBusy(null);
+    setReasonRequest(null);
+    setReasonDraft('');
+    setReasonError(null);
+
+    let cancelled = false;
+    getRequirements(documentId)
+      .then((next) => {
+        if (!cancelled) {
+          setProjection(next);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setLoadError(getErrorMessage(error));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      alive.current = false;
+    };
+  }, [documentId]);
+
+  useEffect(() => {
+    if (reasonRequest !== null) {
+      reasonRef.current?.focus();
+    }
+  }, [reasonRequest]);
+
+  async function refreshProjection(): Promise<void> {
+    const next = await getRequirements(documentId);
+    if (alive.current) {
+      setProjection(next);
+      setLoadError(null);
+    }
+  }
+
+  async function handleRefresh() {
+    if (busy !== null) {
+      return;
+    }
+    actionTrigger.current = null;
+    setBusy('refresh');
+    setActionError(null);
+    try {
+      await refreshProjection();
+    } catch (error) {
+      if (alive.current) {
+        setActionError(
+          `Could not refresh the checklist. ${getErrorMessage(error)}`,
+        );
+      }
+    } finally {
+      if (alive.current) {
+        setBusy(null);
+      }
+    }
+  }
+
+  function retryLoad() {
+    setLoadError(null);
+    getRequirements(documentId)
+      .then((next) => {
+        if (alive.current) {
+          setProjection(next);
+        }
+      })
+      .catch((error: unknown) => {
+        if (alive.current) {
+          setLoadError(getErrorMessage(error));
+        }
+      });
+  }
+
+  async function perform(
+    key: string,
+    action: () => Promise<unknown>,
+    successMessage: string,
+  ): Promise<boolean> {
+    if (busy !== null) {
+      return false;
+    }
+
+    setBusy(key);
+    setActionError(null);
+    setNotice(null);
+
+    try {
+      await action();
+    } catch (error) {
+      if (alive.current) {
+        setActionError(describeReviewError(error));
+        setBusy(null);
+      }
+      return false;
+    }
+
+    try {
+      await refreshProjection();
+    } catch (error) {
+      if (alive.current) {
+        // The write already committed; close any reason form so the user does
+        // not accidentally repeat the action while the refresh is retried.
+        setActionError(
+          `Saved, but the checklist could not be refreshed. ${getErrorMessage(
+            error,
+          )}`,
+        );
+        setBusy(null);
+      }
+      return true;
+    }
+
+    if (alive.current) {
+      setBusy(null);
+      setNotice(successMessage);
+      const trigger = actionTrigger.current;
+      if (trigger !== null && trigger.isConnected) {
+        trigger.focus();
+      }
+    }
+    return true;
+  }
+
+  function closeReasonForm() {
+    if (busy !== null) {
+      return;
+    }
+    setReasonRequest(null);
+    setReasonDraft('');
+    setReasonError(null);
+  }
+
+  function openReasonForm(request: ReasonRequest) {
+    if (busy !== null) {
+      return;
+    }
+    setReasonDraft('');
+    setReasonError(null);
+    setReasonRequest(request);
+  }
+
+  function handleDocumentAction(action: RequirementAction) {
+    if (projection === null) {
+      return;
+    }
+
+    if (action === 'submit') {
+      void perform(
+        'submit',
+        () => submitDocument(documentId, projection.manifestDigest),
+        'Submitted for review.',
+      );
+      return;
+    }
+    if (action === 'accept') {
+      const confirmed = window.confirm(
+        'Accept this document? It is pinned to the current content; later edits need a fresh review.',
+      );
+      if (confirmed) {
+        void perform(
+          'accept',
+          () =>
+            acceptDocument(documentId, projection.manifestDigest),
+          'Document accepted.',
+        );
+      }
+      return;
+    }
+    if (action === 'return') {
+      openReasonForm({kind: 'return'});
+      return;
+    }
+    if (action === 'reopen') {
+      openReasonForm({kind: 'reopen'});
+    }
+  }
+
+  async function submitReasonForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (reasonRequest === null || projection === null) {
+      return;
+    }
+
+    const reason = reasonDraft.trim();
+    if (reason === '') {
+      setReasonError('A reason is required.');
+      reasonRef.current?.focus();
+      return;
+    }
+    setReasonError(null);
+
+    if (reasonRequest.kind === 'return') {
+      const confirmed = window.confirm(
+        'Return this document for changes? The author must address your reason and submit it again.',
+      );
+      if (!confirmed) {
+        return;
+      }
+      const saved = await perform(
+        'return',
+        () => returnDocument(documentId, projection.manifestDigest, reason),
+        'Returned for changes.',
+      );
+      if (saved) {
+        closeReasonForm();
+      }
+      return;
+    }
+
+    if (reasonRequest.kind === 'reopen') {
+      const confirmed = window.confirm(
+        'Reopen this accepted document? It will leave the accepted state and need a fresh review.',
+      );
+      if (!confirmed) {
+        return;
+      }
+      const saved = await perform(
+        'reopen',
+        () => reopenDocument(documentId, reason),
+        'Document reopened.',
+      );
+      if (saved) {
+        closeReasonForm();
+      }
+      return;
+    }
+
+    const block = projection.blocks.find(
+      (candidate) => candidate.blockId === reasonRequest.blockId,
+    );
+    if (block === undefined) {
+      setReasonError(
+        'That block is no longer in the checklist. Refresh and try again.',
+      );
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Request changes on “${requirementBlockLabel(
+        block,
+        locale,
+      )}”? The author will see your reason.`,
+    );
+    if (!confirmed) {
+      return;
+    }
+    const saved = await perform(
+      `block:${block.blockId}:request_changes`,
+      () =>
+        approveBlock(
+          documentId,
+          block.blockId,
+          block.digest,
+          'changes_requested',
+          reason,
+        ),
+      'Changes requested for that block.',
+    );
+    if (saved) {
+      closeReasonForm();
+    }
+  }
+
+  function handleApproveBlock(block: RequirementBlock) {
+    void perform(
+      `block:${block.blockId}:approve`,
+      () =>
+        approveBlock(
+          documentId,
+          block.blockId,
+          block.digest,
+          'approved',
+        ),
+      `Approved “${requirementBlockLabel(block, locale)}”.`,
+    );
+  }
+
+  function handleRestoreBlock(block: RequirementBlock) {
+    void perform(
+      `block:${block.blockId}:restore`,
+      () => restoreBlock(documentId, block.blockId),
+      `Restored “${requirementBlockLabel(block, locale)}”.`,
+    );
+  }
+
+  function handleCommentBlocking(
+    comment: RequirementComment,
+    blocking: boolean,
+  ) {
+    if (
+      blocking &&
+      !window.confirm(
+        'Mark this comment as blocking? If the document is accepted, marking a blocker reopens it.',
+      )
+    ) {
+      return;
+    }
+
+    void perform(
+      `comment:${comment.threadId}`,
+      () => setCommentBlocking(documentId, comment.threadId, blocking),
+      blocking
+        ? 'Marked the comment as blocking.'
+        : 'Cleared the comment blocker.',
+    );
+  }
+
+  function handleOpenBlock(
+    event: MouseEvent<HTMLAnchorElement>,
+    blockId: string,
+  ) {
+    const target =
+      Array.from(
+        window.document.querySelectorAll<HTMLElement>('[data-block-id]'),
+      ).find((element) => element.dataset.blockId === blockId) ?? null;
+    if (target === null) {
+      return;
+    }
+    event.preventDefault();
+    target.scrollIntoView({block: 'center'});
+    target.setAttribute('tabindex', '-1');
+    target.focus({preventScroll: true});
+    window.history.replaceState(null, '', blockOpenHref(blockId));
+  }
+
+  if (projection === null) {
+    if (loadError === null) {
+      return null;
+    }
+    return (
+      <aside className="requirements-panel" aria-label="Document requirements">
+        <header className="requirements-header">
+          <div>
+            <h2>Requirements</h2>
+            <p className="muted small-text">Could not load the checklist.</p>
+          </div>
+        </header>
+        <div className="banner banner-error" role="alert">
+          <span>{loadError}</span>
+        </div>
+        <button
+          type="button"
+          className="button button-small"
+          onClick={retryLoad}
+          disabled={busy !== null}
+        >
+          Try again
+        </button>
+      </aside>
+    );
+  }
+
+  const template = projection.template;
+  if (template === null) {
+    return null;
+  }
+
+  const actions = visibleDocumentActions(projection.allowedActions);
+  const primary = primaryAction(projection.allowedActions);
+  const submission = submissionProgress(projection.summary);
+  const approval = approvalProgress(projection.summary);
+  const openComments = projection.comments.filter(
+    (comment) => !comment.resolved,
+  );
+  const blockLabels = new Map(
+    projection.blocks.map((block) => [
+      block.blockId,
+      requirementBlockLabel(block, locale),
+    ]),
+  );
+  const statusTone = requirementStatusTone(projection.status);
+
+  return (
+    <aside
+      className="requirements-panel"
+      aria-label="Document requirements"
+      aria-busy={busy !== null}
+    >
+      <header className="requirements-header">
+        <div className="requirements-title">
+          <h2>Requirements</h2>
+          <p className="muted small-text">
+            {templateLabel(template, locale)} · v{template.version}
+          </p>
+        </div>
+        <button
+          type="button"
+          className="button button-small button-quiet"
+          onClick={() => void handleRefresh()}
+          disabled={busy !== null}
+        >
+          {busy === 'refresh' ? 'Refreshing…' : 'Refresh'}
+        </button>
+      </header>
+
+      {actionError !== null ? (
+        <div className="banner banner-error requirements-banner" role="alert">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            className="banner-dismiss"
+            onClick={() => setActionError(null)}
+            aria-label="Dismiss review error"
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+
+      {notice !== null ? (
+        <p
+          className="requirements-notice"
+          role="status"
+          aria-live="polite"
+        >
+          {notice}
+        </p>
+      ) : null}
+
+      <div className={`requirements-status requirements-status-${statusTone}`}>
+        <span
+          className="requirements-status-pill"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          aria-describedby={statusHintId}
+        >
+          {requirementStatusLabel(projection.status)}
+        </span>
+        <span id={statusHintId} className="requirements-status-hint">
+          {requirementStatusHint(projection.status)}
+        </span>
+      </div>
+
+      {projection.latestStatusEvent !== null ? (
+        <p className="requirements-latest-review">
+          Last event: <strong>{projection.latestStatusEvent.event}</strong> by{' '}
+          {projection.latestStatusEvent.actorName}
+          {' '}
+          <span className="muted small-text">
+            {reviewTimestampLabel(projection.latestStatusEvent.createdAt)}
+          </span>
+          {projection.latestStatusEvent.reason !== null
+            ? ` — ${projection.latestStatusEvent.reason}`
+            : '.'}
+        </p>
+      ) : null}
+
+      <section className="requirements-section" aria-label="Submission progress">
+        <div className="requirements-section-head">
+          <h3>Progress</h3>
+          <span className="muted small-text">{submission.label}</span>
+        </div>
+        <div
+          className={`requirements-progress-bar${
+            submission.complete ? ' is-complete' : ''
+          }`}
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={submission.percent}
+          aria-label={`Submission progress: ${submission.label}`}
+        >
+          <span style={{width: `${submission.percent}%`}} />
+        </div>
+        <dl className="requirements-stats">
+          <div>
+            <dt>Approved</dt>
+            <dd>{approval.label}</dd>
+          </div>
+          <div>
+            <dt>Blocking comments</dt>
+            <dd>{projection.summary.blockingComments}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section className="requirements-section" aria-label="Required blocks">
+        <div className="requirements-section-head">
+          <h3>Blocks</h3>
+          <span className="muted small-text">
+            {projection.summary.requiredApproved} of{' '}
+            {projection.summary.requiredTotal} required approved
+          </span>
+        </div>
+        <ul className="requirements-block-list">
+          {projection.blocks.map((block) => {
+            const blockLabel = requirementBlockLabel(block, locale);
+            const instructions = requirementBlockInstructions(block, locale);
+            const canApprove = hasAction(block.allowedActions, 'approve');
+            const canRequestChanges = hasAction(
+              block.allowedActions,
+              'request_changes',
+            );
+            const canRestore = hasAction(block.allowedActions, 'restore');
+            const blockBusyPrefix = `block:${block.blockId}:`;
+            const busyHere =
+              busy !== null && busy.startsWith(blockBusyPrefix)
+                ? busy
+                : null;
+
+            return (
+              <li
+                className={`requirements-block requirements-block-${block.status}`}
+                key={block.blockId}
+              >
+                <div className="requirements-block-head">
+                  <div className="requirements-block-title">
+                    <span className="requirements-block-label">{blockLabel}</span>
+                    <span className="requirements-flag">
+                      {block.required ? 'Required' : 'Optional'}
+                    </span>
+                    {!block.tracked ? (
+                      <span className="requirements-flag">Not in template</span>
+                    ) : null}
+                  </div>
+                  <span className={pillClass(blockStatusTone(block.status))}>
+                    {blockStatusLabel(block.status)}
+                  </span>
+                </div>
+
+                {instructions !== null ? (
+                  <p className="requirements-block-instructions">
+                    {instructions}
+                  </p>
+                ) : null}
+
+                {block.status === 'stale' ? (
+                  <p className="requirements-warning">
+                    This changed since it was approved. Review the latest
+                    content before approving.
+                  </p>
+                ) : null}
+
+                {!block.present ? (
+                  <p className="requirements-warning">
+                    Missing from the document.
+                  </p>
+                ) : null}
+
+                {block.latestSignoff !== null ? (
+                  <p className="requirements-block-review">
+                    <strong>
+                      {block.latestSignoff.decision === 'approved'
+                        ? 'Approved'
+                        : 'Changes requested'}
+                    </strong>{' '}
+                    by {block.latestSignoff.reviewerName}{' '}
+                    <span className="muted small-text">
+                      {reviewTimestampLabel(block.latestSignoff.createdAt)}
+                    </span>
+                    {block.latestSignoff.reason !== null
+                      ? `: ${block.latestSignoff.reason}`
+                      : '.'}
+                  </p>
+                ) : null}
+
+                {canRestore ? (
+                  <div className="requirements-block-actions">
+                    <button
+                      type="button"
+                      className="button button-small button-primary"
+                      onClick={(event) => {
+                        actionTrigger.current = event.currentTarget;
+                        handleRestoreBlock(block);
+                      }}
+                      disabled={busy !== null}
+                      aria-label={`Restore ${blockLabel}`}
+                    >
+                      {busyHere === `${blockBusyPrefix}restore`
+                        ? 'Restoring…'
+                        : 'Restore block'}
+                    </button>
+                  </div>
+                ) : null}
+
+                <div className="requirements-block-meta">
+                  {block.present ? (
+                    <a
+                      className="requirements-link"
+                      href={blockOpenHref(block.blockId)}
+                      onClick={(event) =>
+                        handleOpenBlock(event, block.blockId)
+                      }
+                      aria-label={`Open ${blockLabel} in the document`}
+                    >
+                      Open block
+                    </a>
+                  ) : null}
+                  {block.digest !== '' ? (
+                    <span
+                      className="requirements-digest"
+                      title={block.digest}
+                    >
+                      {formatDigest(block.digest)}
+                    </span>
+                  ) : null}
+                </div>
+
+                {canApprove || canRequestChanges ? (
+                  <div className="requirements-block-actions">
+                    {canApprove ? (
+                      <button
+                        type="button"
+                        className="button button-small"
+                        onClick={(event) => {
+                          actionTrigger.current = event.currentTarget;
+                          handleApproveBlock(block);
+                        }}
+                        disabled={busy !== null}
+                        aria-label={`Approve ${blockLabel}`}
+                      >
+                        {busyHere === `${blockBusyPrefix}approve`
+                          ? 'Approving…'
+                          : 'Approve'}
+                      </button>
+                    ) : null}
+                    {canRequestChanges ? (
+                      <button
+                        type="button"
+                        className="button button-small button-danger-quiet"
+                        onClick={(event) => {
+                          actionTrigger.current = event.currentTarget;
+                          openReasonForm({
+                            kind: 'request_changes',
+                            blockId: block.blockId,
+                            label: blockLabel,
+                          });
+                        }}
+                        disabled={busy !== null}
+                        aria-label={`Request changes on ${blockLabel}`}
+                      >
+                        {busyHere === `${blockBusyPrefix}request_changes`
+                          ? 'Requesting…'
+                          : 'Request changes'}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
+      {projection.checks.length > 0 ? (
+        <section className="requirements-section" aria-label="Template checks">
+          <div className="requirements-section-head">
+            <h3>Checks</h3>
+          </div>
+          <ul className="requirements-check-list">
+            {projection.checks.map((check) => (
+              <li
+                className="requirements-check"
+                key={check.id}
+              >
+                <div className="requirements-check-head">
+                  <span className={pillClass(checkStatusTone(check.status))}>
+                    {checkStatusLabel(check.status)}
+                  </span>
+                  <span className="requirements-flag">
+                    {check.severity === 'blocking' ? 'Blocking' : 'Advisory'}
+                  </span>
+                </div>
+                <p className="requirements-check-message">{check.message}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      <section className="requirements-section" aria-label="Open comments">
+        <div className="requirements-section-head">
+          <h3>Open comments</h3>
+          <span className="muted small-text">
+            {projection.summary.blockingComments} blocking
+          </span>
+        </div>
+        {openComments.length === 0 ? (
+          <p className="muted small-text">No open comments.</p>
+        ) : (
+          <ul className="requirements-comment-list">
+            {openComments.map((comment) => {
+              const busyHere =
+                busy === `comment:${comment.threadId}`;
+              const quote =
+                comment.quote !== undefined && comment.quote.trim() !== ''
+                  ? comment.quote
+                  : `Comment ${comment.threadId}`;
+              const control = commentBlockingControl(projection, comment);
+              const commentBlockLabel =
+                comment.blockId === null
+                  ? 'referenced block'
+                  : (blockLabels.get(comment.blockId) ?? 'referenced block');
+              return (
+                <li
+                  className={`requirements-comment${
+                    comment.blocking ? ' is-blocking' : ''
+                  }`}
+                  key={comment.threadId}
+                >
+                  <div className="requirements-comment-head">
+                    <span
+                      className={pillClass(
+                        comment.blocking ? 'danger' : 'neutral',
+                      )}
+                    >
+                      {comment.blocking ? 'Blocking' : 'Not blocking'}
+                    </span>
+                    {comment.blockId !== null ? (
+                      <a
+                        className="requirements-link"
+                        href={blockOpenHref(comment.blockId)}
+                        onClick={(event) =>
+                          handleOpenBlock(event, comment.blockId ?? '')
+                        }
+                        aria-label={`Open ${commentBlockLabel} in the document`}
+                      >
+                        Open block
+                      </a>
+                    ) : null}
+                  </div>
+                  <blockquote className="requirements-quote">
+                    {quote}
+                  </blockquote>
+                  {control !== null ? (
+                    <button
+                      type="button"
+                      className="button button-small button-quiet"
+                      onClick={() =>
+                        handleCommentBlocking(comment, control === 'mark')
+                      }
+                      disabled={busy !== null}
+                      aria-label={`${
+                        control === 'clear'
+                          ? 'Clear blocking on'
+                          : 'Mark blocking on'
+                      } ${quote}`}
+                    >
+                      {busyHere
+                        ? 'Updating…'
+                        : control === 'clear'
+                          ? 'Clear blocking'
+                          : 'Mark blocking'}
+                    </button>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section
+        className="requirements-section requirements-actions-section"
+        aria-label="Review actions"
+      >
+        <div className="requirements-section-head">
+          <h3>Review actions</h3>
+        </div>
+        {actions.length === 0 ? (
+          <p className="muted small-text">
+            No document actions are available to you.
+          </p>
+        ) : (
+          <div className="requirements-actions">
+            {actions.map((action) => (
+              <button
+                type="button"
+                key={action}
+                className={`button button-small${
+                  action === primary ? ' button-primary' : ''
+                }`}
+                onClick={(event) => {
+                  actionTrigger.current = event.currentTarget;
+                  handleDocumentAction(action);
+                }}
+                disabled={busy !== null}
+              >
+                {busy === action
+                  ? (BUSY_LABELS[action] ?? 'Working…')
+                  : reviewActionLabel(action)}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {reasonRequest !== null ? (
+          <form className="requirements-reason" onSubmit={submitReasonForm}>
+            <label htmlFor={reasonId}>
+              {reasonRequest.kind === 'return'
+                ? 'Reason for returning'
+                : reasonRequest.kind === 'reopen'
+                  ? 'Reason for reopening'
+                  : `Reason for requesting changes on “${reasonRequest.label}”`}
+            </label>
+            <textarea
+              id={reasonId}
+              ref={reasonRef}
+              value={reasonDraft}
+              onChange={(event) => setReasonDraft(event.target.value)}
+              rows={3}
+              required
+              aria-describedby={`${reasonId}-hint`}
+              aria-invalid={reasonError !== null}
+            />
+            <p id={`${reasonId}-hint`} className="muted small-text">
+              A reason is required. It is recorded with the review action.
+            </p>
+            {reasonError !== null ? (
+              <p className="requirements-warning" role="alert">
+                {reasonError}
+              </p>
+            ) : null}
+            <div className="requirements-actions">
+              <button
+                type="submit"
+                className="button button-small button-primary"
+                disabled={busy !== null || reasonDraft.trim() === ''}
+              >
+                {busy !== null
+                  ? 'Working…'
+                  : reasonRequest.kind === 'return'
+                    ? 'Return for changes'
+                    : reasonRequest.kind === 'reopen'
+                      ? 'Reopen document'
+                      : 'Request changes'}
+              </button>
+              <button
+                type="button"
+                className="button button-small button-quiet"
+                onClick={closeReasonForm}
+                disabled={busy !== null}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        ) : null}
+      </section>
+
+      <footer className="requirements-footer">
+        <span title={projection.manifestDigest}>
+          Manifest {formatDigest(projection.manifestDigest)}
+        </span>
+        <span className="muted small-text">
+          {template.id}@{template.version}
+        </span>
+      </footer>
+    </aside>
+  );
+}

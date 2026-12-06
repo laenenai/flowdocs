@@ -127,10 +127,11 @@ describe('cleanup paths stay unfiltered', () => {
   it('keeps the bucket-delete emptiness check unfiltered', async () => {
     mocks.query
       .mockResolvedValueOnce({rows: [{ '?column?': 1 }], rowCount: 1})
+      .mockResolvedValueOnce({rows: [], rowCount: 0})
       .mockResolvedValueOnce({rows: [], rowCount: 1});
     const {deleteBucket} = await import('../buckets-db.js');
     await deleteBucket('acme');
-    const deleteSql = String(mocks.query.mock.calls[1]![0]);
+    const deleteSql = String(mocks.query.mock.calls[2]![0]);
     expect(deleteSql).toContain('NOT EXISTS');
     expect(deleteSql).not.toContain(FLOWDOC_STAGING_KEY_PREFIX);
   });

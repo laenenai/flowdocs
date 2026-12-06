@@ -34,6 +34,7 @@ export type CommentThread = {
   body: string;
   author: CommentAuthor;
   anchor: CommentAnchor;
+  blockId?: string | null;
   resolved: boolean;
   createdAt: string;
   updatedAt: string;
@@ -61,6 +62,8 @@ export type CreateCommentInput = {
   x?: number;
   /** Normalized vertical position in `[0,1]`. */
   y?: number;
+  /** Optional live block association, validated by the server. */
+  blockId?: string;
 };
 
 export type CreateReplyInput = {

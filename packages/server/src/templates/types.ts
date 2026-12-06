@@ -1,0 +1,342 @@
+/**
+ * Shared template domain types.
+ *
+ * Everything here is JSON-serializable so it can travel through HTTP, the
+ * publish script, and the requirements projection without translation.
+ */
+
+/** A string, or a map of the locales a template currently supports. */
+export type LocalizedText = string | {en?: string; ar?: string};
+
+export type TemplateBlockType =
+  | 'heading'
+  | 'paragraph'
+  | 'bulleted-list'
+  | 'numbered-list'
+  | 'table';
+
+export type TemplateBlock = {
+  key: string;
+  type: TemplateBlockType;
+  /** Heading level, 1-6. Only valid for `heading`. */
+  level?: number;
+  label: LocalizedText;
+  required: boolean;
+  instructions?: LocalizedText;
+  initialText?: LocalizedText;
+  /** Only valid for list blocks. */
+  initialItems?: string[];
+  /** Required for table blocks. */
+  table?: {columns: string[]};
+};
+
+export type CheckKind =
+  | 'block_present'
+  | 'block_filled'
+  | 'block_min_words'
+  | 'table_min_rows'
+  | 'table_required_cells';
+
+/** A check is blocking unless it explicitly opts into advisory. */
+export type CheckSeverity = 'blocking' | 'advisory';
+
+export type TemplateCheck = {
+  id: string;
+  kind: CheckKind;
+  /** The manifest block key the check applies to. */
+  block: string;
+  /** Required for `block_min_words` and `table_min_rows`. */
+  min?: number;
+  /** Required for `table_required_cells`. */
+  columns?: string[];
+  message: string;
+  severity?: CheckSeverity;
+};
+
+export type TemplateApproval = {
+  mode: 'single';
+  role: 'reviewer';
+};
+
+export type TemplateManifest = {
+  schema: 1;
+  id: string;
+  version: string;
+  /** Resolved to `en` by the validator when omitted. */
+  defaultLocale: string;
+  label: LocalizedText;
+  instructions?: LocalizedText;
+  approval: TemplateApproval;
+  blocks: TemplateBlock[];
+  checks: TemplateCheck[];
+};
+
+export type TemplateScope = 'bucket' | 'deployment';
+export type TemplateStatus = 'draft' | 'published' | 'deprecated';
+
+/** A row from the `templates` registry. */
+export type TemplateRecord = {
+  templateId: string;
+  version: string;
+  scope: TemplateScope;
+  bucket: string | null;
+  status: TemplateStatus;
+  label: LocalizedText;
+  manifest: TemplateManifest;
+  manifestHash: string;
+  schemaVersion: number;
+  createdBy: string | null;
+  createdAt: string;
+  publishedAt: string | null;
+};
+
+/** A `document_blocks` row: a manifest position copied into an instance. */
+export type TemplateBlockInstance = {
+  blockId: string;
+  positionKey: string;
+  blockType: TemplateBlockType;
+  ordinal: number;
+  required: boolean;
+  label: LocalizedText;
+  instructions: LocalizedText | null;
+};
+
+export type ProjectedAsset = {
+  id: string;
+  sha256: string;
+};
+
+export type ProjectedAnchor = {
+  anchorType: string;
+  ref: string;
+  label?: string;
+  display?: string;
+  pinnedVersion?: string;
+};
+
+/**
+ * One ordered inline token. The digest binds this representation rather than
+ * flattened text: a link URL, a format change on one run, or moving an image or
+ * anchor within a paragraph must stale the approval.
+ */
+export type ProjectedInline =
+  | {type: 'text'; text: string; format: string[]}
+  | {type: 'linebreak'}
+  | {type: 'tab'}
+  | {
+      type: 'link';
+      href: string;
+      title: string | null;
+      children: ProjectedInline[];
+    }
+  | {type: 'image'; assetId: string}
+  | {
+      type: 'anchor';
+      anchorType: string;
+      ref: string;
+      label: string;
+      display: string;
+    };
+
+export type ProjectedListItem = {
+  /** Nesting depth; 0 for a top-level item. */
+  depth: number;
+  /** Lexical's visual indent, which can differ from nesting depth. */
+  indent: number;
+  /** Check-list state, or null for bullet/numbered lists. */
+  checked: boolean | null;
+  inline: ProjectedInline[];
+};
+
+export type ProjectedTableCellAttrs = {
+  colSpan: number;
+  rowSpan: number;
+  header: boolean;
+};
+
+export type ProjectedTable = {
+  columns: string[];
+  rows: string[][];
+  /** Inline content of the header row, cell by cell. Always set by projection. */
+  columnInline?: ProjectedInline[][];
+  /** Inline content of each body row, cell by cell. Always set by projection. */
+  rowInline?: ProjectedInline[][][];
+  /** Structural cell attributes (spans/header) for the header row. */
+  columnCellAttrs?: ProjectedTableCellAttrs[];
+  /** Structural cell attributes (spans/header) for each body row. */
+  rowCellAttrs?: ProjectedTableCellAttrs[][];
+};
+
+/** The canonical, reviewable shape of one live document block. */
+export type BlockProjection = {
+  blockId: string;
+  type: string;
+  attrs: Record<string, unknown>;
+  text: string;
+  format: string[];
+  /** Ordered inline content for non-list, non-table blocks (always set). */
+  inline?: ProjectedInline[];
+  /** Ordered list items with depth/checked state (always set for lists). */
+  listItems?: ProjectedListItem[] | null;
+  table: ProjectedTable | null;
+  assets: ProjectedAsset[];
+  anchors: ProjectedAnchor[];
+};
+
+export type CheckStatus = 'pass' | 'fail' | 'skipped' | 'pending' | 'unknown';
+
+export type CheckResult = {
+  id: string;
+  kind: CheckKind;
+  /** The live block id the check applies to. */
+  blockId: string;
+  status: CheckStatus;
+  message: string;
+  severity: CheckSeverity;
+};
+
+export type DocumentStatus =
+  | 'draft'
+  | 'ready'
+  | 'submitted'
+  | 'accepted'
+  | 'returned'
+  | 'reopened';
+
+export type BlockStatus =
+  | 'draft'
+  | 'approved'
+  | 'changes_requested'
+  | 'stale';
+
+export type RequirementAction =
+  | 'open'
+  | 'restore'
+  | 'approve'
+  | 'request_changes'
+  | 'mark_blocking'
+  | 'submit'
+  | 'accept'
+  | 'return'
+  | 'reopen';
+
+export type RequirementBlock = {
+  blockId: string;
+  /** `null` for live blocks that are not tracked by the template. */
+  key: string | null;
+  label: LocalizedText;
+  blockType: string;
+  required: boolean;
+  present: boolean;
+  status: BlockStatus;
+  instructions: LocalizedText | null;
+  digest: string;
+  stale: boolean;
+  tracked: boolean;
+  submissionMet: boolean;
+  /** The latest decision recorded for this block, with its reviewer reason. */
+  latestSignoff: ReviewerSignoff | null;
+  allowedActions: RequirementAction[];
+};
+
+export type RequirementSummary = {
+  requiredTotal: number;
+  requiredMet: number;
+  requiredApproved: number;
+  blockingComments: number;
+  submissionMet: boolean;
+};
+
+export type RequirementComment = {
+  threadId: string;
+  blockId: string | null;
+  blocking: boolean;
+  resolved: boolean;
+  /** The quoted text the comment is anchored to, when available. */
+  quote?: string;
+};
+
+/** The reviewer-facing projection of one sign-off. */
+export type ReviewerSignoff = {
+  blockId: string;
+  decision: SignoffDecision;
+  reason: string | null;
+  reviewerName: string;
+  createdAt: string;
+};
+
+/** The reviewer-facing projection of one lifecycle event. */
+export type ReviewerStatusEvent = {
+  event: StatusEventType;
+  reason: string | null;
+  actorName: string;
+  createdAt: string;
+};
+
+export type RequirementsProjection = {
+  status: DocumentStatus;
+  manifestDigest: string;
+  /** `null` for a document that was not created from a template. */
+  template: {id: string; version: string; label: LocalizedText} | null;
+  summary: RequirementSummary;
+  blocks: RequirementBlock[];
+  checks: CheckResult[];
+  comments: RequirementComment[];
+  /** The most recent sign-off across all blocks, if any. */
+  latestSignoff: ReviewerSignoff | null;
+  /** The most recent lifecycle event, if any. */
+  latestStatusEvent: ReviewerStatusEvent | null;
+  allowedActions: RequirementAction[];
+  /**
+   * The caller may mark or clear comment blockers. This is the raw `review`
+   * capability, independent of the self-approval action hints withheld from
+   * the document author.
+   */
+  canManageBlockingComments: boolean;
+};
+
+export type SignoffDecision = 'approved' | 'changes_requested';
+
+/** A `document_block_signoffs` row. History is append-only. */
+export type Signoff = {
+  id: string;
+  documentId: string;
+  blockId: string;
+  stage: string;
+  decision: SignoffDecision;
+  reviewerId: string;
+  reviewerName: string;
+  contentDigest: string;
+  templateVersion: string;
+  reason: string | null;
+  createdAt: string;
+};
+
+export type StatusEventType = 'submit' | 'accept' | 'return' | 'reopen';
+
+/** A `document_status_events` row. */
+export type StatusEvent = {
+  id: string;
+  documentId: string;
+  event: StatusEventType;
+  actorId: string;
+  actorName: string;
+  reason: string | null;
+  manifestDigest: string;
+  snapshot: Record<string, unknown> | null;
+  createdAt: string;
+};
+
+/**
+ * A path-qualified manifest validation failure. `path` uses a JSONPath-like
+ * `$.blocks[0].key` form so callers and publish scripts can point at a field.
+ */
+export class TemplateValidationError extends Error {
+  readonly path: string;
+
+  constructor(path: string, message: string) {
+    super(path === '$' ? message : `${path}: ${message}`);
+    this.name = 'TemplateValidationError';
+    this.path = path;
+  }
+}

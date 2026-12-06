@@ -11,12 +11,13 @@ export const DOCUMENT_ROLES = [
   'viewer',
   'commenter',
   'editor',
+  'reviewer',
   'owner',
 ] as const;
 
 export type DocumentRole = (typeof DOCUMENT_ROLES)[number];
 
-export type Capability = 'read' | 'comment' | 'write' | 'owner';
+export type Capability = 'read' | 'comment' | 'write' | 'review' | 'owner';
 
 export type Actor = {
   id: string;

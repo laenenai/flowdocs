@@ -38,6 +38,7 @@ import {
   type HostAnchorPayload,
 } from 'flowdoc';
 import {AnchorPicker} from '../AnchorPicker';
+import {RequirementsPanel} from '../components/RequirementsPanel';
 import {ANCHOR_TYPE_IDS} from '../demoAnchors';
 import {DemoAnchor} from '../DemoAnchor';
 import {flowdocExportDeniedMessage} from '../flowdoc';
@@ -768,147 +769,152 @@ export function DocumentPage() {
       <main
         className={`page editor-page${sideBySide ? ' editor-page-side-by-side' : ''}`}
       >
-        <div className="document-heading">
-          <div className="title-line">
-            {editingTitle ? (
-              <input
-                className="title-input"
-                value={titleDraft}
-                onChange={(event) => setTitleDraft(event.target.value)}
-                onBlur={() => void commitTitleEdit()}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    event.currentTarget.blur();
-                  } else if (event.key === 'Escape') {
-                    event.preventDefault();
-                    cancelTitleEdit();
-                  }
-                }}
-                maxLength={200}
-                autoFocus
-                aria-label="Document title"
-              />
-            ) : (
-              <button
-                type="button"
-                className="title-button"
-                onClick={beginTitleEdit}
-                title="Click to rename"
-              >
-                {doc.title || 'Untitled document'}
-              </button>
-            )}
-            {savingTitle ? <span className="muted small-text">Saving…</span> : null}
-            <span
-              className={`connection-badge connection-${status}`}
-              aria-live="polite"
-              title={`Collaboration server: ${collabUrl}`}
-            >
-              <span className="connection-dot" aria-hidden="true" />
-              {STATUS_LABEL[status]}
-            </span>
-          </div>
+        <div className="document-workspace">
+          <div className="document-main">
+            <div className="document-heading">
+              <div className="title-line">
+                {editingTitle ? (
+                  <input
+                    className="title-input"
+                    value={titleDraft}
+                    onChange={(event) => setTitleDraft(event.target.value)}
+                    onBlur={() => void commitTitleEdit()}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        event.currentTarget.blur();
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault();
+                        cancelTitleEdit();
+                      }
+                    }}
+                    maxLength={200}
+                    autoFocus
+                    aria-label="Document title"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    className="title-button"
+                    onClick={beginTitleEdit}
+                    title="Click to rename"
+                  >
+                    {doc.title || 'Untitled document'}
+                  </button>
+                )}
+                {savingTitle ? <span className="muted small-text">Saving…</span> : null}
+                <span
+                  className={`connection-badge connection-${status}`}
+                  aria-live="polite"
+                  title={`Collaboration server: ${collabUrl}`}
+                >
+                  <span className="connection-dot" aria-hidden="true" />
+                  {STATUS_LABEL[status]}
+                </span>
+              </div>
 
-          <p className="document-address muted" title="Bucket and key">
-            {doc.address}
-          </p>
-          <p className="document-times muted">
-            Updated {formatRelativeTime(doc.updatedAt)} · Created{' '}
-            {formatDateTime(doc.createdAt)}
-          </p>
-        </div>
-
-        {editorError ? (
-          <div className="banner banner-error" role="alert">
-            <span>Editor connection error: {editorError}</span>
-            <button
-              type="button"
-              className="banner-dismiss"
-              onClick={() => setEditorError(null)}
-              aria-label="Dismiss editor error"
-            >
-              ×
-            </button>
-          </div>
-        ) : null}
-
-        {actionError ? (
-          <div className="banner banner-error" role="alert">
-            <span>{actionError}</span>
-            <button
-              type="button"
-              className="banner-dismiss"
-              onClick={() => setActionError(null)}
-              aria-label="Dismiss error"
-            >
-              ×
-            </button>
-          </div>
-        ) : null}
-
-        {notice ? (
-          <div className="banner banner-info" role="status">
-            <span>{notice}</span>
-            <button
-              type="button"
-              className="banner-dismiss"
-              onClick={() => setNotice(null)}
-              aria-label="Dismiss message"
-            >
-              ×
-            </button>
-          </div>
-        ) : null}
-
-        {sideBySide ? (
-          <section
-            className="editor-card editor-card-side-by-side"
-            aria-label="Side-by-side translation"
-          >
-            <div className="side-by-side-controls">
-              <button
-                type="button"
-                className="button button-small"
-                onClick={() => setSideBySide(false)}
-              >
-                Exit side-by-side
-              </button>
+              <p className="document-address muted" title="Bucket and key">
+                {doc.address}
+              </p>
+              <p className="document-times muted">
+                Updated {formatRelativeTime(doc.updatedAt)} · Created{' '}
+                {formatDateTime(doc.createdAt)}
+              </p>
             </div>
-            <SideBySideTranslation
-              key={doc.id}
-              documentId={doc.id}
-              collabUrl={collabUrl}
-              accessToken={accessToken ?? undefined}
-              assets={assets}
-              anchors={anchors}
-              comments={comments}
-              user={user}
-              placeholder="Start writing…"
-              className="collab-editor"
-              onStatusChange={setStatus}
-              onError={handleEditorError}
-              translation={translation}
-            />
-          </section>
-        ) : (
-          <section className="editor-card" aria-label="Document editor">
-            <CollaborativeEditor
-              key={doc.id}
-              documentId={doc.id}
-              collabUrl={collabUrl}
-              accessToken={accessToken ?? undefined}
-              assets={assets}
-              anchors={anchors}
-              comments={comments}
-              user={user}
-              placeholder="Start writing…"
-              className="collab-editor"
-              onStatusChange={setStatus}
-              onError={handleEditorError}
-            />
-          </section>
-        )}
+
+            {editorError ? (
+              <div className="banner banner-error" role="alert">
+                <span>Editor connection error: {editorError}</span>
+                <button
+                  type="button"
+                  className="banner-dismiss"
+                  onClick={() => setEditorError(null)}
+                  aria-label="Dismiss editor error"
+                >
+                  ×
+                </button>
+              </div>
+            ) : null}
+
+            {actionError ? (
+              <div className="banner banner-error" role="alert">
+                <span>{actionError}</span>
+                <button
+                  type="button"
+                  className="banner-dismiss"
+                  onClick={() => setActionError(null)}
+                  aria-label="Dismiss error"
+                >
+                  ×
+                </button>
+              </div>
+            ) : null}
+
+            {notice ? (
+              <div className="banner banner-info" role="status">
+                <span>{notice}</span>
+                <button
+                  type="button"
+                  className="banner-dismiss"
+                  onClick={() => setNotice(null)}
+                  aria-label="Dismiss message"
+                >
+                  ×
+                </button>
+              </div>
+            ) : null}
+
+            {sideBySide ? (
+              <section
+                className="editor-card editor-card-side-by-side"
+                aria-label="Side-by-side translation"
+              >
+                <div className="side-by-side-controls">
+                  <button
+                    type="button"
+                    className="button button-small"
+                    onClick={() => setSideBySide(false)}
+                  >
+                    Exit side-by-side
+                  </button>
+                </div>
+                <SideBySideTranslation
+                  key={doc.id}
+                  documentId={doc.id}
+                  collabUrl={collabUrl}
+                  accessToken={accessToken ?? undefined}
+                  assets={assets}
+                  anchors={anchors}
+                  comments={comments}
+                  user={user}
+                  placeholder="Start writing…"
+                  className="collab-editor"
+                  onStatusChange={setStatus}
+                  onError={handleEditorError}
+                  translation={translation}
+                />
+              </section>
+            ) : (
+              <section className="editor-card" aria-label="Document editor">
+                <CollaborativeEditor
+                  key={doc.id}
+                  documentId={doc.id}
+                  collabUrl={collabUrl}
+                  accessToken={accessToken ?? undefined}
+                  assets={assets}
+                  anchors={anchors}
+                  comments={comments}
+                  user={user}
+                  placeholder="Start writing…"
+                  className="collab-editor"
+                  onStatusChange={setStatus}
+                  onError={handleEditorError}
+                />
+              </section>
+            )}
+          </div>
+          <RequirementsPanel documentId={doc.id} />
+        </div>
       </main>
 
       {historyOpen ? (
