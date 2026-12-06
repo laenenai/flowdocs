@@ -664,6 +664,13 @@ export async function acceptDocument({
   const client = await pool.connect();
   try {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    // Serialize acceptance with comment blocking. The blocker write takes the
+    // same document row lock, so either accept sees the open blocker or the
+    // blocker sees the freshly accepted event and records a reopen.
+    await client.query(
+      'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
+      [documentId],
+    );
 
     const context = await loadContext({documentId, client});
     // Status-first contract: an unsubmitted document is NotSubmitted even

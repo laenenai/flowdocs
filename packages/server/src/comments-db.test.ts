@@ -57,8 +57,21 @@ type EventRow = {
   created_at: Date;
 };
 
+type BlockingEventRow = {
+  id: string;
+  document_id: string;
+  thread_id: string;
+  blocking: boolean;
+  actor_id: string;
+  actor_name: string;
+  reason: string | null;
+  created_at: Date;
+};
+
+let documents: Array<{id: string; created_by: string | null}>;
 let threads: ThreadRow[];
 let events: EventRow[];
+let blockingEvents: BlockingEventRow[];
 let sequence: number;
 
 function stamp(): Date {
@@ -165,6 +178,46 @@ function installQueries(): void {
         block_id: blockId,
       });
       threads.push(row);
+      return {rowCount: 1, rows: [row]};
+    }
+
+    if (text.startsWith('SELECT id FROM documents')) {
+      const [documentId] = params as [string];
+      const document = documents.find((row) => row.id === documentId);
+      return document === undefined
+        ? {rowCount: 0, rows: []}
+        : {rowCount: 1, rows: [{id: document.id}]};
+    }
+
+    if (text.startsWith('INSERT INTO comment_blocking_events')) {
+      const [
+        id,
+        documentId,
+        threadId,
+        blocking,
+        actorId,
+        actorName,
+        reason,
+      ] = params as [
+        string,
+        string,
+        string,
+        boolean,
+        string,
+        string,
+        string | null,
+      ];
+      const row: BlockingEventRow = {
+        id,
+        document_id: documentId,
+        thread_id: threadId,
+        blocking,
+        actor_id: actorId,
+        actor_name: actorName,
+        reason,
+        created_at: stamp(),
+      };
+      blockingEvents.push(row);
       return {rowCount: 1, rows: [row]};
     }
 
@@ -276,8 +329,10 @@ function installQueries(): void {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  documents = [{id: DOCUMENT_ID, created_by: 'user-author'}];
   threads = [threadRow()];
   events = [];
+  blockingEvents = [];
   sequence = 0;
   installQueries();
 });
@@ -330,6 +385,18 @@ describe('setCommentBlocking', () => {
     expect(thread?.blockingMarkedBy).toBe(REVIEWER.id);
     expect(thread?.blockingMarkedAt).not.toBeNull();
     expect(events.map((event) => event.event)).toEqual(['submit']);
+    expect(blockingEvents).toHaveLength(1);
+    expect(blockingEvents[0]).toMatchObject({
+      actor_id: REVIEWER.id,
+      blocking: true,
+      reason: 'Needs a citation',
+    });
+
+    const lock = mocks.clientQuery.mock.calls.find(([sql]) =>
+      String(sql).includes('FOR UPDATE'),
+    ) as [string, unknown[]];
+    expect(lock[0]).toContain('FROM documents');
+    expect(lock[1]).toEqual([DOCUMENT_ID]);
 
     const update = mocks.clientQuery.mock.calls.find(([sql]) =>
       String(sql).includes('UPDATE comment_threads'),
@@ -401,6 +468,86 @@ describe('setCommentBlocking', () => {
     expect(thread?.blockingMarkedBy).toBe(REVIEWER.id);
     expect(events.map((event) => event.event)).toEqual(before);
     expect(events.at(-1)?.event).toBe('reopen');
+  });
+
+  it('retains both mark and clear events in the append-only history', async () => {
+    events = [eventRow('submit')];
+
+    await setCommentBlocking({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      blocking: true,
+      actor: REVIEWER,
+      reason: 'Contrast issue',
+    });
+    await setCommentBlocking({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      blocking: false,
+      actor: REVIEWER,
+      reason: 'Fixed',
+    });
+
+    expect(blockingEvents.map((event) => event.blocking)).toEqual([
+      true,
+      false,
+    ]);
+    expect(blockingEvents.map((event) => event.actor_id)).toEqual([
+      REVIEWER.id,
+      REVIEWER.id,
+    ]);
+    expect(blockingEvents.map((event) => event.reason)).toEqual([
+      'Contrast issue',
+      'Fixed',
+    ]);
+  });
+
+  it('does not insert a duplicate reopen for a second post-accept mark', async () => {
+    events = [eventRow('submit'), eventRow('accept')];
+
+    await setCommentBlocking({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      blocking: true,
+      actor: REVIEWER,
+    });
+    await setCommentBlocking({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      blocking: true,
+      actor: REVIEWER,
+    });
+
+    expect(events.map((event) => event.event)).toEqual([
+      'submit',
+      'accept',
+      'reopen',
+    ]);
+    expect(blockingEvents).toHaveLength(2);
+  });
+
+  it('lets the document author mark a blocking comment without a self-approval gate', async () => {
+    const author = {color: '#2563eb', id: 'user-author', name: 'Ada'};
+    documents = [{id: DOCUMENT_ID, created_by: author.id}];
+    events = [eventRow('submit'), eventRow('accept')];
+
+    const thread = await setCommentBlocking({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      blocking: true,
+      actor: author,
+      reason: 'Author spotted a regression',
+    });
+
+    expect(thread?.blocking).toBe(true);
+    expect(blockingEvents.at(-1)).toMatchObject({
+      actor_id: author.id,
+      blocking: true,
+    });
+    expect(events.at(-1)).toMatchObject({
+      actor_id: author.id,
+      event: 'reopen',
+    });
   });
 
   it('does not let resolving the thread restore accepted', async () => {

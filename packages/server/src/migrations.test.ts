@@ -63,16 +63,17 @@ describeDb('migration runner', () => {
         '0006_flowdoc_audit_created_idx.sql',
         '0007_templates.sql',
         '0008_document_workflow.sql',
+        '0009_comment_blocking_events.sql',
       ]);
 
       const status = await getMigrationStatus(options(harness));
       expect(status.pending).toEqual([]);
       expect(status.drifted).toEqual([]);
-      expect(status.applied).toHaveLength(8);
+      expect(status.applied).toHaveLength(9);
 
       const second = await runMigrations(options(harness));
       expect(second.applied).toEqual([]);
-      expect(second.alreadyApplied).toHaveLength(8);
+      expect(second.alreadyApplied).toHaveLength(9);
     } finally {
       await dropSchema(harness);
     }
@@ -115,9 +116,10 @@ describeDb('migration runner', () => {
         '0006_flowdoc_audit_created_idx.sql',
         '0007_templates.sql',
         '0008_document_workflow.sql',
+        '0009_comment_blocking_events.sql',
       ]);
       const status = await getMigrationStatus(options(harness));
-      expect(status.applied).toHaveLength(8);
+      expect(status.applied).toHaveLength(9);
     } finally {
       await dropSchema(harness);
     }
@@ -175,6 +177,7 @@ describeDb('migration runner', () => {
       await runMigrations(options(harness));
       const result = await rollbackMigration(2, options(harness));
       expect(result.reverted).toEqual([
+        '0009_comment_blocking_events.sql',
         '0008_document_workflow.sql',
         '0007_templates.sql',
         '0006_flowdoc_audit_created_idx.sql',
@@ -192,6 +195,7 @@ describeDb('migration runner', () => {
         '0006_flowdoc_audit_created_idx.sql',
         '0007_templates.sql',
         '0008_document_workflow.sql',
+        '0009_comment_blocking_events.sql',
       ]);
     } finally {
       await dropSchema(harness);
@@ -210,7 +214,7 @@ describeDb('migration runner', () => {
       expect(tables.rows.map((r) => r.table_name)).toEqual(
         expect.arrayContaining([
           'templates', 'document_blocks', 'document_block_signoffs',
-          'document_status_events',
+          'document_status_events', 'comment_blocking_events',
         ]),
       );
       const cols = await harness.client.query(
@@ -290,6 +294,34 @@ describe('audit retention cutoff migration', () => {
 
   it('drops the index idempotently on rollback', () => {
     expect(down).toContain('DROP INDEX IF EXISTS flowdoc_transfers_created_at_idx');
+  });
+});
+
+describe('comment blocking events migration', () => {
+  const up = readFileSync(
+    path.join(MIGRATIONS_DIR, '0009_comment_blocking_events.sql'),
+    'utf8',
+  );
+  const down = readFileSync(
+    path.join(MIGRATIONS_DIR, '0009_comment_blocking_events.down.sql'),
+    'utf8',
+  );
+
+  it('creates the append-only event table and lookup index', () => {
+    expect(up).toContain(
+      'CREATE TABLE IF NOT EXISTS comment_blocking_events',
+    );
+    expect(up).toContain('blocking    boolean NOT NULL');
+    expect(up).toContain(
+      'ON comment_blocking_events (document_id, thread_id, created_at DESC)',
+    );
+  });
+
+  it('drops the event table and index idempotently on rollback', () => {
+    expect(down).toContain(
+      'DROP INDEX IF EXISTS comment_blocking_events_thread_idx',
+    );
+    expect(down).toContain('DROP TABLE IF EXISTS comment_blocking_events');
   });
 });
 

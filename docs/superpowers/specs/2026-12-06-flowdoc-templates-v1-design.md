@@ -301,14 +301,31 @@ recomputing the manifest digest, not by trusting the event.
 
 ### Comments
 
-`comment_threads` gains:
+`comment_threads` gains a latest-value cache of the blocking assertion:
 
 ```
 block_id          text,             -- resolved block, null for document-level
 blocking          boolean NOT NULL DEFAULT false,
-blocking_marked_by text,
-blocking_marked_at timestamptz
+blocking_marked_by text,            -- actor of the latest set/clear
+blocking_marked_at timestamptz      -- time of the latest set/clear
 ```
+
+Every successful set or clear also appends a row to the new append-only
+`comment_blocking_events` table:
+
+```
+id          text PRIMARY KEY,
+document_id text NOT NULL,
+thread_id   text NOT NULL,
+blocking    boolean NOT NULL,
+actor_id    text NOT NULL,
+actor_name  text NOT NULL,
+reason      text,
+created_at  timestamptz NOT NULL DEFAULT now()
+```
+
+The event table is the durable audit trail for both directions; the columns on
+`comment_threads` are only the cache the requirements projection reads.
 
 The existing `quote`, `anchor_kind`, `asset_id`, `asset_x`, `asset_y`, and
 `resolved` columns stay. `block_id` is supplied at thread creation and validated
@@ -552,8 +569,9 @@ FlowDoc stores only the evidence.
 - A comment is created with a `blockId` where possible. The server validates
   that the block belongs to the document.
 - Any commenter may comment. The thread is advisory by default.
-- Only a caller with the `review` capability may set or clear `blocking`. Both
-  actions are stored with actor and timestamp.
+- Only a caller with the `review` capability may set or clear `blocking`. Every
+  action appends to `comment_blocking_events` with the actor and timestamp;
+  `comment_threads.blocking_*` only caches the latest value.
 - An open (`resolved = false`) blocking thread makes `ready` false and
   acceptance impossible. It does not change any block's approval digest.
 - Resolving the thread, or clearing `blocking`, restores readiness without a
@@ -638,9 +656,13 @@ MCP exposes the same operations as tools; no separate path or authority.
   - `comment_threads.block_id`, `blocking`, `blocking_marked_by`,
     `blocking_marked_at`;
   - indexes for checklist and latest-sign-off lookups.
+- `0009_comment_blocking_events.sql` / `.down.sql` — the append-only
+  `comment_blocking_events` table and its `(document_id, thread_id,
+  created_at DESC)` index.
 
-All statements idempotent; no runtime DDL. The migration tests move to eight
-migrations and the rollback expectations include `0008` then `0007`.
+All statements idempotent; no runtime DDL. The migration tests move to nine
+migrations and the rollback expectations include `0009`, then `0008`, then
+`0007`.
 
 ## Failure and concurrency behaviour
 

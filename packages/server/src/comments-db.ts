@@ -1,3 +1,5 @@
+import {randomUUID} from 'node:crypto';
+
 import type {PoolClient} from 'pg';
 
 import {pool} from './db.js';
@@ -247,11 +249,20 @@ export async function setCommentResolved(
   return getCommentThread(documentId, threadId);
 }
 
+function normalizedEventReason(reason: string | undefined): string | null {
+  if (reason === undefined) {
+    return null;
+  }
+  const trimmed = reason.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
 /**
- * Set or clear a thread's blocking assertion. The actor and timestamp are
- * stored for both directions so the last review action is auditable. Marking
- * a thread blocking after acceptance appends a sticky `reopen` event in the
- * same transaction; clearing or resolving the thread never undoes it.
+ * Set or clear a thread's blocking assertion. Every action appends a row to
+ * `comment_blocking_events`; the columns on `comment_threads` are only the
+ * latest-value cache. Marking a thread blocking after acceptance appends a
+ * sticky `reopen` event in the same transaction; clearing or resolving the
+ * thread never undoes it.
  */
 export async function setCommentBlocking({
   documentId,
@@ -263,6 +274,12 @@ export async function setCommentBlocking({
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    // Serialize with accept and with concurrent blocking marks: the document
+    // row is the lock both paths take before reading comments/status events.
+    await client.query(
+      'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
+      [documentId],
+    );
     const result = await client.query(
       `UPDATE comment_threads
           SET blocking = $3,
@@ -276,6 +293,20 @@ export async function setCommentBlocking({
       await client.query('ROLLBACK');
       return null;
     }
+    await client.query(
+      `INSERT INTO comment_blocking_events
+         (id, document_id, thread_id, blocking, actor_id, actor_name, reason)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        randomUUID(),
+        documentId,
+        threadId,
+        blocking,
+        actor.id,
+        actor.name,
+        normalizedEventReason(reason),
+      ],
+    );
     if (blocking) {
       await recordBlockingCommentReopen(client, {
         documentId,

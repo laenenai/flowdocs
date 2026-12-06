@@ -57,6 +57,14 @@ function pathParam(req: Request, name: string): string {
   return value;
 }
 
+function commentThreadId(req: Request): string {
+  const value = pathParam(req, 'threadId');
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(value)) {
+    throw new HttpError(400, 'Invalid threadId');
+  }
+  return value;
+}
+
 function summarize(record: TemplateRecord): TemplateSummary {
   const requiredCount = record.manifest.blocks.filter(
     (block) => block.required,
@@ -246,7 +254,7 @@ export function mountTemplateRoutes(
     '/api/documents/:id/comments/:threadId/blocking',
     asyncRoute(async (req, res) => {
       const documentId = pathParam(req, 'id');
-      const threadId = pathParam(req, 'threadId');
+      const threadId = commentThreadId(req);
       // Blocking is a review assertion, not an approval: the document author
       // may hold `review` here even though self-approval stays forbidden.
       const claims = await requireDocumentAccess(req, documentId, 'review');

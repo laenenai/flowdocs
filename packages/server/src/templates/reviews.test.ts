@@ -1043,7 +1043,13 @@ describe('acceptDocument', () => {
     );
     expect(
       clientSql.filter((sql) => sql.includes('FROM documents')),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
+    expect(
+      clientSql.some(
+        (sql) =>
+          sql.includes('FROM documents') && sql.includes('FOR UPDATE'),
+      ),
+    ).toBe(true);
     expect(
       clientSql.some((sql) => sql.includes('INSERT INTO document_status_events')),
     ).toBe(true);

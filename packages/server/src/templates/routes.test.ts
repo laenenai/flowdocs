@@ -556,6 +556,35 @@ describe('POST /api/documents/:id/comments/:threadId/blocking', () => {
     });
   });
 
+  it('lets the document author mark blocking without a self-approval gate', async () => {
+    const author = {color: '#2563eb', id: 'user-author', name: 'Ada'};
+    mocks.requireDocumentAccess.mockResolvedValueOnce({
+      actor: author,
+      bucket: 'acme',
+      prefix: '',
+      role: 'owner',
+    });
+    mocks.setCommentBlocking.mockResolvedValueOnce({
+      ...THREAD,
+      blockingMarkedBy: author.id,
+    });
+
+    const response = await post(`${DOC}/comments/thread-1/blocking`, {
+      blocking: true,
+      reason: 'Author spotted a regression',
+    });
+
+    expect(response.status).toBe(200);
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'review',
+    );
+    expect(mocks.setCommentBlocking).toHaveBeenCalledWith(
+      expect.objectContaining({actor: author, blocking: true}),
+    );
+  });
+
   it('rejects callers without review access', async () => {
     mocks.requireDocumentAccess.mockRejectedValueOnce(
       new HttpError(403, 'Review access required', 'AccessDenied'),
@@ -578,6 +607,16 @@ describe('POST /api/documents/:id/comments/:threadId/blocking', () => {
     await expect(response.json()).resolves.toMatchObject({
       code: 'InvalidBlocking',
     });
+    expect(mocks.setCommentBlocking).not.toHaveBeenCalled();
+  });
+
+  it('rejects a malformed thread id with 400', async () => {
+    const response = await post(
+      `${DOC}/comments/not%20a%20thread/blocking`,
+      {blocking: true},
+    );
+
+    expect(response.status).toBe(400);
     expect(mocks.setCommentBlocking).not.toHaveBeenCalled();
   });
 
