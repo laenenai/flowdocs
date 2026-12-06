@@ -2656,6 +2656,83 @@
           }
         }
       }
+    },
+    "/api/documents/{id}/blocks/{blockId}/lock": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "$ref": "#/components/parameters/BlockId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Unlock or re-lock a read-only block",
+        "description": "Requires document read plus effective edit on the block's live section. Unlocking a block protected by a section override list also requires the base owner or a role named in lockOverrideRoles; re-locking requires only section edit. A request that matches the current state is a no-op with no audit event.",
+        "operationId": "setBlockLock",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetBlockLockRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Block lock state; the event is absent on a no-op",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockLockResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "NotReadonly",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "InvalidLock or an invalid reason",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4904,6 +4981,75 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "SetBlockLockRequest": {
+        "type": "object",
+        "required": [
+          "locked"
+        ],
+        "properties": {
+          "locked": {
+            "type": "boolean",
+            "description": "False unlocks; true re-locks."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Optional audit text recorded with a real state change."
+          }
+        }
+      },
+      "BlockLockEvent": {
+        "type": "object",
+        "required": [
+          "action",
+          "actorId",
+          "actorName",
+          "reason",
+          "createdAt"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "unlock",
+              "lock"
+            ]
+          },
+          "actorId": {
+            "type": "string"
+          },
+          "actorName": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "BlockLockResult": {
+        "type": "object",
+        "required": [
+          "blockId",
+          "locked"
+        ],
+        "properties": {
+          "blockId": {
+            "type": "string"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "event": {
+            "$ref": "#/components/schemas/BlockLockEvent"
           }
         }
       }

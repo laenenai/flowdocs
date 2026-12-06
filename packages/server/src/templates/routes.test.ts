@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   resolveScopeAccess: vi.fn(),
   returnDocument: vi.fn(),
   restoreDocumentBlock: vi.fn(),
+  setBlockLock: vi.fn(),
   setCommentBlocking: vi.fn(),
   submitDocument: vi.fn(),
 }));
@@ -40,6 +41,10 @@ vi.mock('../comments-db.js', () => ({
 }));
 vi.mock('./restore.js', () => ({
   restoreDocumentBlock: mocks.restoreDocumentBlock,
+}));
+vi.mock('./lock.js', () => ({
+  setBlockLock: mocks.setBlockLock,
+  setLockHocuspocus: vi.fn(),
 }));
 vi.mock('./reviews.js', () => ({
   acceptDocument: mocks.acceptDocument,
@@ -656,6 +661,139 @@ describe('POST /api/documents/:id/comments/:threadId/blocking', () => {
     await expect(response.json()).resolves.toMatchObject({
       error: 'Comment thread not found',
     });
+  });
+});
+
+describe('POST /api/documents/:id/blocks/:blockId/lock', () => {
+  const LOCK = {
+    blockId: 'block-purpose',
+    locked: false,
+    event: {
+      action: 'unlock' as const,
+      actorId: 'u1',
+      actorName: 'Ada',
+      reason: 'Finance signed off',
+      createdAt: '2026-12-06T10:00:00.000Z',
+    },
+  };
+
+  it('unlocks a readonly block with document read access', async () => {
+    mocks.setBlockLock.mockResolvedValueOnce(LOCK);
+
+    const response = await post(`${DOC}/blocks/block-purpose/lock`, {
+      locked: false,
+      reason: 'Finance signed off',
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual(LOCK);
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'read',
+    );
+    expect(mocks.setBlockLock).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      blockId: 'block-purpose',
+      locked: false,
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      reason: 'Finance signed off',
+      claims: claims(),
+    });
+  });
+
+  it('re-locks with the same route and no reason', async () => {
+    mocks.setBlockLock.mockResolvedValueOnce({
+      ...LOCK,
+      locked: true,
+      event: {...LOCK.event, action: 'lock'},
+    });
+
+    const response = await post(`${DOC}/blocks/block-purpose/lock`, {
+      locked: true,
+    });
+
+    expect(response.status).toBe(200);
+    expect(mocks.setBlockLock).toHaveBeenCalledWith(
+      expect.objectContaining({locked: true, reason: undefined}),
+    );
+  });
+
+  it('maps a policy denial to 403', async () => {
+    mocks.setBlockLock.mockRejectedValueOnce(
+      new HttpError(403, 'Your role cannot unlock this block.', 'UnlockDenied'),
+    );
+
+    const response = await post(`${DOC}/blocks/block-purpose/lock`, {
+      locked: false,
+    });
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'UnlockDenied',
+    });
+  });
+
+  it('maps an unknown block to 404', async () => {
+    mocks.setBlockLock.mockRejectedValueOnce(
+      new HttpError(404, 'Block not found: block-missing', 'BlockNotFound'),
+    );
+
+    const response = await post(`${DOC}/blocks/block-missing/lock`, {
+      locked: false,
+    });
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'BlockNotFound',
+    });
+  });
+
+  it('maps a non-readonly block to 409', async () => {
+    mocks.setBlockLock.mockRejectedValueOnce(
+      new HttpError(409, 'Block is not readonly', 'NotReadonly'),
+    );
+
+    const response = await post(`${DOC}/blocks/block-purpose/lock`, {
+      locked: true,
+    });
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'NotReadonly',
+    });
+  });
+
+  it('rejects a non-boolean locked value with 422', async () => {
+    const response = await post(`${DOC}/blocks/block-purpose/lock`, {
+      locked: 'yes',
+    });
+
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'InvalidLock',
+    });
+    expect(mocks.setBlockLock).not.toHaveBeenCalled();
+  });
+
+  it('rejects an empty body with 422', async () => {
+    const response = await post(`${DOC}/blocks/block-purpose/lock`);
+
+    expect(response.status).toBe(422);
+    expect(mocks.setBlockLock).not.toHaveBeenCalled();
+  });
+
+  it('requires read access before parsing the body', async () => {
+    mocks.requireDocumentAccess.mockRejectedValueOnce(
+      new HttpError(403, 'Read access required', 'AccessDenied'),
+    );
+
+    const response = await post(`${DOC}/blocks/block-purpose/lock`, {
+      locked: false,
+    });
+
+    expect(response.status).toBe(403);
+    expect(mocks.setBlockLock).not.toHaveBeenCalled();
   });
 });
 

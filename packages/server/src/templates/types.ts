@@ -292,6 +292,8 @@ export type RequirementAction =
   | 'approve'
   | 'request_changes'
   | 'mark_blocking'
+  | 'unlock'
+  | 'lock'
   | 'submit'
   | 'accept'
   | 'return'
@@ -314,6 +316,18 @@ export type RequirementBlock = {
   /** The latest decision recorded for this block, with its reviewer reason. */
   latestSignoff: ReviewerSignoff | null;
   allowedActions: RequirementAction[];
+  /**
+   * The block's live section membership. `null` for a flat document or a
+   * block outside a section; the projection fills this in when section
+   * policies are wired (Task 10).
+   */
+  sectionKey?: string | null;
+  /** Copied from the template; a protected block needs an explicit unlock. */
+  readonly?: boolean;
+  /** The server-owned latest lock state; the event history is the audit. */
+  locked?: boolean;
+  /** Whether the caller may unlock this block under the section policy. */
+  canUnlock?: boolean;
 };
 
 export type RequirementSummary = {

@@ -16,6 +16,7 @@ import {setCommentBlocking} from '../comments-db.js';
 import {validateBucketName} from '../scope.js';
 import {HttpError} from '../types.js';
 import {getTemplate, listTemplates} from './db.js';
+import {setBlockLock, setLockHocuspocus} from './lock.js';
 import {getRequirements, type RequirementCapabilities} from './requirements.js';
 import {restoreDocumentBlock} from './restore.js';
 import {
@@ -145,6 +146,7 @@ export function mountTemplateRoutes(
   hocuspocus: Hocuspocus,
 ): void {
   setReviewHocuspocus(hocuspocus);
+  setLockHocuspocus(hocuspocus);
   app.get(
     '/api/documents/:id/requirements',
     asyncRoute(async (req, res) => {
@@ -157,6 +159,34 @@ export function mountTemplateRoutes(
         capabilities: capabilitiesFor(claims),
       });
       res.json(projection);
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/blocks/:blockId/lock',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const blockId = pathParam(req, 'blockId');
+      // Reading the document is the floor; the service applies the section
+      // edit/override policy before it writes anything.
+      const claims = await requireDocumentAccess(req, documentId, 'read');
+      const locked = bodyRecord(req).locked;
+      if (typeof locked !== 'boolean') {
+        throw new HttpError(
+          422,
+          'locked must be a boolean',
+          'InvalidLock',
+        );
+      }
+      const result = await setBlockLock({
+        documentId,
+        blockId,
+        locked,
+        actor: claims.actor,
+        reason: optionalReason(req),
+        claims,
+      });
+      res.json(result);
     }),
   );
 

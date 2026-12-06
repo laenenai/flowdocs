@@ -252,6 +252,15 @@ async function tokenFor(
   return signDevToken({bucket, name, prefix: '', role});
 }
 
+async function tokenForRoles(
+  role: DocumentRole,
+  name: string,
+  templateRoles: Record<string, string[]>,
+  bucket = BUCKET,
+): Promise<string> {
+  return signDevToken({bucket, name, prefix: '', role, templateRoles});
+}
+
 async function createDocument(title: string): Promise<string> {
   const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
   const created = await request(`/api/buckets/${BUCKET}/documents`, {
@@ -927,6 +936,142 @@ describe.skipIf(!TEST_DATABASE_URL)(
       // The seeded rows are the ones the live build produced: three blocks
       // across two sections, with the readonly table already locked.
       expect(blocks.rows).toHaveLength(3);
+    });
+
+    it('unlocks and re-locks a readonly block with an audit trail', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const financeToken = await tokenForRoles('commenter', 'Amina', {
+        [SCHEMA2_TEMPLATE_ID]: ['finance-reviewer'],
+      });
+      const commenterToken = await tokenFor('commenter', 'Cam Commenter');
+      const documentId = await createSectionedDocument('Locked clause');
+      const projection = await requirements(documentId, authorToken);
+      const budget = blockByKey(projection, 'budget');
+      const assumptions = blockByKey(projection, 'assumptions');
+
+      const lockPath = `/api/documents/${documentId}/blocks/${budget.blockId}/lock`;
+
+      // A commenter without the override role may read but not unlock.
+      const denied = await request(lockPath, {
+        body: {locked: false},
+        method: 'POST',
+        token: commenterToken,
+      });
+      expect(denied.status, JSON.stringify(denied.body)).toBe(403);
+      expect(denied.body.code).toBe('UnlockDenied');
+
+      // The body is validated before any write.
+      const invalid = await request(lockPath, {
+        body: {locked: 'yes'},
+        method: 'POST',
+        token: financeToken,
+      });
+      expect(invalid.status).toBe(422);
+      expect(invalid.body.code).toBe('InvalidLock');
+
+      // An unknown block is a 404 and a non-readonly block is a 409.
+      const unknown = await request(
+        `/api/documents/${documentId}/blocks/block-missing/lock`,
+        {body: {locked: false}, method: 'POST', token: financeToken},
+      );
+      expect(unknown.status).toBe(404);
+      expect(unknown.body.code).toBe('BlockNotFound');
+
+      const notReadonly = await request(
+        `/api/documents/${documentId}/blocks/${assumptions.blockId}/lock`,
+        {body: {locked: true}, method: 'POST', token: financeToken},
+      );
+      expect(notReadonly.status).toBe(409);
+      expect(notReadonly.body.code).toBe('NotReadonly');
+
+      // The section override role unlocks document-wide and writes the event.
+      const unlocked = await request(lockPath, {
+        body: {locked: false, reason: 'Finance signed off'},
+        method: 'POST',
+        token: financeToken,
+      });
+      expect(unlocked.status, JSON.stringify(unlocked.body)).toBe(200);
+      expect(unlocked.body).toMatchObject({
+        blockId: budget.blockId,
+        event: {
+          action: 'unlock',
+          actorName: 'Amina',
+          reason: 'Finance signed off',
+        },
+        locked: false,
+      });
+
+      const afterUnlock = await admin!.query<{
+        locked: boolean;
+        action: string;
+        actor_name: string;
+        reason: string | null;
+      }>(
+        `SELECT b.locked, e.action, e.actor_name, e.reason
+           FROM document_blocks b
+           LEFT JOIN document_block_lock_events e
+             ON e.document_id = b.document_id AND e.block_id = b.block_id
+          WHERE b.document_id = $1 AND b.block_id = $2
+          ORDER BY e.seq ASC`,
+        [documentId, budget.blockId],
+      );
+      expect(afterUnlock.rows).toEqual([
+        {
+          action: 'unlock',
+          actor_name: 'Amina',
+          locked: false,
+          reason: 'Finance signed off',
+        },
+      ]);
+
+      // Unlocking again is a no-op with no second event.
+      const noop = await request(lockPath, {
+        body: {locked: false},
+        method: 'POST',
+        token: financeToken,
+      });
+      expect(noop.status).toBe(200);
+      expect(noop.body.event).toBeUndefined();
+
+      // The owner can re-lock; the event history survives the state change.
+      const relocked = await request(lockPath, {
+        body: {locked: true, reason: 'Re-closing the clause'},
+        method: 'POST',
+        token: authorToken,
+      });
+      expect(relocked.status, JSON.stringify(relocked.body)).toBe(200);
+      expect(relocked.body).toMatchObject({
+        event: {
+          action: 'lock',
+          actorName: AUTHOR.name,
+          reason: 'Re-closing the clause',
+        },
+        locked: true,
+      });
+
+      const events = await admin!.query<{
+        action: string;
+        actor_name: string;
+        reason: string | null;
+      }>(
+        `SELECT action, actor_name, reason
+           FROM document_block_lock_events
+          WHERE document_id = $1 AND block_id = $2
+          ORDER BY seq ASC`,
+        [documentId, budget.blockId],
+      );
+      expect(events.rows).toEqual([
+        {
+          action: 'unlock',
+          actor_name: 'Amina',
+          reason: 'Finance signed off',
+        },
+        {
+          action: 'lock',
+          actor_name: AUTHOR.name,
+          reason: 'Re-closing the clause',
+        },
+      ]);
     });
 
     it('fails closed on an unknown pinned workflow before writing an event', async () => {
