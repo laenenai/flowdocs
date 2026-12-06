@@ -63,6 +63,14 @@
       "description": "Append-only versions and restore"
     },
     {
+      "name": "Review",
+      "description": "Requirements checklist and the submit/accept/return lifecycle"
+    },
+    {
+      "name": "Templates",
+      "description": "Published template registry and manifests"
+    },
+    {
       "name": "Translations",
       "description": "Cached read-only translation projections"
     }
@@ -2087,6 +2095,507 @@
           }
         }
       }
+    },
+    "/api/templates": {
+      "get": {
+        "tags": [
+          "Templates"
+        ],
+        "summary": "List published templates",
+        "description": "Returns the published templates visible to the caller bucket plus deployment-wide templates.",
+        "operationId": "listTemplates",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published templates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/templates/{id}/versions/{version}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/TemplateId"
+        },
+        {
+          "$ref": "#/components/parameters/TemplateVersion"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Templates"
+        ],
+        "summary": "Fetch one template version",
+        "description": "Returns the manifest and metadata; a template outside the caller scope is TemplateNotFound.",
+        "operationId": "getTemplate",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Template manifest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/requirements": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Read the requirements checklist",
+        "description": "Projects block digests and statuses, checks, blocking comments, and the actions this token may take.",
+        "operationId": "getRequirements",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Requirements projection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequirementsProjection"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/blocks/{blockId}/approval": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "$ref": "#/components/parameters/BlockId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Record a block decision",
+        "description": "Requires review authority. The document must be submitted, the author cannot approve their own document, and a stale digest is a BlockChanged conflict.",
+        "operationId": "approveBlock",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveBlockRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Recorded sign-off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Signoff"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "description": "BlockChanged or InvalidTransition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/submit": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Submit a document for review",
+        "description": "Requires write authority. Rejects when required blocks, blocking checks, or blocking comments are not satisfied.",
+        "operationId": "submitDocument",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitDocumentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Submit event",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "description": "RequirementsNotMet, InvalidTransition, or ManifestChanged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/accept": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Accept a submitted document",
+        "description": "Requires review authority. Every required block must be approved at the current digest with no failing blocking checks or open blocking comments.",
+        "operationId": "acceptDocument",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptDocumentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accept event with snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "description": "NotSubmitted, RequirementsNotMet, or ManifestChanged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/return": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Return a submitted document",
+        "description": "Requires review authority and a reason.",
+        "operationId": "returnDocument",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReturnDocumentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Return event",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "description": "NotSubmitted or ManifestChanged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/reopen": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Reopen an accepted document",
+        "description": "Requires review authority and a reason; the reopen is audited. Marking a blocking comment after acceptance records the same event automatically.",
+        "operationId": "reopenDocument",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReopenDocumentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reopen event",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "description": "NotSubmitted or InvalidTransition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/comments/{threadId}/blocking": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "$ref": "#/components/parameters/ThreadId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Set or clear a blocking comment",
+        "description": "Requires review authority. Marking a blocker after acceptance reopens the document; resolving or clearing it never restores acceptance.",
+        "operationId": "setCommentBlocking",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetCommentBlockingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated thread",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2155,6 +2664,27 @@
         "schema": {
           "type": "string",
           "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$"
+        }
+      },
+      "TemplateId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Template id, scoped to the caller bucket or deployment.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "TemplateVersion": {
+        "name": "version",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       }
     },
@@ -2595,6 +3125,43 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 200
+          },
+          "templateId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Create the document from this published template."
+          },
+          "templateVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Pin a template version; defaults to the latest published version."
+          },
+          "locale": {
+            "type": "string",
+            "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$",
+            "description": "Locale for seeded template labels and text."
+          },
+          "author": {
+            "type": "object",
+            "description": "Required when a service token creates from a template; the recorded document author.",
+            "required": [
+              "id",
+              "name"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              }
+            }
           }
         }
       },
@@ -3032,7 +3599,11 @@
           "resolved",
           "createdAt",
           "updatedAt",
-          "replies"
+          "replies",
+          "blockId",
+          "blocking",
+          "blockingMarkedBy",
+          "blockingMarkedAt"
         ],
         "properties": {
           "id": {
@@ -3070,6 +3641,30 @@
             "items": {
               "$ref": "#/components/schemas/CommentReply"
             }
+          },
+          "blockId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Template block this thread is about, when supplied."
+          },
+          "blocking": {
+            "type": "boolean",
+            "description": "A reviewer assertion that this thread blocks submission and acceptance."
+          },
+          "blockingMarkedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "blockingMarkedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           }
         }
       },
@@ -3130,6 +3725,10 @@
             "type": "number",
             "minimum": 0,
             "maximum": 1
+          },
+          "blockId": {
+            "type": "string",
+            "description": "Optional template block association."
           }
         },
         "description": "Provide quote for a text thread, or assetId with x/y for an image thread."
@@ -3305,6 +3904,43 @@
           "key": {
             "type": "string",
             "description": "Optional document key. Omit to generate prefix + slug(title)."
+          },
+          "templateId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Create the document from this published template."
+          },
+          "templateVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Pin a template version; defaults to the latest published version."
+          },
+          "locale": {
+            "type": "string",
+            "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$",
+            "description": "Locale for seeded template labels and text."
+          },
+          "author": {
+            "type": "object",
+            "description": "Required when a service token creates from a template; the recorded document author.",
+            "required": [
+              "id",
+              "name"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              }
+            }
           }
         }
       },
@@ -3424,6 +4060,790 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "LocalizedText": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "description": "Locale map; a template may omit a locale.",
+            "properties": {
+              "en": {
+                "type": "string"
+              },
+              "ar": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      },
+      "TemplateScope": {
+        "type": "string",
+        "enum": [
+          "bucket",
+          "deployment"
+        ]
+      },
+      "TemplateSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "scope",
+          "label",
+          "requiredCount",
+          "optionalCount"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/TemplateScope"
+          },
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "requiredCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "optionalCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "TemplateListResponse": {
+        "type": "object",
+        "required": [
+          "templates"
+        ],
+        "properties": {
+          "templates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TemplateSummary"
+            }
+          }
+        }
+      },
+      "TemplateBlock": {
+        "type": "object",
+        "required": [
+          "key",
+          "type",
+          "label",
+          "required"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Stable manifest key; becomes the document block position."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "heading",
+              "paragraph",
+              "bulleted-list",
+              "numbered-list",
+              "table"
+            ]
+          },
+          "level": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 6,
+            "description": "Heading level; only valid for heading blocks."
+          },
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "instructions": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "initialText": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "initialItems": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "table": {
+            "type": "object",
+            "required": [
+              "columns"
+            ],
+            "properties": {
+              "columns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "TemplateCheck": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "block",
+          "message"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "block_present",
+              "block_filled",
+              "block_min_words",
+              "table_min_rows",
+              "table_required_cells"
+            ]
+          },
+          "block": {
+            "type": "string",
+            "description": "Manifest block key the check applies to."
+          },
+          "min": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "message": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "blocking",
+              "advisory"
+            ],
+            "default": "blocking"
+          }
+        }
+      },
+      "TemplateApproval": {
+        "type": "object",
+        "required": [
+          "mode",
+          "role"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "single"
+            ]
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "reviewer"
+            ]
+          }
+        }
+      },
+      "TemplateManifest": {
+        "type": "object",
+        "required": [
+          "schema",
+          "id",
+          "version",
+          "defaultLocale",
+          "label",
+          "approval",
+          "blocks",
+          "checks"
+        ],
+        "properties": {
+          "schema": {
+            "type": "integer",
+            "const": 1
+          },
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "defaultLocale": {
+            "type": "string"
+          },
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "instructions": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "approval": {
+            "$ref": "#/components/schemas/TemplateApproval"
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TemplateBlock"
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TemplateCheck"
+            }
+          }
+        }
+      },
+      "TemplateDetail": {
+        "type": "object",
+        "required": [
+          "templateId",
+          "version",
+          "scope",
+          "label",
+          "manifest"
+        ],
+        "properties": {
+          "templateId": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/TemplateScope"
+          },
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/TemplateManifest"
+          }
+        }
+      },
+      "RequirementBlock": {
+        "type": "object",
+        "required": [
+          "blockId",
+          "key",
+          "label",
+          "blockType",
+          "required",
+          "present",
+          "status",
+          "instructions",
+          "digest",
+          "stale",
+          "tracked",
+          "submissionMet",
+          "allowedActions"
+        ],
+        "properties": {
+          "blockId": {
+            "type": "string"
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Manifest key, or null for an untracked live block."
+          },
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "blockType": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "present": {
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BlockReviewStatus"
+          },
+          "instructions": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LocalizedText"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "digest": {
+            "type": "string",
+            "description": "Current content digest; pass to the approval route."
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "tracked": {
+            "type": "boolean"
+          },
+          "submissionMet": {
+            "type": "boolean"
+          },
+          "allowedActions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RequirementAction"
+            }
+          }
+        }
+      },
+      "RequirementSummary": {
+        "type": "object",
+        "required": [
+          "requiredTotal",
+          "requiredMet",
+          "requiredApproved",
+          "blockingComments",
+          "submissionMet"
+        ],
+        "properties": {
+          "requiredTotal": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "requiredMet": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "requiredApproved": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "blockingComments": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "submissionMet": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CheckResult": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "blockId",
+          "status",
+          "message",
+          "severity"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "blockId": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CheckStatus"
+          },
+          "message": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "blocking",
+              "advisory"
+            ]
+          }
+        }
+      },
+      "RequirementComment": {
+        "type": "object",
+        "required": [
+          "threadId",
+          "blockId",
+          "blocking",
+          "resolved"
+        ],
+        "properties": {
+          "threadId": {
+            "type": "string"
+          },
+          "blockId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "blocking": {
+            "type": "boolean"
+          },
+          "resolved": {
+            "type": "boolean"
+          },
+          "quote": {
+            "type": "string"
+          }
+        }
+      },
+      "RequirementsProjection": {
+        "type": "object",
+        "required": [
+          "status",
+          "manifestDigest",
+          "template",
+          "summary",
+          "blocks",
+          "checks",
+          "comments",
+          "allowedActions",
+          "canManageBlockingComments"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/DocumentWorkflowStatus"
+          },
+          "manifestDigest": {
+            "type": "string",
+            "description": "Pass to submit, accept, and return."
+          },
+          "template": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "id",
+                  "version",
+                  "label"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "$ref": "#/components/schemas/LocalizedText"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
+            "$ref": "#/components/schemas/RequirementSummary"
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RequirementBlock"
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckResult"
+            }
+          },
+          "comments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RequirementComment"
+            }
+          },
+          "allowedActions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RequirementAction"
+            }
+          },
+          "canManageBlockingComments": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DocumentWorkflowStatus": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "ready",
+          "submitted",
+          "accepted",
+          "returned",
+          "reopened"
+        ]
+      },
+      "BlockReviewStatus": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "approved",
+          "changes_requested",
+          "stale"
+        ]
+      },
+      "CheckStatus": {
+        "type": "string",
+        "enum": [
+          "pass",
+          "fail",
+          "skipped",
+          "pending",
+          "unknown"
+        ]
+      },
+      "RequirementAction": {
+        "type": "string",
+        "enum": [
+          "open",
+          "restore",
+          "approve",
+          "request_changes",
+          "mark_blocking",
+          "submit",
+          "accept",
+          "return",
+          "reopen"
+        ]
+      },
+      "ApproveBlockRequest": {
+        "type": "object",
+        "required": [
+          "decision",
+          "expectedDigest"
+        ],
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "changes_requested"
+            ]
+          },
+          "expectedDigest": {
+            "type": "string",
+            "description": "Block digest from the requirements projection."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Required when decision is changes_requested."
+          }
+        }
+      },
+      "SubmitDocumentRequest": {
+        "type": "object",
+        "required": [
+          "expectedManifestDigest"
+        ],
+        "properties": {
+          "expectedManifestDigest": {
+            "type": "string"
+          }
+        }
+      },
+      "AcceptDocumentRequest": {
+        "type": "object",
+        "required": [
+          "expectedManifestDigest"
+        ],
+        "properties": {
+          "expectedManifestDigest": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "ReturnDocumentRequest": {
+        "type": "object",
+        "required": [
+          "expectedManifestDigest",
+          "reason"
+        ],
+        "properties": {
+          "expectedManifestDigest": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "ReopenDocumentRequest": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "SetCommentBlockingRequest": {
+        "type": "object",
+        "required": [
+          "blocking"
+        ],
+        "properties": {
+          "blocking": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "Signoff": {
+        "type": "object",
+        "required": [
+          "id",
+          "documentId",
+          "blockId",
+          "stage",
+          "decision",
+          "reviewerId",
+          "reviewerName",
+          "contentDigest",
+          "templateVersion",
+          "reason",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "blockId": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "changes_requested"
+            ]
+          },
+          "reviewerId": {
+            "type": "string"
+          },
+          "reviewerName": {
+            "type": "string"
+          },
+          "contentDigest": {
+            "type": "string"
+          },
+          "templateVersion": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "StatusEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "documentId",
+          "event",
+          "actorId",
+          "actorName",
+          "reason",
+          "manifestDigest",
+          "snapshot",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "event": {
+            "type": "string",
+            "enum": [
+              "submit",
+              "accept",
+              "return",
+              "reopen"
+            ]
+          },
+          "actorId": {
+            "type": "string"
+          },
+          "actorName": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "manifestDigest": {
+            "type": "string"
+          },
+          "snapshot": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       }

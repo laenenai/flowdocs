@@ -124,7 +124,7 @@ a missing or out-of-scope key.
 | --- | --- | --- | --- |
 | GET | `/api/health` | – | `{ ok: true }` |
 | GET | `/api/documents` | – | `{ documents: DocumentSummary[] }` (deprecated alias) |
-| POST | `/api/documents` | `{ key?: string, title?: string }` | `201 DocumentSummary` (deprecated alias) |
+| POST | `/api/documents` | `{ key?: string, title?: string, templateId?: string, templateVersion?: string, locale?: string, author?: {id, name} }` | `201 DocumentSummary` (deprecated alias) |
 | GET | `/api/documents/:id` | – | `DocumentSummary` |
 | PATCH | `/api/documents/:id` | `{ title: string }` | `DocumentSummary` |
 | POST | `/api/documents/:id/move` | `{ bucket?: string, key?: string }` | `DocumentSummary` |
@@ -146,6 +146,209 @@ requires the service token. Destination collision is `409 KeyAlreadyExists`,
 and a successful move is audited in `document_moves` and closes all live
 Hocuspocus connections for the document. Moving to the same address is a
 no-op.
+
+## Templates
+
+A template is a published manifest of required blocks, instructions, and
+checks. Creating from a template seeds those blocks with stable block ids and
+records the template id/version on the document. Publishing stays on the
+service/ops path (`npm run templates:publish`); the HTTP surface only lists
+and inspects templates visible to the caller.
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/templates` | – | `{ templates: TemplateSummary[] }` |
+| GET | `/api/templates/:id/versions/:version` | – | `TemplateDetail` |
+
+The caller's token selects the bucket scope; deployment-wide templates are
+always included. The service token and dev wildcard use `default` for the
+bucket scope, matching the flat collection routes. A template outside the
+caller scope returns `404 TemplateNotFound`.
+
+```ts
+type LocalizedText = string | {en?: string; ar?: string};
+
+type TemplateSummary = {
+  id: string;
+  version: string;
+  scope: 'bucket' | 'deployment';
+  label: LocalizedText;
+  requiredCount: number;
+  optionalCount: number;
+};
+
+type TemplateBlock = {
+  key: string;
+  type: 'heading' | 'paragraph' | 'bulleted-list' | 'numbered-list' | 'table';
+  level?: number; // heading only, 1-6
+  label: LocalizedText;
+  required: boolean;
+  instructions?: LocalizedText;
+  initialText?: LocalizedText;
+  initialItems?: string[]; // list blocks
+  table?: {columns: string[]};
+};
+
+type TemplateCheck = {
+  id: string;
+  kind:
+    | 'block_present'
+    | 'block_filled'
+    | 'block_min_words'
+    | 'table_min_rows'
+    | 'table_required_cells';
+  block: string; // manifest block key
+  min?: number;
+  columns?: string[];
+  message: string;
+  severity?: 'blocking' | 'advisory'; // default blocking
+};
+
+type TemplateManifest = {
+  schema: 1;
+  id: string;
+  version: string;
+  defaultLocale: string;
+  label: LocalizedText;
+  instructions?: LocalizedText;
+  approval: {mode: 'single'; role: 'reviewer'};
+  blocks: TemplateBlock[];
+  checks: TemplateCheck[];
+};
+
+type TemplateDetail = {
+  templateId: string;
+  version: string;
+  scope: 'bucket' | 'deployment';
+  label: LocalizedText;
+  manifest: TemplateManifest;
+};
+```
+
+Both create routes accept `templateId`, optional `templateVersion`, and
+optional `locale`. Omitting `templateVersion` pins the latest published
+version. When a service token creates from a template it must also send
+`author: {id, name}` so self-approval checks compare against the real author.
+The template id, version, and author are stored on the document.
+
+## Review requirements and lifecycle
+
+The server is the authority for review; the projection only hints at what the
+caller may do. `GET .../requirements` requires `read`; every action route
+re-checks its own capability (`write` for submit, `review` for approval,
+accept, return, reopen, and comment blocking). The document author cannot
+approve or accept their own document (`403`).
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/documents/:id/requirements` | – | `RequirementsProjection` |
+| POST | `/api/documents/:id/blocks/:blockId/approval` | `{ decision: 'approved' \| 'changes_requested', expectedDigest: string, reason?: string }` | `Signoff` |
+| POST | `/api/documents/:id/submit` | `{ expectedManifestDigest: string }` | `StatusEvent` |
+| POST | `/api/documents/:id/accept` | `{ expectedManifestDigest: string, reason?: string }` | `StatusEvent` |
+| POST | `/api/documents/:id/return` | `{ expectedManifestDigest: string, reason: string }` | `StatusEvent` |
+| POST | `/api/documents/:id/reopen` | `{ reason: string }` | `StatusEvent` |
+| POST | `/api/documents/:id/comments/:threadId/blocking` | `{ blocking: boolean, reason?: string }` | `{ thread }` |
+
+```ts
+type RequirementsProjection = {
+  status: 'draft' | 'ready' | 'submitted' | 'accepted' | 'returned' | 'reopened';
+  manifestDigest: string;
+  template: {id: string; version: string; label: LocalizedText} | null;
+  summary: {
+    requiredTotal: number;
+    requiredMet: number;
+    requiredApproved: number;
+    blockingComments: number;
+    submissionMet: boolean;
+  };
+  blocks: Array<{
+    blockId: string;
+    key: string | null;
+    label: LocalizedText;
+    blockType: string;
+    required: boolean;
+    present: boolean;
+    status: 'draft' | 'approved' | 'changes_requested' | 'stale';
+    instructions: LocalizedText | null;
+    digest: string;
+    stale: boolean;
+    tracked: boolean;
+    submissionMet: boolean;
+    allowedActions: RequirementAction[];
+  }>;
+  checks: Array<{
+    id: string;
+    kind: string;
+    blockId: string;
+    status: 'pass' | 'fail' | 'skipped' | 'pending' | 'unknown';
+    message: string;
+    severity: 'blocking' | 'advisory';
+  }>;
+  comments: Array<{
+    threadId: string;
+    blockId: string | null;
+    blocking: boolean;
+    resolved: boolean;
+    quote?: string;
+  }>;
+  allowedActions: RequirementAction[];
+  canManageBlockingComments: boolean;
+};
+
+type RequirementAction =
+  | 'open'
+  | 'restore'
+  | 'approve'
+  | 'request_changes'
+  | 'mark_blocking'
+  | 'submit'
+  | 'accept'
+  | 'return'
+  | 'reopen';
+
+type Signoff = {
+  id: string;
+  documentId: string;
+  blockId: string;
+  stage: string;
+  decision: 'approved' | 'changes_requested';
+  reviewerId: string;
+  reviewerName: string;
+  contentDigest: string;
+  templateVersion: string;
+  reason: string | null;
+  createdAt: string;
+};
+
+type StatusEvent = {
+  id: string;
+  documentId: string;
+  event: 'submit' | 'accept' | 'return' | 'reopen';
+  actorId: string;
+  actorName: string;
+  reason: string | null;
+  manifestDigest: string;
+  snapshot: Record<string, unknown> | null;
+  createdAt: string;
+};
+```
+
+Submit-first order is binding. A reviewer can approve blocks only after the
+document is submitted; before that the approval action is rejected. Submit
+requires every required block to be present, every blocking check to pass, and
+no open blocking comment. Accept requires every required block `approved` at
+the current digest, all blocking checks passing, and no open blocking comment.
+`409 BlockChanged` / `409 ManifestChanged` mean the document moved under the
+caller: re-read the requirements and retry.
+
+Post-acceptance edits change the manifest digest and derive status `reopened`;
+they never mutate the acceptance row. Marking a blocking comment after
+acceptance appends a `reopen` event. Resolving or clearing that comment does
+not restore `accepted`; the author resubmits and a reviewer accepts again. An
+explicit reviewer reopen uses the same event and is audited.
+
+`changes_requested` requires a reason. Return and reopen take a required
+reason; accept's reason is optional.
 
 ## FlowDoc export and import
 
@@ -440,6 +643,7 @@ any adapter that implements the same contract.
 | POST | `/api/documents/:id/comments` | `{ id?, quote, body, author }` | `201 { thread }` |
 | POST | `/api/documents/:id/comments/:threadId/replies` | `{ body, author }` | `201 { thread }` |
 | PATCH | `/api/documents/:id/comments/:threadId` | `{ resolved: boolean }` | `{ thread }` |
+| POST | `/api/documents/:id/comments/:threadId/blocking` | `{ blocking: boolean, reason?: string }` | `{ thread }` |
 | DELETE | `/api/documents/:id/comments/:threadId` | – | `204` |
 
 ```ts
@@ -467,6 +671,10 @@ type CommentThread = {
   body: string;
   author: CommentAuthor;
   anchor: {kind: 'text'} | ImageCommentAnchor;
+  blockId: string | null; // optional template block association
+  blocking: boolean;
+  blockingMarkedBy: string | null;
+  blockingMarkedAt: string | null;
   resolved: boolean;
   createdAt: string;
   updatedAt: string;
@@ -481,6 +689,11 @@ drift. Deleting a document cascades to its comment threads and replies.
 Image threads omit `quote` and send `{assetId, x, y}` instead; the server
 verifies the asset belongs to the document and that both coordinates are finite
 and within `[0,1]`. Viewers can read pins but receive `403` when creating one.
+
+Marking a thread blocking requires `review` and is audited; the route accepts
+an optional template `blockId` when creating a thread. Resolving a blocking
+thread clears the blocker and also requires `review`. A blocker is sticky in
+the workflow: clearing it does not restore an earlier acceptance.
 
 ## Host anchors
 

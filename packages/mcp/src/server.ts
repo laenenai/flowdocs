@@ -21,6 +21,12 @@ import {
   type BlockSummary,
   type DocumentSummary,
   type FlowdocManifestSummary,
+  type LocalizedText,
+  type RequirementsProjection,
+  type Signoff,
+  type StatusEvent,
+  type TemplateDetail,
+  type TemplateSummary,
   type TranslationSnapshot,
 } from './api.js';
 
@@ -113,6 +119,93 @@ export function createMcpServer(): McpServer {
       .join('\n');
   }
 
+  function labelText(value: LocalizedText): string {
+    if (typeof value === 'string') {
+      return value;
+    }
+    return value.en ?? value.ar ?? JSON.stringify(value);
+  }
+
+  function formatTemplate(template: TemplateSummary): string {
+    return `- ${template.id}@${template.version} [${template.scope}] ${labelText(template.label)} (required ${template.requiredCount}, optional ${template.optionalCount})`;
+  }
+
+  function formatTemplateDetail(template: TemplateDetail): string {
+    const required = template.manifest.blocks.filter(
+      (block) => block.required,
+    ).length;
+    return [
+      `${template.templateId}@${template.version} [${template.scope}] ${labelText(template.label)}`,
+      `default locale: ${template.manifest.defaultLocale}`,
+      `blocks: ${template.manifest.blocks.length} (required ${required}, optional ${template.manifest.blocks.length - required})`,
+      `checks: ${template.manifest.checks.length}`,
+    ].join('\n');
+  }
+
+  function formatRequirements(projection: RequirementsProjection): string {
+    const summary = projection.summary;
+    const lines = [
+      `status: ${projection.status}`,
+      `manifest digest: ${projection.manifestDigest}`,
+      `template: ${
+        projection.template === null
+          ? 'none'
+          : `${projection.template.id}@${projection.template.version}`
+      }`,
+      `required: ${summary.requiredMet}/${summary.requiredTotal} present, ${summary.requiredApproved} approved`,
+      `blocking comments: ${summary.blockingComments}`,
+      `submission requirements met: ${summary.submissionMet ? 'yes' : 'no'}`,
+      `allowed actions: ${projection.allowedActions.length === 0 ? '(none)' : projection.allowedActions.join(', ')}`,
+      `can manage blocking comments: ${projection.canManageBlockingComments ? 'yes' : 'no'}`,
+      'blocks:',
+      ...projection.blocks.map((block) => {
+        const key = block.key === null ? '' : ` key=${block.key}`;
+        const stale = block.stale ? ' stale' : '';
+        return `- ${block.blockId}${key} [${block.blockType}] ${block.status}${stale} required=${block.required} present=${block.present} digest=${block.digest}`;
+      }),
+    ];
+    if (projection.checks.length > 0) {
+      lines.push('checks:');
+      for (const check of projection.checks) {
+        lines.push(
+          `- ${check.id} ${check.status} (${check.severity}) block=${check.blockId}: ${check.message}`,
+        );
+      }
+    }
+    if (projection.comments.length > 0) {
+      lines.push('comments:');
+      for (const comment of projection.comments) {
+        lines.push(
+          `- ${comment.threadId} blocking=${comment.blocking} resolved=${comment.resolved} block=${comment.blockId ?? '(none)'}`,
+        );
+      }
+    }
+    return lines.join('\n');
+  }
+
+  function formatSignoff(signoff: Signoff): string {
+    return [
+      `decision: ${signoff.decision}`,
+      `block: ${signoff.blockId}`,
+      `reviewer: ${signoff.reviewerName} (${signoff.reviewerId})`,
+      `content digest: ${signoff.contentDigest}`,
+      `template version: ${signoff.templateVersion}`,
+      `reason: ${signoff.reason ?? '(none)'}`,
+      `recorded: ${signoff.createdAt}`,
+    ].join('\n');
+  }
+
+  function formatStatusEvent(event: StatusEvent): string {
+    return [
+      `event: ${event.event}`,
+      `document: ${event.documentId}`,
+      `actor: ${event.actorName} (${event.actorId})`,
+      `manifest digest: ${event.manifestDigest}`,
+      `reason: ${event.reason ?? '(none)'}`,
+      `recorded: ${event.createdAt}`,
+    ].join('\n');
+  }
+
   const bucketSchema = z
     .string()
     .min(3)
@@ -121,6 +214,56 @@ export function createMcpServer(): McpServer {
     .describe(
       'Bucket name. Defaults to COLLAB_BUCKET, or the only visible bucket.',
     );
+
+  const templateIdSchema = z
+    .string()
+    .min(1)
+    .max(128)
+    .describe(
+      'Template id, as returned by list_templates. Templates are visible to the caller bucket plus deployment scope.',
+    );
+
+  const templateVersionSchema = z
+    .string()
+    .min(1)
+    .max(64)
+    .describe('Template version, as returned by list_templates.');
+
+  const manifestDigestSchema = z
+    .string()
+    .min(1)
+    .describe(
+      'Current manifest digest from get_requirements. A stale digest is rejected with a conflict instead of overwriting newer content.',
+    );
+
+  const blockDigestSchema = z
+    .string()
+    .min(1)
+    .describe(
+      'Current digest for the block, from get_requirements. A stale digest is rejected with a conflict.',
+    );
+
+  const reviewReasonSchema = z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Optional reviewer note recorded with the decision.');
+
+  const requiredReviewReasonSchema = z
+    .string()
+    .min(1)
+    .describe('Reviewer note explaining the decision; required.');
+
+  const decisionSchema = z
+    .enum(['approved', 'changes_requested'])
+    .describe(
+      'approved accepts the block at its current digest; changes_requested requires a reason.',
+    );
+
+  const threadIdSchema = z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/)
+    .describe('Comment thread id, as returned by the comments API.');
 
   // FlowDoc import has no single-visible-bucket fallback: unlike the other
   // bucket-scoped tools it must not probe the API before uploading, so the
@@ -486,6 +629,253 @@ export function createMcpServer(): McpServer {
 
       return text(
         `Translated document ${documentId} to "${language}" with provider "${translation.provider}". ${translation.segments.length} segment(s).\n\n${formatTranslation(translation)}\n\n${formatTranslationSegments(translation.segments)}\n\nJSON:\n${JSON.stringify(translation, null, 2)}`,
+      );
+    },
+  );
+
+  server.registerTool(
+    'list_templates',
+    {
+      description: `List the published templates visible to this token: the caller bucket plus deployment-wide templates. Templates supply required blocks, instructions, and checks for a controlled document. ${GUIDANCE}`,
+      inputSchema: {},
+    },
+    async () => {
+      const templates = await api.listTemplates();
+
+      if (templates.length === 0) {
+        return text(
+          `No published templates are visible to this token.\n\nJSON:\n[]`,
+        );
+      }
+
+      return text(
+        `${templates.length} published template(s):\n\n${templates
+          .map(formatTemplate)
+          .join('\n')}\n\nJSON:\n${JSON.stringify(templates, null, 2)}`,
+      );
+    },
+  );
+
+  server.registerTool(
+    'get_template',
+    {
+      description: `Fetch one published template version, including its manifest of blocks and checks. Use list_templates to discover ids and versions. ${GUIDANCE}`,
+      inputSchema: {
+        templateId: templateIdSchema,
+        version: templateVersionSchema,
+      },
+    },
+    async ({ templateId, version }) => {
+      const template = await api.getTemplate(templateId, version);
+
+      return text(
+        `${formatTemplateDetail(template)}\n\nJSON:\n${JSON.stringify(template, null, 2)}`,
+      );
+    },
+  );
+
+  server.registerTool(
+    'create_document_from_template',
+    {
+      description: `Create a document from a published template version. The server seeds the template blocks, records the template on the document, and applies locale; omitting templateVersion uses the latest published version. ${GUIDANCE}`,
+      inputSchema: {
+        bucket: bucketSchema,
+        title: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Optional title; the server falls back to "Untitled document".'),
+        key: z
+          .string()
+          .optional()
+          .describe('Optional document key inside the token prefix.'),
+        templateId: templateIdSchema,
+        templateVersion: templateVersionSchema
+          .optional()
+          .describe(
+            'Template version to pin. Omit to use the latest published version.',
+          ),
+        locale: z
+          .string()
+          .regex(
+            /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/,
+            'Use a short BCP 47 language tag such as "en" or "ar".',
+          )
+          .optional()
+          .describe('Locale for seeded labels and text; defaults to the template default.'),
+      },
+    },
+    async ({ bucket, title, key, templateId, templateVersion, locale }) => {
+      const document = await api.createDocumentFromTemplate({
+        ...(bucket === undefined ? {} : {bucket}),
+        ...(title === undefined ? {} : {title}),
+        ...(key === undefined ? {} : {key}),
+        templateId,
+        ...(templateVersion === undefined ? {} : {templateVersion}),
+        ...(locale === undefined ? {} : {locale}),
+      });
+
+      return text(
+        `Created document "${document.title}" from template ${templateId}${templateVersion === undefined ? '' : `@${templateVersion}`} at ${document.address} (id: ${document.id}).\n\nJSON:\n${JSON.stringify(document, null, 2)}`,
+      );
+    },
+  );
+
+  server.registerTool(
+    'get_requirements',
+    {
+      description: `Read the checklist projection for a templated document: status, manifest digest, per-block digests and statuses, checks, blocking comments, and the actions this token may take. Use the block digests with approve_block and the manifest digest with submit_document, accept_document, and return_document. ${GUIDANCE}`,
+      inputSchema: {
+        documentId: documentIdSchema,
+      },
+    },
+    async ({ documentId }) => {
+      const projection = await api.getRequirements(documentId);
+
+      return text(
+        `${formatRequirements(projection)}\n\nJSON:\n${JSON.stringify(projection, null, 2)}`,
+      );
+    },
+  );
+
+  server.registerTool(
+    'approve_block',
+    {
+      description: `Record a reviewer decision for one template block at its current digest. Requires review authority and a submitted document; the author cannot approve their own document. Record changes_requested with a reason when the block needs work. ${GUIDANCE}`,
+      inputSchema: {
+        documentId: documentIdSchema,
+        blockId: blockIdSchema,
+        decision: decisionSchema,
+        expectedDigest: blockDigestSchema,
+        reason: reviewReasonSchema,
+      },
+    },
+    async ({ documentId, blockId, decision, expectedDigest, reason }) => {
+      const signoff = await api.approveBlock(documentId, blockId, {
+        decision,
+        expectedDigest,
+        ...(reason === undefined ? {} : {reason}),
+      });
+
+      return text(
+        `Recorded ${signoff.decision} for block ${signoff.blockId}.\n\n${formatSignoff(signoff)}\n\nJSON:\n${JSON.stringify(signoff, null, 2)}`,
+      );
+    },
+  );
+
+  server.registerTool(
+    'submit_document',
+    {
+      description: `Submit a draft, returned, or reopened document for review. Requires write authority and a manifest digest from get_requirements; the server rejects the submit when required blocks, checks, or blocking comments are not satisfied. ${GUIDANCE}`,
+      inputSchema: {
+        documentId: documentIdSchema,
+        expectedManifestDigest: manifestDigestSchema,
+      },
+    },
+    async ({ documentId, expectedManifestDigest }) => {
+      const event = await api.submitDocument(
+        documentId,
+        expectedManifestDigest,
+      );
+
+      return text(
+        `Submitted document ${documentId}.\n\n${formatStatusEvent(event)}\n\nJSON:\n${JSON.stringify(event, null, 2)}`,
+      );
+    },
+  );
+
+  server.registerTool(
+    'accept_document',
+    {
+      description: `Accept a submitted document. Requires review authority and the manifest digest from get_requirements; every required block must be approved at the current digest with no failing blocking checks or open blocking comments. ${GUIDANCE}`,
+      inputSchema: {
+        documentId: documentIdSchema,
+        expectedManifestDigest: manifestDigestSchema,
+        reason: reviewReasonSchema,
+      },
+    },
+    async ({ documentId, expectedManifestDigest, reason }) => {
+      const event = await api.acceptDocument(
+        documentId,
+        expectedManifestDigest,
+        reason,
+      );
+
+      return text(
+        `Accepted document ${documentId}.\n\n${formatStatusEvent(event)}\n\nJSON:\n${JSON.stringify(event, null, 2)}`,
+      );
+    },
+  );
+
+  server.registerTool(
+    'return_document',
+    {
+      description: `Return a submitted document to its author for changes. Requires review authority, the manifest digest from get_requirements, and a reason. ${GUIDANCE}`,
+      inputSchema: {
+        documentId: documentIdSchema,
+        expectedManifestDigest: manifestDigestSchema,
+        reason: requiredReviewReasonSchema,
+      },
+    },
+    async ({ documentId, expectedManifestDigest, reason }) => {
+      const event = await api.returnDocument(
+        documentId,
+        expectedManifestDigest,
+        reason,
+      );
+
+      return text(
+        `Returned document ${documentId}.\n\n${formatStatusEvent(event)}\n\nJSON:\n${JSON.stringify(event, null, 2)}`,
+      );
+    },
+  );
+
+  server.registerTool(
+    'reopen_document',
+    {
+      description: `Reopen an accepted document for another review round. Requires review authority and a reason; the reopen is audited. ${GUIDANCE}`,
+      inputSchema: {
+        documentId: documentIdSchema,
+        reason: requiredReviewReasonSchema,
+      },
+    },
+    async ({ documentId, reason }) => {
+      const event = await api.reopenDocument(documentId, reason);
+
+      return text(
+        `Reopened document ${documentId}.\n\n${formatStatusEvent(event)}\n\nJSON:\n${JSON.stringify(event, null, 2)}`,
+      );
+    },
+  );
+
+  server.registerTool(
+    'set_comment_blocking',
+    {
+      description: `Mark or clear a comment thread as blocking. Requires review authority; marking a blocker after acceptance reopens the document, and resolving or clearing it does not restore acceptance. ${GUIDANCE}`,
+      inputSchema: {
+        documentId: documentIdSchema,
+        threadId: threadIdSchema,
+        blocking: z
+          .boolean()
+          .describe('True to make the thread a blocker; false to clear it.'),
+        reason: reviewReasonSchema,
+      },
+    },
+    async ({ documentId, threadId, blocking, reason }) => {
+      const thread = await api.setCommentBlocking(documentId, threadId, {
+        blocking,
+        ...(reason === undefined ? {} : {reason}),
+      });
+
+      return text(
+        [
+          `Thread ${thread.id} in document ${documentId}`,
+          `blocking: ${thread.blocking ?? blocking}`,
+          `resolved: ${thread.resolved}`,
+          `block: ${thread.blockId ?? '(none)'}`,
+          '',
+          `JSON:\n${JSON.stringify(thread, null, 2)}`,
+        ].join('\n'),
       );
     },
   );

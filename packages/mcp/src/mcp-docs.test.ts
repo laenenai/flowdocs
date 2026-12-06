@@ -722,6 +722,473 @@ describe('FlowDoc export and import tools', () => {
   });
 });
 
+const TEMPLATE_DOCUMENT_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const TEMPLATE_ID = 'controlled-policy';
+const TEMPLATE_VERSION = '1.0.0';
+const BLOCK_ID = 'block-purpose';
+const THREAD_ID = 'thread_1';
+
+const TEMPLATE_SUMMARY = {
+  id: TEMPLATE_ID,
+  version: TEMPLATE_VERSION,
+  scope: 'bucket',
+  label: { en: 'Controlled policy', ar: 'سياسة مضبوطة' },
+  requiredCount: 2,
+  optionalCount: 1,
+};
+
+const TEMPLATE_MANIFEST = {
+  schema: 1,
+  id: TEMPLATE_ID,
+  version: TEMPLATE_VERSION,
+  defaultLocale: 'en',
+  label: TEMPLATE_SUMMARY.label,
+  approval: { mode: 'single', role: 'reviewer' },
+  blocks: [
+    {
+      key: 'purpose',
+      type: 'heading',
+      level: 1,
+      label: { en: 'Purpose' },
+      required: true,
+    },
+  ],
+  checks: [],
+};
+
+const REQUIREMENTS = {
+  status: 'submitted',
+  manifestDigest: 'manifest-digest-1',
+  template: { id: TEMPLATE_ID, version: TEMPLATE_VERSION, label: TEMPLATE_SUMMARY.label },
+  summary: {
+    requiredTotal: 2,
+    requiredMet: 2,
+    requiredApproved: 0,
+    blockingComments: 1,
+    submissionMet: true,
+  },
+  blocks: [
+    {
+      blockId: BLOCK_ID,
+      key: 'purpose',
+      label: { en: 'Purpose' },
+      blockType: 'heading',
+      required: true,
+      present: true,
+      status: 'draft',
+      instructions: { en: 'State why this policy exists.' },
+      digest: 'block-digest-1',
+      stale: false,
+      tracked: true,
+      submissionMet: true,
+      allowedActions: ['approve', 'request_changes', 'mark_blocking'],
+    },
+  ],
+  checks: [
+    {
+      id: 'purpose_words',
+      kind: 'block_min_words',
+      blockId: BLOCK_ID,
+      status: 'pass',
+      message: 'At least 20 words',
+      severity: 'blocking',
+    },
+  ],
+  comments: [
+    {
+      threadId: THREAD_ID,
+      blockId: BLOCK_ID,
+      blocking: true,
+      resolved: false,
+      quote: 'Purpose',
+    },
+  ],
+  allowedActions: ['accept', 'return'],
+  canManageBlockingComments: true,
+};
+
+const SIGNOFF = {
+  id: 'signoff-1',
+  documentId: TEMPLATE_DOCUMENT_ID,
+  blockId: BLOCK_ID,
+  stage: 'review',
+  decision: 'approved',
+  reviewerId: 'reviewer-1',
+  reviewerName: 'Rita Reviewer',
+  contentDigest: 'block-digest-1',
+  templateVersion: TEMPLATE_VERSION,
+  reason: null,
+  createdAt: '2026-12-06T10:00:00.000Z',
+};
+
+function statusEvent(event: string) {
+  return {
+    id: `event-${event}`,
+    documentId: TEMPLATE_DOCUMENT_ID,
+    event,
+    actorId: 'reviewer-1',
+    actorName: 'Rita Reviewer',
+    reason: null,
+    manifestDigest: 'manifest-digest-1',
+    snapshot: null,
+    createdAt: '2026-12-06T10:00:00.000Z',
+  };
+}
+
+type RecordedRequest = {
+  method: string;
+  url: string;
+  authorization: string;
+  actorId: string;
+  body: Record<string, unknown> | null;
+};
+
+type TemplateApiStub = {
+  baseUrl: string;
+  requests: RecordedRequest[];
+  close(): Promise<void>;
+};
+
+async function startTemplateApiStub(): Promise<TemplateApiStub> {
+  const stub: TemplateApiStub = {
+    baseUrl: '',
+    requests: [],
+    close: async () => {},
+  };
+
+  const json = (
+    response: import('node:http').ServerResponse,
+    status: number,
+    body: unknown,
+  ) => {
+    response.writeHead(status, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(body));
+  };
+
+  const server: Server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer) => chunks.push(chunk));
+    request.on('end', () => {
+      const url = request.url ?? '';
+      const method = request.method ?? 'GET';
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      stub.requests.push({
+        method,
+        url,
+        authorization: headerValue(request.headers, 'authorization'),
+        actorId: headerValue(request.headers, 'x-actor-id'),
+        body: rawBody === '' ? null : (JSON.parse(rawBody) as Record<string, unknown>),
+      });
+
+      if (method === 'GET' && url === '/api/templates') {
+        json(response, 200, { templates: [TEMPLATE_SUMMARY] });
+        return;
+      }
+
+      if (
+        method === 'GET' &&
+        url === `/api/templates/${TEMPLATE_ID}/versions/${TEMPLATE_VERSION}`
+      ) {
+        json(response, 200, {
+          templateId: TEMPLATE_ID,
+          version: TEMPLATE_VERSION,
+          scope: 'bucket',
+          label: TEMPLATE_SUMMARY.label,
+          manifest: TEMPLATE_MANIFEST,
+        });
+        return;
+      }
+
+      if (method === 'POST' && url === '/api/buckets/acme/documents') {
+        json(response, 201, {
+          id: TEMPLATE_DOCUMENT_ID,
+          bucket: 'acme',
+          key: 'policies/controlled-policy',
+          address: 'acme/policies/controlled-policy',
+          title: 'Controlled policy',
+          createdAt: '2026-12-06T10:00:00.000Z',
+          updatedAt: '2026-12-06T10:00:00.000Z',
+        });
+        return;
+      }
+
+      const documentBase = `/api/documents/${TEMPLATE_DOCUMENT_ID}`;
+      if (method === 'GET' && url === `${documentBase}/requirements`) {
+        json(response, 200, REQUIREMENTS);
+        return;
+      }
+
+      if (
+        method === 'POST' &&
+        url === `${documentBase}/blocks/${BLOCK_ID}/approval`
+      ) {
+        json(response, 200, SIGNOFF);
+        return;
+      }
+
+      for (const event of ['submit', 'accept', 'return', 'reopen']) {
+        if (method === 'POST' && url === `${documentBase}/${event}`) {
+          json(response, 200, statusEvent(event));
+          return;
+        }
+      }
+
+      if (
+        method === 'POST' &&
+        url === `${documentBase}/comments/${THREAD_ID}/blocking`
+      ) {
+        json(response, 200, {
+          thread: {
+            id: THREAD_ID,
+            documentId: TEMPLATE_DOCUMENT_ID,
+            quote: 'Purpose',
+            body: 'This needs a source.',
+            author: { id: 'reviewer-1', name: 'Rita Reviewer' },
+            anchor: { kind: 'text' },
+            blockId: BLOCK_ID,
+            blocking: true,
+            resolved: false,
+            createdAt: '2026-12-06T10:00:00.000Z',
+            updatedAt: '2026-12-06T10:00:00.000Z',
+            replies: [],
+          },
+        });
+        return;
+      }
+
+      json(response, 404, { error: 'not found' });
+    });
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address() as AddressInfo;
+  stub.baseUrl = `http://127.0.0.1:${address.port}`;
+  stub.close = async () => {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error === undefined ? resolve() : reject(error)));
+    });
+  };
+  return stub;
+}
+
+describe('Template and review tools', () => {
+  let stub: TemplateApiStub;
+  const previousApiUrl = process.env.COLLAB_API_URL;
+  const previousToken = process.env.COLLAB_API_TOKEN;
+
+  beforeAll(async () => {
+    stub = await startTemplateApiStub();
+    process.env.COLLAB_API_URL = stub.baseUrl;
+    process.env.COLLAB_API_TOKEN = 'stub-bearer-token';
+  });
+
+  afterAll(async () => {
+    await stub.close();
+    if (previousApiUrl === undefined) {
+      delete process.env.COLLAB_API_URL;
+    } else {
+      process.env.COLLAB_API_URL = previousApiUrl;
+    }
+    if (previousToken === undefined) {
+      delete process.env.COLLAB_API_TOKEN;
+    } else {
+      process.env.COLLAB_API_TOKEN = previousToken;
+    }
+  });
+
+  function lastRequest(): RecordedRequest {
+    const request = stub.requests.at(-1);
+    if (request === undefined) {
+      throw new Error('No request was recorded');
+    }
+    return request;
+  }
+
+  it('publishes all template and review tools with required inputs', async () => {
+    const { tools } = await collectToolManifest();
+    const byName = new Map(tools.map((tool) => [tool.name, tool]));
+
+    const expected: Record<string, string[]> = {
+      list_templates: [],
+      get_template: ['templateId', 'version'],
+      create_document_from_template: ['templateId'],
+      get_requirements: ['documentId'],
+      approve_block: ['documentId', 'blockId', 'decision', 'expectedDigest'],
+      submit_document: ['documentId', 'expectedManifestDigest'],
+      accept_document: ['documentId', 'expectedManifestDigest'],
+      return_document: [
+        'documentId',
+        'expectedManifestDigest',
+        'reason',
+      ],
+      reopen_document: ['documentId', 'reason'],
+      set_comment_blocking: ['documentId', 'threadId', 'blocking'],
+    };
+
+    for (const [name, required] of Object.entries(expected)) {
+      const tool = byName.get(name);
+      expect(tool, `missing tool ${name}`).toBeDefined();
+      expect(tool!.description?.trim().length ?? 0, name).toBeGreaterThan(0);
+      expect(tool!.inputSchema.type, name).toBe('object');
+      expect(tool!.inputSchema.required ?? [], name).toEqual(
+        expect.arrayContaining(required),
+      );
+    }
+  });
+
+  it('lists templates through the bearer-authenticated HTTP API', async () => {
+    const result = await callTool('list_templates', {});
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain(TEMPLATE_ID);
+    expect(result.text).toContain('required 2');
+    const request = lastRequest();
+    expect(request.method).toBe('GET');
+    expect(request.url).toBe('/api/templates');
+    expect(request.authorization).toBe('Bearer stub-bearer-token');
+    expect(request.actorId).toBe('mcp-agent');
+  });
+
+  it('fetches one template version', async () => {
+    const result = await callTool('get_template', {
+      templateId: TEMPLATE_ID,
+      version: TEMPLATE_VERSION,
+    });
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain(TEMPLATE_VERSION);
+    expect(result.text).toContain('Purpose');
+    expect(lastRequest().url).toBe(
+      `/api/templates/${TEMPLATE_ID}/versions/${TEMPLATE_VERSION}`,
+    );
+  });
+
+  it('creates a document from a template in the resolved bucket', async () => {
+    const result = await callTool('create_document_from_template', {
+      bucket: 'acme',
+      title: 'Controlled policy',
+      key: 'policies/controlled-policy',
+      templateId: TEMPLATE_ID,
+      templateVersion: TEMPLATE_VERSION,
+      locale: 'ar',
+    });
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain(TEMPLATE_DOCUMENT_ID);
+    const request = lastRequest();
+    expect(request.method).toBe('POST');
+    expect(request.url).toBe('/api/buckets/acme/documents');
+    expect(request.body).toEqual({
+      title: 'Controlled policy',
+      key: 'policies/controlled-policy',
+      templateId: TEMPLATE_ID,
+      templateVersion: TEMPLATE_VERSION,
+      locale: 'ar',
+    });
+    expect(request.authorization).toBe('Bearer stub-bearer-token');
+  });
+
+  it('reads the requirements projection', async () => {
+    const result = await callTool('get_requirements', {
+      documentId: TEMPLATE_DOCUMENT_ID,
+    });
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain('status: submitted');
+    expect(result.text).toContain('manifest digest: manifest-digest-1');
+    expect(result.text).toContain('block-purpose');
+    expect(lastRequest().url).toBe(
+      `/api/documents/${TEMPLATE_DOCUMENT_ID}/requirements`,
+    );
+  });
+
+  it('approves a block with the expected digest', async () => {
+    const result = await callTool('approve_block', {
+      documentId: TEMPLATE_DOCUMENT_ID,
+      blockId: BLOCK_ID,
+      decision: 'approved',
+      expectedDigest: 'block-digest-1',
+    });
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain('approved');
+    const request = lastRequest();
+    expect(request.url).toBe(
+      `/api/documents/${TEMPLATE_DOCUMENT_ID}/blocks/${BLOCK_ID}/approval`,
+    );
+    expect(request.body).toEqual({
+      decision: 'approved',
+      expectedDigest: 'block-digest-1',
+    });
+  });
+
+  it('drives submit, accept, return, and reopen through their routes', async () => {
+    const submit = await callTool('submit_document', {
+      documentId: TEMPLATE_DOCUMENT_ID,
+      expectedManifestDigest: 'manifest-digest-1',
+    });
+    expect(submit.isError).toBe(false);
+    expect(lastRequest().url).toBe(
+      `/api/documents/${TEMPLATE_DOCUMENT_ID}/submit`,
+    );
+    expect(lastRequest().body).toEqual({
+      expectedManifestDigest: 'manifest-digest-1',
+    });
+
+    const accept = await callTool('accept_document', {
+      documentId: TEMPLATE_DOCUMENT_ID,
+      expectedManifestDigest: 'manifest-digest-1',
+      reason: 'Looks good',
+    });
+    expect(accept.isError).toBe(false);
+    expect(lastRequest().body).toEqual({
+      expectedManifestDigest: 'manifest-digest-1',
+      reason: 'Looks good',
+    });
+
+    const returned = await callTool('return_document', {
+      documentId: TEMPLATE_DOCUMENT_ID,
+      expectedManifestDigest: 'manifest-digest-1',
+      reason: 'Please add sources',
+    });
+    expect(returned.isError).toBe(false);
+    expect(lastRequest().url).toBe(
+      `/api/documents/${TEMPLATE_DOCUMENT_ID}/return`,
+    );
+    expect(lastRequest().body).toEqual({
+      expectedManifestDigest: 'manifest-digest-1',
+      reason: 'Please add sources',
+    });
+
+    const reopened = await callTool('reopen_document', {
+      documentId: TEMPLATE_DOCUMENT_ID,
+      reason: 'New evidence',
+    });
+    expect(reopened.isError).toBe(false);
+    expect(lastRequest().url).toBe(
+      `/api/documents/${TEMPLATE_DOCUMENT_ID}/reopen`,
+    );
+    expect(lastRequest().body).toEqual({ reason: 'New evidence' });
+  });
+
+  it('sets comment blocking with an optional reason', async () => {
+    const result = await callTool('set_comment_blocking', {
+      documentId: TEMPLATE_DOCUMENT_ID,
+      threadId: THREAD_ID,
+      blocking: true,
+      reason: 'Unresolved objection',
+    });
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain('blocking: true');
+    const request = lastRequest();
+    expect(request.url).toBe(
+      `/api/documents/${TEMPLATE_DOCUMENT_ID}/comments/${THREAD_ID}/blocking`,
+    );
+    expect(request.body).toEqual({
+      blocking: true,
+      reason: 'Unresolved objection',
+    });
+  });
+});
+
 describe('Content-Disposition filename parsing', () => {
   it('prefers the RFC 5987 filename* value over the plain filename', () => {
     expect(

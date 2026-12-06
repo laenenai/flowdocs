@@ -25,7 +25,7 @@ describe('OpenAPI document', () => {
     expect(document.openapi).toBe('3.1.0');
 
     const sources = await Promise.all(
-      ['./api.ts', './flowdoc-routes.ts'].map((file) =>
+      ['./api.ts', './flowdoc-routes.ts', './templates/routes.ts'].map((file) =>
         readFile(new URL(file, import.meta.url), 'utf8'),
       ),
     );
@@ -95,5 +95,100 @@ describe('OpenAPI document', () => {
     expect(
       importOperation.responses?.['201']?.content?.['application/json']?.schema?.$ref,
     ).toBe('#/components/schemas/FlowdocImportResponse');
+  });
+
+  it('documents the template registry, requirements, and review lifecycle', async () => {
+    const document = await readDocument();
+    for (const tag of ['Templates', 'Review']) {
+      expect(
+        document.tags.some((entry) => entry.name === tag),
+        `missing tag ${tag}`,
+      ).toBe(true);
+    }
+
+    for (const [method, path] of [
+      ['get', '/api/templates'],
+      ['get', '/api/templates/{id}/versions/{version}'],
+      ['get', '/api/documents/{id}/requirements'],
+      ['post', '/api/documents/{id}/blocks/{blockId}/approval'],
+      ['post', '/api/documents/{id}/submit'],
+      ['post', '/api/documents/{id}/accept'],
+      ['post', '/api/documents/{id}/return'],
+      ['post', '/api/documents/{id}/reopen'],
+      ['post', '/api/documents/{id}/comments/{threadId}/blocking'],
+    ] as const) {
+      expect(
+        document.paths[path]?.[method],
+        `missing OpenAPI operation ${method.toUpperCase()} ${path}`,
+      ).toBeDefined();
+    }
+
+    for (const schema of [
+      'LocalizedText',
+      'TemplateSummary',
+      'TemplateManifest',
+      'TemplateDetail',
+      'RequirementsProjection',
+      'Signoff',
+      'StatusEvent',
+    ]) {
+      expect(document.components.schemas[schema], schema).toBeDefined();
+    }
+
+    type Operation = {
+      requestBody?: {
+        content?: Record<
+          string,
+          {schema?: {$ref?: string; properties?: Record<string, unknown>}}
+        >;
+      };
+    };
+    const bodyOf = (path: string, method: string) =>
+      (document.paths[path]?.[method] as Operation | undefined)?.requestBody
+        ?.content?.['application/json']?.schema;
+
+    expect(bodyOf('/api/documents/{id}/blocks/{blockId}/approval', 'post')).toMatchObject({
+      $ref: '#/components/schemas/ApproveBlockRequest',
+    });
+    expect(bodyOf('/api/documents/{id}/submit', 'post')).toMatchObject({
+      $ref: '#/components/schemas/SubmitDocumentRequest',
+    });
+    expect(bodyOf('/api/documents/{id}/return', 'post')).toMatchObject({
+      $ref: '#/components/schemas/ReturnDocumentRequest',
+    });
+    expect(bodyOf('/api/documents/{id}/reopen', 'post')).toMatchObject({
+      $ref: '#/components/schemas/ReopenDocumentRequest',
+    });
+    expect(
+      bodyOf('/api/documents/{id}/comments/{threadId}/blocking', 'post'),
+    ).toMatchObject({
+      $ref: '#/components/schemas/SetCommentBlockingRequest',
+    });
+
+    expect(
+      document.components.schemas.ApproveBlockRequest,
+    ).toMatchObject({
+      required: ['decision', 'expectedDigest'],
+      properties: {
+        decision: {enum: ['approved', 'changes_requested']},
+      },
+    });
+    expect(document.components.schemas.ReturnDocumentRequest).toMatchObject({
+      required: ['expectedManifestDigest', 'reason'],
+    });
+    expect(document.components.schemas.ReopenDocumentRequest).toMatchObject({
+      required: ['reason'],
+    });
+    expect(
+      (
+        document.components.schemas.CreateBucketDocumentRequest as {
+          properties?: Record<string, unknown>;
+        }
+      ).properties,
+    ).toMatchObject({
+      templateId: expect.anything(),
+      templateVersion: expect.anything(),
+      locale: expect.anything(),
+    });
   });
 });
