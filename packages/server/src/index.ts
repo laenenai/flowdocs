@@ -7,6 +7,7 @@ import {assertStorageConfigured} from './assets.js';
 import {startCollaborationServer} from './collab.js';
 import {assertEncryptionConfigured} from './crypto.js';
 import {pool} from './db.js';
+import {storeDocumentRevision} from './document-persistence.js';
 import {env} from './env.js';
 import {startFlowdocImportJanitor} from './flowdoc/import-service.js';
 import {HistoryRecorder} from './history.js';
@@ -28,7 +29,7 @@ export async function main(): Promise<void> {
     logger: (message) => console.log(message),
   });
 
-  const history = new HistoryRecorder();
+  const history = new HistoryRecorder({storeRevision: storeDocumentRevision});
   const collab = await startCollaborationServer(history);
   const instance = createInstanceState({
     id: env.INSTANCE_ID,

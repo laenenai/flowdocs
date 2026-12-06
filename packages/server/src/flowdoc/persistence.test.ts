@@ -1,4 +1,5 @@
 import type {SerializedEditorState} from 'lexical';
+import type {PoolClient} from 'pg';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -10,6 +11,13 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../db.js', () => ({
+  pool: {connect: mocks.connect, query: mocks.query},
+}));
+
+// history-db.ts reads its pool from db-pool.ts (never db.ts), so the
+// revision store can import the shared history API without a module
+// cycle; both mocks share one fake pool.
+vi.mock('../db-pool.js', () => ({
   pool: {connect: mocks.connect, query: mocks.query},
 }));
 
@@ -25,6 +33,7 @@ vi.mock('../crypto.js', async (importOriginal) => {
 
 import {insertImportedCommentThreads} from '../comments-db.js';
 import {ENCRYPTION_SCHEME} from '../crypto.js';
+import {hashState} from '../document-state.js';
 import {
   getLatestVersion,
   insertVersion,
@@ -259,29 +268,70 @@ describe('insertImportedCommentThreads', () => {
 });
 
 describe('insertVersionAt', () => {
-  it('inserts an explicit created_at with the WHERE EXISTS guard', async () => {
+  /**
+   * The locked-insert call sequence on the fake client: BEGIN, advisory
+   * lock, dedupe pre-check, sequence claim, key lookup, INSERT, COMMIT.
+   */
+  function lockedClient() {
+    const client = makeClient();
+    client.query
+      .mockResolvedValueOnce({rowCount: 1}) // BEGIN
+      .mockResolvedValueOnce({rowCount: 1}) // advisory lock
+      .mockResolvedValueOnce({rows: []}) // dedupe pre-check
+      .mockResolvedValueOnce({rows: [{history_seq: '1'}]}) // claim
+      .mockResolvedValueOnce({
+        rows: [{wrapped_dek: 'wrapped', key_version: 1, provider: 'local'}],
+      }) // document key
+      .mockResolvedValueOnce({rows: [{id: '9001'}]}); // INSERT
+    mocks.connect.mockResolvedValue(client);
+    return client;
+  }
+
+  it('claims a sequence number under the document lock and inserts a deduped row', async () => {
+    const client = lockedClient();
     const createdAt = new Date('2026-02-03T04:05:06.000Z');
-    await insertVersionAt(
+    const state = new Uint8Array([1, 2, 3]);
+    const versionId = await insertVersionAt(
       DOCUMENT_ID,
       ACTOR,
       ACTORS,
       'Imported version',
-      new Uint8Array([1, 2, 3]),
+      state,
       createdAt,
     );
 
-    expect(mocks.getDocumentKey).toHaveBeenCalledWith(DOCUMENT_ID);
+    expect(versionId).toBe(9001);
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+    expect(mocks.getDocumentKey).toHaveBeenCalledWith(DOCUMENT_ID, {
+      wrapped: 'wrapped',
+      keyVersion: 1,
+      provider: 'local',
+    });
     expect(mocks.encryptWithKey).toHaveBeenCalledWith(
       DEK,
-      Buffer.from(new Uint8Array([1, 2, 3])),
+      Buffer.from(state),
       expect.any(Buffer),
     );
-    expect(mocks.query).toHaveBeenCalledTimes(1);
-    const [sql, params] = mocks.query.mock.calls[0]!;
-    expect(sql).toContain('INSERT INTO document_versions');
-    expect(sql).toContain('created_at');
-    expect(sql).toContain('WHERE EXISTS (SELECT 1 FROM documents WHERE id = $1)');
-    expect(params).toEqual([
+
+    const calls = client.query.mock.calls;
+    expect(calls[0]![0]).toBe('BEGIN');
+    expect(calls[1]![0]).toContain('pg_advisory_xact_lock');
+    expect(calls[1]![1]).toEqual([`document:${DOCUMENT_ID}`]);
+    // The dedupe pre-check runs before a sequence number is claimed.
+    expect(calls[2]![0]).toContain('state_sha256 = $2');
+    expect(calls[2]![1]).toEqual([DOCUMENT_ID, hashState(state)]);
+    expect(calls[3]![0]).toContain('UPDATE documents');
+    expect(calls[3]![0]).toContain('history_seq = history_seq + 1');
+    expect(calls[3]![1]).toEqual([DOCUMENT_ID]);
+
+    const [insertSql, insertParams] = calls[5]!;
+    expect(insertSql).toContain('INSERT INTO document_versions');
+    expect(insertSql).toContain(
+      'ON CONFLICT (document_id, state_sha256) WHERE state_sha256 IS NOT NULL',
+    );
+    expect(insertSql).toContain('DO NOTHING');
+    expect(insertSql).toContain('RETURNING id');
+    expect(insertParams).toEqual([
       DOCUMENT_ID,
       'user_1',
       'Ada Lovelace',
@@ -293,7 +343,12 @@ describe('insertVersionAt', () => {
       BLOB.nonce,
       BLOB.tag,
       createdAt,
+      1,
+      hashState(state),
+      null,
     ]);
+    expect(calls[6]![0]).toBe('COMMIT');
+    expect(client.release).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a createdAt that is not a valid Date', async () => {
@@ -318,14 +373,45 @@ describe('insertVersionAt', () => {
       ),
     ).rejects.toThrow('createdAt must be a valid Date');
     expect(mocks.getDocumentKey).not.toHaveBeenCalled();
-    expect(mocks.query).not.toHaveBeenCalled();
+    expect(mocks.connect).not.toHaveBeenCalled();
   });
 
-  it('stays a no-op when the document key row disappears (23503)', async () => {
-    mocks.getDocumentKey.mockRejectedValueOnce(
-      Object.assign(new Error('document deleted'), {code: '23503'}),
+  it('dedupes a repeated state hash before claiming a sequence number', async () => {
+    const client = makeClient();
+    client.query
+      .mockResolvedValueOnce({rowCount: 1}) // BEGIN
+      .mockResolvedValueOnce({rowCount: 1}) // advisory lock
+      .mockResolvedValueOnce({rows: [{duplicate: 1}]}); // pre-check hits
+    mocks.connect.mockResolvedValue(client);
+
+    const versionId = await insertVersionAt(
+      DOCUMENT_ID,
+      ACTOR,
+      ACTORS,
+      's',
+      new Uint8Array([4, 5, 6]),
+      new Date(),
     );
-    await insertVersionAt(
+
+    expect(versionId).toBeNull();
+    const sqls = client.query.mock.calls.map((call) => call[0]);
+    expect(sqls).toEqual(['BEGIN', expect.any(String), expect.any(String), 'COMMIT']);
+    expect(sqls.join(' ')).not.toContain('UPDATE documents');
+    expect(sqls.join(' ')).not.toContain('INSERT INTO document_versions');
+    expect(mocks.encryptWithKey).not.toHaveBeenCalled();
+    expect(client.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays a no-op when the document row is gone (claim matches nothing)', async () => {
+    const client = makeClient();
+    client.query
+      .mockResolvedValueOnce({rowCount: 1}) // BEGIN
+      .mockResolvedValueOnce({rowCount: 1}) // advisory lock
+      .mockResolvedValueOnce({rows: []}) // dedupe pre-check
+      .mockResolvedValueOnce({rows: []}); // claim: document deleted
+    mocks.connect.mockResolvedValue(client);
+
+    const versionId = await insertVersionAt(
       DOCUMENT_ID,
       ACTOR,
       ACTORS,
@@ -333,24 +419,160 @@ describe('insertVersionAt', () => {
       new Uint8Array(),
       new Date(),
     );
-    expect(mocks.query).not.toHaveBeenCalled();
+
+    expect(versionId).toBeNull();
+    const sqls = client.query.mock.calls.map((call) => call[0]);
+    expect(sqls.join(' ')).not.toContain('INSERT INTO document_versions');
+    expect(mocks.getDocumentKey).not.toHaveBeenCalled();
+    expect(sqls.at(-1)).toBe('COMMIT');
+  });
+
+  it('stays a no-op when the document key row disappears (23503)', async () => {
+    const client = makeClient();
+    client.query
+      .mockResolvedValueOnce({rowCount: 1}) // BEGIN
+      .mockResolvedValueOnce({rowCount: 1}) // advisory lock
+      .mockResolvedValueOnce({rows: []}) // dedupe pre-check
+      .mockResolvedValueOnce({rows: [{history_seq: '1'}]}) // claim
+      .mockResolvedValueOnce({rows: []}); // document_keys: no row
+    mocks.connect.mockResolvedValue(client);
+    mocks.getDocumentKey.mockRejectedValueOnce(
+      Object.assign(new Error('document deleted'), {code: '23503'}),
+    );
+
+    const versionId = await insertVersionAt(
+      DOCUMENT_ID,
+      ACTOR,
+      ACTORS,
+      's',
+      new Uint8Array(),
+      new Date(),
+    );
+
+    expect(versionId).toBeNull();
+    const sqls = client.query.mock.calls.map((call) => call[0]);
+    expect(sqls.join(' ')).not.toContain('INSERT INTO document_versions');
+    expect(mocks.getDocumentKey).toHaveBeenCalledTimes(1);
+    expect(sqls.at(-1)).toBe('COMMIT');
+  });
+
+  it('uses explicit metadata verbatim without claiming a sequence number', async () => {
+    const client = makeClient();
+    client.query
+      .mockResolvedValueOnce({rowCount: 1}) // BEGIN
+      .mockResolvedValueOnce({rowCount: 1}) // advisory lock
+      .mockResolvedValueOnce({rows: []}) // dedupe pre-check
+      .mockResolvedValueOnce({
+        rows: [{wrapped_dek: 'wrapped', key_version: 1, provider: 'local'}],
+      }) // document key
+      .mockResolvedValueOnce({rows: [{id: '42'}]}); // INSERT
+    mocks.connect.mockResolvedValue(client);
+
+    const versionId = await insertVersionAt(
+      DOCUMENT_ID,
+      ACTOR,
+      ACTORS,
+      's',
+      new Uint8Array([7]),
+      new Date(),
+      {versionSeq: 9, stateSha256: 'sha-9', instanceId: 'instance-9'},
+    );
+
+    expect(versionId).toBe(42);
+    const sqls = client.query.mock.calls.map((call) => call[0]);
+    expect(sqls.join(' ')).not.toContain('UPDATE documents');
+    const insertCall = client.query.mock.calls.at(-2)!;
+    expect(insertCall[0]).toContain('INSERT INTO document_versions');
+    expect(insertCall[1][11]).toBe(9);
+    expect(insertCall[1][12]).toBe('sha-9');
+    expect(insertCall[1][13]).toBe('instance-9');
+  });
+
+  it('writes on the caller-supplied transaction client without opening one', async () => {
+    const client = makeClient();
+    client.query
+      .mockResolvedValueOnce({rows: []}) // dedupe pre-check
+      .mockResolvedValueOnce({rows: [{history_seq: '1'}]}) // claim
+      .mockResolvedValueOnce({
+        rows: [{wrapped_dek: 'wrapped', key_version: 1, provider: 'local'}],
+      }) // document key
+      .mockResolvedValueOnce({rows: [{id: '7'}]}); // INSERT
+
+    const versionId = await insertVersionAt(
+      DOCUMENT_ID,
+      ACTOR,
+      ACTORS,
+      's',
+      new Uint8Array([8]),
+      new Date(),
+      undefined,
+      client as unknown as PoolClient,
+    );
+
+    expect(versionId).toBe(7);
+    expect(mocks.connect).not.toHaveBeenCalled();
+    const sqls = client.query.mock.calls.map((call) => call[0]);
+    expect(sqls[0]).toContain('state_sha256 = $2');
+    expect(sqls.join(' ')).not.toContain('BEGIN');
+    expect(sqls.join(' ')).not.toContain('pg_advisory_xact_lock');
+    expect(sqls.join(' ')).not.toContain('COMMIT');
+  });
+
+  it('rolls back and releases the client when the insert fails', async () => {
+    const client = makeClient();
+    // The default resolution answers the ROLLBACK the lock runs on failure.
+    client.query.mockResolvedValue({rowCount: 0});
+    client.query
+      .mockResolvedValueOnce({rowCount: 1}) // BEGIN
+      .mockResolvedValueOnce({rowCount: 1}) // advisory lock
+      .mockResolvedValueOnce({rows: []}) // dedupe pre-check
+      .mockResolvedValueOnce({rows: [{history_seq: '1'}]}) // claim
+      .mockResolvedValueOnce({
+        rows: [{wrapped_dek: 'wrapped', key_version: 1, provider: 'local'}],
+      }) // document key
+      .mockRejectedValueOnce(new Error('insert failed'));
+    mocks.connect.mockResolvedValue(client);
+
+    await expect(
+      insertVersionAt(DOCUMENT_ID, ACTOR, ACTORS, 's', new Uint8Array(), new Date()),
+    ).rejects.toThrow('insert failed');
+
+    expect(client.query).toHaveBeenLastCalledWith('ROLLBACK');
+    expect(client.query).not.toHaveBeenCalledWith('COMMIT');
+    expect(client.release).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('insertVersion', () => {
   it('delegates to insertVersionAt with the current time', async () => {
     vi.useFakeTimers();
+    const client = makeClient();
+    client.query
+      .mockResolvedValueOnce({rowCount: 1}) // BEGIN
+      .mockResolvedValueOnce({rowCount: 1}) // advisory lock
+      .mockResolvedValueOnce({rows: []}) // dedupe pre-check
+      .mockResolvedValueOnce({rows: [{history_seq: '1'}]}) // claim
+      .mockResolvedValueOnce({
+        rows: [{wrapped_dek: 'wrapped', key_version: 1, provider: 'local'}],
+      }) // document key
+      .mockResolvedValueOnce({rows: [{id: '5'}]}); // INSERT
+    mocks.connect.mockResolvedValue(client);
     try {
       vi.setSystemTime(new Date('2026-03-04T05:06:07.000Z'));
-      await insertVersion(DOCUMENT_ID, ACTOR, ACTORS, 'Document created', new Uint8Array([9]));
+      const versionId = await insertVersion(
+        DOCUMENT_ID,
+        ACTOR,
+        ACTORS,
+        'Document created',
+        new Uint8Array([9]),
+      );
+      expect(versionId).toBe(5);
+      const insertCall = client.query.mock.calls.at(-2)!;
+      expect(insertCall[0]).toContain('INSERT INTO document_versions');
+      expect(insertCall[1][10]).toEqual(new Date('2026-03-04T05:06:07.000Z'));
     } finally {
       vi.useRealTimers();
     }
-
-    expect(mocks.query).toHaveBeenCalledTimes(1);
-    const [sql, params] = mocks.query.mock.calls[0]!;
-    expect(sql).toContain('INSERT INTO document_versions');
-    expect(params[10]).toEqual(new Date('2026-03-04T05:06:07.000Z'));
   });
 });
 
@@ -359,7 +581,7 @@ describe('getLatestVersion', () => {
     mocks.query.mockResolvedValueOnce({rows: []});
     expect(await getLatestVersion(DOCUMENT_ID)).toBeNull();
     const [sql, params] = mocks.query.mock.calls[0]!;
-    expect(sql).toContain('ORDER BY v.created_at DESC, v.id DESC');
+    expect(sql).toContain('ORDER BY v.version_seq DESC, v.id DESC');
     expect(sql).toContain('LIMIT 1');
     expect(params).toEqual([DOCUMENT_ID]);
   });
@@ -389,8 +611,9 @@ describe('listVersionStates', () => {
     const versions = await listVersionStates(DOCUMENT_ID, 50);
 
     const [sql, params] = mocks.query.mock.calls[0]!;
-    expect(sql).toContain('ORDER BY v.created_at ASC, v.id ASC');
+    expect(sql).toContain('ORDER BY candidate.version_seq DESC, candidate.id DESC');
     expect(sql).toContain('LIMIT $2');
+    expect(sql).toContain('ORDER BY v.version_seq ASC, v.id ASC');
     expect(params).toEqual([DOCUMENT_ID, 50]);
     expect(versions).toEqual([
       {

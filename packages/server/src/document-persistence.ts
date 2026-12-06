@@ -1,14 +1,10 @@
 import type {PoolClient} from 'pg';
 
 import type {Actor} from './auth-types.js';
-import {ENCRYPTION_SCHEME, encryptWithKey, encryptionContext} from './crypto.js';
 import {documentLocks, type DocumentLocks} from './document-locks.js';
 import {compareStates, hashState, mergeStates} from './document-state.js';
-import {
-  readStoredState,
-  resolveDocumentKey,
-  writeStoredState,
-} from './document-store.js';
+import {insertVersionRow} from './history-db.js';
+import {readStoredState, writeStoredState} from './document-store.js';
 
 export type StoreRevisionInput = {
   documentId: string;
@@ -50,7 +46,6 @@ export type PersistenceDeps = {
     summary: string;
     client: PoolClient;
   }): Promise<number | null>;
-  now?: () => Date;
 };
 
 /**
@@ -165,112 +160,30 @@ async function writeRevision(
  * Appends at most one deduped history row for a stored revision, on the
  * revision store's transaction client.
  *
- * Plan ruling R2: Task 5 writes this SQL directly behind
- * `PersistenceDeps.appendHistory`; Task 6 moves it behind the shared
- * history API. It deliberately does not live in history-db.ts, whose pool
- * import would re-create the db.ts module cycle this module exists to
- * avoid.
+ * Plan ruling R2: the version-row SQL lives behind the shared history API
+ * (`insertVersionRow` in history-db.ts); the revision store injects it as
+ * `PersistenceDeps.appendHistory`. history-db.ts keeps its pool import on
+ * db-pool.ts (never db.ts), so this import cannot re-create the db.ts
+ * module cycle.
  */
-async function appendVersionRow(
-  input: {
-    documentId: string;
-    state: Uint8Array;
-    stateSha256: string;
-    instanceId: string;
-    actor: Actor;
-    actors: Actor[];
-    summary: string;
-    client: PoolClient;
-  },
-  createdAt: Date,
-): Promise<number | null> {
-  const {
-    documentId,
-    state,
-    stateSha256,
-    instanceId,
-    actor,
-    actors,
-    summary,
-    client,
-  } = input;
-
-  // One version row per distinct state. Under the document lock this check
-  // cannot race another revision store, and the partial unique index on
-  // (document_id, state_sha256) backstops it against any writer that does
-  // not take the lock.
-  const existing = await client.query(
-    `SELECT 1 FROM document_versions
-      WHERE document_id = $1 AND state_sha256 = $2
-      LIMIT 1`,
-    [documentId, stateSha256],
-  );
-  if (existing.rows[0] !== undefined) {
-    return null;
-  }
-
-  // Claim the next per-document sequence number under the same lock. A
-  // missing row means the document is gone and history must not record
-  // it; the row lock this UPDATE takes also pins the parent row for the
-  // insert below.
-  const claimed = await client.query<{history_seq: string}>(
-    `UPDATE documents
-        SET history_seq = history_seq + 1
-      WHERE id = $1
-      RETURNING history_seq`,
-    [documentId],
-  );
-  const claim = claimed.rows[0];
-  if (claim === undefined) {
-    return null;
-  }
-
-  const dek = await resolveDocumentKey(documentId, client);
-  if (dek === null) {
-    return null;
-  }
-  const blob = encryptWithKey(
-    dek,
-    Buffer.from(state),
-    encryptionContext(documentId, 'history'),
-  );
-
-  const inserted = await client.query<{id: string}>(
-    `INSERT INTO document_versions
-       (document_id, actor_id, actor_name, actor_color, actors, summary,
-        state, encryption, state_nonce, state_tag, created_at,
-        version_seq, state_sha256, instance_id)
-     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-     RETURNING id`,
-    [
-      documentId,
-      actor.id,
-      actor.name,
-      actor.color ?? null,
-      JSON.stringify(actors),
-      summary,
-      blob.ciphertext,
-      ENCRYPTION_SCHEME,
-      blob.nonce,
-      blob.tag,
-      createdAt,
-      Number(claim.history_seq),
-      stateSha256,
-      instanceId,
-    ],
-  );
-  const row = inserted.rows[0];
-  return row === undefined ? null : Number(row.id);
-}
-
-const productionNow = (): Date => new Date();
-
 const productionDeps: PersistenceDeps = {
   locks: documentLocks,
   readState: ({documentId, client}) => readStoredState(documentId, client),
   writeState: (input) => writeStoredState(input),
-  appendHistory: (input) => appendVersionRow(input, productionNow()),
-  now: productionNow,
+  appendHistory: (input) =>
+    insertVersionRow({
+      documentId: input.documentId,
+      actor: input.actor,
+      actors: input.actors,
+      summary: input.summary,
+      state: input.state,
+      // The history timestamp is captured when the append runs, inside
+      // the store's lock-protected transaction.
+      createdAt: new Date(),
+      stateSha256: input.stateSha256,
+      instanceId: input.instanceId,
+      client: input.client,
+    }),
 };
 
 export const documentPersistence: DocumentPersistence =
