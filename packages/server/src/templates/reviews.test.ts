@@ -26,6 +26,7 @@ import type {Actor} from '../auth.js';
 import type {AccessClaims} from '../auth-types.js';
 import {bindHeadlessDocument, createHeadlessEditor} from '../editor.js';
 import {getRequirements} from './requirements.js';
+import {$createSectionNode} from '../section-node.js';
 import {
   acceptDocument,
   recordBlockDecision,
@@ -61,6 +62,7 @@ vi.mock('../db-pool.js', () => ({
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
 const AUTHOR: Actor = {color: '#2563eb', id: 'user-author', name: 'Ada'};
 const REVIEWER: Actor = {color: '#db2777', id: 'user-reviewer', name: 'Rae'};
+const AMINA: Actor = {color: '#be123c', id: 'user-amina', name: 'Amina'};
 
 const AUTHOR_CLAIMS: AccessClaims = {
   actor: AUTHOR,
@@ -78,11 +80,21 @@ const REVIEWER_CLAIMS: AccessClaims = {
   templateRoles: {'controlled-policy': ['policy-reviewer']},
 };
 
+const FINANCE_REVIEWER_CLAIMS: AccessClaims = {
+  actor: AMINA,
+  bucket: 'acme',
+  prefix: '',
+  role: 'commenter',
+  templateRoles: {'controlled-policy': ['finance-reviewer']},
+};
+
 const BLOCK_IDS = {
   purpose: 'block-purpose',
   scope: 'block-scope',
   risks: 'block-risks',
   appendix: 'block-appendix',
+  budget: 'block-budget',
+  jurisdiction: 'block-jurisdiction',
 } as const;
 
 function baseManifest(checks: TemplateCheck[] = []): TemplateManifest {
@@ -136,6 +148,46 @@ const CHECKS: TemplateCheck[] = [
     message: 'The scope is empty.',
   },
 ];
+
+const SECTIONED_MANIFEST = {
+  schema: 2,
+  id: 'controlled-policy',
+  version: '2.0.0',
+  defaultLocale: 'en',
+  label: {en: 'Controlled policy'},
+  workflow: {id: 'flowdoc/single-review', version: 1},
+  sections: [
+    {key: 'finance', label: {en: 'Finance'}},
+    {key: 'legal', label: {en: 'Legal'}},
+  ],
+  acl: {
+    'finance-reviewer': {
+      label: {en: 'Finance reviewer'},
+      sections: {finance: ['edit', 'review']},
+    },
+  },
+  blocks: [
+    {
+      key: 'budget',
+      section: 'finance',
+      type: 'paragraph',
+      required: true,
+      label: {en: 'Budget'},
+      instructions: {en: 'State the budget.'},
+      initialText: {en: 'Budget.'},
+    },
+    {
+      key: 'jurisdiction',
+      section: 'legal',
+      type: 'paragraph',
+      required: true,
+      label: {en: 'Jurisdiction'},
+      instructions: {en: 'State the governing law.'},
+      initialText: {en: 'Governing law.'},
+    },
+  ],
+  checks: [],
+} as unknown as TemplateManifest;
 
 type LiveBlock =
   | {id: string; kind: 'heading'; text: string}
@@ -258,6 +310,26 @@ function buildDocument(blocks: LiveBlock[]): void {
   }
 }
 
+function buildSectionedDocument(): void {
+  $getRoot().clear();
+
+  const finance = $createSectionNode({sectionKey: 'finance', label: 'Finance'});
+  const budget = $createParagraphNode().append(
+    $createTextNode('Budget 120000.'),
+  );
+  $setState(budget, blockIdState, BLOCK_IDS.budget);
+  finance.append(budget);
+  $getRoot().append(finance);
+
+  const legal = $createSectionNode({sectionKey: 'legal', label: 'Legal'});
+  const jurisdiction = $createParagraphNode().append(
+    $createTextNode('Governing law.'),
+  );
+  $setState(jurisdiction, blockIdState, BLOCK_IDS.jurisdiction);
+  legal.append(jurisdiction);
+  $getRoot().append(legal);
+}
+
 type SignoffRow = {
   id: string;
   document_id: string;
@@ -323,7 +395,10 @@ let hocuspocus: Hocuspocus;
 let currentDocumentId: string;
 let sequence: number;
 
-function resetState(manifest: TemplateManifest | null = baseManifest(CHECKS)) {
+function resetState(
+  manifest: TemplateManifest | null = baseManifest(CHECKS),
+  digestVersion = 1,
+) {
   sequence = 0;
   state = {
     document: {
@@ -331,7 +406,7 @@ function resetState(manifest: TemplateManifest | null = baseManifest(CHECKS)) {
       template_version: manifest?.version ?? null,
       created_by: AUTHOR.id,
       acceptance_invalidated_at: null,
-      digest_version: 1,
+      digest_version: digestVersion,
       workflow_id: null,
       workflow_version: null,
     },
@@ -605,6 +680,37 @@ async function seedLive(blocks: LiveBlock[]): Promise<string> {
   return documentId;
 }
 
+async function seedSectioned(): Promise<Seeded> {
+  resetState(SECTIONED_MANIFEST, 2);
+  const documentId = `doc-${randomUUID()}`;
+  currentDocumentId = documentId;
+  const connection = await hocuspocus.openDirectConnection(documentId, {
+    user: AUTHOR,
+  });
+  const document = connection.document;
+  if (!document) {
+    throw new Error(`Document not loaded: ${documentId}`);
+  }
+  const editor = createHeadlessEditor();
+  const bound = bindHeadlessDocument(editor, document, documentId);
+  try {
+    await connection.transact(() => {
+      editor.update(() => buildSectionedDocument(), {discrete: true});
+    });
+  } finally {
+    bound.dispose();
+    await connection.disconnect({unloadImmediately: false});
+  }
+
+  const projection = await project();
+  return {
+    digest: projection.manifestDigest,
+    blockDigests: new Map(
+      projection.blocks.map((block) => [block.blockId, block.digest]),
+    ),
+  };
+}
+
 async function project() {
   return getRequirements({
     documentId: currentDocumentId,
@@ -706,6 +812,7 @@ describe('recordBlockDecision', () => {
       decision: 'approved',
       expectedDigest: seeded.blockDigests.get(BLOCK_IDS.scope)!,
       actor: REVIEWER,
+      claims: REVIEWER_CLAIMS,
       reason: 'Looks right',
     });
 
@@ -738,6 +845,58 @@ describe('recordBlockDecision', () => {
     expect(clientSql.at(-1)).toContain('COMMIT');
   });
 
+  it('scopes block approval to the live section', async () => {
+    const seeded = await seedSectioned();
+    state.events = [eventRow('submit', seeded.digest)];
+
+    const signoff = await recordBlockDecision({
+      documentId: currentDocumentId,
+      blockId: BLOCK_IDS.budget,
+      decision: 'approved',
+      expectedDigest: seeded.blockDigests.get(BLOCK_IDS.budget)!,
+      actor: AMINA,
+      claims: FINANCE_REVIEWER_CLAIMS,
+    });
+    expect(signoff).toMatchObject({
+      blockId: BLOCK_IDS.budget,
+      decision: 'approved',
+      reviewerId: AMINA.id,
+    });
+
+    await expect(
+      recordBlockDecision({
+        documentId: currentDocumentId,
+        blockId: BLOCK_IDS.jurisdiction,
+        decision: 'approved',
+        expectedDigest: seeded.blockDigests.get(BLOCK_IDS.jurisdiction)!,
+        actor: AMINA,
+        claims: FINANCE_REVIEWER_CLAIMS,
+      }),
+    ).rejects.toMatchObject({status: 403, code: 'ReviewDenied'});
+    expect(state.signoffs).toHaveLength(1);
+  });
+
+  it('still rejects the author in a section they review', async () => {
+    const seeded = await seedSectioned();
+    state.events = [eventRow('submit', seeded.digest)];
+
+    await expect(
+      recordBlockDecision({
+        documentId: currentDocumentId,
+        blockId: BLOCK_IDS.budget,
+        decision: 'approved',
+        expectedDigest: seeded.blockDigests.get(BLOCK_IDS.budget)!,
+        actor: AUTHOR,
+        claims: {
+          ...FINANCE_REVIEWER_CLAIMS,
+          actor: AUTHOR,
+          role: 'owner',
+        },
+      }),
+    ).rejects.toMatchObject({status: 403, code: 'SelfApproval'});
+    expect(state.signoffs).toHaveLength(0);
+  });
+
   it('rejects approval before submission with 409 NotSubmitted', async () => {
     const seeded = await seedReady();
 
@@ -748,6 +907,7 @@ describe('recordBlockDecision', () => {
         decision: 'approved',
         expectedDigest: seeded.blockDigests.get(BLOCK_IDS.scope)!,
         actor: REVIEWER,
+        claims: REVIEWER_CLAIMS,
       }),
     ).rejects.toMatchObject({status: 409, code: 'NotSubmitted'});
     expect(state.signoffs).toHaveLength(0);
@@ -764,6 +924,7 @@ describe('recordBlockDecision', () => {
         decision: 'approved',
         expectedDigest: seeded.blockDigests.get(BLOCK_IDS.scope)!,
         actor: AUTHOR,
+        claims: AUTHOR_CLAIMS,
       }),
     ).rejects.toMatchObject({status: 403, code: 'SelfApproval'});
     expect(state.signoffs).toHaveLength(0);
@@ -780,6 +941,7 @@ describe('recordBlockDecision', () => {
         decision: 'approved',
         expectedDigest: 'f'.repeat(64),
         actor: REVIEWER,
+        claims: REVIEWER_CLAIMS,
       }),
     ).rejects.toMatchObject({status: 409, code: 'BlockChanged'});
     expect(state.signoffs).toHaveLength(0);
@@ -796,6 +958,7 @@ describe('recordBlockDecision', () => {
         decision: 'changes_requested',
         expectedDigest: seeded.blockDigests.get(BLOCK_IDS.scope)!,
         actor: REVIEWER,
+        claims: REVIEWER_CLAIMS,
         reason: '   ',
       }),
     ).rejects.toMatchObject({status: 422, code: 'ReasonRequired'});
@@ -813,6 +976,7 @@ describe('recordBlockDecision', () => {
       decision: 'approved',
       expectedDigest: digest,
       actor: REVIEWER,
+      claims: REVIEWER_CLAIMS,
     });
     await recordBlockDecision({
       documentId: currentDocumentId,
@@ -820,6 +984,7 @@ describe('recordBlockDecision', () => {
       decision: 'changes_requested',
       expectedDigest: digest,
       actor: REVIEWER,
+      claims: REVIEWER_CLAIMS,
       reason: 'Tighten the scope',
     });
 
@@ -848,6 +1013,7 @@ describe('recordBlockDecision', () => {
         decision: 'approved',
         expectedDigest: 'a'.repeat(64),
         actor: REVIEWER,
+        claims: REVIEWER_CLAIMS,
       }),
     ).rejects.toMatchObject({status: 404, code: 'BlockNotFound'});
     expect(state.signoffs).toHaveLength(0);
@@ -864,6 +1030,7 @@ describe('recordBlockDecision', () => {
         decision: 'looks-good' as never,
         expectedDigest: seeded.blockDigests.get(BLOCK_IDS.scope)!,
         actor: REVIEWER,
+        claims: REVIEWER_CLAIMS,
       }),
     ).rejects.toMatchObject({status: 422, code: 'InvalidDecision'});
     expect(state.signoffs).toHaveLength(0);

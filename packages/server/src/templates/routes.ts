@@ -15,6 +15,7 @@ import {
 import {setCommentBlocking} from '../comments-db.js';
 import {validateBucketName} from '../scope.js';
 import {HttpError} from '../types.js';
+import {requireBlockAccess, requireThreadAccess} from './access.js';
 import {getTemplate, listTemplates} from './db.js';
 import {setBlockLock, setLockHocuspocus} from './lock.js';
 import {getRequirements, type RequirementCapabilities} from './requirements.js';
@@ -195,7 +196,9 @@ export function mountTemplateRoutes(
     asyncRoute(async (req, res) => {
       const documentId = pathParam(req, 'id');
       const blockId = pathParam(req, 'blockId');
-      const claims = await requireDocumentAccess(req, documentId, 'review');
+      // Reading the document is the floor; `recordBlockDecision` resolves the
+      // block's live section and enforces section review.
+      const claims = await requireDocumentAccess(req, documentId, 'read');
       const signoff = await recordBlockDecision({
         documentId,
         blockId,
@@ -206,6 +209,7 @@ export function mountTemplateRoutes(
           'DigestRequired',
         ),
         actor: claims.actor,
+        claims,
         reason: optionalReason(req),
       });
       res.json(signoff);
@@ -217,12 +221,18 @@ export function mountTemplateRoutes(
     asyncRoute(async (req, res) => {
       const documentId = pathParam(req, 'id');
       const blockId = pathParam(req, 'blockId');
-      const claims = await requireDocumentAccess(req, documentId, 'write');
+      const access = await requireBlockAccess(
+        req,
+        hocuspocus,
+        documentId,
+        blockId,
+        'write',
+      );
       const restored = await restoreDocumentBlock({
         documentId,
         blockId,
         hocuspocus,
-        actor: claims.actor,
+        actor: access.claims.actor,
       });
       res.json(restored);
     }),
@@ -308,8 +318,16 @@ export function mountTemplateRoutes(
       const documentId = pathParam(req, 'id');
       const threadId = commentThreadId(req);
       // Blocking is a review assertion, not an approval: the document author
-      // may hold `review` here even though self-approval stays forbidden.
-      const claims = await requireDocumentAccess(req, documentId, 'review');
+      // may hold review here even though self-approval stays forbidden. The
+      // thread's block scopes the decision when it has one.
+      const access = await requireThreadAccess(
+        req,
+        hocuspocus,
+        documentId,
+        threadId,
+        'review',
+      );
+      const claims = access.claims;
       const blocking = bodyRecord(req).blocking;
       if (typeof blocking !== 'boolean') {
         throw new HttpError(

@@ -9,6 +9,7 @@ import {pool} from '../db-pool.js';
 import {HttpError} from '../types.js';
 import {allBlockingChecksPass, evaluateChecks, isBlockFilled} from './checks.js';
 import {blockDigest, manifestDigestForDocument} from './digest.js';
+import {decideAction, type PolicyDecision} from './policy.js';
 import {projectDocument, type ProjectedDocument} from './projection.js';
 import {deriveDocumentStatus} from './requirements.js';
 import type {
@@ -119,12 +120,15 @@ type ReviewContext = {
   document: DocumentRow;
   templateId: string;
   templateVersion: string;
+  manifest: TemplateManifest;
   workflow: WorkflowDefinition;
   digestVersion: number;
   instances: TemplateBlockInstance[];
   projections: BlockProjection[];
   digestByBlockId: Map<string, string>;
   requiredByBlockId: Map<string, boolean>;
+  /** The live section for each projected block; `null` for flat documents. */
+  sectionKeyByBlockId: Map<string, string | null>;
   latestSignoffs: Map<string, Signoff>;
   events: StatusEvent[];
   comments: RequirementComment[];
@@ -314,6 +318,16 @@ function selfApproval(): HttpError {
   );
 }
 
+function policyDenied(decision: PolicyDecision): HttpError {
+  const reason = decision.reasons[0];
+  return new HttpError(
+    403,
+    reason?.message ?? 'You cannot review this block.',
+    reason?.code ?? 'ReviewDenied',
+    {reasons: decision.reasons},
+  );
+}
+
 function reasonRequired(): HttpError {
   return new HttpError(422, 'A reason is required', 'ReasonRequired');
 }
@@ -500,6 +514,24 @@ async function loadContext({
   for (const projection of projections) {
     digestByBlockId.set(projection.blockId, blockDigest(projection));
   }
+  const sectionKeyByBlockId = new Map<string, string | null>();
+  if (projected.sections === null) {
+    for (const projection of projections) {
+      sectionKeyByBlockId.set(projection.blockId, null);
+    }
+  } else {
+    for (const section of projected.sections) {
+      for (const block of section.blocks) {
+        sectionKeyByBlockId.set(block.blockId, section.key);
+      }
+    }
+    // A live block outside a section is still reviewable as root content.
+    for (const projection of projections) {
+      if (!sectionKeyByBlockId.has(projection.blockId)) {
+        sectionKeyByBlockId.set(projection.blockId, null);
+      }
+    }
+  }
   const requiredByBlockId = new Map(
     instances.map((instance) => [instance.blockId, instance.required]),
   );
@@ -595,12 +627,14 @@ async function loadContext({
     document,
     templateId,
     templateVersion,
+    manifest,
     workflow,
     digestVersion,
     instances,
     projections,
     digestByBlockId,
     requiredByBlockId,
+    sectionKeyByBlockId,
     latestSignoffs,
     events,
     comments,
@@ -858,6 +892,8 @@ export type RecordBlockDecisionInput = {
   decision: SignoffDecision;
   expectedDigest: string;
   actor: Actor;
+  /** Verified claims; section review is resolved against the pinned manifest. */
+  claims: AccessClaims;
   reason?: string;
 };
 
@@ -868,6 +904,7 @@ export async function recordBlockDecision({
   decision,
   expectedDigest,
   actor,
+  claims,
   reason,
 }: RecordBlockDecisionInput): Promise<Signoff> {
   const requestedDecision: string = decision;
@@ -892,6 +929,30 @@ export async function recordBlockDecision({
     if (!context.instances.some((instance) => instance.blockId === blockId)) {
       throw new HttpError(404, `Block not found: ${blockId}`, 'BlockNotFound');
     }
+
+    // Section review is part of the policy contract: a named section reviewer
+    // may approve only blocks in their live section, and the base-role floor
+    // still applies. Self-approval is checked above and again by the resolver.
+    const sectionKey = context.sectionKeyByBlockId.get(blockId) ?? null;
+    const decisionResult = decideAction({
+      claims,
+      templateId: context.templateId,
+      manifest: context.manifest,
+      target: {
+        kind: 'block',
+        blockId,
+        sectionKey,
+        readonly: false,
+        locked: false,
+      },
+      action: 'review',
+      actorId: actor.id,
+      createdBy: context.document.created_by,
+    });
+    if (!decisionResult.allow) {
+      throw policyDenied(decisionResult);
+    }
+
     assertSubmitted(context);
 
     const currentDigest = context.digestByBlockId.get(blockId);

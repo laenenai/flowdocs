@@ -529,6 +529,16 @@ describe('api.ts route capability audit', () => {
       expected.size,
     );
 
+    const sectionBlockRoutes = new Set([
+      'PUT /api/documents/:id/blocks/:blockId/markdown',
+      'DELETE /api/documents/:id/blocks/:blockId',
+    ]);
+    const sectionThreadRoutes = new Set([
+      'POST /api/documents/:id/comments/:threadId/replies',
+      'PATCH /api/documents/:id/comments/:threadId',
+      'DELETE /api/documents/:id/comments/:threadId',
+    ]);
+
     for (const route of routes) {
       const capability = expected.get(route.key);
       if (capability === undefined) {
@@ -538,6 +548,22 @@ describe('api.ts route capability audit', () => {
         expect(route.block).toContain('scopeContains(scope, source)');
         expect(route.block).toContain("hasCapability(scope.role, 'owner')");
         expect(route.block).toContain('moveDocumentRecord(');
+        continue;
+      }
+      if (sectionBlockRoutes.has(route.key)) {
+        expect(
+          route.block,
+          `${route.key} must call requireBlockAccess(..., '${capability}')`,
+        ).toContain(`requireBlockAccess(`);
+        expect(route.block).toContain(`'${capability}'`);
+        continue;
+      }
+      if (sectionThreadRoutes.has(route.key)) {
+        expect(
+          route.block,
+          `${route.key} must call requireThreadAccess(..., '${capability}')`,
+        ).toContain(`requireThreadAccess(`);
+        expect(route.block).toContain(`'${capability}'`);
         continue;
       }
       expect(

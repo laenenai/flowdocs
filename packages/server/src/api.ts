@@ -85,6 +85,11 @@ import {
   restoreDocumentFromJSON,
 } from './markdown.js';
 import {createInitialState, readStateAsJSON} from './seed.js';
+import {
+  requireBlockAccess,
+  requireThreadAccess,
+  threadAllows,
+} from './templates/access.js';
 import {getTemplate, latestPublishedVersion} from './templates/db.js';
 import {buildTemplateState} from './templates/instantiate.js';
 import {mountTemplateRoutes} from './templates/routes.js';
@@ -999,14 +1004,20 @@ export function createApi(
     '/api/documents/:id/blocks/:blockId/markdown',
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
-      const claims = await requireDocumentAccess(req, id, 'write');
       const blockId = pathParam(req, 'blockId');
+      const access = await requireBlockAccess(
+        req,
+        hocuspocus,
+        id,
+        blockId,
+        'write',
+      );
       await replaceBlockMarkdown(
         hocuspocus,
         id,
         blockId,
         readMarkdown(req.body?.markdown),
-        claims.actor,
+        access.claims.actor,
       );
       res.json({blockId});
     }),
@@ -1016,12 +1027,26 @@ export function createApi(
     '/api/documents/:id/blocks',
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
-      const claims = await requireDocumentAccess(req, id, 'write');
+      const afterBlockId = readOptionalBlockId(req.body?.afterBlockId);
+      // An insert after a block is a write inside that block's live section.
+      // Appending without a target stays a whole-document write.
+      const claims =
+        afterBlockId === undefined
+          ? await requireDocumentAccess(req, id, 'write')
+          : (
+              await requireBlockAccess(
+                req,
+                hocuspocus,
+                id,
+                afterBlockId,
+                'write',
+              )
+            ).claims;
       const result = await insertBlocks(
         hocuspocus,
         id,
         readMarkdown(req.body?.markdown),
-        readOptionalBlockId(req.body?.afterBlockId),
+        afterBlockId,
         claims.actor,
       );
       res.status(201).json(result);
@@ -1032,12 +1057,18 @@ export function createApi(
     '/api/documents/:id/blocks/:blockId',
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
-      const claims = await requireDocumentAccess(req, id, 'write');
+      const access = await requireBlockAccess(
+        req,
+        hocuspocus,
+        id,
+        pathParam(req, 'blockId'),
+        'write',
+      );
       await deleteBlock(
         hocuspocus,
         id,
         pathParam(req, 'blockId'),
-        claims.actor,
+        access.claims.actor,
       );
       res.status(204).end();
     }),
@@ -1108,12 +1139,41 @@ export function createApi(
     '/api/documents/:id/comments',
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
-      const claims = await requireDocumentAccess(req, id, 'comment');
-      const anchor = readImageAnchor(req.body);
       const blockId = readBlockAssociation(req.body?.blockId);
-      if (blockId !== undefined) {
-        // Validate against the live block list: the association points at
-        // template content the reviewer can actually see right now.
+      let claims;
+      if (blockId === undefined) {
+        // Document-level comments use the base `comment` capability.
+        claims = await requireDocumentAccess(req, id, 'comment');
+      } else {
+        // A block comment is scoped to the block's live section.
+        try {
+          claims = (
+            await requireBlockAccess(
+              req,
+              hocuspocus,
+              id,
+              blockId,
+              'comment',
+            )
+          ).claims;
+        } catch (error) {
+          // Preserve the historical 422 for an association that does not point
+          // at a live block; the access helper's own 404 is for block routes.
+          if (
+            error instanceof HttpError &&
+            error.status === 404 &&
+            error.code === 'BlockNotFound'
+          ) {
+            throw new HttpError(
+              422,
+              `Block not found: ${blockId}`,
+              'BlockNotFound',
+            );
+          }
+          throw error;
+        }
+        // The access helper already resolves the live block; keep the live
+        // association check so an unknown id stays an invalid association.
         const blocks = await listBlocks(hocuspocus, id);
         if (!blocks.some((block) => block.id === blockId)) {
           throw new HttpError(
@@ -1123,6 +1183,7 @@ export function createApi(
           );
         }
       }
+      const anchor = readImageAnchor(req.body);
       // Image threads may omit the quote; text threads still require one.
       const quote = anchor
         ? readOptionalCommentText(req.body?.quote, 'quote', 2000)
@@ -1151,12 +1212,18 @@ export function createApi(
     '/api/documents/:id/comments/:threadId/replies',
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
-      const claims = await requireDocumentAccess(req, id, 'comment');
       const threadId = requireCommentId(pathParam(req, 'threadId'));
+      const access = await requireThreadAccess(
+        req,
+        hocuspocus,
+        id,
+        threadId,
+        'comment',
+      );
       const thread = await addCommentReply(id, threadId, {
         id: randomUUID(),
         body: readCommentText(req.body?.body, 'body', 5000),
-        author: claims.actor,
+        author: access.claims.actor,
       });
       if (!thread) {
         throw new HttpError(404, 'Comment thread not found');
@@ -1169,17 +1236,30 @@ export function createApi(
     '/api/documents/:id/comments/:threadId',
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
-      const claims = await requireDocumentAccess(req, id, 'comment');
       const threadId = requireCommentId(pathParam(req, 'threadId'));
       if (typeof req.body?.resolved !== 'boolean') {
         throw new HttpError(400, 'resolved must be a boolean');
       }
+      const access = await requireThreadAccess(
+        req,
+        hocuspocus,
+        id,
+        threadId,
+        'comment',
+      );
+      const canClearBlocking = await threadAllows(
+        access.claims,
+        hocuspocus,
+        id,
+        threadId,
+        'review',
+      );
       const thread = await setCommentResolved({
         documentId: id,
         threadId,
         resolved: req.body.resolved,
-        actor: claims.actor,
-        canClearBlocking: hasCapability(claims.role, 'review'),
+        actor: access.claims.actor,
+        canClearBlocking,
       });
       if (!thread) {
         throw new HttpError(404, 'Comment thread not found');
@@ -1192,13 +1272,26 @@ export function createApi(
     '/api/documents/:id/comments/:threadId',
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
-      const claims = await requireDocumentAccess(req, id, 'comment');
       const threadId = requireCommentId(pathParam(req, 'threadId'));
+      const access = await requireThreadAccess(
+        req,
+        hocuspocus,
+        id,
+        threadId,
+        'comment',
+      );
+      const canDeleteBlocking = await threadAllows(
+        access.claims,
+        hocuspocus,
+        id,
+        threadId,
+        'review',
+      );
       const deleted = await deleteCommentThread({
         documentId: id,
         threadId,
-        actor: claims.actor,
-        canDeleteBlocking: hasCapability(claims.role, 'review'),
+        actor: access.claims.actor,
+        canDeleteBlocking,
       });
       if (!deleted) {
         throw new HttpError(404, 'Comment thread not found');

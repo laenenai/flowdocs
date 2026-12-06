@@ -15,7 +15,9 @@ const mocks = vi.hoisted(() => ({
   listTemplates: vi.fn(),
   recordBlockDecision: vi.fn(),
   reopenDocument: vi.fn(),
+  requireBlockAccess: vi.fn(),
   requireDocumentAccess: vi.fn(),
+  requireThreadAccess: vi.fn(),
   resolveScopeAccess: vi.fn(),
   returnDocument: vi.fn(),
   restoreDocumentBlock: vi.fn(),
@@ -28,6 +30,10 @@ vi.mock('../auth.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../auth.js')>()),
   requireDocumentAccess: mocks.requireDocumentAccess,
   resolveScopeAccess: mocks.resolveScopeAccess,
+}));
+vi.mock('./access.js', () => ({
+  requireBlockAccess: mocks.requireBlockAccess,
+  requireThreadAccess: mocks.requireThreadAccess,
 }));
 vi.mock('./db.js', () => ({
   getTemplate: mocks.getTemplate,
@@ -134,6 +140,20 @@ function claims(
     bucket: 'acme',
     prefix: '',
     role,
+  };
+}
+
+function blockAccess(
+  blockId: string,
+  capabilityClaims = claims(),
+) {
+  return {
+    blockId,
+    claims: capabilityClaims,
+    documentId: '11111111-1111-4111-8111-111111111111',
+    locked: false,
+    readonly: false,
+    sectionKey: 'finance',
   };
 }
 
@@ -248,6 +268,16 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.resolveScopeAccess.mockResolvedValue(bucketScope());
   mocks.requireDocumentAccess.mockResolvedValue(claims());
+  mocks.requireBlockAccess.mockImplementation(async (_req, _hp, _doc, blockId) =>
+    blockAccess(blockId),
+  );
+  mocks.requireThreadAccess.mockImplementation(
+    async (_req, _hp, documentId, threadId) => ({
+      ...blockAccess('block-purpose'),
+      blockId: threadId,
+      documentId,
+    }),
+  );
 });
 
 describe('GET /api/templates', () => {
@@ -550,9 +580,11 @@ describe('POST /api/documents/:id/comments/:threadId/blocking', () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({thread: THREAD});
-    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+    expect(mocks.requireThreadAccess).toHaveBeenCalledWith(
       expect.anything(),
+      HOCUSPOCUS,
       '11111111-1111-4111-8111-111111111111',
+      'thread-1',
       'review',
     );
     expect(mocks.setCommentBlocking).toHaveBeenCalledWith({
@@ -588,11 +620,14 @@ describe('POST /api/documents/:id/comments/:threadId/blocking', () => {
 
   it('lets the document author mark blocking without a self-approval gate', async () => {
     const author = {color: '#2563eb', id: 'user-author', name: 'Ada'};
-    mocks.requireDocumentAccess.mockResolvedValueOnce({
-      actor: author,
-      bucket: 'acme',
-      prefix: '',
-      role: 'owner',
+    mocks.requireThreadAccess.mockResolvedValueOnce({
+      ...blockAccess('block-purpose'),
+      claims: {
+        actor: author,
+        bucket: 'acme',
+        prefix: '',
+        role: 'owner',
+      },
     });
     mocks.setCommentBlocking.mockResolvedValueOnce({
       ...THREAD,
@@ -605,9 +640,11 @@ describe('POST /api/documents/:id/comments/:threadId/blocking', () => {
     });
 
     expect(response.status).toBe(200);
-    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+    expect(mocks.requireThreadAccess).toHaveBeenCalledWith(
       expect.anything(),
+      HOCUSPOCUS,
       '11111111-1111-4111-8111-111111111111',
+      'thread-1',
       'review',
     );
     expect(mocks.setCommentBlocking).toHaveBeenCalledWith(
@@ -616,8 +653,24 @@ describe('POST /api/documents/:id/comments/:threadId/blocking', () => {
   });
 
   it('rejects callers without review access', async () => {
-    mocks.requireDocumentAccess.mockRejectedValueOnce(
-      new HttpError(403, 'Review access required', 'AccessDenied'),
+    mocks.requireThreadAccess.mockRejectedValueOnce(
+      new HttpError(403, 'You cannot review this block.', 'ReviewDenied'),
+    );
+
+    const response = await post(`${DOC}/comments/thread-1/blocking`, {
+      blocking: true,
+    });
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'ReviewDenied',
+    });
+    expect(mocks.setCommentBlocking).not.toHaveBeenCalled();
+  });
+
+  it('refuses a commenter marking a blocking thread', async () => {
+    mocks.requireThreadAccess.mockRejectedValueOnce(
+      new HttpError(403, 'You cannot review this block.', 'ReviewDenied'),
     );
 
     const response = await post(`${DOC}/comments/thread-1/blocking`, {
@@ -811,7 +864,7 @@ describe('POST review routes', () => {
     expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
       expect.anything(),
       '11111111-1111-4111-8111-111111111111',
-      'review',
+      'read',
     );
     expect(mocks.recordBlockDecision).toHaveBeenCalledWith({
       documentId: '11111111-1111-4111-8111-111111111111',
@@ -820,10 +873,11 @@ describe('POST review routes', () => {
       expectedDigest: 'b'.repeat(64),
       actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
       reason: undefined,
+      claims: claims(),
     });
   });
 
-  it('requires review for approval even when the body forges a role', async () => {
+  it('requires document read for approval even when the body forges a role', async () => {
     mocks.recordBlockDecision.mockResolvedValueOnce(SIGNOFF);
 
     const response = await post(`${DOC}/blocks/block-purpose/approval`, {
@@ -836,8 +890,65 @@ describe('POST review routes', () => {
     expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
       expect.anything(),
       '11111111-1111-4111-8111-111111111111',
-      'review',
+      'read',
     );
+  });
+
+  it('lets a section reviewer approve their block and maps another-section denial', async () => {
+    const financeReviewer = {
+      actor: {color: '#db2777', id: 'user-amina', name: 'Amina'},
+      bucket: 'acme',
+      prefix: '',
+      role: 'commenter' as const,
+      templateRoles: {'controlled-policy': ['finance-reviewer']},
+    };
+    mocks.requireDocumentAccess.mockResolvedValue(financeReviewer);
+    mocks.recordBlockDecision.mockResolvedValueOnce(SIGNOFF);
+
+    const response = await post(`${DOC}/blocks/block-purpose/approval`, {
+      decision: 'approved',
+      expectedDigest: 'b'.repeat(64),
+    });
+    expect(response.status).toBe(200);
+    expect(mocks.recordBlockDecision).toHaveBeenCalledWith(
+      expect.objectContaining({claims: financeReviewer}),
+    );
+
+    mocks.recordBlockDecision.mockRejectedValueOnce(
+      new HttpError(
+        403,
+        'You cannot review this block.',
+        'ReviewDenied',
+        {
+          reasons: [
+            {
+              code: 'ReviewDenied',
+              message: 'You cannot review this block.',
+              target: 'block',
+            },
+          ],
+        },
+      ),
+    );
+    const denied = await post(`${DOC}/blocks/block-other/approval`, {
+      decision: 'approved',
+      expectedDigest: 'c'.repeat(64),
+    });
+    expect(denied.status).toBe(403);
+    await expect(denied.json()).resolves.toMatchObject({code: 'ReviewDenied'});
+  });
+
+  it('refuses a section reviewer accepting the whole document', async () => {
+    mocks.requireDocumentAccess.mockRejectedValueOnce(
+      new HttpError(403, 'Insufficient permissions'),
+    );
+
+    const response = await post(`${DOC}/accept`, {
+      expectedManifestDigest: 'a'.repeat(64),
+    });
+
+    expect(response.status).toBe(403);
+    expect(mocks.acceptDocument).not.toHaveBeenCalled();
   });
 
   it('rejects an invalid block decision with 422', async () => {
@@ -953,9 +1064,11 @@ describe('POST review routes', () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({blockId: 'block-purpose'});
-    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+    expect(mocks.requireBlockAccess).toHaveBeenCalledWith(
       expect.anything(),
+      HOCUSPOCUS,
       '11111111-1111-4111-8111-111111111111',
+      'block-purpose',
       'write',
     );
     expect(mocks.restoreDocumentBlock).toHaveBeenCalledWith({
@@ -964,6 +1077,18 @@ describe('POST review routes', () => {
       hocuspocus: HOCUSPOCUS,
       actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
     });
+  });
+
+  it('refuses a section editor restoring a block outside their section', async () => {
+    mocks.requireBlockAccess.mockRejectedValueOnce(
+      new HttpError(403, 'You cannot edit this block.', 'WriteDenied'),
+    );
+
+    const response = await post(`${DOC}/blocks/block-other/restore`);
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({code: 'WriteDenied'});
+    expect(mocks.restoreDocumentBlock).not.toHaveBeenCalled();
   });
 
   it('maps an untracked restore to 404 and an already-present restore to 409', async () => {
