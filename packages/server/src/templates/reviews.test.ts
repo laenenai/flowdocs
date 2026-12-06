@@ -172,6 +172,7 @@ const SECTIONED_MANIFEST = {
       section: 'finance',
       type: 'paragraph',
       required: true,
+      readonly: true,
       label: {en: 'Budget'},
       instructions: {en: 'State the budget.'},
       initialText: {en: 'Budget.'},
@@ -233,17 +234,28 @@ function blockInstances(manifest: TemplateManifest): TemplateBlockInstance[] {
     risks: BLOCK_IDS.risks,
     appendix: BLOCK_IDS.appendix,
   };
-  return manifest.blocks.map((block, ordinal) => ({
-    blockId: ids[block.key] ?? `block-${block.key}`,
-    positionKey: block.key,
-    blockType: block.type,
-    ordinal,
-    required: block.required,
-    label: block.label,
-    instructions: block.instructions ?? null,
-    sectionKey: block.section ?? null,
-    readonly: block.readonly ?? false,
-  }));
+  const sectionOrdinals = new Map<string, number>();
+  return manifest.blocks.map((block) => {
+    const sectionKey = block.section ?? null;
+    const ordinal =
+      manifest.schema === 2 && sectionKey !== null
+        ? (sectionOrdinals.get(sectionKey) ?? 0)
+        : manifest.blocks.indexOf(block);
+    if (manifest.schema === 2 && sectionKey !== null) {
+      sectionOrdinals.set(sectionKey, ordinal + 1);
+    }
+    return {
+      blockId: ids[block.key] ?? `block-${block.key}`,
+      positionKey: block.key,
+      blockType: block.type,
+      ordinal,
+      required: block.required,
+      label: block.label,
+      instructions: block.instructions ?? null,
+      sectionKey,
+      readonly: block.readonly ?? false,
+    };
+  });
 }
 
 function $fillCell(cell: LexicalNode | null, text: string): void {
@@ -373,6 +385,23 @@ type CommentRow = {
   created_at: Date;
 };
 
+type SectionRow = {
+  section_key: string;
+  ordinal: number;
+  label: unknown;
+  instructions: unknown | null;
+  lock_override_roles: unknown | null;
+};
+
+type LockEventRow = {
+  block_id: string;
+  action: 'unlock' | 'lock';
+  actor_id: string;
+  actor_name: string;
+  reason: string | null;
+  created_at: Date;
+};
+
 type DbState = {
   document: {
     template_id: string | null;
@@ -384,7 +413,11 @@ type DbState = {
     workflow_version: number | null;
   };
   manifest: TemplateManifest | null;
+  templateHash: string;
   instances: TemplateBlockInstance[];
+  sections: SectionRow[];
+  locked: Map<string, boolean>;
+  lockEvents: LockEventRow[];
   signoffs: SignoffRow[];
   events: EventRow[];
   comments: CommentRow[];
@@ -400,6 +433,7 @@ function resetState(
   digestVersion = 1,
 ) {
   sequence = 0;
+  const instances = manifest === null ? [] : blockInstances(manifest);
   state = {
     document: {
       template_id: manifest?.id ?? null,
@@ -407,11 +441,26 @@ function resetState(
       created_by: AUTHOR.id,
       acceptance_invalidated_at: null,
       digest_version: digestVersion,
-      workflow_id: null,
-      workflow_version: null,
+      workflow_id: manifest?.workflow?.id ?? null,
+      workflow_version: manifest?.workflow?.version ?? null,
     },
     manifest,
-    instances: manifest === null ? [] : blockInstances(manifest),
+    templateHash: manifest === null ? '' : `hash-${manifest.id}`,
+    instances,
+    sections:
+      manifest?.sections?.map((section, ordinal) => ({
+        section_key: section.key,
+        ordinal,
+        label: section.label,
+        instructions: section.instructions ?? null,
+        lock_override_roles: section.lockOverrideRoles ?? null,
+      })) ?? [],
+    locked: new Map(
+      instances
+        .filter((instance) => instance.readonly)
+        .map((instance) => [instance.blockId, true]),
+    ),
+    lockEvents: [],
     signoffs: [],
     events: [],
     comments: [],
@@ -611,8 +660,17 @@ function installQueries(): void {
         required: instance.required,
         label: instance.label,
         instructions: instance.instructions,
+        section_key: instance.sectionKey,
+        readonly: instance.readonly,
+        locked: state.locked.get(instance.blockId) ?? false,
       }));
       return {rowCount: rows.length, rows};
+    }
+    if (text.includes('FROM document_sections')) {
+      return {rowCount: state.sections.length, rows: state.sections};
+    }
+    if (text.includes('FROM document_block_lock_events')) {
+      return {rowCount: state.lockEvents.length, rows: state.lockEvents};
     }
     if (text.includes('FROM templates')) {
       return state.manifest === null
@@ -620,7 +678,11 @@ function installQueries(): void {
         : {
             rowCount: 1,
             rows: [
-              {label: state.manifest.label, manifest: state.manifest},
+              {
+                label: state.manifest.label,
+                manifest: state.manifest,
+                manifest_hash: state.templateHash,
+              },
             ],
           };
     }
@@ -716,7 +778,7 @@ async function project() {
     documentId: currentDocumentId,
     hocuspocus,
     actor: REVIEWER,
-    capabilities: {write: false, review: true},
+    claims: REVIEWER_CLAIMS,
   });
 }
 
@@ -725,7 +787,7 @@ async function projectAsAuthor() {
     documentId: currentDocumentId,
     hocuspocus,
     actor: AUTHOR,
-    capabilities: {write: true, review: false},
+    claims: AUTHOR_CLAIMS,
   });
 }
 
@@ -1495,6 +1557,12 @@ describe('acceptDocument', () => {
     const snapshot = event.snapshot as {
       template: {id: string; version: string};
       manifestDigest: string;
+      workflow: {id: string; version: number};
+      digestVersion: number;
+      policyHash: string;
+      checkVersions: Array<{kind: string; version: number}>;
+      sections: Array<{key: string}>;
+      locks: Array<{blockId: string; readonly: boolean; locked: boolean}>;
       blocks: Array<{
         blockId: string;
         type: string;
@@ -1512,6 +1580,17 @@ describe('acceptDocument', () => {
       version: '1.0.0',
     });
     expect(snapshot.manifestDigest).toBe(seeded.digest);
+    expect(snapshot.workflow).toEqual({
+      id: 'flowdoc/single-review',
+      version: 1,
+    });
+    expect(snapshot.digestVersion).toBe(1);
+    expect(snapshot.policyHash).toBe('hash-controlled-policy');
+    expect(snapshot.checkVersions).toEqual([
+      {kind: 'block_filled', version: 1},
+    ]);
+    expect(snapshot.sections).toEqual([]);
+    expect(snapshot.locks).toEqual([]);
     expect(snapshot.blocks.map((block) => block.blockId)).toEqual([
       BLOCK_IDS.purpose,
       BLOCK_IDS.scope,
@@ -1545,6 +1624,81 @@ describe('acceptDocument', () => {
     expect(state.events.at(-1)?.snapshot).toEqual(snapshot);
     expect(state.document.acceptance_invalidated_at).toBeNull();
     expect((await project()).status).toBe('accepted');
+  });
+
+  it('records workflow, section, check, and lock evidence for a sectioned acceptance', async () => {
+    const seeded = await seedSectioned();
+    state.signoffs = [
+      signoffRow(
+        BLOCK_IDS.budget,
+        seeded.blockDigests.get(BLOCK_IDS.budget)!,
+      ),
+      signoffRow(
+        BLOCK_IDS.jurisdiction,
+        seeded.blockDigests.get(BLOCK_IDS.jurisdiction)!,
+      ),
+    ];
+    state.events = [eventRow('submit', seeded.digest)];
+    state.locked.set(BLOCK_IDS.budget, false);
+    state.lockEvents = [
+      {
+        block_id: BLOCK_IDS.budget,
+        action: 'unlock',
+        actor_id: 'user-amina',
+        actor_name: 'Amina',
+        reason: 'Finance signed off',
+        created_at: stamp(),
+      },
+    ];
+
+    const event = await acceptDocument({
+      documentId: currentDocumentId,
+      expectedManifestDigest: seeded.digest,
+      actor: REVIEWER,
+    });
+
+    const snapshot = event.snapshot as {
+      workflow: {id: string; version: number};
+      digestVersion: number;
+      policyHash: string;
+      checkVersions: Array<{kind: string; version: number}>;
+      sections: Array<{key: string; ordinal: number; blocks: string[]}>;
+      locks: Array<{
+        blockId: string;
+        readonly: boolean;
+        locked: boolean;
+        lastEvent: {
+          action: string;
+          actorName: string;
+          reason: string | null;
+          createdAt: string;
+        } | null;
+      }>;
+    };
+
+    expect(snapshot.workflow).toEqual({
+      id: 'flowdoc/single-review',
+      version: 1,
+    });
+    expect(snapshot.digestVersion).toBe(2);
+    expect(snapshot.policyHash).toBe('hash-controlled-policy');
+    expect(snapshot.checkVersions).toEqual([]);
+    expect(snapshot.sections).toEqual([
+      {key: 'finance', ordinal: 0, blocks: [BLOCK_IDS.budget]},
+      {key: 'legal', ordinal: 1, blocks: [BLOCK_IDS.jurisdiction]},
+    ]);
+    expect(snapshot.locks).toEqual([
+      expect.objectContaining({
+        blockId: BLOCK_IDS.budget,
+        readonly: true,
+        locked: false,
+        lastEvent: expect.objectContaining({
+          action: 'unlock',
+          actorName: 'Amina',
+          reason: 'Finance signed off',
+        }),
+      }),
+    ]);
   });
 });
 

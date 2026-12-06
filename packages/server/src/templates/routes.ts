@@ -7,10 +7,8 @@ import express, {
 import type {Hocuspocus} from '@hocuspocus/server';
 
 import {
-  hasCapability,
   requireDocumentAccess,
   resolveScopeAccess,
-  type AccessClaims,
 } from '../auth.js';
 import {setCommentBlocking} from '../comments-db.js';
 import {validateBucketName} from '../scope.js';
@@ -18,7 +16,7 @@ import {HttpError} from '../types.js';
 import {requireBlockAccess, requireThreadAccess} from './access.js';
 import {getTemplate, listTemplates} from './db.js';
 import {setBlockLock, setLockHocuspocus} from './lock.js';
-import {getRequirements, type RequirementCapabilities} from './requirements.js';
+import {getRequirements} from './requirements.js';
 import {restoreDocumentBlock} from './restore.js';
 import {
   acceptDocument,
@@ -80,18 +78,6 @@ function summarize(record: TemplateRecord): TemplateSummary {
     label: record.label,
     requiredCount,
     optionalCount: record.manifest.blocks.length - requiredCount,
-  };
-}
-
-/**
- * Projection hints only: the action routes re-check every capability. The
- * author still sees write actions, but `getRequirements` withholds review
- * hints because self-approval is rejected.
- */
-function capabilitiesFor(claims: AccessClaims): RequirementCapabilities {
-  return {
-    write: hasCapability(claims.role, 'write'),
-    review: hasCapability(claims.role, 'review'),
   };
 }
 
@@ -157,7 +143,7 @@ export function mountTemplateRoutes(
         documentId,
         hocuspocus,
         actor: claims.actor,
-        capabilities: capabilitiesFor(claims),
+        claims,
       });
       res.json(projection);
     }),

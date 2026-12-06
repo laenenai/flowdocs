@@ -29,8 +29,7 @@ import type {
 import {parseTemplateManifest} from './validate.js';
 import {
   assertTransition,
-  resolveWorkflow,
-  SINGLE_REVIEW_WORKFLOW,
+  workflowForDocument,
   type Transition,
 } from './workflow.js';
 
@@ -58,6 +57,7 @@ type DocumentRow = {
 type TemplateRow = {
   label: unknown;
   manifest: unknown;
+  manifest_hash: string;
 };
 
 type BlockRow = {
@@ -68,6 +68,26 @@ type BlockRow = {
   required: boolean;
   label: unknown;
   instructions: unknown | null;
+  section_key: string | null;
+  readonly: boolean;
+  locked: boolean;
+};
+
+type SectionRow = {
+  section_key: string;
+  ordinal: number;
+  label: unknown;
+  instructions: unknown | null;
+  lock_override_roles: unknown | null;
+};
+
+type LockEventRow = {
+  block_id: string;
+  action: string;
+  actor_id: string;
+  actor_name: string;
+  reason: string | null;
+  created_at: Date | string;
 };
 
 type SignoffRow = {
@@ -121,9 +141,15 @@ type ReviewContext = {
   templateId: string;
   templateVersion: string;
   manifest: TemplateManifest;
+  /** The published manifest hash in force at accept time (policy hash). */
+  manifestHash: string;
   workflow: WorkflowDefinition;
   digestVersion: number;
   instances: TemplateBlockInstance[];
+  sections: SectionRow[];
+  readonlyByBlockId: Map<string, boolean>;
+  lockedByBlockId: Map<string, boolean>;
+  latestLockEventByBlockId: Map<string, LockEventRow>;
   projections: BlockProjection[];
   digestByBlockId: Map<string, string>;
   requiredByBlockId: Map<string, boolean>;
@@ -172,10 +198,8 @@ function toInstance(row: BlockRow): TemplateBlockInstance {
     required: row.required,
     label: row.label as LocalizedText,
     instructions: (row.instructions as LocalizedText | null) ?? null,
-    // The registry columns land with schema-2 instantiation; until then every
-    // readable document is a flat schema-1 instance.
-    sectionKey: null,
-    readonly: false,
+    sectionKey: row.section_key,
+    readonly: row.readonly,
   };
 }
 
@@ -217,47 +241,6 @@ function toStatusEvent(row: StatusEventRow): StatusEvent {
       (row.decision_context as Record<string, unknown> | null) ?? null,
     createdAt: toIsoString(row.created_at),
   };
-}
-
-type WorkflowStamp = Pick<DocumentRow, 'workflow_id' | 'workflow_version'>;
-
-/**
- * Schema 1 (and any row written before migration 0011) runs the built-in
- * workflow. A schema-2 pin must resolve exactly; an unknown id or version is a
- * controlled 409 before any event is written, never a silent fallback.
- */
-function workflowForDocument(
-  document: WorkflowStamp,
-  documentId: string,
-): WorkflowDefinition {
-  const workflowId = document.workflow_id;
-  const workflowVersion = document.workflow_version;
-  if (workflowId === null || workflowId === undefined) {
-    return SINGLE_REVIEW_WORKFLOW;
-  }
-  const version = Number(workflowVersion);
-  if (
-    workflowVersion === null ||
-    workflowVersion === undefined ||
-    !Number.isInteger(version)
-  ) {
-    throw new HttpError(
-      409,
-      `Document ${documentId} pins workflow ${workflowId} without a valid version`,
-      'UnsupportedDefinition',
-      {workflowId, workflowVersion: workflowVersion ?? null},
-    );
-  }
-  const workflow = resolveWorkflow(workflowId, version);
-  if (workflow === null) {
-    throw new HttpError(
-      409,
-      `Workflow ${workflowId}@${version} is not supported by this server`,
-      'UnsupportedDefinition',
-      {workflowId, workflowVersion: version},
-    );
-  }
-  return workflow;
 }
 
 /**
@@ -307,6 +290,8 @@ function toComment(row: CommentRow): RequirementComment {
     blocking: row.blocking,
     resolved: row.resolved,
     ...(row.quote === '' ? {} : {quote: row.quote}),
+    // The projection fills the per-caller hint; review writes never read it.
+    canManageBlocking: false,
   };
 }
 
@@ -453,17 +438,32 @@ async function loadContext({
   const workflow = workflowForDocument(document, documentId);
 
   const templateResult = await db.query<TemplateRow>(
-    `SELECT label, manifest
+    `SELECT label, manifest, manifest_hash
        FROM templates
       WHERE template_id = $1 AND version = $2`,
     [templateId, templateVersion],
   );
   const blocksResult = await db.query<BlockRow>(
     `SELECT block_id, position_key, block_type, ordinal, required, label,
-            instructions
+            instructions, section_key, readonly, locked
        FROM document_blocks
       WHERE document_id = $1
       ORDER BY ordinal ASC, block_id ASC`,
+    [documentId],
+  );
+  const sectionsResult = await db.query<SectionRow>(
+    `SELECT section_key, ordinal, label, instructions, lock_override_roles
+       FROM document_sections
+      WHERE document_id = $1
+      ORDER BY ordinal ASC`,
+    [documentId],
+  );
+  const lockEventsResult = await db.query<LockEventRow>(
+    `SELECT DISTINCT ON (block_id)
+            block_id, action, actor_id, actor_name, reason, created_at
+       FROM document_block_lock_events
+      WHERE document_id = $1
+      ORDER BY block_id ASC, seq DESC`,
     [documentId],
   );
   const signoffsResult = await db.query<SignoffRow>(
@@ -506,6 +506,16 @@ async function loadContext({
   );
 
   const instances = blocksResult.rows.map(toInstance);
+  const readonlyByBlockId = new Map(
+    blocksResult.rows.map((row) => [row.block_id, row.readonly]),
+  );
+  const lockedByBlockId = new Map(
+    blocksResult.rows.map((row) => [row.block_id, row.locked]),
+  );
+  const latestLockEventByBlockId = new Map<string, LockEventRow>();
+  for (const row of lockEventsResult.rows) {
+    latestLockEventByBlockId.set(row.block_id, row);
+  }
   const projectionByBlockId = new Map(
     projections.map((projection) => [projection.blockId, projection]),
   );
@@ -628,9 +638,14 @@ async function loadContext({
     templateId,
     templateVersion,
     manifest,
+    manifestHash: templateRow.manifest_hash,
     workflow,
     digestVersion,
     instances,
+    sections: sectionsResult.rows,
+    readonlyByBlockId,
+    lockedByBlockId,
+    latestLockEventByBlockId,
     projections,
     digestByBlockId,
     requiredByBlockId,
@@ -1206,7 +1221,9 @@ export async function recordBlockingCommentReopen(
   }
 
   const documentResult = await client.query<
-    WorkflowStamp & {
+    {
+      workflow_id: string | null;
+      workflow_version: number | null;
       template_id: string | null;
       template_version: string | null;
       digest_version: number;
@@ -1309,21 +1326,82 @@ export async function reopenDocument({
 }
 
 /**
- * The acceptance evidence: the template identity, the ordered block digests,
- * the sign-offs that made acceptance possible, the open blockers, and the
- * check results that were evaluated. A later edit is detected by re-hashing,
- * never by trusting this row.
+ * The acceptance evidence: the template identity and policy hash, the pinned
+ * workflow and digest canonical form, the ordered block digests, the section
+ * structure, the lock state (with the latest audit event), the sign-offs that
+ * made acceptance possible, the open blockers, and the check results that were
+ * evaluated. A later edit is detected by re-hashing, never by trusting this
+ * row.
  */
 function acceptanceSnapshot(
   context: ReviewContext,
   acceptedAt: string,
 ): Record<string, unknown> {
+  const sectionBlocks = new Map<string, string[]>();
+  for (const section of context.sections) {
+    sectionBlocks.set(section.section_key, []);
+  }
+  for (const projection of context.projections) {
+    const sectionKey = context.sectionKeyByBlockId.get(projection.blockId);
+    if (sectionKey !== null && sectionKey !== undefined) {
+      sectionBlocks.get(sectionKey)?.push(projection.blockId);
+    }
+  }
+  const seenCheckKinds = new Set<string>();
+  const checkVersions: Array<{kind: string; version: number}> = [];
+  for (const check of context.checks) {
+    if (seenCheckKinds.has(check.kind)) {
+      continue;
+    }
+    seenCheckKinds.add(check.kind);
+    checkVersions.push({kind: check.kind, version: check.checkVersion});
+  }
+
   return {
     template: {
       id: context.templateId,
       version: context.templateVersion,
     },
     manifestDigest: context.manifestDigest,
+    workflow: {
+      id: context.workflow.id,
+      version: context.workflow.version,
+    },
+    digestVersion: context.digestVersion,
+    policyHash: context.manifestHash,
+    checkVersions,
+    sections: context.sections.map((section) => ({
+      key: section.section_key,
+      ordinal: Number(section.ordinal),
+      blocks: sectionBlocks.get(section.section_key) ?? [],
+    })),
+    locks: context.instances
+      .filter(
+        (instance) =>
+          context.readonlyByBlockId.get(instance.blockId) ?? instance.readonly,
+      )
+      .map((instance) => {
+        const event = context.latestLockEventByBlockId.get(instance.blockId);
+        return {
+          blockId: instance.blockId,
+          key: instance.positionKey,
+          sectionKey:
+            context.sectionKeyByBlockId.get(instance.blockId) ??
+            instance.sectionKey,
+          readonly: true,
+          locked: context.lockedByBlockId.get(instance.blockId) ?? false,
+          lastEvent:
+            event === undefined
+              ? null
+              : {
+                  action: event.action,
+                  actorId: event.actor_id,
+                  actorName: event.actor_name,
+                  reason: event.reason,
+                  createdAt: toIsoString(event.created_at),
+                },
+        };
+      }),
     blocks: context.projections.map((projection) => ({
       blockId: projection.blockId,
       type: projection.type,

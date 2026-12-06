@@ -5,6 +5,8 @@
  * publish script, and the requirements projection without translation.
  */
 
+import type {PolicyReason} from './policy.js';
+
 /** A string, or a map of the locales a template currently supports. */
 export type LocalizedText = string | {en?: string; ar?: string};
 
@@ -262,6 +264,12 @@ export type BlockProjection = {
 
 export type CheckStatus = 'pass' | 'fail' | 'skipped' | 'pending' | 'unknown';
 
+/** A pinned built-in check implementation; the version is audit evidence. */
+export type CheckDefinition = {
+  kind: CheckKind;
+  version: number;
+};
+
 export type CheckResult = {
   id: string;
   kind: CheckKind;
@@ -270,6 +278,12 @@ export type CheckResult = {
   status: CheckStatus;
   message: string;
   severity: CheckSeverity;
+  /** The registry implementation that produced this result; 0 when unknown. */
+  checkVersion: number;
+  /** Evaluator evidence the UI can expand; never a second source of truth. */
+  details?: unknown;
+  /** When the deterministic evaluator ran, in ISO-8601 form. */
+  evaluatedAt: string;
 };
 
 export type DocumentStatus =
@@ -299,6 +313,34 @@ export type RequirementAction =
   | 'return'
   | 'reopen';
 
+/** A section review status derived from its blocks; never stored. */
+export type SectionStatus =
+  | 'draft'
+  | 'in_review'
+  | 'approved'
+  | 'changes_requested';
+
+/** The capabilities the caller holds on one section; hints only. */
+export type SectionCapabilities = {
+  read: boolean;
+  comment: boolean;
+  write: boolean;
+  review: boolean;
+};
+
+/** The reviewer-facing projection of one ordered document section. */
+export type RequirementSection = {
+  key: string;
+  label: LocalizedText;
+  instructions: LocalizedText | null;
+  ordinal: number;
+  status: SectionStatus;
+  capabilities: SectionCapabilities;
+  canUnlock: boolean;
+  requiredTotal: number;
+  requiredMet: number;
+};
+
 export type RequirementBlock = {
   blockId: string;
   /** `null` for live blocks that are not tracked by the template. */
@@ -318,16 +360,15 @@ export type RequirementBlock = {
   allowedActions: RequirementAction[];
   /**
    * The block's live section membership. `null` for a flat document or a
-   * block outside a section; the projection fills this in when section
-   * policies are wired (Task 10).
+   * block outside a section.
    */
-  sectionKey?: string | null;
+  sectionKey: string | null;
   /** Copied from the template; a protected block needs an explicit unlock. */
-  readonly?: boolean;
+  readonly: boolean;
   /** The server-owned latest lock state; the event history is the audit. */
-  locked?: boolean;
+  locked: boolean;
   /** Whether the caller may unlock this block under the section policy. */
-  canUnlock?: boolean;
+  canUnlock: boolean;
 };
 
 export type RequirementSummary = {
@@ -345,6 +386,8 @@ export type RequirementComment = {
   resolved: boolean;
   /** The quoted text the comment is anchored to, when available. */
   quote?: string;
+  /** The caller may mark or clear this thread's blocker. */
+  canManageBlocking: boolean;
 };
 
 /** The reviewer-facing projection of one sign-off. */
@@ -373,6 +416,18 @@ export type RequirementsProjection = {
   blocks: RequirementBlock[];
   checks: CheckResult[];
   comments: RequirementComment[];
+  /** Ordered document sections; empty for a flat schema-1 document. */
+  sections: RequirementSection[];
+  /** The pinned workflow and its projected state; `null` when untemplated. */
+  workflow: {id: string; version: number; state: DocumentStatus} | null;
+  /** The digest canonical form in force (`1` flat, `2` section-aware). */
+  digestVersion: number;
+  /**
+   * Document-level policy hints and remediations. Per-block denials are
+   * represented by absent actions plus `locked`/`canUnlock`, not repeated
+   * here.
+   */
+  reasons: PolicyReason[];
   /** The most recent sign-off across all blocks, if any. */
   latestSignoff: ReviewerSignoff | null;
   /** The most recent lifecycle event, if any. */

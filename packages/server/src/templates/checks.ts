@@ -1,5 +1,7 @@
 import type {
   BlockProjection,
+  CheckDefinition,
+  CheckKind,
   CheckResult,
   CheckStatus,
   ProjectedTable,
@@ -82,49 +84,125 @@ function requiredCellsFilled(
   );
 }
 
-function evaluate(
+type CheckEvaluation = {
+  status: CheckStatus;
+  details: unknown;
+};
+
+/**
+ * One deterministic built-in implementation. The version is stamped on every
+ * result so the acceptance snapshot can record which semantics were in force.
+ */
+type RegisteredCheck = CheckDefinition & {
+  evaluate: (
+    check: TemplateCheck,
+    projection: BlockProjection | undefined,
+  ) => CheckEvaluation;
+};
+
+function evaluateKnownCheck(
   check: TemplateCheck,
   projection: BlockProjection | undefined,
-): CheckStatus {
+): CheckEvaluation {
   switch (check.kind) {
     case 'block_present':
-      return projection === undefined ? 'fail' : 'pass';
+      return {
+        status: projection === undefined ? 'fail' : 'pass',
+        details: {present: projection !== undefined},
+      };
     case 'block_filled':
       if (projection === undefined) {
-        return 'fail';
+        return {status: 'fail', details: {filled: false}};
       }
-      return isBlockFilled(projection) ? 'pass' : 'fail';
-    case 'block_min_words':
+      return {
+        status: isBlockFilled(projection) ? 'pass' : 'fail',
+        details: {filled: isBlockFilled(projection)},
+      };
+    case 'block_min_words': {
       if (projection === undefined) {
-        return 'fail';
+        return {
+          status: 'fail',
+          details: {min: check.min ?? 0, words: 0},
+        };
       }
-      return wordCount(projection) >= (check.min ?? 0) ? 'pass' : 'fail';
+      const words = wordCount(projection);
+      return {
+        status: words >= (check.min ?? 0) ? 'pass' : 'fail',
+        details: {min: check.min ?? 0, words},
+      };
+    }
     case 'table_min_rows': {
       if (projection === undefined || projection.table === null) {
-        return 'fail';
+        return {
+          status: 'fail',
+          details: {min: check.min ?? 0, rows: 0},
+        };
       }
-      return nonEmptyBodyRows(projection.table) >= (check.min ?? 0)
-        ? 'pass'
-        : 'fail';
+      const rows = nonEmptyBodyRows(projection.table);
+      return {
+        status: rows >= (check.min ?? 0) ? 'pass' : 'fail',
+        details: {min: check.min ?? 0, rows},
+      };
     }
     case 'table_required_cells': {
+      const columns = check.columns ?? [];
       if (projection === undefined || projection.table === null) {
-        return 'fail';
+        return {
+          status: 'fail',
+          details: {columns, missingColumns: columns},
+        };
       }
-      return requiredCellsFilled(projection.table, check.columns ?? [])
-        ? 'pass'
-        : 'fail';
+      const missingColumns = columns.filter(
+        (column) => projection.table?.columns.indexOf(column) === -1,
+      );
+      return {
+        status: requiredCellsFilled(projection.table, columns)
+          ? 'pass'
+          : 'fail',
+        details: {columns, missingColumns},
+      };
     }
   }
 }
+
+/** The registry the projection and acceptance path both evaluate through. */
+export const CHECK_REGISTRY: Readonly<Record<CheckKind, RegisteredCheck>> = {
+  block_present: {
+    evaluate: evaluateKnownCheck,
+    kind: 'block_present',
+    version: 1,
+  },
+  block_filled: {
+    evaluate: evaluateKnownCheck,
+    kind: 'block_filled',
+    version: 1,
+  },
+  block_min_words: {
+    evaluate: evaluateKnownCheck,
+    kind: 'block_min_words',
+    version: 1,
+  },
+  table_min_rows: {
+    evaluate: evaluateKnownCheck,
+    kind: 'table_min_rows',
+    version: 1,
+  },
+  table_required_cells: {
+    evaluate: evaluateKnownCheck,
+    kind: 'table_required_cells',
+    version: 1,
+  },
+};
 
 /**
  * Evaluate every manifest check against the live projection.
  *
  * Checks target a manifest position key; the matching `document_blocks` row
  * supplies the live block id. A check whose position has no registry row is
- * `skipped` (template drift), not silently passed. Results keep manifest
- * order so the UI is stable between requests.
+ * `skipped` (template drift), not silently passed. A kind this server does not
+ * implement is `unknown` with version 0 and blocks acceptance: a future or
+ * foreign template must never become accepted by accident. Results keep
+ * manifest order so the UI is stable between requests.
  */
 export function evaluateChecks(
   manifest: TemplateManifest,
@@ -137,6 +215,7 @@ export function evaluateChecks(
   const projectionByBlockId = new Map(
     projections.map((projection) => [projection.blockId, projection]),
   );
+  const evaluatedAt = new Date().toISOString();
 
   return manifest.checks.map((check) => {
     const instance = instanceByKey.get(check.block);
@@ -144,14 +223,51 @@ export function evaluateChecks(
       instance === undefined
         ? undefined
         : projectionByBlockId.get(instance.blockId);
+    const registered =
+      typeof check.kind === 'string' &&
+      Object.hasOwn(CHECK_REGISTRY, check.kind)
+        ? CHECK_REGISTRY[check.kind as CheckKind]
+        : undefined;
 
+    if (registered === undefined) {
+      return {
+        id: check.id,
+        kind: check.kind,
+        blockId: instance?.blockId ?? '',
+        status: 'unknown',
+        message: `Unsupported check kind: ${String(check.kind)}`,
+        severity: check.severity ?? 'blocking',
+        checkVersion: 0,
+        details: {kind: String(check.kind)},
+        evaluatedAt,
+      };
+    }
+
+    if (instance === undefined) {
+      return {
+        id: check.id,
+        kind: check.kind,
+        blockId: '',
+        status: 'skipped',
+        message: check.message,
+        severity: check.severity ?? 'blocking',
+        checkVersion: registered.version,
+        details: {reason: 'no-registry-row'},
+        evaluatedAt,
+      };
+    }
+
+    const result = registered.evaluate(check, projection);
     return {
       id: check.id,
       kind: check.kind,
-      blockId: instance?.blockId ?? '',
-      status: instance === undefined ? 'skipped' : evaluate(check, projection),
+      blockId: instance.blockId,
+      status: result.status,
       message: check.message,
       severity: check.severity ?? 'blocking',
+      checkVersion: registered.version,
+      details: result.details,
+      evaluatedAt,
     };
   });
 }

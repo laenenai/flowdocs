@@ -62,6 +62,48 @@ export function resolveWorkflow(
   return null;
 }
 
+/**
+ * Resolve the workflow a document is pinned to. A null/absent pin is a legacy
+ * schema-1 row and runs the built-in. A stamp this server does not know fails
+ * closed with `409 UnsupportedDefinition`; it never silently falls back.
+ */
+export function workflowForDocument(
+  document: {
+    workflow_id: string | null | undefined;
+    workflow_version: number | null | undefined;
+  },
+  documentId: string,
+): WorkflowDefinition {
+  const workflowId = document.workflow_id;
+  const workflowVersion = document.workflow_version;
+  if (workflowId === null || workflowId === undefined) {
+    return SINGLE_REVIEW_WORKFLOW;
+  }
+  const version = Number(workflowVersion);
+  if (
+    workflowVersion === null ||
+    workflowVersion === undefined ||
+    !Number.isInteger(version)
+  ) {
+    throw new HttpError(
+      409,
+      `Document ${documentId} pins workflow ${workflowId} without a valid version`,
+      'UnsupportedDefinition',
+      {workflowId, workflowVersion: workflowVersion ?? null},
+    );
+  }
+  const workflow = resolveWorkflow(workflowId, version);
+  if (workflow === null) {
+    throw new HttpError(
+      409,
+      `Workflow ${workflowId}@${version} is not supported by this server`,
+      'UnsupportedDefinition',
+      {workflowId, workflowVersion: version},
+    );
+  }
+  return workflow;
+}
+
 export type Transition = {
   id: string;
   from: DocumentStatus;

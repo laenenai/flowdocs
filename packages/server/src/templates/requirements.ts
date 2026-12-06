@@ -1,6 +1,7 @@
 import type {Hocuspocus} from '@hocuspocus/server';
 
 import type {Actor} from '../auth.js';
+import type {AccessClaims} from '../auth-types.js';
 import {pool} from '../db-pool.js';
 import {HttpError} from '../types.js';
 import {allBlockingChecksPass, evaluateChecks, isBlockFilled} from './checks.js';
@@ -9,6 +10,13 @@ import {
   manifestDigest,
   manifestDigestForDocument,
 } from './digest.js';
+import {
+  baseCapabilities,
+  decideAction,
+  effectiveCapabilities,
+  type PolicyReason,
+  type PolicyTarget,
+} from './policy.js';
 import {projectDocument} from './projection.js';
 import type {
   BlockStatus,
@@ -17,9 +25,11 @@ import type {
   RequirementAction,
   RequirementBlock,
   RequirementComment,
+  RequirementSection,
   RequirementsProjection,
   ReviewerSignoff,
   ReviewerStatusEvent,
+  SectionCapabilities,
   Signoff,
   SignoffDecision,
   StatusEvent,
@@ -28,25 +38,14 @@ import type {
   TemplateManifest,
 } from './types.js';
 import {parseTemplateManifest} from './validate.js';
-
-/** Capabilities the caller holds on the document; hints only, never enforcement. */
-export type RequirementCapabilities = {
-  write: boolean;
-  /**
-   * The caller's declared `review` capability. The projection withholds review
-   * hints from the document author because self-approval is forbidden; the
-   * action routes enforce the same rule independently.
-   */
-  review: boolean;
-};
-
-const READ_ONLY: RequirementCapabilities = {write: false, review: false};
+import {workflowForDocument} from './workflow.js';
 
 export type GetRequirementsInput = {
   documentId: string;
   hocuspocus: Hocuspocus;
   actor: Actor;
-  capabilities?: RequirementCapabilities;
+  /** Verified claims; per-section capabilities use the enforcement resolver. */
+  claims: AccessClaims;
 };
 
 type DocumentRow = {
@@ -55,6 +54,8 @@ type DocumentRow = {
   created_by: string | null;
   acceptance_invalidated_at: Date | string | null;
   digest_version: number;
+  workflow_id: string | null;
+  workflow_version: number | null;
 };
 
 type TemplateRow = {
@@ -70,6 +71,17 @@ type BlockRow = {
   required: boolean;
   label: unknown;
   instructions: unknown | null;
+  section_key: string | null;
+  readonly: boolean;
+  locked: boolean;
+};
+
+type SectionRow = {
+  section_key: string;
+  ordinal: number;
+  label: unknown;
+  instructions: unknown | null;
+  lock_override_roles: unknown | null;
 };
 
 type SignoffRow = {
@@ -124,10 +136,8 @@ function toInstance(row: BlockRow): TemplateBlockInstance {
     required: row.required,
     label: row.label as LocalizedText,
     instructions: (row.instructions as LocalizedText | null) ?? null,
-    // The registry columns land with schema-2 instantiation; until then every
-    // readable document is a flat schema-1 instance.
-    sectionKey: null,
-    readonly: false,
+    sectionKey: row.section_key,
+    readonly: row.readonly,
   };
 }
 
@@ -161,13 +171,17 @@ function toStatusEvent(row: StatusEventRow): StatusEvent {
   };
 }
 
-function toComment(row: CommentRow): RequirementComment {
+function toComment(
+  row: CommentRow,
+  canManageBlocking: boolean,
+): RequirementComment {
   return {
     threadId: row.id,
     blockId: row.block_id,
     blocking: row.blocking,
     resolved: row.resolved,
     ...(row.quote === '' ? {} : {quote: row.quote}),
+    canManageBlocking,
   };
 }
 
@@ -204,10 +218,20 @@ function blockStatus(
   return signoff.decision === 'approved' ? 'approved' : 'changes_requested';
 }
 
+type BlockHints = {
+  /** Effective edit on the block's section (with the lock state applied). */
+  write: boolean;
+  /** Effective review on the block's section, including self-approval. */
+  review: boolean;
+};
+
 function blockActions(
-  block: Pick<RequirementBlock, 'present' | 'tracked' | 'required'>,
+  block: Pick<
+    RequirementBlock,
+    'present' | 'tracked' | 'required' | 'readonly' | 'locked' | 'canUnlock'
+  >,
   documentStatus: DocumentStatus,
-  capabilities: RequirementCapabilities,
+  capabilities: BlockHints,
 ): RequirementAction[] {
   const actions: RequirementAction[] = [];
   if (block.present) {
@@ -224,6 +248,12 @@ function blockActions(
   ) {
     actions.push('approve', 'request_changes');
   }
+  if (block.readonly && block.locked && block.canUnlock) {
+    actions.push('unlock');
+  }
+  if (block.readonly && !block.locked && capabilities.write) {
+    actions.push('lock');
+  }
   return actions;
 }
 
@@ -234,7 +264,7 @@ function documentActions(
     acceptanceMet: boolean;
     comments: readonly RequirementComment[];
   },
-  capabilities: RequirementCapabilities,
+  capabilities: {write: boolean; review: boolean},
 ): RequirementAction[] {
   const actions: RequirementAction[] = [];
   if (
@@ -353,7 +383,8 @@ export function deriveDocumentStatus(
 async function loadDocument(documentId: string): Promise<DocumentRow> {
   const result = await pool.query<DocumentRow>(
     `SELECT template_id, template_version, created_by,
-            acceptance_invalidated_at, digest_version
+            acceptance_invalidated_at, digest_version, workflow_id,
+            workflow_version
        FROM documents
       WHERE id = $1`,
     [documentId],
@@ -373,15 +404,20 @@ export async function getRequirements({
   documentId,
   hocuspocus,
   actor,
-  capabilities = READ_ONLY,
+  claims,
 }: GetRequirementsInput): Promise<RequirementsProjection> {
   const document = await loadDocument(documentId);
+  const digestVersion = Number(document.digest_version);
+  const base = baseCapabilities(claims.role);
   // Hints only: the author can never approve their own blocks, accept, return,
   // or reopen, so do not offer those actions even when they hold `review`.
-  const effectiveCapabilities: RequirementCapabilities = {
-    review: capabilities.review && actor.id !== document.created_by,
-    write: capabilities.write,
+  const documentHints = {
+    review: base.review && actor.id !== document.created_by,
+    write: base.write,
   };
+  // Blocking is a review assertion, not an approval, so the author keeps it.
+  const canManageBlockingComments = base.review;
+
   const templateId = document.template_id;
   const templateVersion = document.template_version;
 
@@ -432,57 +468,88 @@ export async function getRequirements({
       blocks: [],
       checks: [],
       comments: [],
+      sections: [],
+      workflow: null,
+      digestVersion,
+      reasons: [],
       latestSignoff: null,
       latestStatusEvent: null,
       allowedActions: [],
-      canManageBlockingComments: capabilities.review,
+      canManageBlockingComments,
     };
   }
 
-  const [blocksResult, assetsResult, signoffsResult, eventsResult, commentsResult] =
-    await Promise.all([
-      pool.query<BlockRow>(
-        `SELECT block_id, position_key, block_type, ordinal, required, label,
-                instructions
-           FROM document_blocks
-          WHERE document_id = $1
-          ORDER BY ordinal ASC, block_id ASC`,
-        [documentId],
-      ),
-      pool.query<AssetRow>(
-        `SELECT id, sha256
-           FROM document_assets
-          WHERE document_id = $1
-          ORDER BY id ASC`,
-        [documentId],
-      ),
-      pool.query<SignoffRow>(
-        `SELECT id, document_id, block_id, stage, decision, reviewer_id,
-                reviewer_name, content_digest, template_version, reason,
-                created_at
-           FROM document_block_signoffs
-          WHERE document_id = $1 AND stage = 'approval'
-          ORDER BY seq ASC`,
-        [documentId],
-      ),
-      pool.query<StatusEventRow>(
-        `SELECT id, document_id, event, actor_id, actor_name, reason,
-                manifest_digest, snapshot, created_at
-           FROM document_status_events
-          WHERE document_id = $1
-          ORDER BY seq ASC`,
-        [documentId],
-      ),
-      pool.query<CommentRow>(
-        `SELECT id, block_id, blocking, resolved, quote
-           FROM comment_threads
-          WHERE document_id = $1
-          ORDER BY created_at ASC, id ASC`,
-        [documentId],
-      ),
-    ]);
+  // A schema-1 row (or one written before migration 0011) has no workflow
+  // stamp and runs the built-in. A stamped document resolves exactly or fails
+  // closed, never silently falling back.
+  const workflow = workflowForDocument(document, documentId);
+
+  const [
+    blocksResult,
+    sectionsResult,
+    assetsResult,
+    signoffsResult,
+    eventsResult,
+    commentsResult,
+  ] = await Promise.all([
+    pool.query<BlockRow>(
+      `SELECT block_id, position_key, block_type, ordinal, required, label,
+              instructions, section_key, readonly, locked
+         FROM document_blocks
+        WHERE document_id = $1
+        ORDER BY ordinal ASC, block_id ASC`,
+      [documentId],
+    ),
+    pool.query<SectionRow>(
+      `SELECT section_key, ordinal, label, instructions, lock_override_roles
+         FROM document_sections
+        WHERE document_id = $1
+        ORDER BY ordinal ASC`,
+      [documentId],
+    ),
+    pool.query<AssetRow>(
+      `SELECT id, sha256
+         FROM document_assets
+        WHERE document_id = $1
+        ORDER BY id ASC`,
+      [documentId],
+    ),
+    pool.query<SignoffRow>(
+      `SELECT id, document_id, block_id, stage, decision, reviewer_id,
+              reviewer_name, content_digest, template_version, reason,
+              created_at
+         FROM document_block_signoffs
+        WHERE document_id = $1 AND stage = 'approval'
+        ORDER BY seq ASC`,
+      [documentId],
+    ),
+    pool.query<StatusEventRow>(
+      `SELECT id, document_id, event, actor_id, actor_name, reason,
+              manifest_digest, snapshot, created_at
+         FROM document_status_events
+        WHERE document_id = $1
+        ORDER BY seq ASC`,
+      [documentId],
+    ),
+    pool.query<CommentRow>(
+      `SELECT id, block_id, blocking, resolved, quote
+         FROM comment_threads
+        WHERE document_id = $1
+        ORDER BY created_at ASC, id ASC`,
+      [documentId],
+    ),
+  ]);
 
   const instances = blocksResult.rows.map(toInstance);
+  const registrySectionByBlockId = new Map(
+    blocksResult.rows.map((row) => [row.block_id, row.section_key]),
+  );
+  const readonlyByBlockId = new Map(
+    blocksResult.rows.map((row) => [row.block_id, row.readonly]),
+  );
+  const lockedByBlockId = new Map(
+    blocksResult.rows.map((row) => [row.block_id, row.locked]),
+  );
   const assetHashes = new Map(
     assetsResult.rows.map((asset) => [asset.id, asset.sha256]),
   );
@@ -491,7 +558,6 @@ export async function getRequirements({
     documentId,
     assetHashes,
   );
-  const digestVersion = Number(document.digest_version);
   if (digestVersion === 2 && projections.sections === null) {
     // The live tree is authoritative. A schema-2 document whose sections were
     // removed must surface a controlled error, not a 500 or a silent flat
@@ -505,6 +571,101 @@ export async function getRequirements({
   const projectionByBlockId = new Map(
     projections.blocks.map((projection) => [projection.blockId, projection]),
   );
+
+  // The live tree wins for membership; a tracked block missing from the tree
+  // borrows its registry section so restore/unlock hints stay coherent.
+  const liveSectionByBlockId = new Map<string, string | null>();
+  if (projections.sections === null) {
+    for (const projection of projections.blocks) {
+      liveSectionByBlockId.set(projection.blockId, null);
+    }
+  } else {
+    for (const section of projections.sections) {
+      for (const block of section.blocks) {
+        liveSectionByBlockId.set(block.blockId, section.key);
+      }
+    }
+    for (const projection of projections.blocks) {
+      if (!liveSectionByBlockId.has(projection.blockId)) {
+        liveSectionByBlockId.set(projection.blockId, null);
+      }
+    }
+  }
+  const sectionKeyFor = (blockId: string): string | null =>
+    liveSectionByBlockId.has(blockId)
+      ? (liveSectionByBlockId.get(blockId) ?? null)
+      : (registrySectionByBlockId.get(blockId) ?? null);
+
+  // Section metadata is template-version authority on the instance row. Live
+  // sections that are absent from the registry (only possible after a corrupt
+  // write) still appear with a manifest or key label rather than vanishing.
+  const manifestSectionByKey = new Map(
+    (manifest.sections ?? []).map((section) => [section.key, section]),
+  );
+  const sectionMetadata = new Map<
+    string,
+    {key: string; label: LocalizedText; instructions: LocalizedText | null; ordinal: number}
+  >();
+  for (const row of sectionsResult.rows) {
+    sectionMetadata.set(row.section_key, {
+      key: row.section_key,
+      label: row.label as LocalizedText,
+      instructions: (row.instructions as LocalizedText | null) ?? null,
+      ordinal: Number(row.ordinal),
+    });
+  }
+  for (const section of projections.sections ?? []) {
+    if (sectionMetadata.has(section.key)) {
+      continue;
+    }
+    const fromManifest = manifestSectionByKey.get(section.key);
+    sectionMetadata.set(section.key, {
+      key: section.key,
+      label: fromManifest?.label ?? section.key,
+      instructions: fromManifest?.instructions ?? null,
+      ordinal: sectionMetadata.size,
+    });
+  }
+  const orderedSections = [...sectionMetadata.values()].sort(
+    (left, right) => left.ordinal - right.ordinal,
+  );
+  const sectionOrdinal = new Map(
+    orderedSections.map((section) => [section.key, section.ordinal]),
+  );
+
+  const overrideRolesBySection = new Map<string, string[] | null>();
+  for (const row of sectionsResult.rows) {
+    overrideRolesBySection.set(
+      row.section_key,
+      Array.isArray(row.lock_override_roles)
+        ? (row.lock_override_roles as string[])
+        : null,
+    );
+  }
+  for (const section of manifest.sections ?? []) {
+    if (!overrideRolesBySection.has(section.key)) {
+      overrideRolesBySection.set(
+        section.key,
+        section.lockOverrideRoles ?? null,
+      );
+    }
+  }
+  const overrideRolesFor = (sectionKey: string | null): string[] | null =>
+    sectionKey === null ? null : (overrideRolesBySection.get(sectionKey) ?? null);
+
+  // R13: a schema-2 registry ordinal is the position within its section, so
+  // order by section ordinal first. Schema 1 keeps its global ordinal order.
+  const orderedInstances =
+    digestVersion === 2
+      ? [...instances].sort((left, right) => {
+          const leftSection = sectionOrdinal.get(sectionKeyFor(left.blockId) ?? '');
+          const rightSection = sectionOrdinal.get(sectionKeyFor(right.blockId) ?? '');
+          const sectionDelta =
+            (leftSection ?? Number.MAX_SAFE_INTEGER) -
+            (rightSection ?? Number.MAX_SAFE_INTEGER);
+          return sectionDelta !== 0 ? sectionDelta : left.ordinal - right.ordinal;
+        })
+      : instances;
 
   const digestByBlockId = new Map<string, string>();
   for (const projection of projections.blocks) {
@@ -530,12 +691,8 @@ export async function getRequirements({
     latestSignoffRow = signoff;
   }
 
-  const checks =
-    manifest === null
-      ? []
-      : evaluateChecks(manifest, instances, projections.blocks);
-  const comments = commentsResult.rows.map(toComment);
-  const blockingComments = comments.filter(
+  const checks = evaluateChecks(manifest, instances, projections.blocks);
+  const blockingComments = commentsResult.rows.filter(
     (comment) => comment.blocking && !comment.resolved,
   ).length;
   const events = eventsResult.rows.map(toStatusEvent);
@@ -584,8 +741,9 @@ export async function getRequirements({
     }
   }
 
+  const blockHints = new Map<string, BlockHints>();
   const registryBlockIds = new Set(instances.map((instance) => instance.blockId));
-  const rows: RequirementBlock[] = instances.map((instance) => {
+  const rows: RequirementBlock[] = orderedInstances.map((instance) => {
     const projection = projectionByBlockId.get(instance.blockId);
     const present = projection !== undefined;
     const digest = present ? digestByBlockId.get(instance.blockId)! : '';
@@ -595,6 +753,49 @@ export async function getRequirements({
       latestSignoff.get(instance.blockId),
     );
     const signoff = latestSignoff.get(instance.blockId);
+    const sectionKey = sectionKeyFor(instance.blockId);
+    const readonly =
+      readonlyByBlockId.get(instance.blockId) ?? instance.readonly;
+    const locked = lockedByBlockId.get(instance.blockId) ?? false;
+    const target: PolicyTarget = {
+      kind: 'block',
+      blockId: instance.blockId,
+      sectionKey,
+      readonly,
+      locked,
+      lockOverrideRoles: overrideRolesFor(sectionKey),
+    };
+    const unlockDecision = readonly
+      ? decideAction({
+          action: 'unlock',
+          actorId: actor.id,
+          claims,
+          createdBy: document.created_by,
+          manifest,
+          target,
+          templateId,
+        })
+      : null;
+    blockHints.set(instance.blockId, {
+      write: decideAction({
+        action: 'write',
+        actorId: actor.id,
+        claims,
+        createdBy: document.created_by,
+        manifest,
+        target,
+        templateId,
+      }).allow,
+      review: decideAction({
+        action: 'review',
+        actorId: actor.id,
+        claims,
+        createdBy: document.created_by,
+        manifest,
+        target,
+        templateId,
+      }).allow,
+    });
     return {
       blockId: instance.blockId,
       key: instance.positionKey,
@@ -611,6 +812,10 @@ export async function getRequirements({
         !instance.required || (present && isBlockFilled(projection)),
       latestSignoff: signoff === undefined ? null : toReviewerSignoff(signoff),
       allowedActions: [],
+      sectionKey,
+      readonly,
+      locked,
+      canUnlock: unlockDecision?.allow ?? false,
     };
   });
 
@@ -619,6 +824,8 @@ export async function getRequirements({
       continue;
     }
     const digest = digestByBlockId.get(projection.blockId)!;
+    const sectionKey = liveSectionByBlockId.get(projection.blockId) ?? null;
+    blockHints.set(projection.blockId, {review: false, write: false});
     rows.push({
       blockId: projection.blockId,
       key: null,
@@ -634,6 +841,10 @@ export async function getRequirements({
       submissionMet: true,
       latestSignoff: null,
       allowedActions: [],
+      sectionKey,
+      readonly: false,
+      locked: false,
+      canUnlock: false,
     });
   }
 
@@ -662,7 +873,103 @@ export async function getRequirements({
   });
 
   for (const row of rows) {
-    row.allowedActions = blockActions(row, status, effectiveCapabilities);
+    row.allowedActions = blockActions(
+      row,
+      status,
+      blockHints.get(row.blockId) ?? {review: false, write: false},
+    );
+  }
+
+  const comments = commentsResult.rows.map((row) => {
+    const sectionKey =
+      row.block_id === null ? null : sectionKeyFor(row.block_id);
+    const capabilities = effectiveCapabilities({
+      actorId: actor.id,
+      claims,
+      createdBy: document.created_by,
+      manifest,
+      sectionKey,
+      templateId,
+    });
+    return toComment(row, capabilities.review);
+  });
+
+  const sectionChecksPass = (sectionKey: string): boolean =>
+    checks.every(
+      (check) =>
+        check.severity !== 'blocking' ||
+        check.status === 'pass' ||
+        sectionKeyFor(check.blockId) !== sectionKey,
+    );
+
+  const sections: RequirementSection[] = orderedSections.map((section) => {
+    const sectionRows = rows.filter(
+      (row) => row.sectionKey === section.key,
+    );
+    const required = sectionRows.filter((row) => row.required);
+    const approved =
+      required.length > 0 &&
+      required.every((row) => row.status === 'approved') &&
+      sectionChecksPass(section.key);
+    const changesRequested = required.some(
+      (row) => row.status === 'changes_requested',
+    );
+    const sectionStatus = changesRequested
+      ? 'changes_requested'
+      : approved
+        ? 'approved'
+        : status === 'submitted' ||
+            required.some((row) => row.status === 'approved')
+          ? 'in_review'
+          : 'draft';
+    const capabilities = effectiveCapabilities({
+      actorId: actor.id,
+      claims,
+      createdBy: document.created_by,
+      manifest,
+      sectionKey: section.key,
+      templateId,
+    });
+    const sectionCapabilities: SectionCapabilities = {
+      comment: capabilities.comment,
+      read: capabilities.read,
+      review:
+        capabilities.review && actor.id !== document.created_by,
+      write: capabilities.write,
+    };
+    return {
+      key: section.key,
+      label: section.label,
+      instructions: section.instructions,
+      ordinal: section.ordinal,
+      status: sectionStatus,
+      capabilities: sectionCapabilities,
+      canUnlock: sectionRows.some((row) => row.readonly && row.canUnlock),
+      requiredTotal: required.length,
+      requiredMet: required.filter((row) => row.submissionMet).length,
+    };
+  });
+
+  // Document-level hints only. A per-block unlock denial is expressed by the
+  // absent action plus `locked`/`canUnlock`, not repeated as a reason.
+  const reasons: PolicyReason[] = [];
+  if (
+    status === 'submitted' ||
+    status === 'accepted' ||
+    status === 'reopened'
+  ) {
+    const decision = decideAction({
+      action: 'review',
+      actorId: actor.id,
+      claims,
+      createdBy: document.created_by,
+      manifest,
+      target: {kind: 'document'},
+      templateId,
+    });
+    if (!decision.allow) {
+      reasons.push(...decision.reasons);
+    }
   }
 
   return {
@@ -683,6 +990,14 @@ export async function getRequirements({
     blocks: rows,
     checks,
     comments,
+    sections,
+    workflow: {
+      id: workflow.id,
+      state: status,
+      version: workflow.version,
+    },
+    digestVersion,
+    reasons,
     latestSignoff:
       latestSignoffRow === null ? null : toReviewerSignoff(latestSignoffRow),
     latestStatusEvent:
@@ -691,10 +1006,8 @@ export async function getRequirements({
         : toReviewerStatusEvent(events[events.length - 1]!),
     allowedActions: documentActions(
       {status, submissionMet, acceptanceMet, comments},
-      effectiveCapabilities,
+      documentHints,
     ),
-    // Blocking is a review assertion, not an approval, so the author keeps
-    // this capability even though their review action hints are withheld.
-    canManageBlockingComments: capabilities.review,
+    canManageBlockingComments,
   };
 }

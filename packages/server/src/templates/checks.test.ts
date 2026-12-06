@@ -101,8 +101,12 @@ describe('evaluateChecks', () => {
           status: 'pass',
           message: 'present failed',
           severity: 'blocking',
+          checkVersion: 1,
+          details: {present: true},
+          evaluatedAt: expect.any(String),
         },
       ]);
+      expect(Number.isNaN(Date.parse(results[0]!.evaluatedAt))).toBe(false);
     });
 
     it('fails when the tracked block is missing from the live document', () => {
@@ -487,9 +491,50 @@ describe('evaluateChecks', () => {
     ]);
   });
 
+  it('stamps every result with its registry version, details, and evaluation time', () => {
+    const results = run(
+      [
+        check({id: 'present', kind: 'block_present'}),
+        check({id: 'words', kind: 'block_min_words', min: 3}),
+      ],
+      [PURPOSE],
+      [blockProjection('block-purpose', {text: 'Two words'})],
+    );
+
+    expect(results.map((result) => result.checkVersion)).toEqual([1, 1]);
+    expect(results[0]?.details).toEqual({present: true});
+    expect(results[1]?.details).toEqual({min: 3, words: 2});
+    for (const result of results) {
+      expect(Number.isNaN(Date.parse(result.evaluatedAt))).toBe(false);
+    }
+  });
+
+  it('treats an unknown kind as unknown, version 0, and blocking', () => {
+    const unknown = {
+      id: 'future',
+      kind: 'future_check_kind',
+      block: 'purpose',
+      message: 'A check this server does not implement.',
+    } as unknown as TemplateCheck;
+
+    const results = run(
+      [unknown],
+      [PURPOSE],
+      [blockProjection('block-purpose', {text: 'Filled'})],
+    );
+
+    expect(results[0]).toMatchObject({
+      id: 'future',
+      kind: 'future_check_kind',
+      status: 'unknown',
+      checkVersion: 0,
+      severity: 'blocking',
+    });
+    expect(allBlockingChecksPass(results)).toBe(false);
+  });
+
   describe('allBlockingChecksPass', () => {
-    it('ignores advisory failures and fails on blocking failures', () => {
-      const results = run(
+    it('ignores advisory failures and fails on blocking failures', () => {      const results = run(
         [
           check({id: 'advisory', kind: 'block_filled', severity: 'advisory'}),
           check({id: 'blocking', kind: 'block_present'}),

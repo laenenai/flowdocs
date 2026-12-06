@@ -186,6 +186,10 @@ const PROJECTION: RequirementsProjection = {
       submissionMet: true,
       latestSignoff: null,
       allowedActions: ['open'],
+      sectionKey: null,
+      readonly: false,
+      locked: false,
+      canUnlock: false,
     },
   ],
   checks: [
@@ -196,9 +200,16 @@ const PROJECTION: RequirementsProjection = {
       status: 'pass',
       message: 'The purpose is present.',
       severity: 'blocking',
+      checkVersion: 1,
+      details: {present: true},
+      evaluatedAt: '2026-12-06T10:00:00.000Z',
     },
   ],
   comments: [],
+  sections: [],
+  workflow: {id: 'flowdoc/single-review', version: 1, state: 'ready'},
+  digestVersion: 1,
+  reasons: [],
   latestSignoff: null,
   latestStatusEvent: null,
   allowedActions: ['submit'],
@@ -455,7 +466,7 @@ describe('GET /api/documents/:id/requirements', () => {
       documentId: '11111111-1111-4111-8111-111111111111',
       hocuspocus: HOCUSPOCUS,
       actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
-      capabilities: {write: true, review: true},
+      claims: claims('owner'),
     });
   });
 
@@ -474,7 +485,7 @@ describe('GET /api/documents/:id/requirements', () => {
     expect(response.status).toBe(200);
     expect(mocks.getRequirements).toHaveBeenCalledWith(
       expect.objectContaining({
-        capabilities: {write: false, review: false},
+        claims: claims('viewer'),
       }),
     );
   });
@@ -518,7 +529,7 @@ describe('GET /api/documents/:id/requirements', () => {
     expect(response.status).toBe(200);
     expect(mocks.getRequirements).toHaveBeenCalledWith(
       expect.objectContaining({
-        capabilities: {write: false, review: true},
+        claims: claims('reviewer'),
       }),
     );
   });

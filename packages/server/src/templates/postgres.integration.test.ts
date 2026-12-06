@@ -38,7 +38,16 @@ import type {AddressInfo} from 'node:net';
 import {Database} from '@hocuspocus/extension-database';
 import {Hocuspocus} from '@hocuspocus/server';
 import {$getBlockById} from '@lexical/extension';
-import {$getRoot} from 'lexical';
+import {
+  $createTableCellNode,
+  $createTableRowNode,
+  $isTableNode,
+} from '@lexical/table';
+import {
+  $createParagraphNode,
+  $createTextNode,
+  $getRoot,
+} from 'lexical';
 import {Client} from 'pg';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
@@ -754,6 +763,12 @@ describe.skipIf(!TEST_DATABASE_URL)(
       const snapshot = accepted.body.snapshot as {
         template: {id: string; version: string};
         manifestDigest: string;
+        workflow: {id: string; version: number};
+        digestVersion: number;
+        policyHash: string;
+        checkVersions: Array<{kind: string; version: number}>;
+        sections: Array<{key: string; ordinal: number; blocks: string[]}>;
+        locks: unknown[];
         blocks: Array<{
           blockId: string;
           type: string;
@@ -775,6 +790,15 @@ describe.skipIf(!TEST_DATABASE_URL)(
         version: TEMPLATE_VERSION,
       });
       expect(snapshot.manifestDigest).toBe(first.manifestDigest);
+      expect(snapshot.workflow).toEqual({
+        id: 'flowdoc/single-review',
+        version: 1,
+      });
+      expect(snapshot.digestVersion).toBe(1);
+      expect(snapshot.policyHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(snapshot.checkVersions).toEqual([]);
+      expect(snapshot.sections).toEqual([]);
+      expect(snapshot.locks).toEqual([]);
       expect(snapshot.blocks).toHaveLength(first.blocks.length);
       expect(snapshot.blocks.map((block) => block.blockId)).toEqual(
         first.blocks.map((block) => block.blockId),
@@ -1071,6 +1095,201 @@ describe.skipIf(!TEST_DATABASE_URL)(
           actor_name: AUTHOR.name,
           reason: 'Re-closing the clause',
         },
+      ]);
+    });
+
+    it('projects section status, section capabilities, and lock evidence', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const reviewerToken = await tokenFor(REVIEWER.role, REVIEWER.name);
+      const financeToken = await tokenForRoles('commenter', 'Amina', {
+        [SCHEMA2_TEMPLATE_ID]: ['finance-reviewer'],
+      });
+      const commenterToken = await tokenFor('commenter', 'Cam Commenter');
+      const documentId = await createSectionedDocument('Sectioned projection');
+
+      const authorProjection = await requirements(documentId, authorToken);
+      expect(authorProjection.sections.map((section) => section.key)).toEqual([
+        'finance',
+        'legal',
+      ]);
+      expect(authorProjection.sections[0]).toMatchObject({
+        instructions: {en: 'Budget, assumptions, and financial risks.'},
+        label: {en: 'Finance'},
+        ordinal: 0,
+        // The seeded table has only its header row, so the required budget is
+        // present but not filled until a body row is added below.
+        requiredMet: 0,
+        requiredTotal: 1,
+        status: 'draft',
+      });
+      expect(authorProjection.workflow).toEqual({
+        id: 'flowdoc/single-review',
+        state: 'draft',
+        version: 1,
+      });
+      expect(authorProjection.digestVersion).toBe(2);
+      // R13: section ordinal from document_sections, then block ordinal.
+      expect(authorProjection.blocks.map((block) => block.key)).toEqual([
+        'budget',
+        'assumptions',
+        'jurisdiction',
+      ]);
+      expect(blockByKey(authorProjection, 'budget')).toMatchObject({
+        canUnlock: true,
+        locked: true,
+        readonly: true,
+        sectionKey: 'finance',
+      });
+
+      const financeProjection = await requirements(documentId, financeToken);
+      expect(
+        financeProjection.sections.find((section) => section.key === 'finance')
+          ?.capabilities,
+      ).toEqual({comment: true, read: true, review: false, write: true});
+      expect(
+        financeProjection.sections.find((section) => section.key === 'legal')
+          ?.capabilities,
+      ).toEqual({comment: true, read: true, review: false, write: false});
+      expect(blockByKey(financeProjection, 'budget').allowedActions).toContain(
+        'unlock',
+      );
+
+      const commenterProjection = await requirements(
+        documentId,
+        commenterToken,
+      );
+      expect(blockByKey(commenterProjection, 'budget')).toMatchObject({
+        canUnlock: false,
+        locked: true,
+        readonly: true,
+      });
+      expect(
+        blockByKey(commenterProjection, 'budget').allowedActions,
+      ).not.toContain('unlock');
+      expect(
+        commenterProjection.reasons.some(
+          (reason) => reason.code === 'UnlockDenied',
+        ),
+      ).toBe(false);
+
+      // Fill the seeded table so the required budget block is complete.
+      await withLiveDocument(
+        requireHarness().hocuspocus,
+        documentId,
+        ({editor, transact}) =>
+          transact(() => {
+            editor.update(
+              () => {
+                const node = $getBlockById(
+                  blockByKey(authorProjection, 'budget').blockId,
+                );
+                if (node === null || !$isTableNode(node)) {
+                  throw new Error('budget table is missing');
+                }
+                const row = $createTableRowNode();
+                for (const text of ['Platform', '120000']) {
+                  const cell = $createTableCellNode();
+                  cell.append(
+                    $createParagraphNode().append($createTextNode(text)),
+                  );
+                  row.append(cell);
+                }
+                node.append(row);
+              },
+              {discrete: true},
+            );
+          }),
+      );
+
+      const ready = await requirements(documentId, authorToken);
+      expect(
+        ready.sections.find((section) => section.key === 'finance'),
+      ).toMatchObject({requiredMet: 1, requiredTotal: 1});
+
+      const submitted = await submit(
+        documentId,
+        authorToken,
+        ready.manifestDigest,
+      );
+      expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
+      const inReview = await requirements(documentId, reviewerToken);
+      expect(inReview.status).toBe('submitted');
+      expect(inReview.sections.map((section) => section.status)).toEqual([
+        'in_review',
+        'in_review',
+      ]);
+
+      await approveAllRequired(documentId, inReview, reviewerToken);
+      const budget = blockByKey(inReview, 'budget');
+      const unlock = await request(
+        `/api/documents/${documentId}/blocks/${budget.blockId}/lock`,
+        {
+          body: {locked: false, reason: 'Finance signed off'},
+          method: 'POST',
+          token: financeToken,
+        },
+      );
+      expect(unlock.status, JSON.stringify(unlock.body)).toBe(200);
+
+      const accepted = await accept(
+        documentId,
+        reviewerToken,
+        ready.manifestDigest,
+      );
+      expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+      const snapshot = accepted.body.snapshot as {
+        workflow: {id: string; version: number};
+        digestVersion: number;
+        policyHash: string;
+        checkVersions: Array<{kind: string; version: number}>;
+        sections: Array<{key: string; ordinal: number; blocks: string[]}>;
+        locks: Array<{
+          blockId: string;
+          readonly: boolean;
+          locked: boolean;
+          lastEvent: {action: string; actorName: string; reason: string | null};
+        }>;
+      };
+
+      const template = await admin!.query<{manifest_hash: string}>(
+        `SELECT manifest_hash
+           FROM templates
+          WHERE template_id = $1 AND version = $2`,
+        [SCHEMA2_TEMPLATE_ID, TEMPLATE_VERSION],
+      );
+      expect(snapshot.policyHash).toBe(template.rows[0]!.manifest_hash);
+      expect(snapshot.workflow).toEqual({
+        id: 'flowdoc/single-review',
+        version: 1,
+      });
+      expect(snapshot.digestVersion).toBe(2);
+      expect(snapshot.checkVersions).toEqual([]);
+      expect(snapshot.sections).toEqual([
+        {
+          blocks: [
+            blockByKey(inReview, 'budget').blockId,
+            blockByKey(inReview, 'assumptions').blockId,
+          ],
+          key: 'finance',
+          ordinal: 0,
+        },
+        {
+          blocks: [blockByKey(inReview, 'jurisdiction').blockId],
+          key: 'legal',
+          ordinal: 1,
+        },
+      ]);
+      expect(snapshot.locks).toEqual([
+        expect.objectContaining({
+          blockId: budget.blockId,
+          lastEvent: expect.objectContaining({
+            action: 'unlock',
+            actorName: 'Amina',
+            reason: 'Finance signed off',
+          }),
+          locked: false,
+          readonly: true,
+        }),
       ]);
     });
 

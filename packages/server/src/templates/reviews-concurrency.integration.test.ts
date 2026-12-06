@@ -16,6 +16,12 @@ const DOCUMENT_ID = `doc-${randomUUID()}`;
 const THREAD_ID = 'thread-blocking';
 const AUTHOR = {color: '#2563eb', id: 'user-author', name: 'Ada'};
 const REVIEWER = {color: '#db2777', id: 'user-reviewer', name: 'Rae'};
+const REVIEWER_CLAIMS = {
+  actor: REVIEWER,
+  bucket: 'acme',
+  prefix: '',
+  role: 'reviewer' as const,
+};
 const BLOCK_ID = 'block-purpose';
 
 const MANIFEST = {
@@ -148,7 +154,7 @@ async function buildHarness(): Promise<Harness> {
     documentId: DOCUMENT_ID,
     hocuspocus,
     actor: REVIEWER,
-    capabilities: {write: false, review: true},
+    claims: REVIEWER_CLAIMS,
   });
   await admin.query(
     `INSERT INTO document_status_events
@@ -482,7 +488,7 @@ describeDb('accept vs. comment blocking (real Postgres)', () => {
       documentId,
       hocuspocus: harness.hocuspocus,
       actor: REVIEWER,
-      capabilities: {write: false, review: true},
+      claims: REVIEWER_CLAIMS,
     });
     const purpose = projection.blocks.find(
       (block) => block.blockId === BLOCK_ID,
@@ -550,7 +556,7 @@ describeDb('accept vs. comment blocking (real Postgres)', () => {
         documentId,
         hocuspocus: harness.hocuspocus,
         actor: REVIEWER,
-        capabilities: {write: false, review: true},
+        claims: REVIEWER_CLAIMS,
       });
       expect(
         afterSignoff.blocks.find((block) => block.blockId === BLOCK_ID)
@@ -605,7 +611,7 @@ describeDb('accept vs. comment blocking (real Postgres)', () => {
         documentId,
         hocuspocus: harness.hocuspocus,
         actor: REVIEWER,
-        capabilities: {write: false, review: true},
+        claims: REVIEWER_CLAIMS,
       });
       expect(afterEvents.status).toBe('reopened');
     } finally {

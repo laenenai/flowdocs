@@ -20,8 +20,10 @@ import {
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
 import type {Actor} from '../auth.js';
+import type {AccessClaims} from '../auth-types.js';
 import {bindHeadlessDocument, createHeadlessEditor} from '../editor.js';
 import {$createImageNode} from '../image-node.js';
+import {$createSectionNode} from '../section-node.js';
 import {manifestDigest} from './digest.js';
 import {deriveDocumentStatus, getRequirements} from './requirements.js';
 import type {
@@ -123,6 +125,69 @@ const DEFAULT_CHECKS: TemplateCheck[] = [
     message: 'Every risk needs a mitigation and an owner.',
   },
 ];
+
+const SECTIONED_BLOCK_IDS = {
+  budget: 'block-budget',
+  assumptions: 'block-assumptions',
+  jurisdiction: 'block-jurisdiction',
+} as const;
+
+const SECTIONED_MANIFEST: TemplateManifest = {
+  schema: 2,
+  id: 'sectioned-policy',
+  version: '2.0.0',
+  defaultLocale: 'en',
+  label: {en: 'Sectioned policy'},
+  workflow: {id: 'flowdoc/single-review', version: 1},
+  sections: [
+    {
+      key: 'finance',
+      label: {en: 'Finance'},
+      instructions: {en: 'Budget and assumptions.'},
+      lockOverrideRoles: ['finance-reviewer'],
+    },
+    {
+      key: 'legal',
+      label: {en: 'Legal'},
+      instructions: {en: 'Governing law.'},
+    },
+  ],
+  acl: {
+    'finance-reviewer': {
+      label: {en: 'Finance reviewer'},
+      sections: {finance: ['edit', 'review']},
+    },
+  },
+  blocks: [
+    {
+      key: 'budget',
+      section: 'finance',
+      type: 'table',
+      required: true,
+      readonly: true,
+      label: {en: 'Budget'},
+      instructions: {en: 'One row per cost centre.'},
+      table: {columns: ['Cost centre', 'Amount'], initialRows: [['Platform', '120000']]},
+    },
+    {
+      key: 'assumptions',
+      section: 'finance',
+      type: 'paragraph',
+      required: true,
+      label: {en: 'Assumptions'},
+      instructions: {en: 'List the modelling assumptions.'},
+    },
+    {
+      key: 'jurisdiction',
+      section: 'legal',
+      type: 'paragraph',
+      required: true,
+      label: {en: 'Jurisdiction'},
+      instructions: {en: 'State the governing law.'},
+    },
+  ],
+  checks: [],
+} as unknown as TemplateManifest;
 
 type LiveBlock =
   | {id: string; kind: 'heading'; text: string}
@@ -266,6 +331,41 @@ function buildDocument(blocks: LiveBlock[]): void {
   }
 }
 
+function buildSectionedDocument(): void {
+  $getRoot().clear();
+
+  const finance = $createSectionNode({
+    sectionKey: 'finance',
+    label: 'Finance',
+  });
+  const budget = $createTableNodeWithDimensions(2, 2, true);
+  const [header, body] = budget.getChildren();
+  if ($isTableRowNode(header)) {
+    $fillCell(header.getChildAtIndex(0), 'Cost centre');
+    $fillCell(header.getChildAtIndex(1), 'Amount');
+  }
+  if ($isTableRowNode(body)) {
+    $fillCell(body.getChildAtIndex(0), 'Platform');
+    $fillCell(body.getChildAtIndex(1), '120000');
+  }
+  $setState(budget, blockIdState, SECTIONED_BLOCK_IDS.budget);
+  finance.append(budget);
+  const assumptions = $createParagraphNode().append(
+    $createTextNode('Modelling notes'),
+  );
+  $setState(assumptions, blockIdState, SECTIONED_BLOCK_IDS.assumptions);
+  finance.append(assumptions);
+  $getRoot().append(finance);
+
+  const legal = $createSectionNode({sectionKey: 'legal', label: 'Legal'});
+  const jurisdiction = $createParagraphNode().append(
+    $createTextNode('Governing law'),
+  );
+  $setState(jurisdiction, blockIdState, SECTIONED_BLOCK_IDS.jurisdiction);
+  legal.append(jurisdiction);
+  $getRoot().append(legal);
+}
+
 type SignoffRow = {
   id: string;
   document_id: string;
@@ -302,6 +402,14 @@ type CommentRow = {
   created_at: Date;
 };
 
+type SectionRow = {
+  section_key: string;
+  ordinal: number;
+  label: unknown;
+  instructions: unknown | null;
+  lock_override_roles: unknown | null;
+};
+
 type DbState = {
   document: {
     template_id: string | null;
@@ -309,10 +417,15 @@ type DbState = {
     created_by: string | null;
     acceptance_invalidated_at: Date | null;
     digest_version: number;
+    workflow_id: string | null;
+    workflow_version: number | null;
   };
   manifest: TemplateManifest | null;
   templateLabel: unknown;
+  templateHash: string;
   instances: TemplateBlockInstance[];
+  sections: SectionRow[];
+  locked: Map<string, boolean>;
   signoffs: SignoffRow[];
   events: EventRow[];
   comments: CommentRow[];
@@ -324,19 +437,39 @@ let hocuspocus: Hocuspocus;
 let currentDocumentId: string;
 let sequence: number;
 
-function resetState(manifest: TemplateManifest | null = baseManifest(DEFAULT_CHECKS)) {
+function resetState(
+  manifest: TemplateManifest | null = baseManifest(DEFAULT_CHECKS),
+  digestVersion = 1,
+) {
   sequence = 0;
+  const instances = manifest === null ? [] : blockInstances(manifest);
   state = {
     document: {
       template_id: manifest?.id ?? null,
       template_version: manifest?.version ?? null,
       created_by: 'user-author',
       acceptance_invalidated_at: null,
-      digest_version: 1,
+      digest_version: digestVersion,
+      workflow_id: manifest?.workflow?.id ?? null,
+      workflow_version: manifest?.workflow?.version ?? null,
     },
     manifest,
     templateLabel: manifest?.label ?? '',
-    instances: manifest === null ? [] : blockInstances(manifest),
+    templateHash: manifest === null ? '' : `hash-${manifest.id}`,
+    instances,
+    sections:
+      manifest?.sections?.map((section, ordinal) => ({
+        section_key: section.key,
+        ordinal,
+        label: section.label,
+        instructions: section.instructions ?? null,
+        lock_override_roles: section.lockOverrideRoles ?? null,
+      })) ?? [],
+    locked: new Map(
+      instances
+        .filter((instance) => instance.readonly)
+        .map((instance) => [instance.blockId, true]),
+    ),
     signoffs: [],
     events: [],
     comments: [],
@@ -445,15 +578,27 @@ function installQueries(): void {
         required: instance.required,
         label: instance.label,
         instructions: instance.instructions,
+        section_key: instance.sectionKey,
+        readonly: instance.readonly,
+        locked: state.locked.get(instance.blockId) ?? false,
       }));
       return {rowCount: rows.length, rows};
+    }
+    if (sql.includes('FROM document_sections')) {
+      return {rowCount: state.sections.length, rows: state.sections};
     }
     if (sql.includes('FROM templates')) {
       return state.manifest === null
         ? {rowCount: 0, rows: []}
         : {
             rowCount: 1,
-            rows: [{label: state.templateLabel, manifest: state.manifest}],
+            rows: [
+              {
+                label: state.templateLabel,
+                manifest: state.manifest,
+                manifest_hash: state.templateHash,
+              },
+            ],
           };
     }
     if (sql.includes('FROM document_assets')) {
@@ -515,7 +660,68 @@ async function editLive(documentId: string, edit: () => void): Promise<void> {
   }
 }
 
+async function seedSectionedLive(): Promise<string> {
+  const documentId = `doc-${randomUUID()}`;
+  currentDocumentId = documentId;
+  const connection = await hocuspocus.openDirectConnection(documentId, {
+    user: ACTOR,
+  });
+  const document = connection.document;
+  if (!document) {
+    throw new Error(`Document not loaded: ${documentId}`);
+  }
+  const editor = createHeadlessEditor();
+  const bound = bindHeadlessDocument(editor, document, documentId);
+  try {
+    await connection.transact(() => {
+      editor.update(() => buildSectionedDocument(), {discrete: true});
+    });
+  } finally {
+    bound.dispose();
+    await connection.disconnect({unloadImmediately: false});
+  }
+  return documentId;
+}
+
 const REVIEWER: Actor = {color: '#db2777', id: 'user-reviewer', name: 'Rae'};
+const AMINA: Actor = {color: '#be123c', id: 'user-amina', name: 'Amina'};
+
+function claimsFor(
+  role: AccessClaims['role'],
+  actor: Actor,
+  templateRoles?: AccessClaims['templateRoles'],
+): AccessClaims {
+  return {
+    actor,
+    bucket: 'acme',
+    prefix: '',
+    role,
+    ...(templateRoles === undefined ? {} : {templateRoles}),
+  };
+}
+
+function claimsWithCapabilities(
+  capabilities: {write: boolean; review: boolean},
+  actor: Actor,
+): AccessClaims {
+  const role: AccessClaims['role'] =
+    capabilities.write && capabilities.review
+      ? 'owner'
+      : capabilities.review
+        ? 'reviewer'
+        : capabilities.write
+          ? 'editor'
+          : 'viewer';
+  return claimsFor(role, actor);
+}
+
+const AUTHOR_CLAIMS = claimsFor('owner', ACTOR);
+const VIEWER_CLAIMS = claimsFor('viewer', REVIEWER);
+const REVIEWER_CLAIMS = claimsFor('reviewer', REVIEWER);
+const COMMENTER_CLAIMS = claimsFor('commenter', REVIEWER);
+const FINANCE_REVIEWER_CLAIMS = claimsFor('commenter', AMINA, {
+  'sectioned-policy': ['finance-reviewer'],
+});
 
 async function project(
   documentId = currentDocumentId,
@@ -525,11 +731,27 @@ async function project(
   },
   actor: Actor = ACTOR,
 ) {
+  const claims = claimsWithCapabilities(
+    capabilities ?? {write: false, review: false},
+    actor,
+  );
   return getRequirements({
     documentId,
     hocuspocus,
     actor,
-    capabilities,
+    claims,
+  });
+}
+
+async function projectAs(
+  claims: AccessClaims,
+  documentId = currentDocumentId,
+) {
+  return getRequirements({
+    documentId,
+    hocuspocus,
+    actor: claims.actor,
+    claims,
   });
 }
 
@@ -551,6 +773,194 @@ afterEach(async () => {
 });
 
 describe('getRequirements', () => {
+  it('groups blocks by section and derives section status', async () => {
+    resetState(SECTIONED_MANIFEST, 2);
+    await seedSectionedLive();
+    const first = await projectAs(AUTHOR_CLAIMS);
+    const budgetDigest = first.blocks.find(
+      (block) => block.key === 'budget',
+    )!.digest;
+    state.signoffs = [signoff(SECTIONED_BLOCK_IDS.budget, budgetDigest)];
+
+    const projection = await projectAs(FINANCE_REVIEWER_CLAIMS);
+
+    expect(projection.sections.map((section) => section.key)).toEqual([
+      'finance',
+      'legal',
+    ]);
+    expect(projection.sections[0]).toMatchObject({
+      key: 'finance',
+      label: {en: 'Finance'},
+      instructions: {en: 'Budget and assumptions.'},
+      ordinal: 0,
+      requiredMet: 2,
+      requiredTotal: 2,
+      status: 'in_review',
+    });
+    expect(projection.sections[1]).toMatchObject({
+      key: 'legal',
+      requiredMet: 1,
+      requiredTotal: 1,
+      status: 'draft',
+    });
+    // R13: section ordinal from document_sections, then block ordinal.
+    expect(projection.blocks.map((block) => block.key)).toEqual([
+      'budget',
+      'assumptions',
+      'jurisdiction',
+    ]);
+    expect(
+      projection.blocks.find((block) => block.key === 'budget')?.sectionKey,
+    ).toBe('finance');
+    expect(projection.workflow).toEqual({
+      id: 'flowdoc/single-review',
+      state: projection.status,
+      version: 1,
+    });
+    expect(projection.digestVersion).toBe(2);
+  });
+
+  it('derives draft, in_review, changes_requested, and approved sections', async () => {
+    resetState(SECTIONED_MANIFEST, 2);
+    await seedSectionedLive();
+    const first = await projectAs(AUTHOR_CLAIMS);
+    const budgetDigest = first.blocks.find(
+      (block) => block.key === 'budget',
+    )!.digest;
+    const assumptionsDigest = first.blocks.find(
+      (block) => block.key === 'assumptions',
+    )!.digest;
+    const financeStatus = async () =>
+      (await projectAs(AUTHOR_CLAIMS)).sections.find(
+        (section) => section.key === 'finance',
+      )?.status;
+
+    expect(await financeStatus()).toBe('draft');
+
+    state.signoffs = [signoff(SECTIONED_BLOCK_IDS.budget, budgetDigest)];
+    expect(await financeStatus()).toBe('in_review');
+
+    state.signoffs = [
+      signoff(
+        SECTIONED_BLOCK_IDS.budget,
+        budgetDigest,
+        'changes_requested',
+        'Revise the budget',
+      ),
+    ];
+    expect(await financeStatus()).toBe('changes_requested');
+
+    state.signoffs = [
+      signoff(SECTIONED_BLOCK_IDS.budget, budgetDigest),
+      signoff(SECTIONED_BLOCK_IDS.assumptions, assumptionsDigest),
+    ];
+    expect(await financeStatus()).toBe('approved');
+  });
+
+  it('computes per-section capabilities with the enforcement resolver', async () => {
+    resetState(SECTIONED_MANIFEST, 2);
+    await seedSectionedLive();
+
+    const financeReviewer = await projectAs(FINANCE_REVIEWER_CLAIMS);
+    expect(
+      financeReviewer.sections.find((section) => section.key === 'finance')
+        ?.capabilities,
+    ).toEqual({comment: true, read: true, review: true, write: true});
+    expect(
+      financeReviewer.sections.find((section) => section.key === 'legal')
+        ?.capabilities,
+    ).toEqual({comment: true, read: true, review: false, write: false});
+
+    // The author's review hints stay withheld even as an owner.
+    const author = await projectAs(AUTHOR_CLAIMS);
+    expect(
+      author.sections.find((section) => section.key === 'finance')
+        ?.capabilities,
+    ).toEqual({comment: true, read: true, review: false, write: true});
+  });
+
+  it('exposes unlock rights and denial reasons per block', async () => {
+    resetState(SECTIONED_MANIFEST, 2);
+    await seedSectionedLive();
+
+    const commenter = await projectAs(COMMENTER_CLAIMS);
+    const clause = commenter.blocks.find(
+      (block) => block.key === 'budget',
+    )!;
+    expect(clause).toMatchObject({
+      canUnlock: false,
+      locked: true,
+      readonly: true,
+    });
+    expect(clause.allowedActions).not.toContain('unlock');
+    expect(commenter.reasons.some((reason) => reason.code === 'UnlockDenied')).toBe(
+      false,
+    );
+
+    const financeReviewer = await projectAs(FINANCE_REVIEWER_CLAIMS);
+    const budget = financeReviewer.blocks.find(
+      (block) => block.key === 'budget',
+    )!;
+    expect(budget).toMatchObject({canUnlock: true, locked: true});
+    expect(budget.allowedActions).toContain('unlock');
+
+    state.locked.set(SECTIONED_BLOCK_IDS.budget, false);
+    const unlocked = (await projectAs(FINANCE_REVIEWER_CLAIMS)).blocks.find(
+      (block) => block.key === 'budget',
+    )!;
+    expect(unlocked).toMatchObject({canUnlock: true, locked: false});
+    expect(unlocked.allowedActions).toContain('lock');
+    expect(unlocked.allowedActions).not.toContain('unlock');
+  });
+
+  it('scopes comment blocker management to the live section', async () => {
+    resetState(SECTIONED_MANIFEST, 2);
+    await seedSectionedLive();
+    state.comments = [
+      comment({block_id: SECTIONED_BLOCK_IDS.budget, id: 'thread-budget'}),
+      comment({block_id: null, id: 'thread-document'}),
+    ];
+
+    const financeReviewer = await projectAs(FINANCE_REVIEWER_CLAIMS);
+    expect(
+      financeReviewer.comments.find(
+        (thread) => thread.threadId === 'thread-budget',
+      )?.canManageBlocking,
+    ).toBe(true);
+    expect(
+      financeReviewer.comments.find(
+        (thread) => thread.threadId === 'thread-document',
+      )?.canManageBlocking,
+    ).toBe(false);
+
+    const reviewer = await projectAs(REVIEWER_CLAIMS);
+    expect(
+      reviewer.comments.every((thread) => thread.canManageBlocking),
+    ).toBe(true);
+  });
+
+  it('returns document-level reasons for withheld review actions', async () => {
+    resetState(SECTIONED_MANIFEST, 2);
+    await seedSectionedLive();
+    const first = await projectAs(AUTHOR_CLAIMS);
+    state.events = [statusEvent('submit', first.manifestDigest)];
+
+    const author = await projectAs(AUTHOR_CLAIMS);
+    expect(author.status).toBe('submitted');
+    expect(author.reasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({code: 'SelfApproval', target: 'document'}),
+      ]),
+    );
+
+    const viewer = await projectAs(VIEWER_CLAIMS);
+    expect(viewer.reasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({code: 'ReviewDenied', target: 'document'}),
+      ]),
+    );
+  });
+
   it('counts required blocks as met when present and filled, without approvals', async () => {
     await seedLive(baseLiveBlocks());
 
@@ -569,6 +979,14 @@ describe('getRequirements', () => {
       submissionMet: true,
     });
     expect(projection.status).toBe('ready');
+    expect(projection.sections).toEqual([]);
+    expect(projection.workflow).toEqual({
+      id: 'flowdoc/single-review',
+      state: 'ready',
+      version: 1,
+    });
+    expect(projection.digestVersion).toBe(1);
+    expect(projection.reasons).toEqual([]);
     expect(projection.checks.map((check) => [check.id, check.status])).toEqual([
       ['purpose_words', 'pass'],
       ['scope_filled', 'pass'],
@@ -798,6 +1216,7 @@ describe('getRequirements', () => {
         blocking: true,
         resolved: false,
         quote: 'Too vague',
+        canManageBlocking: false,
       },
     ]);
 
@@ -1346,6 +1765,10 @@ describe('getRequirements', () => {
 
     expect(projection.template).toBeNull();
     expect(projection.status).toBe('draft');
+    expect(projection.sections).toEqual([]);
+    expect(projection.workflow).toBeNull();
+    expect(projection.digestVersion).toBe(1);
+    expect(projection.reasons).toEqual([]);
     expect(projection.summary).toEqual({
       requiredTotal: 0,
       requiredMet: 0,
