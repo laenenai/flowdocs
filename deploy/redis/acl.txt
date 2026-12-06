@@ -24,9 +24,9 @@
 # resolves against `default`), which is the only form that works in BOTH
 # connection modes: direct (redis://…:6379) and REDIS_SENTINELS
 # deployments, where the client asks the Sentinels for the current
-# primary. Connections that do not authenticate are still rejected — the
-# user requires the password — they just land on the restricted grant set
-# above rather than an admin-shaped default.
+# primary. Connections without the correct password are rejected
+# (NOAUTH / WRONGPASS — verified against a live Redis); with it, the
+# connection gets exactly the restricted grant set above, nothing more.
 #
 # Channel-pattern note: exact-channel SUBSCRIBE (all the application's
 # usage — document channels, the heartbeat control channel, and the

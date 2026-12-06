@@ -233,8 +233,11 @@ const REDIS_SENTINELS = process.env.REDIS_SENTINELS?.trim() ?? '';
 const REDIS_NAME = process.env.REDIS_NAME?.trim() ?? '';
 // ACL credentials, preferred over any password embedded in REDIS_URL
 // because OpenBao rotates them. REDIS_PASSWORD authenticates the data
-// nodes in both connection modes (direct and Sentinel); REDIS_SENTINEL_PASSWORD
-// authenticates the Sentinel processes themselves when they require it.
+// nodes in both connection modes (direct and Sentinel) with a bare-
+// password AUTH — the deployed ACL keeps the application grants on the
+// `default` user — so a username embedded in REDIS_URL is dropped when
+// it is set. REDIS_SENTINEL_PASSWORD authenticates the Sentinel
+// processes themselves when they require it.
 const REDIS_PASSWORD = process.env.REDIS_PASSWORD?.trim() ?? '';
 const REDIS_SENTINEL_PASSWORD =
   process.env.REDIS_SENTINEL_PASSWORD?.trim() ?? '';

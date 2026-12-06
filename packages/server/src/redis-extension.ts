@@ -162,10 +162,14 @@ function parseRedisUrl(
  * Credentials: `REDIS_PASSWORD` authenticates the data nodes in both
  * connection modes and takes precedence over a password embedded in
  * `REDIS_URL` (OpenBao rotates it, so the env is the source of truth).
- * `REDIS_SENTINEL_PASSWORD` authenticates the Sentinel processes
- * themselves when the cluster requires it. Both are optional: when empty,
- * direct connections keep any `REDIS_URL` credentials and Sentinel
- * connections send no auth.
+ * With it set, the client authenticates with a bare password (AUTH
+ * <password> — the shipped ACL keeps the application grants on the
+ * `default` user and defines no named one), so a username embedded in
+ * `REDIS_URL` is dropped: AUTH <url-user> <env-password> would target a
+ * user that does not exist. `REDIS_SENTINEL_PASSWORD` authenticates the
+ * Sentinel processes themselves when the cluster requires it. Both are
+ * optional: when empty, direct connections keep any `REDIS_URL`
+ * credentials untouched and Sentinel connections send no auth.
  */
 export function buildRedisConfig(
   env: RedisEnv,
@@ -203,9 +207,12 @@ export function buildRedisConfig(
   }
 
   const {host, port, options} = parseRedisUrl(env.REDIS_URL, tls);
-  // Explicit env credentials win over any password embedded in the URL.
+  // Explicit env credentials win over any embedded in the URL, and the
+  // username goes with it: a bare-password AUTH resolves against the ACL
+  // user the deployment actually defines (the shipped file: `default`).
   if (env.REDIS_PASSWORD !== '') {
     options.password = env.REDIS_PASSWORD;
+    delete options.username;
   }
   return {...base, host, port, options};
 }

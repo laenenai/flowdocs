@@ -205,10 +205,16 @@ job "flowdoc-api" {
       # database engine with static roles rotating the Postgres passwords
       # (deploy/postgres/roles.sql).
       #
-      # Postgres connections are TLS-only (roles.sql pins the pg_hba gate):
-      # node-postgres only negotiates TLS when the URL says so, so the
-      # DATABASE_URL carries sslmode. For a stricter posture, render the
-      # cluster CA the same way as the Redis CA below and use
+      # Postgres connections are TLS-only (roles.sql pins the pg_hba
+      # gate), so the URL must ask for TLS. Under the pinned driver
+      # (pg 8.23.1 / pg-connection-string 2.14), a bare sslmode=require
+      # means verify-full: full certificate + hostname verification, which
+      # cannot connect to a private-CA cluster without the CA mounted.
+      # uselibpqcompat=true restores libpq's `require` semantics: the
+      # connection is encrypted, the server certificate is NOT verified.
+      # Hardening follow-up (needs a CA secret path wired): render the
+      # cluster CA with a Nomad template like the Redis CA below and
+      # switch to
       #   ...?sslmode=verify-full&sslrootcert=/secrets/postgres-ca.pem
       #
       # Redis: REDIS_PASSWORD authenticates the data nodes (OpenBao-rotated,
@@ -218,7 +224,7 @@ job "flowdoc-api" {
       # themselves when they require it.
       template {
         data = <<EOT
-DATABASE_URL=postgres://{{ with secret "database/static-creds/flowdoc-runtime" }}{{ .Data.username }}:{{ .Data.password }}{{ end }}@postgres.flowdoc.internal:5432/flowdoc?sslmode=require
+DATABASE_URL=postgres://{{ with secret "database/static-creds/flowdoc-runtime" }}{{ .Data.username }}:{{ .Data.password }}{{ end }}@postgres.flowdoc.internal:5432/flowdoc?uselibpqcompat=true&sslmode=require
 INSTANCE_ID={{ env "NOMAD_ALLOC_ID" }}
 REDIS_SENTINELS=sentinel-1.flowdoc.internal:26379,sentinel-2.flowdoc.internal:26379,sentinel-3.flowdoc.internal:26379
 REDIS_NAME=flowdoc

@@ -176,9 +176,11 @@ describe('buildRedisConfig', () => {
       REDIS_PASSWORD: 'from-env',
     });
     expect(config.options?.password).toBe('from-env');
-    // The URL username still applies: explicit env only overrides the
-    // password, matching the ACL contract (user + rotated secret).
-    expect(config.options?.username).toBe('app');
+    // An explicit REDIS_PASSWORD means bare-password AUTH (the shipped
+    // ACL keeps the application grants on the default user and defines
+    // no named user), so any username from the URL must NOT be sent —
+    // AUTH app from-env would target a user that does not exist.
+    expect(config.options?.username).toBeUndefined();
   });
 
   it('keeps the URL credentials when REDIS_PASSWORD is empty', () => {

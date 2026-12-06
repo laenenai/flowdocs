@@ -11,7 +11,7 @@ Artifacts in this directory:
 | File | Purpose |
 | --- | --- |
 | `deploy/haproxy/haproxy.cfg` | The ingress: no affinity, health checks on `/api/ready` and `/ws/ready`, TLS termination |
-| `deploy/redis/acl.txt` | The Redis application user (pub/sub only, no keyspace or admin commands) |
+| `deploy/redis/acl.txt` | The Redis ACL for the application (pub/sub only, no keyspace or admin commands) |
 | `deploy/postgres/roles.sql` | Least-privilege Postgres roles: `flowdoc_runtime` (DML only) and `flowdoc_migrate` (DDL) |
 | `deploy/nomad/` | Phase 2 Nomad jobs (API service + migration batch) |
 | `deploy/validate.sh` | Validates the compose files, the image build, the ingress rules, and (when `nomad` is installed) the job files |
@@ -70,11 +70,18 @@ REDIS_PASSWORD=<data-node password from OpenBao>   # both connection modes;
 REDIS_SENTINEL_PASSWORD=<sentinel password>       # only if the Sentinels
                                    # themselves require authentication
 REDIS_TLS_CA_FILE=/etc/flowdoc/redis-ca.pem
-# TLS is mandatory for the database roles (see "Postgres roles"): the
-# connection URL must carry sslmode, or node-postgres stays on plaintext.
-DATABASE_URL=postgres://flowdoc_runtime:<password>@postgres-primary:5432/flowdoc?sslmode=require
-# For a stricter posture mount the cluster CA and verify the server
-# certificate: ...?sslmode=verify-full&sslrootcert=/etc/flowdoc/postgres-ca.pem
+# TLS is mandatory for the database roles (see "Postgres roles"), so the
+# connection URL must ask for TLS. Under the pinned driver
+# (pg 8.23.1 / pg-connection-string 2.14) a bare sslmode=require means
+# verify-full — full certificate + hostname verification — which cannot
+# connect to a private-CA cluster without the CA mounted.
+# uselibpqcompat=true restores libpq's `require` semantics: encrypted,
+# server certificate NOT verified.
+DATABASE_URL=postgres://flowdoc_runtime:<password>@postgres-primary:5432/flowdoc?uselibpqcompat=true&sslmode=require
+# Hardening follow-up (needs the cluster CA distributed, e.g. an OpenBao
+# secret rendered to /etc/flowdoc/postgres-ca.pem): verify the server
+# certificate with
+#   ...?sslmode=verify-full&sslrootcert=/etc/flowdoc/postgres-ca.pem
 DB_POOL_MAX=20                   # keep 3 * DB_POOL_MAX well under max_connections
 MAX_WS_CONNECTIONS=2000
 DRAIN_DELAY_MS=30000             # ingress removal window after readiness flips
@@ -105,15 +112,19 @@ CREATE DATABASE flowdoc;                        -- plain create
 ALTER DATABASE flowdoc OWNER TO flowdoc_migrate; -- migration role owns the schema
 ```
 
-then run the migrations **as `flowdoc_migrate`** (below), then start the
-instances as `flowdoc_runtime`. The runtime role has DML only — it cannot
-create or alter tables — and both roles require TLS: `pg_hba.conf` must
-hold the `hostssl`/`hostnossl ... reject` lines documented in the file,
-and the file pins the cluster-wide protocol floor
+then run the migrations **as `flowdoc_migrate`** (below), then re-run
+`roles.sql` (required: the migration bookkeeping table now exists, and
+the file re-pins it read-only), then start the instances as
+`flowdoc_runtime`. The runtime role has DML only — it cannot create or
+alter tables — and both roles require TLS: `pg_hba.conf` must hold the
+`hostssl`/`hostnossl ... reject` lines documented in the file, and the
+file pins the cluster-wide protocol floor
 (`ALTER SYSTEM SET ssl_min_protocol_version = 'TLSv1.2'` — the parameter
 is SIGHUP-context, so a per-role `ALTER ROLE ... SET` cannot set it).
-Every connection URL must therefore carry `sslmode=require` (or
-`sslmode=verify-full` with a mounted CA).
+Every connection URL must therefore ask for TLS; with the pinned
+node-postgres, that means `?uselibpqcompat=true&sslmode=require`
+(encrypted, certificate not verified) until the cluster CA is
+distributed, then `?sslmode=verify-full&sslrootcert=...`.
 
 ## Redis ACL
 
@@ -126,14 +137,17 @@ docker run -d --name redis \
   redis:7-alpine redis-server --aclfile /etc/redis/users.acl
 ```
 
-The application user can only `ping`, `quit`, `subscribe`, `psubscribe`,
-`publish`, and `pubsub`, restricted to the `hocuspocus:*` / `hocuspocus#*`
-namespaces. No keyspace or admin commands — Redis is the transport, never
-the source of truth. Provision the data-node password from OpenBao into
-`REDIS_PASSWORD` (it works for both direct and Sentinel deployments and
-overrides any password embedded in `REDIS_URL`); if the Sentinels
-themselves require authentication, set `REDIS_SENTINEL_PASSWORD` too.
-Connections without the password are rejected.
+The application connects to Redis with `REDIS_PASSWORD` (a bare-password
+AUTH, so the grants live on the ACL's `default` user — no named user is
+defined) and can only `ping`, `quit`, `subscribe`, `psubscribe`,
+`publish`, and `pubsub`, restricted to the `hocuspocus:*` /
+`hocuspocus#*` namespaces. No keyspace or admin commands — Redis is the
+transport, never the source of truth. Provision the data-node password
+from OpenBao into `REDIS_PASSWORD` (it works for both direct and Sentinel
+deployments and overrides any password embedded in `REDIS_URL`); if the
+Sentinels themselves require authentication, set
+`REDIS_SENTINEL_PASSWORD` too. Connections without the correct password
+are rejected.
 
 ## First cutover: stop-the-world
 
@@ -161,7 +175,7 @@ Runbook:
 
    ```bash
    docker run --rm \
-     -e DATABASE_URL=postgres://flowdoc_migrate:<password>@postgres-primary:5432/flowdoc?sslmode=require \
+     -e DATABASE_URL=postgres://flowdoc_migrate:<password>@postgres-primary:5432/flowdoc?uselibpqcompat=true&sslmode=require \
      registry.example.com/flowdoc/server:<v2-tag> \
      node packages/server/dist/migrate-cli.js up
    ```

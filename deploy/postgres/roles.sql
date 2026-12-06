@@ -1,9 +1,14 @@
 -- FlowDoc Postgres roles: least-privilege split between the runtime API and
 -- the migration runner.
 --
--- Run ONCE per cluster by the bootstrap administrator (superuser), and keep
--- re-running it after adding migrations that create new tables: every
--- statement is idempotent. Bootstrap order for a fresh database:
+-- Run by the bootstrap administrator (superuser) on a fresh cluster, and
+-- RE-RUN it after the migrations have applied: the migration runner
+-- creates the `schema_migrations` bookkeeping table as `flowdoc_migrate`,
+-- so the blanket ALTER DEFAULT PRIVILEGES below grants the runtime role
+-- DML on it too — the per-table DO block re-pins it read-only, and that
+-- only takes effect once the table exists. Every statement in this file
+-- is idempotent, so re-running is always safe. Bootstrap order for a
+-- fresh database:
 --
 --   1. CREATE DATABASE flowdoc;
 --   2. run this file as the bootstrap admin (roles, grants, TLS floor);
@@ -13,8 +18,11 @@
 --       anything)
 --   4. run migrations AS flowdoc_migrate
 --      (node packages/server/dist/migrate-cli.js up with
---       DATABASE_URL=postgres://flowdoc_migrate:...@host/flowdoc?sslmode=require);
---   5. start the API instances AS flowdoc_runtime.
+--       DATABASE_URL=postgres://flowdoc_migrate:...@host/flowdoc?uselibpqcompat=true&sslmode=require);
+--   5. run this file AGAIN (the revoke in the DO block now fires and
+--      leaves schema_migrations read-only for the runtime role; also
+--      grants DML on every table step 4 created);
+--   6. start the API instances AS flowdoc_runtime.
 --
 --   The runtime role: DML only (SELECT/INSERT/UPDATE/DELETE) on the
 --   application tables and the migration bookkeeping table (read-only —

@@ -68,12 +68,15 @@ job "flowdoc-migrate" {
         change_mode = "noop"
       }
 
-      # TLS-only Postgres (roles.sql pg_hba gate): node-postgres only
-      # negotiates TLS when the URL says so, so the migration URL carries
-      # sslmode like the API job's.
+      # TLS-only Postgres (roles.sql pg_hba gate). Under the pinned
+      # driver (pg 8.23.1 / pg-connection-string 2.14) a bare
+      # sslmode=require means verify-full, which needs the cluster CA —
+      # see the API job for the semantics and the verify-full+CA
+      # hardening follow-up. uselibpqcompat=true gives libpq `require`:
+      # encrypted, certificate not verified.
       template {
         data = <<EOT
-DATABASE_URL=postgres://{{ with secret "database/static-creds/flowdoc-migrate" }}{{ .Data.username }}:{{ .Data.password }}{{ end }}@postgres.flowdoc.internal:5432/flowdoc?sslmode=require
+DATABASE_URL=postgres://{{ with secret "database/static-creds/flowdoc-migrate" }}{{ .Data.username }}:{{ .Data.password }}{{ end }}@postgres.flowdoc.internal:5432/flowdoc?uselibpqcompat=true&sslmode=require
 EOT
         destination = "secrets/env"
         env         = true
