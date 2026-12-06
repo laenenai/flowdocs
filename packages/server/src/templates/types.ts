@@ -26,8 +26,12 @@ export type TemplateBlock = {
   initialText?: LocalizedText;
   /** Only valid for list blocks. */
   initialItems?: string[];
-  /** Required for table blocks. */
-  table?: {columns: string[]};
+  /** Required for table blocks. `initialRows` is schema 2 only. */
+  table?: {columns: string[]; initialRows?: string[][]};
+  /** Schema 2 only: key of the section this block belongs to. */
+  section?: string;
+  /** Schema 2 only: the block starts locked and needs an explicit unlock. */
+  readonly?: boolean;
 };
 
 export type CheckKind =
@@ -58,17 +62,66 @@ export type TemplateApproval = {
   role: 'reviewer';
 };
 
+/** A section capability a template can grant to a named role. */
+export type TemplateCapability = 'read' | 'comment' | 'edit' | 'review';
+
+/** One ordered document section in a schema-2 manifest. */
+export type TemplateSection = {
+  key: string;
+  label: LocalizedText;
+  instructions?: LocalizedText;
+  /** Named ACL roles allowed to unlock a readonly block in this section. */
+  lockOverrideRoles?: string[];
+};
+
+/** One named role in a schema-2 manifest and the capabilities per section. */
+export type TemplateAclRole = {
+  label: LocalizedText;
+  sections: Record<string, TemplateCapability[]>;
+};
+
+/** A pinned reference to a versioned workflow definition. */
+export type TemplateWorkflowRef = {id: string; version: number};
+
+/**
+ * A single superset type for schema 1 and schema 2. The validator decides
+ * which fields are legal for a given `schema`; keeping one type means existing
+ * call sites keep compiling while schema 2 rolls out.
+ */
 export type TemplateManifest = {
-  schema: 1;
+  schema: 1 | 2;
   id: string;
   version: string;
   /** Resolved to `en` by the validator when omitted. */
   defaultLocale: string;
   label: LocalizedText;
   instructions?: LocalizedText;
-  approval: TemplateApproval;
+  /** Schema 1 only. */
+  approval?: TemplateApproval;
+  /** Schema 2 only. */
+  workflow?: TemplateWorkflowRef;
+  /** Schema 2 only. */
+  sections?: TemplateSection[];
+  /** Schema 2 only. */
+  acl?: Record<string, TemplateAclRole>;
   blocks: TemplateBlock[];
   checks: TemplateCheck[];
+};
+
+export type WorkflowAction = 'submit' | 'accept' | 'return' | 'reopen';
+
+export type WorkflowTransition = {
+  id: string;
+  action: WorkflowAction;
+  from: readonly DocumentStatus[];
+  to: DocumentStatus;
+};
+
+/** A versioned workflow definition; `flowdoc/single-review` is the v1 built-in. */
+export type WorkflowDefinition = {
+  id: string;
+  version: number;
+  transitions: readonly WorkflowTransition[];
 };
 
 export type TemplateScope = 'bucket' | 'deployment';
@@ -99,6 +152,10 @@ export type TemplateBlockInstance = {
   required: boolean;
   label: LocalizedText;
   instructions: LocalizedText | null;
+  /** `null` for schema-1 instances (flat documents). */
+  sectionKey: string | null;
+  /** Copied from the manifest; the live lock state lives on the instance row. */
+  readonly: boolean;
 };
 
 export type ProjectedAsset = {

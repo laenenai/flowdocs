@@ -5,16 +5,24 @@ import type {
   CheckKind,
   CheckSeverity,
   LocalizedText,
+  TemplateAclRole,
   TemplateBlock,
   TemplateBlockType,
+  TemplateCapability,
   TemplateCheck,
   TemplateManifest,
+  TemplateSection,
+  TemplateWorkflowRef,
 } from './types.js';
+import {resolveWorkflow} from './workflow.js';
 
 const ROOT_PATH = '$';
 const MAX_BLOCKS = 64;
 const MAX_CHECKS = 64;
+const MAX_SECTIONS = 50;
+const MAX_ACL_ROLES = 50;
 const SEMVER_RE = /^\d+\.\d+\.\d+$/;
+const KEY_RE = /^[a-z][a-z0-9-]{0,63}$/;
 
 const BLOCK_TYPES: ReadonlySet<string> = new Set([
   'heading',
@@ -49,6 +57,21 @@ const ROOT_FIELDS: ReadonlySet<string> = new Set([
   'checks',
 ]);
 
+/** Schema 2 replaces `approval` with `workflow`, `sections`, and `acl`. */
+const SCHEMA2_ROOT_FIELDS: ReadonlySet<string> = new Set([
+  'schema',
+  'id',
+  'version',
+  'defaultLocale',
+  'label',
+  'instructions',
+  'workflow',
+  'sections',
+  'acl',
+  'blocks',
+  'checks',
+]);
+
 const APPROVAL_FIELDS: ReadonlySet<string> = new Set(['mode', 'role']);
 
 const BLOCK_FIELDS: ReadonlySet<string> = new Set([
@@ -62,6 +85,44 @@ const BLOCK_FIELDS: ReadonlySet<string> = new Set([
   'initialItems',
   'table',
 ]);
+
+const SCHEMA2_BLOCK_FIELDS: ReadonlySet<string> = new Set([
+  ...BLOCK_FIELDS,
+  'section',
+  'readonly',
+]);
+
+const TABLE_FIELDS: ReadonlySet<string> = new Set(['columns']);
+
+const SCHEMA2_TABLE_FIELDS: ReadonlySet<string> = new Set([
+  'columns',
+  'initialRows',
+]);
+
+const SECTION_FIELDS: ReadonlySet<string> = new Set([
+  'key',
+  'label',
+  'instructions',
+  'lockOverrideRoles',
+]);
+
+const ACL_ROLE_FIELDS: ReadonlySet<string> = new Set(['label', 'sections']);
+
+const WORKFLOW_FIELDS: ReadonlySet<string> = new Set(['id', 'version']);
+
+const CAPABILITIES: ReadonlySet<string> = new Set([
+  'read',
+  'comment',
+  'edit',
+  'review',
+]);
+
+/**
+ * The base `owner` role can always edit and unlock every section. The lint
+ * below still names the escape hatch explicitly, so a future base-role change
+ * cannot quietly strand a section with no editor.
+ */
+const BASE_OWNER_CAN_EDIT = true;
 
 const CHECK_FIELDS: ReadonlySet<string> = new Set([
   'id',
@@ -115,6 +176,37 @@ function readNonEmptyString(
   return value;
 }
 
+/** Section and ACL role keys are slugs so they can travel as token claims. */
+function readKey(value: unknown, path: string, label: string): string {
+  const key = readNonEmptyString(value, path, label);
+  if (!KEY_RE.test(key)) {
+    fail(path, `${label} "${key}" must match ^[a-z][a-z0-9-]{0,63}$`);
+  }
+  return key;
+}
+
+function localizedValue(value: LocalizedText, locale: string): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  const preferred = locale === 'ar' ? 'ar' : 'en';
+  return value[preferred] ?? value.en ?? value.ar ?? '';
+}
+
+/** Whether an untrusted localized-text value has any non-blank entry. */
+function hasLocalizedText(value: unknown): boolean {
+  if (typeof value === 'string') {
+    return value.trim() !== '';
+  }
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  return (['en', 'ar'] as const).some((locale) => {
+    const text = value[locale];
+    return typeof text === 'string' && text.trim() !== '';
+  });
+}
+
 function parseLocalizedText(value: unknown, path: string): LocalizedText {
   if (typeof value === 'string') {
     return readNonEmptyString(value, path, 'localized text');
@@ -140,7 +232,9 @@ function parseLocalizedText(value: unknown, path: string): LocalizedText {
   return localized;
 }
 
-function parseApproval(value: unknown): TemplateManifest['approval'] {
+function parseApproval(
+  value: unknown,
+): NonNullable<TemplateManifest['approval']> {
   const path = '$.approval';
   if (!isPlainObject(value)) {
     fail(path, 'approval must be an object');
@@ -159,11 +253,19 @@ function parseApproval(value: unknown): TemplateManifest['approval'] {
   return {mode: 'single', role: 'reviewer'};
 }
 
-function parseTable(value: unknown, path: string): {columns: string[]} {
+function parseTable(
+  value: unknown,
+  path: string,
+  schema: 1 | 2,
+): {columns: string[]; initialRows?: string[][]} {
   if (!isPlainObject(value)) {
     fail(path, 'table must be an object');
   }
-  assertKnownFields(value, new Set(['columns']), path);
+  assertKnownFields(
+    value,
+    schema === 2 ? SCHEMA2_TABLE_FIELDS : TABLE_FIELDS,
+    path,
+  );
   if (!Array.isArray(value.columns) || value.columns.length === 0) {
     fail(
       childPath(path, 'columns'),
@@ -177,15 +279,53 @@ function parseTable(value: unknown, path: string): {columns: string[]} {
       'table column',
     ),
   );
-  return {columns};
+
+  let initialRows: string[][] | undefined;
+  if (value.initialRows !== undefined) {
+    const rowsPath = childPath(path, 'initialRows');
+    if (!Array.isArray(value.initialRows)) {
+      fail(rowsPath, 'table.initialRows must be an array of rows');
+    }
+    initialRows = value.initialRows.map((row, rowIndex) => {
+      const rowPath = indexPath(rowsPath, rowIndex);
+      if (!Array.isArray(row)) {
+        fail(rowPath, 'table row must be an array of strings');
+      }
+      if (row.length !== columns.length) {
+        fail(
+          rowPath,
+          `table row must have exactly ${columns.length} cells`,
+        );
+      }
+      return row.map((cell, cellIndex) => {
+        if (typeof cell !== 'string') {
+          fail(indexPath(rowPath, cellIndex), 'table cell must be a string');
+        }
+        return cell;
+      });
+    });
+  }
+
+  return {
+    columns,
+    ...(initialRows === undefined ? {} : {initialRows}),
+  };
 }
 
-function parseBlock(value: unknown, index: number): TemplateBlock {
+function parseBlock(
+  value: unknown,
+  index: number,
+  schema: 1 | 2,
+): TemplateBlock {
   const path = indexPath('$.blocks', index);
   if (!isPlainObject(value)) {
     fail(path, 'block must be an object');
   }
-  assertKnownFields(value, BLOCK_FIELDS, path);
+  assertKnownFields(
+    value,
+    schema === 2 ? SCHEMA2_BLOCK_FIELDS : BLOCK_FIELDS,
+    path,
+  );
 
   const key = readNonEmptyString(value.key, childPath(path, 'key'), 'block key');
 
@@ -204,6 +344,23 @@ function parseBlock(value: unknown, index: number): TemplateBlock {
   }
   const required = value.required;
 
+  let section: string | undefined;
+  if (value.section !== undefined) {
+    section = readNonEmptyString(
+      value.section,
+      childPath(path, 'section'),
+      'block section',
+    );
+  }
+
+  let readonly: boolean | undefined;
+  if (value.readonly !== undefined) {
+    if (typeof value.readonly !== 'boolean') {
+      fail(childPath(path, 'readonly'), 'readonly must be a boolean');
+    }
+    readonly = value.readonly;
+  }
+
   let instructions: LocalizedText | undefined;
   if (value.instructions !== undefined) {
     instructions = parseLocalizedText(
@@ -220,6 +377,12 @@ function parseBlock(value: unknown, index: number): TemplateBlock {
 
   let initialText: LocalizedText | undefined;
   if (value.initialText !== undefined) {
+    if (readonly === true && !hasLocalizedText(value.initialText)) {
+      fail(
+        childPath(path, 'initialText'),
+        `read-only block "${key}" seed initialText must not be blank`,
+      );
+    }
     initialText = parseLocalizedText(
       value.initialText,
       childPath(path, 'initialText'),
@@ -249,12 +412,12 @@ function parseBlock(value: unknown, index: number): TemplateBlock {
     );
   }
 
-  let table: {columns: string[]} | undefined;
+  let table: {columns: string[]; initialRows?: string[][]} | undefined;
   if (value.table !== undefined) {
     if (type !== 'table') {
       fail(childPath(path, 'table'), 'table is only valid for table blocks');
     }
-    table = parseTable(value.table, childPath(path, 'table'));
+    table = parseTable(value.table, childPath(path, 'table'), schema);
   } else if (type === 'table') {
     fail(
       childPath(path, 'table'),
@@ -291,10 +454,12 @@ function parseBlock(value: unknown, index: number): TemplateBlock {
     ...(initialText === undefined ? {} : {initialText}),
     ...(initialItems === undefined ? {} : {initialItems}),
     ...(table === undefined ? {} : {table}),
+    ...(section === undefined ? {} : {section}),
+    ...(readonly === undefined ? {} : {readonly}),
   };
 }
 
-function parseBlocks(value: unknown): TemplateBlock[] {
+function parseBlocks(value: unknown, schema: 1 | 2): TemplateBlock[] {
   if (!Array.isArray(value)) {
     fail('$.blocks', 'blocks must be an array');
   }
@@ -308,7 +473,7 @@ function parseBlocks(value: unknown): TemplateBlock[] {
   const blocks: TemplateBlock[] = [];
   const seen = new Set<string>();
   value.forEach((item, index) => {
-    const block = parseBlock(item, index);
+    const block = parseBlock(item, index, schema);
     if (seen.has(block.key)) {
       fail(
         childPath(indexPath('$.blocks', index), 'key'),
@@ -476,22 +641,424 @@ function parseChecks(
   return checks;
 }
 
+function parseSections(value: unknown): TemplateSection[] {
+  if (!Array.isArray(value)) {
+    fail('$.sections', 'sections must be an array');
+  }
+  if (value.length === 0) {
+    fail('$.sections', 'schema 2 requires at least 1 section');
+  }
+  if (value.length > MAX_SECTIONS) {
+    fail(
+      '$.sections',
+      `manifest may contain at most ${MAX_SECTIONS} sections`,
+    );
+  }
+
+  const sections: TemplateSection[] = [];
+  const seen = new Set<string>();
+  value.forEach((item, index) => {
+    const path = indexPath('$.sections', index);
+    if (!isPlainObject(item)) {
+      fail(path, 'section must be an object');
+    }
+    assertKnownFields(item, SECTION_FIELDS, path);
+
+    const key = readKey(item.key, childPath(path, 'key'), 'section key');
+    if (seen.has(key)) {
+      fail(childPath(path, 'key'), `duplicate section key "${key}"`);
+    }
+    seen.add(key);
+
+    const label = parseLocalizedText(item.label, childPath(path, 'label'));
+
+    let instructions: LocalizedText | undefined;
+    if (item.instructions !== undefined) {
+      instructions = parseLocalizedText(
+        item.instructions,
+        childPath(path, 'instructions'),
+      );
+    }
+
+    let lockOverrideRoles: string[] | undefined;
+    if (item.lockOverrideRoles !== undefined) {
+      const rolesPath = childPath(path, 'lockOverrideRoles');
+      if (!Array.isArray(item.lockOverrideRoles)) {
+        fail(rolesPath, 'lockOverrideRoles must be an array of role keys');
+      }
+      lockOverrideRoles = item.lockOverrideRoles.map((role, roleIndex) =>
+        readKey(
+          role,
+          indexPath(rolesPath, roleIndex),
+          'lock override role',
+        ),
+      );
+    }
+
+    sections.push({
+      key,
+      label,
+      ...(instructions === undefined ? {} : {instructions}),
+      ...(lockOverrideRoles === undefined ? {} : {lockOverrideRoles}),
+    });
+  });
+  return sections;
+}
+
+function parseCapabilities(
+  value: unknown,
+  path: string,
+): TemplateCapability[] {
+  const list = typeof value === 'string' ? [value] : value;
+  if (!Array.isArray(list) || list.length === 0) {
+    fail(
+      path,
+      'capabilities must be one capability or a non-empty array of capabilities',
+    );
+  }
+
+  const capabilities: TemplateCapability[] = [];
+  const seen = new Set<string>();
+  list.forEach((capability, index) => {
+    const capabilityPath = typeof value === 'string' ? path : indexPath(path, index);
+    if (typeof capability !== 'string' || !CAPABILITIES.has(capability)) {
+      fail(
+        capabilityPath,
+        `unsupported capability "${String(capability)}"; expected read, comment, edit, or review`,
+      );
+    }
+    if (seen.has(capability)) {
+      fail(capabilityPath, `duplicate capability "${capability}"`);
+    }
+    seen.add(capability);
+    capabilities.push(capability as TemplateCapability);
+  });
+  return capabilities;
+}
+
+function parseAcl(value: unknown): Record<string, TemplateAclRole> {
+  if (!isPlainObject(value)) {
+    fail('$.acl', 'acl must be an object');
+  }
+  const roleKeys = Object.keys(value);
+  if (roleKeys.length === 0) {
+    fail('$.acl', 'acl must contain at least 1 role');
+  }
+  if (roleKeys.length > MAX_ACL_ROLES) {
+    fail(
+      '$.acl',
+      `manifest may contain at most ${MAX_ACL_ROLES} ACL roles`,
+    );
+  }
+
+  const acl: Record<string, TemplateAclRole> = {};
+  for (const roleKey of roleKeys) {
+    const rolePath = childPath('$.acl', roleKey);
+    const roleKeyValue = readKey(roleKey, rolePath, 'ACL role key');
+    const role = value[roleKey];
+    if (!isPlainObject(role)) {
+      fail(rolePath, 'ACL role must be an object');
+    }
+    assertKnownFields(role, ACL_ROLE_FIELDS, rolePath);
+
+    const label = parseLocalizedText(role.label, childPath(rolePath, 'label'));
+
+    const sectionsPath = childPath(rolePath, 'sections');
+    if (!isPlainObject(role.sections)) {
+      fail(sectionsPath, 'acl role sections must be an object');
+    }
+    const sectionKeys = Object.keys(role.sections);
+    if (sectionKeys.length === 0) {
+      fail(sectionsPath, 'acl role must map at least 1 section');
+    }
+
+    const sections: Record<string, TemplateCapability[]> = {};
+    for (const sectionKey of sectionKeys) {
+      const sectionPath = childPath(sectionsPath, sectionKey);
+      const key = readKey(sectionKey, sectionPath, 'ACL section key');
+      sections[key] = parseCapabilities(role.sections[sectionKey], sectionPath);
+    }
+
+    acl[roleKeyValue] = {label, sections};
+  }
+  return acl;
+}
+
+function parseWorkflow(value: unknown): TemplateWorkflowRef {
+  const path = '$.workflow';
+  if (!isPlainObject(value)) {
+    fail(path, 'workflow must be an object');
+  }
+  assertKnownFields(value, WORKFLOW_FIELDS, path);
+
+  const id = readNonEmptyString(value.id, childPath(path, 'id'), 'workflow id');
+  if (
+    typeof value.version !== 'number' ||
+    !Number.isInteger(value.version) ||
+    value.version < 1
+  ) {
+    fail(
+      childPath(path, 'version'),
+      'workflow.version must be a positive integer',
+    );
+  }
+  const version = value.version;
+
+  if (resolveWorkflow(id, version) === null) {
+    fail(
+      path,
+      `unknown workflow "${id}" version ${version}`,
+    );
+  }
+  return {id, version};
+}
+
+function seedText(block: TemplateBlock, locale: string): string {
+  if (block.initialText !== undefined) {
+    return localizedValue(block.initialText, locale);
+  }
+  if (block.initialItems !== undefined) {
+    return block.initialItems.join('\n');
+  }
+  return '';
+}
+
+function hasSeed(block: TemplateBlock): boolean {
+  if (block.table !== undefined) {
+    return true;
+  }
+  if (block.initialItems !== undefined) {
+    return block.initialItems.some((item) => item.trim() !== '');
+  }
+  if (block.initialText !== undefined) {
+    if (typeof block.initialText === 'string') {
+      return block.initialText.trim() !== '';
+    }
+    return (['en', 'ar'] as const).some(
+      (locale) => (block.initialText as {en?: string; ar?: string})[locale]?.trim() !== '',
+    );
+  }
+  return false;
+}
+
+function nonEmptySeedRows(rows: readonly string[][]): number {
+  return rows.filter((row) => row.some((cell) => cell.trim() !== '')).length;
+}
+
+function seedWordCount(block: TemplateBlock, locale: string): number {
+  const parts: string[] = [seedText(block, locale)];
+  if (block.table !== undefined) {
+    for (const row of block.table.initialRows ?? []) {
+      parts.push(...row);
+    }
+  }
+  const text = parts.join(' ').trim();
+  return text === '' ? 0 : text.split(/\s+/u).length;
+}
+
+/** Evaluate a blocking check against the content a readonly block is seeded with. */
+function seedSatisfies(
+  check: TemplateCheck,
+  block: TemplateBlock,
+  locale: string,
+): boolean {
+  switch (check.kind) {
+    case 'block_present':
+      return true;
+    case 'block_filled': {
+      if (block.table !== undefined) {
+        return nonEmptySeedRows(block.table.initialRows ?? []) > 0;
+      }
+      if (LIST_TYPES.has(block.type)) {
+        return (block.initialItems ?? []).some((item) => item.trim() !== '');
+      }
+      return seedText(block, locale).trim() !== '';
+    }
+    case 'block_min_words':
+      return seedWordCount(block, locale) >= (check.min ?? 0);
+    case 'table_min_rows':
+      return (
+        nonEmptySeedRows(block.table?.initialRows ?? []) >= (check.min ?? 0)
+      );
+    case 'table_required_cells': {
+      const table = block.table;
+      if (table === undefined) {
+        return false;
+      }
+      const rows = table.initialRows ?? [];
+      if (rows.length === 0) {
+        return false;
+      }
+      const indexes = (check.columns ?? []).map((column) =>
+        table.columns.indexOf(column),
+      );
+      if (indexes.some((index) => index < 0)) {
+        return false;
+      }
+      return rows.every((row) =>
+        indexes.every((index) => (row[index] ?? '').trim() !== ''),
+      );
+    }
+  }
+}
+
+/**
+ * Publish-time policy lint. Schema validation answers "is this shaped
+ * correctly"; this answers "could a document created from it ever be
+ * completed or unlocked". Every failure names the field to fix.
+ */
+function lintPolicy(manifest: TemplateManifest): void {
+  const sections = manifest.sections ?? [];
+  const sectionByKey = new Map(sections.map((section) => [section.key, section]));
+  const acl = manifest.acl ?? {};
+  const aclRoleIds = Object.keys(acl);
+
+  manifest.blocks.forEach((block, index) => {
+    const path = indexPath('$.blocks', index);
+    if (block.section === undefined) {
+      fail(
+        childPath(path, 'section'),
+        `schema 2 block "${block.key}" must declare a section`,
+      );
+    }
+    if (!sectionByKey.has(block.section)) {
+      fail(
+        childPath(path, 'section'),
+        `block "${block.key}" references unknown section "${block.section}"`,
+      );
+    }
+  });
+
+  for (const roleId of aclRoleIds) {
+    const role = acl[roleId]!;
+    for (const [sectionKey, capabilities] of Object.entries(role.sections)) {
+      const path = childPath(
+        childPath(childPath('$.acl', roleId), 'sections'),
+        sectionKey,
+      );
+      if (!sectionByKey.has(sectionKey)) {
+        fail(
+          path,
+          `role "${roleId}" references unknown section "${sectionKey}"`,
+        );
+      }
+      if (
+        capabilities.includes('review') &&
+        !capabilities.some(
+          (capability) =>
+            capability === 'read' ||
+            capability === 'comment' ||
+            capability === 'edit',
+        )
+      ) {
+        fail(
+          path,
+          `role "${roleId}" grants review on section "${sectionKey}" without read`,
+        );
+      }
+    }
+  }
+
+  sections.forEach((section, sectionIndex) => {
+    (section.lockOverrideRoles ?? []).forEach((roleId, roleIndex) => {
+      const path = indexPath(
+        childPath(indexPath('$.sections', sectionIndex), 'lockOverrideRoles'),
+        roleIndex,
+      );
+      const role = acl[roleId];
+      if (role === undefined) {
+        fail(
+          path,
+          `section "${section.key}" references unknown role "${roleId}"`,
+        );
+      }
+      if (!(role.sections[section.key] ?? []).includes('edit')) {
+        fail(
+          path,
+          `role "${roleId}" cannot unlock section "${section.key}" without edit`,
+        );
+      }
+    });
+  });
+
+  sections.forEach((section, sectionIndex) => {
+    const hasNamedEditor = aclRoleIds.some((roleId) =>
+      (acl[roleId]!.sections[section.key] ?? []).includes('edit'),
+    );
+    if (!hasNamedEditor && !BASE_OWNER_CAN_EDIT) {
+      fail(
+        indexPath('$.sections', sectionIndex),
+        `section "${section.key}" has no reachable editor`,
+      );
+    }
+  });
+
+  manifest.blocks.forEach((block, blockIndex) => {
+    if (block.readonly !== true) {
+      return;
+    }
+    const path = indexPath('$.blocks', blockIndex);
+    if (!hasSeed(block)) {
+      fail(
+        path,
+        `read-only block "${block.key}" must seed content (initialText, initialItems, or a table)`,
+      );
+    }
+
+    const section = sectionByKey.get(block.section ?? '');
+    if (section !== undefined) {
+      const hasNamedOverride = (section.lockOverrideRoles ?? []).length > 0;
+      const hasNamedEditor = aclRoleIds.some((roleId) =>
+        (acl[roleId]!.sections[section.key] ?? []).includes('edit'),
+      );
+      if (!hasNamedOverride && !hasNamedEditor && !BASE_OWNER_CAN_EDIT) {
+        fail(
+          path,
+          `read-only block "${block.key}" has no reachable unlock path`,
+        );
+      }
+    }
+
+    for (const check of manifest.checks) {
+      if (check.block !== block.key) {
+        continue;
+      }
+      if ((check.severity ?? 'blocking') !== 'blocking') {
+        continue;
+      }
+      if (!seedSatisfies(check, block, manifest.defaultLocale)) {
+        fail(
+          path,
+          `read-only block "${block.key}" seed cannot satisfy blocking check "${check.id}"`,
+        );
+      }
+    }
+  });
+}
+
 /**
  * Validate an untrusted JSON manifest and return a normalized copy.
  *
  * Defaults are applied (`defaultLocale: "en"`, check severity `blocking`) so
  * downstream services never have to repeat them. Unknown fields are rejected
- * with a path-qualified `TemplateValidationError`.
+ * with a path-qualified `TemplateValidationError`. Schema 1 follows the
+ * original v1 path byte for byte; schema 2 adds sections, ACL, a workflow
+ * reference, and read-only seeds, then runs the policy lint.
  */
 export function parseTemplateManifest(input: unknown): TemplateManifest {
   if (!isPlainObject(input)) {
     fail(ROOT_PATH, 'manifest must be an object');
   }
-  assertKnownFields(input, ROOT_FIELDS, ROOT_PATH);
 
-  if (input.schema !== 1) {
-    fail('$.schema', 'schema must be 1');
+  if (input.schema !== 1 && input.schema !== 2) {
+    fail('$.schema', 'schema must be 1 or 2');
   }
+  const schema = input.schema;
+  assertKnownFields(
+    input,
+    schema === 2 ? SCHEMA2_ROOT_FIELDS : ROOT_FIELDS,
+    ROOT_PATH,
+  );
 
   const id = readNonEmptyString(input.id, '$.id', 'template id');
   if (typeof input.version !== 'string' || !SEMVER_RE.test(input.version)) {
@@ -515,21 +1082,52 @@ export function parseTemplateManifest(input: unknown): TemplateManifest {
     instructions = parseLocalizedText(input.instructions, '$.instructions');
   }
 
-  const approval = parseApproval(input.approval);
-  const blocks = parseBlocks(input.blocks);
+  if (schema === 1) {
+    const approval = parseApproval(input.approval);
+    const blocks = parseBlocks(input.blocks, 1);
+    const checks = parseChecks(input.checks, blocks);
+
+    return {
+      schema: 1,
+      id,
+      version,
+      defaultLocale,
+      label,
+      ...(instructions === undefined ? {} : {instructions}),
+      approval,
+      blocks,
+      checks,
+    };
+  }
+
+  if (input.sections === undefined) {
+    fail('$.sections', 'schema 2 requires sections');
+  }
+  if (input.workflow === undefined) {
+    fail('$.workflow', 'schema 2 requires workflow');
+  }
+
+  const workflow = parseWorkflow(input.workflow);
+  const sections = parseSections(input.sections);
+  const acl = input.acl === undefined ? undefined : parseAcl(input.acl);
+  const blocks = parseBlocks(input.blocks, 2);
   const checks = parseChecks(input.checks, blocks);
 
-  return {
-    schema: 1,
+  const manifest: TemplateManifest = {
+    schema: 2,
     id,
     version,
     defaultLocale,
     label,
     ...(instructions === undefined ? {} : {instructions}),
-    approval,
+    workflow,
+    sections,
+    ...(acl === undefined ? {} : {acl}),
     blocks,
     checks,
   };
+  lintPolicy(manifest);
+  return manifest;
 }
 
 function normalizeText(value: string): string {

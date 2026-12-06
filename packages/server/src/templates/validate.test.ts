@@ -6,7 +6,7 @@ import {
   templateManifestHash,
 } from './validate.js';
 import {TemplateValidationError} from './types.js';
-import type {TemplateManifest} from './types.js';
+import type {TemplateBlock, TemplateManifest} from './types.js';
 
 type ManifestInput = Omit<TemplateManifest, 'defaultLocale'> & {
   defaultLocale?: string;
@@ -73,6 +73,89 @@ function validManifest(): ManifestInput {
         block: 'risks',
         min: 3,
         message: 'List at least three risks.',
+      },
+    ],
+  };
+}
+
+/** A minimal table block used to build the schema-2 fixtures and patches. */
+function block(): TemplateBlock {
+  return {
+    key: 'budget',
+    section: 'finance',
+    type: 'table',
+    required: true,
+    label: {en: 'Budget'},
+    instructions: {en: 'One row per cost centre.'},
+    table: {
+      columns: ['Cost centre', 'Amount', 'Owner'],
+      initialRows: [
+        ['Platform', '120000', 'Finance'],
+        ['Security', '80000', 'CISO'],
+        ['Legal', '40000', 'Counsel'],
+      ],
+    },
+  };
+}
+
+function schema2Fixture(): TemplateManifest {
+  return {
+    schema: 2,
+    id: 'controlled-policy',
+    version: '2.0.0',
+    defaultLocale: 'en',
+    label: {en: 'Controlled policy'},
+    instructions: {en: 'Complete every required section before submitting.'},
+    workflow: {id: 'flowdoc/single-review', version: 1},
+    sections: [
+      {
+        key: 'finance',
+        label: {en: 'Finance'},
+        instructions: {en: 'Budget, assumptions, and financial risks.'},
+        lockOverrideRoles: ['finance-reviewer'],
+      },
+      {
+        key: 'legal',
+        label: {en: 'Legal'},
+        instructions: {en: 'Jurisdiction, obligations, and approvals.'},
+      },
+    ],
+    acl: {
+      'finance-reviewer': {
+        label: {en: 'Finance reviewer'},
+        sections: {finance: ['edit', 'review']},
+      },
+      'legal-person': {
+        label: {en: 'Legal counsel'},
+        sections: {finance: ['read'], legal: ['edit', 'review']},
+      },
+    },
+    blocks: [
+      {...block(), readonly: true},
+      {
+        key: 'assumptions',
+        section: 'finance',
+        type: 'paragraph',
+        required: false,
+        label: {en: 'Assumptions'},
+        instructions: {en: 'Optional modelling notes.'},
+      },
+      {
+        key: 'jurisdiction',
+        section: 'legal',
+        type: 'paragraph',
+        required: true,
+        label: {en: 'Jurisdiction'},
+        instructions: {en: 'State the governing law.'},
+      },
+    ],
+    checks: [
+      {
+        id: 'budget_rows',
+        kind: 'table_min_rows',
+        block: 'budget',
+        min: 3,
+        message: 'List at least three cost centres.',
       },
     ],
   };
@@ -243,14 +326,14 @@ describe('parseTemplateManifest', () => {
 
   it('rejects an unsupported approval mode', () => {
     const manifest = validManifest();
-    manifest.approval.mode = 'parallel' as never;
+    manifest.approval = {mode: 'parallel' as never, role: 'reviewer'};
 
     expectValidationError(manifest, /unsupported approval mode/i);
   });
 
   it('rejects an unsupported approval role', () => {
     const manifest = validManifest();
-    manifest.approval.role = 'owner' as never;
+    manifest.approval = {mode: 'single', role: 'owner' as never};
 
     expectValidationError(manifest, /approval\.role/i);
   });
@@ -319,7 +402,7 @@ describe('parseTemplateManifest', () => {
 
   it('rejects unknown approval fields with a path-qualified error', () => {
     const manifest = validManifest() as TemplateManifest;
-    (manifest.approval as Record<string, unknown>).stages = 2;
+    (manifest.approval as unknown as Record<string, unknown>).stages = 2;
 
     const error = expectValidationError(manifest, /unknown field/i);
     expect(error.path).toBe('$.approval.stages');
@@ -493,6 +576,192 @@ describe('parseTemplateManifest', () => {
   it('rejects a non-object manifest', () => {
     expectValidationError(null, /manifest must be an object/i);
     expectValidationError([], /manifest must be an object/i);
+  });
+});
+
+describe('parseTemplateManifest schema 2', () => {
+  it('parses a schema-2 manifest with sections, ACL, workflow, and a locked table', () => {
+    const manifest = parseTemplateManifest(schema2Fixture());
+    expect(manifest.schema).toBe(2);
+    expect(manifest.sections?.map((s) => s.key)).toEqual(['finance', 'legal']);
+    expect(manifest.acl?.['finance-reviewer'].sections.finance).toEqual([
+      'edit',
+      'review',
+    ]);
+    expect(manifest.workflow).toEqual({
+      id: 'flowdoc/single-review',
+      version: 1,
+    });
+    expect(manifest.blocks[0]).toMatchObject({
+      section: 'finance',
+      readonly: true,
+    });
+    expect(manifest.blocks[0].table?.initialRows).toHaveLength(3);
+  });
+
+  const rejectionCases: Array<[string, Record<string, unknown>, RegExp]> = [
+    [
+      'missing section',
+      {blocks: [{...block(), section: 'missing'}]},
+      /unknown section/i,
+    ],
+    [
+      'unknown ACL section',
+      {acl: {r: {label: 'R', sections: {missing: ['read']}}}},
+      /unknown section/i,
+    ],
+    [
+      'unknown capability',
+      {acl: {r: {label: 'R', sections: {finance: ['admin']}}}},
+      /capability/i,
+    ],
+    [
+      'unknown workflow',
+      {workflow: {id: 'flowdoc/other', version: 1}},
+      /unknown workflow/i,
+    ],
+    [
+      'schema 2 approval object',
+      {approval: {mode: 'single', role: 'reviewer'}},
+      /unknown field/i,
+    ],
+    [
+      'schema 1 section field',
+      {schema: 1, blocks: [{...block(), section: 'finance'}]},
+      /unknown field/i,
+    ],
+  ];
+
+  it.each(rejectionCases)('rejects %s', (_name, patch, pattern) => {
+    expect(() =>
+      parseTemplateManifest({...schema2Fixture(), ...patch}),
+    ).toThrow(TemplateValidationError);
+    expect(() =>
+      parseTemplateManifest({...schema2Fixture(), ...patch}),
+    ).toThrow(pattern);
+  });
+
+  it('rejects a readonly block whose seed cannot satisfy its blocking check', () => {
+    const fixture = schema2Fixture();
+    fixture.blocks[0] = {
+      ...fixture.blocks[0]!,
+      readonly: true,
+      initialText: '',
+    };
+    expect(() => parseTemplateManifest(fixture)).toThrow(
+      /read-only|readonly|seed/i,
+    );
+  });
+
+  it('accepts a readonly text block whose seed satisfies a blocking check', () => {
+    const fixture = schema2Fixture();
+    fixture.blocks[1] = {
+      key: 'summary',
+      section: 'finance',
+      type: 'paragraph',
+      required: true,
+      label: {en: 'Summary'},
+      instructions: {en: 'Summarise the policy.'},
+      initialText: 'A seeded summary with enough words to pass the check.',
+      readonly: true,
+    };
+    fixture.checks = [
+      {
+        id: 'summary_words',
+        kind: 'block_min_words',
+        block: 'summary',
+        min: 5,
+        message: 'Summarise the policy.',
+      },
+    ];
+
+    expect(parseTemplateManifest(fixture).blocks[1].readonly).toBe(true);
+  });
+
+  it('requires sections and workflow for schema 2', () => {
+    const withoutSections = schema2Fixture();
+    delete withoutSections.sections;
+    expectValidationError(withoutSections, /requires sections/i);
+
+    const withoutWorkflow = schema2Fixture();
+    delete withoutWorkflow.workflow;
+    expectValidationError(withoutWorkflow, /requires workflow/i);
+  });
+
+  it('rejects a schema-1 manifest with a block section', () => {
+    const manifest = validManifest() as TemplateManifest;
+    (manifest.blocks[0] as TemplateBlock).section = 'finance';
+
+    const error = expectValidationError(manifest, /unknown field/i);
+    expect(error.path).toBe('$.blocks[0].section');
+  });
+
+  it('accepts a single capability string as a one-element list', () => {
+    const parsed = parseTemplateManifest({
+      ...schema2Fixture(),
+      acl: {
+        'finance-reviewer': {label: 'Finance reviewer', sections: {finance: 'edit'}},
+      },
+    });
+
+    expect(parsed.acl?.['finance-reviewer'].sections.finance).toEqual(['edit']);
+  });
+
+  it('rejects an unknown lock override role and a role without edit', () => {
+    const unknownRole = schema2Fixture();
+    unknownRole.sections![0].lockOverrideRoles = ['missing'];
+    expectValidationError(unknownRole, /unknown role/i);
+
+    const noEdit = schema2Fixture();
+    noEdit.sections![0].lockOverrideRoles = ['legal-person'];
+    expectValidationError(noEdit, /edit/i);
+  });
+
+  it('rejects review without a read path on the same section', () => {
+    const fixture = schema2Fixture();
+    fixture.acl = {
+      r: {label: 'R', sections: {finance: ['review']}},
+    };
+    expectValidationError(fixture, /read/i);
+  });
+
+  it('rejects more than 50 sections and more than 50 ACL roles', () => {
+    const sections = schema2Fixture();
+    sections.sections = Array.from({length: 51}, (_, index) => ({
+      key: `section-${index}`,
+      label: {en: `Section ${index}`},
+    }));
+    expectValidationError(sections, /at most 50 sections/i);
+
+    const acl = schema2Fixture();
+    acl.acl = Object.fromEntries(
+      Array.from({length: 51}, (_, index) => [
+        `role-${index}`,
+        {label: 'Role', sections: {finance: ['read']}},
+      ]),
+    );
+    expectValidationError(acl, /at most 50 acl roles/i);
+  });
+
+  it('requires initialRows cells to match the column count', () => {
+    const fixture = schema2Fixture();
+    fixture.blocks[0] = {
+      ...fixture.blocks[0]!,
+      table: {
+        columns: ['Cost centre', 'Amount', 'Owner'],
+        initialRows: [['Platform', '120000']],
+      },
+    };
+
+    const error = expectValidationError(fixture, /exactly 3 cells/i);
+    expect(error.path).toBe('$.blocks[0].table.initialRows[0]');
+  });
+
+  it('rejects an unsupported section key slug', () => {
+    const fixture = schema2Fixture();
+    fixture.sections![0].key = 'Finance';
+
+    expectValidationError(fixture, /\^\[a-z\]/i);
   });
 });
 
