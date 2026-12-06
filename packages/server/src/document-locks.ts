@@ -102,6 +102,20 @@ export function createDocumentLocks(
   return {withTransaction, withAgentLock};
 }
 
+/**
+ * Agent write entry point for the markdown/block paths. A thin named export
+ * over the `documentLocks` singleton so every mutating path in markdown.ts
+ * shares one cross-instance lock seam (and tests can mock this module
+ * without touching the pool).
+ */
+export function withAgentDocumentLock<T>(
+  documentId: string,
+  fn: () => Promise<T>,
+  options?: {timeoutMs?: number},
+): Promise<T> {
+  return documentLocks.withAgentLock(documentId, fn, options);
+}
+
 async function acquireAgentLock(
   client: PoolClient,
   documentId: string,

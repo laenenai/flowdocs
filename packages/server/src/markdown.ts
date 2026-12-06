@@ -19,16 +19,53 @@ import {
 import * as Y from 'yjs';
 
 import {getDevUser, type Actor} from './auth.js';
+import {pool} from './db-pool.js';
+import {withAgentDocumentLock} from './document-locks.js';
+import {stateVectorOf} from './document-state.js';
+import {readStoredState} from './document-store.js';
 import {bindHeadlessDocument, createHeadlessEditor} from './editor.js';
-import {withDocumentLock} from './locks.js';
 import type {TranslationSegment} from './translation-types.js';
-import {BlockNotFoundError, type BlockSummary} from './types.js';
+import {BlockNotFoundError, HttpError, type BlockSummary} from './types.js';
 
 type LiveContext = {
   editor: ReturnType<typeof createHeadlessEditor>;
   document: Y.Doc;
   transact: (fn: () => void) => Promise<void>;
 };
+
+/**
+ * Guards a destructive edit against a live room that is still catching up.
+ *
+ * `openDirectConnection` resolves once the room is loaded, but on a
+ * multi-instance deployment the latest persisted state may still be in
+ * flight (peer initial sync, or a snapshot another instance stored after
+ * this room loaded). The live room's state vector must therefore cover
+ * every client clock in the latest stored state; a write against a room
+ * that is missing persisted content would silently drop it. When the room
+ * cannot confirm a current base the caller disconnects it and the client
+ * retries.
+ */
+export async function assertDocumentBaseCurrent(input: {
+  documentId: string;
+  document: Y.Doc;
+}): Promise<void> {
+  const stored = await readStoredState(input.documentId, pool);
+  if (stored === null) {
+    // Nothing persisted yet: any live room is a current base.
+    return;
+  }
+  const live = Y.decodeStateVector(Y.encodeStateVector(input.document));
+  const persisted = Y.decodeStateVector(stateVectorOf(stored));
+  for (const [client, clock] of persisted) {
+    if ((live.get(client) ?? 0) < clock) {
+      throw new HttpError(
+        503,
+        'Document is syncing; retry',
+        'DocumentSyncPending',
+      );
+    }
+  }
+}
 
 async function withLiveDocument<T>(
   hocuspocus: Hocuspocus,
@@ -37,31 +74,38 @@ async function withLiveDocument<T>(
   actor: Actor = getDevUser(),
   skipHistory = false,
 ): Promise<T> {
-  const connection = await hocuspocus.openDirectConnection(documentId, {
-    skipHistory,
-    user: actor,
-  });
-  const document = connection.document;
-  if (!document) {
-    throw new Error(`Document not loaded: ${documentId}`);
-  }
-
-  const editor = createHeadlessEditor();
-  const bound = bindHeadlessDocument(editor, document, documentId);
-
-  try {
-    return await fn({
-      document,
-      editor,
-      transact: (write) =>
-        connection.transact(() => {
-          write();
-        }),
+  // The Postgres agent lock serializes this path against agent writes on
+  // every other instance; the old in-process chain could only serialize
+  // calls within one process. The lock is held while the direct connection
+  // is open so no other instance's write can interleave with this one.
+  return withAgentDocumentLock(documentId, async () => {
+    const connection = await hocuspocus.openDirectConnection(documentId, {
+      skipHistory,
+      user: actor,
     });
-  } finally {
-    bound.dispose();
-    await connection.disconnect({unloadImmediately: false});
-  }
+    const document = connection.document;
+    if (!document) {
+      throw new Error(`Document not loaded: ${documentId}`);
+    }
+
+    const editor = createHeadlessEditor();
+    const bound = bindHeadlessDocument(editor, document, documentId);
+
+    try {
+      await assertDocumentBaseCurrent({documentId, document});
+      return await fn({
+        document,
+        editor,
+        transact: (write) =>
+          connection.transact(() => {
+            write();
+          }),
+      });
+    } finally {
+      bound.dispose();
+      await connection.disconnect({unloadImmediately: false});
+    }
+  });
 }
 
 function $blockById(blockId: string): ElementNode {
@@ -125,10 +169,8 @@ export async function listBlocks(
   hocuspocus: Hocuspocus,
   documentId: string,
 ): Promise<BlockSummary[]> {
-  return withDocumentLock(documentId, () =>
-    withLiveDocument(hocuspocus, documentId, ({editor}) =>
-      editor.read('latest', () => $blockSummaries()),
-    ),
+  return withLiveDocument(hocuspocus, documentId, ({editor}) =>
+    editor.read('latest', () => $blockSummaries()),
   );
 }
 
@@ -136,22 +178,20 @@ export async function readDocumentSegments(
   hocuspocus: Hocuspocus,
   documentId: string,
 ): Promise<TranslationSegment[]> {
-  return withDocumentLock(documentId, () =>
-    withLiveDocument(hocuspocus, documentId, ({editor}) =>
-      editor.read('latest', () => {
-        const segments: TranslationSegment[] = [];
-        for (const node of $getRoot().getChildren()) {
-          const blockId = $getBlockId(node);
-          if (blockId) {
-            segments.push({
-              blockId,
-              markdown: $blockMarkdown(node),
-            });
-          }
+  return withLiveDocument(hocuspocus, documentId, ({editor}) =>
+    editor.read('latest', () => {
+      const segments: TranslationSegment[] = [];
+      for (const node of $getRoot().getChildren()) {
+        const blockId = $getBlockId(node);
+        if (blockId) {
+          segments.push({
+            blockId,
+            markdown: $blockMarkdown(node),
+          });
         }
-        return segments;
-      }),
-    ),
+      }
+      return segments;
+    }),
   );
 }
 
@@ -160,10 +200,8 @@ export async function readBlockMarkdown(
   documentId: string,
   blockId: string,
 ): Promise<string> {
-  return withDocumentLock(documentId, () =>
-    withLiveDocument(hocuspocus, documentId, ({editor}) =>
-      editor.read('latest', () => $blockMarkdown($blockById(blockId))),
-    ),
+  return withLiveDocument(hocuspocus, documentId, ({editor}) =>
+    editor.read('latest', () => $blockMarkdown($blockById(blockId))),
   );
 }
 
@@ -171,10 +209,8 @@ export async function exportDocumentMarkdown(
   hocuspocus: Hocuspocus,
   documentId: string,
 ): Promise<string> {
-  return withDocumentLock(documentId, () =>
-    withLiveDocument(hocuspocus, documentId, ({editor}) =>
-      editor.read('latest', () => $convertToMarkdownString()),
-    ),
+  return withLiveDocument(hocuspocus, documentId, ({editor}) =>
+    editor.read('latest', () => $convertToMarkdownString()),
   );
 }
 
@@ -184,21 +220,19 @@ export async function importDocumentMarkdown(
   markdown: string,
   actor: Actor = getDevUser(),
 ): Promise<void> {
-  await withDocumentLock(documentId, () =>
-    withLiveDocument(
-      hocuspocus,
-      documentId,
-      ({editor, transact}) =>
-        transact(() => {
-          editor.update(
-            () => {
-              $convertFromMarkdownString(markdown);
-            },
-            {discrete: true},
-          );
-        }),
-      actor,
-    ),
+  await withLiveDocument(
+    hocuspocus,
+    documentId,
+    ({editor, transact}) =>
+      transact(() => {
+        editor.update(
+          () => {
+            $convertFromMarkdownString(markdown);
+          },
+          {discrete: true},
+        );
+      }),
+    actor,
   );
 }
 
@@ -209,23 +243,21 @@ export async function replaceBlockMarkdown(
   markdown: string,
   actor: Actor = getDevUser(),
 ): Promise<string> {
-  return withDocumentLock(documentId, () =>
-    withLiveDocument(
-      hocuspocus,
-      documentId,
-      ({editor, transact}) =>
-        transact(() => {
-          editor.update(
-            () => {
-              const block = $blockById(blockId);
-              const nodes = $generateNodesFromMarkdownString(markdown);
-              $replaceBlockWithNodes(block, nodes);
-            },
-            {discrete: true},
-          );
-        }).then(() => blockId),
-      actor,
-    ),
+  return withLiveDocument(
+    hocuspocus,
+    documentId,
+    ({editor, transact}) =>
+      transact(() => {
+        editor.update(
+          () => {
+            const block = $blockById(blockId);
+            const nodes = $generateNodesFromMarkdownString(markdown);
+            $replaceBlockWithNodes(block, nodes);
+          },
+          {discrete: true},
+        );
+      }).then(() => blockId),
+    actor,
   );
 }
 
@@ -236,52 +268,50 @@ export async function insertBlocks(
   afterBlockId?: string,
   actor: Actor = getDevUser(),
 ): Promise<{inserted: number; blockIds: string[]}> {
-  return withDocumentLock(documentId, () =>
-    withLiveDocument(hocuspocus, documentId, async ({editor, transact}) => {
-      let startIndex = editor.read('latest', () => $getRoot().getChildrenSize());
-      let insertedCount = 0;
+  return withLiveDocument(hocuspocus, documentId, async ({editor, transact}) => {
+    let startIndex = editor.read('latest', () => $getRoot().getChildrenSize());
+    let insertedCount = 0;
 
-      await transact(() => {
-        editor.update(
-          () => {
-            const nodes = $generateNodesFromMarkdownString(markdown);
-            insertedCount = nodes.length;
-            if (nodes.length === 0) {
-              return;
-            }
+    await transact(() => {
+      editor.update(
+        () => {
+          const nodes = $generateNodesFromMarkdownString(markdown);
+          insertedCount = nodes.length;
+          if (nodes.length === 0) {
+            return;
+          }
 
-            if (afterBlockId) {
-              const anchor = $blockById(afterBlockId);
-              startIndex = anchor.getIndexWithinParent() + 1;
-              let previous: LexicalNode = anchor;
-              for (const node of nodes) {
-                previous.insertAfter(node);
-                previous = node;
-              }
-              return;
-            }
-
-            const root = $getRoot();
-            startIndex = root.getChildrenSize();
+          if (afterBlockId) {
+            const anchor = $blockById(afterBlockId);
+            startIndex = anchor.getIndexWithinParent() + 1;
+            let previous: LexicalNode = anchor;
             for (const node of nodes) {
-              root.append(node);
+              previous.insertAfter(node);
+              previous = node;
             }
-          },
-          {discrete: true},
-        );
-      });
+            return;
+          }
 
-      const blockIds = editor.read('latest', () => {
-        return $getRoot()
-          .getChildren()
-          .slice(startIndex, startIndex + insertedCount)
-          .map((node) => $getBlockId(node))
-          .filter((id): id is string => Boolean(id));
-      });
+          const root = $getRoot();
+          startIndex = root.getChildrenSize();
+          for (const node of nodes) {
+            root.append(node);
+          }
+        },
+        {discrete: true},
+      );
+    });
 
-      return {inserted: blockIds.length, blockIds};
-    }, actor),
-  );
+    const blockIds = editor.read('latest', () => {
+      return $getRoot()
+        .getChildren()
+        .slice(startIndex, startIndex + insertedCount)
+        .map((node) => $getBlockId(node))
+        .filter((id): id is string => Boolean(id));
+    });
+
+    return {inserted: blockIds.length, blockIds};
+  }, actor);
 }
 
 export async function deleteBlock(
@@ -290,25 +320,23 @@ export async function deleteBlock(
   blockId: string,
   actor: Actor = getDevUser(),
 ): Promise<void> {
-  await withDocumentLock(documentId, () =>
-    withLiveDocument(
-      hocuspocus,
-      documentId,
-      ({editor, transact}) =>
-        transact(() => {
-          editor.update(
-            () => {
-              const block = $blockById(blockId);
-              block.remove();
-              if ($getRoot().getChildrenSize() === 0) {
-                $getRoot().append($createParagraphNode());
-              }
-            },
-            {discrete: true},
-          );
-        }),
-      actor,
-    ),
+  await withLiveDocument(
+    hocuspocus,
+    documentId,
+    ({editor, transact}) =>
+      transact(() => {
+        editor.update(
+          () => {
+            const block = $blockById(blockId);
+            block.remove();
+            if ($getRoot().getChildrenSize() === 0) {
+              $getRoot().append($createParagraphNode());
+            }
+          },
+          {discrete: true},
+        );
+      }),
+    actor,
   );
 }
 
@@ -318,33 +346,31 @@ export async function restoreDocumentFromJSON(
   json: SerializedEditorState,
   actor: Actor = getDevUser(),
 ): Promise<Uint8Array> {
-  return withDocumentLock(documentId, () =>
-    withLiveDocument(
-      hocuspocus,
-      documentId,
-      async ({document, editor, transact}) => {
-        await transact(() => {
-          editor.update(
-            () => {
-              const root = $getRoot();
-              root.clear();
-              for (const child of json.root.children) {
-                root.append($parseSerializedNode(child));
-              }
-              if (root.getChildrenSize() === 0) {
-                root.append($createParagraphNode());
-              }
-            },
-            {discrete: true},
-          );
-        });
-        // Capture the live state (not the archived bytes): a restore adds
-        // Yjs history/clocks even when the visible content is identical.
-        return Y.encodeStateAsUpdate(document);
-      },
-      actor,
-      true,
-    ),
+  return withLiveDocument(
+    hocuspocus,
+    documentId,
+    async ({document, editor, transact}) => {
+      await transact(() => {
+        editor.update(
+          () => {
+            const root = $getRoot();
+            root.clear();
+            for (const child of json.root.children) {
+              root.append($parseSerializedNode(child));
+            }
+            if (root.getChildrenSize() === 0) {
+              root.append($createParagraphNode());
+            }
+          },
+          {discrete: true},
+        );
+      });
+      // Capture the live state (not the archived bytes): a restore adds
+      // Yjs history/clocks even when the visible content is identical.
+      return Y.encodeStateAsUpdate(document);
+    },
+    actor,
+    true,
   );
 }
 
