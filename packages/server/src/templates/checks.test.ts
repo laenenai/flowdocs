@@ -21,6 +21,8 @@ function blockInstance(
     required: true,
     label: {en: positionKey},
     instructions: null,
+    sectionKey: null,
+    readonly: false,
     ...overrides,
   };
 }

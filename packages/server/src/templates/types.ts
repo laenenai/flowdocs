@@ -62,8 +62,17 @@ export type TemplateApproval = {
   role: 'reviewer';
 };
 
-/** A section capability a template can grant to a named role. */
+/**
+ * A capability as a template manifest declares it. `edit` is the manifest
+ * spelling of the internal `write` capability.
+ */
 export type TemplateCapability = 'read' | 'comment' | 'edit' | 'review';
+
+/**
+ * A capability after validation normalizes the declared set: implied
+ * capabilities are added and manifest `edit` becomes `write`.
+ */
+export type TemplateGrantCapability = 'read' | 'comment' | 'write' | 'review';
 
 /** One ordered document section in a schema-2 manifest. */
 export type TemplateSection = {
@@ -74,10 +83,10 @@ export type TemplateSection = {
   lockOverrideRoles?: string[];
 };
 
-/** One named role in a schema-2 manifest and the capabilities per section. */
+/** One named role in a schema-2 manifest and the normalized capabilities. */
 export type TemplateAclRole = {
   label: LocalizedText;
-  sections: Record<string, TemplateCapability[]>;
+  sections: Record<string, TemplateGrantCapability[]>;
 };
 
 /** A pinned reference to a versioned workflow definition. */

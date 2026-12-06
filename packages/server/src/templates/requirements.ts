@@ -119,6 +119,10 @@ function toInstance(row: BlockRow): TemplateBlockInstance {
     required: row.required,
     label: row.label as LocalizedText,
     instructions: (row.instructions as LocalizedText | null) ?? null,
+    // The registry columns land with schema-2 instantiation; until then every
+    // readable document is a flat schema-1 instance.
+    sectionKey: null,
+    readonly: false,
   };
 }
 

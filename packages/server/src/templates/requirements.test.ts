@@ -189,6 +189,8 @@ function blockInstances(manifest: TemplateManifest): TemplateBlockInstance[] {
     required: block.required,
     label: block.label,
     instructions: block.instructions ?? null,
+    sectionKey: block.section ?? null,
+    readonly: block.readonly ?? false,
   }));
 }
 

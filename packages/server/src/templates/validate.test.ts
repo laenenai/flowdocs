@@ -6,7 +6,12 @@ import {
   templateManifestHash,
 } from './validate.js';
 import {TemplateValidationError} from './types.js';
-import type {TemplateBlock, TemplateManifest} from './types.js';
+import type {
+  TemplateBlock,
+  TemplateCapability,
+  TemplateGrantCapability,
+  TemplateManifest,
+} from './types.js';
 
 type ManifestInput = Omit<TemplateManifest, 'defaultLocale'> & {
   defaultLocale?: string;
@@ -98,7 +103,22 @@ function block(): TemplateBlock {
   };
 }
 
-function schema2Fixture(): TemplateManifest {
+/**
+ * The fixture is raw manifest input: ACL capabilities here use the declared
+ * vocabulary (`edit`), not the normalized grant vocabulary (`write`).
+ */
+type Schema2Fixture = Omit<TemplateManifest, 'schema' | 'acl'> & {
+  schema: 2;
+  acl?: Record<
+    string,
+    {
+      label: TemplateManifest['label'];
+      sections: Record<string, TemplateCapability | TemplateCapability[]>;
+    }
+  >;
+};
+
+function schema2Fixture(): Schema2Fixture {
   return {
     schema: 2,
     id: 'controlled-policy',
@@ -585,7 +605,9 @@ describe('parseTemplateManifest schema 2', () => {
     expect(manifest.schema).toBe(2);
     expect(manifest.sections?.map((s) => s.key)).toEqual(['finance', 'legal']);
     expect(manifest.acl?.['finance-reviewer'].sections.finance).toEqual([
-      'edit',
+      'read',
+      'comment',
+      'write',
       'review',
     ]);
     expect(manifest.workflow).toEqual({
@@ -696,7 +718,7 @@ describe('parseTemplateManifest schema 2', () => {
     expect(error.path).toBe('$.blocks[0].section');
   });
 
-  it('accepts a single capability string as a one-element list', () => {
+  it('accepts a single capability string and resolves its implications', () => {
     const parsed = parseTemplateManifest({
       ...schema2Fixture(),
       acl: {
@@ -704,8 +726,34 @@ describe('parseTemplateManifest schema 2', () => {
       },
     });
 
-    expect(parsed.acl?.['finance-reviewer'].sections.finance).toEqual(['edit']);
+    expect(parsed.acl?.['finance-reviewer'].sections.finance).toEqual([
+      'read',
+      'comment',
+      'write',
+    ]);
   });
+
+  const implicationCases: Array<
+    [TemplateCapability, TemplateGrantCapability[]]
+  > = [
+    ['review', ['read', 'comment', 'review']],
+    ['edit', ['read', 'comment', 'write']],
+    ['comment', ['read', 'comment']],
+  ];
+
+  it.each(implicationCases)(
+    'normalizes %s to its implied capabilities',
+    (declared, expected) => {
+      const fixture = schema2Fixture();
+      fixture.sections![0].lockOverrideRoles = [];
+      fixture.acl = {
+        r: {label: 'R', sections: {finance: [declared]}},
+      };
+
+      const parsed = parseTemplateManifest(fixture);
+      expect(parsed.acl?.r.sections.finance).toEqual(expected);
+    },
+  );
 
   it('rejects an unknown lock override role and a role without edit', () => {
     const unknownRole = schema2Fixture();
@@ -715,14 +763,6 @@ describe('parseTemplateManifest schema 2', () => {
     const noEdit = schema2Fixture();
     noEdit.sections![0].lockOverrideRoles = ['legal-person'];
     expectValidationError(noEdit, /edit/i);
-  });
-
-  it('rejects review without a read path on the same section', () => {
-    const fixture = schema2Fixture();
-    fixture.acl = {
-      r: {label: 'R', sections: {finance: ['review']}},
-    };
-    expectValidationError(fixture, /read/i);
   });
 
   it('rejects more than 50 sections and more than 50 ACL roles', () => {

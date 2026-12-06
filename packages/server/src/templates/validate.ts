@@ -10,6 +10,7 @@ import type {
   TemplateBlockType,
   TemplateCapability,
   TemplateCheck,
+  TemplateGrantCapability,
   TemplateManifest,
   TemplateSection,
   TemplateWorkflowRef,
@@ -116,6 +117,27 @@ const CAPABILITIES: ReadonlySet<string> = new Set([
   'edit',
   'review',
 ]);
+
+/**
+ * What each declared capability grants. The manifest spells the write
+ * capability `edit`; validation stores the internal `write` name. Output order
+ * is fixed so the canonical JSON and manifest hash are deterministic.
+ */
+const IMPLIED_CAPABILITIES: Readonly<
+  Record<TemplateCapability, readonly TemplateGrantCapability[]>
+> = {
+  read: ['read'],
+  comment: ['read', 'comment'],
+  edit: ['read', 'comment', 'write'],
+  review: ['read', 'comment', 'review'],
+};
+
+const GRANT_ORDER: readonly TemplateGrantCapability[] = [
+  'read',
+  'comment',
+  'write',
+  'review',
+];
 
 /**
  * The base `owner` role can always edit and unlock every section. The lint
@@ -708,7 +730,7 @@ function parseSections(value: unknown): TemplateSection[] {
 function parseCapabilities(
   value: unknown,
   path: string,
-): TemplateCapability[] {
+): TemplateGrantCapability[] {
   const list = typeof value === 'string' ? [value] : value;
   if (!Array.isArray(list) || list.length === 0) {
     fail(
@@ -717,23 +739,30 @@ function parseCapabilities(
     );
   }
 
-  const capabilities: TemplateCapability[] = [];
-  const seen = new Set<string>();
+  const declared = new Set<TemplateCapability>();
   list.forEach((capability, index) => {
-    const capabilityPath = typeof value === 'string' ? path : indexPath(path, index);
+    const capabilityPath =
+      typeof value === 'string' ? path : indexPath(path, index);
     if (typeof capability !== 'string' || !CAPABILITIES.has(capability)) {
       fail(
         capabilityPath,
         `unsupported capability "${String(capability)}"; expected read, comment, edit, or review`,
       );
     }
-    if (seen.has(capability)) {
+    if (declared.has(capability as TemplateCapability)) {
       fail(capabilityPath, `duplicate capability "${capability}"`);
     }
-    seen.add(capability);
-    capabilities.push(capability as TemplateCapability);
+    declared.add(capability as TemplateCapability);
   });
-  return capabilities;
+
+  // Normalize implications and the manifest `edit` → internal `write` mapping.
+  const granted = new Set<TemplateGrantCapability>();
+  for (const capability of declared) {
+    for (const implied of IMPLIED_CAPABILITIES[capability]) {
+      granted.add(implied);
+    }
+  }
+  return GRANT_ORDER.filter((capability) => granted.has(capability));
 }
 
 function parseAcl(value: unknown): Record<string, TemplateAclRole> {
@@ -772,7 +801,7 @@ function parseAcl(value: unknown): Record<string, TemplateAclRole> {
       fail(sectionsPath, 'acl role must map at least 1 section');
     }
 
-    const sections: Record<string, TemplateCapability[]> = {};
+    const sections: Record<string, TemplateGrantCapability[]> = {};
     for (const sectionKey of sectionKeys) {
       const sectionPath = childPath(sectionsPath, sectionKey);
       const key = readKey(sectionKey, sectionPath, 'ACL section key');
@@ -931,7 +960,7 @@ function lintPolicy(manifest: TemplateManifest): void {
 
   for (const roleId of aclRoleIds) {
     const role = acl[roleId]!;
-    for (const [sectionKey, capabilities] of Object.entries(role.sections)) {
+    for (const sectionKey of Object.keys(role.sections)) {
       const path = childPath(
         childPath(childPath('$.acl', roleId), 'sections'),
         sectionKey,
@@ -942,20 +971,8 @@ function lintPolicy(manifest: TemplateManifest): void {
           `role "${roleId}" references unknown section "${sectionKey}"`,
         );
       }
-      if (
-        capabilities.includes('review') &&
-        !capabilities.some(
-          (capability) =>
-            capability === 'read' ||
-            capability === 'comment' ||
-            capability === 'edit',
-        )
-      ) {
-        fail(
-          path,
-          `role "${roleId}" grants review on section "${sectionKey}" without read`,
-        );
-      }
+      // `review`/`edit`/`comment` already imply `read` after normalization, so
+      // there is no separate review-without-read case to reject.
     }
   }
 
@@ -972,7 +989,7 @@ function lintPolicy(manifest: TemplateManifest): void {
           `section "${section.key}" references unknown role "${roleId}"`,
         );
       }
-      if (!(role.sections[section.key] ?? []).includes('edit')) {
+      if (!(role.sections[section.key] ?? []).includes('write')) {
         fail(
           path,
           `role "${roleId}" cannot unlock section "${section.key}" without edit`,
@@ -983,7 +1000,7 @@ function lintPolicy(manifest: TemplateManifest): void {
 
   sections.forEach((section, sectionIndex) => {
     const hasNamedEditor = aclRoleIds.some((roleId) =>
-      (acl[roleId]!.sections[section.key] ?? []).includes('edit'),
+      (acl[roleId]!.sections[section.key] ?? []).includes('write'),
     );
     if (!hasNamedEditor && !BASE_OWNER_CAN_EDIT) {
       fail(
@@ -1009,7 +1026,7 @@ function lintPolicy(manifest: TemplateManifest): void {
     if (section !== undefined) {
       const hasNamedOverride = (section.lockOverrideRoles ?? []).length > 0;
       const hasNamedEditor = aclRoleIds.some((roleId) =>
-        (acl[roleId]!.sections[section.key] ?? []).includes('edit'),
+        (acl[roleId]!.sections[section.key] ?? []).includes('write'),
       );
       if (!hasNamedOverride && !hasNamedEditor && !BASE_OWNER_CAN_EDIT) {
         fail(
