@@ -1,5 +1,9 @@
 import {Database} from '@hocuspocus/extension-database';
-import {Server, type Hocuspocus} from '@hocuspocus/server';
+import {
+  Server,
+  type Hocuspocus,
+  type ServerConfiguration,
+} from '@hocuspocus/server';
 
 import {
   authenticateConnection,
@@ -7,9 +11,16 @@ import {
   type Actor,
   type DocumentRole,
 } from './auth.js';
-import {getDocumentLocation, getDocumentState, updateDocumentState} from './db.js';
+import {getDocumentLocation, getDocumentState} from './db.js';
+import {storeDocumentRevision} from './document-persistence.js';
 import {env} from './env.js';
 import type {HistoryRecorder} from './history.js';
+import {getInstanceState} from './instance.js';
+import {
+  buildRedisConfig,
+  createRedisExtension,
+  shouldRecordHistory,
+} from './redis-extension.js';
 import {inScope} from './scope.js';
 import type {DocumentLocation} from './types.js';
 
@@ -66,11 +77,20 @@ export async function authorizeCollaborationConnection(
   return {user: claims.actor, role: claims.role};
 }
 
-export async function startCollaborationServer(
+/**
+ * Builds the Hocuspocus server configuration: the multi-instance wiring of
+ * Redis fan-out, Postgres persistence, and history. Exported so tests can
+ * verify the wiring — the instance name, the extension order, and the
+ * origin filter — without opening a socket.
+ */
+export function buildCollaborationServerConfiguration(
   history: HistoryRecorder,
-): Promise<CollaborationServer> {
-  const server = new Server({
+): Partial<ServerConfiguration> {
+  return {
     port: env.COLLAB_PORT,
+    // The instance id names the server and the Redis extension identifier,
+    // so a fan-out message is never mistaken for the instance's own edit.
+    name: getInstanceState().id,
     quiet: true,
     debounce: 1000,
     maxDebounce: 5000,
@@ -82,16 +102,37 @@ export async function startCollaborationServer(
       );
     },
     async onChange(payload) {
+      // A redis-origin update was applied from a peer instance's publish.
+      // The originating instance records the history entry; recording it
+      // again here would duplicate the version row.
+      if (!shouldRecordHistory(payload.transactionOrigin)) return;
       history.record(payload);
     },
     extensions: [
+      // Before the Database extension: the Redis hook chain must wrap the
+      // store, publishing local edits to every other instance. Its Redis
+      // Redlock is disabled (lockTimeout: 0) — Postgres decides what stores.
+      createRedisExtension(buildRedisConfig(env)),
       new Database({
         fetch: ({documentName}) => getDocumentState(documentName),
+        // The debounced store delegates to the transactional revision
+        // store: it takes the Postgres document lock, skips a stale state,
+        // and merges a concurrent remote edit instead of overwriting it.
         store: ({documentName, state}) =>
-          updateDocumentState(documentName, state),
+          storeDocumentRevision({
+            documentId: documentName,
+            state,
+            instanceId: getInstanceState().id,
+          }).then(() => undefined),
       }),
     ],
-  });
+  };
+}
+
+export async function startCollaborationServer(
+  history: HistoryRecorder,
+): Promise<CollaborationServer> {
+  const server = new Server(buildCollaborationServerConfiguration(history));
 
   const hocuspocus = await server.listen(env.COLLAB_PORT);
   return {server, hocuspocus};

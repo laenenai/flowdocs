@@ -211,6 +211,28 @@ const SHUTDOWN_TIMEOUT_MS = readInt('SHUTDOWN_TIMEOUT_MS', 80000);
 // max_connections divided by the expected instance count.
 const DB_POOL_MAX = readInt('DB_POOL_MAX', 20);
 
+// Redis is the cross-instance transport for live collaboration — never the
+// source of truth. Postgres keeps that role, including write coordination.
+const REDIS_URL = process.env.REDIS_URL?.trim() ?? '';
+const REDIS_SENTINELS = process.env.REDIS_SENTINELS?.trim() ?? '';
+const REDIS_NAME = process.env.REDIS_NAME?.trim() ?? '';
+const REDIS_PREFIX = process.env.REDIS_PREFIX?.trim() || 'hocuspocus';
+const REDIS_TLS_CA_FILE = process.env.REDIS_TLS_CA_FILE?.trim() ?? '';
+const REDIS_TLS_CERT_FILE = process.env.REDIS_TLS_CERT_FILE?.trim() ?? '';
+const REDIS_TLS_KEY_FILE = process.env.REDIS_TLS_KEY_FILE?.trim() ?? '';
+// How long afterLoadDocument waits for a peer instance to send its state when
+// the document is already open elsewhere. A lone load is never delayed.
+const REDIS_AWAIT_INITIAL_SYNC_MS = readInt('REDIS_AWAIT_INITIAL_SYNC_MS', 2000);
+
+if (REDIS_SENTINELS !== '' && REDIS_NAME === '') {
+  throw new Error('REDIS_NAME is required when REDIS_SENTINELS is set');
+}
+if (NODE_ENV === 'production' && REDIS_URL === '' && REDIS_SENTINELS === '') {
+  throw new Error(
+    'REDIS_URL or REDIS_SENTINELS is required when NODE_ENV=production',
+  );
+}
+
 export const env = {
   NODE_ENV,
   DATABASE_URL:
@@ -224,6 +246,14 @@ export const env = {
   DRAIN_DELAY_MS,
   SHUTDOWN_TIMEOUT_MS,
   DB_POOL_MAX,
+  REDIS_URL: REDIS_URL || 'redis://localhost:6379',
+  REDIS_SENTINELS,
+  REDIS_NAME,
+  REDIS_PREFIX,
+  REDIS_AWAIT_INITIAL_SYNC_MS,
+  REDIS_TLS_CA_FILE,
+  REDIS_TLS_CERT_FILE,
+  REDIS_TLS_KEY_FILE,
   CORS_ORIGIN: process.env.CORS_ORIGIN ?? 'http://localhost:5173',
   TRANSLATION_PROVIDER: process.env.TRANSLATION_PROVIDER ?? '',
   TRANSLATION_API_URL: process.env.TRANSLATION_API_URL ?? '',
