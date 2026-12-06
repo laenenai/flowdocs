@@ -61,16 +61,18 @@ describeDb('migration runner', () => {
         '0004_flowdoc_transfers.sql',
         '0005_flowdoc_concurrency.sql',
         '0006_flowdoc_audit_created_idx.sql',
+        '0007_templates.sql',
+        '0008_document_workflow.sql',
       ]);
 
       const status = await getMigrationStatus(options(harness));
       expect(status.pending).toEqual([]);
       expect(status.drifted).toEqual([]);
-      expect(status.applied).toHaveLength(6);
+      expect(status.applied).toHaveLength(8);
 
       const second = await runMigrations(options(harness));
       expect(second.applied).toEqual([]);
-      expect(second.alreadyApplied).toHaveLength(6);
+      expect(second.alreadyApplied).toHaveLength(8);
     } finally {
       await dropSchema(harness);
     }
@@ -111,9 +113,11 @@ describeDb('migration runner', () => {
         '0004_flowdoc_transfers.sql',
         '0005_flowdoc_concurrency.sql',
         '0006_flowdoc_audit_created_idx.sql',
+        '0007_templates.sql',
+        '0008_document_workflow.sql',
       ]);
       const status = await getMigrationStatus(options(harness));
-      expect(status.applied).toHaveLength(6);
+      expect(status.applied).toHaveLength(8);
     } finally {
       await dropSchema(harness);
     }
@@ -171,6 +175,8 @@ describeDb('migration runner', () => {
       await runMigrations(options(harness));
       const result = await rollbackMigration(2, options(harness));
       expect(result.reverted).toEqual([
+        '0008_document_workflow.sql',
+        '0007_templates.sql',
         '0006_flowdoc_audit_created_idx.sql',
         '0005_flowdoc_concurrency.sql',
         '0004_flowdoc_transfers.sql',
@@ -184,7 +190,37 @@ describeDb('migration runner', () => {
         '0004_flowdoc_transfers.sql',
         '0005_flowdoc_concurrency.sql',
         '0006_flowdoc_audit_created_idx.sql',
+        '0007_templates.sql',
+        '0008_document_workflow.sql',
       ]);
+    } finally {
+      await dropSchema(harness);
+    }
+  });
+
+  it('creates the template and workflow tables', async () => {
+    const harness = await createSchema();
+    try {
+      await runMigrations(options(harness));
+      const tables = await harness.client.query(
+        `SELECT table_name FROM information_schema.tables
+          WHERE table_schema = $1 ORDER BY table_name`,
+        [harness.schema],
+      );
+      expect(tables.rows.map((r) => r.table_name)).toEqual(
+        expect.arrayContaining([
+          'templates', 'document_blocks', 'document_block_signoffs',
+          'document_status_events',
+        ]),
+      );
+      const cols = await harness.client.query(
+        `SELECT column_name FROM information_schema.columns
+          WHERE table_schema = $1 AND table_name = 'comment_threads'`,
+        [harness.schema],
+      );
+      expect(cols.rows.map((r) => r.column_name)).toEqual(
+        expect.arrayContaining(['block_id', 'blocking']),
+      );
     } finally {
       await dropSchema(harness);
     }
