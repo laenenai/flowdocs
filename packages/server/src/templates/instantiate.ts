@@ -37,6 +37,8 @@ type PendingBlock = {
   block: TemplateBlock;
   blockId: string;
   ordinal: number;
+  /** The block's index in `manifest.blocks`, preserved across traversal. */
+  manifestIndex: number;
 };
 
 function resolveLocale(manifest: TemplateManifest, locale?: string): string {
@@ -191,12 +193,18 @@ export function buildTemplateState(
           block: TemplateBlock,
           parent: ElementNode,
           ordinal: number,
+          manifestIndex: number,
         ) => {
           const blockId = newBlockId(usedIds);
           const node = buildBlockNode(block, resolvedLocale, defaultLocale);
           $setState(node, blockIdState, blockId);
           parent.append(node);
-          pending.set(node.getKey(), {block, blockId, ordinal});
+          pending.set(node.getKey(), {
+            block,
+            blockId,
+            ordinal,
+            manifestIndex,
+          });
         };
 
         if (manifest.schema === 2) {
@@ -227,7 +235,7 @@ export function buildTemplateState(
             });
           });
 
-          for (const block of manifest.blocks) {
+          for (const [manifestIndex, block] of manifest.blocks.entries()) {
             const sectionKey = block.section;
             const parent =
               sectionKey === undefined
@@ -240,32 +248,45 @@ export function buildTemplateState(
             }
             const ordinal = sectionOrdinals.get(sectionKey) ?? 0;
             sectionOrdinals.set(sectionKey, ordinal + 1);
-            seedBlock(block, parent, ordinal);
+            seedBlock(block, parent, ordinal, manifestIndex);
           }
         } else {
           manifest.blocks.forEach((block, ordinal) => {
-            seedBlock(block, root, ordinal);
+            seedBlock(block, root, ordinal, ordinal);
           });
         }
 
         // Read the seeded membership back from the live tree so the returned
-        // instances and the document can never disagree about a section.
+        // instances and the document can never disagree about a section. The
+        // rows are then restored to manifest order, which can interleave
+        // sections even though the document groups blocks by section.
+        const rows: Array<{
+          manifestIndex: number;
+          block: TemplateBlockInstance;
+        }> = [];
         for (const {sectionKey, node} of $walkDocumentBlocks()) {
           const entry = pending.get(node.getKey());
           if (entry === undefined) {
             continue;
           }
-          blocks.push({
-            blockId: entry.blockId,
-            positionKey: entry.block.key,
-            blockType: entry.block.type,
-            ordinal: entry.ordinal,
-            required: entry.block.required,
-            label: entry.block.label,
-            instructions: entry.block.instructions ?? null,
-            sectionKey,
-            readonly: entry.block.readonly ?? false,
+          rows.push({
+            manifestIndex: entry.manifestIndex,
+            block: {
+              blockId: entry.blockId,
+              positionKey: entry.block.key,
+              blockType: entry.block.type,
+              ordinal: entry.ordinal,
+              required: entry.block.required,
+              label: entry.block.label,
+              instructions: entry.block.instructions ?? null,
+              sectionKey,
+              readonly: entry.block.readonly ?? false,
+            },
           });
+        }
+        rows.sort((a, b) => a.manifestIndex - b.manifestIndex);
+        for (const {block} of rows) {
+          blocks.push(block);
         }
       },
       {discrete: true},

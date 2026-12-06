@@ -328,4 +328,56 @@ describe('buildTemplateState', () => {
     expect(new Set(seededIds).size).toBe(seededIds.length);
     expect(rootNodes.every((node) => node.$?.blockId === undefined)).toBe(true);
   });
+
+  it('returns schema-2 rows in manifest order when sections interleave', () => {
+    const value: TemplateManifest = {
+      ...schema2Fixture(),
+      blocks: [
+        {
+          key: 'finance-a',
+          section: 'finance',
+          type: 'paragraph',
+          required: true,
+          label: {en: 'Finance A'},
+          initialText: {en: 'A'},
+        },
+        {
+          key: 'legal-b',
+          section: 'legal',
+          type: 'paragraph',
+          required: true,
+          label: {en: 'Legal B'},
+          initialText: {en: 'B'},
+        },
+        {
+          key: 'finance-c',
+          section: 'finance',
+          type: 'paragraph',
+          required: false,
+          label: {en: 'Finance C'},
+          initialText: {en: 'C'},
+        },
+      ],
+    };
+
+    const {state, blocks} = buildTemplateState(value);
+
+    expect(blocks.map((block) => block.positionKey)).toEqual([
+      'finance-a',
+      'legal-b',
+      'finance-c',
+    ]);
+    expect(blocks.map((block) => block.ordinal)).toEqual([0, 0, 1]);
+    expect(blocks.map((block) => block.sectionKey)).toEqual([
+      'finance',
+      'legal',
+      'finance',
+    ]);
+
+    // The document itself still groups children by section and preserves the
+    // manifest order within each section.
+    const rootNodes = children(state);
+    expect(rootNodes[0]?.children?.map(textOf)).toEqual(['A', 'C']);
+    expect(rootNodes[1]?.children?.map(textOf)).toEqual(['B']);
+  });
 });
