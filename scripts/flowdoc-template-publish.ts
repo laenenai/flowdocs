@@ -1,38 +1,60 @@
 /**
- * Publish an immutable FlowDoc template version.
+ * Publish an immutable FlowDoc template version, or validate one without
+ * touching the database.
  *
  * Usage:
- *   npm run templates:publish -- templates/policy.json --scope bucket --bucket acme
+ *   npm run templates:publish -- templates/policy.yaml --scope bucket --bucket acme
  *   npm run templates:publish -- templates/policy.json --scope deployment
+ *   npm run templates:validate -- templates/vendor-policy/1.0.0.yaml
+ *   npm run templates:publish -- templates/policy.yaml --dry-run
  *
- * The manifest is validated before the database is touched. Connection details
- * come from DATABASE_URL (and the package .env files); secrets are never read
- * from argv.
+ * `--validate` and `--dry-run` load, validate, and print the canonical manifest
+ * and hash, then exit 0. They never import the database modules. Published
+ * connection details come from DATABASE_URL (and the package .env files);
+ * secrets are never read from argv.
  */
 import {readFile} from 'node:fs/promises';
 
 import {validateBucketName} from '../packages/server/src/scope.js';
+import {loadTemplateSource} from '../packages/server/src/templates/authoring.js';
 import type {TemplateScope} from '../packages/server/src/templates/types.js';
-import {parseTemplateManifest} from '../packages/server/src/templates/validate.js';
+import type {TemplateManifest} from '../packages/server/src/templates/types.js';
+import {
+  canonicalJson,
+  parseTemplateManifest,
+  templateManifestHash,
+} from '../packages/server/src/templates/validate.js';
 
 type PublishArgs = {
   file: string;
-  scope: TemplateScope;
+  scope: TemplateScope | null;
   bucket: string | null;
   createdBy: string | null;
+  validate: boolean;
+  dryRun: boolean;
 };
 
 const USAGE =
-  'Usage: templates:publish -- <manifest.json> --scope bucket --bucket <name> [--created-by <id>] | --scope deployment [--created-by <id>]';
+  'Usage: templates:publish -- <manifest.yaml|manifest.yml|manifest.json> --scope bucket --bucket <name> [--created-by <id>] | --scope deployment [--created-by <id>] | --validate | --dry-run';
 
 function readArgs(argv: readonly string[]): PublishArgs {
   let file: string | null = null;
   let scope: TemplateScope | null = null;
   let bucket: string | null = null;
   let createdBy: string | null = null;
+  let validate = false;
+  let dryRun = false;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
+    if (arg === '--validate') {
+      validate = true;
+      continue;
+    }
+    if (arg === '--dry-run') {
+      dryRun = true;
+      continue;
+    }
     if (!arg.startsWith('--')) {
       if (file !== null) {
         throw new Error(`Unexpected argument "${arg}". ${USAGE}`);
@@ -68,8 +90,10 @@ function readArgs(argv: readonly string[]): PublishArgs {
   if (file === null) {
     throw new Error(`Missing manifest file. ${USAGE}`);
   }
-  if (scope === null) {
-    throw new Error(`Missing --scope. ${USAGE}`);
+
+  const checkOnly = validate || dryRun;
+  if (!checkOnly && scope === null) {
+    throw new Error(`Missing --scope (or use --validate/--dry-run). ${USAGE}`);
   }
   if (scope === 'bucket' && bucket === null) {
     throw new Error(`--scope bucket requires --bucket. ${USAGE}`);
@@ -78,13 +102,35 @@ function readArgs(argv: readonly string[]): PublishArgs {
     throw new Error(`--scope deployment must not set --bucket. ${USAGE}`);
   }
 
-  return {file, scope, bucket, createdBy};
+  return {file, scope, bucket, createdBy, validate, dryRun};
+}
+
+/** Stable, human-readable output for validate and dry-run. */
+function printManifest(manifest: TemplateManifest): void {
+  console.log(
+    `template ${manifest.id}@${manifest.version} schema ${manifest.schema}`,
+  );
+  console.log(`manifest hash: ${templateManifestHash(manifest)}`);
+  console.log(canonicalJson(manifest));
 }
 
 async function main(): Promise<void> {
   const args = readArgs(process.argv.slice(2));
-  const raw = JSON.parse(await readFile(args.file, 'utf8')) as unknown;
-  const manifest = parseTemplateManifest(raw);
+  const source = await readFile(args.file, 'utf8');
+  const manifest = parseTemplateManifest(
+    loadTemplateSource(source, args.file),
+  );
+
+  if (args.validate || args.dryRun) {
+    printManifest(manifest);
+    return;
+  }
+
+  // `args.scope` is non-null whenever the CLI reaches the publish path;
+  // readArgs enforces it. The database modules are imported lazily so the
+  // validate and dry-run paths never open a connection or require
+  // DATABASE_URL.
+  const scope = args.scope as TemplateScope;
 
   let pool: {end: () => Promise<void>} | null = null;
   try {
@@ -96,7 +142,7 @@ async function main(): Promise<void> {
 
     const record = await dbModule.publishTemplate({
       manifest,
-      scope: args.scope,
+      scope,
       bucket: args.bucket,
       createdBy: args.createdBy,
     });

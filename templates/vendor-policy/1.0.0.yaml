@@ -1,0 +1,114 @@
+# Vendor policy template, schema 2.
+#
+# YAML is the authoring format; the publish CLI validates it and stores the
+# canonical JSON. Keep `version` quoted so YAML reads it as a string.
+schema: 2
+id: vendor-policy
+version: "1.0.0"
+defaultLocale: en
+label:
+  en: Vendor policy
+instructions:
+  en: Complete every required section before submitting.
+workflow:
+  id: flowdoc/single-review
+  version: 1
+sections:
+  - key: finance
+    label:
+      en: Finance
+    instructions:
+      en: Budget, assumptions, and financial risks.
+    lockOverrideRoles:
+      - finance-reviewer
+  - key: legal
+    label:
+      en: Legal
+    instructions:
+      en: Jurisdiction, obligations, and approvals.
+acl:
+  finance-reviewer:
+    label:
+      en: Finance reviewer
+    sections:
+      finance:
+        - edit
+        - review
+  legal-person:
+    label:
+      en: Legal counsel
+    sections:
+      finance:
+        - read
+      legal:
+        - edit
+        - review
+blocks:
+  - key: budget
+    section: finance
+    type: table
+    required: true
+    readonly: true
+    label:
+      en: Budget
+    instructions:
+      en: One row per cost centre.
+    table:
+      columns:
+        - Cost centre
+        - Amount
+        - Owner
+      initialRows:
+        - - Platform
+          - "120000"
+          - Finance
+        - - Security
+          - "80000"
+          - CISO
+        - - Legal
+          - "40000"
+          - Counsel
+  - key: assumptions
+    section: finance
+    type: paragraph
+    required: false
+    label:
+      en: Assumptions
+    instructions:
+      en: Optional modelling notes.
+  - key: standard-clause
+    section: legal
+    type: paragraph
+    required: true
+    readonly: true
+    label:
+      en: Standard clause
+    instructions:
+      en: Locked unless Legal unlocks it.
+    initialText:
+      en: The parties will resolve disputes through good-faith negotiation.
+  - key: jurisdiction
+    section: legal
+    type: paragraph
+    required: true
+    label:
+      en: Jurisdiction
+    instructions:
+      en: State the governing law.
+checks:
+  - id: budget_rows
+    kind: table_min_rows
+    block: budget
+    min: 3
+    message: List at least three cost centres.
+  - id: budget_cells
+    kind: table_required_cells
+    block: budget
+    columns:
+      - Cost centre
+      - Amount
+    message: Every cost centre needs an amount.
+  - id: jurisdiction_filled
+    kind: block_filled
+    block: jurisdiction
+    message: State the governing law.
