@@ -71,6 +71,7 @@ built.
 | D12 | Deleting a required block is allowed but detected. The checklist shows "missing" and offers restore; acceptance is blocked. | Preventing deletion is ADR 0018 territory, not this slice. |
 | D13 | No template upgrades in v1. A new template version applies only to new documents. | Avoids a migration/diff problem before the schema is proven. |
 | D14 | Templates are bucket-scoped by default, with an explicit deployment scope for curated templates. A document may use a template from its own bucket or a deployment template. | Buckets are security namespaces (ADR 0016); a global-only registry would cross that boundary, while bucket-only would force duplication of shared templates. |
+| D15 | Review is submit-first. Submission requires required blocks present, filled, and deterministic checks passing, not reviewer approval. The reviewer then approves blocks and accepts; acceptance requires every required block approved at the accepted digest. | Matches the “Stripe-like requirements before acceptance” intent and avoids making the reviewer approve drafts before the author has declared the document ready. |
 
 ## The domain model
 
@@ -405,17 +406,23 @@ Precedence, highest first:
 | --- | --- |
 | `reopened` | An `accept` exists, but the manifest digest changed afterwards or a `reopen` event was recorded after it. Sticky until a new accept. |
 | `returned` | The latest event is `return` and the digest still matches. Cleared by a new submit. |
-| `accepted` | The latest event is `accept`, the manifest digest matches, and no `reopen` follows. |
-| `submitted` | The latest event is `submit` and the digest matches. |
-| `ready` | Every required block is `approved`, every blocking check passes, and no blocking comment is open. |
+| `accepted` | The latest event is `accept`; every required block is `approved` at the accepted digest; checks pass; no blocking comment is open; the manifest digest matches; no `reopen` follows. |
+| `submitted` | The latest event is `submit`, the submission requirements still hold, and review is in progress. |
+| `ready` | Every required block is present and filled, every blocking check passes, and no blocking comment is open. Approvals are **not** required to submit. |
 | `draft` | Anything else. |
 
-`ready` is a requirement result, not a stored state. `submitted`, `accepted`,
-`returned`, and `reopened` are event-derived. If a submitted document loses a
-requirement, it displays `draft` with the failing rows, not `submitted`.
+`ready` is a submission requirement result, not a stored state. `submitted`,
+`accepted`, `returned`, and `reopened` are event-derived. If a submitted
+document loses a submission requirement, it displays `draft` with the failing
+rows; the reviewer sees that the submission is no longer valid.
 
-Acceptance is only allowed from `submitted` with a matching manifest digest. It
-writes the snapshot and the `accept` event in one transaction.
+Submit is allowed from `ready` with a matching manifest digest. It records the
+event and the digest the author submitted. Acceptance is allowed from
+`submitted`, requires every required block `approved` at the current digest,
+all blocking checks passing, and no open blocking comment, and writes the
+snapshot and the `accept` event in one transaction. A reviewer can approve
+blocks only after submission; before submission the reviewer sees the document
+but the approval action is disabled and the server rejects it.
 
 Post-acceptance edits do not mutate the acceptance row. They change the current
 manifest digest, so the derived status becomes `reopened`. Marking a blocking
@@ -434,7 +441,12 @@ the document sliding back to `accepted` without a reviewer decision.
   "status": "draft",
   "manifestDigest": "...",
   "template": {"id": "controlled-policy", "version": "1.0.0", "label": {}},
-  "summary": {"requiredTotal": 3, "requiredApproved": 1, "blockingComments": 0},
+  "summary": {
+    "requiredTotal": 3,
+    "requiredMet": 3,
+    "requiredApproved": 1,
+    "blockingComments": 0
+  },
   "blocks": [
     {
       "blockId": "...", "key": "purpose", "label": {}, "blockType": "heading",
@@ -458,11 +470,14 @@ mark a comment blocking (reviewer only), submit, accept, or return.
 The web UI adds a **Requirements** panel to the document page. It shows:
 
 - the overall status pill;
-- “X of Y required blocks approved”;
-- one row per required block, with instructions and a deep link;
+- “X of Y submission requirements met” before submission, and “X of Y
+  required blocks approved” once submitted;
+- one row per required block, with instructions, its submission state, and its
+  review state, plus a deep link;
 - one row per check, with its message;
 - blocking comments, with the quoted text;
-- the primary action for the current actor.
+- the primary action for the current actor: submit, approve/request changes,
+  accept, or return.
 
 The panel is a rendering of the server projection. Hiding or disabling a button
 is not enforcement; every action is rechecked server-side.
@@ -631,8 +646,10 @@ migrations and the rollback expectations include `0008` then `0007`.
 
 - Template not found / version not published → `404 TemplateNotFound`.
 - Invalid manifest → `422 InvalidTemplate` with the failing field.
-- Missing required block at submit/accept → checklist fails; submit/accept
-  returns `409 RequirementsNotMet` with the rows.
+- Missing required block or a failed check at submit → `409
+  RequirementsNotMet` with the failing rows.
+- Missing required approval, a failed check, or an open blocking comment at
+  accept → `409 AcceptanceNotMet` with the failing rows.
 - Digest mismatch → `409 BlockChanged` or `409 DocumentChanged`.
 - Another reviewer already signed the current content → the latest sign-off
   wins; the UI shows the current decision. No lost-update silent overwrite.
@@ -698,11 +715,10 @@ policy for grants, template upgrades, and the CTPO authoring UI.
 
 ## Risks and open questions
 
-- **Review order is the one blocking product decision.** The current model is
-  pre-approval: every required block must be reviewer-approved before submit.
-  The alternative is submit-first: the author declares the required blocks
-  filled, then the reviewer approves blocks and accepts. The choice changes the
-  `ready` definition, the checklist actions, and the tests.
+- **Review order is submit-first (D15).** The author submits when the required
+  blocks are present, filled, and checks pass; the reviewer then approves blocks
+  and accepts. If this proves wrong, the alternative (pre-approval) changes the
+  `ready` definition to require approvals but not the rest of the schema.
 - **Per-block authorship is not tracked.** The self-approval rule compares
   against `documents.created_by`. A second editor who also holds `review` could
   approve text they wrote inside someone else’s document. If that matters, the
