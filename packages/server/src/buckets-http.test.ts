@@ -133,6 +133,7 @@ vi.mock('./assets.js', () => ({
 vi.mock('./assets-db.js', () => ({getAsset: vi.fn()}));
 
 vi.mock('./db.js', () => ({
+  createDocumentFromTemplate: vi.fn(),
   createDocumentRecord: mocks.createDocumentRecord,
   deleteDocumentRecord: mocks.deleteDocumentRecord,
   documentExists: vi.fn(async () => true),

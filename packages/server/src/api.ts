@@ -48,6 +48,7 @@ import {
   parseListQuery,
 } from './buckets-db.js';
 import {
+  createDocumentFromTemplate,
   createDocumentRecord,
   deleteDocumentRecord,
   getDocument,
@@ -80,7 +81,11 @@ import {
   restoreDocumentFromJSON,
 } from './markdown.js';
 import {createInitialState, readStateAsJSON} from './seed.js';
+import {getTemplate, latestPublishedVersion} from './templates/db.js';
+import {buildTemplateState} from './templates/instantiate.js';
 import {mountTemplateRoutes} from './templates/routes.js';
+import type {TemplateRecord} from './templates/types.js';
+import {parseTemplateManifest} from './templates/validate.js';
 import {deleteTranslation, getTranslation, listTranslations} from './translation-db.js';
 import {translateDocument} from './translation.js';
 import {
@@ -89,6 +94,7 @@ import {
   KeyAlreadyExistsError,
   NoSuchBucketError,
   NoSuchKeyError,
+  type DocumentSummary,
 } from './types.js';
 
 const UUID_RE =
@@ -323,6 +329,83 @@ function readOptionalName(value: unknown): string | undefined {
   return name;
 }
 
+function readOptionalTemplateId(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === '') {
+    return undefined;
+  }
+  if (typeof value !== 'string') {
+    throw new HttpError(400, 'templateId must be a string');
+  }
+  const templateId = value.trim();
+  if (templateId === '' || templateId.length > 128) {
+    throw new HttpError(400, 'templateId must be 1-128 characters');
+  }
+  return templateId;
+}
+
+function readOptionalTemplateVersion(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === '') {
+    return undefined;
+  }
+  if (typeof value !== 'string') {
+    throw new HttpError(400, 'templateVersion must be a string');
+  }
+  const version = value.trim();
+  if (version === '' || version.length > 64) {
+    throw new HttpError(400, 'templateVersion must be 1-64 characters');
+  }
+  return version;
+}
+
+function readOptionalLocale(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === '') {
+    return undefined;
+  }
+  if (typeof value !== 'string' || !LANGUAGE_RE.test(value)) {
+    throw new HttpError(400, 'locale must be a language tag');
+  }
+  return value;
+}
+
+/**
+ * A service-token template create happens on behalf of a person. The actor is
+ * recorded because the self-approval check would otherwise compare against
+ * the synthetic service account.
+ */
+function readServiceAuthor(value: unknown): {id: string; name: string} {
+  if (typeof value !== 'object' || value === null) {
+    throw new HttpError(
+      422,
+      'author is required when creating from a template with the service token',
+      'AuthorRequired',
+    );
+  }
+  const candidate = value as {id?: unknown; name?: unknown};
+  if (typeof candidate.id !== 'string') {
+    throw new HttpError(422, 'author.id must be a string', 'AuthorRequired');
+  }
+  if (typeof candidate.name !== 'string') {
+    throw new HttpError(422, 'author.name must be a string', 'AuthorRequired');
+  }
+  const id = candidate.id.trim();
+  const name = candidate.name.trim();
+  if (id === '' || id.length > 128) {
+    throw new HttpError(
+      422,
+      'author.id must be 1-128 characters',
+      'AuthorRequired',
+    );
+  }
+  if (name === '' || name.length > 80) {
+    throw new HttpError(
+      422,
+      'author.name must be 1-80 characters',
+      'AuthorRequired',
+    );
+  }
+  return {id, name};
+}
+
 export function createApi(
   hocuspocus: Hocuspocus,
   history: HistoryRecorder,
@@ -355,6 +438,24 @@ export function createApi(
     return validateKey(`${base}-${suffix}`);
   }
 
+  async function resolveTemplateForCreate(
+    templateId: string,
+    templateVersion: string | undefined,
+    bucket: string,
+  ): Promise<TemplateRecord> {
+    const version =
+      templateVersion ??
+      (await latestPublishedVersion(templateId, {bucket}));
+    if (version === null) {
+      throw new HttpError(404, 'Template not found', 'TemplateNotFound');
+    }
+    const template = await getTemplate(templateId, version, {bucket});
+    if (template === null) {
+      throw new HttpError(404, 'Template not found', 'TemplateNotFound');
+    }
+    return template;
+  }
+
   async function createScopedDocument(
     req: Request,
     scope: RequestScope,
@@ -362,6 +463,22 @@ export function createApi(
   ) {
     requireScopeCapability(scope, 'write');
     const title = readTitle(req.body?.title);
+
+    const templateId = readOptionalTemplateId(req.body?.templateId);
+    const templateVersion = readOptionalTemplateVersion(
+      req.body?.templateVersion,
+    );
+    const locale = readOptionalLocale(req.body?.locale);
+    const author =
+      scope.service && templateId !== undefined
+        ? readServiceAuthor(req.body?.author)
+        : {id: scope.actor.id, name: scope.actor.name};
+    const template =
+      templateId === undefined
+        ? null
+        : await resolveTemplateForCreate(templateId, templateVersion, bucket);
+    const templateManifest =
+      template === null ? null : parseTemplateManifest(template.manifest);
 
     const explicitKey =
       req.body?.key === undefined ? undefined : validateKey(req.body.key);
@@ -388,15 +505,33 @@ export function createApi(
 
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const id = randomUUID();
-      const state = createInitialState();
       try {
-        const document = await createDocumentRecord(
-          id,
-          bucket,
-          key,
-          title,
-          state,
-        );
+        let state: Uint8Array;
+        let document: DocumentSummary;
+        if (template !== null && templateManifest !== null) {
+          const built = buildTemplateState(templateManifest, locale);
+          state = built.state;
+          document = await createDocumentFromTemplate({
+            id,
+            bucket,
+            key,
+            title,
+            state,
+            template,
+            blocks: built.blocks,
+            createdBy: author.id,
+            createdByName: author.name,
+          });
+        } else {
+          state = createInitialState();
+          document = await createDocumentRecord(
+            id,
+            bucket,
+            key,
+            title,
+            state,
+          );
+        }
         await history.recordCreated(id, state, scope.actor);
         return document;
       } catch (error) {

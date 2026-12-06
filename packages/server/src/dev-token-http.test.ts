@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('./db.js', () => ({
+  createDocumentFromTemplate: vi.fn(),
   createDocumentRecord: vi.fn(),
   deleteDocumentRecord: vi.fn(),
   getDocument: vi.fn(),

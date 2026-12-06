@@ -172,6 +172,7 @@ vi.mock('./assets-db.js', () => ({
 }));
 
 vi.mock('./db.js', () => ({
+  createDocumentFromTemplate: vi.fn(),
   createDocumentRecord: mocks.createDocumentRecord,
   deleteDocumentRecord: mocks.deleteDocumentRecord,
   documentExists: mocks.documentExists,
