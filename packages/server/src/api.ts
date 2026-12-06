@@ -53,7 +53,6 @@ import {
   getDocument,
   getDocumentLocation,
   moveDocumentRecord,
-  pool,
   renameDocument,
 } from './db.js';
 import {
@@ -68,6 +67,7 @@ import {env} from './env.js';
 import {mountFlowdocRoutes} from './flowdoc-routes.js';
 import {getVersion, listVersions} from './history-db.js';
 import type {HistoryRecorder} from './history.js';
+import type {InstanceState} from './instance.js';
 import {
   deleteBlock,
   exportDocumentMarkdown,
@@ -79,6 +79,7 @@ import {
   replaceBlockMarkdown,
   restoreDocumentFromJSON,
 } from './markdown.js';
+import type {Readiness, ReadinessResult} from './readiness.js';
 import {createInitialState, readStateAsJSON} from './seed.js';
 import {deleteTranslation, getTranslation, listTranslations} from './translation-db.js';
 import {translateDocument} from './translation.js';
@@ -322,9 +323,12 @@ function readOptionalName(value: unknown): string | undefined {
   return name;
 }
 
+export type ApiOptions = {readiness?: Readiness; instance?: InstanceState};
+
 export function createApi(
   hocuspocus: Hocuspocus,
   history: HistoryRecorder,
+  options: ApiOptions = {},
 ): express.Express {
   const app = express();
   app.use(
@@ -415,8 +419,21 @@ export function createApi(
   app.get(
     '/api/health',
     asyncRoute(async (_req, res) => {
-      await pool.query('SELECT 1');
+      // Liveness only: no dependency checks, so a restart is not masked by
+      // an otherwise healthy process. Readiness is reported by /api/ready.
       res.json({ok: true});
+    }),
+  );
+
+  app.get(
+    '/api/ready',
+    asyncRoute(async (_req, res) => {
+      // Without a readiness object (legacy callers and tests) the API
+      // reports ready so the route keeps a usable default.
+      const result: ReadinessResult = options.readiness
+        ? await options.readiness.api()
+        : {ready: true, checks: {}};
+      res.status(result.ready ? 200 : 503).json(result);
     }),
   );
 

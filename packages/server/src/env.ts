@@ -1,3 +1,4 @@
+import {hostname} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -190,13 +191,33 @@ if (AUTH_MODE === 'jwt') {
   }
 }
 
+const API_PORT = readInt('API_PORT', 3000);
+const COLLAB_PORT = readInt('COLLAB_PORT', 1234);
+// The collaboration listener's health endpoint lives on its own port so the
+// ingress can probe WebSocket readiness without going through the API.
+const WS_HEALTH_PORT = readInt('WS_HEALTH_PORT', COLLAB_PORT + 1);
+// Identity defaults come from the deployment contract: the hostname when
+// INSTANCE_ID is unset, and an empty DC label when INSTANCE_DC is unset.
+const INSTANCE_ID = process.env.INSTANCE_ID?.trim() || hostname();
+const INSTANCE_DC = process.env.INSTANCE_DC?.trim() ?? '';
+// Graceful-shutdown envelope: readiness flips first, the ingress has
+// DRAIN_DELAY_MS to remove the instance, and the hard stop is bounded by
+// SHUTDOWN_TIMEOUT_MS (below the orchestrator's kill timeout).
+const DRAIN_DELAY_MS = readInt('DRAIN_DELAY_MS', 30000);
+const SHUTDOWN_TIMEOUT_MS = readInt('SHUTDOWN_TIMEOUT_MS', 80000);
+
 export const env = {
   NODE_ENV,
   DATABASE_URL:
     process.env.DATABASE_URL ??
     'postgres://lexical:lexical@localhost:5434/lexical',
-  API_PORT: readInt('API_PORT', 3000),
-  COLLAB_PORT: readInt('COLLAB_PORT', 1234),
+  API_PORT,
+  COLLAB_PORT,
+  WS_HEALTH_PORT,
+  INSTANCE_ID,
+  INSTANCE_DC,
+  DRAIN_DELAY_MS,
+  SHUTDOWN_TIMEOUT_MS,
   CORS_ORIGIN: process.env.CORS_ORIGIN ?? 'http://localhost:5173',
   TRANSLATION_PROVIDER: process.env.TRANSLATION_PROVIDER ?? '',
   TRANSLATION_API_URL: process.env.TRANSLATION_API_URL ?? '',
