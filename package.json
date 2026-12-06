@@ -11,7 +11,7 @@
     "dev:server": "npm run dev -w @lexical-collab/server",
     "dev:web": "npm run dev -w @lexical-collab/web",
     "build": "npm run build -ws --if-present",
-    "pretypecheck": "npm run build -w @lexical-collab/react",
+    "pretypecheck": "npm run build -w flowdoc",
     "typecheck": "npm run typecheck -ws --if-present",
     "test": "npm run test -ws --if-present",
     "db:up": "docker compose up -d --wait db",
@@ -35,7 +35,8 @@
     "e2e": "node scripts/e2e-run.mjs",
     "e2e:playwright": "node scripts/e2e.mjs",
     "e2e:infra:up": "docker compose -p lexical-e2e --profile e2e up -d --wait db-e2e openbao seaweedfs && docker compose -p lexical-e2e --profile e2e run --rm openbao-init",
-    "e2e:infra:down": "docker compose -p lexical-e2e --profile e2e down -v --remove-orphans"
+    "e2e:infra:down": "docker compose -p lexical-e2e --profile e2e down -v --remove-orphans",
+    "pack:react": "npm pack -w flowdoc --dry-run"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
@@ -47,5 +48,6 @@
   },
   "engines": {
     "node": ">=22"
-  }
+  },
+  "license": "MIT"
 }

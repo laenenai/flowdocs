@@ -71,7 +71,7 @@ export const editorTheme: EditorThemeClasses = {
  * images can be opened (and render an unavailable placeholder) without one.
  */
 export const ImageExtension = defineExtension({
-  name: '@lexical-collab/react/Image',
+  name: 'flowdoc/Image',
   nodes: () => [ImageNode],
 });
 
@@ -80,7 +80,7 @@ export const ImageExtension = defineExtension({
  * documents containing anchors can be opened and show their stored labels.
  */
 export const HostAnchorExtension = defineExtension({
-  name: '@lexical-collab/react/HostAnchor',
+  name: 'flowdoc/HostAnchor',
   nodes: () => [HostAnchorNode],
 });
 
@@ -103,7 +103,7 @@ export const collaborativeEditorExtension = defineExtension({
     ImageExtension,
     HostAnchorExtension,
   ],
-  name: '@lexical-collab/react',
-  namespace: '@lexical-collab/react',
+  name: 'flowdoc',
+  namespace: 'flowdoc',
   theme: editorTheme,
 });

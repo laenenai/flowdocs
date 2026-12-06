@@ -158,7 +158,7 @@ and [`docs/runbooks/release-packages.md`](docs/runbooks/release-packages.md) for
 the publish and clean-app verification procedure.
 
 ```tsx
-import {CollaborativeEditor} from '@lexical-collab/react';
+import {CollaborativeEditor} from 'flowdoc';
 
 export function DocumentScreen() {
   return (
@@ -175,7 +175,7 @@ export function DocumentScreen() {
 ```
 
 The package emits its styles and imports them automatically. If your bundler
-needs an explicit CSS entry, import `@lexical-collab/react/styles.css`.
+needs an explicit CSS entry, import `flowdoc/styles.css`.
 
 The component owns only the editor session: Y.Doc, Hocuspocus provider,
 awareness, toolbar, presence, cursors, and optional comments. It does not fetch
@@ -191,7 +191,7 @@ it can talk to any backend.
 import {
   CollaborativeEditor,
   createHttpCommentsAdapter,
-} from '@lexical-collab/react';
+} from 'flowdoc';
 
 const comments = {
   adapter: createHttpCommentsAdapter({
@@ -251,7 +251,7 @@ import {useMemo} from 'react';
 import {
   SideBySideTranslation,
   createHttpTranslationAdapter,
-} from '@lexical-collab/react';
+} from 'flowdoc';
 
 const translation = useMemo(
   () => ({

@@ -1,42 +1,36 @@
 # Releasing the packages
 
-This runbook covers publishing `@lexical-collab/react` (and, separately,
+This runbook covers publishing `flowdoc` (and, separately,
 `@lexical-collab/server` and `@lexical-collab/mcp`) so another project can
 install them from npm.
 
 ## Current state (2026-12-06)
 
-- `@lexical-collab/react@0.1.0` is **not published**. `npm view` returns 404.
-- This machine is **not authenticated** to npm (`npm whoami` fails).
+- `flowdoc@0.1.0` is the first public release; publish it with the `plaenen`
+  npm account.
+- The package is unscoped and the name `flowdoc` is available on npm.
 - The package has `exports`, `files`, ESM output, declarations, CSS, and peer
   dependencies. It is packaged for publication.
-- The package has **no license** yet. That is a decision for the owner, not a
-  build detail. Do not publish without it.
+- The package is **MIT** (`LICENSE` at the repository root and in the package).
 
 ## Blockers to settle before the first publish
 
-1. **Own the scope.** The package is `@lexical-collab/react`; the npm scope
-   `@lexical-collab` must exist and the publisher must be a member. Create the
-   org/user on npmjs.com, then `npm login`.
-2. **Choose a license.** Add `license` to `packages/react/package.json` and a
-   root `LICENSE` file. Public open source (for example MIT or Apache-2.0) and
-   a proprietary `UNLICENSED` package are different npm access models.
-3. **Choose the canonical repository URL.** GitHub (`laenenai/flowdocs`) and
+1. **Authenticate.** The package is unscoped (`flowdoc`), owned by the
+   `plaenen` npm account. Run `npm login` on any machine that publishes.
+2. **Choose the canonical repository URL.** GitHub (`laenenai/flowdocs`) and
    GitLab (`gitlab.ecouncil.ae`) both exist. Add `repository`, `homepage`, and
    `bugs` for the one that will be public.
-4. **Decide the release channel.** Public npm (`access: public`, already set in
-   `publishConfig`) or a private registry. A private scoped package needs a paid
-   npm org and `access: restricted`.
+3. **Keep the license current.** The package is MIT; keep the root `LICENSE`
+   and `packages/react/LICENSE` in sync if the copyright holder changes.
 
 ## One-time setup
 
 ```bash
 npm login
 npm whoami
-npm access ls-packages @lexical-collab
 ```
 
-For CI, create a granular npm token that can publish the scope. Store it as the
+For CI, create a granular npm token that can publish `flowdoc`. Store it as the
 `NPM_TOKEN` repository secret. Do not put it in `.env`, a commit, or a shell
 history file.
 
@@ -48,7 +42,7 @@ history file.
 - Bump without creating a workspace-wide tag:
 
 ```bash
-npm version patch -w @lexical-collab/react --no-git-tag-version
+npm version patch -w flowdoc --no-git-tag-version
 git add packages/react/package.json package-lock.json
 git commit -m "release(react): v0.1.1"
 git tag react-v0.1.1
@@ -73,8 +67,8 @@ npm run smoke:flowdoc
 Then inspect exactly what would be published:
 
 ```bash
-npm pack -w @lexical-collab/react --dry-run
-npm pack -w @lexical-collab/react
+npm pack -w flowdoc --dry-run
+npm pack -w flowdoc
 tar -tf lexical-collab-react-0.1.0.tgz
 ```
 
@@ -91,18 +85,19 @@ failure.
 ## Publish
 
 ```bash
-npm publish -w @lexical-collab/react --access public
+npm publish -w flowdoc
 ```
 
-`publishConfig.access` is already `public`; the flag is explicit and harmless.
+`flowdoc` is unscoped, so the package is public by default; `publishConfig`
+still records the intent.
 If the account has 2FA enabled, pass `--otp <code>` or use a CI token with the
 right policy.
 
 Immediately verify:
 
 ```bash
-npm view @lexical-collab/react version dist-tags
-npm view @lexical-collab/react peerDependencies
+npm view flowdoc version dist-tags
+npm view flowdoc peerDependencies
 ```
 
 ## Verify in a clean app
@@ -114,7 +109,7 @@ hide missing files):
 tmp=$(mktemp -d)
 cd "$tmp"
 npm init -y
-npm install @lexical-collab/react@0.1.0 react react-dom
+npm install flowdoc@0.1.0 react react-dom
 npm install -D vite @vitejs/plugin-react
 # create index.html + src/main.tsx that renders <CollaborativeEditor>
 # pointing at a running FlowDoc server, then: npm run dev
@@ -147,14 +142,13 @@ jobs:
           node-version: 22
           registry-url: https://registry.npmjs.org
       - run: npm ci
-      - run: npm run build -w @lexical-collab/react
-      - run: npm publish -w @lexical-collab/react --provenance --access public
+      - run: npm run build -w flowdoc
+      - run: npm publish -w flowdoc --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 ```
 
-`--provenance` needs `id-token: write` and a public source repository. Drop it
-for a private registry.
+`--provenance` needs `id-token: write` and a public source repository.
 
 ## Server and MCP packages
 
@@ -172,7 +166,7 @@ they publish separately.
 
 ## Rollback
 
-- Prefer `npm deprecate @lexical-collab/react@x.y.z "reason"` and publish a
+- Prefer `npm deprecate flowdoc@x.y.z "reason"` and publish a
   fixed version.
 - Unpublishing is only possible for a short window and breaks consumers; do not
   rely on it.

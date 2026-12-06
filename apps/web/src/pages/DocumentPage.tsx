@@ -36,7 +36,7 @@ import {
   type EditorStatus,
   type HostAnchorConfig,
   type HostAnchorPayload,
-} from '@lexical-collab/react';
+} from 'flowdoc';
 import {AnchorPicker} from '../AnchorPicker';
 import {ANCHOR_TYPE_IDS} from '../demoAnchors';
 import {DemoAnchor} from '../DemoAnchor';

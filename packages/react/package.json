@@ -1,5 +1,5 @@
 {
-  "name": "@lexical-collab/react",
+  "name": "flowdoc",
   "version": "0.1.0",
   "description": "Reusable Lexical + Yjs collaborative editor React component",
   "keywords": [
@@ -70,5 +70,6 @@
     "tsup": "^9.0.0",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
-  }
+  },
+  "license": "MIT"
 }

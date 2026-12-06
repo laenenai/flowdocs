@@ -20,7 +20,7 @@ Use Lexical’s experimental extension path:
 - `BlockIdExtension`
 - `MarkStateExtension`
 
-Expose stable public props from `@lexical-collab/react` (`documentId`,
+Expose stable public props from `flowdoc` (`documentId`,
 `collabUrl`, `user`, etc.) so the experimental types stay behind the wrapper.
 Pin exact Lexical versions. Register the same extension set in the server’s
 headless editor.

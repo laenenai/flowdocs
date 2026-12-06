@@ -1,19 +1,17 @@
-# @lexical-collab/react
+# flowdoc
 
 A reusable Lexical + Yjs collaborative editor for React. It owns the editor
 session — Y.Doc, Hocuspocus provider, awareness, toolbar, presence, cursors,
 block ids, and optional comments/translation — and nothing else. Your app owns
 routing, the document list, identity, and the anchor backend.
 
-> **Status:** the package is prepared for its first public release but is not
-> yet on npm (`0.1.0`). Until the first publish, consume it from the workspace
-> or a packed tarball. See
-> [`docs/runbooks/release-packages.md`](../../docs/runbooks/release-packages.md).
+> **Status:** `0.1.0`, the first public release. The repository's
+> `docs/runbooks/release-packages.md` covers publishing and verification.
 
 ## Install
 
 ```bash
-npm install @lexical-collab/react react react-dom
+npm install flowdoc react react-dom
 ```
 
 React 18 or newer is a peer dependency. The package is ESM-only and ships its
@@ -32,7 +30,7 @@ does not create documents or mint tokens.
 ## Quick start
 
 ```tsx
-import {CollaborativeEditor} from '@lexical-collab/react';
+import {CollaborativeEditor} from 'flowdoc';
 
 export function DocumentScreen({documentId, token}: Props) {
   return (
@@ -49,7 +47,7 @@ export function DocumentScreen({documentId, token}: Props) {
 }
 ```
 
-Import `@lexical-collab/react/styles.css` explicitly only if your bundler does
+Import `flowdoc/styles.css` explicitly only if your bundler does
 not honor the package's CSS import.
 
 The `/styles.css` subpath is exported, and the package marks CSS as a side
@@ -73,7 +71,7 @@ adapters you configure. Tokens should be document-scoped and short-lived.
 ## Comments
 
 ```tsx
-import {CollaborativeEditor, createHttpCommentsAdapter} from '@lexical-collab/react';
+import {CollaborativeEditor, createHttpCommentsAdapter} from 'flowdoc';
 
 const comments = {
   adapter: createHttpCommentsAdapter({
@@ -121,12 +119,11 @@ and React package are versioned independently — pin both and upgrade together.
 ## Development
 
 ```bash
-npm run build -w @lexical-collab/react
-npm run typecheck -w @lexical-collab/react
-npm test -w @lexical-collab/react
+npm run build -w flowdoc
+npm run typecheck -w flowdoc
+npm test -w flowdoc
 ```
 
 ## License
 
-TBD. A license must be chosen and added before the first public publish; npm
-will warn until then. Do not publish without the owner's decision.
+MIT. See `LICENSE` in this package.

@@ -124,7 +124,7 @@ import {useMemo} from 'react';
 import {
   SideBySideTranslation,
   createHttpTranslationAdapter,
-} from '@lexical-collab/react';
+} from 'flowdoc';
 
 const translation = useMemo(
   () => ({

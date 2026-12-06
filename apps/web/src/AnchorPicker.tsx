@@ -7,7 +7,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import {createPortal} from 'react-dom';
-import type {HostAnchorPayload} from '@lexical-collab/react';
+import type {HostAnchorPayload} from 'flowdoc';
 import {
   ANCHOR_TYPES,
   type DemoAnchorType,
