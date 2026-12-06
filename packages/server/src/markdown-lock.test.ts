@@ -4,7 +4,10 @@ import {beforeEach, describe, expect, it, vi} from 'vitest';
 import * as Y from 'yjs';
 
 import {getDevUser} from './auth.js';
-import {withAgentDocumentLock} from './document-locks.js';
+import {
+  DocumentLockTimeoutError,
+  withAgentDocumentLock,
+} from './document-locks.js';
 import {readStoredState} from './document-store.js';
 import {
   exportDocumentMarkdown,
@@ -160,5 +163,23 @@ describe('agent document writes', () => {
     ).rejects.toMatchObject({status: 503, code: 'DocumentSyncPending'});
 
     expect(hocuspocus.connections[0].disconnected).toBe(true);
+  });
+
+  it('returns a retryable error when the agent lock times out', async () => {
+    const hocuspocus = fakeHocuspocusWithEmptyDoc();
+    vi.mocked(withAgentDocumentLock).mockRejectedValueOnce(
+      new DocumentLockTimeoutError('doc-1', 10_000),
+    );
+
+    await expect(
+      importDocumentMarkdown(hocuspocus, 'doc-1', '# hello', getDevUser()),
+    ).rejects.toMatchObject({
+      status: 503,
+      code: 'DocumentLockTimeout',
+      message: 'Document is busy; retry',
+    });
+
+    // The lock was never acquired, so no direct connection was opened.
+    expect(hocuspocus.connections).toHaveLength(0);
   });
 });

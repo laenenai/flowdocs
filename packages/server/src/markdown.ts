@@ -20,7 +20,10 @@ import * as Y from 'yjs';
 
 import {getDevUser, type Actor} from './auth.js';
 import {pool} from './db-pool.js';
-import {withAgentDocumentLock} from './document-locks.js';
+import {
+  DocumentLockTimeoutError,
+  withAgentDocumentLock,
+} from './document-locks.js';
 import {stateVectorOf} from './document-state.js';
 import {readStoredState} from './document-store.js';
 import {bindHeadlessDocument, createHeadlessEditor} from './editor.js';
@@ -77,35 +80,48 @@ async function withLiveDocument<T>(
   // The Postgres agent lock serializes this path against agent writes on
   // every other instance; the old in-process chain could only serialize
   // calls within one process. The lock is held while the direct connection
-  // is open so no other instance's write can interleave with this one.
-  return withAgentDocumentLock(documentId, async () => {
-    const connection = await hocuspocus.openDirectConnection(documentId, {
-      skipHistory,
-      user: actor,
-    });
-    const document = connection.document;
-    if (!document) {
-      throw new Error(`Document not loaded: ${documentId}`);
-    }
-
-    const editor = createHeadlessEditor();
-    const bound = bindHeadlessDocument(editor, document, documentId);
-
-    try {
-      await assertDocumentBaseCurrent({documentId, document});
-      return await fn({
-        document,
-        editor,
-        transact: (write) =>
-          connection.transact(() => {
-            write();
-          }),
+  // is open so no other instance's write can interleave with this one. A
+  // lock timeout is busy, not failed: surface it as a retryable 503 so the
+  // API never reports an internal error for plain contention.
+  try {
+    return await withAgentDocumentLock(documentId, async () => {
+      const connection = await hocuspocus.openDirectConnection(documentId, {
+        skipHistory,
+        user: actor,
       });
-    } finally {
-      bound.dispose();
-      await connection.disconnect({unloadImmediately: false});
+      const document = connection.document;
+      if (!document) {
+        throw new Error(`Document not loaded: ${documentId}`);
+      }
+
+      const editor = createHeadlessEditor();
+      const bound = bindHeadlessDocument(editor, document, documentId);
+
+      try {
+        await assertDocumentBaseCurrent({documentId, document});
+        return await fn({
+          document,
+          editor,
+          transact: (write) =>
+            connection.transact(() => {
+              write();
+            }),
+        });
+      } finally {
+        bound.dispose();
+        await connection.disconnect({unloadImmediately: false});
+      }
+    });
+  } catch (error) {
+    if (error instanceof DocumentLockTimeoutError) {
+      throw new HttpError(
+        503,
+        'Document is busy; retry',
+        'DocumentLockTimeout',
+      );
     }
-  });
+    throw error;
+  }
 }
 
 function $blockById(blockId: string): ElementNode {
