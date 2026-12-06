@@ -26,7 +26,10 @@ import {
   createRedisHeartbeat,
   fenceCollaborationConnections,
 } from './redis-health.js';
-import {createShutdown} from './shutdown.js';
+import {
+  closeRemainingConnections,
+  createShutdown,
+} from './shutdown.js';
 import {startWsHealthServer} from './ws-health.js';
 
 // The heartbeat fence cadence. The instance echoes its own heartbeat every
@@ -198,7 +201,16 @@ export async function main(): Promise<void> {
     wsHealthServer,
     hocuspocus: {
       flushPendingStores: () => collab.hocuspocus.flushPendingStores(),
-      closeConnections: () => collab.hocuspocus.closeConnections(),
+      // The deployment contract mandates close code 1012 (service
+      // restart) with a reconnect hint. Hocuspocus's own
+      // closeConnections() cannot send it: it passes its private 4205
+      // "Reset Connection" event, and Connection.close discards the code
+      // without ever closing the raw socket. closeRemainingConnections
+      // keeps the protocol close for library cleanup and puts the real
+      // 1012 frame on every distinct raw socket.
+      closeConnections: () => {
+        closeRemainingConnections(collab.hocuspocus);
+      },
       // Stop the fence before the collaboration server dies, so a trip
       // during teardown cannot re-close the sockets the sequence just
       // closed. disconnect() force-closes the pub/sub pair: a blackholed

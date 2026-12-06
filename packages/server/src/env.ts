@@ -205,6 +205,16 @@ const INSTANCE_DC = process.env.INSTANCE_DC?.trim() ?? '';
 // SHUTDOWN_TIMEOUT_MS (below the orchestrator's kill timeout).
 const DRAIN_DELAY_MS = readInt('DRAIN_DELAY_MS', 30000);
 const SHUTDOWN_TIMEOUT_MS = readInt('SHUTDOWN_TIMEOUT_MS', 80000);
+// The drain window must leave the teardown time inside the watchdog-bounded
+// envelope: a delay at or beyond the timeout means the watchdog fires the
+// instant the delay ends, so the process is killed unflushed. Refuse the
+// configuration at startup instead of failing at the first deploy.
+if (DRAIN_DELAY_MS >= SHUTDOWN_TIMEOUT_MS) {
+  throw new Error(
+    'DRAIN_DELAY_MS must be lower than SHUTDOWN_TIMEOUT_MS — the drain ' +
+      'window has to leave the teardown time inside the shutdown envelope',
+  );
+}
 
 // Upper bound on connections per instance. Cross-instance advisory locks hold
 // a client while they wait, so the pool must be sized against the database's

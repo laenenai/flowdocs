@@ -4,12 +4,13 @@
  * On the first signal the instance drains — readiness fails, so the
  * ingress has `delayMs` to remove it — then the sequence closes the API
  * and WS-health listeners, flushes every pending Hocuspocus store, closes
- * the remaining collaboration sockets, destroys the collaboration server,
- * flushes coalesced history, ends the pool, and exits. A watchdog bounds
- * the whole envelope (the drain delay included): if any step stalls, it
- * logs and exits 1, so the process always stops inside the orchestrator's
- * kill timeout (Nomad `kill_timeout` 90s sits above the 80s default
- * `SHUTDOWN_TIMEOUT_MS`).
+ * the remaining collaboration sockets with the contract-mandated 1012
+ * (service restart) and a reconnect hint, destroys the collaboration
+ * server, flushes coalesced history, ends the pool, and exits. A
+ * watchdog bounds the whole envelope (the drain delay included): if any
+ * step stalls, it logs and exits 1, so the process always stops inside
+ * the orchestrator's kill timeout (Nomad `kill_timeout` 90s sits above
+ * the 80s default `SHUTDOWN_TIMEOUT_MS`).
  *
  * Every dependency is injected, so the sequence is unit-testable with
  * fakes: `index.ts` wires the real listeners, Hocuspocus handles, and
@@ -17,6 +18,10 @@
  */
 
 import {beginDrain, type InstanceState} from './instance.js';
+import {
+  fenceCollaborationConnections,
+  type FencedConnection,
+} from './redis-health.js';
 
 export type ShutdownDeps = {
   instance: InstanceState;
@@ -111,4 +116,29 @@ export function createShutdown(
     running ??= run(deps, signal);
     return running;
   };
+}
+
+/** The deployment contract's shutdown close: 1012 (service restart). */
+export const SHUTDOWN_CLOSE_CODE = 1012;
+export const SHUTDOWN_CLOSE_REASON = 'service restart — reconnecting';
+
+/**
+ * Closes every remaining collaboration connection the way the deployment
+ * contract mandates — code 1012 (service restart) with a reconnect hint —
+ * which Hocuspocus's own `closeConnections()` cannot do: it passes its
+ * private 4205 "Reset Connection" event, and `Connection.close(event)` is
+ * protocol-level only (library cleanup; it discards the code and never
+ * closes the raw socket). Reuses the heartbeat fence's dual close: the
+ * protocol-level `Connection.close` per connection so cleanup hooks run,
+ * plus the real `1012` close frame on each distinct raw socket, so
+ * clients genuinely reconnect. Returns the number of sockets closed.
+ */
+export function closeRemainingConnections<C extends FencedConnection>(
+  server: {documents: Map<string, {connections: Map<C, unknown>}>},
+): number {
+  return fenceCollaborationConnections(
+    server,
+    SHUTDOWN_CLOSE_CODE,
+    SHUTDOWN_CLOSE_REASON,
+  );
 }

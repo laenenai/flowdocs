@@ -17,7 +17,13 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 
 import type {InstanceState} from './instance.js';
-import {createShutdown, type ShutdownDeps} from './shutdown.js';
+import {
+  closeRemainingConnections,
+  createShutdown,
+  SHUTDOWN_CLOSE_CODE,
+  SHUTDOWN_CLOSE_REASON,
+  type ShutdownDeps,
+} from './shutdown.js';
 
 const DRAIN_DELAY_MS = 0;
 const SHUTDOWN_TIMEOUT_MS = 5000;
@@ -117,6 +123,110 @@ function fakeDeps(input: {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('closeRemainingConnections', () => {
+  it('closes every remaining raw socket with 1012 and a reconnect hint', () => {
+    const socketA = {close: vi.fn()};
+    const socketB = {close: vi.fn()};
+    const conn1 = {close: vi.fn(), webSocket: socketA};
+    const conn2 = {close: vi.fn(), webSocket: socketB};
+    // One raw socket can host connections to several documents; exactly
+    // one real 1012 frame must reach it.
+    const conn3 = {close: vi.fn(), webSocket: socketA};
+    const server = {
+      documents: new Map([
+        ['doc-1', {connections: new Map([[conn1, null], [conn2, null]])}],
+        ['doc-2', {connections: new Map([[conn3, null]])}],
+      ]),
+    };
+
+    const closed = closeRemainingConnections(server);
+
+    // Protocol-level close per connection, so library cleanup still runs
+    // (Connection.close discards the code — hence the frames below).
+    for (const connection of [conn1, conn2, conn3]) {
+      expect(connection.close).toHaveBeenCalledWith({
+        code: SHUTDOWN_CLOSE_CODE,
+        reason: SHUTDOWN_CLOSE_REASON,
+      });
+    }
+    // The real close frame — the mandated 1012 (service restart) plus the
+    // reconnect hint — once per distinct raw socket.
+    expect(socketA.close).toHaveBeenCalledTimes(1);
+    expect(socketA.close).toHaveBeenCalledWith(1012, SHUTDOWN_CLOSE_REASON);
+    expect(socketB.close).toHaveBeenCalledTimes(1);
+    expect(socketB.close).toHaveBeenCalledWith(1012, SHUTDOWN_CLOSE_REASON);
+    expect(closed).toBe(2);
+  });
+});
+
+describe('shutdown envelope configuration', () => {
+  /**
+   * Runs `body` with the given env vars set, restoring the originals and
+   * the module registry afterwards — the cross-validation lives at env.js
+   * module scope, so it is exercised through fresh imports.
+   */
+  async function withEnv(
+    vars: Record<string, string>,
+    body: () => Promise<void>,
+  ): Promise<void> {
+    vi.resetModules();
+    const previous = Object.fromEntries(
+      Object.keys(vars).map((name) => [name, process.env[name]]),
+    );
+    for (const [name, value] of Object.entries(vars)) {
+      process.env[name] = value;
+    }
+    try {
+      await body();
+    } finally {
+      for (const [name, value] of Object.entries(previous)) {
+        if (value === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = value;
+        }
+      }
+      vi.resetModules();
+    }
+  }
+
+  it('rejects a drain delay that does not fit inside the shutdown timeout', async () => {
+    await withEnv(
+      {DRAIN_DELAY_MS: '90000', SHUTDOWN_TIMEOUT_MS: '80000'},
+      async () => {
+        // A delay past the watchdog window leaves the teardown no time:
+        // the watchdog would fire the instant the delay ends, so the
+        // process is killed unflushed. Boot must refuse the config.
+        await expect(import('./env.js')).rejects.toThrow(
+          'DRAIN_DELAY_MS must be lower than SHUTDOWN_TIMEOUT_MS',
+        );
+      },
+    );
+  });
+
+  it('rejects a drain delay equal to the shutdown timeout', async () => {
+    await withEnv(
+      {DRAIN_DELAY_MS: '80000', SHUTDOWN_TIMEOUT_MS: '80000'},
+      async () => {
+        await expect(import('./env.js')).rejects.toThrow(
+          'DRAIN_DELAY_MS must be lower than SHUTDOWN_TIMEOUT_MS',
+        );
+      },
+    );
+  });
+
+  it('accepts a drain delay that fits inside the shutdown timeout', async () => {
+    await withEnv(
+      {DRAIN_DELAY_MS: '30000', SHUTDOWN_TIMEOUT_MS: '80000'},
+      async () => {
+        const fresh = await import('./env.js');
+        expect(fresh.env.DRAIN_DELAY_MS).toBe(30000);
+        expect(fresh.env.SHUTDOWN_TIMEOUT_MS).toBe(80000);
+      },
+    );
+  });
 });
 
 describe('createShutdown', () => {
