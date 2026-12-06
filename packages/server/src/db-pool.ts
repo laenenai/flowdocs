@@ -11,5 +11,5 @@ const {Pool} = pg;
  */
 export const pool = new Pool({
   connectionString: env.DATABASE_URL,
-  max: 10,
+  max: env.DB_POOL_MAX,
 });

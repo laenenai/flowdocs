@@ -1,0 +1,126 @@
+import type {Pool, PoolClient} from 'pg';
+
+import {pool} from './db-pool.js';
+
+const AGENT_LOCK_POLL_INTERVAL_MS = 50;
+const DEFAULT_AGENT_LOCK_TIMEOUT_MS = 10_000;
+
+/**
+ * Raised when another instance holds the agent lock for a document for longer
+ * than the caller's timeout. Callers can catch this to surface a retryable
+ * busy response instead of blocking an HTTP request indefinitely.
+ */
+export class DocumentLockTimeoutError extends Error {
+  readonly documentId: string;
+  readonly timeoutMs: number;
+
+  constructor(documentId: string, timeoutMs: number) {
+    super(
+      `Timed out after ${timeoutMs}ms waiting for the agent lock on document ${documentId}`,
+    );
+    this.name = 'DocumentLockTimeoutError';
+    this.documentId = documentId;
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+export type DocumentLocks = {
+  withTransaction<T>(
+    documentId: string,
+    fn: (client: PoolClient) => Promise<T>,
+  ): Promise<T>;
+  withAgentLock<T>(
+    documentId: string,
+    fn: () => Promise<T>,
+    options?: {timeoutMs?: number},
+  ): Promise<T>;
+};
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, milliseconds);
+  });
+}
+
+/**
+ * Cross-instance write coordination backed by Postgres advisory locks.
+ *
+ * `withTransaction` uses a transaction-scoped lock so every writer on the
+ * document serializes and the lock is released by COMMIT/ROLLBACK even if the
+ * process dies mid-transaction. `withAgentLock` uses a session-scoped
+ * try-lock so agent work that spans multiple transactions still excludes
+ * other instances, polling instead of parking inside the blocking variant.
+ */
+export function createDocumentLocks(
+  pool: Pick<Pool, 'connect' | 'query'>,
+): DocumentLocks {
+  async function withTransaction<T>(
+    documentId: string,
+    fn: (client: PoolClient) => Promise<T>,
+  ): Promise<T> {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        [`document:${documentId}`],
+      );
+      const result = await fn(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async function withAgentLock<T>(
+    documentId: string,
+    fn: () => Promise<T>,
+    options: {timeoutMs?: number} = {},
+  ): Promise<T> {
+    const timeoutMs = options.timeoutMs ?? DEFAULT_AGENT_LOCK_TIMEOUT_MS;
+    const client = await pool.connect();
+    try {
+      await acquireAgentLock(client, documentId, timeoutMs);
+      try {
+        return await fn();
+      } finally {
+        await client
+          .query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [
+            `agent:${documentId}`,
+          ])
+          .catch(() => undefined);
+      }
+    } finally {
+      client.release();
+    }
+  }
+
+  return {withTransaction, withAgentLock};
+}
+
+async function acquireAgentLock(
+  client: PoolClient,
+  documentId: string,
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const result = await client.query<{locked: boolean}>(
+      'SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked',
+      [`agent:${documentId}`],
+    );
+    if (result.rows[0]?.locked === true) {
+      return;
+    }
+    if (Date.now() >= deadline) {
+      throw new DocumentLockTimeoutError(documentId, timeoutMs);
+    }
+    await delay(AGENT_LOCK_POLL_INTERVAL_MS);
+  }
+}
+
+export const documentLocks: DocumentLocks = createDocumentLocks(pool);

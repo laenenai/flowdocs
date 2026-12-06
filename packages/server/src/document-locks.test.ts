@@ -1,0 +1,153 @@
+import type {Pool, PoolClient, QueryResult} from 'pg';
+import {describe, expect, it} from 'vitest';
+
+import {
+  createDocumentLocks,
+  DocumentLockTimeoutError,
+} from './document-locks.js';
+
+type FakePoolOptions = {
+  calls: string[];
+  parameters?: unknown[][];
+  releases?: string[];
+  locked?: (attempt: number) => boolean;
+};
+
+function result(rows: unknown[] = []): QueryResult {
+  return {rows, rowCount: rows.length} as QueryResult;
+}
+
+function fakePool({
+  calls,
+  parameters = [],
+  releases = [],
+  locked = () => true,
+}: FakePoolOptions): Pick<Pool, 'connect' | 'query'> {
+  let attempts = 0;
+  const client = {
+    query: async (sql: string, values?: unknown[]) => {
+      calls.push(sql);
+      if (values !== undefined) {
+        parameters.push(values);
+      }
+      if (sql.includes('pg_try_advisory_lock')) {
+        attempts += 1;
+        return result([{locked: locked(attempts)}]);
+      }
+      return result();
+    },
+    release: () => {
+      releases.push('release');
+    },
+  };
+  return {
+    connect: async () => client as unknown as PoolClient,
+    query: async () => result(),
+  };
+}
+
+describe('document locks', () => {
+  it('takes a transaction advisory lock before running the callback', async () => {
+    const calls: string[] = [];
+    const locks = createDocumentLocks(fakePool({calls}));
+    await locks.withTransaction('doc-1', async (client) => {
+      calls.push('callback');
+      await client.query('SELECT 1');
+    });
+    expect(calls[0]).toBe('BEGIN');
+    expect(calls[1]).toMatch(/pg_advisory_xact_lock/);
+    expect(calls).toContain('callback');
+    expect(calls.at(-1)).toBe('COMMIT');
+  });
+
+  it('keys the transaction lock on the document id', async () => {
+    const calls: string[] = [];
+    const parameters: unknown[][] = [];
+    const releases: string[] = [];
+    const locks = createDocumentLocks(
+      fakePool({calls, parameters, releases}),
+    );
+    await locks.withTransaction('doc-1', async () => undefined);
+    expect(parameters).toContainEqual(['document:doc-1']);
+    expect(calls[0]).toBe('BEGIN');
+    expect(calls.at(-1)).toBe('COMMIT');
+    expect(releases).toEqual(['release']);
+  });
+
+  it('rolls back and releases the client when the transaction callback throws', async () => {
+    const calls: string[] = [];
+    const releases: string[] = [];
+    const locks = createDocumentLocks(fakePool({calls, releases}));
+    await expect(
+      locks.withTransaction('doc-1', async () => {
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    expect(calls).toContain('ROLLBACK');
+    expect(calls).not.toContain('COMMIT');
+    expect(releases).toEqual(['release']);
+  });
+
+  it('releases the agent lock in finally when the callback throws', async () => {
+    const calls: string[] = [];
+    const releases: string[] = [];
+    const locks = createDocumentLocks(fakePool({calls, releases}));
+    await expect(
+      locks.withAgentLock('doc-1', async () => {
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    expect(calls.some((sql) => /pg_advisory_unlock/.test(sql))).toBe(true);
+    expect(releases).toEqual(['release']);
+  });
+
+  it('releases the agent lock after the callback resolves', async () => {
+    const calls: string[] = [];
+    const parameters: unknown[][] = [];
+    const releases: string[] = [];
+    const locks = createDocumentLocks(
+      fakePool({calls, parameters, releases}),
+    );
+    const value = await locks.withAgentLock('doc-1', async () => 'done');
+    expect(value).toBe('done');
+    expect(parameters).toContainEqual(['agent:doc-1']);
+    expect(calls.some((sql) => /pg_try_advisory_lock/.test(sql))).toBe(true);
+    expect(calls.some((sql) => /pg_advisory_unlock/.test(sql))).toBe(true);
+    expect(releases).toEqual(['release']);
+  });
+
+  it('throws a typed timeout error without running the callback when the agent lock is busy', async () => {
+    const calls: string[] = [];
+    const releases: string[] = [];
+    const locks = createDocumentLocks(
+      fakePool({calls, releases, locked: () => false}),
+    );
+    const callback = async () => {
+      calls.push('callback');
+    };
+    const failure = locks.withAgentLock('doc-1', callback, {timeoutMs: 0});
+    await expect(failure).rejects.toBeInstanceOf(DocumentLockTimeoutError);
+    await expect(failure).rejects.toMatchObject({
+      name: 'DocumentLockTimeoutError',
+      documentId: 'doc-1',
+      timeoutMs: 0,
+    });
+    expect(calls).not.toContain('callback');
+    expect(calls.some((sql) => /pg_advisory_unlock/.test(sql))).toBe(false);
+    expect(releases).toEqual(['release']);
+  });
+
+  it('polls until the agent lock becomes available', async () => {
+    const calls: string[] = [];
+    const locks = createDocumentLocks(
+      fakePool({calls, locked: (attempt) => attempt > 1}),
+    );
+    await expect(
+      locks.withAgentLock('doc-1', async () => 'acquired', {timeoutMs: 500}),
+    ).resolves.toBe('acquired');
+    expect(calls.filter((sql) => /pg_try_advisory_lock/.test(sql))).toHaveLength(
+      2,
+    );
+    expect(calls.some((sql) => /pg_advisory_unlock/.test(sql))).toBe(true);
+  });
+});

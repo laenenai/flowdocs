@@ -206,6 +206,11 @@ const INSTANCE_DC = process.env.INSTANCE_DC?.trim() ?? '';
 const DRAIN_DELAY_MS = readInt('DRAIN_DELAY_MS', 30000);
 const SHUTDOWN_TIMEOUT_MS = readInt('SHUTDOWN_TIMEOUT_MS', 80000);
 
+// Upper bound on connections per instance. Cross-instance advisory locks hold
+// a client while they wait, so the pool must be sized against the database's
+// max_connections divided by the expected instance count.
+const DB_POOL_MAX = readInt('DB_POOL_MAX', 20);
+
 export const env = {
   NODE_ENV,
   DATABASE_URL:
@@ -218,6 +223,7 @@ export const env = {
   INSTANCE_DC,
   DRAIN_DELAY_MS,
   SHUTDOWN_TIMEOUT_MS,
+  DB_POOL_MAX,
   CORS_ORIGIN: process.env.CORS_ORIGIN ?? 'http://localhost:5173',
   TRANSLATION_PROVIDER: process.env.TRANSLATION_PROVIDER ?? '',
   TRANSLATION_API_URL: process.env.TRANSLATION_API_URL ?? '',
