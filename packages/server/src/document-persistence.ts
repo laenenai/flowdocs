@@ -4,6 +4,7 @@ import type {Actor} from './auth-types.js';
 import {documentLocks, type DocumentLocks} from './document-locks.js';
 import {compareStates, hashState, mergeStates} from './document-state.js';
 import {insertVersionRow} from './history-db.js';
+import {metrics} from './metrics.js';
 import {readStoredState, writeStoredState} from './document-store.js';
 
 export type StoreRevisionInput = {
@@ -66,64 +67,82 @@ export function createDocumentPersistence(
   return {
     async storeRevision(input: StoreRevisionInput): Promise<StoredRevision> {
       const {documentId, state, instanceId, history} = input;
-      return deps.locks.withTransaction(documentId, async (client) => {
-        const stored = await deps.readState({documentId, client});
-        if (stored === null) {
-          // No stored state (fresh or wiped row): the incoming state is the
-          // base. The write itself stays an UPDATE, so a deleted document
-          // remains a no-op rather than a resurrection.
-          return writeRevision(deps, {
-            documentId,
-            instanceId,
-            history,
-            client,
-            state,
-          });
-        }
-
-        const relation = compareStates(stored, state);
-        if (relation === 'stored-dominates') {
-          // Stale debounced store: the row already contains every struct
-          // the incoming state has. Skip it entirely — no rewrite, and no
-          // history row for content the document already had.
-          return {
-            state: stored,
-            stateSha256: hashState(stored),
-            changed: false,
-            historyVersionId: null,
-          };
-        }
-        if (relation === 'equal') {
-          // Nothing to write, so no revision bump — but a history flush that
-          // has not recorded this state yet still appends. A duplicate
-          // state hash is the append helper's unique-index dedupe, which
-          // returns null instead of a second version row.
-          const stateSha256 = hashState(stored);
-          const historyVersionId = history
-            ? await deps.appendHistory({
-                documentId,
-                state: stored,
-                stateSha256,
-                instanceId,
-                actor: history.actor,
-                actors: history.actors,
-                summary: history.summary,
-                client,
-              })
-            : null;
-          return {state: stored, stateSha256, changed: false, historyVersionId};
-        }
-        return writeRevision(deps, {
+      // Store duration across every caller (the collaboration debounce,
+      // history flushes, restores), with a bounded outcome label.
+      const observeDone = metrics.storeSeconds.startTimer();
+      try {
+        const stored = await deps.locks.withTransaction(
           documentId,
-          instanceId,
-          history,
-          client,
-          // incoming-dominates replaces outright; concurrent merges so
-          // neither side's structs are lost.
-          state:
-            relation === 'concurrent' ? mergeStates(stored, state) : state,
-        });
-      });
+          async (client) => {
+            const read = await deps.readState({documentId, client});
+            if (read === null) {
+              // No stored state (fresh or wiped row): the incoming state is the
+              // base. The write itself stays an UPDATE, so a deleted document
+              // remains a no-op rather than a resurrection.
+              return writeRevision(deps, {
+                documentId,
+                instanceId,
+                history,
+                client,
+                state,
+              });
+            }
+
+            const relation = compareStates(read, state);
+            if (relation === 'stored-dominates') {
+              // Stale debounced store: the row already contains every struct
+              // the incoming state has. Skip it entirely — no rewrite, and no
+              // history row for content the document already had.
+              return {
+                state: read,
+                stateSha256: hashState(read),
+                changed: false,
+                historyVersionId: null,
+              };
+            }
+            if (relation === 'equal') {
+              // Nothing to write, so no revision bump — but a history flush that
+              // has not recorded this state yet still appends. A duplicate
+              // state hash is the append helper's unique-index dedupe, which
+              // returns null instead of a second version row.
+              const stateSha256 = hashState(read);
+              const historyVersionId = history
+                ? await deps.appendHistory({
+                    documentId,
+                    state: read,
+                    stateSha256,
+                    instanceId,
+                    actor: history.actor,
+                    actors: history.actors,
+                    summary: history.summary,
+                    client,
+                  })
+                : null;
+              return {
+                state: read,
+                stateSha256,
+                changed: false,
+                historyVersionId,
+              };
+            }
+            return writeRevision(deps, {
+              documentId,
+              instanceId,
+              history,
+              client,
+              // incoming-dominates replaces outright; concurrent merges so
+              // neither side's structs are lost.
+              state:
+                relation === 'concurrent' ? mergeStates(read, state) : state,
+            });
+          },
+        );
+        observeDone({outcome: stored.changed ? 'written' : 'skipped'});
+        return stored;
+      } catch (error) {
+        observeDone({outcome: 'error'});
+        throw error;
+      }
     },
   };
 }

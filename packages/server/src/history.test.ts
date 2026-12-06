@@ -25,6 +25,7 @@ vi.mock('./history-db.js', () => ({
 }));
 
 import {HistoryRecorder} from './history.js';
+import {metrics} from './metrics.js';
 
 const DOC_NAME = 'doc-1';
 const ACTOR: Actor = {id: 'user-1', name: 'Writer'};
@@ -170,6 +171,19 @@ describe('HistoryRecorder.flush', () => {
       state: mergedState,
       history: expect.objectContaining({summary: expect.any(String)}),
     }));
+  });
+
+  it('records the flush duration as a metric observation', async () => {
+    const storeRevision = storeRevisionReturning(storedRevision(mergedState));
+    const recorder = new HistoryRecorder({storeRevision});
+    recorder.record(localPayload(localState));
+    await recorder.flush(DOC_NAME);
+    const text = await metrics.registry.getSingleMetricAsString(
+      'flowdoc_history_flush_seconds',
+    );
+    expect(text).toMatch(
+      /flowdoc_history_flush_seconds_count\{[^}]*\} [1-9]/,
+    );
   });
 
   it('persists the local snapshot before recording the version', async () => {

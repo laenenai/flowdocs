@@ -5,6 +5,7 @@ import {getDevUser, type Actor} from './auth.js';
 import type {StoreRevisionInput, StoredRevision} from './document-persistence.js';
 import {getLatestVersionState, insertVersion} from './history-db.js';
 import {getInstanceState} from './instance.js';
+import {metrics} from './metrics.js';
 import {blocksFromYState} from './markdown.js';
 
 const FLUSH_DELAY_MS = 1500;
@@ -221,7 +222,12 @@ export class HistoryRecorder {
     this.pending.delete(documentName);
     clearTimeout(pending.timer);
 
-    const task = this.writeVersion(documentName, pending);
+    // The flush observation covers the whole coalesced write (persist,
+    // summarize, record), on the task actually awaited below.
+    const observeFlush = metrics.historyFlushSeconds.startTimer();
+    const task = this.writeVersion(documentName, pending).finally(
+      () => observeFlush(),
+    );
     this.inFlight.add(task);
     try {
       await task;

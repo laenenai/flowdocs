@@ -1,6 +1,7 @@
 import type {Pool, PoolClient} from 'pg';
 
 import {pool} from './db-pool.js';
+import {metrics} from './metrics.js';
 
 const AGENT_LOCK_POLL_INTERVAL_MS = 50;
 const DEFAULT_AGENT_LOCK_TIMEOUT_MS = 10_000;
@@ -65,10 +66,14 @@ export function createDocumentLocks(
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      // The blocking advisory-lock query is the cross-instance wait:
+      // its duration is the lock-wait signal for the revision store.
+      const lockAcquired = metrics.storeLockWaitSeconds.startTimer();
       await client.query(
         'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
         [`document:${documentId}`],
       );
+      lockAcquired();
       const result = await fn(client);
       await client.query('COMMIT');
       return result;

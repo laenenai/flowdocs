@@ -15,6 +15,7 @@ import {
   createDocumentPersistence,
   type PersistenceDeps,
 } from './document-persistence.js';
+import {metrics} from './metrics.js';
 
 function docWith(text: string): Uint8Array {
   const doc = new Y.Doc();
@@ -336,6 +337,49 @@ describe('document revision store', () => {
     );
     expect(deps.appendHistory).toHaveBeenCalledWith(
       expect.objectContaining({documentId: 'doc-1', client: deps.client}),
+    );
+  });
+
+  it('records the store duration under the outcome label', async () => {
+    const written = createDocumentPersistence(fakeDeps({storedState: null}));
+    await written.storeRevision({
+      documentId: 'doc-1',
+      state: stateA,
+      instanceId: 'i-1',
+    });
+    const skipped = createDocumentPersistence(
+      fakeDeps({storedState: nextStateOf(stateA, 'newer')}),
+    );
+    await skipped.storeRevision({
+      documentId: 'doc-2',
+      state: stateA,
+      instanceId: 'i-1',
+    });
+    let threw: unknown;
+    try {
+      await createDocumentPersistence({
+        ...fakeDeps({storedState: null}),
+        writeState: vi.fn(async () => {
+          throw new Error('flush failed');
+        }),
+      }).storeRevision({documentId: 'doc-3', state: stateA, instanceId: 'i-1'});
+    } catch (error) {
+      threw = error;
+    }
+    expect(threw).toBeDefined();
+
+    const text = await metrics.registry.getSingleMetricAsString(
+      'flowdoc_document_store_seconds',
+    );
+    // Bounded outcomes: written, skipped (stale or equal), and error.
+    expect(text).toMatch(
+      /flowdoc_document_store_seconds_count\{[^}]*outcome="written"\} [1-9]/,
+    );
+    expect(text).toMatch(
+      /flowdoc_document_store_seconds_count\{[^}]*outcome="skipped"\} [1-9]/,
+    );
+    expect(text).toMatch(
+      /flowdoc_document_store_seconds_count\{[^}]*outcome="error"\} [1-9]/,
     );
   });
 });

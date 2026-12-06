@@ -16,6 +16,7 @@ import {storeDocumentRevision} from './document-persistence.js';
 import {env} from './env.js';
 import type {HistoryRecorder} from './history.js';
 import {getInstanceState} from './instance.js';
+import {setMetricsServerCounts} from './metrics.js';
 import {
   buildRedisConfig,
   createRedisExtension,
@@ -98,6 +99,16 @@ export function buildCollaborationServerConfiguration(
     // immediately, which would pre-empt the drain delay. The graceful
     // shutdown sequence in index.ts owns SIGINT/SIGTERM exclusively.
     stopOnSignals: false,
+    // Connection cap: at the limit the instance sheds new connections
+    // instead of degrading the ones it already hosts (throwing from
+    // onConnect is Hocuspocus's contract for rejecting a connection).
+    async onConnect({instance}) {
+      if (instance.getConnectionsCount() >= env.MAX_WS_CONNECTIONS) {
+        throw new Error(
+          `connection limit reached (${env.MAX_WS_CONNECTIONS})`,
+        );
+      }
+    },
     async onAuthenticate({documentName, token, connectionConfig}) {
       return authorizeCollaborationConnection(
         documentName,
@@ -139,5 +150,9 @@ export async function startCollaborationServer(
   const server = new Server(buildCollaborationServerConfiguration(history));
 
   const hocuspocus = await server.listen(env.COLLAB_PORT);
+  // The metrics gauges read the live connection/room counts straight from
+  // the server at scrape time, so they can never drift from its own
+  // bookkeeping.
+  setMetricsServerCounts(hocuspocus);
   return {server, hocuspocus};
 }

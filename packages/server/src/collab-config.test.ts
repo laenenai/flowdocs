@@ -97,6 +97,31 @@ describe('collaboration server configuration', () => {
     expect(server.configuration.stopOnSignals).toBe(false);
   });
 
+  it('rejects connections once the instance hosts MAX_WS_CONNECTIONS', async () => {
+    const server = buildServer();
+    const onConnect = server.configuration.onConnect!;
+    const atLimit = {
+      instance: {getConnectionsCount: () => env.MAX_WS_CONNECTIONS},
+    };
+
+    // Throwing from onConnect is how Hocuspocus rejects a connection: the
+    // socket never joins a document and receives permission-denied.
+    await expect(
+      onConnect(atLimit as never),
+    ).rejects.toThrow(/connection limit reached/i);
+  });
+
+  it('admits connections while the instance is below MAX_WS_CONNECTIONS', async () => {
+    const server = buildServer();
+    const onConnect = server.configuration.onConnect!;
+
+    await expect(
+      onConnect({
+        instance: {getConnectionsCount: () => env.MAX_WS_CONNECTIONS - 1},
+      } as never),
+    ).resolves.toBeUndefined();
+  });
+
   it('ignores redis-origin updates when recording history', async () => {
     const history = stubHistory();
     const server = buildServer(history);

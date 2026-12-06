@@ -221,6 +221,11 @@ if (DRAIN_DELAY_MS >= SHUTDOWN_TIMEOUT_MS) {
 // max_connections divided by the expected instance count.
 const DB_POOL_MAX = readInt('DB_POOL_MAX', 20);
 
+// Upper bound on simultaneous collaboration connections this instance will
+// host. Once reached, Hocuspocus rejects further connections so a single
+// instance cannot exhaust the fleet's memory or database pool.
+const MAX_WS_CONNECTIONS = readInt('MAX_WS_CONNECTIONS', 2000);
+
 // Redis is the cross-instance transport for live collaboration — never the
 // source of truth. Postgres keeps that role, including write coordination.
 const REDIS_URL = process.env.REDIS_URL?.trim() ?? '';
@@ -256,6 +261,7 @@ export const env = {
   DRAIN_DELAY_MS,
   SHUTDOWN_TIMEOUT_MS,
   DB_POOL_MAX,
+  MAX_WS_CONNECTIONS,
   REDIS_URL: REDIS_URL || 'redis://localhost:6379',
   REDIS_SENTINELS,
   REDIS_NAME,

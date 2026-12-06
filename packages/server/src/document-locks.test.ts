@@ -1,10 +1,8 @@
 import type {Pool, PoolClient, QueryResult} from 'pg';
 import {describe, expect, it} from 'vitest';
 
-import {
-  createDocumentLocks,
-  DocumentLockTimeoutError,
-} from './document-locks.js';
+import {createDocumentLocks, DocumentLockTimeoutError} from './document-locks.js';
+import {metrics} from './metrics.js';
 
 type FakePoolOptions = {
   calls: string[];
@@ -175,5 +173,17 @@ describe('document locks', () => {
       2,
     );
     expect(calls.some((sql) => /pg_advisory_unlock/.test(sql))).toBe(true);
+  });
+
+  it('records the advisory lock wait as a metric observation', async () => {
+    const calls: string[] = [];
+    const locks = createDocumentLocks(fakePool({calls}));
+    await locks.withTransaction('doc-1', async () => undefined);
+    const text = await metrics.registry.getSingleMetricAsString(
+      'flowdoc_document_store_lock_wait_seconds',
+    );
+    expect(text).toMatch(
+      /flowdoc_document_store_lock_wait_seconds_count\{[^}]*\} [1-9]/,
+    );
   });
 });

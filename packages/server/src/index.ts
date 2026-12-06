@@ -18,6 +18,7 @@ import {env} from './env.js';
 import {startFlowdocImportJanitor} from './flowdoc/import-service.js';
 import {HistoryRecorder} from './history.js';
 import {createInstanceState} from './instance.js';
+import {metrics, redisPublishes, redisReconnects} from './metrics.js';
 import {getMigrationStatus} from './migrations.js';
 import {prepareDatabase} from './migrations-startup.js';
 import {createReadiness} from './readiness.js';
@@ -78,6 +79,35 @@ export async function main(): Promise<void> {
   const redisPublisher = connectHeartbeatClient();
   const redisSubscriber = connectHeartbeatClient();
 
+  // The fence's transport health is exactly these two clients: every
+  // reconnect attempt they make is the earliest signal that document
+  // fan-out is degrading.
+  redisPublisher.on('reconnecting', () =>
+    redisReconnects.inc({client: 'heartbeat-publisher'}),
+  );
+  redisSubscriber.on('reconnecting', () =>
+    redisReconnects.inc({client: 'heartbeat-subscriber'}),
+  );
+
+  // Heartbeat publishes double as the Redis transport probe: their
+  // duration and outcome are the publish-side metrics for the fan-out
+  // path the fence depends on.
+  const publishHeartbeat = (channel: string, payload: string) => {
+    const done = metrics.redisPublishSeconds.startTimer();
+    return redisPublisher.publish(channel, payload).then(
+      (receivers) => {
+        done();
+        redisPublishes.inc({outcome: 'delivered'});
+        return receivers;
+      },
+      (error: unknown) => {
+        done();
+        redisPublishes.inc({outcome: 'error'});
+        throw error;
+      },
+    );
+  };
+
   let redisReportedHealthy = true;
   const markRedisDependency = (ok: boolean): void => {
     instance.dependencies.redis = {
@@ -89,7 +119,7 @@ export async function main(): Promise<void> {
 
   const heartbeat = createRedisHeartbeat({
     instanceId: instance.id,
-    publish: (channel, payload) => redisPublisher.publish(channel, payload),
+    publish: publishHeartbeat,
     subscribe: async (channel, onMessage) => {
       redisSubscriber.on('message', (received, payload) => {
         if (received === channel) {
