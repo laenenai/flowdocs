@@ -1,0 +1,35 @@
+# Redis/Valkey ACL for the FlowDoc application user (Redis/Valkey 7+).
+#
+# Load with:  aclfile /etc/redis/users.acl   (point it at this file)
+#
+# FlowDoc uses Redis ONLY as the cross-instance pub/sub transport for
+# collaboration fan-out (plus the instance heartbeat fence). The channel
+# names, all under the deployment's REDIS_PREFIX (default `hocuspocus`):
+#
+#   hocuspocus:<documentId>        document updates + awareness fan-out
+#   hocuspocus:<documentId>:lock   the extension's lock channel
+#   hocuspocus:health:<instance>   instance heartbeat (fence) control channel
+#   hocuspocus#reply:<instance>    per-instance reply channel (the extension
+#                                  separates it with `#` so a document
+#                                  named `reply:x` can never collide)
+#
+# The application user gets exactly: ping, quit, subscribe, psubscribe,
+# publish, pubsub — restricted to those two namespaces on both the key and
+# (Redis 7+) channel pattern space. `reset -@all` strips everything else,
+# so there are no keyspace commands (no GET/SET/DEL, no config, no admin,
+# no scripting). Redis is never the source of truth for FlowDoc data.
+#
+# The password below is a placeholder: provision the real value from
+# OpenBao (`bao kv put kv/flowdoc/redis password=...`) and mount this file
+# read-only. Clients then connect as
+#   rediss://app:<password>@redis-primary:6379
+# (REDIS_URL carries the credentials; REDIS_SENTINELS deployments resolve
+# the primary through the Sentinels instead).
+#
+# The `default` user is disabled: connections that do not authenticate are
+# rejected. Sentinel and replication credentials are provisioned
+# separately on the cluster and are intentionally not part of this file.
+
+user default reset off
+
+user app reset on >REPLACE_WITH_OPENBAO_ISSUED_PASSWORD ~hocuspocus:* ~hocuspocus#* &hocuspocus:* &hocuspocus#* -@all +ping +quit +subscribe +psubscribe +publish +pubsub
