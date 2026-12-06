@@ -209,7 +209,8 @@ function documentActions(
   if (
     capabilities.write &&
     input.submissionMet &&
-    (input.status === 'ready' ||
+    (input.status === 'draft' ||
+      input.status === 'ready' ||
       input.status === 'returned' ||
       input.status === 'reopened')
   ) {

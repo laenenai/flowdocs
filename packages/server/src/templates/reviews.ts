@@ -436,6 +436,16 @@ function assertSubmitted(context: ReviewContext): void {
   }
 }
 
+function assertAcceptanceMet(context: ReviewContext): void {
+  if (!context.acceptanceMet) {
+    throw new HttpError(
+      409,
+      'Acceptance requirements are not met',
+      'AcceptanceNotMet',
+    );
+  }
+}
+
 function assertManifestDigest(
   context: ReviewContext,
   expectedManifestDigest: string,
@@ -549,6 +559,18 @@ export async function recordBlockDecision({
   actor,
   reason,
 }: RecordBlockDecisionInput): Promise<Signoff> {
+  const requestedDecision: string = decision;
+  if (
+    requestedDecision !== 'approved' &&
+    requestedDecision !== 'changes_requested'
+  ) {
+    throw new HttpError(
+      422,
+      'decision must be approved or changes_requested',
+      'InvalidDecision',
+    );
+  }
+
   const context = await loadContext({documentId});
   assertNotAuthor(context, actor);
 
@@ -604,6 +626,7 @@ export async function submitDocument({
     );
   }
   if (
+    context.status !== 'draft' &&
     context.status !== 'ready' &&
     context.status !== 'returned' &&
     context.status !== 'reopened'
@@ -638,28 +661,34 @@ export async function acceptDocument({
   actor,
   reason,
 }: AcceptDocumentInput): Promise<StatusEvent> {
-  const context = await loadContext({documentId});
-  assertNotAuthor(context, actor);
-  assertManifestDigest(context, expectedManifestDigest);
-  assertSubmitted(context);
-  if (!context.acceptanceMet) {
-    throw new HttpError(
-      409,
-      'Acceptance requirements are not met',
-      'AcceptanceNotMet',
-    );
-  }
-
-  const snapshot = acceptanceSnapshot(context, new Date().toISOString());
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+
+    const context = await loadContext({documentId, client});
+    assertNotAuthor(context, actor);
+    assertManifestDigest(context, expectedManifestDigest);
+    assertAcceptanceMet(context);
+    assertSubmitted(context);
+
+    // Re-verify against the same repeatable-read snapshot immediately before
+    // the write. The whole accept path reads through this one client, so the
+    // stored evidence cannot be assembled from different read times.
+    const verified = await loadContext({documentId, client});
+    assertManifestDigest(verified, expectedManifestDigest);
+    assertAcceptanceMet(verified);
+    assertSubmitted(verified);
+
+    const snapshot = acceptanceSnapshot(
+      verified,
+      new Date().toISOString(),
+    );
     const event = await insertStatusEvent(client, {
       documentId,
       event: 'accept',
       actor,
       reason: normalizedReason(reason),
-      digest: context.manifestDigest,
+      digest: verified.manifestDigest,
       snapshot,
     });
     await client.query('COMMIT');

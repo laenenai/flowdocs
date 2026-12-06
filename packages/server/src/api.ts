@@ -309,7 +309,7 @@ function readDocumentRole(value: unknown): DocumentRole {
   if (!isDocumentRole(value)) {
     throw new HttpError(
       400,
-      'role must be one of viewer, commenter, editor, owner',
+      'role must be one of viewer, commenter, editor, reviewer, owner',
     );
   }
   return value;

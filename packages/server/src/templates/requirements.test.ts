@@ -852,6 +852,65 @@ describe('getRequirements', () => {
     expect(projection.status).toBe('draft');
   });
 
+  it('offers submit from draft when an edit follows submission', async () => {
+    const documentId = await seedLive(baseLiveBlocks());
+    const first = await project();
+    state.events = [statusEvent('submit', first.manifestDigest)];
+
+    await editLive(documentId, () => {
+      const root = $getRoot();
+      for (const child of root.getChildren()) {
+        if (
+          $isElementNode(child) &&
+          child.getTextContent() === 'This policy covers all staff.'
+        ) {
+          child.clear();
+          child.append($createTextNode('Edited during review.'));
+        }
+      }
+    });
+
+    const writer = await project(documentId, {write: true, review: false});
+    expect(writer.status).toBe('draft');
+    expect(writer.summary.submissionMet).toBe(true);
+    expect(writer.allowedActions).toEqual(['submit']);
+
+    const reviewer = await project(
+      documentId,
+      {write: false, review: true},
+      REVIEWER,
+    );
+    expect(reviewer.status).toBe('draft');
+    expect(reviewer.allowedActions).toEqual([]);
+  });
+
+  it('offers submit from draft when an edit follows a return', async () => {
+    const documentId = await seedLive(baseLiveBlocks());
+    const first = await project();
+    state.events = [
+      statusEvent('submit', first.manifestDigest),
+      statusEvent('return', first.manifestDigest, 'Needs work'),
+    ];
+
+    await editLive(documentId, () => {
+      const root = $getRoot();
+      for (const child of root.getChildren()) {
+        if (
+          $isElementNode(child) &&
+          child.getTextContent() === 'This policy covers all staff.'
+        ) {
+          child.clear();
+          child.append($createTextNode('Revised after return.'));
+        }
+      }
+    });
+
+    const writer = await project(documentId, {write: true, review: false});
+    expect(writer.status).toBe('draft');
+    expect(writer.summary.submissionMet).toBe(true);
+    expect(writer.allowedActions).toEqual(['submit']);
+  });
+
   it('reopens when the digest changes after acceptance', async () => {
     const documentId = await seedLive(baseLiveBlocks());
     const first = await project();

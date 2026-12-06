@@ -42,6 +42,7 @@ import type {
 } from './types.js';
 
 const mocks = vi.hoisted(() => ({
+  clientQuery: vi.fn(),
   connect: vi.fn(),
   query: vi.fn(),
   release: vi.fn(),
@@ -126,6 +127,7 @@ type LiveBlock =
 function liveBlocks(overrides: {
   scope?: string;
   includeScope?: boolean;
+  extra?: LiveBlock[];
   tableRows?: string[][];
 } = {}): LiveBlock[] {
   const blocks: LiveBlock[] = [
@@ -149,6 +151,7 @@ function liveBlocks(overrides: {
     kind: 'paragraph',
     text: 'Optional supporting notes.',
   });
+  blocks.push(...(overrides.extra ?? []));
   return blocks;
 }
 
@@ -360,7 +363,12 @@ function installQueries(): void {
   const query = async (sql: string, params: unknown[] = []) => {
     const text = sql.replace(/\s+/gu, ' ').trim();
 
-    if (text === 'BEGIN' || text === 'COMMIT' || text === 'ROLLBACK') {
+    if (
+      text === 'BEGIN' ||
+      text.startsWith('BEGIN ') ||
+      text === 'COMMIT' ||
+      text === 'ROLLBACK'
+    ) {
       return {rowCount: 0, rows: []};
     }
 
@@ -479,8 +487,9 @@ function installQueries(): void {
   };
 
   mocks.query.mockImplementation(query);
+  mocks.clientQuery.mockImplementation(query);
   mocks.connect.mockImplementation(async () => ({
-    query,
+    query: mocks.clientQuery,
     release: mocks.release,
   }));
 }
@@ -515,6 +524,48 @@ async function project() {
     actor: REVIEWER,
     capabilities: {write: false, review: true},
   });
+}
+
+async function projectAsAuthor() {
+  return getRequirements({
+    documentId: currentDocumentId,
+    hocuspocus,
+    actor: AUTHOR,
+    capabilities: {write: true, review: false},
+  });
+}
+
+async function editScope(documentId: string, text: string): Promise<void> {
+  const connection = await hocuspocus.openDirectConnection(documentId, {
+    user: AUTHOR,
+  });
+  const document = connection.document;
+  if (!document) {
+    throw new Error(`Document not loaded: ${documentId}`);
+  }
+  const editor = createHeadlessEditor();
+  const bound = bindHeadlessDocument(editor, document, documentId);
+  try {
+    await connection.transact(() => {
+      editor.update(
+        () => {
+          for (const child of $getRoot().getChildren()) {
+            if (
+              $isElementNode(child) &&
+              child.getTextContent() === 'This policy covers all staff.'
+            ) {
+              child.clear();
+              child.append($createTextNode(text));
+            }
+          }
+        },
+        {discrete: true},
+      );
+    });
+  } finally {
+    bound.dispose();
+    await connection.disconnect({unloadImmediately: false});
+  }
 }
 
 type Seeded = {
@@ -676,6 +727,45 @@ describe('recordBlockDecision', () => {
       projection.blocks.find((block) => block.blockId === BLOCK_IDS.scope),
     ).toMatchObject({status: 'changes_requested', stale: false});
   });
+
+  it('rejects approving a live block that is not tracked by the template', async () => {
+    const documentId = await seedLive(
+      liveBlocks({
+        extra: [
+          {id: 'block-untracked', kind: 'paragraph', text: 'Loose content'},
+        ],
+      }),
+    );
+    const projection = await project();
+    state.events = [eventRow('submit', projection.manifestDigest)];
+
+    await expect(
+      recordBlockDecision({
+        documentId,
+        blockId: 'block-untracked',
+        decision: 'approved',
+        expectedDigest: 'a'.repeat(64),
+        actor: REVIEWER,
+      }),
+    ).rejects.toMatchObject({status: 404, code: 'BlockNotFound'});
+    expect(state.signoffs).toHaveLength(0);
+  });
+
+  it('rejects an unknown decision at the service boundary with 422', async () => {
+    const seeded = await seedReady();
+    state.events = [eventRow('submit', seeded.digest)];
+
+    await expect(
+      recordBlockDecision({
+        documentId: currentDocumentId,
+        blockId: BLOCK_IDS.scope,
+        decision: 'looks-good' as never,
+        expectedDigest: seeded.blockDigests.get(BLOCK_IDS.scope)!,
+        actor: REVIEWER,
+      }),
+    ).rejects.toMatchObject({status: 422, code: 'InvalidDecision'});
+    expect(state.signoffs).toHaveLength(0);
+  });
 });
 
 describe('submitDocument', () => {
@@ -757,6 +847,54 @@ describe('submitDocument', () => {
     expect(event.event).toBe('submit');
     expect((await project()).status).toBe('submitted');
   });
+
+  it('resubmits a returned document after an edit falls back to draft', async () => {
+    const seeded = await seedReady();
+    state.events = [
+      eventRow('submit', seeded.digest),
+      eventRow('return', seeded.digest, 'Needs work'),
+    ];
+    expect((await project()).status).toBe('returned');
+
+    await editScope(currentDocumentId, 'This policy now covers contractors.');
+    const edited = await projectAsAuthor();
+
+    expect(edited.status).toBe('draft');
+    expect(edited.summary.submissionMet).toBe(true);
+    expect(edited.allowedActions).toContain('submit');
+
+    const event = await submitDocument({
+      documentId: currentDocumentId,
+      expectedManifestDigest: edited.manifestDigest,
+      actor: AUTHOR,
+    });
+
+    expect(event.event).toBe('submit');
+    expect(event.manifestDigest).toBe(edited.manifestDigest);
+    expect((await project()).status).toBe('submitted');
+  });
+
+  it('resubmits a submitted document after an edit falls back to draft', async () => {
+    const seeded = await seedReady();
+    state.events = [eventRow('submit', seeded.digest)];
+    expect((await project()).status).toBe('submitted');
+
+    await editScope(currentDocumentId, 'This policy changed during review.');
+    const edited = await projectAsAuthor();
+
+    expect(edited.status).toBe('draft');
+    expect(edited.summary.submissionMet).toBe(true);
+    expect(edited.allowedActions).toEqual(['submit']);
+
+    const event = await submitDocument({
+      documentId: currentDocumentId,
+      expectedManifestDigest: edited.manifestDigest,
+      actor: AUTHOR,
+    });
+
+    expect(event.event).toBe('submit');
+    expect((await project()).status).toBe('submitted');
+  });
 });
 
 describe('acceptDocument', () => {
@@ -804,6 +942,47 @@ describe('acceptDocument', () => {
         actor: REVIEWER,
       }),
     ).rejects.toMatchObject({status: 409, code: 'DocumentChanged'});
+    expect(state.events).toHaveLength(1);
+  });
+
+  it('rejects accept before any submit with 409 NotSubmitted', async () => {
+    const seeded = await seedReady();
+    approveAll(seeded.blockDigests);
+
+    await expect(
+      acceptDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: seeded.digest,
+        actor: REVIEWER,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'NotSubmitted'});
+    expect(state.events).toHaveLength(0);
+  });
+
+  it('reports an open blocking comment as 409 AcceptanceNotMet', async () => {
+    const seeded = await seedReady();
+    approveAll(seeded.blockDigests);
+    state.events = [eventRow('submit', seeded.digest)];
+    state.comments = [
+      {
+        id: 'thread-blocking',
+        document_id: currentDocumentId,
+        block_id: BLOCK_IDS.scope,
+        quote: 'Needs a citation',
+        blocking: true,
+        resolved: false,
+        created_at: stamp(),
+      },
+    ];
+
+    await expect(
+      acceptDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: seeded.digest,
+        actor: REVIEWER,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'AcceptanceNotMet'});
+    expect(state.events).toHaveLength(1);
   });
 
   it('stores the acceptance snapshot in one transaction', async () => {
@@ -822,6 +1001,10 @@ describe('acceptDocument', () => {
       },
     ];
 
+    mocks.query.mockClear();
+    mocks.connect.mockClear();
+    mocks.clientQuery.mockClear();
+
     const event = await acceptDocument({
       documentId: currentDocumentId,
       expectedManifestDigest: seeded.digest,
@@ -836,6 +1019,20 @@ describe('acceptDocument', () => {
       manifestDigest: seeded.digest,
     });
     expect(mocks.connect).toHaveBeenCalledTimes(1);
+    // The whole accept path, including both loads and the insert, runs on the
+    // one transaction client; the pool is never used mid-transaction.
+    expect(mocks.query).not.toHaveBeenCalled();
+    const clientSql = mocks.clientQuery.mock.calls.map(([sql]) => String(sql));
+    expect(clientSql[0]).toContain(
+      'BEGIN ISOLATION LEVEL REPEATABLE READ',
+    );
+    expect(
+      clientSql.filter((sql) => sql.includes('FROM documents')),
+    ).toHaveLength(2);
+    expect(
+      clientSql.some((sql) => sql.includes('INSERT INTO document_status_events')),
+    ).toBe(true);
+    expect(clientSql.at(-1)).toContain('COMMIT');
 
     const snapshot = event.snapshot as {
       template: {id: string; version: string};
@@ -938,6 +1135,36 @@ describe('returnDocument', () => {
         reason: 'Too early',
       }),
     ).rejects.toMatchObject({status: 409, code: 'NotSubmitted'});
+  });
+
+  it('rejects the author with 403 SelfApproval', async () => {
+    const seeded = await seedReady();
+    state.events = [eventRow('submit', seeded.digest)];
+
+    await expect(
+      returnDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: seeded.digest,
+        actor: AUTHOR,
+        reason: 'I return my own work',
+      }),
+    ).rejects.toMatchObject({status: 403, code: 'SelfApproval'});
+    expect(state.events).toHaveLength(1);
+  });
+
+  it('writes no event when the manifest digest is stale', async () => {
+    const seeded = await seedReady();
+    state.events = [eventRow('submit', seeded.digest)];
+
+    await expect(
+      returnDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: 'f'.repeat(64),
+        actor: REVIEWER,
+        reason: 'Stale view',
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'DocumentChanged'});
+    expect(state.events).toHaveLength(1);
   });
 });
 
