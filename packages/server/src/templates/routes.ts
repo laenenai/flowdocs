@@ -4,10 +4,17 @@ import express, {
   type RequestHandler,
   type Response,
 } from 'express';
+import type {Hocuspocus} from '@hocuspocus/server';
 
-import {resolveScopeAccess} from '../auth.js';
+import {
+  hasCapability,
+  requireDocumentAccess,
+  resolveScopeAccess,
+  type AccessClaims,
+} from '../auth.js';
 import {HttpError} from '../types.js';
 import {getTemplate, listTemplates} from './db.js';
+import {getRequirements, type RequirementCapabilities} from './requirements.js';
 import type {LocalizedText, TemplateRecord, TemplateScope} from './types.js';
 
 /** A gallery card: enough metadata to preview and pin a version. */
@@ -51,10 +58,43 @@ function summarize(record: TemplateRecord): TemplateSummary {
 }
 
 /**
+ * Projection hints only: Task 7 enforces every action server-side. `review`
+ * is not yet a declared capability, so an owner (and a future reviewer role)
+ * is treated as a reviewer here and re-checked when the action routes land.
+ */
+function capabilitiesFor(claims: AccessClaims): RequirementCapabilities {
+  return {
+    write: hasCapability(claims.role, 'write'),
+    review:
+      claims.role === 'owner' ||
+      (claims.role as string) === 'reviewer' ||
+      claims.wildcard === true,
+  };
+}
+
+/**
  * Read-only template registry. Publishing stays on the service/ops path; the
  * HTTP surface can only list and inspect templates visible to the caller.
  */
-export function mountTemplateRoutes(app: express.Express): void {
+export function mountTemplateRoutes(
+  app: express.Express,
+  hocuspocus: Hocuspocus,
+): void {
+  app.get(
+    '/api/documents/:id/requirements',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const claims = await requireDocumentAccess(req, documentId, 'read');
+      const projection = await getRequirements({
+        documentId,
+        hocuspocus,
+        actor: claims.actor,
+        capabilities: capabilitiesFor(claims),
+      });
+      res.json(projection);
+    }),
+  );
+
   app.get(
     '/api/templates',
     asyncRoute(async (req, res) => {

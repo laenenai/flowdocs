@@ -1,5 +1,6 @@
 import type {Server} from 'node:http';
 
+import type {Hocuspocus} from '@hocuspocus/server';
 import express, {
   type NextFunction,
   type Request,
@@ -8,23 +9,33 @@ import express, {
 import {afterAll, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  getRequirements: vi.fn(),
   getTemplate: vi.fn(),
   listTemplates: vi.fn(),
+  requireDocumentAccess: vi.fn(),
   resolveScopeAccess: vi.fn(),
 }));
 
 vi.mock('../auth.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../auth.js')>()),
+  requireDocumentAccess: mocks.requireDocumentAccess,
   resolveScopeAccess: mocks.resolveScopeAccess,
 }));
 vi.mock('./db.js', () => ({
   getTemplate: mocks.getTemplate,
   listTemplates: mocks.listTemplates,
 }));
+vi.mock('./requirements.js', () => ({
+  getRequirements: mocks.getRequirements,
+}));
 
 import {mountTemplateRoutes} from './routes.js';
-import type {TemplateManifest, TemplateRecord} from './types.js';
-import {AccessDeniedError, HttpError} from '../types.js';
+import type {
+  RequirementsProjection,
+  TemplateManifest,
+  TemplateRecord,
+} from './types.js';
+import {AccessDeniedError, HttpError, NoSuchKeyError} from '../types.js';
 
 const MANIFEST: TemplateManifest = {
   schema: 1,
@@ -89,11 +100,64 @@ function bucketScope(bucket = 'acme') {
   };
 }
 
+function claims(role: 'viewer' | 'commenter' | 'editor' | 'owner' = 'owner') {
+  return {
+    actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+    bucket: 'acme',
+    prefix: '',
+    role,
+  };
+}
+
+const HOCUSPOCUS = {} as Hocuspocus;
+
+const PROJECTION: RequirementsProjection = {
+  status: 'ready',
+  manifestDigest: 'a'.repeat(64),
+  template: {id: 'controlled-policy', version: '1.0.0', label: MANIFEST.label},
+  summary: {
+    requiredTotal: 2,
+    requiredMet: 2,
+    requiredApproved: 0,
+    blockingComments: 0,
+    submissionMet: true,
+  },
+  blocks: [
+    {
+      blockId: 'block-purpose',
+      key: 'purpose',
+      label: {en: 'Purpose'},
+      blockType: 'heading',
+      required: true,
+      present: true,
+      status: 'draft',
+      instructions: {en: 'State why this policy exists.'},
+      digest: 'b'.repeat(64),
+      stale: false,
+      tracked: true,
+      submissionMet: true,
+      allowedActions: ['open'],
+    },
+  ],
+  checks: [
+    {
+      id: 'purpose_present',
+      kind: 'block_present',
+      blockId: 'block-purpose',
+      status: 'pass',
+      message: 'The purpose is present.',
+      severity: 'blocking',
+    },
+  ],
+  comments: [],
+  allowedActions: ['submit'],
+};
+
 type TestServer = {baseUrl: string; server: Server};
 
 async function startServer(): Promise<TestServer> {
   const app = express();
-  mountTemplateRoutes(app);
+  mountTemplateRoutes(app, HOCUSPOCUS);
   app.use(
     (
       error: unknown,
@@ -142,6 +206,7 @@ afterAll(async () => {
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.resolveScopeAccess.mockResolvedValue(bucketScope());
+  mocks.requireDocumentAccess.mockResolvedValue(claims());
 });
 
 describe('GET /api/templates', () => {
@@ -283,5 +348,76 @@ describe('GET /api/templates/:id/versions/:version', () => {
 
     expect(response.status).toBe(401);
     expect(mocks.getTemplate).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /api/documents/:id/requirements', () => {
+  it('returns the projection for an accessible document', async () => {
+    mocks.getRequirements.mockResolvedValueOnce(PROJECTION);
+
+    const response = await get(
+      '/api/documents/11111111-1111-4111-8111-111111111111/requirements',
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual(PROJECTION);
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'read',
+    );
+    expect(mocks.getRequirements).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      hocuspocus: HOCUSPOCUS,
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      capabilities: {write: true, review: true},
+    });
+  });
+
+  it('projects read-only capabilities for a viewer', async () => {
+    mocks.requireDocumentAccess.mockResolvedValueOnce(claims('viewer'));
+    mocks.getRequirements.mockResolvedValueOnce({
+      ...PROJECTION,
+      allowedActions: [],
+    });
+
+    const response = await get(
+      '/api/documents/11111111-1111-4111-8111-111111111111/requirements',
+    );
+
+    expect(response.status).toBe(200);
+    expect(mocks.getRequirements).toHaveBeenCalledWith(
+      expect.objectContaining({
+        capabilities: {write: false, review: false},
+      }),
+    );
+  });
+
+  it('returns 404 when the document is outside the caller scope', async () => {
+    mocks.requireDocumentAccess.mockRejectedValueOnce(new NoSuchKeyError());
+
+    const response = await get(
+      '/api/documents/11111111-1111-4111-8111-111111111111/requirements',
+    );
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toEqual({
+      code: 'NoSuchKey',
+      error: 'Document not found',
+    });
+    expect(mocks.getRequirements).not.toHaveBeenCalled();
+  });
+
+  it('returns 401 when the caller is unauthenticated', async () => {
+    mocks.requireDocumentAccess.mockRejectedValueOnce(
+      new HttpError(401, 'Authentication required'),
+    );
+
+    const response = await get(
+      '/api/documents/11111111-1111-4111-8111-111111111111/requirements',
+    );
+
+    expect(response.status).toBe(401);
+    expect(mocks.getRequirements).not.toHaveBeenCalled();
   });
 });

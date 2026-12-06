@@ -1214,7 +1214,7 @@ export function createApi(
   );
 
   mountFlowdocRoutes(app, {history});
-  mountTemplateRoutes(app);
+  mountTemplateRoutes(app, hocuspocus);
 
   app.use(
     (
