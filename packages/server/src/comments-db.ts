@@ -351,6 +351,25 @@ export async function setCommentBlocking({
       'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
       [documentId],
     );
+    const existing = await client.query<{resolved: boolean}>(
+      `SELECT resolved
+         FROM comment_threads
+        WHERE document_id = $1 AND id = $2
+        FOR UPDATE`,
+      [documentId, threadId],
+    );
+    const row = existing.rows[0];
+    if (row === undefined) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    if (blocking && row.resolved) {
+      throw new HttpError(
+        409,
+        'A resolved thread cannot be marked blocking; un-resolve it first',
+        'ThreadResolved',
+      );
+    }
     const result = await client.query(
       `UPDATE comment_threads
           SET blocking = $3,

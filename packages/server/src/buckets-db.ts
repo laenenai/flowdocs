@@ -199,6 +199,19 @@ export async function deleteBucket(name: string): Promise<void> {
   if (existing.rowCount !== 1) {
     throw new NoSuchBucketError();
   }
+  // Templates are pinned by documents; the FK is RESTRICT so a bucket delete
+  // can never cascade-delete a manifest a document still needs.
+  const templates = await pool.query(
+    'SELECT 1 FROM templates WHERE bucket = $1 LIMIT 1',
+    [name],
+  );
+  if (templates.rowCount === 1) {
+    throw new HttpError(
+      409,
+      'Bucket still has templates; delete or move them first',
+      'BucketNotEmpty',
+    );
+  }
   try {
     const result = await pool.query(
       `DELETE FROM buckets b

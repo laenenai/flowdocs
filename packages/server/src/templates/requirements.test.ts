@@ -305,6 +305,7 @@ type DbState = {
     template_id: string | null;
     template_version: string | null;
     created_by: string | null;
+    acceptance_invalidated_at: Date | null;
   };
   manifest: TemplateManifest | null;
   templateLabel: unknown;
@@ -327,6 +328,7 @@ function resetState(manifest: TemplateManifest | null = baseManifest(DEFAULT_CHE
       template_id: manifest?.id ?? null,
       template_version: manifest?.version ?? null,
       created_by: 'user-author',
+      acceptance_invalidated_at: null,
     },
     manifest,
     templateLabel: manifest?.label ?? '',
@@ -347,6 +349,7 @@ function signoff(
   blockId: string,
   contentDigest: string,
   decision: 'approved' | 'changes_requested' = 'approved',
+  reason: string | null = null,
 ): SignoffRow {
   return {
     id: `signoff-${sequence + 1}`,
@@ -358,7 +361,7 @@ function signoff(
     reviewer_name: 'Rae',
     content_digest: contentDigest,
     template_version: state.manifest?.version ?? '1.0.0',
-    reason: null,
+    reason,
     created_at: stamp(),
   };
 }
@@ -415,6 +418,17 @@ function comment(
 
 function installQueries(): void {
   mocks.query.mockImplementation(async (sql: string) => {
+    if (sql.startsWith('UPDATE documents')) {
+      state.document.acceptance_invalidated_at = new Date(
+        Date.UTC(2026, 11, 6, 11, 0, 0),
+      );
+      return {
+        rowCount: 1,
+        rows: [
+          {acceptance_invalidated_at: state.document.acceptance_invalidated_at},
+        ],
+      };
+    }
     if (sql.includes('FROM documents')) {
       return {rowCount: 1, rows: [state.document]};
     }
@@ -658,6 +672,54 @@ describe('getRequirements', () => {
     expect(
       projection.blocks.find((block) => block.key === 'scope'),
     ).toMatchObject({status: 'changes_requested', stale: false});
+  });
+
+  it('projects the latest reviewer reason and status event', async () => {
+    await seedLive(baseLiveBlocks());
+    const first = await project();
+    const digests = digestMap(first.blocks);
+    state.signoffs = [
+      signoff(
+        BLOCK_IDS.scope,
+        digests.get(BLOCK_IDS.scope)!,
+        'changes_requested',
+        'Add the exception process.',
+      ),
+      signoff(
+        BLOCK_IDS.risks,
+        digests.get(BLOCK_IDS.risks)!,
+        'approved',
+        'Looks complete.',
+      ),
+    ];
+    state.events = [
+      statusEvent('submit', first.manifestDigest),
+      statusEvent('return', first.manifestDigest, 'Please revise the scope.'),
+    ];
+
+    const projection = await project();
+
+    expect(projection.latestSignoff).toEqual({
+      blockId: BLOCK_IDS.risks,
+      decision: 'approved',
+      reason: 'Looks complete.',
+      reviewerName: 'Rae',
+      createdAt: expect.any(String),
+    });
+    expect(projection.latestStatusEvent).toEqual({
+      event: 'return',
+      reason: 'Please revise the scope.',
+      actorName: 'Rae',
+      createdAt: expect.any(String),
+    });
+    expect(
+      projection.blocks.find((block) => block.blockId === BLOCK_IDS.scope)
+        ?.latestSignoff,
+    ).toMatchObject({
+      decision: 'changes_requested',
+      reason: 'Add the exception process.',
+      reviewerName: 'Rae',
+    });
   });
 
   it('includes untracked live blocks and changes the manifest digest', async () => {
@@ -1009,6 +1071,26 @@ describe('getRequirements', () => {
     expect(projection.status).toBe('reopened');
     expect(projection.summary.submissionMet).toBe(true);
     expect(projection.summary.requiredApproved).toBe(2);
+    expect(state.document.acceptance_invalidated_at).not.toBeNull();
+
+    // Undo/revert to the accepted bytes: the durable invalidation keeps the
+    // document reopened until a reviewer accepts again.
+    await editLive(documentId, () => {
+      const root = $getRoot();
+      for (const child of root.getChildren()) {
+        if (
+          $isElementNode(child) &&
+          child.getTextContent() === 'Edited after acceptance.'
+        ) {
+          child.clear();
+          child.append($createTextNode('This policy covers all staff.'));
+        }
+      }
+    });
+
+    const reverted = await project();
+    expect(reverted.manifestDigest).toBe(first.manifestDigest);
+    expect(reverted.status).toBe('reopened');
   });
 
   it('stays reopened until a new accept pins the new digest', async () => {
@@ -1092,7 +1174,6 @@ describe('getRequirements', () => {
     expect(reviewerOnSubmitted.allowedActions).toEqual([
       'accept',
       'return',
-      'mark_blocking',
     ]);
     expect(
       reviewerOnSubmitted.blocks.find((block) => block.key === 'scope')
@@ -1253,12 +1334,9 @@ describe('getRequirements', () => {
     });
     expect(projection.checks).toEqual([]);
     expect(projection.allowedActions).toEqual([]);
-    expect(projection.blocks.every((block) => block.tracked === false)).toBe(
-      true,
-    );
-    expect(
-      projection.blocks.every((block) => block.allowedActions.length === 0),
-    ).toBe(true);
+    expect(projection.blocks).toEqual([]);
+    expect(projection.latestSignoff).toBeNull();
+    expect(projection.latestStatusEvent).toBeNull();
   });
 
   it('offers submit after return and allows re-entering review', async () => {
@@ -1360,5 +1438,34 @@ describe('deriveDocumentStatus', () => {
     ];
 
     expect(derive(events)).toBe('submitted');
+  });
+
+  it('keeps a durable invalidation ahead of a matching accept', () => {
+    const events = [
+      statusEventFixture('submit', digest),
+      statusEventFixture('accept', digest),
+    ];
+
+    expect(
+      deriveDocumentStatus({
+        manifestDigest: digest,
+        requiredMet: true,
+        submissionMet: true,
+        acceptanceMet: true,
+        events,
+        acceptanceInvalidatedAt: '2026-12-06T10:00:01.000Z',
+      }),
+    ).toBe('reopened');
+
+    expect(
+      deriveDocumentStatus({
+        manifestDigest: digest,
+        requiredMet: true,
+        submissionMet: true,
+        acceptanceMet: true,
+        events: [...events, statusEventFixture('submit', digest)],
+        acceptanceInvalidatedAt: '2026-12-06T10:00:01.000Z',
+      }),
+    ).toBe('submitted');
   });
 });

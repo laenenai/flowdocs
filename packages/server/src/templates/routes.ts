@@ -13,9 +13,11 @@ import {
   type AccessClaims,
 } from '../auth.js';
 import {setCommentBlocking} from '../comments-db.js';
+import {validateBucketName} from '../scope.js';
 import {HttpError} from '../types.js';
 import {getTemplate, listTemplates} from './db.js';
 import {getRequirements, type RequirementCapabilities} from './requirements.js';
+import {restoreDocumentBlock} from './restore.js';
 import {
   acceptDocument,
   recordBlockDecision,
@@ -181,6 +183,22 @@ export function mountTemplateRoutes(
   );
 
   app.post(
+    '/api/documents/:id/blocks/:blockId/restore',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const blockId = pathParam(req, 'blockId');
+      const claims = await requireDocumentAccess(req, documentId, 'write');
+      const restored = await restoreDocumentBlock({
+        documentId,
+        blockId,
+        hocuspocus,
+        actor: claims.actor,
+      });
+      res.json(restored);
+    }),
+  );
+
+  app.post(
     '/api/documents/:id/submit',
     asyncRoute(async (req, res) => {
       const documentId = pathParam(req, 'id');
@@ -283,7 +301,13 @@ export function mountTemplateRoutes(
   app.get(
     '/api/templates',
     asyncRoute(async (req, res) => {
-      const scope = await resolveScopeAccess(req);
+      const requested =
+        req.query.bucket === undefined
+          ? undefined
+          : validateBucketName(req.query.bucket);
+      // Scope/admin callers may name a bucket; an ordinary token naming a
+      // different bucket is rejected by resolveScopeAccess.
+      const scope = await resolveScopeAccess(req, requested);
       const records = await listTemplates({bucket: scope.bucket});
       res.json({templates: records.map(summarize)});
     }),

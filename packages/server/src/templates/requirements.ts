@@ -14,6 +14,8 @@ import type {
   RequirementBlock,
   RequirementComment,
   RequirementsProjection,
+  ReviewerSignoff,
+  ReviewerStatusEvent,
   Signoff,
   SignoffDecision,
   StatusEvent,
@@ -47,6 +49,7 @@ type DocumentRow = {
   template_id: string | null;
   template_version: string | null;
   created_by: string | null;
+  acceptance_invalidated_at: Date | string | null;
 };
 
 type TemplateRow = {
@@ -159,6 +162,25 @@ function toComment(row: CommentRow): RequirementComment {
   };
 }
 
+function toReviewerSignoff(signoff: Signoff): ReviewerSignoff {
+  return {
+    blockId: signoff.blockId,
+    decision: signoff.decision,
+    reason: signoff.reason,
+    reviewerName: signoff.reviewerName,
+    createdAt: signoff.createdAt,
+  };
+}
+
+function toReviewerStatusEvent(event: StatusEvent): ReviewerStatusEvent {
+  return {
+    event: event.event,
+    reason: event.reason,
+    actorName: event.actorName,
+    createdAt: event.createdAt,
+  };
+}
+
 function blockStatus(
   present: boolean,
   digest: string,
@@ -229,12 +251,6 @@ function documentActions(
   if (capabilities.review && input.status === 'accepted') {
     actions.push('reopen');
   }
-  if (
-    capabilities.review &&
-    input.comments.some((comment) => !comment.blocking && !comment.resolved)
-  ) {
-    actions.push('mark_blocking');
-  }
   return actions;
 }
 
@@ -246,20 +262,24 @@ export type DeriveDocumentStatusInput = {
   submissionMet: boolean;
   /** submissionMet + every required block approved at the current digest. */
   acceptanceMet: boolean;
-  /** Oldest first; `created_at ASC, id ASC`. */
+  /** Oldest first, ordered by the monotonic lifecycle sequence. */
   events: readonly StatusEvent[];
+  /** First observed post-accept mismatch; cleared by a new accept. */
+  acceptanceInvalidatedAt?: string | null;
 };
 
 /**
  * Derive the document status with the spec's precedence:
  * reopened > returned > accepted > submitted > ready > draft.
  *
- * Reopened is sticky for display: a reopen after the latest accept, or a
- * manifest digest that no longer matches the latest accept, keeps it reopened
- * until the document re-enters review. A new submit after that reopen point
- * restarts the review cycle (submitted), otherwise the author could never get
- * the document approved again. Merely resolving a blocker or editing content
- * does not restore `accepted`.
+ * Reopened is sticky for display: a reopen after the latest accept, a first
+ * observed digest mismatch after accept (recorded durably in
+ * `acceptance_invalidated_at`), or a manifest digest that no longer matches
+ * the latest accept keeps it reopened until the document re-enters review. The
+ * durable mismatch survives an undo: reverting to the accepted bytes does not
+ * silently restore `accepted` without a new accept. A new submit after the
+ * reopen point restarts the review cycle (submitted). A new accept clears the
+ * invalidation.
  *
  * A digest change after submit or return falls back to draft so the author
  * must resubmit; it is never silently `ready` again.
@@ -281,8 +301,12 @@ export function deriveDocumentStatus(
 
   if (lastAccept >= 0) {
     const accept = input.events[lastAccept]!;
-    const reopenedAfter = lastReopen > lastAccept;
-    if (reopenedAfter || accept.manifestDigest !== input.manifestDigest) {
+    const invalidated =
+      input.acceptanceInvalidatedAt !== undefined &&
+      input.acceptanceInvalidatedAt !== null &&
+      Date.parse(input.acceptanceInvalidatedAt) >
+        Date.parse(accept.createdAt);
+    if (invalidated || lastReopen > lastAccept || accept.manifestDigest !== input.manifestDigest) {
       const reopenPoint = Math.max(lastAccept, lastReopen);
       const resubmitted = lastIndexOf('submit') > reopenPoint;
       if (!resubmitted) {
@@ -319,7 +343,8 @@ export function deriveDocumentStatus(
 
 async function loadDocument(documentId: string): Promise<DocumentRow> {
   const result = await pool.query<DocumentRow>(
-    `SELECT template_id, template_version, created_by
+    `SELECT template_id, template_version, created_by,
+            acceptance_invalidated_at
        FROM documents
       WHERE id = $1`,
     [documentId],
@@ -368,14 +393,41 @@ export async function getRequirements({
     );
     const row = result.rows[0];
     if (row === undefined) {
-      // The document is pinned to a version that must exist; a missing row
-      // would let checks silently disappear.
-      throw new Error(
-        `Template ${templateId}@${templateVersion} not found for document ${documentId}`,
+      // The document is pinned to a version that must exist. A controlled
+      // error keeps a deleted/missing registry row from becoming a 500.
+      throw new HttpError(
+        409,
+        `Pinned template ${templateId}@${templateVersion} is no longer available`,
+        'TemplateUnavailable',
       );
     }
     manifest = parseTemplateManifest(row.manifest);
     templateLabel = row.label as LocalizedText;
+  }
+
+  if (manifest === null) {
+    // No template means no reviewable projection at all. Return before
+    // opening the live document; an untemplated document must not pay the
+    // Hocuspocus cost just to show an empty checklist.
+    return {
+      status: 'draft',
+      manifestDigest: manifestDigest('', '', []),
+      template: null,
+      summary: {
+        requiredTotal: 0,
+        requiredMet: 0,
+        requiredApproved: 0,
+        blockingComments: 0,
+        submissionMet: false,
+      },
+      blocks: [],
+      checks: [],
+      comments: [],
+      latestSignoff: null,
+      latestStatusEvent: null,
+      allowedActions: [],
+      canManageBlockingComments: capabilities.review,
+    };
   }
 
   const [blocksResult, assetsResult, signoffsResult, eventsResult, commentsResult] =
@@ -401,7 +453,7 @@ export async function getRequirements({
                 created_at
            FROM document_block_signoffs
           WHERE document_id = $1 AND stage = 'approval'
-          ORDER BY created_at ASC, id ASC`,
+          ORDER BY seq ASC`,
         [documentId],
       ),
       pool.query<StatusEventRow>(
@@ -409,7 +461,7 @@ export async function getRequirements({
                 manifest_digest, snapshot, created_at
            FROM document_status_events
           WHERE document_id = $1
-          ORDER BY created_at ASC, id ASC`,
+          ORDER BY seq ASC`,
         [documentId],
       ),
       pool.query<CommentRow>(
@@ -453,9 +505,11 @@ export async function getRequirements({
   );
 
   const latestSignoff = new Map<string, Signoff>();
+  let latestSignoffRow: Signoff | null = null;
   for (const row of signoffsResult.rows) {
     const signoff = toSignoff(row);
     latestSignoff.set(signoff.blockId, signoff);
+    latestSignoffRow = signoff;
   }
 
   const checks =
@@ -468,6 +522,50 @@ export async function getRequirements({
   ).length;
   const events = eventsResult.rows.map(toStatusEvent);
 
+  const lastAccept = [...events]
+    .reverse()
+    .find((event) => event.event === 'accept');
+  let acceptanceInvalidatedAt =
+    document.acceptance_invalidated_at === null ||
+    document.acceptance_invalidated_at === undefined
+      ? null
+      : toIsoString(document.acceptance_invalidated_at);
+  if (
+    lastAccept !== undefined &&
+    lastAccept.manifestDigest !== documentManifestDigest &&
+    acceptanceInvalidatedAt === null
+  ) {
+    // Record the first observed post-accept mismatch. This is the durable
+    // reopen signal: an undo back to the accepted bytes must not silently
+    // restore `accepted` without a new reviewer accept.
+    const invalidated = await pool.query<{
+      acceptance_invalidated_at: Date | string | null;
+    }>(
+      `UPDATE documents
+          SET acceptance_invalidated_at = now()
+        WHERE id = $1 AND acceptance_invalidated_at IS NULL
+        RETURNING acceptance_invalidated_at`,
+      [documentId],
+    );
+    const value = invalidated.rows[0]?.acceptance_invalidated_at;
+    if (value === undefined) {
+      const current = await pool.query<{
+        acceptance_invalidated_at: Date | string | null;
+      }>(
+        `SELECT acceptance_invalidated_at FROM documents WHERE id = $1`,
+        [documentId],
+      );
+      const currentValue = current.rows[0]?.acceptance_invalidated_at;
+      acceptanceInvalidatedAt =
+        currentValue === undefined || currentValue === null
+          ? null
+          : toIsoString(currentValue);
+    } else {
+      acceptanceInvalidatedAt =
+        value === null ? null : toIsoString(value);
+    }
+  }
+
   const registryBlockIds = new Set(instances.map((instance) => instance.blockId));
   const rows: RequirementBlock[] = instances.map((instance) => {
     const projection = projectionByBlockId.get(instance.blockId);
@@ -478,6 +576,7 @@ export async function getRequirements({
       digest,
       latestSignoff.get(instance.blockId),
     );
+    const signoff = latestSignoff.get(instance.blockId);
     return {
       blockId: instance.blockId,
       key: instance.positionKey,
@@ -492,6 +591,7 @@ export async function getRequirements({
       tracked: true,
       submissionMet:
         !instance.required || (present && isBlockFilled(projection)),
+      latestSignoff: signoff === undefined ? null : toReviewerSignoff(signoff),
       allowedActions: [],
     };
   });
@@ -514,30 +614,9 @@ export async function getRequirements({
       stale: false,
       tracked: false,
       submissionMet: true,
+      latestSignoff: null,
       allowedActions: [],
     });
-  }
-
-  if (manifest === null) {
-    // No template means no requirements: do not show a spurious "ready" or
-    // offer lifecycle actions for a plain document.
-    return {
-      status: 'draft',
-      manifestDigest: documentManifestDigest,
-      template: null,
-      summary: {
-        requiredTotal: 0,
-        requiredMet: 0,
-        requiredApproved: 0,
-        blockingComments,
-        submissionMet: false,
-      },
-      blocks: rows.map((row) => ({...row, allowedActions: []})),
-      checks: [],
-      comments,
-      allowedActions: [],
-      canManageBlockingComments: capabilities.review,
-    };
   }
 
   const requiredRows = rows.filter((row) => row.required);
@@ -561,6 +640,7 @@ export async function getRequirements({
     submissionMet,
     acceptanceMet,
     events,
+    acceptanceInvalidatedAt,
   });
 
   for (const row of rows) {
@@ -585,6 +665,12 @@ export async function getRequirements({
     blocks: rows,
     checks,
     comments,
+    latestSignoff:
+      latestSignoffRow === null ? null : toReviewerSignoff(latestSignoffRow),
+    latestStatusEvent:
+      events.length === 0
+        ? null
+        : toReviewerStatusEvent(events[events.length - 1]!),
     allowedActions: documentActions(
       {status, submissionMet, acceptanceMet, comments},
       effectiveCapabilities,

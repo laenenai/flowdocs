@@ -268,6 +268,17 @@ function installQueries(): void {
         : {rowCount: 1, rows: [latest]};
     }
 
+    if (text.startsWith('SELECT resolved')) {
+      const [documentId, threadId] = params as [string, string];
+      const row = threads.find(
+        (thread) =>
+          thread.document_id === documentId && thread.id === threadId,
+      );
+      return row === undefined
+        ? {rowCount: 0, rows: []}
+        : {rowCount: 1, rows: [{resolved: row.resolved}]};
+    }
+
     if (text.startsWith('SELECT blocking')) {
       const [documentId, threadId] = params as [string, string];
       const row = threads.find(
@@ -800,5 +811,48 @@ describe('setCommentBlocking', () => {
 
     expect(thread).toBeNull();
     expect(events.map((event) => event.event)).toEqual(['submit']);
+  });
+
+  it('rejects marking a resolved thread blocking', async () => {
+    threads[0]!.resolved = true;
+    events = [eventRow('submit')];
+
+    await expect(
+      setCommentBlocking({
+        documentId: DOCUMENT_ID,
+        threadId: 'thread-1',
+        blocking: true,
+        actor: REVIEWER,
+        reason: 'Resurrect',
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'ThreadResolved'});
+
+    expect(threads[0]!.blocking).toBe(false);
+    expect(blockingEvents).toHaveLength(0);
+    expect(events.map((event) => event.event)).toEqual(['submit']);
+  });
+
+  it('keeps a thread non-blocking after resolve then un-resolve', async () => {
+    threads[0]!.blocking = true;
+
+    const resolved = await setCommentResolved({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      resolved: true,
+      actor: REVIEWER,
+      canClearBlocking: true,
+    });
+    const reopened = await setCommentResolved({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      resolved: false,
+      actor: REVIEWER,
+      canClearBlocking: true,
+    });
+
+    expect(resolved?.blocking).toBe(false);
+    expect(reopened?.blocking).toBe(false);
+    expect(reopened?.resolved).toBe(false);
+    expect(blockingEvents.map((event) => event.blocking)).toEqual([false]);
   });
 });

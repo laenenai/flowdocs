@@ -130,6 +130,19 @@ function buildBlockNode(
 }
 
 /**
+ * Build one manifest block node with its localized seeded content. Exported
+ * for restore, which needs the same node shape as instantiation but a
+ * caller-supplied stable block id.
+ */
+export function buildTemplateBlockNode(
+  block: TemplateBlock,
+  locale: string,
+  defaultLocale: string,
+): LexicalNode {
+  return buildBlockNode(block, locale, defaultLocale);
+}
+
+/**
  * Build the initial Yjs state for a document created from a template.
  *
  * The headless editor is the same one the client runs, so node state,

@@ -64,16 +64,17 @@ describeDb('migration runner', () => {
         '0007_templates.sql',
         '0008_document_workflow.sql',
         '0009_comment_blocking_events.sql',
+        '0010_lifecycle_sequences.sql',
       ]);
 
       const status = await getMigrationStatus(options(harness));
       expect(status.pending).toEqual([]);
       expect(status.drifted).toEqual([]);
-      expect(status.applied).toHaveLength(9);
+      expect(status.applied).toHaveLength(10);
 
       const second = await runMigrations(options(harness));
       expect(second.applied).toEqual([]);
-      expect(second.alreadyApplied).toHaveLength(9);
+      expect(second.alreadyApplied).toHaveLength(10);
     } finally {
       await dropSchema(harness);
     }
@@ -117,9 +118,10 @@ describeDb('migration runner', () => {
         '0007_templates.sql',
         '0008_document_workflow.sql',
         '0009_comment_blocking_events.sql',
+        '0010_lifecycle_sequences.sql',
       ]);
       const status = await getMigrationStatus(options(harness));
-      expect(status.applied).toHaveLength(9);
+      expect(status.applied).toHaveLength(10);
     } finally {
       await dropSchema(harness);
     }
@@ -177,6 +179,7 @@ describeDb('migration runner', () => {
       await runMigrations(options(harness));
       const result = await rollbackMigration(2, options(harness));
       expect(result.reverted).toEqual([
+        '0010_lifecycle_sequences.sql',
         '0009_comment_blocking_events.sql',
         '0008_document_workflow.sql',
         '0007_templates.sql',
@@ -196,6 +199,7 @@ describeDb('migration runner', () => {
         '0007_templates.sql',
         '0008_document_workflow.sql',
         '0009_comment_blocking_events.sql',
+        '0010_lifecycle_sequences.sql',
       ]);
     } finally {
       await dropSchema(harness);
@@ -294,6 +298,33 @@ describe('audit retention cutoff migration', () => {
 
   it('drops the index idempotently on rollback', () => {
     expect(down).toContain('DROP INDEX IF EXISTS flowdoc_transfers_created_at_idx');
+  });
+});
+
+describe('lifecycle sequences migration', () => {
+  const up = readFileSync(
+    path.join(MIGRATIONS_DIR, '0010_lifecycle_sequences.sql'),
+    'utf8',
+  );
+  const down = readFileSync(
+    path.join(MIGRATIONS_DIR, '0010_lifecycle_sequences.down.sql'),
+    'utf8',
+  );
+
+  it('adds identity sequences, durable invalidation, and restricted templates', () => {
+    expect(up).toContain('GENERATED ALWAYS AS IDENTITY');
+    expect(up).toContain('acceptance_invalidated_at');
+    expect(up).toContain('document_status_events_seq_idx');
+    expect(up).toContain('ON DELETE RESTRICT');
+    expect(up).not.toMatch(
+      /templates[^;]*ON DELETE CASCADE/is,
+    );
+  });
+
+  it('restores the prior shape on rollback', () => {
+    expect(down).toContain('DROP COLUMN IF EXISTS acceptance_invalidated_at');
+    expect(down).toContain('ON DELETE CASCADE');
+    expect(down).toContain('document_status_events_latest_idx');
   });
 });
 

@@ -1258,6 +1258,7 @@ export function createApi(
         res.status(error.status).json({
           error: error.message,
           ...(error.code === undefined ? {} : {code: error.code}),
+          ...(error.details === undefined ? {} : {details: error.details}),
         });
         return;
       }

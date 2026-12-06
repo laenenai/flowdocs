@@ -64,6 +64,7 @@ const MIGRATIONS_DIR = new URL('../../../../migrations', import.meta.url)
 const SUFFIX = randomUUID().replaceAll('-', '').slice(0, 12);
 const BUCKET = `task12-${SUFFIX}`;
 const OTHER_BUCKET = `task12-other-${SUFFIX}`;
+const MOVE_BUCKET = `task12-move-${SUFFIX}`;
 const TEMPLATE_ID = `task12-policy-${SUFFIX}`;
 const TEMPLATE_VERSION = '1.0.0';
 
@@ -389,6 +390,10 @@ describe.skipIf(!TEST_DATABASE_URL)(
         id: 'task12-ops',
         name: 'Task Twelve Ops',
       });
+      await createBucket(MOVE_BUCKET, undefined, {
+        id: 'task12-ops',
+        name: 'Task Twelve Ops',
+      });
       await publishTemplate({
         bucket: BUCKET,
         createdBy: 'task12-ops',
@@ -421,11 +426,12 @@ describe.skipIf(!TEST_DATABASE_URL)(
         );
         await deleteBucket(BUCKET).catch(() => undefined);
         await deleteBucket(OTHER_BUCKET).catch(() => undefined);
+        await deleteBucket(MOVE_BUCKET).catch(() => undefined);
 
         // Zero leaked rows: the suite owns these unique names only.
         const leakedDocuments = await admin.query<{count: number}>(
           'SELECT count(*)::int AS count FROM documents WHERE bucket = ANY($1::text[])',
-          [[BUCKET, OTHER_BUCKET]],
+          [[BUCKET, OTHER_BUCKET, MOVE_BUCKET]],
         );
         const leakedTemplates = await admin.query<{count: number}>(
           'SELECT count(*)::int AS count FROM templates WHERE template_id = $1',
@@ -433,7 +439,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
         );
         const leakedBuckets = await admin.query<{count: number}>(
           'SELECT count(*)::int AS count FROM buckets WHERE name = ANY($1::text[])',
-          [[BUCKET, OTHER_BUCKET]],
+          [[BUCKET, OTHER_BUCKET, MOVE_BUCKET]],
         );
         expect(leakedDocuments.rows[0]!.count).toBe(0);
         expect(leakedTemplates.rows[0]!.count).toBe(0);
@@ -652,6 +658,173 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect((await statusEvents(documentId)).map((row) => row.event)).toEqual(
         ['submit', 'accept'],
       );
+    });
+
+    it('restores a deleted required block at the registry position with the same id', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createDocument('Restore required block');
+
+      const before = await requirements(documentId, authorToken);
+      expect(before.status).toBe('ready');
+      const scope = blockByKey(before, 'scope');
+      expect(scope.present).toBe(true);
+
+      const deleted = await request(
+        `/api/documents/${documentId}/blocks/${scope.blockId}`,
+        {method: 'DELETE', token: authorToken},
+      );
+      expect(deleted.status, JSON.stringify(deleted.body)).toBe(204);
+
+      const missing = await requirements(documentId, authorToken);
+      expect(missing.status).not.toBe('ready');
+      expect(blockByKey(missing, 'scope')).toMatchObject({
+        present: false,
+        digest: '',
+        allowedActions: ['restore'],
+      });
+
+      const restored = await request(
+        `/api/documents/${documentId}/blocks/${scope.blockId}/restore`,
+        {method: 'POST', token: authorToken},
+      );
+      expect(restored.status, JSON.stringify(restored.body)).toBe(200);
+      expect(restored.body).toEqual({blockId: scope.blockId});
+
+      const after = await requirements(documentId, authorToken);
+      expect(after.status).toBe('ready');
+      expect(blockByKey(after, 'scope')).toMatchObject({
+        blockId: scope.blockId,
+        present: true,
+        status: 'draft',
+      });
+      expect(after.blocks.map((block) => block.blockId)).toEqual(
+        before.blocks.map((block) => block.blockId),
+      );
+
+      // Live content is re-seeded and the registry was never rewritten.
+      const live = await request(`/api/documents/${documentId}/blocks`, {
+        token: authorToken,
+      });
+      expect(live.status).toBe(200);
+      const liveScope = (live.body.blocks as Array<{
+        id: string;
+        text: string;
+      }>).find((block) => block.id === scope.blockId);
+      expect(liveScope?.text).toBe(
+        'This policy covers the controlled process.',
+      );
+      const registry = await admin!.query<{block_id: string}>(
+        `SELECT block_id FROM document_blocks
+          WHERE document_id = $1
+          ORDER BY ordinal ASC`,
+        [documentId],
+      );
+      expect(registry.rows.map((row) => row.block_id)).toEqual(
+        before.blocks.map((block) => block.blockId),
+      );
+    });
+
+    it('keeps an accepted document reopened after an edit is reverted', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const reviewerToken = await tokenFor(REVIEWER.role, REVIEWER.name);
+      const documentId = await createDocument('Revert after acceptance');
+      const projection = await requirements(documentId, authorToken);
+      expect(
+        (await submit(documentId, authorToken, projection.manifestDigest))
+          .status,
+      ).toBe(200);
+      await approveAllRequired(documentId, projection, reviewerToken);
+      const accepted = await accept(
+        documentId,
+        reviewerToken,
+        projection.manifestDigest,
+      );
+      expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+      expect((await requirements(documentId, authorToken)).status).toBe(
+        'accepted',
+      );
+
+      const scope = blockByKey(projection, 'scope');
+      const original = await request(
+        `/api/documents/${documentId}/blocks/${scope.blockId}/markdown`,
+        {token: authorToken},
+      );
+      expect(original.status).toBe(200);
+      const originalMarkdown = String(original.body.markdown);
+
+      const edited = await request(
+        `/api/documents/${documentId}/blocks/${scope.blockId}/markdown`,
+        {
+          body: {markdown: 'Edited after acceptance.'},
+          method: 'PUT',
+          token: authorToken,
+        },
+      );
+      expect(edited.status).toBe(200);
+      const reopened = await requirements(documentId, authorToken);
+      expect(reopened.status).toBe('reopened');
+
+      const reverted = await request(
+        `/api/documents/${documentId}/blocks/${scope.blockId}/markdown`,
+        {
+          body: {markdown: originalMarkdown},
+          method: 'PUT',
+          token: authorToken,
+        },
+      );
+      expect(reverted.status).toBe(200);
+      const afterRevert = await requirements(documentId, authorToken);
+      expect(afterRevert.manifestDigest).toBe(projection.manifestDigest);
+      expect(afterRevert.status).toBe('reopened');
+
+      const invalidated = await admin!.query<{
+        acceptance_invalidated_at: Date | null;
+      }>(
+        `SELECT acceptance_invalidated_at FROM documents WHERE id = $1`,
+        [documentId],
+      );
+      expect(invalidated.rows[0]!.acceptance_invalidated_at).not.toBeNull();
+    });
+
+    it('refuses to delete a bucket that still owns templates', async () => {
+      await expect(deleteBucket(BUCKET)).rejects.toMatchObject({
+        status: 409,
+        code: 'BucketNotEmpty',
+      });
+      const still = await admin!.query<{count: number}>(
+        `SELECT count(*)::int AS count FROM templates
+          WHERE template_id = $1`,
+        [TEMPLATE_ID],
+      );
+      expect(still.rows[0]!.count).toBe(1);
+    });
+
+    it('keeps a moved document pinned to its template across buckets', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createDocument('Moved pinned document');
+      const before = await requirements(documentId, authorToken);
+      const key = `moved/${SUFFIX}`;
+
+      // The dev wildcard has owner/admin scope on both buckets.
+      const moved = await request(`/api/documents/${documentId}/move`, {
+        body: {bucket: MOVE_BUCKET, key},
+        method: 'POST',
+      });
+      expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+      expect(moved.body.bucket).toBe(MOVE_BUCKET);
+
+      const otherToken = await tokenFor(
+        AUTHOR.role,
+        AUTHOR.name,
+        MOVE_BUCKET,
+      );
+      const after = await requirements(documentId, otherToken);
+      expect(after.template).toMatchObject({
+        id: TEMPLATE_ID,
+        version: TEMPLATE_VERSION,
+      });
+      expect(after.manifestDigest).toBe(before.manifestDigest);
+      expect(after.status).toBe('ready');
     });
 
     it('returns 404 when a template is used from another bucket', async () => {
@@ -1053,7 +1226,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
       }
     });
 
-    it('applies nine migrations, reruns idempotently, and rolls 0009 back and forward', async () => {
+    it('applies ten migrations, reruns idempotently, and rolls 0010 and 0009 back and forward', async () => {
       const options = {
         connectionString: TEST_DATABASE_URL,
         migrationsDir: MIGRATIONS_DIR,
@@ -1061,19 +1234,20 @@ describe.skipIf(!TEST_DATABASE_URL)(
       };
 
       const firstRun = await runMigrations(options);
-      expect(firstRun.applied).toHaveLength(9);
+      expect(firstRun.applied).toHaveLength(10);
       expect(firstRun.applied).toContain('0009_comment_blocking_events.sql');
+      expect(firstRun.applied).toContain('0010_lifecycle_sequences.sql');
       expect(firstRun.alreadyApplied).toEqual([]);
 
       const status = await getMigrationStatus(options);
       expect(status.pending).toEqual([]);
       expect(status.drifted).toEqual([]);
-      expect(status.applied).toHaveLength(9);
+      expect(status.applied).toHaveLength(10);
 
       // A second run is a no-op: every file is already recorded.
       const secondRun = await runMigrations(options);
       expect(secondRun.applied).toEqual([]);
-      expect(secondRun.alreadyApplied).toHaveLength(9);
+      expect(secondRun.alreadyApplied).toHaveLength(10);
 
       await migrationAdmin!.query(`SET search_path TO "${schema}"`);
       const tableBefore = await migrationAdmin!.query<{exists: boolean}>(
@@ -1086,11 +1260,24 @@ describe.skipIf(!TEST_DATABASE_URL)(
             AND tablename = 'comment_blocking_events'`,
       );
       expect(indexBefore.rows.map((row) => row.indexname)).toContain(
-        'comment_blocking_events_thread_idx',
+        'comment_blocking_events_seq_idx',
       );
 
-      const rolledBack = await rollbackMigration(9, options);
+      const rolledBack = await rollbackMigration(10, options);
       expect(rolledBack.reverted).toEqual([
+        '0010_lifecycle_sequences.sql',
+      ]);
+      const seqAfterRollback = await migrationAdmin!.query<{exists: boolean}>(
+        `SELECT EXISTS (
+           SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = 'document_status_events'
+              AND column_name = 'seq'
+         ) AS exists`,
+      );
+      expect(seqAfterRollback.rows[0]!.exists).toBe(false);
+      const rolledBackNine = await rollbackMigration(9, options);
+      expect(rolledBackNine.reverted).toEqual([
         '0009_comment_blocking_events.sql',
       ]);
       const tableAfter = await migrationAdmin!.query<{exists: boolean}>(
@@ -1100,11 +1287,13 @@ describe.skipIf(!TEST_DATABASE_URL)(
       const pendingAfterRollback = await getMigrationStatus(options);
       expect(pendingAfterRollback.pending).toEqual([
         '0009_comment_blocking_events.sql',
+        '0010_lifecycle_sequences.sql',
       ]);
 
       const reapplied = await runMigrations(options);
       expect(reapplied.applied).toEqual([
         '0009_comment_blocking_events.sql',
+        '0010_lifecycle_sequences.sql',
       ]);
       const tableRestored = await migrationAdmin!.query<{exists: boolean}>(
         `SELECT to_regclass('comment_blocking_events') IS NOT NULL AS exists`,

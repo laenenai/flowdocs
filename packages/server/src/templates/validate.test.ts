@@ -373,6 +373,22 @@ describe('parseTemplateManifest', () => {
     expectValidationError(manifest, /columns/i);
   });
 
+  it('rejects a table_required_cells column that is not in the target table', () => {
+    const manifest = validManifest();
+    manifest.checks = [
+      {
+        id: 'risks_cells',
+        kind: 'table_required_cells',
+        block: 'risks',
+        columns: ['Mitigation', 'Budget'],
+        message: 'Fill mitigation and budget.',
+      },
+    ];
+
+    const error = expectValidationError(manifest, /not in table block/i);
+    expect(error.path).toBe('$.checks[0].columns[1]');
+  });
+
   it('requires min for block_min_words', () => {
     const manifest = validManifest();
     delete manifest.checks[0].min;

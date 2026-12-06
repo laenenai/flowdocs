@@ -278,6 +278,7 @@ type DbState = {
     template_id: string | null;
     template_version: string | null;
     created_by: string | null;
+    acceptance_invalidated_at: Date | null;
   };
   manifest: TemplateManifest | null;
   instances: TemplateBlockInstance[];
@@ -298,6 +299,7 @@ function resetState(manifest: TemplateManifest | null = baseManifest(CHECKS)) {
       template_id: manifest?.id ?? null,
       template_version: manifest?.version ?? null,
       created_by: AUTHOR.id,
+      acceptance_invalidated_at: null,
     },
     manifest,
     instances: manifest === null ? [] : blockInstances(manifest),
@@ -446,6 +448,17 @@ function installQueries(): void {
       return {rowCount: 1, rows: [row]};
     }
 
+    if (text.startsWith('UPDATE documents')) {
+      state.document.acceptance_invalidated_at = text.includes('NULL')
+        ? null
+        : new Date(Date.UTC(2026, 11, 6, 11, 0, 0));
+      return {
+        rowCount: 1,
+        rows: [
+          {acceptance_invalidated_at: state.document.acceptance_invalidated_at},
+        ],
+      };
+    }
     if (text.includes('FROM documents')) {
       return {rowCount: 1, rows: [state.document]};
     }
@@ -645,7 +658,16 @@ describe('recordBlockDecision', () => {
     expect(signoff.id).not.toBe('');
     expect(state.signoffs).toHaveLength(1);
     expect(mocks.connect).toHaveBeenCalledTimes(1);
-    expect(mocks.query).not.toHaveBeenCalled();
+    // The live projection is loaded from the pool before the client is
+    // checked out; no transaction statement runs on the pool.
+    expect(mocks.query).toHaveBeenCalledTimes(2);
+    const pooledSql = mocks.query.mock.calls.map(([sql]) => String(sql));
+    expect(pooledSql.every((sql) => sql.includes('SELECT'))).toBe(true);
+    expect(
+      mocks.query.mock.invocationCallOrder.every(
+        (order) => order < mocks.connect.mock.invocationCallOrder[0]!,
+      ),
+    ).toBe(true);
     const clientSql = mocks.clientQuery.mock.calls.map(([sql]) => String(sql));
     expect(clientSql.some((sql) => sql.includes('FOR UPDATE'))).toBe(true);
     expect(clientSql.at(-1)).toContain('COMMIT');
@@ -828,7 +850,15 @@ describe('submitDocument', () => {
         expectedManifestDigest: projection.manifestDigest,
         actor: AUTHOR,
       }),
-    ).rejects.toMatchObject({status: 409, code: 'RequirementsNotMet'});
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'RequirementsNotMet',
+      details: {
+        blocks: [expect.objectContaining({key: 'scope', reason: 'empty'})],
+        checks: expect.any(Array),
+        blockingComments: [],
+      },
+    });
     expect(state.events).toHaveLength(0);
   });
 
@@ -928,7 +958,17 @@ describe('acceptDocument', () => {
         expectedManifestDigest: seeded.digest,
         actor: REVIEWER,
       }),
-    ).rejects.toMatchObject({status: 409, code: 'AcceptanceNotMet'});
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'AcceptanceNotMet',
+      details: {
+        blocks: expect.arrayContaining([
+          expect.objectContaining({key: 'risks', reason: 'not-approved'}),
+        ]),
+        checks: expect.any(Array),
+        blockingComments: [],
+      },
+    });
     expect(state.events).toHaveLength(1);
   });
 
@@ -1035,6 +1075,9 @@ describe('acceptDocument', () => {
     mocks.query.mockClear();
     mocks.connect.mockClear();
     mocks.clientQuery.mockClear();
+    state.document.acceptance_invalidated_at = new Date(
+      Date.UTC(2026, 11, 6, 11, 0, 0),
+    );
 
     const event = await acceptDocument({
       documentId: currentDocumentId,
@@ -1050,9 +1093,12 @@ describe('acceptDocument', () => {
       manifestDigest: seeded.digest,
     });
     expect(mocks.connect).toHaveBeenCalledTimes(1);
-    // The whole accept path, including both loads and the insert, runs on the
-    // one transaction client; the pool is never used mid-transaction.
-    expect(mocks.query).not.toHaveBeenCalled();
+    // Projection happens on the pool before checkout; both DB loads and the
+    // insert run on the one transaction client.
+    expect(mocks.query).toHaveBeenCalledTimes(2);
+    expect(
+      mocks.query.mock.calls.map(([sql]) => String(sql)).every((sql) => sql.includes('SELECT')),
+    ).toBe(true);
     const clientSql = mocks.clientQuery.mock.calls.map(([sql]) => String(sql));
     expect(clientSql[0]).toContain('BEGIN');
     expect(clientSql[0]).not.toContain('REPEATABLE READ');
@@ -1121,6 +1167,7 @@ describe('acceptDocument', () => {
 
     expect(state.events.at(-1)?.event).toBe('accept');
     expect(state.events.at(-1)?.snapshot).toEqual(snapshot);
+    expect(state.document.acceptance_invalidated_at).toBeNull();
     expect((await project()).status).toBe('accepted');
   });
 });
@@ -1286,6 +1333,7 @@ describe('document access', () => {
       template_id: null,
       template_version: null,
       created_by: null,
+      acceptance_invalidated_at: null,
     };
     const missing = async (sql: string) => {
       if (

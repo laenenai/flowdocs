@@ -421,6 +421,15 @@ function parseCheck(
         'check column',
       ),
     );
+    const tableColumns = target.table?.columns ?? [];
+    for (const [columnIndex, column] of columns.entries()) {
+      if (!tableColumns.includes(column)) {
+        fail(
+          indexPath(childPath(path, 'columns'), columnIndex),
+          `check "${id}" references column "${column}" which is not in table block "${blockKey}"`,
+        );
+      }
+    }
   } else if (value.columns !== undefined) {
     fail(
       childPath(path, 'columns'),

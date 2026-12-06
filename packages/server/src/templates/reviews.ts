@@ -40,6 +40,7 @@ type DocumentRow = {
   template_id: string | null;
   template_version: string | null;
   created_by: string | null;
+  acceptance_invalidated_at: Date | string | null;
 };
 
 type TemplateRow = {
@@ -227,19 +228,67 @@ function requireReason(reason: string | undefined): string {
 }
 
 /**
+ * Project the live document outside any database transaction. Hocuspocus I/O
+ * can wait on a remote collaboration connection, so it must never happen while
+ * this process holds a pooled client or a row lock.
+ */
+async function loadLiveProjection(
+  documentId: string,
+): Promise<BlockProjection[] | null> {
+  const documentResult = await pool.query<DocumentRow>(
+    `SELECT template_id, template_version, created_by,
+            acceptance_invalidated_at
+       FROM documents
+      WHERE id = $1`,
+    [documentId],
+  );
+  const document = documentResult.rows[0];
+  if (document === undefined) {
+    throw new HttpError(404, 'Document not found', 'NoSuchKey');
+  }
+  const templateId = document.template_id;
+  const templateVersion = document.template_version;
+  if ((templateId === null) !== (templateVersion === null)) {
+    throw new Error(
+      `Document ${documentId} has a partial template identity: id=${String(templateId)}, version=${String(templateVersion)}`,
+    );
+  }
+  if (templateId === null || templateVersion === null) {
+    return null;
+  }
+
+  const assetsResult = await pool.query<AssetRow>(
+    `SELECT id, sha256
+       FROM document_assets
+      WHERE document_id = $1
+      ORDER BY id ASC`,
+    [documentId],
+  );
+  const assetHashes = new Map(
+    assetsResult.rows.map((asset) => [asset.id, asset.sha256]),
+  );
+  return projectBlocks(hocuspocus(), documentId, assetHashes);
+}
+
+/**
  * Loads everything an action needs in one consistent read: the pinned template,
- * block registry, live projection, current sign-offs, events, and comments.
+ * block registry, current sign-offs, events, and comments. Live projections are
+ * computed by the caller before the transaction opens; the expected digest
+ * still detects content that changes during that window.
  */
 async function loadContext({
   documentId,
   client,
+  projections,
 }: {
   documentId: string;
   client?: Queryable;
+  projections: BlockProjection[] | null;
 }): Promise<ReviewContext> {
   const db = client ?? pool;
   const documentResult = await db.query<DocumentRow>(
-    `SELECT template_id, template_version, created_by
+    `SELECT template_id, template_version, created_by,
+            acceptance_invalidated_at
        FROM documents
       WHERE id = $1`,
     [documentId],
@@ -263,66 +312,55 @@ async function loadContext({
       'NotTemplateControlled',
     );
   }
+  if (projections === null) {
+    throw new Error(`Live projection missing for templated document ${documentId}`);
+  }
 
-  const [
-    templateResult,
-    blocksResult,
-    assetsResult,
-    signoffsResult,
-    eventsResult,
-    commentsResult,
-  ] = await Promise.all([
-    db.query<TemplateRow>(
-      `SELECT label, manifest
-         FROM templates
-        WHERE template_id = $1 AND version = $2`,
-      [templateId, templateVersion],
-    ),
-    db.query<BlockRow>(
-      `SELECT block_id, position_key, block_type, ordinal, required, label,
-              instructions
-         FROM document_blocks
-        WHERE document_id = $1
-        ORDER BY ordinal ASC, block_id ASC`,
-      [documentId],
-    ),
-    db.query<AssetRow>(
-      `SELECT id, sha256
-         FROM document_assets
-        WHERE document_id = $1
-        ORDER BY id ASC`,
-      [documentId],
-    ),
-    db.query<SignoffRow>(
-      `SELECT id, document_id, block_id, stage, decision, reviewer_id,
-              reviewer_name, content_digest, template_version, reason,
-              created_at
-         FROM document_block_signoffs
-        WHERE document_id = $1 AND stage = 'approval'
-        ORDER BY created_at ASC, id ASC`,
-      [documentId],
-    ),
-    db.query<StatusEventRow>(
-      `SELECT id, document_id, event, actor_id, actor_name, reason,
-              manifest_digest, snapshot, created_at
-         FROM document_status_events
-        WHERE document_id = $1
-        ORDER BY created_at ASC, id ASC`,
-      [documentId],
-    ),
-    db.query<CommentRow>(
-      `SELECT id, block_id, blocking, resolved, quote
-         FROM comment_threads
-        WHERE document_id = $1
-        ORDER BY created_at ASC, id ASC`,
-      [documentId],
-    ),
-  ]);
+  const templateResult = await db.query<TemplateRow>(
+    `SELECT label, manifest
+       FROM templates
+      WHERE template_id = $1 AND version = $2`,
+    [templateId, templateVersion],
+  );
+  const blocksResult = await db.query<BlockRow>(
+    `SELECT block_id, position_key, block_type, ordinal, required, label,
+            instructions
+       FROM document_blocks
+      WHERE document_id = $1
+      ORDER BY ordinal ASC, block_id ASC`,
+    [documentId],
+  );
+  const signoffsResult = await db.query<SignoffRow>(
+    `SELECT id, document_id, block_id, stage, decision, reviewer_id,
+            reviewer_name, content_digest, template_version, reason,
+            created_at
+       FROM document_block_signoffs
+      WHERE document_id = $1 AND stage = 'approval'
+      ORDER BY seq ASC`,
+    [documentId],
+  );
+  const eventsResult = await db.query<StatusEventRow>(
+    `SELECT id, document_id, event, actor_id, actor_name, reason,
+            manifest_digest, snapshot, created_at
+       FROM document_status_events
+      WHERE document_id = $1
+      ORDER BY seq ASC`,
+    [documentId],
+  );
+  const commentsResult = await db.query<CommentRow>(
+    `SELECT id, block_id, blocking, resolved, quote
+       FROM comment_threads
+      WHERE document_id = $1
+      ORDER BY created_at ASC, id ASC`,
+    [documentId],
+  );
 
   const templateRow = templateResult.rows[0];
   if (templateRow === undefined) {
-    throw new Error(
-      `Template ${templateId}@${templateVersion} not found for document ${documentId}`,
+    throw new HttpError(
+      409,
+      `Pinned template ${templateId}@${templateVersion} is no longer available`,
+      'TemplateUnavailable',
     );
   }
   const manifest: TemplateManifest = parseTemplateManifest(
@@ -330,10 +368,6 @@ async function loadContext({
   );
 
   const instances = blocksResult.rows.map(toInstance);
-  const assetHashes = new Map(
-    assetsResult.rows.map((asset) => [asset.id, asset.sha256]),
-  );
-  const projections = await projectBlocks(hocuspocus(), documentId, assetHashes);
   const projectionByBlockId = new Map(
     projections.map((projection) => [projection.blockId, projection]),
   );
@@ -369,6 +403,36 @@ async function loadContext({
     .map((comment) => comment.threadId);
   const events = eventsResult.rows.map(toStatusEvent);
 
+  const lastAccept = [...events]
+    .reverse()
+    .find((event) => event.event === 'accept');
+  let acceptanceInvalidatedAt =
+    document.acceptance_invalidated_at === null ||
+    document.acceptance_invalidated_at === undefined
+      ? null
+      : toIsoString(document.acceptance_invalidated_at);
+  if (
+    lastAccept !== undefined &&
+    lastAccept.manifestDigest !== currentManifestDigest &&
+    acceptanceInvalidatedAt === null
+  ) {
+    // Review writes share the same durable invalidation signal as the read
+    // path: reverting to the accepted bytes must not restore acceptance.
+    const invalidated = await db.query<{
+      acceptance_invalidated_at: Date | string | null;
+    }>(
+      `UPDATE documents
+          SET acceptance_invalidated_at = now()
+        WHERE id = $1 AND acceptance_invalidated_at IS NULL
+        RETURNING acceptance_invalidated_at`,
+      [documentId],
+    );
+    const value = invalidated.rows[0]?.acceptance_invalidated_at;
+    if (value !== undefined && value !== null) {
+      acceptanceInvalidatedAt = toIsoString(value);
+    }
+  }
+
   const requiredMet = instances.every((instance) => {
     if (!instance.required) {
       return true;
@@ -402,6 +466,7 @@ async function loadContext({
     submissionMet,
     acceptanceMet,
     events,
+    acceptanceInvalidatedAt,
   });
 
   return {
@@ -470,12 +535,74 @@ function assertSubmitted(context: ReviewContext): void {
   }
 }
 
+function failingSubmissionRows(context: ReviewContext): {
+  blocks: Array<{blockId: string; key: string; reason: string}>;
+  checks: CheckResult[];
+  blockingComments: string[];
+} {
+  const projectionByBlockId = new Map(
+    context.projections.map((projection) => [projection.blockId, projection]),
+  );
+  return {
+    blocks: context.instances
+      .filter((instance) => {
+        if (!instance.required) {
+          return false;
+        }
+        const projection = projectionByBlockId.get(instance.blockId);
+        return projection === undefined || !isBlockFilled(projection);
+      })
+      .map((instance) => ({
+        blockId: instance.blockId,
+        key: instance.positionKey,
+        reason:
+          projectionByBlockId.get(instance.blockId) === undefined
+            ? 'missing'
+            : 'empty',
+      })),
+    checks: context.checks.filter(
+      (check) => check.severity === 'blocking' && check.status !== 'pass',
+    ),
+    blockingComments: [...context.blockingThreadIds],
+  };
+}
+
+function failingAcceptanceRows(context: ReviewContext): {
+  blocks: Array<{blockId: string; key: string; reason: string}>;
+  checks: CheckResult[];
+  blockingComments: string[];
+} {
+  const submission = failingSubmissionRows(context);
+  const missingApprovals = context.instances
+    .filter((instance) => instance.required)
+    .filter((instance) => {
+      const signoff = context.latestSignoffs.get(instance.blockId);
+      const digest = context.digestByBlockId.get(instance.blockId);
+      return (
+        signoff === undefined ||
+        signoff.decision !== 'approved' ||
+        digest === undefined ||
+        signoff.contentDigest !== digest
+      );
+    })
+    .map((instance) => ({
+      blockId: instance.blockId,
+      key: instance.positionKey,
+      reason: 'not-approved',
+    }));
+  return {
+    ...submission,
+    blocks: [...submission.blocks, ...missingApprovals],
+  };
+}
+
 function assertAcceptanceMet(context: ReviewContext): void {
   if (!context.acceptanceMet) {
     throw new HttpError(
       409,
       'Acceptance requirements are not met',
       'AcceptanceNotMet',
+      failingAcceptanceRows(context),
     );
   }
 }
@@ -605,8 +732,11 @@ export async function recordBlockDecision({
     );
   }
 
+  // The live projection is computed before the client is checked out; see the
+  // content-change comment on `loadLiveProjection`.
+  const projections = await loadLiveProjection(documentId);
   return withDocumentLock(documentId, async (client) => {
-    const context = await loadContext({documentId, client});
+    const context = await loadContext({documentId, client, projections});
     assertNotAuthor(context, actor);
 
     if (!context.instances.some((instance) => instance.blockId === blockId)) {
@@ -651,8 +781,9 @@ export async function submitDocument({
   expectedManifestDigest,
   actor,
 }: SubmitDocumentInput): Promise<StatusEvent> {
+  const projections = await loadLiveProjection(documentId);
   return withDocumentLock(documentId, async (client) => {
-    const context = await loadContext({documentId, client});
+    const context = await loadContext({documentId, client, projections});
     assertManifestDigest(context, expectedManifestDigest);
 
     if (!context.submissionMet) {
@@ -660,6 +791,7 @@ export async function submitDocument({
         409,
         'Submission requirements are not met',
         'RequirementsNotMet',
+        failingSubmissionRows(context),
       );
     }
     if (
@@ -703,8 +835,9 @@ export async function acceptDocument({
   // while accept waits is visible to the next statement after the lock is
   // granted, so accept cannot land with an open blocker. A REPEATABLE READ
   // snapshot would be taken before the lock wait and miss that commit.
+  const projections = await loadLiveProjection(documentId);
   return withDocumentLock(documentId, async (client) => {
-    const context = await loadContext({documentId, client});
+    const context = await loadContext({documentId, client, projections});
     // Status-first contract: an unsubmitted document is NotSubmitted even
     // when approvals happen to be missing or stale.
     assertNotAuthor(context, actor);
@@ -714,7 +847,7 @@ export async function acceptDocument({
 
     // Re-verify immediately before the write. The document lock keeps comment
     // blockers stable across both loads.
-    const verified = await loadContext({documentId, client});
+    const verified = await loadContext({documentId, client, projections});
     assertNotAuthor(verified, actor);
     assertSubmitted(verified);
     assertManifestDigest(verified, expectedManifestDigest);
@@ -724,7 +857,7 @@ export async function acceptDocument({
       verified,
       new Date().toISOString(),
     );
-    return insertStatusEvent(client, {
+    const event = await insertStatusEvent(client, {
       documentId,
       event: 'accept',
       actor,
@@ -732,6 +865,14 @@ export async function acceptDocument({
       digest: verified.manifestDigest,
       snapshot,
     });
+    // A new accept pins the current bytes and clears the durable reopen signal.
+    await client.query(
+      `UPDATE documents
+          SET acceptance_invalidated_at = NULL
+        WHERE id = $1`,
+      [documentId],
+    );
+    return event;
   });
 }
 
@@ -749,8 +890,9 @@ export async function returnDocument({
   reason,
 }: ReturnDocumentInput): Promise<StatusEvent> {
   const normalized = requireReason(reason);
+  const projections = await loadLiveProjection(documentId);
   return withDocumentLock(documentId, async (client) => {
-    const context = await loadContext({documentId, client});
+    const context = await loadContext({documentId, client, projections});
     assertNotAuthor(context, actor);
     assertManifestDigest(context, expectedManifestDigest);
     assertSubmitted(context);
@@ -791,7 +933,7 @@ export async function recordBlockingCommentReopen(
             manifest_digest, snapshot, created_at
        FROM document_status_events
       WHERE document_id = $1
-      ORDER BY created_at DESC, id DESC
+      ORDER BY seq DESC
       LIMIT 1`,
     [documentId],
   );
@@ -827,8 +969,11 @@ export async function reopenDocument({
   client,
 }: ReopenDocumentInput): Promise<StatusEvent> {
   const normalized = requireReason(reason);
+  // Project before either the caller-owned transaction or our own lock; the
+  // digest check still rejects a document that changed in this window.
+  const projections = await loadLiveProjection(documentId);
   const reopen = async (db: PoolClient): Promise<StatusEvent> => {
-    const context = await loadContext({documentId, client: db});
+    const context = await loadContext({documentId, client: db, projections});
     assertNotAuthor(context, actor);
     if (context.status !== 'accepted' && context.status !== 'reopened') {
       throw new HttpError(

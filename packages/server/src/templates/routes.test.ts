@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   requireDocumentAccess: vi.fn(),
   resolveScopeAccess: vi.fn(),
   returnDocument: vi.fn(),
+  restoreDocumentBlock: vi.fn(),
   setCommentBlocking: vi.fn(),
   submitDocument: vi.fn(),
 }));
@@ -36,6 +37,9 @@ vi.mock('./requirements.js', () => ({
 }));
 vi.mock('../comments-db.js', () => ({
   setCommentBlocking: mocks.setCommentBlocking,
+}));
+vi.mock('./restore.js', () => ({
+  restoreDocumentBlock: mocks.restoreDocumentBlock,
 }));
 vi.mock('./reviews.js', () => ({
   acceptDocument: mocks.acceptDocument,
@@ -155,6 +159,7 @@ const PROJECTION: RequirementsProjection = {
       stale: false,
       tracked: true,
       submissionMet: true,
+      latestSignoff: null,
       allowedActions: ['open'],
     },
   ],
@@ -169,6 +174,8 @@ const PROJECTION: RequirementsProjection = {
     },
   ],
   comments: [],
+  latestSignoff: null,
+  latestStatusEvent: null,
   allowedActions: ['submit'],
   canManageBlockingComments: true,
 };
@@ -270,6 +277,20 @@ describe('GET /api/templates', () => {
     });
     expect(mocks.listTemplates).toHaveBeenCalledWith({bucket: 'acme'});
     expect(mocks.resolveScopeAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('honours a bucket query for scope and admin callers', async () => {
+    mocks.resolveScopeAccess.mockResolvedValueOnce(bucketScope('beta'));
+    mocks.listTemplates.mockResolvedValueOnce([]);
+
+    const response = await get('/api/templates?bucket=beta');
+
+    expect(response.status).toBe(200);
+    expect(mocks.resolveScopeAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      'beta',
+    );
+    expect(mocks.listTemplates).toHaveBeenCalledWith({bucket: 'beta'});
   });
 
   it('returns 401 when the caller is unauthenticated', async () => {
@@ -776,6 +797,28 @@ describe('POST review routes', () => {
       documentId: '11111111-1111-4111-8111-111111111111',
       actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
       reason: 'New evidence',
+    });
+  });
+
+  it('restores a deleted block with write access and the original id', async () => {
+    mocks.restoreDocumentBlock.mockResolvedValueOnce({
+      blockId: 'block-purpose',
+    });
+
+    const response = await post(`${DOC}/blocks/block-purpose/restore`);
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({blockId: 'block-purpose'});
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'write',
+    );
+    expect(mocks.restoreDocumentBlock).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      blockId: 'block-purpose',
+      hocuspocus: HOCUSPOCUS,
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
     });
   });
 

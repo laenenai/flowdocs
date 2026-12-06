@@ -46,6 +46,7 @@ type Harness = {
   hocuspocus: Hocuspocus;
   reviews: typeof import('./reviews.js');
   comments: typeof import('../comments-db.js');
+  requirements: typeof import('./requirements.js');
   manifestDigest: string;
   stop: () => Promise<void>;
 };
@@ -173,6 +174,7 @@ async function buildHarness(): Promise<Harness> {
     hocuspocus,
     reviews,
     comments,
+    requirements,
     manifestDigest: projection.manifestDigest,
     stop: async () => {
       await blocker.end();
@@ -410,7 +412,7 @@ describeDb('accept vs. comment blocking (real Postgres)', () => {
       expect(outcome).toMatchObject({status: 409, code: 'NotSubmitted'});
       const events = await harness.admin.query(
         `SELECT event FROM document_status_events
-          WHERE document_id = $1 ORDER BY created_at ASC, id ASC`,
+          WHERE document_id = $1 ORDER BY seq ASC`,
         [DOCUMENT_ID],
       );
       expect(events.rows.map((row) => row.event)).toEqual(['submit']);
@@ -418,6 +420,198 @@ describeDb('accept vs. comment blocking (real Postgres)', () => {
       if (!committed) {
         await harness.blocker.query('ROLLBACK');
       }
+    }
+  });
+
+  it('orders latest sign-offs and events by commit sequence, not transaction start', async () => {
+    const documentId = `doc-order-${randomUUID()}`;
+    await harness.admin.query(
+      `INSERT INTO documents
+         (id, title, bucket, key, template_id, template_version, created_by,
+          created_by_name)
+       VALUES ($1, 'Ordered document', 'default', $1, $2, $3, $4, $5)`,
+      [
+        documentId,
+        MANIFEST.id,
+        MANIFEST.version,
+        AUTHOR.id,
+        AUTHOR.name,
+      ],
+    );
+    await harness.admin.query(
+      `INSERT INTO document_blocks
+         (document_id, block_id, position_key, block_type, ordinal, required,
+          label, instructions)
+       VALUES ($1, $2, 'purpose', 'heading', 0, true, $3::jsonb, NULL)`,
+      [documentId, BLOCK_ID, JSON.stringify({en: 'Purpose'})],
+    );
+
+    const {bindHeadlessDocument, createHeadlessEditor} = await import(
+      '../editor.js'
+    );
+    const connection = await harness.hocuspocus.openDirectConnection(
+      documentId,
+      {user: AUTHOR},
+    );
+    const live = connection.document;
+    if (!live) {
+      throw new Error('Live document did not open');
+    }
+    const editor = createHeadlessEditor();
+    const bound = bindHeadlessDocument(editor, live, documentId);
+    try {
+      await connection.transact(() => {
+        editor.update(
+          () => {
+            $getRoot().clear();
+            const heading = $createHeadingNode('h1').append(
+              $createTextNode('Controlled policy'),
+            );
+            $setState(heading, blockIdState, BLOCK_ID);
+            $getRoot().append(heading);
+          },
+          {discrete: true},
+        );
+      });
+    } finally {
+      bound.dispose();
+      await connection.disconnect({unloadImmediately: false});
+    }
+
+    const projection = await harness.requirements.getRequirements({
+      documentId,
+      hocuspocus: harness.hocuspocus,
+      actor: REVIEWER,
+      capabilities: {write: false, review: true},
+    });
+    const purpose = projection.blocks.find(
+      (block) => block.blockId === BLOCK_ID,
+    )!;
+    await harness.admin.query(
+      `INSERT INTO document_status_events
+         (id, document_id, event, actor_id, actor_name, reason, manifest_digest)
+       VALUES ($1, $2, 'submit', $3, $4, NULL, $5)`,
+      [
+        randomUUID(),
+        documentId,
+        AUTHOR.id,
+        AUTHOR.name,
+        projection.manifestDigest,
+      ],
+    );
+
+    const insertSignoff = (
+      client: Client,
+      decision: 'approved' | 'changes_requested',
+      reason: string,
+    ) =>
+      client.query(
+        `INSERT INTO document_block_signoffs
+           (id, document_id, block_id, stage, decision, reviewer_id,
+            reviewer_name, content_digest, template_version, reason)
+         VALUES ($1, $2, $3, 'approval', $4, $5, $6, $7, $8, $9)`,
+        [
+          randomUUID(),
+          documentId,
+          BLOCK_ID,
+          decision,
+          REVIEWER.id,
+          REVIEWER.name,
+          purpose.digest,
+          MANIFEST.version,
+          reason,
+        ],
+      );
+
+    const early = new Client({connectionString: schemaUrl(harness.schema)});
+    const later = new Client({connectionString: schemaUrl(harness.schema)});
+    await early.connect();
+    await later.connect();
+    try {
+      // `early` starts first, so its created_at is earlier. It commits last
+      // and must still be the latest decision.
+      await early.query('BEGIN');
+      await later.query('BEGIN');
+      await insertSignoff(later, 'approved', 'Looks right');
+      await later.query('COMMIT');
+      await insertSignoff(early, 'changes_requested', 'Tighten this');
+      await early.query('COMMIT');
+
+      const latest = await harness.admin.query<{decision: string}>(
+        `SELECT decision FROM document_block_signoffs
+          WHERE document_id = $1
+          ORDER BY seq DESC
+          LIMIT 1`,
+        [documentId],
+      );
+      expect(latest.rows).toEqual([{decision: 'changes_requested'}]);
+
+      const afterSignoff = await harness.requirements.getRequirements({
+        documentId,
+        hocuspocus: harness.hocuspocus,
+        actor: REVIEWER,
+        capabilities: {write: false, review: true},
+      });
+      expect(
+        afterSignoff.blocks.find((block) => block.blockId === BLOCK_ID)
+          ?.status,
+      ).toBe('changes_requested');
+
+      // The same pattern for lifecycle events: accept commits first, reopen
+      // starts earlier but commits later and must win.
+      await early.query('BEGIN');
+      await later.query('BEGIN');
+      await later.query(
+        `INSERT INTO document_status_events
+           (id, document_id, event, actor_id, actor_name, reason,
+            manifest_digest)
+         VALUES ($1, $2, 'accept', $3, $4, NULL, $5)`,
+        [
+          randomUUID(),
+          documentId,
+          REVIEWER.id,
+          REVIEWER.name,
+          projection.manifestDigest,
+        ],
+      );
+      await later.query('COMMIT');
+      await early.query(
+        `INSERT INTO document_status_events
+           (id, document_id, event, actor_id, actor_name, reason,
+            manifest_digest)
+         VALUES ($1, $2, 'reopen', $3, $4, 'Later commit', $5)`,
+        [
+          randomUUID(),
+          documentId,
+          REVIEWER.id,
+          REVIEWER.name,
+          projection.manifestDigest,
+        ],
+      );
+      await early.query('COMMIT');
+
+      const events = await harness.admin.query<{event: string}>(
+        `SELECT event FROM document_status_events
+          WHERE document_id = $1
+          ORDER BY seq ASC`,
+        [documentId],
+      );
+      expect(events.rows.map((row) => row.event)).toEqual([
+        'submit',
+        'accept',
+        'reopen',
+      ]);
+      const afterEvents = await harness.requirements.getRequirements({
+        documentId,
+        hocuspocus: harness.hocuspocus,
+        actor: REVIEWER,
+        capabilities: {write: false, review: true},
+      });
+      expect(afterEvents.status).toBe('reopened');
+    } finally {
+      await early.query('ROLLBACK').catch(() => undefined);
+      await early.end();
+      await later.end();
     }
   });
 });
