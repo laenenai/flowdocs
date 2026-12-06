@@ -31,7 +31,7 @@ export type DocumentLocks = {
   ): Promise<T>;
   withAgentLock<T>(
     documentId: string,
-    fn: () => Promise<T>,
+    fn: (client: PoolClient) => Promise<T>,
     options?: {timeoutMs?: number},
   ): Promise<T>;
 };
@@ -50,6 +50,10 @@ function delay(milliseconds: number): Promise<void> {
  * process dies mid-transaction. `withAgentLock` uses a session-scoped
  * try-lock so agent work that spans multiple transactions still excludes
  * other instances, polling instead of parking inside the blocking variant.
+ * The agent callback receives the client that holds the lock: agent reads
+ * (for example the markdown base check) must not check out a second pooled
+ * connection, which would deadlock the instance once enough waiting agents
+ * hold every client.
  */
 export function createDocumentLocks(
   pool: Pick<Pool, 'connect' | 'query'>,
@@ -78,7 +82,7 @@ export function createDocumentLocks(
 
   async function withAgentLock<T>(
     documentId: string,
-    fn: () => Promise<T>,
+    fn: (client: PoolClient) => Promise<T>,
     options: {timeoutMs?: number} = {},
   ): Promise<T> {
     const timeoutMs = options.timeoutMs ?? DEFAULT_AGENT_LOCK_TIMEOUT_MS;
@@ -86,7 +90,7 @@ export function createDocumentLocks(
     try {
       await acquireAgentLock(client, documentId, timeoutMs);
       try {
-        return await fn();
+        return await fn(client);
       } finally {
         await client
           .query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [
@@ -106,11 +110,13 @@ export function createDocumentLocks(
  * Agent write entry point for the markdown/block paths. A thin named export
  * over the `documentLocks` singleton so every mutating path in markdown.ts
  * shares one cross-instance lock seam (and tests can mock this module
- * without touching the pool).
+ * without touching the pool). The callback receives the pooled client that
+ * holds the lock so lock-time reads reuse it instead of checking out a
+ * second connection.
  */
 export function withAgentDocumentLock<T>(
   documentId: string,
-  fn: () => Promise<T>,
+  fn: (client: PoolClient) => Promise<T>,
   options?: {timeoutMs?: number},
 ): Promise<T> {
   return documentLocks.withAgentLock(documentId, fn, options);

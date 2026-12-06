@@ -16,10 +16,10 @@ import {
   type LexicalNode,
   type SerializedEditorState,
 } from 'lexical';
+import type {PoolClient} from 'pg';
 import * as Y from 'yjs';
 
 import {getDevUser, type Actor} from './auth.js';
-import {pool} from './db-pool.js';
 import {
   DocumentLockTimeoutError,
   withAgentDocumentLock,
@@ -47,12 +47,18 @@ type LiveContext = {
  * that is missing persisted content would silently drop it. When the room
  * cannot confirm a current base the caller disconnects it and the client
  * retries.
+ *
+ * The stored state is read on the caller's client — the one held by the
+ * agent lock — so the check never needs a second checkout from the shared
+ * pool (with waiting agents holding every client, a second checkout would
+ * deadlock the instance).
  */
 export async function assertDocumentBaseCurrent(input: {
   documentId: string;
   document: Y.Doc;
+  client: Pick<PoolClient, 'query'>;
 }): Promise<void> {
-  const stored = await readStoredState(input.documentId, pool);
+  const stored = await readStoredState(input.documentId, input.client);
   if (stored === null) {
     // Nothing persisted yet: any live room is a current base.
     return;
@@ -84,13 +90,15 @@ async function withLiveDocument<T>(
   // lock timeout is busy, not failed: surface it as a retryable 503 so the
   // API never reports an internal error for plain contention.
   try {
-    return await withAgentDocumentLock(documentId, async () => {
+    return await withAgentDocumentLock(documentId, async (client) => {
       const connection = await hocuspocus.openDirectConnection(documentId, {
         skipHistory,
         user: actor,
       });
       const document = connection.document;
       if (!document) {
+        // A failed load must not leak the direct connection.
+        await connection.disconnect({unloadImmediately: false});
         throw new Error(`Document not loaded: ${documentId}`);
       }
 
@@ -98,7 +106,7 @@ async function withLiveDocument<T>(
       const bound = bindHeadlessDocument(editor, document, documentId);
 
       try {
-        await assertDocumentBaseCurrent({documentId, document});
+        await assertDocumentBaseCurrent({documentId, document, client});
         return await fn({
           document,
           editor,

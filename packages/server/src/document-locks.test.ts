@@ -11,6 +11,7 @@ type FakePoolOptions = {
   parameters?: unknown[][];
   releases?: string[];
   locked?: (attempt: number) => boolean;
+  clients?: PoolClient[];
 };
 
 function result(rows: unknown[] = []): QueryResult {
@@ -22,6 +23,7 @@ function fakePool({
   parameters = [],
   releases = [],
   locked = () => true,
+  clients,
 }: FakePoolOptions): Pick<Pool, 'connect' | 'query'> {
   let attempts = 0;
   const client = {
@@ -41,7 +43,10 @@ function fakePool({
     },
   };
   return {
-    connect: async () => client as unknown as PoolClient,
+    connect: async () => {
+      clients?.push(client as unknown as PoolClient);
+      return client as unknown as PoolClient;
+    },
     query: async () => result(),
   };
 }
@@ -113,6 +118,27 @@ describe('document locks', () => {
     expect(parameters).toContainEqual(['agent:doc-1']);
     expect(calls.some((sql) => /pg_try_advisory_lock/.test(sql))).toBe(true);
     expect(calls.some((sql) => /pg_advisory_unlock/.test(sql))).toBe(true);
+    expect(releases).toEqual(['release']);
+  });
+
+  it('passes the client holding the agent lock to the callback', async () => {
+    const calls: string[] = [];
+    const clients: PoolClient[] = [];
+    const releases: string[] = [];
+    const locks = createDocumentLocks(
+      fakePool({calls, clients, releases}),
+    );
+    let seen: PoolClient | undefined;
+    const value = await locks.withAgentLock('doc-1', async (client) => {
+      seen = client;
+      await client.query('SELECT 1');
+      return 'done';
+    });
+    expect(value).toBe('done');
+    // The callback runs on the same pooled client that holds the lock, so
+    // agent reads never need a second checkout from the shared pool.
+    expect(seen).toBe(clients[0]);
+    expect(calls).toContain('SELECT 1');
     expect(releases).toEqual(['release']);
   });
 

@@ -18,10 +18,19 @@ import {
 } from './markdown.js';
 
 // The Postgres lock seam: every agent write must pass through it, and no
-// test here may reach a live database.
+// test here may reach a live database. The lock hands its held client to
+// the callback; the base check must read through that same client instead
+// of checking out a second pooled connection.
+const mocks = vi.hoisted(() => ({
+  lockClient: {query: vi.fn()},
+}));
+
 vi.mock('./document-locks.js', () => ({
   withAgentDocumentLock: vi.fn(
-    async (_documentId: string, fn: () => Promise<unknown>) => fn(),
+    async (
+      _documentId: string,
+      fn: (client: unknown) => Promise<unknown>,
+    ) => fn(mocks.lockClient),
   ),
   DocumentLockTimeoutError: class extends Error {},
   documentLocks: {
@@ -38,7 +47,7 @@ vi.mock('./document-store.js', () => ({
 }));
 
 type FakeConnection = {
-  document: Y.Doc;
+  document: Y.Doc | null;
   transact: (fn: () => void) => Promise<void>;
   disconnect: () => Promise<void>;
   disconnected: boolean;
@@ -46,16 +55,17 @@ type FakeConnection = {
 };
 
 /**
- * A test-local Hocuspocus stand-in: `openDirectConnection` hands out a
- * fresh empty `Y.Doc` per call and `transact` just runs the callback.
+ * A test-local Hocuspocus stand-in: `openDirectConnection` hands out the
+ * given document (a fresh empty `Y.Doc` by default, or `null` to simulate a
+ * failed room load) and `transact` just runs the callback.
  */
-function fakeHocuspocusWithEmptyDoc() {
+function fakeHocuspocusWithEmptyDoc(document: Y.Doc | null = new Y.Doc()) {
   const connections: FakeConnection[] = [];
   const hocuspocus = {
     connections,
     openDirectConnection: async (): Promise<FakeConnection> => {
       const connection: FakeConnection = {
-        document: new Y.Doc(),
+        document,
         transact: async (fn: () => void) => {
           connection.transacts += 1;
           fn();
@@ -109,9 +119,13 @@ describe('agent document writes', () => {
     );
     const connection = hocuspocus.connections[0];
     expect(connection.transacts).toBe(1);
-    expect(
-      markdownFromYState(Y.encodeStateAsUpdate(connection.document)),
-    ).toContain('# hello');
+    const room = connection.document;
+    if (room === null) {
+      throw new Error('expected the fake room to load');
+    }
+    expect(markdownFromYState(Y.encodeStateAsUpdate(room))).toContain(
+      '# hello',
+    );
   });
 
   it('takes the same lock for a version restore', async () => {
@@ -181,5 +195,25 @@ describe('agent document writes', () => {
 
     // The lock was never acquired, so no direct connection was opened.
     expect(hocuspocus.connections).toHaveLength(0);
+  });
+
+  it('runs the base check on the client held by the agent lock', async () => {
+    const hocuspocus = fakeHocuspocusWithEmptyDoc();
+
+    await listBlocks(hocuspocus, 'doc-1');
+
+    // No second pool checkout: the stored-state read must reuse the
+    // lock-held client, not ask the shared pool for another connection.
+    expect(readStoredState).toHaveBeenCalledWith('doc-1', mocks.lockClient);
+  });
+
+  it('disconnects the direct connection when the room fails to load', async () => {
+    const hocuspocus = fakeHocuspocusWithEmptyDoc(null);
+
+    await expect(listBlocks(hocuspocus, 'doc-1')).rejects.toThrow(
+      'Document not loaded: doc-1',
+    );
+
+    expect(hocuspocus.connections[0].disconnected).toBe(true);
   });
 });

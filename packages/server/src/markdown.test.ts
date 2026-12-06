@@ -1,3 +1,4 @@
+import type {PoolClient} from 'pg';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import * as Y from 'yjs';
 
@@ -16,6 +17,13 @@ vi.mock('./document-store.js', () => ({
   resolveDocumentKey: vi.fn(),
   writeStoredState: vi.fn(),
 }));
+
+// The base check must read on the caller's (lock-held) client; the store
+// itself is mocked, so a minimal stand-in suffices.
+const STORE_CLIENT = {query: vi.fn()} as unknown as Pick<
+  PoolClient,
+  'query'
+>;
 
 const SAMPLE = [
   '# Hello',
@@ -69,8 +77,10 @@ describe('assertDocumentBaseCurrent', () => {
     );
 
     await expect(
-      assertDocumentBaseCurrent({documentId: 'doc-1', document: local}),
+      assertDocumentBaseCurrent({documentId: 'doc-1', document: local, client: STORE_CLIENT}),
     ).rejects.toMatchObject({status: 503, code: 'DocumentSyncPending'});
+    // The read must run on the supplied (lock-held) client.
+    expect(readStoredState).toHaveBeenCalledWith('doc-1', STORE_CLIENT);
   });
 
   it('returns a retryable error when the room never received the persisted peer state', async () => {
@@ -85,7 +95,7 @@ describe('assertDocumentBaseCurrent', () => {
     local.getText('t').insert(0, 'local only');
 
     await expect(
-      assertDocumentBaseCurrent({documentId: 'doc-1', document: local}),
+      assertDocumentBaseCurrent({documentId: 'doc-1', document: local, client: STORE_CLIENT}),
     ).rejects.toMatchObject({status: 503, code: 'DocumentSyncPending'});
   });
 
@@ -99,7 +109,7 @@ describe('assertDocumentBaseCurrent', () => {
     vi.mocked(readStoredState).mockResolvedValue(snapshot);
 
     await expect(
-      assertDocumentBaseCurrent({documentId: 'doc-1', document: live}),
+      assertDocumentBaseCurrent({documentId: 'doc-1', document: live, client: STORE_CLIENT}),
     ).resolves.toBeUndefined();
   });
 
@@ -112,7 +122,7 @@ describe('assertDocumentBaseCurrent', () => {
     vi.mocked(readStoredState).mockResolvedValue(snapshot);
 
     await expect(
-      assertDocumentBaseCurrent({documentId: 'doc-1', document: live}),
+      assertDocumentBaseCurrent({documentId: 'doc-1', document: live, client: STORE_CLIENT}),
     ).resolves.toBeUndefined();
   });
 
@@ -121,7 +131,7 @@ describe('assertDocumentBaseCurrent', () => {
     live.getText('t').insert(0, 'fresh room');
 
     await expect(
-      assertDocumentBaseCurrent({documentId: 'doc-1', document: live}),
+      assertDocumentBaseCurrent({documentId: 'doc-1', document: live, client: STORE_CLIENT}),
     ).resolves.toBeUndefined();
   });
 });
