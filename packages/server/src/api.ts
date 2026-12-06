@@ -103,6 +103,47 @@ function asyncRoute(
   };
 }
 
+/**
+ * Fails closed for routes that host a live Hocuspocus room (Markdown
+ * export/import, block access, restore, translation). They share the
+ * WebSocket readiness contract: while Redis is down or the heartbeat fence
+ * has tripped, an instance must not open rooms or it would fork document
+ * state, so these routes answer with a retryable 503 instead. Read-only
+ * routes backed by Postgres (metadata, comments, history list, archived
+ * snapshots) stay available.
+ *
+ * Without an injected readiness object (legacy callers and tests) requests
+ * pass through, the same default as `/api/ready`.
+ */
+export function requireCollaborationReady(
+  readiness: Readiness | undefined,
+): RequestHandler {
+  return (_req, _res, next) => {
+    if (!readiness) {
+      next();
+      return;
+    }
+    readiness
+      .websocket()
+      // A probe that itself breaks counts as not ready, mirroring the
+      // `probe()` semantics in readiness.ts: the gate fails closed.
+      .catch(() => ({checks: {}, ready: false} satisfies ReadinessResult))
+      .then((result) => {
+        if (result.ready) {
+          next();
+          return;
+        }
+        next(
+          new HttpError(
+            503,
+            'Collaboration is temporarily unavailable',
+            'CollaborationUnavailable',
+          ),
+        );
+      });
+  };
+}
+
 function isBodyTooLarge(error: unknown): boolean {
   const candidate = error as {status?: number; type?: string};
   return (
@@ -339,6 +380,11 @@ export function createApi(
   );
   app.use(express.json({limit: '1mb'}));
   mountApiDocs(app);
+
+  // Every route that opens a live Hocuspocus room mounts this first: while
+  // collaboration readiness is false the room cannot be hosted safely, so
+  // the request fails closed with a retryable 503.
+  const collaborationReady = requireCollaborationReady(options.readiness);
 
   function requireScopeCapability(
     scope: RequestScope,
@@ -778,6 +824,7 @@ export function createApi(
 
   app.get(
     '/api/documents/:id/markdown',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       await requireDocumentAccess(req, id, 'read');
@@ -787,6 +834,7 @@ export function createApi(
 
   app.put(
     '/api/documents/:id/markdown',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const claims = await requireDocumentAccess(req, id, 'write');
@@ -802,6 +850,7 @@ export function createApi(
 
   app.get(
     '/api/documents/:id/blocks',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       await requireDocumentAccess(req, id, 'read');
@@ -811,6 +860,7 @@ export function createApi(
 
   app.get(
     '/api/documents/:id/blocks/:blockId',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       await requireDocumentAccess(req, id, 'read');
@@ -825,6 +875,7 @@ export function createApi(
 
   app.get(
     '/api/documents/:id/blocks/:blockId/markdown',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       await requireDocumentAccess(req, id, 'read');
@@ -837,6 +888,7 @@ export function createApi(
 
   app.put(
     '/api/documents/:id/blocks/:blockId/markdown',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const claims = await requireDocumentAccess(req, id, 'write');
@@ -854,6 +906,7 @@ export function createApi(
 
   app.post(
     '/api/documents/:id/blocks',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const claims = await requireDocumentAccess(req, id, 'write');
@@ -870,6 +923,7 @@ export function createApi(
 
   app.delete(
     '/api/documents/:id/blocks/:blockId',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const claims = await requireDocumentAccess(req, id, 'write');
@@ -908,6 +962,7 @@ export function createApi(
 
   app.post(
     '/api/documents/:id/translations/:language',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const language = requireLanguage(pathParam(req, 'language'));
@@ -1067,6 +1122,7 @@ export function createApi(
 
   app.post(
     '/api/documents/:id/history/:versionId/restore',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const claims = await requireDocumentAccess(req, id, 'write');
