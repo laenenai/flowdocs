@@ -405,10 +405,11 @@ describe('JWT-mode collection service token', () => {
 
 describe('route capability matrix', () => {
   const expected: Record<DocumentRole, Record<Capability, boolean>> = {
-    viewer: {comment: false, owner: false, read: true, write: false},
-    commenter: {comment: true, owner: false, read: true, write: false},
-    editor: {comment: true, owner: false, read: true, write: true},
-    owner: {comment: true, owner: true, read: true, write: true},
+    viewer: {comment: false, owner: false, read: true, review: false, write: false},
+    commenter: {comment: true, owner: false, read: true, review: false, write: false},
+    editor: {comment: true, owner: false, read: true, review: false, write: true},
+    reviewer: {comment: true, owner: false, read: true, review: true, write: false},
+    owner: {comment: true, owner: true, read: true, review: true, write: true},
   };
 
   for (const role of Object.keys(expected) as DocumentRole[]) {
@@ -416,6 +417,7 @@ describe('route capability matrix', () => {
       'read',
       'comment',
       'write',
+      'review',
       'owner',
     ] as Capability[]) {
       it(`${role} ${expected[role][capability] ? 'can' : 'cannot'} ${capability}`, () => {

@@ -26,6 +26,11 @@ import {parseTemplateManifest} from './validate.js';
 /** Capabilities the caller holds on the document; hints only, never enforcement. */
 export type RequirementCapabilities = {
   write: boolean;
+  /**
+   * The caller's declared `review` capability. The projection withholds review
+   * hints from the document author because self-approval is forbidden; the
+   * action routes enforce the same rule independently.
+   */
   review: boolean;
 };
 
@@ -332,9 +337,16 @@ async function loadDocument(documentId: string): Promise<DocumentRow> {
 export async function getRequirements({
   documentId,
   hocuspocus,
+  actor,
   capabilities = READ_ONLY,
 }: GetRequirementsInput): Promise<RequirementsProjection> {
   const document = await loadDocument(documentId);
+  // Hints only: the author can never approve their own blocks, accept, return,
+  // or reopen, so do not offer those actions even when they hold `review`.
+  const effectiveCapabilities: RequirementCapabilities = {
+    review: capabilities.review && actor.id !== document.created_by,
+    write: capabilities.write,
+  };
   const templateId = document.template_id;
   const templateVersion = document.template_version;
 
@@ -550,7 +562,7 @@ export async function getRequirements({
   });
 
   for (const row of rows) {
-    row.allowedActions = blockActions(row, status, capabilities);
+    row.allowedActions = blockActions(row, status, effectiveCapabilities);
   }
 
   return {
@@ -573,7 +585,7 @@ export async function getRequirements({
     comments,
     allowedActions: documentActions(
       {status, submissionMet, acceptanceMet, comments},
-      capabilities,
+      effectiveCapabilities,
     ),
   };
 }

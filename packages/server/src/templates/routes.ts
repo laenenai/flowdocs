@@ -15,7 +15,20 @@ import {
 import {HttpError} from '../types.js';
 import {getTemplate, listTemplates} from './db.js';
 import {getRequirements, type RequirementCapabilities} from './requirements.js';
-import type {LocalizedText, TemplateRecord, TemplateScope} from './types.js';
+import {
+  acceptDocument,
+  recordBlockDecision,
+  reopenDocument,
+  returnDocument,
+  setReviewHocuspocus,
+  submitDocument,
+} from './reviews.js';
+import type {
+  LocalizedText,
+  SignoffDecision,
+  TemplateRecord,
+  TemplateScope,
+} from './types.js';
 
 /** A gallery card: enough metadata to preview and pin a version. */
 export type TemplateSummary = {
@@ -58,28 +71,69 @@ function summarize(record: TemplateRecord): TemplateSummary {
 }
 
 /**
- * Projection hints only: Task 7 enforces every action server-side. `review`
- * is not yet a declared capability, so an owner (and a future reviewer role)
- * is treated as a reviewer here and re-checked when the action routes land.
+ * Projection hints only: the action routes re-check every capability. The
+ * author still sees write actions, but `getRequirements` withholds review
+ * hints because self-approval is rejected.
  */
 function capabilitiesFor(claims: AccessClaims): RequirementCapabilities {
   return {
     write: hasCapability(claims.role, 'write'),
-    review:
-      claims.role === 'owner' ||
-      (claims.role as string) === 'reviewer' ||
-      claims.wildcard === true,
+    review: hasCapability(claims.role, 'review'),
   };
 }
 
+function bodyRecord(req: Request): Record<string, unknown> {
+  const body: unknown = req.body;
+  return typeof body === 'object' && body !== null
+    ? (body as Record<string, unknown>)
+    : {};
+}
+
+function requiredBodyString(
+  req: Request,
+  name: string,
+  code: string,
+): string {
+  const value = bodyRecord(req)[name];
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new HttpError(422, `${name} is required`, code);
+  }
+  return value;
+}
+
+function optionalReason(req: Request): string | undefined {
+  const value = bodyRecord(req).reason;
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== 'string') {
+    throw new HttpError(422, 'reason must be a string', 'ReasonRequired');
+  }
+  return value;
+}
+
+function blockDecision(req: Request): SignoffDecision {
+  const value = bodyRecord(req).decision;
+  if (value !== 'approved' && value !== 'changes_requested') {
+    throw new HttpError(
+      422,
+      'decision must be approved or changes_requested',
+      'InvalidDecision',
+    );
+  }
+  return value;
+}
+
 /**
- * Read-only template registry. Publishing stays on the service/ops path; the
- * HTTP surface can only list and inspect templates visible to the caller.
+ * Read-only template registry plus the document review lifecycle. Publishing
+ * stays on the service/ops path; the HTTP surface can only list and inspect
+ * templates visible to the caller and act on documents the caller can access.
  */
 export function mountTemplateRoutes(
   app: express.Express,
   hocuspocus: Hocuspocus,
 ): void {
+  setReviewHocuspocus(hocuspocus);
   app.get(
     '/api/documents/:id/requirements',
     asyncRoute(async (req, res) => {
@@ -92,6 +146,98 @@ export function mountTemplateRoutes(
         capabilities: capabilitiesFor(claims),
       });
       res.json(projection);
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/blocks/:blockId/approval',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const blockId = pathParam(req, 'blockId');
+      const claims = await requireDocumentAccess(req, documentId, 'review');
+      const signoff = await recordBlockDecision({
+        documentId,
+        blockId,
+        decision: blockDecision(req),
+        expectedDigest: requiredBodyString(
+          req,
+          'expectedDigest',
+          'DigestRequired',
+        ),
+        actor: claims.actor,
+        reason: optionalReason(req),
+      });
+      res.json(signoff);
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/submit',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const claims = await requireDocumentAccess(req, documentId, 'write');
+      const event = await submitDocument({
+        documentId,
+        expectedManifestDigest: requiredBodyString(
+          req,
+          'expectedManifestDigest',
+          'DigestRequired',
+        ),
+        actor: claims.actor,
+      });
+      res.json(event);
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/accept',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const claims = await requireDocumentAccess(req, documentId, 'review');
+      const event = await acceptDocument({
+        documentId,
+        expectedManifestDigest: requiredBodyString(
+          req,
+          'expectedManifestDigest',
+          'DigestRequired',
+        ),
+        actor: claims.actor,
+        reason: optionalReason(req),
+      });
+      res.json(event);
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/return',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const claims = await requireDocumentAccess(req, documentId, 'review');
+      const event = await returnDocument({
+        documentId,
+        expectedManifestDigest: requiredBodyString(
+          req,
+          'expectedManifestDigest',
+          'DigestRequired',
+        ),
+        actor: claims.actor,
+        reason: optionalReason(req) ?? '',
+      });
+      res.json(event);
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/reopen',
+    asyncRoute(async (req, res) => {
+      const documentId = pathParam(req, 'id');
+      const claims = await requireDocumentAccess(req, documentId, 'review');
+      const event = await reopenDocument({
+        documentId,
+        actor: claims.actor,
+        reason: optionalReason(req) ?? '',
+      });
+      res.json(event);
     }),
   );
 

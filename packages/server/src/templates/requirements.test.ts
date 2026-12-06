@@ -497,14 +497,20 @@ async function editLive(documentId: string, edit: () => void): Promise<void> {
   }
 }
 
-async function project(documentId = currentDocumentId, capabilities?: {
-  write: boolean;
-  review: boolean;
-}) {
+const REVIEWER: Actor = {color: '#db2777', id: 'user-reviewer', name: 'Rae'};
+
+async function project(
+  documentId = currentDocumentId,
+  capabilities?: {
+    write: boolean;
+    review: boolean;
+  },
+  actor: Actor = ACTOR,
+) {
   return getRequirements({
     documentId,
     hocuspocus,
-    actor: ACTOR,
+    actor,
     capabilities,
   });
 }
@@ -949,10 +955,14 @@ describe('getRequirements', () => {
     state.events = [statusEvent('submit', first.manifestDigest)];
     state.comments = [comment({blocking: false, resolved: false})];
 
-    const reviewerOnSubmitted = await project(currentDocumentId, {
-      write: true,
-      review: true,
-    });
+    const reviewerOnSubmitted = await project(
+      currentDocumentId,
+      {
+        write: true,
+        review: true,
+      },
+      REVIEWER,
+    );
     expect(reviewerOnSubmitted.status).toBe('submitted');
     expect(reviewerOnSubmitted.allowedActions).toEqual([
       'accept',
@@ -969,16 +979,53 @@ describe('getRequirements', () => {
       statusEvent('submit', first.manifestDigest),
       statusEvent('accept', first.manifestDigest),
     ];
-    const reviewerOnAccepted = await project(currentDocumentId, {
-      write: true,
-      review: true,
-    });
+    const reviewerOnAccepted = await project(
+      currentDocumentId,
+      {
+        write: true,
+        review: true,
+      },
+      REVIEWER,
+    );
     expect(reviewerOnAccepted.status).toBe('accepted');
     expect(reviewerOnAccepted.allowedActions).toEqual(['reopen']);
     expect(
       reviewerOnAccepted.blocks.find((block) => block.key === 'purpose')
         ?.allowedActions,
     ).toEqual(['open']);
+  });
+
+  it('withholds review hints from the author who cannot self-approve', async () => {
+    await seedLive(baseLiveBlocks());
+    const first = await project();
+    const digests = digestMap(first.blocks);
+    state.signoffs = [
+      signoff(BLOCK_IDS.purpose, digests.get(BLOCK_IDS.purpose)!),
+      signoff(BLOCK_IDS.scope, digests.get(BLOCK_IDS.scope)!),
+      signoff(BLOCK_IDS.risks, digests.get(BLOCK_IDS.risks)!),
+    ];
+    state.events = [statusEvent('submit', first.manifestDigest)];
+
+    const author = await project(
+      currentDocumentId,
+      {write: true, review: true},
+      ACTOR,
+    );
+    expect(author.status).toBe('submitted');
+    expect(author.allowedActions).toEqual([]);
+    expect(
+      author.blocks.find((block) => block.key === 'scope')?.allowedActions,
+    ).toEqual(['open']);
+
+    const reviewer = await project(
+      currentDocumentId,
+      {write: false, review: true},
+      REVIEWER,
+    );
+    expect(reviewer.allowedActions).toEqual(['accept', 'return']);
+    expect(
+      reviewer.blocks.find((block) => block.key === 'scope')?.allowedActions,
+    ).toEqual(['open', 'approve', 'request_changes']);
   });
 
   it('fails loudly when an image asset has no document_assets row', async () => {
@@ -1108,10 +1155,14 @@ describe('getRequirements', () => {
     expect(reopened.allowedActions).toEqual(['submit']);
 
     state.events.push(statusEvent('submit', first.manifestDigest));
-    const submitted = await project(currentDocumentId, {
-      write: true,
-      review: true,
-    });
+    const submitted = await project(
+      currentDocumentId,
+      {
+        write: true,
+        review: true,
+      },
+      REVIEWER,
+    );
     expect(submitted.status).toBe('submitted');
     expect(submitted.allowedActions).toEqual(['accept', 'return']);
 

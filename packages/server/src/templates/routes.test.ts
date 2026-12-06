@@ -9,11 +9,16 @@ import express, {
 import {afterAll, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  acceptDocument: vi.fn(),
   getRequirements: vi.fn(),
   getTemplate: vi.fn(),
   listTemplates: vi.fn(),
+  recordBlockDecision: vi.fn(),
+  reopenDocument: vi.fn(),
   requireDocumentAccess: vi.fn(),
   resolveScopeAccess: vi.fn(),
+  returnDocument: vi.fn(),
+  submitDocument: vi.fn(),
 }));
 
 vi.mock('../auth.js', async (importOriginal) => ({
@@ -27,6 +32,14 @@ vi.mock('./db.js', () => ({
 }));
 vi.mock('./requirements.js', () => ({
   getRequirements: mocks.getRequirements,
+}));
+vi.mock('./reviews.js', () => ({
+  acceptDocument: mocks.acceptDocument,
+  recordBlockDecision: mocks.recordBlockDecision,
+  reopenDocument: mocks.reopenDocument,
+  returnDocument: mocks.returnDocument,
+  setReviewHocuspocus: vi.fn(),
+  submitDocument: mocks.submitDocument,
 }));
 
 import {mountTemplateRoutes} from './routes.js';
@@ -100,7 +113,9 @@ function bucketScope(bucket = 'acme') {
   };
 }
 
-function claims(role: 'viewer' | 'commenter' | 'editor' | 'owner' = 'owner') {
+function claims(
+  role: 'viewer' | 'commenter' | 'editor' | 'reviewer' | 'owner' = 'owner',
+) {
   return {
     actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
     bucket: 'acme',
@@ -157,6 +172,7 @@ type TestServer = {baseUrl: string; server: Server};
 
 async function startServer(): Promise<TestServer> {
   const app = express();
+  app.use(express.json());
   mountTemplateRoutes(app, HOCUSPOCUS);
   app.use(
     (
@@ -189,6 +205,14 @@ async function startServer(): Promise<TestServer> {
 
 async function get(path: string) {
   return fetch(`${testServer.baseUrl}${path}`);
+}
+
+async function post(path: string, body?: unknown) {
+  return fetch(`${testServer.baseUrl}${path}`, {
+    method: 'POST',
+    headers: {'content-type': 'application/json'},
+    body: JSON.stringify(body ?? {}),
+  });
 }
 
 let testServer: TestServer;
@@ -419,5 +443,226 @@ describe('GET /api/documents/:id/requirements', () => {
 
     expect(response.status).toBe(401);
     expect(mocks.getRequirements).not.toHaveBeenCalled();
+  });
+
+  it('projects review without write for a reviewer', async () => {
+    mocks.requireDocumentAccess.mockResolvedValueOnce(claims('reviewer'));
+    mocks.getRequirements.mockResolvedValueOnce(PROJECTION);
+
+    const response = await get(
+      '/api/documents/11111111-1111-4111-8111-111111111111/requirements',
+    );
+
+    expect(response.status).toBe(200);
+    expect(mocks.getRequirements).toHaveBeenCalledWith(
+      expect.objectContaining({
+        capabilities: {write: false, review: true},
+      }),
+    );
+  });
+});
+
+const DOC = '/api/documents/11111111-1111-4111-8111-111111111111';
+
+const SIGNOFF = {
+  id: 'signoff-1',
+  documentId: '11111111-1111-4111-8111-111111111111',
+  blockId: 'block-purpose',
+  stage: 'approval',
+  decision: 'approved' as const,
+  reviewerId: 'u1',
+  reviewerName: 'Ada',
+  contentDigest: 'b'.repeat(64),
+  templateVersion: '1.0.0',
+  reason: null,
+  createdAt: '2026-12-06T10:00:00.000Z',
+};
+
+const EVENT = {
+  id: 'event-1',
+  documentId: '11111111-1111-4111-8111-111111111111',
+  event: 'submit' as const,
+  actorId: 'u1',
+  actorName: 'Ada',
+  reason: null,
+  manifestDigest: 'a'.repeat(64),
+  snapshot: null,
+  createdAt: '2026-12-06T10:00:00.000Z',
+};
+
+describe('POST review routes', () => {
+  it('records a block decision for a reviewer', async () => {
+    mocks.recordBlockDecision.mockResolvedValueOnce(SIGNOFF);
+
+    const response = await post(`${DOC}/blocks/block-purpose/approval`, {
+      decision: 'approved',
+      expectedDigest: 'b'.repeat(64),
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual(SIGNOFF);
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'review',
+    );
+    expect(mocks.recordBlockDecision).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      blockId: 'block-purpose',
+      decision: 'approved',
+      expectedDigest: 'b'.repeat(64),
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      reason: undefined,
+    });
+  });
+
+  it('requires review for approval even when the body forges a role', async () => {
+    mocks.recordBlockDecision.mockResolvedValueOnce(SIGNOFF);
+
+    const response = await post(`${DOC}/blocks/block-purpose/approval`, {
+      decision: 'approved',
+      expectedDigest: 'b'.repeat(64),
+      role: 'reviewer',
+    });
+
+    expect(response.status).toBe(200);
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'review',
+    );
+  });
+
+  it('rejects an invalid block decision with 422', async () => {
+    const response = await post(`${DOC}/blocks/block-purpose/approval`, {
+      decision: 'looks-good',
+      expectedDigest: 'b'.repeat(64),
+      role: 'reviewer',
+    });
+
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'InvalidDecision',
+    });
+    expect(mocks.recordBlockDecision).not.toHaveBeenCalled();
+  });
+
+  it('submits with write, not review, even when the body forges a role', async () => {
+    mocks.submitDocument.mockResolvedValueOnce(EVENT);
+
+    const response = await post(`${DOC}/submit`, {
+      expectedManifestDigest: 'a'.repeat(64),
+      role: 'reviewer',
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual(EVENT);
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'write',
+    );
+    expect(mocks.submitDocument).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      expectedManifestDigest: 'a'.repeat(64),
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+    });
+  });
+
+  it('accepts with review and passes the reason', async () => {
+    mocks.acceptDocument.mockResolvedValueOnce({
+      ...EVENT,
+      event: 'accept',
+      reason: 'Looks good',
+    });
+
+    const response = await post(`${DOC}/accept`, {
+      expectedManifestDigest: 'a'.repeat(64),
+      reason: 'Looks good',
+    });
+
+    expect(response.status).toBe(200);
+    expect(mocks.requireDocumentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      'review',
+    );
+    expect(mocks.acceptDocument).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      expectedManifestDigest: 'a'.repeat(64),
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      reason: 'Looks good',
+    });
+  });
+
+  it('returns with review', async () => {
+    mocks.returnDocument.mockResolvedValueOnce({
+      ...EVENT,
+      event: 'return',
+      reason: 'Needs work',
+    });
+
+    const response = await post(`${DOC}/return`, {
+      expectedManifestDigest: 'a'.repeat(64),
+      reason: 'Needs work',
+    });
+
+    expect(response.status).toBe(200);
+    expect(mocks.returnDocument).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      expectedManifestDigest: 'a'.repeat(64),
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      reason: 'Needs work',
+    });
+  });
+
+  it('reopens with review', async () => {
+    mocks.reopenDocument.mockResolvedValueOnce({
+      ...EVENT,
+      event: 'reopen',
+      reason: 'New evidence',
+    });
+
+    const response = await post(`${DOC}/reopen`, {reason: 'New evidence'});
+
+    expect(response.status).toBe(200);
+    expect(mocks.reopenDocument).toHaveBeenCalledWith({
+      documentId: '11111111-1111-4111-8111-111111111111',
+      actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      reason: 'New evidence',
+    });
+  });
+
+  it('maps a stale digest to 409 BlockChanged', async () => {
+    mocks.recordBlockDecision.mockRejectedValueOnce(
+      new HttpError(409, 'Block content changed', 'BlockChanged'),
+    );
+
+    const response = await post(`${DOC}/blocks/block-purpose/approval`, {
+      decision: 'approved',
+      expectedDigest: 'c'.repeat(64),
+    });
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      code: 'BlockChanged',
+      error: 'Block content changed',
+    });
+  });
+
+  it('maps self-approval to 403 SelfApproval', async () => {
+    mocks.acceptDocument.mockRejectedValueOnce(
+      new HttpError(403, 'Authors cannot review their own document', 'SelfApproval'),
+    );
+
+    const response = await post(`${DOC}/accept`, {
+      expectedManifestDigest: 'a'.repeat(64),
+    });
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      code: 'SelfApproval',
+      error: 'Authors cannot review their own document',
+    });
   });
 });

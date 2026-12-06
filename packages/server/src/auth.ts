@@ -52,7 +52,8 @@ const CAPABILITIES: Record<DocumentRole, readonly Capability[]> = {
   viewer: ['read'],
   commenter: ['read', 'comment'],
   editor: ['read', 'comment', 'write'],
-  owner: ['read', 'comment', 'write', 'owner'],
+  reviewer: ['read', 'comment', 'review'],
+  owner: ['read', 'comment', 'write', 'review', 'owner'],
 };
 
 export function hasCapability(

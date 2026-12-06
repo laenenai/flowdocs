@@ -1,0 +1,1040 @@
+import {randomUUID} from 'node:crypto';
+
+import {Hocuspocus} from '@hocuspocus/server';
+import {blockIdState} from '@lexical/extension';
+import {
+  $createListItemNode,
+  $createListNode,
+} from '@lexical/list';
+import {$createHeadingNode} from '@lexical/rich-text';
+import {
+  $createTableNodeWithDimensions,
+  $isTableCellNode,
+  $isTableRowNode,
+} from '@lexical/table';
+import {
+  $createParagraphNode,
+  $createTextNode,
+  $getRoot,
+  $isElementNode,
+  $setState,
+  type LexicalNode,
+} from 'lexical';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+
+import type {Actor} from '../auth.js';
+import {bindHeadlessDocument, createHeadlessEditor} from '../editor.js';
+import {getRequirements} from './requirements.js';
+import {
+  acceptDocument,
+  recordBlockDecision,
+  reopenDocument,
+  returnDocument,
+  setReviewHocuspocus,
+  submitDocument,
+} from './reviews.js';
+import type {
+  Signoff,
+  StatusEvent,
+  TemplateBlockInstance,
+  TemplateCheck,
+  TemplateManifest,
+} from './types.js';
+
+const mocks = vi.hoisted(() => ({
+  connect: vi.fn(),
+  query: vi.fn(),
+  release: vi.fn(),
+}));
+
+vi.mock('../db-pool.js', () => ({
+  pool: {
+    connect: mocks.connect,
+    query: mocks.query,
+  },
+}));
+
+const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
+const AUTHOR: Actor = {color: '#2563eb', id: 'user-author', name: 'Ada'};
+const REVIEWER: Actor = {color: '#db2777', id: 'user-reviewer', name: 'Rae'};
+
+const BLOCK_IDS = {
+  purpose: 'block-purpose',
+  scope: 'block-scope',
+  risks: 'block-risks',
+  appendix: 'block-appendix',
+} as const;
+
+function baseManifest(checks: TemplateCheck[] = []): TemplateManifest {
+  return {
+    schema: 1,
+    id: 'controlled-policy',
+    version: '1.0.0',
+    defaultLocale: 'en',
+    label: {en: 'Controlled policy'},
+    approval: {mode: 'single', role: 'reviewer'},
+    blocks: [
+      {
+        key: 'purpose',
+        type: 'heading',
+        level: 1,
+        label: {en: 'Purpose'},
+        required: true,
+        instructions: {en: 'State the purpose.'},
+      },
+      {
+        key: 'scope',
+        type: 'paragraph',
+        label: {en: 'Scope'},
+        required: true,
+        instructions: {en: 'Say what is in scope.'},
+      },
+      {
+        key: 'risks',
+        type: 'table',
+        label: {en: 'Risks'},
+        required: true,
+        instructions: {en: 'List the risks.'},
+        table: {columns: ['Risk', 'Mitigation', 'Owner']},
+      },
+      {
+        key: 'appendix',
+        type: 'paragraph',
+        label: {en: 'Appendix'},
+        required: false,
+      },
+    ],
+    checks,
+  };
+}
+
+const CHECKS: TemplateCheck[] = [
+  {
+    id: 'scope_filled',
+    kind: 'block_filled',
+    block: 'scope',
+    message: 'The scope is empty.',
+  },
+];
+
+type LiveBlock =
+  | {id: string; kind: 'heading'; text: string}
+  | {id: string; kind: 'paragraph'; text: string}
+  | {id: string; kind: 'list'; items: string[]}
+  | {id: string; kind: 'table'; columns: string[]; rows: string[][]};
+
+function liveBlocks(overrides: {
+  scope?: string;
+  includeScope?: boolean;
+  tableRows?: string[][];
+} = {}): LiveBlock[] {
+  const blocks: LiveBlock[] = [
+    {id: BLOCK_IDS.purpose, kind: 'heading', text: 'Controlled policy'},
+  ];
+  if (overrides.includeScope !== false) {
+    blocks.push({
+      id: BLOCK_IDS.scope,
+      kind: 'paragraph',
+      text: overrides.scope ?? 'This policy covers all staff.',
+    });
+  }
+  blocks.push({
+    id: BLOCK_IDS.risks,
+    kind: 'table',
+    columns: ['Risk', 'Mitigation', 'Owner'],
+    rows: overrides.tableRows ?? [['Vendor lock-in', 'Multi-vendor', 'Ada']],
+  });
+  blocks.push({
+    id: BLOCK_IDS.appendix,
+    kind: 'paragraph',
+    text: 'Optional supporting notes.',
+  });
+  return blocks;
+}
+
+function blockInstances(manifest: TemplateManifest): TemplateBlockInstance[] {
+  const ids: Record<string, string> = {
+    purpose: BLOCK_IDS.purpose,
+    scope: BLOCK_IDS.scope,
+    risks: BLOCK_IDS.risks,
+    appendix: BLOCK_IDS.appendix,
+  };
+  return manifest.blocks.map((block, ordinal) => ({
+    blockId: ids[block.key] ?? `block-${block.key}`,
+    positionKey: block.key,
+    blockType: block.type,
+    ordinal,
+    required: block.required,
+    label: block.label,
+    instructions: block.instructions ?? null,
+  }));
+}
+
+function $fillCell(cell: LexicalNode | null, text: string): void {
+  if (cell === null || !$isTableCellNode(cell)) {
+    return;
+  }
+  cell.clear();
+  cell.append($createParagraphNode().append($createTextNode(text)));
+}
+
+function appendBlock(node: LexicalNode, blockId: string): void {
+  $setState(node, blockIdState, blockId);
+  $getRoot().append(node);
+}
+
+function buildDocument(blocks: LiveBlock[]): void {
+  $getRoot().clear();
+  for (const block of blocks) {
+    switch (block.kind) {
+      case 'heading':
+        appendBlock(
+          $createHeadingNode('h1').append($createTextNode(block.text)),
+          block.id,
+        );
+        break;
+      case 'paragraph':
+        appendBlock(
+          $createParagraphNode().append($createTextNode(block.text)),
+          block.id,
+        );
+        break;
+      case 'list': {
+        const list = $createListNode('bullet');
+        for (const item of block.items) {
+          list.append($createListItemNode().append($createTextNode(item)));
+        }
+        appendBlock(list, block.id);
+        break;
+      }
+      case 'table': {
+        const table = $createTableNodeWithDimensions(
+          1 + block.rows.length,
+          block.columns.length,
+          true,
+        );
+        const [header, ...body] = table.getChildren();
+        if ($isTableRowNode(header)) {
+          block.columns.forEach((column, index) => {
+            $fillCell(header.getChildAtIndex(index), column);
+          });
+        }
+        body.forEach((row, rowIndex) => {
+          if (!$isTableRowNode(row)) {
+            return;
+          }
+          block.rows[rowIndex]?.forEach((cell, index) => {
+            $fillCell(row.getChildAtIndex(index), cell);
+          });
+        });
+        appendBlock(table, block.id);
+        break;
+      }
+    }
+  }
+}
+
+type SignoffRow = {
+  id: string;
+  document_id: string;
+  block_id: string;
+  stage: string;
+  decision: 'approved' | 'changes_requested';
+  reviewer_id: string;
+  reviewer_name: string;
+  content_digest: string;
+  template_version: string;
+  reason: string | null;
+  created_at: Date;
+};
+
+type EventRow = {
+  id: string;
+  document_id: string;
+  event: 'submit' | 'accept' | 'return' | 'reopen';
+  actor_id: string;
+  actor_name: string;
+  reason: string | null;
+  manifest_digest: string;
+  snapshot: Record<string, unknown> | null;
+  created_at: Date;
+};
+
+type CommentRow = {
+  id: string;
+  document_id: string;
+  block_id: string | null;
+  quote: string;
+  blocking: boolean;
+  resolved: boolean;
+  created_at: Date;
+};
+
+type DbState = {
+  document: {
+    template_id: string | null;
+    template_version: string | null;
+    created_by: string | null;
+  };
+  manifest: TemplateManifest | null;
+  instances: TemplateBlockInstance[];
+  signoffs: SignoffRow[];
+  events: EventRow[];
+  comments: CommentRow[];
+};
+
+let state: DbState;
+let hocuspocus: Hocuspocus;
+let currentDocumentId: string;
+let sequence: number;
+
+function resetState(manifest: TemplateManifest | null = baseManifest(CHECKS)) {
+  sequence = 0;
+  state = {
+    document: {
+      template_id: manifest?.id ?? null,
+      template_version: manifest?.version ?? null,
+      created_by: AUTHOR.id,
+    },
+    manifest,
+    instances: manifest === null ? [] : blockInstances(manifest),
+    signoffs: [],
+    events: [],
+    comments: [],
+  };
+}
+
+function stamp(): Date {
+  sequence += 1;
+  return new Date(Date.UTC(2026, 11, 6, 10, 0, sequence));
+}
+
+function signoffRow(
+  blockId: string,
+  contentDigest: string,
+  decision: 'approved' | 'changes_requested' = 'approved',
+): SignoffRow {
+  return {
+    id: `signoff-${sequence + 1}`,
+    document_id: currentDocumentId,
+    block_id: blockId,
+    stage: 'approval',
+    decision,
+    reviewer_id: REVIEWER.id,
+    reviewer_name: REVIEWER.name,
+    content_digest: contentDigest,
+    template_version: state.manifest?.version ?? '1.0.0',
+    reason: null,
+    created_at: stamp(),
+  };
+}
+
+function eventRow(
+  event: EventRow['event'],
+  digest: string,
+  reason: string | null = null,
+): EventRow {
+  return {
+    id: `event-${sequence + 1}`,
+    document_id: currentDocumentId,
+    event,
+    actor_id: event === 'submit' ? AUTHOR.id : REVIEWER.id,
+    actor_name: event === 'submit' ? AUTHOR.name : REVIEWER.name,
+    reason,
+    manifest_digest: digest,
+    snapshot: null,
+    created_at: stamp(),
+  };
+}
+
+function parseSnapshot(value: unknown): Record<string, unknown> | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  return typeof value === 'string'
+    ? (JSON.parse(value) as Record<string, unknown>)
+    : (value as Record<string, unknown>);
+}
+
+function installQueries(): void {
+  const query = async (sql: string, params: unknown[] = []) => {
+    const text = sql.replace(/\s+/gu, ' ').trim();
+
+    if (text === 'BEGIN' || text === 'COMMIT' || text === 'ROLLBACK') {
+      return {rowCount: 0, rows: []};
+    }
+
+    if (text.startsWith('INSERT INTO document_block_signoffs')) {
+      const [
+        id,
+        documentId,
+        blockId,
+        decision,
+        reviewerId,
+        reviewerName,
+        contentDigest,
+        templateVersion,
+        reason,
+      ] = params as [
+        string,
+        string,
+        string,
+        'approved' | 'changes_requested',
+        string,
+        string,
+        string,
+        string,
+        string | null,
+      ];
+      const row: SignoffRow = {
+        id,
+        document_id: documentId,
+        block_id: blockId,
+        stage: 'approval',
+        decision,
+        reviewer_id: reviewerId,
+        reviewer_name: reviewerName,
+        content_digest: contentDigest,
+        template_version: templateVersion,
+        reason,
+        created_at: stamp(),
+      };
+      state.signoffs.push(row);
+      return {rowCount: 1, rows: [row]};
+    }
+
+    if (text.startsWith('INSERT INTO document_status_events')) {
+      const [
+        id,
+        documentId,
+        event,
+        actorId,
+        actorName,
+        reason,
+        digest,
+        snapshot,
+      ] = params as [
+        string,
+        string,
+        EventRow['event'],
+        string,
+        string,
+        string | null,
+        string,
+        unknown,
+      ];
+      const row: EventRow = {
+        id,
+        document_id: documentId,
+        event,
+        actor_id: actorId,
+        actor_name: actorName,
+        reason,
+        manifest_digest: digest,
+        snapshot: parseSnapshot(snapshot),
+        created_at: stamp(),
+      };
+      state.events.push(row);
+      return {rowCount: 1, rows: [row]};
+    }
+
+    if (text.includes('FROM documents')) {
+      return {rowCount: 1, rows: [state.document]};
+    }
+    if (text.includes('FROM document_blocks')) {
+      const rows = state.instances.map((instance) => ({
+        block_id: instance.blockId,
+        position_key: instance.positionKey,
+        block_type: instance.blockType,
+        ordinal: instance.ordinal,
+        required: instance.required,
+        label: instance.label,
+        instructions: instance.instructions,
+      }));
+      return {rowCount: rows.length, rows};
+    }
+    if (text.includes('FROM templates')) {
+      return state.manifest === null
+        ? {rowCount: 0, rows: []}
+        : {
+            rowCount: 1,
+            rows: [
+              {label: state.manifest.label, manifest: state.manifest},
+            ],
+          };
+    }
+    if (text.includes('FROM document_assets')) {
+      return {rowCount: 0, rows: []};
+    }
+    if (text.includes('FROM document_block_signoffs')) {
+      return {rowCount: state.signoffs.length, rows: state.signoffs};
+    }
+    if (text.includes('FROM document_status_events')) {
+      return {rowCount: state.events.length, rows: state.events};
+    }
+    if (text.includes('FROM comment_threads')) {
+      return {rowCount: state.comments.length, rows: state.comments};
+    }
+    throw new Error(`Unexpected SQL in reviews test: ${sql}`);
+  };
+
+  mocks.query.mockImplementation(query);
+  mocks.connect.mockImplementation(async () => ({
+    query,
+    release: mocks.release,
+  }));
+}
+
+async function seedLive(blocks: LiveBlock[]): Promise<string> {
+  const documentId = `doc-${randomUUID()}`;
+  currentDocumentId = documentId;
+  const connection = await hocuspocus.openDirectConnection(documentId, {
+    user: AUTHOR,
+  });
+  const document = connection.document;
+  if (!document) {
+    throw new Error(`Document not loaded: ${documentId}`);
+  }
+  const editor = createHeadlessEditor();
+  const bound = bindHeadlessDocument(editor, document, documentId);
+  try {
+    await connection.transact(() => {
+      editor.update(() => buildDocument(blocks), {discrete: true});
+    });
+  } finally {
+    bound.dispose();
+    await connection.disconnect({unloadImmediately: false});
+  }
+  return documentId;
+}
+
+async function project() {
+  return getRequirements({
+    documentId: currentDocumentId,
+    hocuspocus,
+    actor: REVIEWER,
+    capabilities: {write: false, review: true},
+  });
+}
+
+type Seeded = {
+  digest: string;
+  blockDigests: Map<string, string>;
+};
+
+async function seedReady(): Promise<Seeded> {
+  await seedLive(liveBlocks());
+  const projection = await project();
+  return {
+    digest: projection.manifestDigest,
+    blockDigests: new Map(
+      projection.blocks.map((block) => [block.blockId, block.digest]),
+    ),
+  };
+}
+
+function approveAll(blockDigests: Map<string, string>): void {
+  state.signoffs = [
+    signoffRow(BLOCK_IDS.purpose, blockDigests.get(BLOCK_IDS.purpose)!),
+    signoffRow(BLOCK_IDS.scope, blockDigests.get(BLOCK_IDS.scope)!),
+    signoffRow(BLOCK_IDS.risks, blockDigests.get(BLOCK_IDS.risks)!),
+  ];
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  hocuspocus = new Hocuspocus({quiet: true});
+  setReviewHocuspocus(hocuspocus);
+  resetState();
+  installQueries();
+});
+
+afterEach(async () => {
+  for (const document of [...hocuspocus.documents.values()]) {
+    await hocuspocus.unloadDocument(document);
+  }
+});
+
+describe('recordBlockDecision', () => {
+  it('records an approval after submission with the server digest', async () => {
+    const seeded = await seedReady();
+    state.events = [eventRow('submit', seeded.digest)];
+
+    const signoff = await recordBlockDecision({
+      documentId: currentDocumentId,
+      blockId: BLOCK_IDS.scope,
+      decision: 'approved',
+      expectedDigest: seeded.blockDigests.get(BLOCK_IDS.scope)!,
+      actor: REVIEWER,
+      reason: 'Looks right',
+    });
+
+    expect(signoff).toMatchObject({
+      documentId: currentDocumentId,
+      blockId: BLOCK_IDS.scope,
+      stage: 'approval',
+      decision: 'approved',
+      reviewerId: REVIEWER.id,
+      reviewerName: REVIEWER.name,
+      contentDigest: seeded.blockDigests.get(BLOCK_IDS.scope),
+      templateVersion: '1.0.0',
+      reason: 'Looks right',
+    });
+    expect(signoff.id).not.toBe('');
+    expect(state.signoffs).toHaveLength(1);
+    expect(mocks.connect).not.toHaveBeenCalled();
+  });
+
+  it('rejects approval before submission with 409 NotSubmitted', async () => {
+    const seeded = await seedReady();
+
+    await expect(
+      recordBlockDecision({
+        documentId: currentDocumentId,
+        blockId: BLOCK_IDS.scope,
+        decision: 'approved',
+        expectedDigest: seeded.blockDigests.get(BLOCK_IDS.scope)!,
+        actor: REVIEWER,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'NotSubmitted'});
+    expect(state.signoffs).toHaveLength(0);
+  });
+
+  it('rejects the author with 403 SelfApproval and writes nothing', async () => {
+    const seeded = await seedReady();
+    state.events = [eventRow('submit', seeded.digest)];
+
+    await expect(
+      recordBlockDecision({
+        documentId: currentDocumentId,
+        blockId: BLOCK_IDS.scope,
+        decision: 'approved',
+        expectedDigest: seeded.blockDigests.get(BLOCK_IDS.scope)!,
+        actor: AUTHOR,
+      }),
+    ).rejects.toMatchObject({status: 403, code: 'SelfApproval'});
+    expect(state.signoffs).toHaveLength(0);
+  });
+
+  it('rejects a stale expectedDigest with 409 BlockChanged and writes nothing', async () => {
+    const seeded = await seedReady();
+    state.events = [eventRow('submit', seeded.digest)];
+
+    await expect(
+      recordBlockDecision({
+        documentId: currentDocumentId,
+        blockId: BLOCK_IDS.scope,
+        decision: 'approved',
+        expectedDigest: 'f'.repeat(64),
+        actor: REVIEWER,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'BlockChanged'});
+    expect(state.signoffs).toHaveLength(0);
+  });
+
+  it('requires a reason to request changes', async () => {
+    const seeded = await seedReady();
+    state.events = [eventRow('submit', seeded.digest)];
+
+    await expect(
+      recordBlockDecision({
+        documentId: currentDocumentId,
+        blockId: BLOCK_IDS.scope,
+        decision: 'changes_requested',
+        expectedDigest: seeded.blockDigests.get(BLOCK_IDS.scope)!,
+        actor: REVIEWER,
+        reason: '   ',
+      }),
+    ).rejects.toMatchObject({status: 422, code: 'ReasonRequired'});
+    expect(state.signoffs).toHaveLength(0);
+  });
+
+  it('keeps history and lets the latest sign-off win', async () => {
+    const seeded = await seedReady();
+    state.events = [eventRow('submit', seeded.digest)];
+    const digest = seeded.blockDigests.get(BLOCK_IDS.scope)!;
+
+    await recordBlockDecision({
+      documentId: currentDocumentId,
+      blockId: BLOCK_IDS.scope,
+      decision: 'approved',
+      expectedDigest: digest,
+      actor: REVIEWER,
+    });
+    await recordBlockDecision({
+      documentId: currentDocumentId,
+      blockId: BLOCK_IDS.scope,
+      decision: 'changes_requested',
+      expectedDigest: digest,
+      actor: REVIEWER,
+      reason: 'Tighten the scope',
+    });
+
+    expect(state.signoffs).toHaveLength(2);
+    const projection = await project();
+    expect(
+      projection.blocks.find((block) => block.blockId === BLOCK_IDS.scope),
+    ).toMatchObject({status: 'changes_requested', stale: false});
+  });
+});
+
+describe('submitDocument', () => {
+  it('records a submit event with the computed digest', async () => {
+    const seeded = await seedReady();
+
+    const event = await submitDocument({
+      documentId: currentDocumentId,
+      expectedManifestDigest: seeded.digest,
+      actor: AUTHOR,
+    });
+
+    expect(event).toMatchObject({
+      documentId: currentDocumentId,
+      event: 'submit',
+      actorId: AUTHOR.id,
+      actorName: AUTHOR.name,
+      manifestDigest: seeded.digest,
+      snapshot: null,
+    });
+    expect(state.events).toHaveLength(1);
+  });
+
+  it('rejects a stale manifest digest with 409 DocumentChanged', async () => {
+    await seedReady();
+
+    await expect(
+      submitDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: 'f'.repeat(64),
+        actor: AUTHOR,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'DocumentChanged'});
+    expect(state.events).toHaveLength(0);
+  });
+
+  it('rejects submission when requirements are not met', async () => {
+    await seedLive(liveBlocks({scope: '   '}));
+    const projection = await project();
+
+    await expect(
+      submitDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: projection.manifestDigest,
+        actor: AUTHOR,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'RequirementsNotMet'});
+    expect(state.events).toHaveLength(0);
+  });
+
+  it('does not allow a second submit while in review', async () => {
+    const seeded = await seedReady();
+    state.events = [eventRow('submit', seeded.digest)];
+
+    await expect(
+      submitDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: seeded.digest,
+        actor: AUTHOR,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'InvalidTransition'});
+  });
+
+  it('re-enters review after an explicit reopen', async () => {
+    const seeded = await seedReady();
+    approveAll(seeded.blockDigests);
+    state.events = [
+      eventRow('submit', seeded.digest),
+      eventRow('accept', seeded.digest),
+      eventRow('reopen', seeded.digest, 'New evidence'),
+    ];
+
+    const event = await submitDocument({
+      documentId: currentDocumentId,
+      expectedManifestDigest: seeded.digest,
+      actor: AUTHOR,
+    });
+
+    expect(event.event).toBe('submit');
+    expect((await project()).status).toBe('submitted');
+  });
+});
+
+describe('acceptDocument', () => {
+  it('requires every required block to be approved', async () => {
+    const seeded = await seedReady();
+    state.events = [eventRow('submit', seeded.digest)];
+    state.signoffs = [
+      signoffRow(BLOCK_IDS.purpose, seeded.blockDigests.get(BLOCK_IDS.purpose)!),
+      signoffRow(BLOCK_IDS.scope, seeded.blockDigests.get(BLOCK_IDS.scope)!),
+    ];
+
+    await expect(
+      acceptDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: seeded.digest,
+        actor: REVIEWER,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'AcceptanceNotMet'});
+    expect(state.events).toHaveLength(1);
+  });
+
+  it('rejects the author with 403 SelfApproval', async () => {
+    const seeded = await seedReady();
+    approveAll(seeded.blockDigests);
+    state.events = [eventRow('submit', seeded.digest)];
+
+    await expect(
+      acceptDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: seeded.digest,
+        actor: AUTHOR,
+      }),
+    ).rejects.toMatchObject({status: 403, code: 'SelfApproval'});
+  });
+
+  it('rejects a stale manifest digest with 409 DocumentChanged', async () => {
+    const seeded = await seedReady();
+    approveAll(seeded.blockDigests);
+    state.events = [eventRow('submit', seeded.digest)];
+
+    await expect(
+      acceptDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: 'f'.repeat(64),
+        actor: REVIEWER,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'DocumentChanged'});
+  });
+
+  it('stores the acceptance snapshot in one transaction', async () => {
+    const seeded = await seedReady();
+    approveAll(seeded.blockDigests);
+    state.events = [eventRow('submit', seeded.digest)];
+    state.comments = [
+      {
+        id: 'thread-advisory',
+        document_id: currentDocumentId,
+        block_id: BLOCK_IDS.purpose,
+        quote: 'Could be clearer',
+        blocking: false,
+        resolved: false,
+        created_at: stamp(),
+      },
+    ];
+
+    const event = await acceptDocument({
+      documentId: currentDocumentId,
+      expectedManifestDigest: seeded.digest,
+      actor: REVIEWER,
+      reason: 'Approved',
+    });
+
+    expect(event).toMatchObject({
+      event: 'accept',
+      actorId: REVIEWER.id,
+      reason: 'Approved',
+      manifestDigest: seeded.digest,
+    });
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+
+    const snapshot = event.snapshot as {
+      template: {id: string; version: string};
+      manifestDigest: string;
+      blocks: Array<{
+        blockId: string;
+        type: string;
+        required: boolean;
+        digest: string;
+      }>;
+      signoffs: Array<{blockId: string; decision: string}>;
+      blockingThreadIds: string[];
+      checks: Array<{id: string; status: string}>;
+      acceptedAt: string;
+    };
+
+    expect(snapshot.template).toEqual({
+      id: 'controlled-policy',
+      version: '1.0.0',
+    });
+    expect(snapshot.manifestDigest).toBe(seeded.digest);
+    expect(snapshot.blocks.map((block) => block.blockId)).toEqual([
+      BLOCK_IDS.purpose,
+      BLOCK_IDS.scope,
+      BLOCK_IDS.risks,
+      BLOCK_IDS.appendix,
+    ]);
+    expect(snapshot.blocks.map((block) => block.digest)).toEqual(
+      [
+        BLOCK_IDS.purpose,
+        BLOCK_IDS.scope,
+        BLOCK_IDS.risks,
+        BLOCK_IDS.appendix,
+      ].map((blockId) => seeded.blockDigests.get(blockId)),
+    );
+    expect(snapshot.blocks.filter((block) => block.required)).toHaveLength(3);
+    expect(snapshot.signoffs.map((signoff) => signoff.blockId)).toEqual([
+      BLOCK_IDS.purpose,
+      BLOCK_IDS.scope,
+      BLOCK_IDS.risks,
+    ]);
+    expect(snapshot.signoffs.every((signoff) => signoff.decision === 'approved')).toBe(
+      true,
+    );
+    expect(snapshot.blockingThreadIds).toEqual([]);
+    expect(snapshot.checks.map((check) => [check.id, check.status])).toEqual([
+      ['scope_filled', 'pass'],
+    ]);
+    expect(new Date(snapshot.acceptedAt).toISOString()).toBe(snapshot.acceptedAt);
+
+    expect(state.events.at(-1)?.event).toBe('accept');
+    expect(state.events.at(-1)?.snapshot).toEqual(snapshot);
+    expect((await project()).status).toBe('accepted');
+  });
+});
+
+describe('returnDocument', () => {
+  it('requires a reason', async () => {
+    const seeded = await seedReady();
+    state.events = [eventRow('submit', seeded.digest)];
+
+    await expect(
+      returnDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: seeded.digest,
+        actor: REVIEWER,
+        reason: '',
+      }),
+    ).rejects.toMatchObject({status: 422, code: 'ReasonRequired'});
+    expect(state.events).toHaveLength(1);
+  });
+
+  it('records a return and derives the returned status', async () => {
+    const seeded = await seedReady();
+    state.events = [eventRow('submit', seeded.digest)];
+
+    const event = await returnDocument({
+      documentId: currentDocumentId,
+      expectedManifestDigest: seeded.digest,
+      actor: REVIEWER,
+      reason: 'Needs work',
+    });
+
+    expect(event).toMatchObject({
+      event: 'return',
+      reason: 'Needs work',
+      manifestDigest: seeded.digest,
+    });
+    expect((await project()).status).toBe('returned');
+  });
+
+  it('rejects returning a document that is not submitted', async () => {
+    const seeded = await seedReady();
+
+    await expect(
+      returnDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: seeded.digest,
+        actor: REVIEWER,
+        reason: 'Too early',
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'NotSubmitted'});
+  });
+});
+
+describe('reopenDocument', () => {
+  it('requires a reason and a reviewable state', async () => {
+    const seeded = await seedReady();
+    state.events = [eventRow('submit', seeded.digest)];
+
+    await expect(
+      reopenDocument({
+        documentId: currentDocumentId,
+        actor: REVIEWER,
+        reason: '',
+      }),
+    ).rejects.toMatchObject({status: 422, code: 'ReasonRequired'});
+
+    await expect(
+      reopenDocument({
+        documentId: currentDocumentId,
+        actor: REVIEWER,
+        reason: 'Too early',
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'InvalidTransition'});
+  });
+
+  it('stays reopened across a second reopen and restarts on submit', async () => {
+    const seeded = await seedReady();
+    approveAll(seeded.blockDigests);
+    state.events = [
+      eventRow('submit', seeded.digest),
+      eventRow('accept', seeded.digest),
+    ];
+
+    const first = await reopenDocument({
+      documentId: currentDocumentId,
+      actor: REVIEWER,
+      reason: 'New evidence',
+    });
+    expect(first.event).toBe('reopen');
+    expect(first.manifestDigest).toBe(seeded.digest);
+    expect((await project()).status).toBe('reopened');
+
+    const second = await reopenDocument({
+      documentId: currentDocumentId,
+      actor: REVIEWER,
+      reason: 'Still reviewing',
+    });
+    expect(second.event).toBe('reopen');
+    expect((await project()).status).toBe('reopened');
+
+    await submitDocument({
+      documentId: currentDocumentId,
+      expectedManifestDigest: seeded.digest,
+      actor: AUTHOR,
+    });
+    expect((await project()).status).toBe('submitted');
+  });
+
+  it('rejects the author with 403 SelfApproval', async () => {
+    const seeded = await seedReady();
+    approveAll(seeded.blockDigests);
+    state.events = [
+      eventRow('submit', seeded.digest),
+      eventRow('accept', seeded.digest),
+    ];
+
+    await expect(
+      reopenDocument({
+        documentId: currentDocumentId,
+        actor: AUTHOR,
+        reason: 'Mine to reopen',
+      }),
+    ).rejects.toMatchObject({status: 403, code: 'SelfApproval'});
+  });
+});
+
+describe('document access', () => {
+  it('fails 404 for a missing document', async () => {
+    await seedReady();
+    state.document = {
+      template_id: null,
+      template_version: null,
+      created_by: null,
+    };
+    mocks.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM documents')) {
+        return {rowCount: 0, rows: []};
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
+    });
+
+    await expect(
+      submitDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: 'a'.repeat(64),
+        actor: AUTHOR,
+      }),
+    ).rejects.toMatchObject({status: 404, code: 'NoSuchKey'});
+  });
+});
