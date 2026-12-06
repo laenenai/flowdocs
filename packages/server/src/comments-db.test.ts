@@ -16,6 +16,7 @@ vi.mock('./db.js', () => ({
 
 import {
   createCommentThread,
+  deleteCommentThread,
   setCommentBlocking,
   setCommentResolved,
 } from './comments-db.js';
@@ -275,7 +276,10 @@ function installQueries(): void {
       );
       return row === undefined
         ? {rowCount: 0, rows: []}
-        : {rowCount: 1, rows: [{blocking: row.blocking}]};
+        : {
+            rowCount: 1,
+            rows: [{blocking: row.blocking, resolved: row.resolved}],
+          };
     }
 
     if (
@@ -339,6 +343,19 @@ function installQueries(): void {
       row.blocking_marked_by = actorId;
       row.blocking_marked_at = stamp();
       row.updated_at = stamp();
+      return {rowCount: 1, rows: []};
+    }
+
+    if (text.startsWith('DELETE FROM comment_threads')) {
+      const [documentId, threadId] = params as [string, string];
+      const index = threads.findIndex(
+        (thread) =>
+          thread.document_id === documentId && thread.id === threadId,
+      );
+      if (index === -1) {
+        return {rowCount: 0, rows: []};
+      }
+      threads.splice(index, 1);
       return {rowCount: 1, rows: []};
     }
 
@@ -699,6 +716,76 @@ describe('setCommentBlocking', () => {
     expect(thread?.blocking).toBe(false);
     expect(blockingEvents.map((event) => event.blocking)).toEqual([false]);
     expect(blockingEvents.at(-1)?.actor_id).toBe(REVIEWER.id);
+  });
+
+  it('refuses to let a commenter delete an open blocking thread', async () => {
+    const commenter = {color: '#2563eb', id: 'user-commenter', name: 'Cory'};
+    threads[0]!.blocking = true;
+
+    await expect(
+      deleteCommentThread({
+        documentId: DOCUMENT_ID,
+        threadId: 'thread-1',
+        actor: commenter,
+        canDeleteBlocking: false,
+      }),
+    ).rejects.toMatchObject({
+      status: 403,
+      message: 'Deleting a blocking comment requires review access',
+    });
+
+    expect(threads).toHaveLength(1);
+    expect(threads[0]?.blocking).toBe(true);
+    expect(blockingEvents).toHaveLength(0);
+  });
+
+  it('lets a reviewer delete an open blocking thread with an audit event', async () => {
+    threads[0]!.blocking = true;
+
+    const deleted = await deleteCommentThread({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      actor: REVIEWER,
+      canDeleteBlocking: true,
+    });
+
+    expect(deleted).toBe(true);
+    expect(threads).toHaveLength(0);
+    expect(blockingEvents).toEqual([
+      expect.objectContaining({
+        actor_id: REVIEWER.id,
+        blocking: false,
+        reason: 'thread deleted',
+        thread_id: 'thread-1',
+      }),
+    ]);
+  });
+
+  it('lets a commenter delete a non-blocking thread', async () => {
+    const commenter = {color: '#2563eb', id: 'user-commenter', name: 'Cory'};
+
+    const deleted = await deleteCommentThread({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      actor: commenter,
+      canDeleteBlocking: false,
+    });
+
+    expect(deleted).toBe(true);
+    expect(threads).toHaveLength(0);
+    expect(blockingEvents).toHaveLength(0);
+  });
+
+  it('returns false when deleting a missing thread', async () => {
+    const deleted = await deleteCommentThread({
+      documentId: DOCUMENT_ID,
+      threadId: 'missing-thread',
+      actor: REVIEWER,
+      canDeleteBlocking: true,
+    });
+
+    expect(deleted).toBe(false);
+    expect(blockingEvents).toHaveLength(0);
   });
 
   it('returns null for a thread outside the document scope', async () => {

@@ -10,6 +10,7 @@ import type {
   CommentThread,
   CreateCommentReplyInput,
   CreateCommentThreadInput,
+  DeleteCommentThreadInput,
   SetCommentBlockingInput,
   SetCommentResolvedInput,
 } from './comments-types.js';
@@ -395,15 +396,75 @@ export async function setCommentBlocking({
   return getCommentThread(documentId, threadId);
 }
 
-export async function deleteCommentThread(
-  documentId: string,
-  threadId: string,
-): Promise<boolean> {
-  const result = await pool.query(
-    'DELETE FROM comment_threads WHERE document_id = $1 AND id = $2',
-    [documentId, threadId],
-  );
-  return result.rowCount === 1;
+/**
+ * Deleting an unresolved blocking thread removes a reviewer blocker, so it
+ * requires `review`. The clear is appended to the audit table before the
+ * thread row disappears; the event table has no thread FK, so the history
+ * survives. Non-blocking threads can still be deleted by any commenter.
+ */
+export async function deleteCommentThread({
+  documentId,
+  threadId,
+  actor,
+  canDeleteBlocking,
+}: DeleteCommentThreadInput): Promise<boolean> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
+      [documentId],
+    );
+    const existing = await client.query<{
+      blocking: boolean;
+      resolved: boolean;
+    }>(
+      `SELECT blocking, resolved
+         FROM comment_threads
+        WHERE document_id = $1 AND id = $2
+        FOR UPDATE`,
+      [documentId, threadId],
+    );
+    const row = existing.rows[0];
+    if (row === undefined) {
+      await client.query('ROLLBACK');
+      return false;
+    }
+    const openBlocker = row.blocking && !row.resolved;
+    if (openBlocker && !canDeleteBlocking) {
+      throw new HttpError(
+        403,
+        'Deleting a blocking comment requires review access',
+      );
+    }
+    if (openBlocker) {
+      await client.query(
+        `INSERT INTO comment_blocking_events
+           (id, document_id, thread_id, blocking, actor_id, actor_name, reason)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          randomUUID(),
+          documentId,
+          threadId,
+          false,
+          actor.id,
+          actor.name,
+          'thread deleted',
+        ],
+      );
+    }
+    await client.query(
+      'DELETE FROM comment_threads WHERE document_id = $1 AND id = $2',
+      [documentId, threadId],
+    );
+    await client.query('COMMIT');
+    return true;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 /**

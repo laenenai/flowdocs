@@ -75,6 +75,17 @@ export type SetCommentResolvedInput = {
   canClearBlocking: boolean;
 };
 
+export type DeleteCommentThreadInput = {
+  documentId: string;
+  threadId: string;
+  actor: CommentAuthor;
+  /**
+   * Explicit server-side authorization: deleting an unresolved blocking thread
+   * removes a reviewer assertion, so callers must hold `review`.
+   */
+  canDeleteBlocking: boolean;
+};
+
 export type CreateCommentReplyInput = {
   id: string;
   body: string;

@@ -618,6 +618,38 @@ describe('real HTTP auth boundaries', () => {
     );
   });
 
+  it('grants delete-blocking authority only with review capability', async () => {
+    mocks.deleteCommentThread.mockClear();
+    mocks.deleteCommentThread.mockResolvedValue(true);
+
+    const commenter = await request(
+      `/api/documents/${DOCUMENT_ID}/comments/thread-1`,
+      {
+        headers: bearer(await token('commenter')),
+        method: 'DELETE',
+      },
+    );
+    expect(commenter.status).toBe(204);
+    expect(mocks.deleteCommentThread).toHaveBeenLastCalledWith({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      actor: {color: '#2563eb', id: 'user_123', name: 'Ada Lovelace'},
+      canDeleteBlocking: false,
+    });
+
+    const owner = await request(
+      `/api/documents/${DOCUMENT_ID}/comments/thread-1`,
+      {
+        headers: bearer(await token('owner')),
+        method: 'DELETE',
+      },
+    );
+    expect(owner.status).toBe(204);
+    expect(mocks.deleteCommentThread).toHaveBeenLastCalledWith(
+      expect.objectContaining({canDeleteBlocking: true}),
+    );
+  });
+
   it('stores a block association when the block is live', async () => {
     mocks.createCommentThread.mockClear();
     mocks.listBlocks.mockClear().mockResolvedValueOnce([

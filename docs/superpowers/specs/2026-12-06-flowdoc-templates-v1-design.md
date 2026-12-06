@@ -583,6 +583,9 @@ FlowDoc stores only the evidence.
   still resolve non-blocking threads. Un-resolving the thread only reopens the
   normal comment thread; it never restores `blocking`. An open blocker can only
   be created through the review-only blocking route.
+- Deleting an unresolved blocking thread requires `review`; the delete appends
+  a `blocking = false` event with reason `thread deleted`, so the audit survives
+  the thread row. Commenters may delete non-blocking threads.
 - Resolving the thread, or clearing `blocking`, restores readiness without a
   new approval if the content is unchanged.
 - A blocking comment marked after acceptance records a `reopen` event and the

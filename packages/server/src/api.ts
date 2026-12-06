@@ -1161,9 +1161,14 @@ export function createApi(
     '/api/documents/:id/comments/:threadId',
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
-      await requireDocumentAccess(req, id, 'comment');
+      const claims = await requireDocumentAccess(req, id, 'comment');
       const threadId = requireCommentId(pathParam(req, 'threadId'));
-      const deleted = await deleteCommentThread(id, threadId);
+      const deleted = await deleteCommentThread({
+        documentId: id,
+        threadId,
+        actor: claims.actor,
+        canDeleteBlocking: hasCapability(claims.role, 'review'),
+      });
       if (!deleted) {
         throw new HttpError(404, 'Comment thread not found');
       }

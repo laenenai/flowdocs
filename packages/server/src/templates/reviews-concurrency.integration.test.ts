@@ -317,6 +317,48 @@ describeDb('accept vs. comment blocking (real Postgres)', () => {
     }
   });
 
+  it('deletes a blocking thread only with review and audits the clear', async () => {
+    const threadId = 'thread-delete-blocking';
+    await harness.admin.query(
+      `INSERT INTO comment_threads
+         (id, document_id, quote, body, author_id, author_name, blocking)
+       VALUES ($1, $2, 'Delete', 'Delete', $3, $4, true)`,
+      [threadId, DOCUMENT_ID, AUTHOR.id, AUTHOR.name],
+    );
+
+    await expect(
+      harness.comments.deleteCommentThread({
+        documentId: DOCUMENT_ID,
+        threadId,
+        actor: AUTHOR,
+        canDeleteBlocking: false,
+      }),
+    ).rejects.toMatchObject({status: 403});
+
+    const stillThere = await harness.admin.query(
+      'SELECT id FROM comment_threads WHERE document_id = $1 AND id = $2',
+      [DOCUMENT_ID, threadId],
+    );
+    expect(stillThere.rows).toHaveLength(1);
+
+    const deleted = await harness.comments.deleteCommentThread({
+      documentId: DOCUMENT_ID,
+      threadId,
+      actor: REVIEWER,
+      canDeleteBlocking: true,
+    });
+    expect(deleted).toBe(true);
+
+    const events = await harness.admin.query(
+      `SELECT blocking, actor_id, reason FROM comment_blocking_events
+        WHERE document_id = $1 AND thread_id = $2`,
+      [DOCUMENT_ID, threadId],
+    );
+    expect(events.rows).toEqual([
+      {blocking: false, actor_id: REVIEWER.id, reason: 'thread deleted'},
+    ]);
+  });
+
   it('waits for a blocker commit, then sees it and refuses acceptance', async () => {
     await harness.blocker.query('BEGIN');
     let committed = false;
