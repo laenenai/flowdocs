@@ -12,6 +12,7 @@ import {
   getErrorMessage,
   getRequirements,
   reopenDocument,
+  restoreBlock,
   returnDocument,
   setCommentBlocking,
   submitDocument,
@@ -80,6 +81,7 @@ export function RequirementsPanel({
   const [reasonError, setReasonError] = useState<string | null>(null);
 
   const alive = useRef(true);
+  const actionTrigger = useRef<HTMLElement | null>(null);
   const reasonRef = useRef<HTMLTextAreaElement>(null);
   const reasonId = useId();
   const statusHintId = useId();
@@ -132,6 +134,7 @@ export function RequirementsPanel({
     if (busy !== null) {
       return;
     }
+    actionTrigger.current = null;
     setBusy('refresh');
     setActionError(null);
     try {
@@ -206,6 +209,10 @@ export function RequirementsPanel({
     if (alive.current) {
       setBusy(null);
       setNotice(successMessage);
+      const trigger = actionTrigger.current;
+      if (trigger !== null && trigger.isConnected) {
+        trigger.focus();
+      }
     }
     return true;
   }
@@ -364,6 +371,14 @@ export function RequirementsPanel({
     );
   }
 
+  function handleRestoreBlock(block: RequirementBlock) {
+    void perform(
+      `block:${block.blockId}:restore`,
+      () => restoreBlock(documentId, block.blockId),
+      `Restored “${requirementBlockLabel(block, locale)}”.`,
+    );
+  }
+
   function handleCommentBlocking(
     comment: RequirementComment,
     blocking: boolean,
@@ -399,6 +414,8 @@ export function RequirementsPanel({
     }
     event.preventDefault();
     target.scrollIntoView({block: 'center'});
+    target.setAttribute('tabindex', '-1');
+    target.focus({preventScroll: true});
     window.history.replaceState(null, '', blockOpenHref(blockId));
   }
 
@@ -511,6 +528,16 @@ export function RequirementsPanel({
         </span>
       </div>
 
+      {projection.latestStatusEvent !== null ? (
+        <p className="requirements-latest-review">
+          Last event: <strong>{projection.latestStatusEvent.event}</strong> by{' '}
+          {projection.latestStatusEvent.actorName}
+          {projection.latestStatusEvent.reason !== null
+            ? ` — ${projection.latestStatusEvent.reason}`
+            : '.'}
+        </p>
+      ) : null}
+
       <section className="requirements-section" aria-label="Submission progress">
         <div className="requirements-section-head">
           <h3>Progress</h3>
@@ -557,6 +584,7 @@ export function RequirementsPanel({
               block.allowedActions,
               'request_changes',
             );
+            const canRestore = hasAction(block.allowedActions, 'restore');
             const blockBusyPrefix = `block:${block.blockId}:`;
             const busyHere =
               busy !== null && busy.startsWith(blockBusyPrefix)
@@ -602,6 +630,39 @@ export function RequirementsPanel({
                   </p>
                 ) : null}
 
+                {block.latestSignoff !== null ? (
+                  <p className="requirements-block-review">
+                    <strong>
+                      {block.latestSignoff.decision === 'approved'
+                        ? 'Approved'
+                        : 'Changes requested'}
+                    </strong>{' '}
+                    by {block.latestSignoff.reviewerName}
+                    {block.latestSignoff.reason !== null
+                      ? `: ${block.latestSignoff.reason}`
+                      : '.'}
+                  </p>
+                ) : null}
+
+                {canRestore ? (
+                  <div className="requirements-block-actions">
+                    <button
+                      type="button"
+                      className="button button-small button-primary"
+                      onClick={(event) => {
+                        actionTrigger.current = event.currentTarget;
+                        handleRestoreBlock(block);
+                      }}
+                      disabled={busy !== null}
+                      aria-label={`Restore ${blockLabel}`}
+                    >
+                      {busyHere === `${blockBusyPrefix}restore`
+                        ? 'Restoring…'
+                        : 'Restore block'}
+                    </button>
+                  </div>
+                ) : null}
+
                 <div className="requirements-block-meta">
                   {block.present ? (
                     <a
@@ -631,7 +692,10 @@ export function RequirementsPanel({
                       <button
                         type="button"
                         className="button button-small"
-                        onClick={() => handleApproveBlock(block)}
+                        onClick={(event) => {
+                          actionTrigger.current = event.currentTarget;
+                          handleApproveBlock(block);
+                        }}
                         disabled={busy !== null}
                         aria-label={`Approve ${blockLabel}`}
                       >
@@ -644,13 +708,14 @@ export function RequirementsPanel({
                       <button
                         type="button"
                         className="button button-small button-danger-quiet"
-                        onClick={() =>
+                        onClick={(event) => {
+                          actionTrigger.current = event.currentTarget;
                           openReasonForm({
                             kind: 'request_changes',
                             blockId: block.blockId,
                             label: blockLabel,
-                          })
-                        }
+                          });
+                        }}
                         disabled={busy !== null}
                         aria-label={`Request changes on ${blockLabel}`}
                       >
@@ -795,7 +860,10 @@ export function RequirementsPanel({
                 className={`button button-small${
                   action === primary ? ' button-primary' : ''
                 }`}
-                onClick={() => handleDocumentAction(action)}
+                onClick={(event) => {
+                  actionTrigger.current = event.currentTarget;
+                  handleDocumentAction(action);
+                }}
                 disabled={busy !== null}
               >
                 {busy === action

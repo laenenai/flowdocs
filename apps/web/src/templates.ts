@@ -70,6 +70,7 @@ export type TemplateBlockGroups = {
 };
 
 export type TemplateCreateInput = {
+  bucket: string;
   title: string;
   key?: string;
   templateId: string;
@@ -127,6 +128,7 @@ export type RequirementBlock = {
   stale: boolean;
   tracked: boolean;
   submissionMet: boolean;
+  latestSignoff: ReviewerSignoff | null;
   allowedActions: RequirementAction[];
 };
 
@@ -144,6 +146,21 @@ export type RequirementComment = {
   blocking: boolean;
   resolved: boolean;
   quote?: string;
+};
+
+export type ReviewerSignoff = {
+  blockId: string;
+  decision: 'approved' | 'changes_requested';
+  reason: string | null;
+  reviewerName: string;
+  createdAt: string;
+};
+
+export type ReviewerStatusEvent = {
+  event: 'submit' | 'accept' | 'return' | 'reopen';
+  reason: string | null;
+  actorName: string;
+  createdAt: string;
 };
 
 export type CheckStatus = 'pass' | 'fail' | 'skipped' | 'pending' | 'unknown';
@@ -166,6 +183,8 @@ export type RequirementsProjection = {
   blocks: RequirementBlock[];
   checks: CheckResult[];
   comments: RequirementComment[];
+  latestSignoff: ReviewerSignoff | null;
+  latestStatusEvent: ReviewerStatusEvent | null;
   allowedActions: RequirementAction[];
   /**
    * The caller may mark or clear comment blockers. The server derives this

@@ -235,6 +235,7 @@ export type RequirementBlock = {
   stale: boolean;
   tracked: boolean;
   submissionMet: boolean;
+  latestSignoff: ReviewerSignoff | null;
   allowedActions: RequirementAction[];
 };
 
@@ -254,6 +255,21 @@ export type RequirementComment = {
   quote?: string;
 };
 
+export type ReviewerSignoff = {
+  blockId: string;
+  decision: SignoffDecision;
+  reason: string | null;
+  reviewerName: string;
+  createdAt: string;
+};
+
+export type ReviewerStatusEvent = {
+  event: StatusEventType;
+  reason: string | null;
+  actorName: string;
+  createdAt: string;
+};
+
 export type CheckResult = {
   id: string;
   kind: string;
@@ -271,6 +287,8 @@ export type RequirementsProjection = {
   blocks: RequirementBlock[];
   checks: CheckResult[];
   comments: RequirementComment[];
+  latestSignoff: ReviewerSignoff | null;
+  latestStatusEvent: ReviewerStatusEvent | null;
   allowedActions: RequirementAction[];
   canManageBlockingComments: boolean;
 };
@@ -327,6 +345,8 @@ export type CreateDocumentFromTemplateOptions = {
   templateId: string;
   templateVersion?: string;
   locale?: string;
+  /** Service-token deployments only; the server rejects it for ordinary tokens. */
+  author?: {id: string; name: string};
 };
 
 export type ApproveBlockOptions = {
@@ -505,6 +525,7 @@ export class CollabApiClient {
           ? {}
           : {templateVersion: options.templateVersion}),
         ...(options.locale === undefined ? {} : {locale: options.locale}),
+        ...(options.author === undefined ? {} : {author: options.author}),
       },
     );
   }

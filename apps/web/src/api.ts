@@ -303,8 +303,16 @@ export function createDocument(
 
 // Templates
 
-export async function listTemplates(): Promise<TemplateSummary[]> {
-  const result = await request<{templates: TemplateSummary[]}>('/api/templates');
+export async function listTemplates(
+  bucket?: string,
+): Promise<TemplateSummary[]> {
+  const query =
+    bucket === undefined || bucket === ''
+      ? ''
+      : `?bucket=${encodeURIComponent(bucket)}`;
+  const result = await request<{templates: TemplateSummary[]}>(
+    `/api/templates${query}`,
+  );
   return result.templates;
 }
 
@@ -327,10 +335,13 @@ export function getTemplate(
 export function createDocumentFromTemplate(
   input: TemplateCreateInput,
 ): Promise<DocumentSummary> {
-  return request<DocumentSummary>('/api/documents', {
-    method: 'POST',
-    body: JSON.stringify(templateCreateBody(input)),
-  });
+  return request<DocumentSummary>(
+    `/api/buckets/${encodeURIComponent(input.bucket)}/documents`,
+    {
+      method: 'POST',
+      body: JSON.stringify(templateCreateBody(input)),
+    },
+  );
 }
 
 // Requirements and review lifecycle
@@ -628,6 +639,19 @@ export function deleteBlock(documentId: string, blockId: string): Promise<void> 
   return request<void>(
     `/api/documents/${encodeURIComponent(documentId)}/blocks/${encodeURIComponent(blockId)}`,
     { method: 'DELETE' },
+  );
+}
+
+/** Re-seed a deleted template block with its original registry block id. */
+export function restoreBlock(
+  documentId: string,
+  blockId: string,
+): Promise<{blockId: string}> {
+  return request<{blockId: string}>(
+    `/api/documents/${encodeURIComponent(documentId)}/blocks/${encodeURIComponent(
+      blockId,
+    )}/restore`,
+    { method: 'POST' },
   );
 }
 

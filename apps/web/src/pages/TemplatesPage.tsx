@@ -9,7 +9,9 @@ import { Link, useNavigate } from 'react-router-dom';
 import {
   createDocumentFromTemplate,
   getTemplate,
+  listBuckets,
   listTemplates,
+  type BucketSummary,
   type TemplateDetail,
   type TemplateSummary,
 } from '../api';
@@ -55,6 +57,8 @@ function TemplateBlockRows({ blocks }: { blocks: TemplateBlockView[] }) {
 
 export function TemplatesPage() {
   const navigate = useNavigate();
+  const [buckets, setBuckets] = useState<BucketSummary[] | null>(null);
+  const [bucket, setBucket] = useState('');
   const [templates, setTemplates] = useState<TemplateSummary[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -83,10 +87,37 @@ export function TemplatesPage() {
 
   useEffect(() => {
     let cancelled = false;
+
+    listBuckets()
+      .then((next) => {
+        if (cancelled) {
+          return;
+        }
+        setBuckets(next);
+        const preferred =
+          next.find((entry) => entry.name === 'default') ?? next[0];
+        setBucket(preferred?.name ?? '');
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setLoadError(describeTemplateError(error));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (bucket === '') {
+      return;
+    }
+    let cancelled = false;
     setTemplates(null);
     setLoadError(null);
 
-    listTemplates()
+    listTemplates(bucket)
       .then((next) => {
         if (!cancelled) {
           setTemplates(next);
@@ -101,7 +132,7 @@ export function TemplatesPage() {
     return () => {
       cancelled = true;
     };
-  }, [reloadKey]);
+  }, [bucket, reloadKey]);
 
   useEffect(() => {
     if (openForm !== null) {
@@ -208,6 +239,7 @@ export function TemplatesPage() {
     setCreateError(null);
     try {
       const document = await createDocumentFromTemplate({
+        bucket,
         title: trimmedTitle,
         ...(keyDraft.trim() === '' ? {} : { key: keyDraft.trim() }),
         templateId: template.id,
@@ -238,6 +270,31 @@ export function TemplatesPage() {
               checklist in place.
             </p>
           </div>
+          <label className="bucket-field">
+            <span>Bucket</span>
+            <select
+              value={bucket}
+              onChange={(event) => {
+                setBucket(event.target.value);
+                setOpenPreview(null);
+                setOpenForm(null);
+              }}
+              disabled={buckets === null || buckets.length === 0}
+              aria-label="Template bucket"
+            >
+              {buckets === null ? (
+                <option value="">Loading…</option>
+              ) : buckets.length === 0 ? (
+                <option value="">No buckets</option>
+              ) : (
+                buckets.map((entry) => (
+                  <option key={entry.name} value={entry.name}>
+                    {entry.displayName ?? entry.name}
+                  </option>
+                ))
+              )}
+            </select>
+          </label>
           {templates !== null && templates.length > 0 ? (
             <span className="count-pill">
               {templates.length}{' '}

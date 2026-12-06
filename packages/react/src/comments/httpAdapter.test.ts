@@ -110,6 +110,7 @@ describe('createHttpCommentsAdapter', () => {
         assetId: 'asset-1',
         x: 0.25,
         y: 0.6,
+        blockId: 'block-1',
       }),
     ).resolves.toEqual(imageThread);
 
@@ -121,6 +122,7 @@ describe('createHttpCommentsAdapter', () => {
       assetId: 'asset-1',
       x: 0.25,
       y: 0.6,
+      blockId: 'block-1',
     });
   });
 

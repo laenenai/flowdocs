@@ -781,7 +781,14 @@ const REQUIREMENTS = {
       stale: false,
       tracked: true,
       submissionMet: true,
-      allowedActions: ['approve', 'request_changes', 'mark_blocking'],
+      latestSignoff: {
+        blockId: BLOCK_ID,
+        decision: 'changes_requested',
+        reason: 'Add a source.',
+        reviewerName: 'Rita Reviewer',
+        createdAt: '2026-12-06T10:00:00.000Z',
+      },
+      allowedActions: ['approve', 'request_changes'],
     },
   ],
   checks: [
@@ -803,6 +810,19 @@ const REQUIREMENTS = {
       quote: 'Purpose',
     },
   ],
+  latestSignoff: {
+    blockId: BLOCK_ID,
+    decision: 'changes_requested',
+    reason: 'Add a source.',
+    reviewerName: 'Rita Reviewer',
+    createdAt: '2026-12-06T10:00:00.000Z',
+  },
+  latestStatusEvent: {
+    event: 'submit',
+    reason: null,
+    actorName: 'Ada Author',
+    createdAt: '2026-12-06T10:00:00.000Z',
+  },
   allowedActions: ['accept', 'return'],
   canManageBlockingComments: true,
 };
@@ -1088,6 +1108,23 @@ describe('Template and review tools', () => {
     expect(request.authorization).toBe('Bearer stub-bearer-token');
   });
 
+  it('passes an optional service author through the create tool', async () => {
+    const result = await callTool('create_document_from_template', {
+      bucket: 'acme',
+      title: 'On behalf of Grace',
+      templateId: TEMPLATE_ID,
+      author: {id: 'user_456', name: 'Grace Hopper'},
+    });
+    expect(result.isError).toBe(false);
+    const request = lastRequest();
+    expect(request.url).toBe('/api/buckets/acme/documents');
+    expect(request.body).toEqual({
+      title: 'On behalf of Grace',
+      templateId: TEMPLATE_ID,
+      author: {id: 'user_456', name: 'Grace Hopper'},
+    });
+  });
+
   it('reads the requirements projection', async () => {
     const result = await callTool('get_requirements', {
       documentId: TEMPLATE_DOCUMENT_ID,
@@ -1096,6 +1133,9 @@ describe('Template and review tools', () => {
     expect(result.text).toContain('status: submitted');
     expect(result.text).toContain('manifest digest: manifest-digest-1');
     expect(result.text).toContain('block-purpose');
+    expect(result.text).toContain('latest signoff:');
+    expect(result.text).toContain('Add a source.');
+    expect(result.text).toContain('latest status event: submit');
     expect(lastRequest().url).toBe(
       `/api/documents/${TEMPLATE_DOCUMENT_ID}/requirements`,
     );

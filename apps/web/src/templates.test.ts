@@ -9,6 +9,7 @@ import {
   getTemplate,
   listTemplates,
   reopenDocument,
+  restoreBlock,
   returnDocument,
   setApiAccessToken,
   setCommentBlocking,
@@ -132,6 +133,13 @@ const PROJECTION: RequirementsProjection = {
       stale: false,
       tracked: true,
       submissionMet: true,
+      latestSignoff: {
+        blockId: 'block-1',
+        decision: 'approved',
+        reason: null,
+        reviewerName: 'Rae',
+        createdAt: '2026-12-06T10:00:00.000Z',
+      },
       allowedActions: ['open', 'approve', 'request_changes'],
     },
     {
@@ -147,6 +155,7 @@ const PROJECTION: RequirementsProjection = {
       stale: true,
       tracked: true,
       submissionMet: true,
+      latestSignoff: null,
       allowedActions: ['open', 'approve', 'request_changes'],
     },
   ],
@@ -169,6 +178,19 @@ const PROJECTION: RequirementsProjection = {
       quote: 'Name both parties.',
     },
   ],
+  latestSignoff: {
+    blockId: 'block-1',
+    decision: 'approved',
+    reason: null,
+    reviewerName: 'Rae',
+    createdAt: '2026-12-06T10:00:00.000Z',
+  },
+  latestStatusEvent: {
+    event: 'accept',
+    reason: 'Looks good.',
+    actorName: 'Rae',
+    createdAt: '2026-12-06T10:00:00.000Z',
+  },
   allowedActions: ['accept', 'return', 'mark_blocking'],
   canManageBlockingComments: true,
 };
@@ -185,7 +207,9 @@ function lastFetchCall(): {url: string; init: RequestInit} {
   if (call === undefined) {
     throw new Error('Expected fetch to have been called.');
   }
-  return {url: String(call[0]), init: call[1] ?? {}};
+  // The sandbox .env may set VITE_API_URL; assertions are about the API path.
+  const url = String(call[0]).replace(/^https?:\/\/[^/]+/, '');
+  return {url, init: call[1] ?? {}};
 }
 
 beforeEach(() => {
@@ -220,6 +244,14 @@ describe('listTemplates', () => {
     expect(headers.get('Authorization')).toBe('Bearer gallery-token');
     expect(headers.has('Content-Type')).toBe(false);
   });
+
+  it('scopes the gallery request to the selected bucket', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({templates: [SUMMARY]}));
+
+    await listTemplates('legal/team');
+
+    expect(lastFetchCall().url).toBe('/api/templates?bucket=legal%2Fteam');
+  });
 });
 
 describe('getTemplate', () => {
@@ -250,6 +282,7 @@ describe('createDocumentFromTemplate', () => {
     fetchMock.mockResolvedValueOnce(jsonResponse(DOCUMENT, 201));
 
     const created = await createDocumentFromTemplate({
+      bucket: 'default',
       title: '  Mutual NDA  ',
       key: ' legal/mutual-nda ',
       templateId: TEMPLATE_ID,
@@ -260,7 +293,7 @@ describe('createDocumentFromTemplate', () => {
     expect(created).toEqual(DOCUMENT);
 
     const {url, init} = lastFetchCall();
-    expect(url).toBe('/api/documents');
+    expect(url).toBe('/api/buckets/default/documents');
     expect(init.method).toBe('POST');
     const headers = new Headers(init.headers);
     expect(headers.get('Authorization')).toBe('Bearer create-token');
@@ -278,6 +311,7 @@ describe('createDocumentFromTemplate', () => {
     fetchMock.mockResolvedValueOnce(jsonResponse(DOCUMENT, 201));
 
     await createDocumentFromTemplate({
+      bucket: 'default',
       title: 'Mutual NDA',
       key: '   ',
       templateId: TEMPLATE_ID,
@@ -328,6 +362,7 @@ describe('template error mapping', () => {
     );
 
     const error = await createDocumentFromTemplate({
+      bucket: 'default',
       title: 'Mutual NDA',
       templateId: TEMPLATE_ID,
       templateVersion: VERSION,
@@ -416,6 +451,7 @@ describe('templateCreateBody', () => {
   it('trims text and drops blank optional fields', () => {
     expect(
       templateCreateBody({
+        bucket: 'default',
         title: '  Mutual NDA ',
         key: ' ',
         templateId: ' legal-nda ',
@@ -588,6 +624,24 @@ describe('requirements API', () => {
     expect(JSON.parse(String(lastFetchCall().init.body))).toEqual({
       blocking: false,
     });
+  });
+
+  it('POSTs a block restore at the original block id', async () => {
+    setApiAccessToken('author-token');
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({blockId: 'block/1'}, 200),
+    );
+
+    await expect(restoreBlock(DOC_ID, 'block/1')).resolves.toEqual({
+      blockId: 'block/1',
+    });
+
+    const {url, init} = lastFetchCall();
+    expect(url).toBe('/api/documents/doc-1/blocks/block%2F1/restore');
+    expect(init.method).toBe('POST');
+    expect(new Headers(init.headers).get('Authorization')).toBe(
+      'Bearer author-token',
+    );
   });
 
   it('preserves server 403/409/422 review messages', async () => {

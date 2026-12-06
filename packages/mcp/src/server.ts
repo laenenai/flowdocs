@@ -157,11 +157,34 @@ export function createMcpServer(): McpServer {
       `submission requirements met: ${summary.submissionMet ? 'yes' : 'no'}`,
       `allowed actions: ${projection.allowedActions.length === 0 ? '(none)' : projection.allowedActions.join(', ')}`,
       `can manage blocking comments: ${projection.canManageBlockingComments ? 'yes' : 'no'}`,
+      `latest signoff: ${
+        projection.latestSignoff === null
+          ? '(none)'
+          : `${projection.latestSignoff.blockId} ${projection.latestSignoff.decision} by ${projection.latestSignoff.reviewerName}${
+              projection.latestSignoff.reason === null
+                ? ''
+                : `: ${projection.latestSignoff.reason}`
+            }`
+      }`,
+      `latest status event: ${
+        projection.latestStatusEvent === null
+          ? '(none)'
+          : `${projection.latestStatusEvent.event} by ${projection.latestStatusEvent.actorName}${
+              projection.latestStatusEvent.reason === null
+                ? ''
+                : `: ${projection.latestStatusEvent.reason}`
+            }`
+      }`,
       'blocks:',
       ...projection.blocks.map((block) => {
         const key = block.key === null ? '' : ` key=${block.key}`;
         const stale = block.stale ? ' stale' : '';
-        return `- ${block.blockId}${key} [${block.blockType}] ${block.status}${stale} required=${block.required} present=${block.present} digest=${block.digest}`;
+        const reason =
+          block.latestSignoff?.reason === null ||
+          block.latestSignoff?.reason === undefined
+            ? ''
+            : ` reason=${JSON.stringify(block.latestSignoff.reason)}`;
+        return `- ${block.blockId}${key} [${block.blockType}] ${block.status}${stale} required=${block.required} present=${block.present} digest=${block.digest}${reason}`;
       }),
     ];
     if (projection.checks.length > 0) {
@@ -703,9 +726,18 @@ export function createMcpServer(): McpServer {
           )
           .optional()
           .describe('Locale for seeded labels and text; defaults to the template default.'),
+        author: z
+          .object({
+            id: z.string().min(1),
+            name: z.string().min(1),
+          })
+          .optional()
+          .describe(
+            'Service-token deployments only: attribute the new document to this author. Ignored for ordinary tokens.',
+          ),
       },
     },
-    async ({ bucket, title, key, templateId, templateVersion, locale }) => {
+    async ({ bucket, title, key, templateId, templateVersion, locale, author }) => {
       const document = await api.createDocumentFromTemplate({
         ...(bucket === undefined ? {} : {bucket}),
         ...(title === undefined ? {} : {title}),
@@ -713,6 +745,7 @@ export function createMcpServer(): McpServer {
         templateId,
         ...(templateVersion === undefined ? {} : {templateVersion}),
         ...(locale === undefined ? {} : {locale}),
+        ...(author === undefined ? {} : {author}),
       });
 
       return text(
