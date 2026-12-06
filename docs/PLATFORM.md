@@ -50,7 +50,7 @@ Anything not listed is internal.
 
 ### 3. Packaging
 
-- `@lexical-collab/react` has no server or Postgres dependency. It talks to
+- `flowdoc` has no server or Postgres dependency. It talks to
   HTTP/WebSocket endpoints passed by the host.
 - `@lexical-collab/server` can run as a service; it must not require the React
   package.

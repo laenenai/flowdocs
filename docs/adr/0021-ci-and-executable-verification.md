@@ -26,7 +26,7 @@ Use GitHub Actions with mise:
   defaults itself, so `mise run ci` works from a clean worktree with no local
   `.env`. Tests that exercise JWT mode set their own variables before
   importing the module.
-- The root `pretypecheck` script builds `@lexical-collab/react` so the web
+- The root `pretypecheck` script builds `flowdoc` so the web
   workspace can resolve its types on a clean checkout.
 - Unit CI does not run Docker-backed E2E; `npm run e2e` remains the local and
   Docker-enabled runner path.

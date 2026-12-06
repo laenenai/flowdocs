@@ -419,11 +419,11 @@
     <section id="install">
       <h2>Install</h2>
       <p>The workspace is an npm monorepo. In your own app, consume the React package and deploy the server package alongside your API.</p>
-<pre><code>npm install @lexical-collab/react
+<pre><code>npm install flowdoc
 # Server: deploy packages/server or run it as a separate service.
 </code></pre>
       <div class="callout warn">
-        <strong>Not published yet.</strong> <code>@lexical-collab/react@0.1.0</code>
+        <strong>Not published yet.</strong> <code>flowdoc@0.1.0</code>
         is prepared but not on npm. Until the first release, consume it from the
         workspace or a packed tarball. The release procedure is in
         <code>docs/runbooks/release-packages.md</code>; a license and npm scope
@@ -431,7 +431,7 @@
       </div>
       <div class="callout info">
         <strong>Package boundaries</strong>
-        <code>@lexical-collab/react</code> is the editor. <code>@lexical-collab/server</code>
+        <code>flowdoc</code> is the editor. <code>@lexical-collab/server</code>
         is the collaboration/API service. <code>@lexical-collab/mcp</code> is an
         optional agent interface. Your app owns the anchor backend and the
         user-facing document page.
@@ -713,8 +713,8 @@ ASSET_MAX_PIXELS=40000000
     <section id="editor">
       <h2>CollaborativeEditor</h2>
       <p>Render the editor with a bucket/prefix access token (optionally narrowed with <code>doc</code>):</p>
-<pre><code>import {CollaborativeEditor} from '@lexical-collab/react';
-import '@lexical-collab/react/styles.css';
+<pre><code>import {CollaborativeEditor} from 'flowdoc';
+import 'flowdoc/styles.css';
 
 export function DocumentScreen({documentId, token, user}) {
   return (
@@ -752,7 +752,7 @@ export function DocumentScreen({documentId, token, user}) {
         replies, and resolved state live in your backend. Implement the
         adapter against your API:
       </p>
-<pre><code>import {createHttpCommentsAdapter} from '@lexical-collab/react';
+<pre><code>import {createHttpCommentsAdapter} from 'flowdoc';
 
 const comments = {
   adapter: createHttpCommentsAdapter({
@@ -861,7 +861,7 @@ const comments = {
 }
 </code></pre>
       <p>Provide the create flow and renderer to the editor:</p>
-<pre><code>import type {HostAnchorConfig} from '@lexical-collab/react';
+<pre><code>import type {HostAnchorConfig} from 'flowdoc';
 
 const anchors: HostAnchorConfig = {
   allowedTypes: ['customer', 'project', 'ticket'],

@@ -33,9 +33,17 @@ run = "npm run db:migrate"
 description = "Show applied, pending, and drifted migrations"
 run = "npm run db:migrate:status"
 
+[tasks.pack-react]
+description = "Verify the publishable flowdoc package tarball"
+run = "npm pack -w flowdoc --dry-run"
+
+[tasks.release-react]
+description = "Publish flowdoc to npm (manual; requires npm login)"
+run = "npm publish -w flowdoc"
+
 [tasks.ci]
-description = "Full CI gate: install, docs drift, typecheck, tests, build, and an empty-database migration check"
-run = "npm ci && npm run docs:mcp:check && npm run typecheck && npm run build && node scripts/ci.mjs"
+description = "Full CI gate: install, docs drift, typecheck, tests, build, package tarball, and an empty-database migration check"
+run = "npm ci && npm run docs:mcp:check && npm run typecheck && npm run build && npm run pack:react && node scripts/ci.mjs"
 
 [tasks.e2e]
 description = "Docker-backed end-to-end suite (local or a Docker-enabled runner)"

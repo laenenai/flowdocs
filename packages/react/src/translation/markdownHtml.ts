@@ -29,8 +29,8 @@ const translationExtension = defineExtension({
     MdastGfmExtension,
     MdastExtension,
   ],
-  name: '@lexical-collab/react/translation-pane',
-  namespace: '@lexical-collab/react/translation-pane',
+  name: 'flowdoc/translation-pane',
+  namespace: 'flowdoc/translation-pane',
   theme: editorTheme,
 });
 

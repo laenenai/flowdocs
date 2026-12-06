@@ -4,7 +4,7 @@ import {
   type JSX,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
-import type {HostAnchorRenderProps} from '@lexical-collab/react';
+import type {HostAnchorRenderProps} from 'flowdoc';
 import {
   ANCHOR_TYPES,
   resolveDemoAnchor,

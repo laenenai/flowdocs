@@ -6,7 +6,7 @@
  * paths handled by the Vite dev proxy.
  */
 
-import type {AssetSummary, AssetVariantName} from '@lexical-collab/react';
+import type {AssetSummary, AssetVariantName} from 'flowdoc';
 import {
   FLOWDOC_FALLBACK_FILENAME,
   parseFlowdocFilename,
