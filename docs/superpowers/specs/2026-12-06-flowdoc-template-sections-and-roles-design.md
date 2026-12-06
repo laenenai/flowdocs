@@ -84,6 +84,9 @@ rules for normal authoring.
 | S14 | YAML is the authoring format; JSON is the canonical model; one file per published version | Git/CI review is readable, while the DB, API, validator, and UI keep one strict shape. |
 | S15 | The live `SectionNode` tree is authoritative for membership; the registry copies the seeded section | A drag is a real move, and the digest binds it, so old approvals stale instead of silently carrying into another section. |
 | S16 | `table.initialRows` lets a template seed rows for read-only tables | A locked table must be able to satisfy its own blocking checks at creation. |
+| S17 | Validation, policy, and workflow stay three separate, versioned seams | Future complex checks/FSMs can grow without rewriting the document model or route code. |
+| S18 | Schema 2 names a versioned `workflow`; v1 ships only `flowdoc/single-review` behind a generic transition service | The FSM seam exists now without building a workflow engine in this slice. |
+| S19 | Unknown workflow/check/schema versions fail closed with `409 UnsupportedDefinition` | A server must never silently accept a policy it does not understand. |
 
 ## Authoring format: YAML in git
 
@@ -125,6 +128,242 @@ A future UI editor writes the canonical JSON model through the API and offers
 “Export YAML” for git. It validates with the same schema and never needs a
 YAML parser; importing a YAML file is a CLI/CI concern.
 
+## Future extensibility: validation, policy, and workflow
+
+The point of this slice is not just sections. It is to leave three clean seams
+so later slices can add rich validations, conditional policies, and state
+machines without rewriting the document model or scattering new boolean checks
+through the routes.
+
+### Three layers, never one blob
+
+| Layer | Question it answers | Changes when |
+|---|---|---|
+| **Validation** | Is the content acceptable? | A check is added, changed, or becomes external/async. |
+| **Policy** | May this actor do this to this target, now? | A role, grant, deny rule, attribute, or obligation changes. |
+| **Workflow** | May this document move from state A to state B? | A stage, transition, quorum, or guard changes. |
+
+A transition guard composes the other two (`policy.allows(...)` and
+`validation.passes(...)`), but none of the three calls into the others’
+internals. The UI asks the same three questions and renders explanations, not
+just booleans.
+
+### Versioned definitions and capability negotiation
+
+Every executable part of a template is named and versioned:
+
+- `manifest.schema` (1, 2, …)
+- `workflow.id` + `workflow.version`
+- `acl` shape version (part of the manifest schema)
+- each check’s `kind` + `version`
+- the digest version on the document
+
+A document pins the template version, which pins all of them. The server never
+guesses:
+
+- A template that names an unknown workflow, check kind, capability, or schema
+  version fails to publish with a precise error.
+- A server that receives a document whose workflow/check version it does not
+  know returns a controlled `409 UnsupportedDefinition`, not “accepted”.
+- Adding a new capability, state, or check kind is a version bump, not a
+  silent behavior change.
+- Deprecating a workflow/check keeps old pinned documents readable and
+  reviewable; only new publishes are refused.
+
+### The policy seam
+
+Authorization is a single resolver that returns a decision, not a set of
+scattered `hasCapability` calls:
+
+```
+Decision = {
+  allow: boolean,
+  reasons: [{code, message, target, remediation}],
+  obligations: [{kind, ...}]
+}
+```
+
+The resolver is an ordered pipeline:
+
+1. authenticated claims and document scope;
+2. base-role floor;
+3. template section grants;
+4. explicit deny rules (future);
+5. conditions/attributes (future);
+6. obligations (future: “reason required”, “second approver”, “notify”).
+
+V1 implements stages 1–3 and a default deny. The decision shape, reason codes,
+and a per-section/per-action matrix are part of the contract now, so adding
+deny rules or ABAC later does not change route code. The resolver is pure and
+unit-testable; the server calls it, and the requirements projection uses the
+same resolver to compute hints, so UI and enforcement cannot drift.
+
+Future inputs are reserved, not implemented: host-signed `attributes` (for
+example department or clearance), `groups`, delegation (`act`), and
+time-bound grants. Unknown JWT claims are already ignored, so adding them is
+backward compatible. Conditions will be a small whitelisted expression AST
+(JSON Logic or CEL), evaluated server-side with complexity and time limits —
+never `eval`, never client-supplied code. Template-published expressions are
+immutable and validated at publish time.
+
+V1 deliberately does **not** support deny rules. The rule is additive and
+documented, because “deny beats allow” is easy to get wrong once exceptions
+exist. The pipeline stage is reserved so the later version can add it without
+changing every call site.
+
+### The workflow seam
+
+V1 ships exactly one built-in workflow, `flowdoc/single-review` version 1,
+which reproduces today’s submit → approve blocks → accept/return/reopen
+behavior. It is expressed as a definition, not as hardcoded status strings:
+
+```
+WorkflowDefinition = {
+  id, version,
+  states: [...],
+  transitions: [{
+    id, from, to,
+    guards: [policy-ref | validation-ref | expression],
+    effects: [event, notification, invalidation]
+  }],
+  reviewUnits: 'document' | 'section' | 'block'
+}
+```
+
+The transition service is generic: verify the current state, evaluate guards
+in order, apply effects, append one event, return a structured refusal with
+the first failed guard and its remediation. It takes the document row lock and
+an `expectedState`/`expectedDigest` concurrency token, so it stays idempotent.
+
+What v1 does not ship, but the model is ready for:
+
+- staged review (legal then finance), quorum/“all of” approval, parallel
+  section review, escalation, and delegation;
+- per-section review units, with the document state aggregated from section
+  states;
+- guards that reference check results, actor attributes, separation-of-duties
+  facts, or time windows;
+- notifications and external effects as workflow actions, not route
+  side-effects.
+
+The document’s status is always a projection of the current state, never a
+separate stored truth. Allowed actions are the outgoing transitions the actor
+may take after guards; the UI renders them with the guard’s explanation.
+
+### The validation seam
+
+Checks move behind a registry:
+
+```
+CheckDefinition = {kind, version, appliesTo, params, severity}
+CheckResult = {
+  status: pass | fail | pending | unknown | error,
+  message, details, evidence,
+  evaluatedAt, checkVersion
+}
+```
+
+V1 keeps the deterministic built-ins. The registry shape supports:
+
+- cross-block checks (“the budget total equals the sum of line items”);
+- section-level and document-level checks;
+- async/external checks (skills, policy engines, human attestations) with
+  `pending`, TTL, and stale handling;
+- cached results keyed by `(content digest, check id, check version)`, so a
+  retry is deterministic and auditable;
+- a `details`/`evidence` payload the UI can expand, instead of a bare
+  message string.
+
+Rules that must hold from day one: checks never mutate the document; an
+unknown kind is `unknown` and blocks acceptance; an external check cannot be
+the only reason a document becomes accepted without a recorded result and
+provenance; and a failed check always names the block/section and the
+remediation.
+
+### Review units and section status
+
+Even in v1, a section needs a derived status for the UI and for future FSMs:
+`draft`, `in_review`, `approved`, `changes_requested` (derived from its
+blocks and sign-offs; never stored as a second truth). The document status is
+the aggregate. A future `reviewUnits: 'section'` workflow can then gate the
+document on section states without a data migration: the section status
+already exists in the projection, and the transition definition decides
+whether it is advisory or blocking.
+
+### Audit and replay
+
+Future policies and FSMs are only trustworthy if a decision can be explained
+after the fact. The event tables gain:
+
+- `from_state`, `to_state`, `transition_id`, `workflow_id`,
+  `workflow_version`;
+- `guard_results` (ordered pass/fail with codes, no secrets);
+- `decision_context` (sanitized actor attributes, policy hash, digest
+  version, check versions);
+- a monotonic `seq` (already the pattern) and an exportable audit view.
+
+The acceptance snapshot includes the workflow id/version, policy hash, check
+versions, section structure, block digests, and lock state. An auditor can
+answer “who was allowed to do this, under which policy version, and why”
+without reconstructing old code.
+
+### Template migration, not mutation
+
+Documents remain pinned to the template version they were created from. A
+future “upgrade document to template v2” action is a separate, explicit
+operation that:
+
+- shows a diff of sections, blocks, policies, and checks;
+- identifies approvals that will be invalidated;
+- re-seeds or maps content with a preview;
+- records a migration event and the old/new version.
+
+Nothing in this slice auto-upgrades a document. The pinning and the
+`template_schema_version`/`workflow_version` stamps are the seam that makes
+that future operation safe.
+
+### Authoring and product craft
+
+A policy document is a product, not a config file. The future UI editor should
+have:
+
+- **View as role**: preview the document and the available actions as
+  `finance-reviewer`, `legal-person`, or a base role before publishing.
+- **Policy impact**: before publish, show “who gains/loses edit or review on
+  which section” and “which blocks become locked”.
+- **Test drive**: create a throwaway document from the draft template and run
+  the checks.
+- **Human validation**: inline errors with the field, the reason, and a
+  suggested fix; never a raw JSON pointer as the only message.
+- **Workflow preview**: a readable state/transition diagram for the chosen
+  workflow, with the guards in plain language.
+
+These are not v1 deliverables, but the canonical JSON model, versioned
+definitions, and pure resolvers are what make them possible without a second
+authoring format.
+
+### Product principles (the Apple lens)
+
+- **Explain every denial in place.** “Only Finance reviewers can approve this
+  block. Ask a Finance reviewer or an owner.” Never a dead-end 403.
+- **Progressive disclosure.** A lock badge and an info control appear when
+  they matter; the default document still reads like a document, not an admin
+  console.
+- **Truthful state.** Never show “accepted” when a workflow/check version is
+  unknown or a guard is unresolved; show “needs review” with the reason.
+- **Default safe.** Unknown definitions fail closed with a human message;
+  omissions use documented defaults (no ACL → base roles; no override list →
+  any editor).
+- **No surprises.** A drag, unlock, or template publish is an explicit,
+  reversible-where-possible action with a visible audit entry.
+- **Privacy.** Role labels and actor names are shown only where they help the
+  task; audit access is itself authorized.
+- **Accessibility and language.** Keyboard-first popovers, focus return,
+  `aria-live` for state changes, RTL and localized role/section labels.
+- **Performance.** Policy/check projections are cacheable by digest and
+  version; typing never waits on a policy round trip; lock changes reconcile
+  optimistically and roll back on a server refusal.
+
 ## The domain model
 
 ### Template manifest schema 2
@@ -137,7 +376,7 @@ YAML parser; importing a YAML file is a CLI/CI concern.
   "defaultLocale": "en",
   "label": {"en": "Controlled policy"},
   "instructions": {"en": "Complete every required section before submitting."},
-  "approval": {"mode": "single", "role": "reviewer"},
+  "workflow": {"id": "flowdoc/single-review", "version": 1},
   "sections": [
     {
       "key": "finance",
@@ -231,6 +470,20 @@ Rules:
 - `table.initialRows` is an optional array of rows, each with exactly one
   cell per column, seeded after the header row. A read-only table uses it to
   satisfy `table_min_rows`/`table_required_cells` at creation.
+- `workflow` is required for schema 2: `{id, version}` naming an immutable
+  workflow definition. V1 publishes only `flowdoc/single-review` version 1;
+  an unknown id or version is rejected at publish time, never silently
+  treated as the built-in. Schema 1 keeps its `approval` object; schema 2 does
+  not use it.
+- Publish-time policy lint, not just schema validation:
+  - every section has at least one reachable editor path (base `owner` counts);
+  - every `readonly` block has a reachable unlock path (`lockOverrideRoles`
+    must name a role with effective `edit` on that section);
+  - a role cannot grant `review` on a section it cannot read;
+  - a blocking check on a `readonly` block is satisfiable by its seed;
+  - a section with required blocks but no editor path is rejected.
+  This catches the “locked document nobody can complete” class of template
+  before it reaches a bucket.
 - Checks keep their existing shape and block references. Checks are not
   section-scoped; the section is derived from the block.
 - Schema 1 manifests remain valid and create flat documents.
@@ -241,7 +494,23 @@ Migration `0011_template_sections.sql` (with a down file):
 
 ```sql
 ALTER TABLE documents
-  ADD COLUMN IF NOT EXISTS template_schema_version integer;
+  ADD COLUMN IF NOT EXISTS template_schema_version integer,
+  ADD COLUMN IF NOT EXISTS workflow_id text,
+  ADD COLUMN IF NOT EXISTS workflow_version integer,
+  ADD COLUMN IF NOT EXISTS digest_version integer NOT NULL DEFAULT 1;
+
+ALTER TABLE document_status_events
+  ADD COLUMN IF NOT EXISTS from_state text,
+  ADD COLUMN IF NOT EXISTS to_state text,
+  ADD COLUMN IF NOT EXISTS transition_id text,
+  ADD COLUMN IF NOT EXISTS workflow_id text,
+  ADD COLUMN IF NOT EXISTS workflow_version integer,
+  ADD COLUMN IF NOT EXISTS guard_results jsonb,
+  ADD COLUMN IF NOT EXISTS decision_context jsonb;
+
+ALTER TABLE document_block_signoffs
+  ADD COLUMN IF NOT EXISTS workflow_version integer,
+  ADD COLUMN IF NOT EXISTS review_unit text NOT NULL DEFAULT 'block';
 
 CREATE TABLE IF NOT EXISTS document_sections (
   document_id         text NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -283,6 +552,19 @@ template (`1` or `2`) and stays `NULL` for untemplated documents. It selects
 the digest shape and tells the UI whether sections are expected. Keeping it on
 the document avoids a join on every projection and makes the document
 self-describing even if the template is later deprecated.
+
+`documents.workflow_id` / `workflow_version` record the built-in (or future)
+workflow definition the document runs. `digest_version` starts at 1 for
+existing documents and is set to 2 for schema-2 content; every sign-off and
+snapshot records the digest version it was computed under, so a future digest
+change never silently reinterprets old approvals.
+
+The status-event columns are the FSM seam: v1 fills `from_state`/`to_state`
+from the built-in transition table and stores the ordered guard results and a
+sanitized decision context. A future workflow uses the same columns with more
+transitions; no reader has to infer the state machine from `event` strings.
+`review_unit` on sign-offs is `block` in v1 and is reserved for section- or
+document-level review units.
 
 `document_sections` is the authoritative display metadata and the source for
 the requirements projection. The template version is the source for the ACL
@@ -529,10 +811,18 @@ the instruction popover.
 
 - `document_blocks` gains `section_key`; `document_sections` carries the
   ordered section metadata. The requirements projection adds:
-  - `sections: [{ key, label, instructions, ordinal, capabilities,
+  - `sections: [{ key, label, instructions, ordinal, status, capabilities,
     canUnlock, requiredTotal, requiredMet }]`
   - `sectionKey`, `readonly`, `locked`, `canUnlock` on each
     `RequirementBlock`.
+  - `workflow: {id, version, state}` and `digestVersion` so a client can
+    explain the state without hardcoded strings.
+  - `reasons: [{code, message, target, remediation}]` on denied actions, so the
+    UI can say *why* and *who can help* instead of showing a bare disabled
+    control or a 403.
+- `RequirementSection.status` is derived from its blocks (`draft`,
+  `in_review`, `approved`, `changes_requested`); it is the seam for future
+  section-level review units and is never stored as a second truth.
 - `RequirementBlock.allowedActions` uses effective section review for
   `approve`/`request_changes`, effective edit for `restore`, and the lock
   rules for a new `unlock`/`lock` action.
@@ -543,7 +833,7 @@ the instruction popover.
 - The manifest digest for schema 2 binds the canonical section structure:
 
   ```
-  { schemaVersion: 2,
+  { digestVersion: 2,
     sections: [{ key, blocks: [canonicalBlock...] }] }
   ```
 
@@ -551,12 +841,13 @@ the instruction popover.
   authority, not document content. Section keys, order, block membership, and
   block content are included, so moving a block between sections or reordering
   sections changes the digest.
-- Schema 1 documents keep the current digest shape. `template_schema_version`
-  selects the canonical form; no existing approval changes.
+- Schema 1 documents keep the current digest shape. `digest_version` selects
+  the canonical form; no existing approval changes.
 - The acceptance snapshot records the section structure, per-block digests,
-  and the lock state at accept time (locked/unlocked, actor, timestamp,
-  reason). An accepted document with an unlocked standard clause therefore
-  shows that fact in its evidence.
+  the lock state at accept time, the workflow id/version, the policy hash, and
+  the check versions. An accepted document with an unlocked standard clause
+  therefore shows that fact in its evidence, and an auditor can replay the
+  decision.
 
 ## API and MCP
 
@@ -570,11 +861,17 @@ New/changed HTTP surface:
   section-edit/override check; 404 for a block outside the document, 409 when
   the block is not `readonly`.
 - `GET /api/templates` and `GET /api/templates/:id/versions/:version` —
-  schema 2 templates include sections, ACL role labels, and readonly flags.
+  schema 2 templates include sections, ACL role labels, readonly flags, and
+  the workflow id/version.
 - `POST /api/documents` (and the bucket route) — schema 2 creation seeds
-  sections, sets `template_schema_version`, and copies section metadata.
+  sections, sets `template_schema_version`/`workflow_id`/`workflow_version`/
+  `digest_version`, and copies section metadata.
 - `POST /api/documents/:id/blocks/:blockId/approval` — unchanged shape;
   section-scoped review is enforced in the service.
+- Any route that reads a document whose workflow, check kind, or manifest
+  schema version this server does not know returns `409
+  UnsupportedDefinition` with the unknown id/version and a remediation; it
+  never silently accepts or ignores it.
 - Content routes — the section-aware authorization matrix is:
 
   | Operation | Authority |
@@ -616,6 +913,14 @@ gate.
   always-visible instructions paragraph with an `InfoPopover`, and shows the
   lock badge plus Unlock/Re-lock for authorised actors. Unlock asks for
   confirmation; the optional reason is captured for the audit.
+- Denied actions show the resolver’s reason and remediation in place (“Only
+  Finance reviewers can approve this block — ask a Finance reviewer or an
+  owner”) rather than a bare disabled control or a raw 403.
+- An actor who cannot unlock a protected block never hits a dead end: the
+  control becomes “Request unlock”, which creates a blocking comment/notification
+  for an authorised role. The explicit unlock route is still the only thing
+  that changes the lock; the request is a hand-off, not a permission bypass.
+  (The hand-off is a small follow-up; v1 shows who can unlock.)
 - Actions refresh the projection. While the document is open, the projection
   is polled (or refreshed on focus) so a lock change by another reviewer
   becomes visible without a reload. `aria-live="polite"` announces status and
@@ -623,6 +928,11 @@ gate.
 - All controls are labelled, keyboard reachable, and return focus to their
   trigger. No modal library, no new dependencies, no
   `dangerouslySetInnerHTML`.
+- The section header shows a quiet progress and lock summary, not an admin
+  dashboard; the full policy is one info interaction away.
+- A future template editor adds “View as role”, a policy-impact diff before
+  publish, a test-drive document, and a readable workflow diagram. Those build
+  on the canonical JSON and the pure resolver; they are not v1 UI.
 
 ## Threat model
 
@@ -645,6 +955,18 @@ gate.
   document, regardless of base or named roles.
 - **Token bloat and DoS.** `templateRoles` limits are enforced at
   verification; section/role/block counts are capped at publish time.
+- **Unknown definitions fail closed.** An unknown workflow/check/schema
+  version is never treated as the built-in; it blocks publish and acceptance
+  with a controlled error.
+- **Policy expressions are data, not code.** A future condition language is a
+  whitelisted AST evaluated server-side with complexity, recursion, and time
+  limits. No `eval`, no client-supplied code, no network calls from a guard.
+- **Template supply chain.** A template is executable policy. Publishing is
+  restricted, validated, hashed, and versioned; a future signature/provenance
+  layer can bind a template to a publisher without changing the document
+  model.
+- **Audit privacy.** Decision context is sanitized; it never stores tokens,
+  secrets, or full claim payloads. Reading the audit is itself authorized.
 - **Unknown template.** A missing pinned template returns a controlled
   409/410 (as with v1); it never becomes a 500 or an implicit “allow all”.
 
@@ -654,8 +976,11 @@ gate.
   Their digest, approvals, and snapshots are untouched.
 - Schema 2 is opt-in per template version. A document records the schema
   version it was created with; nothing is backfilled.
-- `document_sections` and the new `document_blocks` columns are additive.
-  Down migration drops them.
+- Workflow/check/digest versions are pinned per document. A new definition is
+  a new version; old documents keep their old behavior until an explicit,
+  previewed migration.
+- `document_sections`, the workflow/digest columns, and the new
+  `document_blocks` columns are additive. Down migration drops them.
 - `SectionNode` is registered in both editors even for flat documents, so a
   flat document can be opened by a build that knows about sections. Flat
   documents never contain one.
@@ -668,7 +993,8 @@ gate.
 
 - Manifest validator: sections/ACL/readonly/compatibility matrix, limits,
   unknown section and role references, schema 1 still accepted, `initialRows`
-  shape, and read-only seed satisfaction.
+  shape, read-only seed satisfaction, and the publish-time policy lint
+  (no unreachable section/lock, review⊆read, satisfiable locked checks).
 - YAML authoring: YAML and JSON produce the identical canonical manifest;
   duplicate keys, custom tags, anchors/aliases, unquoted numeric versions,
   and malformed YAML fail with a path; `templates:validate` and
@@ -682,6 +1008,18 @@ gate.
   claim rejected; role scoped to the pinned version; section review cannot
   accept; section editor cannot replace the whole document; self-approval
   still 403.
+- Policy matrix: every role × section × action × document state has an
+  expected decision; a property test asserts no actor can reach an action the
+  matrix denies, and every denial carries a reason/remediation.
+- Workflow seam: the built-in definition reproduces every v1 transition and
+  refusal; an unknown workflow/check/schema version fails closed; transition
+  events carry `from_state`/`to_state`/guard results; a future definition can
+  be added without changing route code.
+- Validation seam: unknown check kind is `unknown` and blocks acceptance;
+  check results include details/evidence; a cached external result is keyed by
+  digest + check version; checks never mutate the document.
+- Audit/replay: a recorded decision can be re-evaluated from its sanitized
+  context and returns the same allow/deny; secrets never appear in the event.
 - Locks: unlock/lock events, document-wide state, owner bypass, override-list
   enforcement, non-readonly 409, locked content routes refused, re-lock does
   not clear approvals, event history survives, post-accept unlock is shown but
@@ -703,21 +1041,24 @@ gate.
 
 ## Delivery slices
 
-1. Manifest schema 2 types, validator, `initialRows`, YAML/JSON publish CLI,
-   `templates:validate`/`--dry-run`, and fixtures.
+1. Manifest schema 2 types, validator, `initialRows`, `workflow`/`acl`
+   validation, YAML/JSON publish CLI, `templates:validate`/`--dry-run`, and
+   fixtures.
 2. Migration 0011 and create-from-template persistence (sections, block
-   columns, lock events, schema version).
+   columns, lock events, workflow/digest columns, transition-event columns).
 3. `SectionNode` in both editors, block-id predicate, section-aware
    traversal, instantiation, projection/digest, restore into a section.
-4. Token `templateRoles`, ACL resolution, collab write gate, projection
-   capabilities.
-5. Lock/unlock route, audit, content-route authorization matrix,
-   section-scoped approvals.
-6. Requirements projection/snapshot changes and MCP `set_block_lock`.
-7. Web section chrome, gutter, shared requirements fetch, info popovers, lock
-   controls, panel grouping.
-8. API/OpenAPI/MCP docs, template authoring guide, host token contract.
-9. Real-Postgres end-to-end and full gate.
+4. Token `templateRoles`, policy resolver (decision/reasons), collab write
+   gate, projection capabilities.
+5. Built-in workflow definition and generic transition service, preserving
+   every v1 transition/refusal and recording guard results.
+6. Lock/unlock route, audit, content-route authorization matrix,
+   section-scoped approvals, section status.
+7. Requirements projection/snapshot changes and MCP `set_block_lock`.
+8. Web section chrome, gutter, shared requirements fetch, info popovers, lock
+   controls, panel grouping, denial explanations.
+9. API/OpenAPI/MCP docs, template authoring guide, host token contract.
+10. Real-Postgres end-to-end and full gate.
 
 ## Risks and open questions
 
@@ -752,6 +1093,27 @@ gate.
   catches up when the next projection runs. Until then, `section_key` is
   stale; every authority decision uses the live tree, so this is a display
   lag, not a permission gap.
+- **Policy complexity.** The resolver is additive in v1. Deny rules,
+  conditions, and obligations are deliberately deferred; adding them without a
+  pipeline and reason model would create order-dependent, unexplainable
+  behavior.
+- **FSM scope.** V1 ships one built-in workflow behind a generic definition
+  and transition service. Staged/quorum/parallel review is not built, but the
+  event schema, review units, and section status exist so it does not require
+  a data migration.
+- **Rolling upgrades.** A server that does not know a newly published
+  workflow/check version must refuse it cleanly. Templates and servers should
+  be deployed together; the `409 UnsupportedDefinition` path is tested.
+- **Expression and external-check safety.** A future condition language or
+  external check is executable policy. It needs a sandbox, limits, provenance,
+  and a deterministic cached result; without those it is a security and
+  reproducibility risk.
+- **Template upgrades.** Documents stay pinned. An explicit upgrade operation
+  needs a diff, approval invalidation preview, and content re-seed; it is not
+  in v1 and must not be smuggled into “edit the template”.
+- **Template supply chain.** Signed templates are not in v1. Publishing is
+  restricted and hashed; a future signature binds publisher identity without
+  changing the document model.
 
 ## Calls the author made
 
@@ -772,4 +1134,13 @@ These are defaults, not things the reviewer agreed to:
   accept/return/reopen stay base `review`.
 - `table.initialRows` exists so a locked table can satisfy its own checks.
 - Lock state is refreshed by polling, not pushed through Yjs.
+- Schema 2 uses a versioned `workflow` definition; v1 ships only
+  `flowdoc/single-review` v1 behind a generic transition service.
+- The policy resolver returns allow/reasons/obligations but v1 has no deny
+  rules or conditions; those are reserved pipeline stages.
+- Section status is derived and projected; it is not a stored truth.
+- Unknown workflow/check/schema versions fail closed with
+  `409 UnsupportedDefinition`.
+- Digest/workflow versions are stamped on the document, sign-offs, and
+  acceptance snapshot for future replay.
 - Import into sectioned documents is out of scope for v1.
