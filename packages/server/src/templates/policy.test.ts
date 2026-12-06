@@ -32,6 +32,7 @@ const manifest: TemplateManifest = {
     },
     {key: 'legal', label: {en: 'Legal'}},
     {key: 'standard', label: {en: 'Standard terms'}, lockOverrideRoles: []},
+    {key: 'constructor', label: {en: 'Constructor section'}},
     {
       key: 'restricted',
       label: {en: 'Restricted'},
@@ -213,6 +214,47 @@ describe('effectiveCapabilities', () => {
       templateId: 'another-template',
     });
     expect(caps).toEqual(EXPECTED_BASE.commenter);
+  });
+
+  it('treats a prototype-named role key as no grant instead of throwing', () => {
+    expect(() =>
+      capsFor('viewer', 'finance', {[TEMPLATE_ID]: ['constructor']}),
+    ).not.toThrow();
+    expect(
+      capsFor('viewer', 'finance', {[TEMPLATE_ID]: ['constructor']}),
+    ).toEqual(EXPECTED_BASE.viewer);
+  });
+
+  it.each(['constructor', '__proto__'] as const)(
+    'does not resolve template id %s through the prototype chain',
+    (templateId) => {
+      const caps = effectiveCapabilities({
+        actorId: 'user-1',
+        claims: claims({
+          role: 'viewer',
+          // A plain object with no own property for the requested id.
+          templateRoles: {other: ['finance-reviewer']},
+        }),
+        createdBy: 'user-2',
+        manifest,
+        sectionKey: 'finance',
+        templateId,
+      });
+      expect(caps).toEqual(EXPECTED_BASE.viewer);
+    },
+  );
+
+  it('treats a prototype-named section key as no grant instead of throwing', () => {
+    expect(() =>
+      capsFor('viewer', 'constructor', {
+        [TEMPLATE_ID]: ['finance-reviewer'],
+      }),
+    ).not.toThrow();
+    expect(
+      capsFor('viewer', 'constructor', {
+        [TEMPLATE_ID]: ['finance-reviewer'],
+      }),
+    ).toEqual(EXPECTED_BASE.viewer);
   });
 });
 
@@ -478,6 +520,25 @@ describe('decideAction', () => {
           readonly: true,
           sectionKey: 'finance',
         }),
+      });
+      expect(decision.allow).toBe(false);
+      expect(decision.reasons[0]?.code).toBe('UnlockDenied');
+    });
+
+    it('does not resolve a lock override through a prototype-named template id', () => {
+      const decision = decideAction({
+        ...unlockBase,
+        claims: claims({
+          role: 'editor',
+          templateRoles: {other: ['finance-reviewer']},
+        }),
+        target: blockTarget({
+          locked: true,
+          lockOverrideRoles: ['finance-reviewer'],
+          readonly: true,
+          sectionKey: 'finance',
+        }),
+        templateId: 'constructor',
       });
       expect(decision.allow).toBe(false);
       expect(decision.reasons[0]?.code).toBe('UnlockDenied');

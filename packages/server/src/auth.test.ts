@@ -222,6 +222,18 @@ describe('templateRoles claims', () => {
     await expect(verifier(token)).resolves.toMatchObject({templateRoles: {}});
   });
 
+  it('preserves prototype-named template ids and role keys', async () => {
+    const templateRoles = JSON.parse(
+      '{"constructor":["constructor"],"__proto__":["finance-reviewer"]}',
+    ) as Record<string, string[]>;
+    const token = await signToken({templateRoles});
+
+    const claims = await verifier(token);
+    expect(Object.hasOwn(claims.templateRoles!, 'constructor')).toBe(true);
+    expect(Object.hasOwn(claims.templateRoles!, '__proto__')).toBe(true);
+    expect(claims.templateRoles).toEqual(templateRoles);
+  });
+
   it.each([
     ['a string', 'finance-reviewer'],
     ['an array', ['finance-reviewer']],

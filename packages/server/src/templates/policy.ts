@@ -90,6 +90,25 @@ function toCapabilityRecord(
 }
 
 /**
+ * Own-property lookup for the host-signed map. Template ids are untrusted
+ * string keys, so `constructor`/`__proto__` must not resolve through the
+ * prototype chain into a non-array value.
+ */
+function assignedTemplateRoles(
+  claims: AccessClaims,
+  templateId: string,
+): string[] | undefined {
+  const templateRoles = claims.templateRoles;
+  if (
+    templateRoles === undefined ||
+    !Object.hasOwn(templateRoles, templateId)
+  ) {
+    return undefined;
+  }
+  return templateRoles[templateId];
+}
+
+/**
  * Resolve the capabilities named grants add to one section.
  *
  * Grants only count for the document's pinned template id and for a section
@@ -108,7 +127,7 @@ export function templateRoleGrants(input: {
     return [];
   }
 
-  const assignedRoles = claims.templateRoles?.[templateId];
+  const assignedRoles = assignedTemplateRoles(claims, templateId);
   if (assignedRoles === undefined || assignedRoles.length === 0) {
     return [];
   }
@@ -129,11 +148,16 @@ export function templateRoleGrants(input: {
 
   const granted = new Set<SectionCapability>();
   for (const roleKey of assignedRoles) {
-    const role = acl[roleKey];
-    if (role === undefined) {
+    // `acl` is validated into a plain object; its prototype must never supply
+    // a role for a key such as `constructor`.
+    if (!Object.hasOwn(acl, roleKey)) {
       continue;
     }
-    for (const capability of role.sections[sectionKey] ?? []) {
+    const role = acl[roleKey]!;
+    if (!Object.hasOwn(role.sections, sectionKey)) {
+      continue;
+    }
+    for (const capability of role.sections[sectionKey]!) {
       granted.add(capability);
     }
   }
@@ -226,7 +250,7 @@ function holdsLockOverride(
   if (templateId === null) {
     return false;
   }
-  const assigned = claims.templateRoles?.[templateId] ?? [];
+  const assigned = assignedTemplateRoles(claims, templateId) ?? [];
   return overrideRoles.some((role) => assigned.includes(role));
 }
 
