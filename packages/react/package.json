@@ -1,6 +1,15 @@
 {
   "name": "@lexical-collab/react",
   "version": "0.1.0",
+  "description": "Reusable Lexical + Yjs collaborative editor React component",
+  "keywords": [
+    "lexical",
+    "yjs",
+    "hocuspocus",
+    "collaboration",
+    "editor",
+    "react"
+  ],
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -20,8 +29,12 @@
   ],
   "scripts": {
     "build": "tsup",
+    "prepack": "npm run build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run --passWithNoTests"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "dependencies": {
     "@hocuspocus/provider": "4.9.0",

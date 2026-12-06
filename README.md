@@ -152,6 +152,11 @@ no HTTP provider URL is configured) for its `[ar]` translation-prefix check.
 
 ## Using the React component
 
+The package is not on npm yet (`0.1.0` is prepared). See
+[`packages/react/README.md`](packages/react/README.md) for the package contract
+and [`docs/runbooks/release-packages.md`](docs/runbooks/release-packages.md) for
+the publish and clean-app verification procedure.
+
 ```tsx
 import {CollaborativeEditor} from '@lexical-collab/react';
 
@@ -472,9 +477,11 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
-- `npm test` — 812 pass and 9 skip across 55 files in all four workspaces:
-  server 708 pass / 9 skip, MCP 21 pass, React 71 pass, web 12 pass (the nine
-  migration-runner tests need `TEST_DATABASE_URL`)
+- `npm test` — 873 pass and 22 skip across 59 files in all four workspaces
+  without a database: server 733 pass / 22 skip, MCP 21 pass, React 71 pass,
+  web 48 pass. With a disposable `TEST_DATABASE_URL` (as CI runs it) the
+  Postgres-gated tests run too: server 755 pass, 895 total (the migration and
+  Postgres integration tests are the skip set)
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
 - `npm run smoke:flowdoc` — real PNG + host-anchor setup, archive/content
   exports, new-id archive and comment-free content imports, byte-identical image
