@@ -556,6 +556,7 @@ describe('POST /api/documents/:id/comments/:threadId/blocking', () => {
       blocking: true,
       actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
       reason: 'Needs a citation',
+      claims: claims(),
     });
   });
 
@@ -576,6 +577,7 @@ describe('POST /api/documents/:id/comments/:threadId/blocking', () => {
       blocking: false,
       actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
       reason: undefined,
+      claims: claims(),
     });
   });
 
@@ -733,6 +735,7 @@ describe('POST review routes', () => {
       documentId: '11111111-1111-4111-8111-111111111111',
       expectedManifestDigest: 'a'.repeat(64),
       actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
+      claims: claims(),
     });
   });
 
@@ -759,6 +762,7 @@ describe('POST review routes', () => {
       expectedManifestDigest: 'a'.repeat(64),
       actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
       reason: 'Looks good',
+      claims: claims(),
     });
   });
 
@@ -780,6 +784,7 @@ describe('POST review routes', () => {
       expectedManifestDigest: 'a'.repeat(64),
       actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
       reason: 'Needs work',
+      claims: claims(),
     });
   });
 
@@ -797,6 +802,7 @@ describe('POST review routes', () => {
       documentId: '11111111-1111-4111-8111-111111111111',
       actor: {color: '#2563eb', id: 'u1', name: 'Ada'},
       reason: 'New evidence',
+      claims: claims(),
     });
   });
 

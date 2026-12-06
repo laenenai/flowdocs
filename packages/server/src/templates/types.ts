@@ -402,6 +402,16 @@ export type StatusEvent = {
   manifestDigest: string;
   snapshot: Record<string, unknown> | null;
   createdAt: string;
+  /** The workflow state the document moved from (FSM seam metadata). */
+  fromState?: DocumentStatus | null;
+  toState?: DocumentStatus | null;
+  transitionId?: string | null;
+  workflowId?: string | null;
+  workflowVersion?: number | null;
+  /** The guards actually evaluated, recorded as evidence, not authority. */
+  guardResults?: Record<string, boolean> | null;
+  /** Sanitized replay context; never contains tokens or secrets. */
+  decisionContext?: Record<string, unknown> | null;
 };
 
 /**

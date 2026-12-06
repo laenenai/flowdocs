@@ -6,7 +6,12 @@
  * expresses them as data so a later slice can add a generic transition service
  * or a richer state machine without rewriting route code.
  */
-import type {WorkflowDefinition} from './types.js';
+import {HttpError} from '../types.js';
+import type {
+  DocumentStatus,
+  WorkflowAction,
+  WorkflowDefinition,
+} from './types.js';
 
 export const SINGLE_REVIEW_WORKFLOW: WorkflowDefinition = {
   id: 'flowdoc/single-review',
@@ -55,4 +60,56 @@ export function resolveWorkflow(
     return SINGLE_REVIEW_WORKFLOW;
   }
   return null;
+}
+
+export type Transition = {
+  id: string;
+  from: DocumentStatus;
+  to: DocumentStatus;
+};
+
+/**
+ * Look up the transition an action would take from the current state.
+ *
+ * This is the generic seam behind the lifecycle routes: the built-in
+ * definition reproduces every existing transition, and a future definition can
+ * add states without route changes. The refusal codes stay compatible with the
+ * hand-written checks they replace:
+ *
+ * - `accept`/`return` outside `submitted` keep `NotSubmitted`, because the
+ *   document is simply not in review;
+ * - every other mismatch is `InvalidTransition`.
+ */
+export function assertTransition({
+  workflow,
+  action,
+  status,
+}: {
+  workflow: WorkflowDefinition;
+  action: WorkflowAction;
+  status: DocumentStatus;
+}): Transition {
+  const transition = workflow.transitions.find(
+    (candidate) =>
+      candidate.action === action && candidate.from.includes(status),
+  );
+  if (transition !== undefined) {
+    return {id: transition.id, from: status, to: transition.to};
+  }
+
+  const actionExists = workflow.transitions.some(
+    (candidate) => candidate.action === action,
+  );
+  if (actionExists && (action === 'accept' || action === 'return')) {
+    throw new HttpError(
+      409,
+      'The document is not submitted for review',
+      'NotSubmitted',
+    );
+  }
+  throw new HttpError(
+    409,
+    `Cannot ${action} a document in status ${status}`,
+    'InvalidTransition',
+  );
 }

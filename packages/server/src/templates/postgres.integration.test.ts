@@ -363,19 +363,27 @@ async function approveAllRequired(
   }
 }
 
-async function statusEvents(
-  documentId: string,
-): Promise<Array<{event: string; actor_id: string; reason: string | null}>> {
+type StatusEventRow = {
+  event: string;
+  actor_id: string;
+  reason: string | null;
+  from_state: string | null;
+  to_state: string | null;
+  transition_id: string | null;
+  workflow_id: string | null;
+  workflow_version: number | null;
+  guard_results: Record<string, boolean> | null;
+  decision_context: Record<string, unknown> | null;
+};
+
+async function statusEvents(documentId: string): Promise<StatusEventRow[]> {
   const {admin: db} = requireHarness();
-  const result = await db.query<{
-    event: string;
-    actor_id: string;
-    reason: string | null;
-  }>(
-    `SELECT event, actor_id, reason
+  const result = await db.query<StatusEventRow>(
+    `SELECT event, actor_id, reason, from_state, to_state, transition_id,
+            workflow_id, workflow_version, guard_results, decision_context
        FROM document_status_events
       WHERE document_id = $1
-      ORDER BY created_at ASC, id ASC`,
+      ORDER BY seq ASC`,
     [documentId],
   );
   return result.rows;
@@ -654,6 +662,26 @@ describe.skipIf(!TEST_DATABASE_URL)(
       );
       expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
 
+      const submitEvents = await statusEvents(documentId);
+      expect(submitEvents).toHaveLength(1);
+      expect(submitEvents[0]).toMatchObject({
+        event: 'submit',
+        from_state: 'ready',
+        to_state: 'submitted',
+        transition_id: 'submit',
+        workflow_id: 'flowdoc/single-review',
+        workflow_version: 1,
+        guard_results: {manifestDigest: true, submissionMet: true},
+        decision_context: {
+          templateId: TEMPLATE_ID,
+          templateVersion: TEMPLATE_VERSION,
+          workflowId: 'flowdoc/single-review',
+          workflowVersion: 1,
+          digestVersion: 1,
+          actorRoles: {base: 'owner', named: []},
+        },
+      });
+
       // A stale block digest cannot approve, and writes no sign-off.
       const staleApprove = await approve(
         documentId,
@@ -692,6 +720,28 @@ describe.skipIf(!TEST_DATABASE_URL)(
         first.manifestDigest,
       );
       expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+      const acceptEvent = (await statusEvents(documentId)).at(-1);
+      expect(acceptEvent).toMatchObject({
+        event: 'accept',
+        from_state: 'submitted',
+        to_state: 'accepted',
+        transition_id: 'accept',
+        workflow_id: 'flowdoc/single-review',
+        workflow_version: 1,
+        guard_results: {
+          manifestDigest: true,
+          submissionMet: true,
+          acceptanceMet: true,
+        },
+        decision_context: {
+          templateId: TEMPLATE_ID,
+          templateVersion: TEMPLATE_VERSION,
+          workflowId: 'flowdoc/single-review',
+          workflowVersion: 1,
+          digestVersion: 1,
+          actorRoles: {base: 'reviewer', named: []},
+        },
+      });
       const snapshot = accepted.body.snapshot as {
         template: {id: string; version: string};
         manifestDigest: string;
@@ -877,6 +927,35 @@ describe.skipIf(!TEST_DATABASE_URL)(
       // The seeded rows are the ones the live build produced: three blocks
       // across two sections, with the readonly table already locked.
       expect(blocks.rows).toHaveLength(3);
+    });
+
+    it('fails closed on an unknown pinned workflow before writing an event', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createSectionedDocument('Unknown workflow');
+      const projection = await requirements(documentId, authorToken);
+
+      // Simulate a document pinned by a newer server to a definition this
+      // build does not know. The transition must refuse, not fall back.
+      await admin!.query(
+        `UPDATE documents
+            SET workflow_id = $2, workflow_version = $3
+          WHERE id = $1`,
+        [documentId, 'flowdoc/retired-review', 7],
+      );
+      const before = (await statusEvents(documentId)).length;
+
+      const result = await submit(
+        documentId,
+        authorToken,
+        projection.manifestDigest,
+      );
+      expect(result.status, JSON.stringify(result.body)).toBe(409);
+      expect(result.body.code).toBe('UnsupportedDefinition');
+      expect(result.body.details).toMatchObject({
+        workflowId: 'flowdoc/retired-review',
+        workflowVersion: 7,
+      });
+      expect(await statusEvents(documentId)).toHaveLength(before);
     });
 
     it('digests a schema-2 document by its live section structure', async () => {
@@ -1408,6 +1487,20 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(reopenedEvents[2]).toMatchObject({
         actor_id: REVIEWER_ACTOR.id,
         reason: 'Legal review required',
+        from_state: 'accepted',
+        to_state: 'reopened',
+        transition_id: 'reopen',
+        workflow_id: 'flowdoc/single-review',
+        workflow_version: 1,
+        guard_results: {},
+        decision_context: {
+          templateId: TEMPLATE_ID,
+          templateVersion: TEMPLATE_VERSION,
+          workflowId: 'flowdoc/single-review',
+          workflowVersion: 1,
+          digestVersion: 1,
+          actorRoles: {base: 'reviewer', named: []},
+        },
       });
       const reopened = await requirements(documentId, authorToken);
       expect(reopened.status).toBe('reopened');

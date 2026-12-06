@@ -4,6 +4,7 @@ import type {Hocuspocus} from '@hocuspocus/server';
 import type {PoolClient} from 'pg';
 
 import type {Actor} from '../auth.js';
+import type {AccessClaims} from '../auth-types.js';
 import {pool} from '../db-pool.js';
 import {HttpError} from '../types.js';
 import {allBlockingChecksPass, evaluateChecks, isBlockFilled} from './checks.js';
@@ -22,8 +23,15 @@ import type {
   StatusEventType,
   TemplateBlockInstance,
   TemplateManifest,
+  WorkflowDefinition,
 } from './types.js';
 import {parseTemplateManifest} from './validate.js';
+import {
+  assertTransition,
+  resolveWorkflow,
+  SINGLE_REVIEW_WORKFLOW,
+  type Transition,
+} from './workflow.js';
 
 /**
  * The write side of the review lifecycle.
@@ -42,6 +50,8 @@ type DocumentRow = {
   created_by: string | null;
   acceptance_invalidated_at: Date | string | null;
   digest_version: number;
+  workflow_id: string | null;
+  workflow_version: number | null;
 };
 
 type TemplateRow = {
@@ -82,6 +92,13 @@ type StatusEventRow = {
   reason: string | null;
   manifest_digest: string;
   snapshot: unknown | null;
+  from_state: string | null;
+  to_state: string | null;
+  transition_id: string | null;
+  workflow_id: string | null;
+  workflow_version: number | null;
+  guard_results: unknown | null;
+  decision_context: unknown | null;
   created_at: Date | string;
 };
 
@@ -102,6 +119,8 @@ type ReviewContext = {
   document: DocumentRow;
   templateId: string;
   templateVersion: string;
+  workflow: WorkflowDefinition;
+  digestVersion: number;
   instances: TemplateBlockInstance[];
   projections: BlockProjection[];
   digestByBlockId: Map<string, string>;
@@ -182,7 +201,98 @@ function toStatusEvent(row: StatusEventRow): StatusEvent {
     reason: row.reason,
     manifestDigest: row.manifest_digest,
     snapshot: (row.snapshot as Record<string, unknown> | null) ?? null,
+    fromState: (row.from_state as DocumentStatus | null) ?? null,
+    toState: (row.to_state as DocumentStatus | null) ?? null,
+    transitionId: row.transition_id,
+    workflowId: row.workflow_id,
+    workflowVersion:
+      row.workflow_version === null ? null : Number(row.workflow_version),
+    guardResults:
+      (row.guard_results as Record<string, boolean> | null) ?? null,
+    decisionContext:
+      (row.decision_context as Record<string, unknown> | null) ?? null,
     createdAt: toIsoString(row.created_at),
+  };
+}
+
+type WorkflowStamp = Pick<DocumentRow, 'workflow_id' | 'workflow_version'>;
+
+/**
+ * Schema 1 (and any row written before migration 0011) runs the built-in
+ * workflow. A schema-2 pin must resolve exactly; an unknown id or version is a
+ * controlled 409 before any event is written, never a silent fallback.
+ */
+function workflowForDocument(
+  document: WorkflowStamp,
+  documentId: string,
+): WorkflowDefinition {
+  const workflowId = document.workflow_id;
+  const workflowVersion = document.workflow_version;
+  if (workflowId === null || workflowId === undefined) {
+    return SINGLE_REVIEW_WORKFLOW;
+  }
+  const version = Number(workflowVersion);
+  if (
+    workflowVersion === null ||
+    workflowVersion === undefined ||
+    !Number.isInteger(version)
+  ) {
+    throw new HttpError(
+      409,
+      `Document ${documentId} pins workflow ${workflowId} without a valid version`,
+      'UnsupportedDefinition',
+      {workflowId, workflowVersion: workflowVersion ?? null},
+    );
+  }
+  const workflow = resolveWorkflow(workflowId, version);
+  if (workflow === null) {
+    throw new HttpError(
+      409,
+      `Workflow ${workflowId}@${version} is not supported by this server`,
+      'UnsupportedDefinition',
+      {workflowId, workflowVersion: version},
+    );
+  }
+  return workflow;
+}
+
+/**
+ * Named roles scoped to the pinned template only. The audit row never stores
+ * the token, other templates' assignments, or any claim payload.
+ */
+function actorRolesFor(
+  claims: AccessClaims | undefined,
+  templateId: string,
+): {base: string | null; named: string[]} {
+  if (claims === undefined) {
+    return {base: null, named: []};
+  }
+  const assigned = claims.templateRoles;
+  const named =
+    assigned !== undefined && Object.hasOwn(assigned, templateId)
+      ? [...(assigned[templateId] ?? [])]
+      : [];
+  return {base: claims.role, named};
+}
+
+/**
+ * The auditable, replayable context for one transition decision. It names the
+ * versions that were in force and the actor's roles, never the token itself.
+ */
+function decisionContextFor(input: {
+  templateId: string;
+  templateVersion: string;
+  workflow: WorkflowDefinition;
+  digestVersion: number;
+  claims: AccessClaims | undefined;
+}): Record<string, unknown> {
+  return {
+    templateId: input.templateId,
+    templateVersion: input.templateVersion,
+    workflowId: input.workflow.id,
+    workflowVersion: input.workflow.version,
+    digestVersion: input.digestVersion,
+    actorRoles: actorRolesFor(input.claims, input.templateId),
   };
 }
 
@@ -201,14 +311,6 @@ function selfApproval(): HttpError {
     403,
     'Authors cannot review their own document',
     'SelfApproval',
-  );
-}
-
-function notSubmitted(): HttpError {
-  return new HttpError(
-    409,
-    'The document is not submitted for review',
-    'NotSubmitted',
   );
 }
 
@@ -242,7 +344,8 @@ async function loadLiveProjection(
 ): Promise<ProjectedDocument | null> {
   const documentResult = await pool.query<DocumentRow>(
     `SELECT template_id, template_version, created_by,
-            acceptance_invalidated_at, digest_version
+            acceptance_invalidated_at, digest_version, workflow_id,
+            workflow_version
        FROM documents
       WHERE id = $1`,
     [documentId],
@@ -293,7 +396,8 @@ async function loadContext({
   const db = client ?? pool;
   const documentResult = await db.query<DocumentRow>(
     `SELECT template_id, template_version, created_by,
-            acceptance_invalidated_at, digest_version
+            acceptance_invalidated_at, digest_version, workflow_id,
+            workflow_version
        FROM documents
       WHERE id = $1`,
     [documentId],
@@ -332,6 +436,8 @@ async function loadContext({
     );
   }
 
+  const workflow = workflowForDocument(document, documentId);
+
   const templateResult = await db.query<TemplateRow>(
     `SELECT label, manifest
        FROM templates
@@ -357,7 +463,9 @@ async function loadContext({
   );
   const eventsResult = await db.query<StatusEventRow>(
     `SELECT id, document_id, event, actor_id, actor_name, reason,
-            manifest_digest, snapshot, created_at
+            manifest_digest, snapshot, from_state, to_state, transition_id,
+            workflow_id, workflow_version, guard_results, decision_context,
+            created_at
        FROM document_status_events
       WHERE document_id = $1
       ORDER BY seq ASC`,
@@ -487,6 +595,8 @@ async function loadContext({
     document,
     templateId,
     templateVersion,
+    workflow,
+    digestVersion,
     instances,
     projections,
     digestByBlockId,
@@ -543,10 +653,17 @@ function assertNotAuthor(context: ReviewContext, actor: Actor): void {
   }
 }
 
+/**
+ * Block decisions are only meaningful while the document is in review. Reuse
+ * the accept transition's state table so the built-in contract stays in one
+ * place instead of a second hardcoded `'submitted'` string.
+ */
 function assertSubmitted(context: ReviewContext): void {
-  if (context.status !== 'submitted') {
-    throw notSubmitted();
-  }
+  assertTransition({
+    workflow: context.workflow,
+    action: 'accept',
+    status: context.status,
+  });
 }
 
 function failingSubmissionRows(context: ReviewContext): {
@@ -686,6 +803,10 @@ async function insertStatusEvent(
     reason,
     digest,
     snapshot,
+    transition,
+    workflow,
+    guardResults,
+    decisionContext,
   }: {
     documentId: string;
     event: StatusEventType;
@@ -693,15 +814,23 @@ async function insertStatusEvent(
     reason: string | null;
     digest: string;
     snapshot: Record<string, unknown> | null;
+    transition: Transition;
+    workflow: WorkflowDefinition;
+    guardResults: Record<string, boolean>;
+    decisionContext: Record<string, unknown>;
   },
 ): Promise<StatusEvent> {
   const result = await client.query<StatusEventRow>(
     `INSERT INTO document_status_events
        (id, document_id, event, actor_id, actor_name, reason,
-        manifest_digest, snapshot)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+        manifest_digest, snapshot, from_state, to_state, transition_id,
+        workflow_id, workflow_version, guard_results, decision_context)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12,
+             $13, $14::jsonb, $15::jsonb)
      RETURNING id, document_id, event, actor_id, actor_name, reason,
-               manifest_digest, snapshot, created_at`,
+               manifest_digest, snapshot, from_state, to_state, transition_id,
+               workflow_id, workflow_version, guard_results, decision_context,
+               created_at`,
     [
       randomUUID(),
       documentId,
@@ -711,6 +840,13 @@ async function insertStatusEvent(
       reason,
       digest,
       snapshot === null ? null : JSON.stringify(snapshot),
+      transition.from,
+      transition.to,
+      transition.id,
+      workflow.id,
+      workflow.version,
+      JSON.stringify(guardResults),
+      JSON.stringify(decisionContext),
     ],
   );
   return toStatusEvent(result.rows[0]!);
@@ -788,12 +924,15 @@ export type SubmitDocumentInput = {
   documentId: string;
   expectedManifestDigest: string;
   actor: Actor;
+  /** Verified claims, when the caller has them, for the audit context. */
+  claims?: AccessClaims;
 };
 
 export async function submitDocument({
   documentId,
   expectedManifestDigest,
   actor,
+  claims,
 }: SubmitDocumentInput): Promise<StatusEvent> {
   const projected = await loadLiveProjection(documentId);
   return withDocumentLock(documentId, async (client) => {
@@ -808,18 +947,11 @@ export async function submitDocument({
         failingSubmissionRows(context),
       );
     }
-    if (
-      context.status !== 'draft' &&
-      context.status !== 'ready' &&
-      context.status !== 'returned' &&
-      context.status !== 'reopened'
-    ) {
-      throw new HttpError(
-        409,
-        `Cannot submit a document in status ${context.status}`,
-        'InvalidTransition',
-      );
-    }
+    const transition = assertTransition({
+      workflow: context.workflow,
+      action: 'submit',
+      status: context.status,
+    });
 
     return insertStatusEvent(client, {
       documentId,
@@ -828,6 +960,16 @@ export async function submitDocument({
       reason: null,
       digest: context.manifestDigest,
       snapshot: null,
+      transition,
+      workflow: context.workflow,
+      guardResults: {manifestDigest: true, submissionMet: true},
+      decisionContext: decisionContextFor({
+        claims,
+        digestVersion: context.digestVersion,
+        templateId: context.templateId,
+        templateVersion: context.templateVersion,
+        workflow: context.workflow,
+      }),
     });
   });
 }
@@ -837,6 +979,8 @@ export type AcceptDocumentInput = {
   expectedManifestDigest: string;
   actor: Actor;
   reason?: string;
+  /** Verified claims, when the caller has them, for the audit context. */
+  claims?: AccessClaims;
 };
 
 export async function acceptDocument({
@@ -844,6 +988,7 @@ export async function acceptDocument({
   expectedManifestDigest,
   actor,
   reason,
+  claims,
 }: AcceptDocumentInput): Promise<StatusEvent> {
   // Plain READ COMMITTED plus the document row lock: a blocker that commits
   // while accept waits is visible to the next statement after the lock is
@@ -855,7 +1000,11 @@ export async function acceptDocument({
     // Status-first contract: an unsubmitted document is NotSubmitted even
     // when approvals happen to be missing or stale.
     assertNotAuthor(context, actor);
-    assertSubmitted(context);
+    assertTransition({
+      workflow: context.workflow,
+      action: 'accept',
+      status: context.status,
+    });
     assertManifestDigest(context, expectedManifestDigest);
     assertAcceptanceMet(context);
 
@@ -863,7 +1012,11 @@ export async function acceptDocument({
     // blockers stable across both loads.
     const verified = await loadContext({documentId, client, projected});
     assertNotAuthor(verified, actor);
-    assertSubmitted(verified);
+    const transition = assertTransition({
+      workflow: verified.workflow,
+      action: 'accept',
+      status: verified.status,
+    });
     assertManifestDigest(verified, expectedManifestDigest);
     assertAcceptanceMet(verified);
 
@@ -878,6 +1031,20 @@ export async function acceptDocument({
       reason: normalizedReason(reason),
       digest: verified.manifestDigest,
       snapshot,
+      transition,
+      workflow: verified.workflow,
+      guardResults: {
+        manifestDigest: true,
+        submissionMet: true,
+        acceptanceMet: true,
+      },
+      decisionContext: decisionContextFor({
+        claims,
+        digestVersion: verified.digestVersion,
+        templateId: verified.templateId,
+        templateVersion: verified.templateVersion,
+        workflow: verified.workflow,
+      }),
     });
     // A new accept pins the current bytes and clears the durable reopen signal.
     await client.query(
@@ -895,6 +1062,8 @@ export type ReturnDocumentInput = {
   expectedManifestDigest: string;
   actor: Actor;
   reason: string;
+  /** Verified claims, when the caller has them, for the audit context. */
+  claims?: AccessClaims;
 };
 
 export async function returnDocument({
@@ -902,6 +1071,7 @@ export async function returnDocument({
   expectedManifestDigest,
   actor,
   reason,
+  claims,
 }: ReturnDocumentInput): Promise<StatusEvent> {
   const normalized = requireReason(reason);
   const projected = await loadLiveProjection(documentId);
@@ -909,7 +1079,11 @@ export async function returnDocument({
     const context = await loadContext({documentId, client, projected});
     assertNotAuthor(context, actor);
     assertManifestDigest(context, expectedManifestDigest);
-    assertSubmitted(context);
+    const transition = assertTransition({
+      workflow: context.workflow,
+      action: 'return',
+      status: context.status,
+    });
 
     return insertStatusEvent(client, {
       documentId,
@@ -918,6 +1092,16 @@ export async function returnDocument({
       reason: normalized,
       digest: context.manifestDigest,
       snapshot: null,
+      transition,
+      workflow: context.workflow,
+      guardResults: {manifestDigest: true},
+      decisionContext: decisionContextFor({
+        claims,
+        digestVersion: context.digestVersion,
+        templateId: context.templateId,
+        templateVersion: context.templateVersion,
+        workflow: context.workflow,
+      }),
     });
   });
 }
@@ -927,6 +1111,8 @@ export type RecordBlockingCommentReopenInput = {
   threadId: string;
   actor: Actor;
   reason?: string;
+  /** Verified claims, when the caller has them, for the audit context. */
+  claims?: AccessClaims;
 };
 
 /**
@@ -940,11 +1126,13 @@ export type RecordBlockingCommentReopenInput = {
  */
 export async function recordBlockingCommentReopen(
   client: PoolClient,
-  {documentId, threadId, actor, reason}: RecordBlockingCommentReopenInput,
+  {documentId, threadId, actor, reason, claims}: RecordBlockingCommentReopenInput,
 ): Promise<StatusEvent | null> {
   const latest = await client.query<StatusEventRow>(
     `SELECT id, document_id, event, actor_id, actor_name, reason,
-            manifest_digest, snapshot, created_at
+            manifest_digest, snapshot, from_state, to_state, transition_id,
+            workflow_id, workflow_version, guard_results, decision_context,
+            created_at
        FROM document_status_events
       WHERE document_id = $1
       ORDER BY seq DESC
@@ -956,6 +1144,30 @@ export async function recordBlockingCommentReopen(
     return null;
   }
 
+  const documentResult = await client.query<
+    WorkflowStamp & {
+      template_id: string | null;
+      template_version: string | null;
+      digest_version: number;
+    }
+  >(
+    `SELECT template_id, template_version, workflow_id, workflow_version,
+            digest_version
+       FROM documents
+      WHERE id = $1`,
+    [documentId],
+  );
+  const document = documentResult.rows[0];
+  if (document === undefined) {
+    throw new HttpError(404, 'Document not found', 'NoSuchKey');
+  }
+  const workflow = workflowForDocument(document, documentId);
+  const transition = assertTransition({
+    workflow,
+    action: 'reopen',
+    status: 'accepted',
+  });
+
   return insertStatusEvent(client, {
     documentId,
     event: 'reopen',
@@ -965,6 +1177,16 @@ export async function recordBlockingCommentReopen(
       `Blocking comment ${threadId} was opened after acceptance`,
     digest: latestEvent.manifest_digest,
     snapshot: null,
+    transition,
+    workflow,
+    guardResults: {},
+    decisionContext: decisionContextFor({
+      claims,
+      digestVersion: Number(document.digest_version),
+      templateId: document.template_id ?? '',
+      templateVersion: document.template_version ?? '',
+      workflow,
+    }),
   });
 }
 
@@ -972,6 +1194,8 @@ export type ReopenDocumentInput = {
   documentId: string;
   actor: Actor;
   reason: string;
+  /** Verified claims, when the caller has them, for the audit context. */
+  claims?: AccessClaims;
   /** Optional caller-owned transaction (used by comment blocking in Task 8). */
   client?: PoolClient;
 };
@@ -980,6 +1204,7 @@ export async function reopenDocument({
   documentId,
   actor,
   reason,
+  claims,
   client,
 }: ReopenDocumentInput): Promise<StatusEvent> {
   const normalized = requireReason(reason);
@@ -989,13 +1214,11 @@ export async function reopenDocument({
   const reopen = async (db: PoolClient): Promise<StatusEvent> => {
     const context = await loadContext({documentId, client: db, projected});
     assertNotAuthor(context, actor);
-    if (context.status !== 'accepted' && context.status !== 'reopened') {
-      throw new HttpError(
-        409,
-        `Cannot reopen a document in status ${context.status}`,
-        'InvalidTransition',
-      );
-    }
+    const transition = assertTransition({
+      workflow: context.workflow,
+      action: 'reopen',
+      status: context.status,
+    });
 
     return insertStatusEvent(db, {
       documentId,
@@ -1004,6 +1227,16 @@ export async function reopenDocument({
       reason: normalized,
       digest: context.manifestDigest,
       snapshot: null,
+      transition,
+      workflow: context.workflow,
+      guardResults: {},
+      decisionContext: decisionContextFor({
+        claims,
+        digestVersion: context.digestVersion,
+        templateId: context.templateId,
+        templateVersion: context.templateVersion,
+        workflow: context.workflow,
+      }),
     });
   };
 

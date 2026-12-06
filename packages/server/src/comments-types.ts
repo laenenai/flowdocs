@@ -1,3 +1,5 @@
+import type {AccessClaims} from './auth-types.js';
+
 export type CommentAuthor = {
   id: string;
   name: string;
@@ -60,6 +62,8 @@ export type SetCommentBlockingInput = {
   blocking: boolean;
   actor: CommentAuthor;
   reason?: string;
+  /** Verified claims, when available, for the reopen audit context. */
+  claims?: AccessClaims;
 };
 
 export type SetCommentResolvedInput = {

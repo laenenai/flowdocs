@@ -23,6 +23,7 @@ import {
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
 import type {Actor} from '../auth.js';
+import type {AccessClaims} from '../auth-types.js';
 import {bindHeadlessDocument, createHeadlessEditor} from '../editor.js';
 import {getRequirements} from './requirements.js';
 import {
@@ -33,12 +34,14 @@ import {
   setReviewHocuspocus,
   submitDocument,
 } from './reviews.js';
+import {assertTransition, SINGLE_REVIEW_WORKFLOW} from './workflow.js';
 import type {
   Signoff,
   StatusEvent,
   TemplateBlockInstance,
   TemplateCheck,
   TemplateManifest,
+  WorkflowDefinition,
 } from './types.js';
 
 const mocks = vi.hoisted(() => ({
@@ -58,6 +61,22 @@ vi.mock('../db-pool.js', () => ({
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
 const AUTHOR: Actor = {color: '#2563eb', id: 'user-author', name: 'Ada'};
 const REVIEWER: Actor = {color: '#db2777', id: 'user-reviewer', name: 'Rae'};
+
+const AUTHOR_CLAIMS: AccessClaims = {
+  actor: AUTHOR,
+  bucket: 'acme',
+  prefix: '',
+  role: 'editor',
+  templateRoles: {'controlled-policy': ['policy-author']},
+};
+
+const REVIEWER_CLAIMS: AccessClaims = {
+  actor: REVIEWER,
+  bucket: 'acme',
+  prefix: '',
+  role: 'reviewer',
+  templateRoles: {'controlled-policy': ['policy-reviewer']},
+};
 
 const BLOCK_IDS = {
   purpose: 'block-purpose',
@@ -262,6 +281,13 @@ type EventRow = {
   reason: string | null;
   manifest_digest: string;
   snapshot: Record<string, unknown> | null;
+  from_state: string | null;
+  to_state: string | null;
+  transition_id: string | null;
+  workflow_id: string | null;
+  workflow_version: number | null;
+  guard_results: Record<string, boolean> | null;
+  decision_context: Record<string, unknown> | null;
   created_at: Date;
 };
 
@@ -282,6 +308,8 @@ type DbState = {
     created_by: string | null;
     acceptance_invalidated_at: Date | null;
     digest_version: number;
+    workflow_id: string | null;
+    workflow_version: number | null;
   };
   manifest: TemplateManifest | null;
   instances: TemplateBlockInstance[];
@@ -304,6 +332,8 @@ function resetState(manifest: TemplateManifest | null = baseManifest(CHECKS)) {
       created_by: AUTHOR.id,
       acceptance_invalidated_at: null,
       digest_version: 1,
+      workflow_id: null,
+      workflow_version: null,
     },
     manifest,
     instances: manifest === null ? [] : blockInstances(manifest),
@@ -352,6 +382,13 @@ function eventRow(
     reason,
     manifest_digest: digest,
     snapshot: null,
+    from_state: null,
+    to_state: null,
+    transition_id: null,
+    workflow_id: null,
+    workflow_version: null,
+    guard_results: null,
+    decision_context: null,
     created_at: stamp(),
   };
 }
@@ -427,6 +464,13 @@ function installQueries(): void {
         reason,
         digest,
         snapshot,
+        fromState,
+        toState,
+        transitionId,
+        workflowId,
+        workflowVersion,
+        guardResults,
+        decisionContext,
       ] = params as [
         string,
         string,
@@ -435,6 +479,13 @@ function installQueries(): void {
         string,
         string | null,
         string,
+        unknown,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        number | null,
+        unknown,
         unknown,
       ];
       const row: EventRow = {
@@ -446,6 +497,16 @@ function installQueries(): void {
         reason,
         manifest_digest: digest,
         snapshot: parseSnapshot(snapshot),
+        from_state: fromState,
+        to_state: toState,
+        transition_id: transitionId,
+        workflow_id: workflowId,
+        workflow_version: workflowVersion,
+        guard_results: parseSnapshot(guardResults) as Record<
+          string,
+          boolean
+        > | null,
+        decision_context: parseSnapshot(decisionContext),
         created_at: stamp(),
       };
       state.events.push(row);
@@ -831,6 +892,98 @@ describe('submitDocument', () => {
     expectDocumentLock();
   });
 
+  it('records transition metadata, guards, and a sanitized decision context', async () => {
+    const seeded = await seedReady();
+
+    const event = await submitDocument({
+      documentId: currentDocumentId,
+      expectedManifestDigest: seeded.digest,
+      actor: AUTHOR,
+      claims: AUTHOR_CLAIMS,
+    });
+
+    expect(event).toMatchObject({
+      event: 'submit',
+      fromState: 'ready',
+      toState: 'submitted',
+      transitionId: 'submit',
+      workflowId: 'flowdoc/single-review',
+      workflowVersion: 1,
+    });
+    expect(event.guardResults).toEqual({
+      manifestDigest: true,
+      submissionMet: true,
+    });
+    expect(event.decisionContext).toEqual({
+      templateId: 'controlled-policy',
+      templateVersion: '1.0.0',
+      workflowId: 'flowdoc/single-review',
+      workflowVersion: 1,
+      digestVersion: 1,
+      actorRoles: {base: 'editor', named: ['policy-author']},
+    });
+    // The stored row carries the same evidence as the returned projection.
+    expect(state.events.at(-1)).toMatchObject({
+      from_state: 'ready',
+      to_state: 'submitted',
+      transition_id: 'submit',
+      workflow_id: 'flowdoc/single-review',
+      workflow_version: 1,
+      guard_results: {manifestDigest: true, submissionMet: true},
+    });
+  });
+
+  it('records metadata for a schema-2 document workflow pin', async () => {
+    const seeded = await seedReady();
+    state.document.workflow_id = 'flowdoc/single-review';
+    state.document.workflow_version = 1;
+
+    const event = await submitDocument({
+      documentId: currentDocumentId,
+      expectedManifestDigest: seeded.digest,
+      actor: AUTHOR,
+      claims: AUTHOR_CLAIMS,
+    });
+
+    expect(event).toMatchObject({
+      fromState: 'ready',
+      toState: 'submitted',
+      transitionId: 'submit',
+      workflowId: 'flowdoc/single-review',
+      workflowVersion: 1,
+    });
+  });
+
+  it('refuses an unknown workflow definition before writing an event', async () => {
+    const seeded = await seedReady();
+    state.document.workflow_id = 'flowdoc/unknown';
+    state.document.workflow_version = 1;
+
+    await expect(
+      submitDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: seeded.digest,
+        actor: AUTHOR,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'UnsupportedDefinition'});
+    expect(state.events).toHaveLength(0);
+  });
+
+  it('refuses an unknown workflow version before writing an event', async () => {
+    const seeded = await seedReady();
+    state.document.workflow_id = 'flowdoc/single-review';
+    state.document.workflow_version = 2;
+
+    await expect(
+      submitDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: seeded.digest,
+        actor: AUTHOR,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'UnsupportedDefinition'});
+    expect(state.events).toHaveLength(0);
+  });
+
   it('rejects a stale manifest digest with 409 DocumentChanged', async () => {
     await seedReady();
 
@@ -1060,6 +1213,58 @@ describe('acceptDocument', () => {
     expect(state.events).toHaveLength(1);
   });
 
+  it('records the accept transition, guards, and decision context', async () => {
+    const seeded = await seedReady();
+    approveAll(seeded.blockDigests);
+    state.events = [eventRow('submit', seeded.digest)];
+
+    const event = await acceptDocument({
+      documentId: currentDocumentId,
+      expectedManifestDigest: seeded.digest,
+      actor: REVIEWER,
+      claims: REVIEWER_CLAIMS,
+    });
+
+    expect(event).toMatchObject({
+      event: 'accept',
+      fromState: 'submitted',
+      toState: 'accepted',
+      transitionId: 'accept',
+      workflowId: 'flowdoc/single-review',
+      workflowVersion: 1,
+    });
+    expect(event.guardResults).toEqual({
+      manifestDigest: true,
+      submissionMet: true,
+      acceptanceMet: true,
+    });
+    expect(event.decisionContext).toMatchObject({
+      templateId: 'controlled-policy',
+      templateVersion: '1.0.0',
+      workflowId: 'flowdoc/single-review',
+      workflowVersion: 1,
+      digestVersion: 1,
+      actorRoles: {base: 'reviewer', named: ['policy-reviewer']},
+    });
+  });
+
+  it('refuses an unknown workflow before acceptance and writes no event', async () => {
+    const seeded = await seedReady();
+    approveAll(seeded.blockDigests);
+    state.events = [eventRow('submit', seeded.digest)];
+    state.document.workflow_id = 'flowdoc/retired';
+    state.document.workflow_version = 3;
+
+    await expect(
+      acceptDocument({
+        documentId: currentDocumentId,
+        expectedManifestDigest: seeded.digest,
+        actor: REVIEWER,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'UnsupportedDefinition'});
+    expect(state.events).toHaveLength(1);
+  });
+
   it('stores the acceptance snapshot in one transaction', async () => {
     const seeded = await seedReady();
     approveAll(seeded.blockDigests);
@@ -1212,6 +1417,32 @@ describe('returnDocument', () => {
     expectDocumentLock();
   });
 
+  it('records the return transition and evaluated digest guard', async () => {
+    const seeded = await seedReady();
+    state.events = [eventRow('submit', seeded.digest)];
+
+    const event = await returnDocument({
+      documentId: currentDocumentId,
+      expectedManifestDigest: seeded.digest,
+      actor: REVIEWER,
+      reason: 'Needs work',
+      claims: REVIEWER_CLAIMS,
+    });
+
+    expect(event).toMatchObject({
+      event: 'return',
+      fromState: 'submitted',
+      toState: 'returned',
+      transitionId: 'return',
+      workflowId: 'flowdoc/single-review',
+      workflowVersion: 1,
+    });
+    expect(event.guardResults).toEqual({manifestDigest: true});
+    expect(event.decisionContext).toMatchObject({
+      actorRoles: {base: 'reviewer', named: ['policy-reviewer']},
+    });
+  });
+
   it('rejects returning a document that is not submitted', async () => {
     const seeded = await seedReady();
 
@@ -1312,6 +1543,37 @@ describe('reopenDocument', () => {
     expect((await project()).status).toBe('submitted');
   });
 
+  it('records the reopen transition and workflow context', async () => {
+    const seeded = await seedReady();
+    approveAll(seeded.blockDigests);
+    state.events = [
+      eventRow('submit', seeded.digest),
+      eventRow('accept', seeded.digest),
+    ];
+
+    const event = await reopenDocument({
+      documentId: currentDocumentId,
+      actor: REVIEWER,
+      reason: 'New evidence',
+      claims: REVIEWER_CLAIMS,
+    });
+
+    expect(event).toMatchObject({
+      event: 'reopen',
+      fromState: 'accepted',
+      toState: 'reopened',
+      transitionId: 'reopen',
+      workflowId: 'flowdoc/single-review',
+      workflowVersion: 1,
+    });
+    expect(event.guardResults).toEqual({});
+    expect(event.decisionContext).toMatchObject({
+      templateId: 'controlled-policy',
+      templateVersion: '1.0.0',
+      actorRoles: {base: 'reviewer', named: ['policy-reviewer']},
+    });
+  });
+
   it('rejects the author with 403 SelfApproval', async () => {
     const seeded = await seedReady();
     approveAll(seeded.blockDigests);
@@ -1330,6 +1592,89 @@ describe('reopenDocument', () => {
   });
 });
 
+describe('assertTransition', () => {
+  it('returns the built-in transition for each action/state pair', () => {
+    expect(
+      assertTransition({
+        workflow: SINGLE_REVIEW_WORKFLOW,
+        action: 'submit',
+        status: 'ready',
+      }),
+    ).toEqual({id: 'submit', from: 'ready', to: 'submitted'});
+    expect(
+      assertTransition({
+        workflow: SINGLE_REVIEW_WORKFLOW,
+        action: 'accept',
+        status: 'submitted',
+      }),
+    ).toEqual({id: 'accept', from: 'submitted', to: 'accepted'});
+    expect(
+      assertTransition({
+        workflow: SINGLE_REVIEW_WORKFLOW,
+        action: 'return',
+        status: 'submitted',
+      }),
+    ).toEqual({id: 'return', from: 'submitted', to: 'returned'});
+    expect(
+      assertTransition({
+        workflow: SINGLE_REVIEW_WORKFLOW,
+        action: 'reopen',
+        status: 'accepted',
+      }),
+    ).toEqual({id: 'reopen', from: 'accepted', to: 'reopened'});
+  });
+
+  it('keeps the NotSubmitted code for review actions outside submitted', () => {
+    for (const action of ['accept', 'return'] as const) {
+      for (const status of ['draft', 'ready', 'accepted', 'reopened'] as const) {
+        expect(() =>
+          assertTransition({
+            workflow: SINGLE_REVIEW_WORKFLOW,
+            action,
+            status,
+          }),
+        ).toThrowError(
+          expect.objectContaining({status: 409, code: 'NotSubmitted'}),
+        );
+      }
+    }
+  });
+
+  it('keeps InvalidTransition for submit and reopen outside their states', () => {
+    expect(() =>
+      assertTransition({
+        workflow: SINGLE_REVIEW_WORKFLOW,
+        action: 'submit',
+        status: 'submitted',
+      }),
+    ).toThrowError(
+      expect.objectContaining({status: 409, code: 'InvalidTransition'}),
+    );
+    expect(() =>
+      assertTransition({
+        workflow: SINGLE_REVIEW_WORKFLOW,
+        action: 'reopen',
+        status: 'submitted',
+      }),
+    ).toThrowError(
+      expect.objectContaining({status: 409, code: 'InvalidTransition'}),
+    );
+  });
+
+  it('uses a custom definition without route changes', () => {
+    const workflow: WorkflowDefinition = {
+      id: 'flowdoc/staged-review',
+      version: 4,
+      transitions: [
+        {id: 'submit-v2', action: 'submit', from: ['draft'], to: 'submitted'},
+      ],
+    };
+    expect(
+      assertTransition({workflow, action: 'submit', status: 'draft'}),
+    ).toEqual({id: 'submit-v2', from: 'draft', to: 'submitted'});
+  });
+});
+
 describe('document access', () => {
   it('fails 404 for a missing document', async () => {
     await seedReady();
@@ -1339,6 +1684,8 @@ describe('document access', () => {
       created_by: null,
       acceptance_invalidated_at: null,
       digest_version: 1,
+      workflow_id: null,
+      workflow_version: null,
     };
     const missing = async (sql: string) => {
       if (

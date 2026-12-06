@@ -341,6 +341,7 @@ export async function setCommentBlocking({
   blocking,
   actor,
   reason,
+  claims,
 }: SetCommentBlockingInput): Promise<CommentThread | null> {
   const client = await pool.connect();
   try {
@@ -403,6 +404,7 @@ export async function setCommentBlocking({
         threadId,
         actor,
         reason,
+        claims,
       });
     }
     await client.query('COMMIT');

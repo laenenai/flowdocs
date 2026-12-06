@@ -211,6 +211,7 @@ export function mountTemplateRoutes(
           'DigestRequired',
         ),
         actor: claims.actor,
+        claims,
       });
       res.json(event);
     }),
@@ -230,6 +231,7 @@ export function mountTemplateRoutes(
         ),
         actor: claims.actor,
         reason: optionalReason(req),
+        claims,
       });
       res.json(event);
     }),
@@ -249,6 +251,7 @@ export function mountTemplateRoutes(
         ),
         actor: claims.actor,
         reason: optionalReason(req) ?? '',
+        claims,
       });
       res.json(event);
     }),
@@ -263,6 +266,7 @@ export function mountTemplateRoutes(
         documentId,
         actor: claims.actor,
         reason: optionalReason(req) ?? '',
+        claims,
       });
       res.json(event);
     }),
@@ -290,6 +294,7 @@ export function mountTemplateRoutes(
         blocking,
         actor: claims.actor,
         reason: optionalReason(req),
+        claims,
       });
       if (!thread) {
         throw new HttpError(404, 'Comment thread not found');

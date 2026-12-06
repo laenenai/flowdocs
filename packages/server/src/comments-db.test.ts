@@ -55,6 +55,13 @@ type EventRow = {
   reason: string | null;
   manifest_digest: string;
   snapshot: unknown;
+  from_state: string | null;
+  to_state: string | null;
+  transition_id: string | null;
+  workflow_id: string | null;
+  workflow_version: number | null;
+  guard_results: Record<string, boolean> | null;
+  decision_context: Record<string, unknown> | null;
   created_at: Date;
 };
 
@@ -69,7 +76,15 @@ type BlockingEventRow = {
   created_at: Date;
 };
 
-let documents: Array<{id: string; created_by: string | null}>;
+let documents: Array<{
+  id: string;
+  created_by: string | null;
+  template_id: string | null;
+  template_version: string | null;
+  workflow_id: string | null;
+  workflow_version: number | null;
+  digest_version: number;
+}>;
 let threads: ThreadRow[];
 let events: EventRow[];
 let blockingEvents: BlockingEventRow[];
@@ -119,6 +134,13 @@ function eventRow(
     reason,
     manifest_digest: digest,
     snapshot: null,
+    from_state: null,
+    to_state: null,
+    transition_id: null,
+    workflow_id: null,
+    workflow_version: null,
+    guard_results: null,
+    decision_context: null,
     created_at: stamp(),
   };
 }
@@ -190,6 +212,17 @@ function installQueries(): void {
         : {rowCount: 1, rows: [{id: document.id}]};
     }
 
+    if (
+      text.startsWith('SELECT template_id') &&
+      text.includes('FROM documents')
+    ) {
+      const [documentId] = params as [string];
+      const document = documents.find((row) => row.id === documentId);
+      return document === undefined
+        ? {rowCount: 0, rows: []}
+        : {rowCount: 1, rows: [document]};
+    }
+
     if (text.startsWith('INSERT INTO comment_blocking_events')) {
       const [
         id,
@@ -232,6 +265,13 @@ function installQueries(): void {
         reason,
         digest,
         snapshot,
+        fromState,
+        toState,
+        transitionId,
+        workflowId,
+        workflowVersion,
+        guardResults,
+        decisionContext,
       ] = params as [
         string,
         string,
@@ -240,6 +280,13 @@ function installQueries(): void {
         string,
         string | null,
         string,
+        unknown,
+        string | null,
+        string | null,
+        string | null,
+        string | null,
+        number | null,
+        unknown,
         unknown,
       ];
       const row: EventRow = {
@@ -252,6 +299,19 @@ function installQueries(): void {
         manifest_digest: digest,
         snapshot:
           typeof snapshot === 'string' ? JSON.parse(snapshot) : snapshot,
+        from_state: fromState,
+        to_state: toState,
+        transition_id: transitionId,
+        workflow_id: workflowId,
+        workflow_version: workflowVersion,
+        guard_results:
+          typeof guardResults === 'string'
+            ? (JSON.parse(guardResults) as Record<string, boolean>)
+            : (guardResults as Record<string, boolean> | null),
+        decision_context:
+          typeof decisionContext === 'string'
+            ? (JSON.parse(decisionContext) as Record<string, unknown>)
+            : (decisionContext as Record<string, unknown> | null),
         created_at: stamp(),
       };
       events.push(row);
@@ -393,7 +453,17 @@ function installQueries(): void {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  documents = [{id: DOCUMENT_ID, created_by: 'user-author'}];
+  documents = [
+    {
+      id: DOCUMENT_ID,
+      created_by: 'user-author',
+      template_id: 'controlled-policy',
+      template_version: '1.0.0',
+      workflow_id: null,
+      workflow_version: null,
+      digest_version: 1,
+    },
+  ];
   threads = [threadRow()];
   events = [];
   blockingEvents = [];
@@ -482,6 +552,13 @@ describe('setCommentBlocking', () => {
       blocking: true,
       actor: REVIEWER,
       reason: 'Contrast issue',
+      claims: {
+        actor: REVIEWER,
+        bucket: 'acme',
+        prefix: '',
+        role: 'reviewer',
+        templateRoles: {'controlled-policy': ['policy-reviewer']},
+      },
     });
 
     expect(events.map((event) => event.event)).toEqual([
@@ -492,6 +569,20 @@ describe('setCommentBlocking', () => {
     expect(events.at(-1)).toMatchObject({
       actor_id: REVIEWER.id,
       reason: 'Contrast issue',
+      from_state: 'accepted',
+      to_state: 'reopened',
+      transition_id: 'reopen',
+      workflow_id: 'flowdoc/single-review',
+      workflow_version: 1,
+      guard_results: {},
+      decision_context: {
+        templateId: 'controlled-policy',
+        templateVersion: '1.0.0',
+        workflowId: 'flowdoc/single-review',
+        workflowVersion: 1,
+        digestVersion: 1,
+        actorRoles: {base: 'reviewer', named: ['policy-reviewer']},
+      },
     });
   });
 
@@ -592,7 +683,17 @@ describe('setCommentBlocking', () => {
 
   it('lets the document author mark a blocking comment without a self-approval gate', async () => {
     const author = {color: '#2563eb', id: 'user-author', name: 'Ada'};
-    documents = [{id: DOCUMENT_ID, created_by: author.id}];
+    documents = [
+      {
+        id: DOCUMENT_ID,
+        created_by: author.id,
+        template_id: 'controlled-policy',
+        template_version: '1.0.0',
+        workflow_id: null,
+        workflow_version: null,
+        digest_version: 1,
+      },
+    ];
     events = [eventRow('submit'), eventRow('accept')];
 
     const thread = await setCommentBlocking({
