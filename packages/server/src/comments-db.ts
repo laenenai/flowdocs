@@ -11,6 +11,7 @@ import type {
   CreateCommentReplyInput,
   CreateCommentThreadInput,
   SetCommentBlockingInput,
+  SetCommentResolvedInput,
 } from './comments-types.js';
 import type {FlowdocCommentThread} from './flowdoc/types.js';
 import {recordBlockingCommentReopen} from './templates/reviews.js';
@@ -232,19 +233,77 @@ export async function addCommentReply(
   return getCommentThread(documentId, threadId);
 }
 
-export async function setCommentResolved(
-  documentId: string,
-  threadId: string,
-  resolved: boolean,
-): Promise<CommentThread | null> {
-  const result = await pool.query(
-    `UPDATE comment_threads
-        SET resolved = $3, updated_at = now()
-      WHERE document_id = $1 AND id = $2`,
-    [documentId, threadId, resolved],
-  );
-  if (result.rowCount !== 1) {
-    return null;
+/**
+ * Resolving a blocking thread clears the blocker and records the clear in the
+ * append-only history. Un-resolving only reopens the normal comment thread: it
+ * never restores `blocking`, so an open blocker can only be created through the
+ * review-only blocking route. Both paths take the document row lock first.
+ */
+export async function setCommentResolved({
+  documentId,
+  threadId,
+  resolved,
+  actor,
+}: SetCommentResolvedInput): Promise<CommentThread | null> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
+      [documentId],
+    );
+    const existing = await client.query<{blocking: boolean}>(
+      `SELECT blocking
+         FROM comment_threads
+        WHERE document_id = $1 AND id = $2
+        FOR UPDATE`,
+      [documentId, threadId],
+    );
+    const row = existing.rows[0];
+    if (row === undefined) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+
+    if (resolved && row.blocking) {
+      await client.query(
+        `UPDATE comment_threads
+            SET resolved = true,
+                blocking = false,
+                blocking_marked_by = $3,
+                blocking_marked_at = now(),
+                updated_at = now()
+          WHERE document_id = $1 AND id = $2`,
+        [documentId, threadId, actor.id],
+      );
+      await client.query(
+        `INSERT INTO comment_blocking_events
+           (id, document_id, thread_id, blocking, actor_id, actor_name, reason)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          randomUUID(),
+          documentId,
+          threadId,
+          false,
+          actor.id,
+          actor.name,
+          'resolved',
+        ],
+      );
+    } else {
+      await client.query(
+        `UPDATE comment_threads
+            SET resolved = $3, updated_at = now()
+          WHERE document_id = $1 AND id = $2`,
+        [documentId, threadId, resolved],
+      );
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
   }
   return getCommentThread(documentId, threadId);
 }

@@ -62,6 +62,13 @@ export type SetCommentBlockingInput = {
   reason?: string;
 };
 
+export type SetCommentResolvedInput = {
+  documentId: string;
+  threadId: string;
+  resolved: boolean;
+  actor: CommentAuthor;
+};
+
 export type CreateCommentReplyInput = {
   id: string;
   body: string;

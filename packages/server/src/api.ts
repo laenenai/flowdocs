@@ -1138,16 +1138,17 @@ export function createApi(
     '/api/documents/:id/comments/:threadId',
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
-      await requireDocumentAccess(req, id, 'comment');
+      const claims = await requireDocumentAccess(req, id, 'comment');
       const threadId = requireCommentId(pathParam(req, 'threadId'));
       if (typeof req.body?.resolved !== 'boolean') {
         throw new HttpError(400, 'resolved must be a boolean');
       }
-      const thread = await setCommentResolved(
-        id,
+      const thread = await setCommentResolved({
+        documentId: id,
         threadId,
-        req.body.resolved,
-      );
+        resolved: req.body.resolved,
+        actor: claims.actor,
+      });
       if (!thread) {
         throw new HttpError(404, 'Comment thread not found');
       }

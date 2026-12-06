@@ -524,6 +524,47 @@ describe('real HTTP auth boundaries', () => {
     );
   });
 
+  it('cannot recreate a blocker by un-resolving a thread as a commenter', async () => {
+    mocks.setCommentResolved.mockClear();
+    mocks.setCommentResolved.mockResolvedValueOnce({
+      anchor: {kind: 'text'},
+      author: {id: 'user_123', name: 'Ada Lovelace'},
+      blockId: null,
+      blocking: false,
+      blockingMarkedAt: null,
+      blockingMarkedBy: null,
+      body: 'Resolved earlier',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      documentId: DOCUMENT_ID,
+      id: 'thread-1',
+      quote: 'Resolved earlier',
+      replies: [],
+      resolved: false,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/comments/thread-1`,
+      {
+        body: JSON.stringify({resolved: false}),
+        headers: {
+          ...bearer(await token('commenter')),
+          'content-type': 'application/json',
+        },
+        method: 'PATCH',
+      },
+    );
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).thread.blocking).toBe(false);
+    expect(mocks.setCommentResolved).toHaveBeenCalledWith({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      resolved: false,
+      actor: {color: '#2563eb', id: 'user_123', name: 'Ada Lovelace'},
+    });
+  });
+
   it('stores a block association when the block is live', async () => {
     mocks.createCommentThread.mockClear();
     mocks.listBlocks.mockClear().mockResolvedValueOnce([

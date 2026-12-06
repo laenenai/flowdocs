@@ -45,6 +45,7 @@ type Harness = {
   pool: {end: () => Promise<void>};
   hocuspocus: Hocuspocus;
   reviews: typeof import('./reviews.js');
+  comments: typeof import('../comments-db.js');
   manifestDigest: string;
   stop: () => Promise<void>;
 };
@@ -69,6 +70,7 @@ async function buildHarness(): Promise<Harness> {
 
   process.env.DATABASE_URL = schemaUrl(schema);
   const reviews = await import('./reviews.js');
+  const comments = await import('../comments-db.js');
   const requirements = await import('./requirements.js');
   const {pool} = await import('../db-pool.js');
   const {bindHeadlessDocument, createHeadlessEditor} = await import(
@@ -170,6 +172,7 @@ async function buildHarness(): Promise<Harness> {
     pool,
     hocuspocus,
     reviews,
+    comments,
     manifestDigest: projection.manifestDigest,
     stop: async () => {
       await blocker.end();
@@ -222,6 +225,44 @@ describeDb('accept vs. comment blocking (real Postgres)', () => {
       [DOCUMENT_ID, threadId],
     );
     expect(events.rows).toEqual([{blocking: true}]);
+  });
+
+  it('clears blocking when the thread is resolved and never restores it', async () => {
+    const threadId = 'thread-resolve';
+    await harness.admin.query(
+      `INSERT INTO comment_threads
+         (id, document_id, quote, body, author_id, author_name, blocking)
+       VALUES ($1, $2, 'Resolve', 'Resolve', $3, $4, true)`,
+      [threadId, DOCUMENT_ID, AUTHOR.id, AUTHOR.name],
+    );
+
+    const resolved = await harness.comments.setCommentResolved({
+      documentId: DOCUMENT_ID,
+      threadId,
+      resolved: true,
+      actor: REVIEWER,
+    });
+    expect(resolved?.resolved).toBe(true);
+    expect(resolved?.blocking).toBe(false);
+
+    const cleared = await harness.admin.query(
+      `SELECT blocking, actor_id, reason
+         FROM comment_blocking_events
+        WHERE document_id = $1 AND thread_id = $2`,
+      [DOCUMENT_ID, threadId],
+    );
+    expect(cleared.rows).toEqual([
+      {blocking: false, actor_id: REVIEWER.id, reason: 'resolved'},
+    ]);
+
+    const reopened = await harness.comments.setCommentResolved({
+      documentId: DOCUMENT_ID,
+      threadId,
+      resolved: false,
+      actor: REVIEWER,
+    });
+    expect(reopened?.resolved).toBe(false);
+    expect(reopened?.blocking).toBe(false);
   });
 
   it('waits for a blocker commit, then sees it and refuses acceptance', async () => {

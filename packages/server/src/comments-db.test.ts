@@ -267,6 +267,42 @@ function installQueries(): void {
         : {rowCount: 1, rows: [latest]};
     }
 
+    if (text.startsWith('SELECT blocking')) {
+      const [documentId, threadId] = params as [string, string];
+      const row = threads.find(
+        (thread) =>
+          thread.document_id === documentId && thread.id === threadId,
+      );
+      return row === undefined
+        ? {rowCount: 0, rows: []}
+        : {rowCount: 1, rows: [{blocking: row.blocking}]};
+    }
+
+    if (
+      text.startsWith('UPDATE comment_threads') &&
+      text.includes('SET resolved') &&
+      text.includes('blocking = false')
+    ) {
+      const [documentId, threadId, actorId] = params as [
+        string,
+        string,
+        string,
+      ];
+      const row = threads.find(
+        (thread) =>
+          thread.document_id === documentId && thread.id === threadId,
+      );
+      if (row === undefined) {
+        return {rowCount: 0, rows: []};
+      }
+      row.resolved = true;
+      row.blocking = false;
+      row.blocking_marked_by = actorId;
+      row.blocking_marked_at = stamp();
+      row.updated_at = stamp();
+      return {rowCount: 1, rows: []};
+    }
+
     if (text.startsWith('UPDATE comment_threads') && text.includes('SET resolved')) {
       const [documentId, threadId, resolved] = params as [
         string,
@@ -558,14 +594,68 @@ describe('setCommentBlocking', () => {
     ];
     threads[0]!.blocking = true;
 
-    const thread = await setCommentResolved(DOCUMENT_ID, 'thread-1', true);
+    const thread = await setCommentResolved({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      resolved: true,
+      actor: REVIEWER,
+    });
 
     expect(thread?.resolved).toBe(true);
+    expect(thread?.blocking).toBe(false);
     expect(events.map((event) => event.event)).toEqual([
       'submit',
       'accept',
       'reopen',
     ]);
+    expect(blockingEvents.at(-1)).toMatchObject({
+      actor_id: REVIEWER.id,
+      blocking: false,
+      reason: 'resolved',
+    });
+  });
+
+  it('un-resolving later does not restore blocking', async () => {
+    threads[0]!.blocking = true;
+
+    await setCommentResolved({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      resolved: true,
+      actor: REVIEWER,
+    });
+    const thread = await setCommentResolved({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      resolved: false,
+      actor: REVIEWER,
+    });
+
+    expect(thread?.resolved).toBe(false);
+    expect(thread?.blocking).toBe(false);
+    expect(blockingEvents.map((event) => event.blocking)).toEqual([false]);
+  });
+
+  it('does not let a commenter recreate a blocker by un-resolving', async () => {
+    const commenter = {color: '#2563eb', id: 'user-commenter', name: 'Cory'};
+    threads[0]!.blocking = true;
+
+    await setCommentResolved({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      resolved: true,
+      actor: commenter,
+    });
+    const thread = await setCommentResolved({
+      documentId: DOCUMENT_ID,
+      threadId: 'thread-1',
+      resolved: false,
+      actor: commenter,
+    });
+
+    expect(thread?.blocking).toBe(false);
+    expect(blockingEvents.map((event) => event.blocking)).toEqual([false]);
+    expect(blockingEvents.at(-1)?.actor_id).toBe(commenter.id);
   });
 
   it('returns null for a thread outside the document scope', async () => {
