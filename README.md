@@ -621,7 +621,7 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
 - `npm test` — 1278 server tests with a disposable `TEST_DATABASE_URL`
-  (1205 pass / 63 skip without one), 153 React, 104 web, and 37 MCP tests, with
+  (1205 pass / 63 skip without one), 166 React, 104 web, and 37 MCP tests, with
   no skipped suites once Postgres is available
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
 - `npm run smoke:flowdoc` — real PNG + host-anchor setup, archive/content

@@ -746,6 +746,18 @@
   color: var(--lce-text);
 }
 
+.lce-section-fold-glyph--collapsed {
+  display: none;
+}
+
+.lce-section[data-folded='true'] .lce-section-fold-glyph--expanded {
+  display: none;
+}
+
+.lce-section[data-folded='true'] .lce-section-fold-glyph--collapsed {
+  display: inline;
+}
+
 .lce-section-fold:focus-visible {
   outline: 2px solid var(--lce-accent);
   outline-offset: 2px;

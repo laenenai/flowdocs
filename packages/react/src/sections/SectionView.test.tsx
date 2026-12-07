@@ -215,6 +215,13 @@ describe('section folding', () => {
 
     const toggle = screen.getByRole('button', {name: 'Expand Finance'});
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    // Both glyphs are created with the DOM; CSS reveals the folded one.
+    expect(
+      toggle.querySelector('.lce-section-fold-glyph--expanded')?.textContent,
+    ).toBe('▾');
+    expect(
+      toggle.querySelector('.lce-section-fold-glyph--collapsed')?.textContent,
+    ).toBe('▸');
     expect(
       finance
         .querySelector('[data-section-block-count]')

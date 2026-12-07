@@ -70,7 +70,19 @@ function createSectionHeader(
   fold.setAttribute('aria-controls', contentId);
   fold.setAttribute('aria-label', `Collapse ${labelText}`);
   fold.title = `Collapse ${labelText}`;
-  fold.textContent = '▾';
+  // Lexical's mutation observer removes text added to this non-editable area
+  // after createDOM, so render both glyphs now and let CSS pick one. The fold
+  // plugin only toggles attributes after this point.
+  for (const [state, glyph] of [
+    ['expanded', '▾'],
+    ['collapsed', '▸'],
+  ] as const) {
+    const icon = document.createElement('span');
+    icon.className = `lce-section-fold-glyph lce-section-fold-glyph--${state}`;
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = glyph;
+    fold.append(icon);
+  }
   header.append(fold);
 
   const label = document.createElement('h2');

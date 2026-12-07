@@ -88,7 +88,6 @@ function applySectionView(
       const action = isFolded ? 'Expand' : 'Collapse';
       button.setAttribute('aria-label', `${action} ${state.label}`);
       button.title = `${action} ${state.label}`;
-      button.textContent = isFolded ? '▸' : '▾';
     }
 
     const content = element.querySelector<HTMLElement>(
