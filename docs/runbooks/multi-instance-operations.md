@@ -432,6 +432,37 @@ after instance kill 6–7 ms, memory growth ≤ 34 MiB per instance over the
 steady window — see
 `docs/superpowers/reviews/2026-12-06-multi-instance-proof.md`.
 
+### Acceptance-run launch card (load matrix)
+
+The design's load/soak rows are runnable with `scripts/load-collab.mjs`.
+Every row boots its own isolated compose project (`flowdoc-load`), waits
+for readiness on all targeted instances, and tears the stack down in
+`finally`. All SLO gates from the table above are asserted; a run exits
+0 only when every gate passes, exits 2 when a gate is `notEvaluated`
+(the staging rows — done-with-unevaluated-gates, never a fake pass),
+and exits 1 on a real failure.
+
+| Row | Exact command | Duration | Where the evidence goes |
+| --- | --- | --- | --- |
+| Full-profile baseline (500 clients, 120 s steady) | `npm run test:load` | ~4 min | proof doc, load section |
+| N-1 degraded capacity (full client target on 2 of 3 instances) | `LOAD_SKIP_INSTANCES=server-2 npm run test:load` | ~4 min | proof doc, load section |
+| 2-hour soak (same gates over a multi-hour window) | `LOAD_STEADY_SECONDS=7200 npm run test:load` | ~2 h 15 min | wherever it is launched — record the full JSON report verbatim |
+| Cross-DC / staging cluster (no local boot) | `LOAD_BASE_URLS="name=server-1,api=http://<host>:3001,ws=ws://<host>:1234,health=http://<host>:1235;name=server-2,…" npm run test:load` | profile-dependent | staging run record; per-instance memory gates are `notEvaluated` without docker access to the remote instances → exit 2 is the honest terminal state |
+
+Controller notes:
+
+- The soak and cross-DC rows are **staging gates** — they must be
+  launched by whoever owns a staging/production-like environment; a
+  local Docker Desktop run is the wrong place to claim them.
+- Record for every launched row: the exact command, the run id/timestamp
+  line the harness prints, the full JSON report, and whether every gate
+  passed. A row with no recorded run has NOT been demonstrated — do not
+  let prose imply otherwise.
+- The reconnect, failover, and DC-failure SLOs are owned by the chaos
+  modes, not the load profile: `npm run test:chaos -- kill-instance`
+  (reconnect), `-- redis-failover` / `-- postgres-failover` (failover
+  RTO/RPO), `-- partition` (DC split fencing).
+
 ## Production TLS and credentials posture
 
 - **Postgres TLS is server-authenticated (verify-full)**: production
