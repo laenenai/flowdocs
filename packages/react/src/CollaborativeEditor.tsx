@@ -28,6 +28,9 @@ import {HostAnchorProvider} from './anchors/HostAnchorContext';
 import {HostAnchorPlugin} from './anchors/HostAnchorPlugin';
 import {collaborativeEditorExtension} from './extensions';
 import {PresenceBar} from './PresenceBar';
+import {MentionPlugin} from './mentions/MentionPlugin';
+import {MentionsProvider} from './mentions/MentionsContext';
+import {SlashCommandPlugin} from './commands/SlashCommandPlugin';
 import {SectionPolicyPlugin} from './sections/SectionPolicyPlugin';
 import {TableActionBar} from './TableActionBar';
 import {Toolbar} from './Toolbar';
@@ -86,8 +89,10 @@ type EditorWorkspaceProps = Pick<
   | 'assets'
   | 'blocks'
   | 'collabUrl'
+  | 'commands'
   | 'comments'
   | 'documentId'
+  | 'mentions'
   | 'onDocumentChange'
   | 'onError'
   | 'onStatusChange'
@@ -161,8 +166,10 @@ function EditorWorkspace({
   assets,
   blocks,
   collabUrl,
+  commands,
   comments,
   documentId,
+  mentions,
   onDocumentChange,
   onError,
   onImageAnnotationsChange,
@@ -530,6 +537,26 @@ function EditorWorkspace({
 
             <TableActionBar />
 
+            {commands !== undefined ? (
+              <SlashCommandPlugin
+                anchorsAvailable={anchors !== undefined}
+                assetsAvailable={assets !== undefined}
+                blocks={blocks}
+                commands={commands}
+                readOnly={readOnly}
+                sections={sections}
+              />
+            ) : null}
+
+            {mentions !== undefined ? (
+              <MentionPlugin
+                blocks={blocks}
+                config={mentions}
+                readOnly={readOnly}
+                sections={sections}
+              />
+            ) : null}
+
             {showBlockGutter ? (
               <BlockGutter
                 blocks={blocks}
@@ -596,8 +623,10 @@ function CollaborativeEditorInstance(
     assets,
     blocks,
     collabUrl,
+    commands,
     comments,
     documentId,
+    mentions,
     onDocumentChange,
     onError,
     onStatusChange,
@@ -645,6 +674,7 @@ function CollaborativeEditorInstance(
       <ImageAnnotationsProvider value={imageAnnotations}>
         <AssetsProvider assets={assets}>
           <HostAnchorProvider config={anchors} readOnly={readOnly}>
+            <MentionsProvider config={mentions}>
             <LexicalExtensionComposer
               contentEditable={null}
               extension={collaborativeEditorExtension}
@@ -654,8 +684,10 @@ function CollaborativeEditorInstance(
                 assets={assets}
                 blocks={blocks}
                 collabUrl={collabUrl}
+                commands={commands}
                 comments={comments}
                 documentId={documentId}
+                mentions={mentions}
                 onDocumentChange={onDocumentChange}
                 onError={onError}
                 onImageAnnotationsChange={setImageAnnotations}
@@ -668,6 +700,7 @@ function CollaborativeEditorInstance(
                 user={user}
               />
             </LexicalExtensionComposer>
+            </MentionsProvider>
           </HostAnchorProvider>
         </AssetsProvider>
       </ImageAnnotationsProvider>

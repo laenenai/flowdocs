@@ -12,6 +12,7 @@ import {
 } from 'lexical';
 import {ImageNode} from './assets/ImageNode';
 import {HostAnchorNode} from './anchors/HostAnchorNode';
+import {MentionNode} from './mentions/MentionNode';
 import {
   $isIdentifiedBlock,
   SectionNodeExtension,
@@ -88,6 +89,12 @@ export const HostAnchorExtension = defineExtension({
   nodes: () => [HostAnchorNode],
 });
 
+/** Registers the inline mention node even when the host has no directory. */
+export const MentionExtension = defineExtension({
+  name: 'flowdoc/Mention',
+  nodes: () => [MentionNode],
+});
+
 /**
  * The single root extension used by the public component. MarkState and
  * BlockId are registered for future comment / block-gutter integrations even
@@ -108,6 +115,7 @@ export const collaborativeEditorExtension = defineExtension({
     }),
     ImageExtension,
     HostAnchorExtension,
+    MentionExtension,
     SectionNodeExtension,
   ],
   name: 'flowdoc',

@@ -36,6 +36,27 @@ export type {
   BlockStatusChipProps,
   BlockStatusNote,
 } from './sections/BlockStatusChip';
+export {
+  $createMentionNode,
+  $isMentionNode,
+  MAX_MENTION_ID_LENGTH,
+  MAX_MENTION_LABEL_LENGTH,
+  MENTION_NODE_VERSION,
+  MENTION_TYPE,
+  MentionNode,
+  normalizeMentionPayload,
+} from './mentions/MentionNode';
+export type {SerializedMentionNode} from './mentions/MentionNode';
+export type {
+  MentionCandidate,
+  MentionPayload,
+  MentionsConfig,
+} from './mentions/types';
+export type {
+  CommandContext,
+  CommandsConfig,
+  HostCommand,
+} from './commands/types';
 export {InfoPopover} from './sections/InfoPopover';
 export type {InfoPopoverProps} from './sections/InfoPopover';
 export {
