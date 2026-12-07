@@ -13,10 +13,26 @@ vi.mock('./move.js', () => ({
   moveNode: vi.fn(),
 }));
 
+vi.mock('./history.js', () => ({
+  listTreeHistory: vi.fn(),
+  loadTreeVersionDetail: vi.fn(),
+}));
+
+vi.mock('./restore.js', () => ({
+  restoreTreeVersion: vi.fn(),
+}));
+
 import {requireDocumentAccess} from '../auth.js';
 import {HttpError} from '../types.js';
 import {MemoryTreeEventBus} from './event-bus.js';
+import {
+  listTreeHistory,
+  loadTreeVersionDetail,
+  type TreeHistoryPage,
+  type TreeVersionDetail,
+} from './history.js';
 import {moveNode} from './move.js';
+import {restoreTreeVersion} from './restore.js';
 import {mountTreeRoutes} from './routes.js';
 import {loadFilteredTree} from './tree-db.js';
 import type {TreeSnapshot} from './types.js';
@@ -94,6 +110,9 @@ beforeEach(() => {
   vi.mocked(requireDocumentAccess).mockReset();
   vi.mocked(loadFilteredTree).mockReset();
   vi.mocked(moveNode).mockReset();
+  vi.mocked(listTreeHistory).mockReset();
+  vi.mocked(loadTreeVersionDetail).mockReset();
+  vi.mocked(restoreTreeVersion).mockReset();
   vi.mocked(requireDocumentAccess).mockResolvedValue({
     role: 'owner',
     actor: {id: 'actor-1', name: 'Owner'},
@@ -264,5 +283,303 @@ describe('tree routes', () => {
 
     expect(response.status).toBe(422);
     expect(vi.mocked(moveNode)).not.toHaveBeenCalled();
+  });
+});
+
+describe('tree history routes', () => {
+  it('lists history for the owner and forwards paging parameters', async () => {
+    const page: TreeHistoryPage = {
+      versions: [
+        {
+          treeVersion: 3,
+          source: 'mutation',
+          actor: {id: 'actor-1', name: 'Owner'},
+          createdAt: '2026-12-08T00:00:00.000Z',
+          summary: 'Moved “Appendix”',
+          eventType: 'tree.node.moved',
+          nodeId: CHILD_ID,
+        },
+      ],
+      nextBeforeVersion: 2,
+    };
+    vi.mocked(listTreeHistory).mockResolvedValue(page);
+
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/tree/history?limit=25&beforeVersion=30`,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(page);
+    expect(vi.mocked(requireDocumentAccess)).toHaveBeenCalledWith(
+      expect.anything(),
+      DOCUMENT_ID,
+      'owner',
+    );
+    expect(vi.mocked(listTreeHistory)).toHaveBeenCalledWith({
+      documentId: DOCUMENT_ID,
+      limit: 25,
+      beforeVersion: 30,
+    });
+  });
+
+  it('defaults the history limit to 50 without a beforeVersion', async () => {
+    vi.mocked(listTreeHistory).mockResolvedValue({
+      versions: [],
+      nextBeforeVersion: null,
+    });
+
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/tree/history`,
+    );
+
+    expect(response.status).toBe(200);
+    expect(vi.mocked(listTreeHistory)).toHaveBeenCalledWith({
+      documentId: DOCUMENT_ID,
+      limit: 50,
+      beforeVersion: undefined,
+    });
+  });
+
+  it.each([
+    'limit=abc',
+    'limit=1.5',
+    'limit=0',
+    'limit=101',
+    'limit=-3',
+    'beforeVersion=abc',
+    'beforeVersion=1.5',
+    'beforeVersion=0',
+  ])('rejects invalid history paging: %s', async (query) => {
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/tree/history?${query}`,
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({code: 'InvalidRequest'});
+    expect(vi.mocked(listTreeHistory)).not.toHaveBeenCalled();
+  });
+
+  it('surfaces an authorization rejection as 403', async () => {
+    vi.mocked(requireDocumentAccess).mockRejectedValueOnce(
+      new HttpError(403, 'Insufficient permissions'),
+    );
+
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/tree/history`,
+    );
+
+    expect(response.status).toBe(403);
+    expect(vi.mocked(listTreeHistory)).not.toHaveBeenCalled();
+  });
+
+  it('returns one recorded version for the owner', async () => {
+    const detail: TreeVersionDetail = {
+      treeVersion: 12,
+      source: 'mutation',
+      actor: {id: 'actor-1', name: 'Owner'},
+      createdAt: '2026-12-08T00:00:00.000Z',
+      snapshot: {
+        schema: 1,
+        rootId: ROOT_ID,
+        nodes: [
+          {
+            id: ROOT_ID,
+            parentId: null,
+            position: 0,
+            kind: 'section',
+            label: 'Agreement',
+            contentDocumentId: 'content-root',
+            acl: {},
+          },
+        ],
+      },
+      diff: {added: [], removed: [], moved: [], renamed: []},
+    };
+    vi.mocked(loadTreeVersionDetail).mockResolvedValue(detail);
+
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/tree/versions/12`,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(detail);
+    expect(vi.mocked(requireDocumentAccess)).toHaveBeenCalledWith(
+      expect.anything(),
+      DOCUMENT_ID,
+      'owner',
+    );
+    expect(vi.mocked(loadTreeVersionDetail)).toHaveBeenCalledWith({
+      documentId: DOCUMENT_ID,
+      version: 12,
+    });
+  });
+
+  it('returns 404 TreeVersionNotFound when the version is not recorded', async () => {
+    vi.mocked(loadTreeVersionDetail).mockResolvedValue(null);
+
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/tree/versions/12`,
+    );
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({
+      code: 'TreeVersionNotFound',
+    });
+    expect(vi.mocked(requireDocumentAccess)).toHaveBeenCalledWith(
+      expect.anything(),
+      DOCUMENT_ID,
+      'owner',
+    );
+  });
+
+  it.each(['abc', '1.5', '0', '-3'])(
+    'rejects an invalid version path before loading: %s',
+    async (version) => {
+      const response = await request(
+        `/api/documents/${DOCUMENT_ID}/tree/versions/${version}`,
+      );
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({code: 'InvalidRequest'});
+      expect(vi.mocked(loadTreeVersionDetail)).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('tree restore route', () => {
+  it('restores a version with If-Match and forwards the parsed base version', async () => {
+    vi.mocked(restoreTreeVersion).mockResolvedValue({
+      treeVersion: 44,
+      restoredFrom: 7,
+      noop: false,
+    });
+
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/tree/restore`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': '"tree-43"',
+        },
+        body: JSON.stringify({version: 7}),
+      },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      treeVersion: 44,
+      restoredFrom: 7,
+      noop: false,
+    });
+    expect(vi.mocked(requireDocumentAccess)).toHaveBeenCalledWith(
+      expect.anything(),
+      DOCUMENT_ID,
+      'owner',
+    );
+    expect(vi.mocked(restoreTreeVersion)).toHaveBeenCalledWith({
+      documentId: DOCUMENT_ID,
+      version: 7,
+      baseVersion: 43,
+      actor: {id: 'actor-1', name: 'Owner'},
+      claims: {role: 'owner'},
+      bus,
+    });
+  });
+
+  it('requires an If-Match tree version before restoring', async () => {
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/tree/restore`,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({version: 7}),
+      },
+    );
+
+    expect(response.status).toBe(428);
+    expect(await response.json()).toMatchObject({
+      code: 'TreeVersionRequired',
+    });
+    expect(vi.mocked(restoreTreeVersion)).not.toHaveBeenCalled();
+  });
+
+  it('rejects a malformed If-Match with 428', async () => {
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/tree/restore`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': '"v43"',
+        },
+        body: JSON.stringify({version: 7}),
+      },
+    );
+
+    expect(response.status).toBe(428);
+    expect(await response.json()).toMatchObject({
+      code: 'TreeVersionRequired',
+    });
+    expect(vi.mocked(restoreTreeVersion)).not.toHaveBeenCalled();
+  });
+
+  it.each([['7'], [1.5], [0], [-1], ['abc']])(
+    'rejects an invalid restore target version: %s',
+    async (version) => {
+      const response = await request(
+        `/api/documents/${DOCUMENT_ID}/tree/restore`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'If-Match': '"tree-43"',
+          },
+          body: JSON.stringify({version}),
+        },
+      );
+
+      expect(response.status).toBe(422);
+      expect(await response.json()).toMatchObject({code: 'InvalidRequest'});
+      expect(vi.mocked(restoreTreeVersion)).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects a missing restore target version with 422', async () => {
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/tree/restore`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': '"tree-43"',
+        },
+        body: JSON.stringify({}),
+      },
+    );
+
+    expect(response.status).toBe(422);
+    expect(vi.mocked(restoreTreeVersion)).not.toHaveBeenCalled();
+  });
+
+  it('surfaces an authorization rejection as 403', async () => {
+    vi.mocked(requireDocumentAccess).mockRejectedValueOnce(
+      new HttpError(403, 'Insufficient permissions'),
+    );
+
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/tree/restore`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': '"tree-43"',
+        },
+        body: JSON.stringify({version: 7}),
+      },
+    );
+
+    expect(response.status).toBe(403);
+    expect(vi.mocked(restoreTreeVersion)).not.toHaveBeenCalled();
   });
 });

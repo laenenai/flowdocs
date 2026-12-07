@@ -1156,4 +1156,29 @@ describe('real HTTP auth boundaries', () => {
     expect(owner.status).toBe(200);
     expect((await owner.json()).title).toBe('Owned');
   });
+
+  it('returns the caller role from the access endpoint', async () => {
+    const viewer = await request(`/api/documents/${DOCUMENT_ID}/access`, {
+      headers: bearer(await token('viewer')),
+    });
+    expect(viewer.status).toBe(200);
+    expect(await viewer.json()).toEqual({role: 'viewer'});
+
+    const editor = await request(`/api/documents/${DOCUMENT_ID}/access`, {
+      headers: bearer(await token('editor')),
+    });
+    expect(editor.status).toBe(200);
+    expect(await editor.json()).toEqual({role: 'editor'});
+
+    const owner = await request(`/api/documents/${DOCUMENT_ID}/access`, {
+      headers: bearer(await token('owner')),
+    });
+    expect(owner.status).toBe(200);
+    expect(await owner.json()).toEqual({role: 'owner'});
+
+    const unauthenticated = await request(
+      `/api/documents/${DOCUMENT_ID}/access`,
+    );
+    expect(unauthenticated.status).toBe(401);
+  });
 });

@@ -1,6 +1,6 @@
 import type {AccessClaims} from '../auth-types.js';
 import type {TreeEventBus, TreeNotification} from './event-bus.js';
-import {projectTreeEvent} from './events.js';
+import {projectTreeEvent, treeChanged} from './events.js';
 import type {
   TreeClaims,
   TreeEvent,
@@ -231,7 +231,15 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
         documentId: row.documentId,
         claims: subscriber.claims,
       });
-      const projected = projectTreeEvent(row.event, snapshot);
+      let projected = projectTreeEvent(row.event, snapshot);
+      // A restore names the recorded version it rebuilt from — history is
+      // owner-only, so a non-owner gets only the generic change signal and
+      // refetches the filtered snapshot. The replacement is a `tree.changed`,
+      // so a replaying non-owner takes the reset path below like any other
+      // invisible structural change.
+      if (projected.type === 'tree.restored' && subscriber.claims.role !== 'owner') {
+        projected = treeChanged(row.treeVersion, row.event.at);
+      }
       const hidden =
         projected.type === 'tree.changed' &&
         row.event.type !== 'tree.changed';

@@ -70,11 +70,12 @@ import {
 import {mountApiDocs} from './docs.js';
 import {env} from './env.js';
 import {mountFlowdocRoutes} from './flowdoc-routes.js';
+import {assertDocumentDeleteAllowed} from './tree/delete-policy.js';
 import {MemoryTreeEventBus, type TreeEventBus} from './tree/event-bus.js';
 import {mountTreeEventStream} from './tree/event-stream.js';
 import type {TreeEventHub} from './tree/event-hub.js';
 import {mountTreeRoutes} from './tree/routes.js';
-import {isTreeContentDocument} from './tree/tree-db.js';
+import {isTreeContainer, isTreeContentDocument} from './tree/tree-db.js';
 import {getVersion, listVersions} from './history-db.js';
 import type {HistoryRecorder} from './history.js';
 import type {InstanceState} from './instance.js';
@@ -1041,6 +1042,18 @@ export function createApi(
     }),
   );
 
+  // The role the caller's token grants on this document. The web page uses
+  // it to decide whether to offer the history and restore surfaces, which
+  // are owner-only.
+  app.get(
+    '/api/documents/:id/access',
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      const claims = await requireDocumentAccess(req, id, 'read');
+      res.json({role: claims.role});
+    }),
+  );
+
   app.patch(
     '/api/documents/:id',
     asyncRoute(async (req, res) => {
@@ -1063,13 +1076,10 @@ export function createApi(
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       await requireDocumentAccess(req, id, 'owner');
-      if (await isTreeContentDocument(id)) {
-        throw new HttpError(
-          409,
-          'This document is section content in a document tree; delete the section first',
-          'TreeContentInUse',
-        );
-      }
+      await assertDocumentDeleteAllowed(id, {
+        isTreeContainer,
+        isTreeContentDocument,
+      });
       hocuspocus.closeConnections(id);
       const deleted = await deleteDocumentRecord(id);
       if (!deleted) {
