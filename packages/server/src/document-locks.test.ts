@@ -10,6 +10,12 @@ type FakePoolOptions = {
   releases?: string[];
   locked?: (attempt: number) => boolean;
   clients?: PoolClient[];
+  /** Makes pg_advisory_unlock fail (throw) — an uncertain session. */
+  failUnlock?: () => boolean;
+  /** Makes pg_advisory_unlock report the lock was not held. */
+  unlockReportsHeld?: () => boolean;
+  /** Makes ROLLBACK fail — an uncertain transaction state. */
+  failRollback?: () => boolean;
 };
 
 function result(rows: unknown[] = []): QueryResult {
@@ -17,11 +23,14 @@ function result(rows: unknown[] = []): QueryResult {
 }
 
 function fakePool({
-  calls,
+  calls = [],
   parameters = [],
   releases = [],
   locked = () => true,
   clients,
+  failUnlock = () => false,
+  unlockReportsHeld = () => true,
+  failRollback = () => false,
 }: FakePoolOptions): Pick<Pool, 'connect' | 'query'> {
   let attempts = 0;
   const client = {
@@ -34,10 +43,22 @@ function fakePool({
         attempts += 1;
         return result([{locked: locked(attempts)}]);
       }
+      if (sql.includes('pg_advisory_unlock')) {
+        if (failUnlock()) {
+          throw new Error('unlock connection died');
+        }
+        return result([{pg_advisory_unlock: unlockReportsHeld()}]);
+      }
+      if (sql === 'ROLLBACK') {
+        if (failRollback()) {
+          throw new Error('rollback connection died');
+        }
+        return result();
+      }
       return result();
     },
-    release: () => {
-      releases.push('release');
+    release: (error?: unknown) => {
+      releases.push(error === undefined ? 'release' : 'release-error');
     },
   };
   return {
@@ -185,5 +206,73 @@ describe('document locks', () => {
     expect(text).toMatch(
       /flowdoc_document_store_lock_wait_seconds_count\{[^}]*\} [1-9]/,
     );
+  });
+
+  it('destroys the client when the agent unlock fails, keeping the callback value', async () => {
+    const calls: string[] = [];
+    const releases: string[] = [];
+    const locks = createDocumentLocks(
+      fakePool({calls, releases, failUnlock: () => true}),
+    );
+    // The write finished; only the unlock died. The caller still sees the
+    // result, and the poisoned session never returns to the pool.
+    await expect(
+      locks.withAgentLock('doc-1', async () => 'done'),
+    ).resolves.toBe('done');
+    expect(calls.some((sql) => /pg_advisory_unlock/.test(sql))).toBe(true);
+    expect(releases).toEqual(['release-error']);
+  });
+
+  it('destroys the client when the unlock reports the lock was not held', async () => {
+    const releases: string[] = [];
+    const locks = createDocumentLocks(
+      fakePool({releases, unlockReportsHeld: () => false}),
+    );
+    await expect(
+      locks.withAgentLock('doc-1', async () => 'done'),
+    ).resolves.toBe('done');
+    expect(releases).toEqual(['release-error']);
+  });
+
+  it('preserves the callback error when both the callback and the unlock fail', async () => {
+    const releases: string[] = [];
+    const locks = createDocumentLocks(
+      fakePool({releases, failUnlock: () => true}),
+    );
+    await expect(
+      locks.withAgentLock('doc-1', async () => {
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    expect(releases).toEqual(['release-error']);
+  });
+
+  it('destroys the client when the transaction rollback fails, preserving the primary error', async () => {
+    const calls: string[] = [];
+    const releases: string[] = [];
+    const locks = createDocumentLocks(
+      fakePool({calls, releases, failRollback: () => true}),
+    );
+    await expect(
+      locks.withTransaction('doc-1', async () => {
+        throw new Error('write failed');
+      }),
+    ).rejects.toThrow('write failed');
+    expect(calls).toContain('ROLLBACK');
+    expect(calls).not.toContain('COMMIT');
+    expect(releases).toEqual(['release-error']);
+  });
+
+  it('returns the client normally when the rollback succeeds', async () => {
+    const calls: string[] = [];
+    const releases: string[] = [];
+    const locks = createDocumentLocks(fakePool({calls, releases}));
+    await expect(
+      locks.withTransaction('doc-1', async () => {
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    expect(calls).toContain('ROLLBACK');
+    expect(releases).toEqual(['release']);
   });
 });

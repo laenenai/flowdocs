@@ -55,15 +55,37 @@ function delay(milliseconds: number): Promise<void> {
  * (for example the markdown base check) must not check out a second pooled
  * connection, which would deadlock the instance once enough waiting agents
  * hold every client.
+ *
+ * Cleanup failures never leak a poisoned client back into the pool: when a
+ * ROLLBACK or `pg_advisory_unlock` fails — or the unlock reports the lock
+ * was not held — the session's state is uncertain, so the client is released
+ * WITH the error, which makes the pool destroy it (and Postgres releases
+ * any session advisory lock when the connection closes). The primary
+ * callback/commit error always wins over the cleanup failure.
  */
 export function createDocumentLocks(
   pool: Pick<Pool, 'connect' | 'query'>,
 ): DocumentLocks {
+  /**
+   * Releases the client: normally back to the pool, but destroyed when a
+   * cleanup step failed and the session's state is uncertain.
+   */
+  function releaseClient(client: PoolClient, cleanupFailure: unknown): void {
+    if (cleanupFailure === undefined) {
+      client.release();
+    } else {
+      client.release(cleanupFailure);
+    }
+  }
+
   async function withTransaction<T>(
     documentId: string,
     fn: (client: PoolClient) => Promise<T>,
   ): Promise<T> {
     const client = await pool.connect();
+    // Set only when ROLLBACK fails: then the session may still be inside a
+    // transaction (or on a dead connection) and must not be reused.
+    let cleanupFailure: unknown;
     try {
       await client.query('BEGIN');
       // The blocking advisory-lock query is the cross-instance wait:
@@ -78,10 +100,18 @@ export function createDocumentLocks(
       await client.query('COMMIT');
       return result;
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined);
+      // The primary error must win. A failed ROLLBACK is recorded and only
+      // decides HOW the client is released — including the case where BEGIN
+      // itself failed (then the ROLLBACK errors too and the client is
+      // discarded, which is the safe direction for an uncertain session).
+      try {
+        await client.query('ROLLBACK');
+      } catch (failure) {
+        cleanupFailure = failure;
+      }
       throw error;
     } finally {
-      client.release();
+      releaseClient(client, cleanupFailure);
     }
   }
 
@@ -92,19 +122,31 @@ export function createDocumentLocks(
   ): Promise<T> {
     const timeoutMs = options.timeoutMs ?? DEFAULT_AGENT_LOCK_TIMEOUT_MS;
     const client = await pool.connect();
+    // Set only when the unlock fails or reports the lock was not held: the
+    // session then still holds `agent:<id>` and must be destroyed, or every
+    // future agent write on this document would block on a phantom lock.
+    let cleanupFailure: unknown;
     try {
       await acquireAgentLock(client, documentId, timeoutMs);
       try {
         return await fn(client);
       } finally {
-        await client
-          .query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [
-            `agent:${documentId}`,
-          ])
-          .catch(() => undefined);
+        try {
+          const unlocked = await client.query<{pg_advisory_unlock: boolean}>(
+            'SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS pg_advisory_unlock',
+            [`agent:${documentId}`],
+          );
+          if (unlocked.rows[0]?.pg_advisory_unlock !== true) {
+            throw new Error(
+              `pg_advisory_unlock reported the lock agent:${documentId} was not held`,
+            );
+          }
+        } catch (failure) {
+          cleanupFailure = failure;
+        }
       }
     } finally {
-      client.release();
+      releaseClient(client, cleanupFailure);
     }
   }
 
