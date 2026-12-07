@@ -38,6 +38,7 @@
 
 .lce-typeahead-detail {
   color: var(--lce-muted);
+  margin-left: auto;
   font-size: 11.5px;
   overflow: hidden;
   text-overflow: ellipsis;
