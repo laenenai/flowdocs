@@ -80,23 +80,25 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history schema', () => {
       'actor_id', 'actor_name', 'created_at',
     ]);
 
-    await pool.query('BEGIN');
+    const container = randomUUID();
+    const content = randomUUID();
+    const client = await pool.connect();
     try {
-      const container = randomUUID();
-      const content = randomUUID();
-      await pool.query(
+      await client.query('BEGIN');
+      await client.query(
         `INSERT INTO documents (id, bucket, key, title) VALUES
            ($1, 'default', $2, 'Tree'), ($3, 'default', $4, 'Content')`,
         [container, `schema/${container}`, content, `schema/${content}`],
       );
-      await pool.query('INSERT INTO document_trees (document_id) VALUES ($1)', [container]);
+      await client.query('INSERT INTO document_trees (document_id) VALUES ($1)', [container]);
       await expect(
-        pool.query('DELETE FROM documents WHERE id = $1', [container]),
+        client.query('DELETE FROM documents WHERE id = $1', [container]),
       ).rejects.toMatchObject({code: '23503'});
-      expect(await isTreeContainer(container)).toBe(true);
-      expect(await isTreeContainer(content)).toBe(false);
+      expect(await isTreeContainer(container, client)).toBe(true);
+      expect(await isTreeContainer(content, client)).toBe(false);
     } finally {
-      await pool.query('ROLLBACK');
+      await client.query('ROLLBACK');
+      client.release();
     }
   });
 });
