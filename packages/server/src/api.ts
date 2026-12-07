@@ -71,6 +71,8 @@ import {mountApiDocs} from './docs.js';
 import {env} from './env.js';
 import {mountFlowdocRoutes} from './flowdoc-routes.js';
 import {MemoryTreeEventBus, type TreeEventBus} from './tree/event-bus.js';
+import {mountTreeEventStream} from './tree/event-stream.js';
+import type {TreeEventHub} from './tree/event-hub.js';
 import {mountTreeRoutes} from './tree/routes.js';
 import {getVersion, listVersions} from './history-db.js';
 import type {HistoryRecorder} from './history.js';
@@ -556,6 +558,8 @@ export type ApiOptions = {
   readiness?: Readiness;
   instance?: InstanceState;
   treeBus?: TreeEventBus;
+  /** Required to mount the tab-scoped `/api/events` stream. */
+  treeHub?: TreeEventHub;
 };
 
 export function createApi(
@@ -1561,6 +1565,9 @@ export function createApi(
   mountTreeRoutes(app, {
     bus: options.treeBus ?? new MemoryTreeEventBus(),
   });
+  if (options.treeHub !== undefined) {
+    mountTreeEventStream(app, {hub: options.treeHub});
+  }
 
   app.use(
     (

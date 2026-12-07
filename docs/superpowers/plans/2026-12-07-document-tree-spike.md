@@ -224,22 +224,22 @@ Vitest, React 19, existing dev auth.
 - The hub consumes `TreeEventBus.subscribe`; `PostgresTreeEventBus` is wired in
   `index.ts` and stopped during shutdown.
 
-- [ ] Write failing hub tests:
+- [x] Write failing hub tests:
   - replay from an `event_seq` returns only later events for the subscribed
     documents;
   - an event for an unsubscribed document is not sent;
   - a hidden event is delivered as `tree.changed`;
   - a cursor older than retention triggers `tree.reset`;
   - a subscribe/replay/live race does not drop an event.
-- [ ] Write failing stream tests with a fake response:
+- [x] Write failing stream tests with a fake response:
   - multiple documents share one stream;
   - `Last-Event-ID` is the global `event_seq`;
   - heartbeat is emitted;
   - no hidden ID/title/position appears.
-- [ ] Implement the hub and the `/api/events` route.
-- [ ] Wire the `PostgresTreeEventBus` in `index.ts` and stop it during
+- [x] Implement the hub and the `/api/events` route.
+- [x] Wire the `PostgresTreeEventBus` in `index.ts` and stop it during
   shutdown.
-- [ ] Run tests and commit.
+- [x] Run tests and commit.
 
 ### Task 5: Multi-instance SSE proof
 

@@ -6,6 +6,8 @@ import {
   type NodeAcl,
   type TreeCapability,
   type TreeClaims,
+  type TreeEvent,
+  type TreeEventRow,
   type TreeNodeRow,
   type TreeSnapshot,
 } from './types.js';
@@ -108,6 +110,71 @@ export async function loadFilteredTree(input: {
     rows,
     claims: input.claims,
   });
+}
+
+type EventRow = {
+  event_seq: string | number;
+  document_id: string;
+  tree_version: string | number;
+  payload: TreeEvent;
+};
+
+/**
+ * Reads durable events after a global cursor for a set of documents. The limit
+ * is a page, never an unbounded read: a subscriber flushes again while a full
+ * page still leaves rows behind.
+ */
+export async function loadTreeEvents(
+  input: {documentIds: string[]; afterEventSeq: number; limit: number},
+  db: Db = pool,
+): Promise<TreeEventRow[]> {
+  const result = await db.query<EventRow>(
+    `SELECT event_seq, document_id, tree_version, payload
+       FROM document_tree_events
+      WHERE document_id = ANY($1::text[])
+        AND event_seq > $2
+      ORDER BY event_seq ASC
+      LIMIT $3`,
+    [input.documentIds, input.afterEventSeq, input.limit],
+  );
+  return result.rows.map((row) => ({
+    eventSeq: Number(row.event_seq),
+    documentId: row.document_id,
+    treeVersion: Number(row.tree_version),
+    event: row.payload,
+  }));
+}
+
+/** The newest global cursor for the requested documents, or 0. */
+export async function loadTreeEventHead(
+  documentIds: string[],
+  db: Db = pool,
+): Promise<number> {
+  const result = await db.query<{head: string | number}>(
+    `SELECT COALESCE(MAX(event_seq), 0)::text AS head
+       FROM document_tree_events
+      WHERE document_id = ANY($1::text[])`,
+    [documentIds],
+  );
+  return Number(result.rows[0]?.head ?? 0);
+}
+
+/**
+ * The oldest event still retained for the requested documents, or 0 when the
+ * set has no events. A subscriber whose cursor is older than this floor may
+ * have missed deleted rows and must receive a fresh filtered snapshot.
+ */
+export async function loadTreeEventFloor(
+  documentIds: string[],
+  db: Db = pool,
+): Promise<number> {
+  const result = await db.query<{floor: string | number}>(
+    `SELECT COALESCE(MIN(event_seq), 0)::text AS floor
+       FROM document_tree_events
+      WHERE document_id = ANY($1::text[])`,
+    [documentIds],
+  );
+  return Number(result.rows[0]?.floor ?? 0);
 }
 
 export type CreateTreeInput = {

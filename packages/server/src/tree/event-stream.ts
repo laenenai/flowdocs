@@ -1,0 +1,232 @@
+import type {Request, RequestHandler, Response} from 'express';
+import type express from 'express';
+
+import {
+  requireDocumentAccess,
+  type AccessClaims,
+} from '../auth.js';
+import {HttpError} from '../types.js';
+import type {
+  TreeEventHub,
+  TreeEventStreamMessage,
+} from './event-hub.js';
+import type {TreeClaims} from './types.js';
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const MAX_DOCUMENTS = 50;
+const DEFAULT_HEARTBEAT_MS = 15_000;
+
+function asyncRoute(
+  handler: (req: Request, res: Response) => Promise<void>,
+): RequestHandler {
+  return (req, res, next) => {
+    void handler(req, res).catch(next);
+  };
+}
+
+function headerValue(value: string | string[] | undefined): string | null {
+  if (Array.isArray(value)) {
+    return value[0] ?? null;
+  }
+  return value ?? null;
+}
+
+function requireUuid(value: string): string {
+  if (!UUID_RE.test(value)) {
+    throw new HttpError(400, 'Invalid document id', 'InvalidRequest');
+  }
+  return value;
+}
+
+function parseDocuments(req: Request): string[] {
+  const raw = req.query.documents;
+  const value = Array.isArray(raw) ? raw.join(',') : raw;
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new HttpError(
+      400,
+      'documents must list at least one document id',
+      'InvalidRequest',
+    );
+  }
+  const ids = [
+    ...new Set(
+      value
+        .split(',')
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0),
+    ),
+  ];
+  if (ids.length === 0) {
+    throw new HttpError(
+      400,
+      'documents must list at least one document id',
+      'InvalidRequest',
+    );
+  }
+  if (ids.length > MAX_DOCUMENTS) {
+    throw new HttpError(
+      400,
+      `A stream may follow at most ${MAX_DOCUMENTS} documents`,
+      'InvalidRequest',
+    );
+  }
+  return ids.map(requireUuid);
+}
+
+function parseCursor(req: Request): number | null {
+  const header = headerValue(req.headers['last-event-id']);
+  const query = req.query.afterEventSeq;
+  const queryValue = Array.isArray(query) ? query[0] : query;
+  const selected =
+    header !== null && header.trim() !== ''
+      ? header
+      : typeof queryValue === 'string'
+        ? queryValue
+        : null;
+  if (selected === null || selected.trim() === '') {
+    return null;
+  }
+  const raw = selected.trim();
+  if (!/^\d+$/.test(raw)) {
+    throw new HttpError(
+      400,
+      'Last-Event-ID must be a non-negative integer',
+      'InvalidRequest',
+    );
+  }
+  const cursor = Number(raw);
+  if (!Number.isSafeInteger(cursor)) {
+    throw new HttpError(
+      400,
+      'Last-Event-ID must be a non-negative integer',
+      'InvalidRequest',
+    );
+  }
+  return cursor;
+}
+
+function toTreeClaims(claims: AccessClaims): TreeClaims {
+  return {role: claims.role};
+}
+
+function formatMessage(message: TreeEventStreamMessage): string {
+  if (message.type === 'reset') {
+    return [
+      'event: tree.reset',
+      `id: ${message.eventSeq}`,
+      `data: ${JSON.stringify({
+        documentId: message.documentId,
+        treeVersion: message.treeVersion,
+        snapshot: message.snapshot,
+      })}`,
+      '',
+      '',
+    ].join('\n');
+  }
+
+  return [
+    `id: ${message.eventSeq}`,
+    `data: ${JSON.stringify({
+      documentId: message.documentId,
+      treeVersion: message.treeVersion,
+      event: message.event,
+    })}`,
+    '',
+    '',
+  ].join('\n');
+}
+
+export type TreeEventStreamDeps = {
+  hub: TreeEventHub;
+  heartbeatMs?: number;
+};
+
+/**
+ * `GET /api/events?documents=:id,:id` — one SSE stream per tab.
+ *
+ * Every document is authorized before the stream opens. The stream carries
+ * only filtered events and reset snapshots; the hub reads the durable
+ * `event_seq` log, so the connection is stateless and resumable.
+ */
+export function mountTreeEventStream(
+  app: express.Express,
+  deps: TreeEventStreamDeps,
+): void {
+  const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+
+  app.get(
+    '/api/events',
+    asyncRoute(async (req, res) => {
+      const documents = parseDocuments(req);
+      const cursor = parseCursor(req);
+      const access = await Promise.all(
+        documents.map((documentId) =>
+          requireDocumentAccess(req, documentId, 'read'),
+        ),
+      );
+
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.setHeader('Connection', 'keep-alive');
+      res.setTimeout(0);
+      res.socket?.setNoDelay(true);
+      res.flushHeaders();
+      res.write(': connected\n\n');
+
+      let subscription: {close(): void} | null = null;
+      let heartbeat: ReturnType<typeof setInterval> | null = null;
+
+      const cleanup = (): void => {
+        if (heartbeat !== null) {
+          clearInterval(heartbeat);
+          heartbeat = null;
+        }
+        subscription?.close();
+        subscription = null;
+      };
+      res.on('close', cleanup);
+
+      subscription = await deps.hub.subscribe({
+        documents,
+        claims: toTreeClaims(access[0]!),
+        lastEventSeq: cursor,
+        send(message) {
+          if (res.writableEnded || res.destroyed) {
+            return false;
+          }
+          const accepted = res.write(formatMessage(message));
+          if (!accepted) {
+            // A slow client is disconnected, not buffered without bound. It
+            // resumes from its last event_seq on reconnect.
+            res.end();
+            return false;
+          }
+          return true;
+        },
+      });
+
+      if (res.destroyed) {
+        cleanup();
+        return;
+      }
+
+      // Subscribed and replayed: the stream is now attached to live events.
+      res.write(': ready\n\n');
+      heartbeat = setInterval(() => {
+        if (res.writableEnded || res.destroyed) {
+          cleanup();
+          return;
+        }
+        if (!res.write(': heartbeat\n\n')) {
+          res.end();
+          cleanup();
+        }
+      }, heartbeatMs);
+      heartbeat.unref();
+    }),
+  );
+}

@@ -24,6 +24,13 @@ import {startFlowdocImportJanitor} from './flowdoc/import-service.js';
 import {HistoryRecorder} from './history.js';
 import {createInstanceState} from './instance.js';
 import {PostgresTreeEventBus} from './tree/event-bus.js';
+import {createTreeEventHub} from './tree/event-hub.js';
+import {
+  loadFilteredTree,
+  loadTreeEventFloor,
+  loadTreeEventHead,
+  loadTreeEvents,
+} from './tree/tree-db.js';
 import {
   documentLifecycleListenerUp,
   metrics,
@@ -412,8 +419,20 @@ export async function main(): Promise<void> {
 
   const treeBus = new PostgresTreeEventBus({
     connectionString: env.DATABASE_URL,
+    onReconnect: () => {
+      // A listener reconnect may have missed wake-ups; replay from the
+      // durable event table for every local subscriber.
+      void treeHub.catchUp();
+    },
   });
-  await treeBus.start();
+  const treeHub = createTreeEventHub({
+    bus: treeBus,
+    loadEvents: loadTreeEvents,
+    loadSnapshot: loadFilteredTree,
+    loadHeadEventSeq: loadTreeEventHead,
+    loadRetentionFloor: loadTreeEventFloor,
+  });
+  await treeHub.start();
 
   const readiness = createReadiness({
     instance,
@@ -445,6 +464,7 @@ export async function main(): Promise<void> {
     readiness,
     instance,
     treeBus,
+    treeHub,
   });
   const httpServer: HttpServer = app.listen(env.API_PORT, () => {
     console.log(`API        http://localhost:${env.API_PORT}`);
@@ -478,7 +498,7 @@ export async function main(): Promise<void> {
         void documentEvents
           .stop()
           .catch(() => undefined)
-          .then(() => treeBus.stop().catch(() => undefined))
+          .then(() => treeHub.stop().catch(() => undefined))
           .then(() => {
             reconciliation.stop();
             httpServer.close(callback);

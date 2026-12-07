@@ -77,6 +77,17 @@ export type TreeEvent = {
   at: string;
 };
 
+/**
+ * One durable row from `document_tree_events`, with the global SSE cursor.
+ * `eventSeq` orders the whole stream; `treeVersion` remains per document.
+ */
+export type TreeEventRow = {
+  eventSeq: number;
+  documentId: string;
+  treeVersion: number;
+  event: TreeEvent;
+};
+
 export type TreeVersionConflict = {
   code: 'TreeVersionConflict';
   currentVersion: number;
