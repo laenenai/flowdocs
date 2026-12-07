@@ -1,6 +1,4 @@
 import {
-  $createHeadingNode,
-  $createQuoteNode,
   HeadingNode,
   QuoteNode,
 } from '@lexical/rich-text';
@@ -12,12 +10,9 @@ import {
   REMOVE_LIST_COMMAND,
 } from '@lexical/list';
 import {formatUrl, LinkNode, TOGGLE_LINK_COMMAND} from '@lexical/link';
-import {$setBlocksType} from '@lexical/selection';
-import {INSERT_TABLE_COMMAND} from '@lexical/table';
 import {$getNearestNodeOfType} from '@lexical/utils';
 import {useLexicalComposerContext} from '@lexical/react/LexicalComposerContext';
 import {
-  $createParagraphNode,
   $getSelection,
   $isRangeSelection,
   CAN_REDO_COMMAND,
@@ -34,6 +29,7 @@ import {
 } from 'lexical';
 import {useEffect, useRef, useState, type JSX, type ReactNode} from 'react';
 import {BlockMenu, type BlockMenuKind} from './BlockMenu';
+import {applyBlockKind, insertTableAtSelection} from './commands/blockCommands';
 import {useAssets} from './assets/AssetsContext';
 import {INSERT_IMAGE_COMMAND} from './assets/ImageUploadPlugin';
 import {useHostAnchorConfig} from './anchors/HostAnchorContext';
@@ -118,26 +114,6 @@ function readToolbarState(editorState: EditorState): ToolbarState {
       strikethrough: selection.hasFormat('strikethrough'),
       underline: selection.hasFormat('underline'),
     };
-  });
-}
-
-function applyBlockKind(
-  editor: LexicalEditor,
-  kind: Exclude<BlockKind, ListKind>,
-): void {
-  editor.update(() => {
-    const selection = $getSelection();
-    if (!$isRangeSelection(selection)) {
-      return;
-    }
-
-    if (kind === 'paragraph') {
-      $setBlocksType(selection, () => $createParagraphNode());
-    } else if (kind === 'quote') {
-      $setBlocksType(selection, () => $createQuoteNode());
-    } else {
-      $setBlocksType(selection, () => $createHeadingNode(kind));
-    }
   });
 }
 
@@ -349,27 +325,7 @@ export function Toolbar({
     if (!canMutateNow()) {
       return;
     }
-    editor.update(
-      () => {
-        const selection = $getSelection();
-        if ($isRangeSelection(selection)) {
-          // Inserting a table inside a list item produces an empty bullet
-          // after the table. Put a paragraph after the list and select it
-          // first, then insert the table at block level.
-          const list = $getNearestNodeOfType(selection.anchor.getNode(), ListNode);
-          if (list !== null) {
-            const paragraph = $createParagraphNode();
-            list.insertAfter(paragraph);
-            paragraph.select();
-          }
-        }
-        editor.dispatchCommand(INSERT_TABLE_COMMAND, {
-          columns: '3',
-          rows: '3',
-        });
-      },
-      {discrete: true},
-    );
+    insertTableAtSelection(editor);
   };
 
   return (

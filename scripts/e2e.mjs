@@ -1331,6 +1331,38 @@ await pageA.locator('.lce-side-by-side').waitFor({
 await pageA.locator('.lce-content').waitFor({timeout: 15000});
 console.log('exit side-by-side: ok');
 
+// Commands and mentions run against the sandbox's demo people directory.
+await pageA.goto(BASE);
+await pageA.getByRole('button', {name: 'New document'}).click();
+await pageA.waitForURL(/\/doc\//);
+await pageA.locator('.lce-content').waitFor({state: 'visible'});
+await pageA.locator('.lce-connection--connected').waitFor({timeout: 15000});
+await pageA.locator('.lce-content').click();
+await pageA.keyboard.type('@fin');
+const mentionMenu = pageA.locator('.lce-typeahead');
+await mentionMenu.waitFor({timeout: 15000});
+await pageA.getByRole('option', {name: /Finance Reviewer/}).click();
+await pageA.locator('.lce-mention').waitFor({timeout: 15000});
+if (
+  (await pageA.locator('.lce-mention').first().textContent())?.trim() !==
+  'Finance Reviewer'
+) {
+  throw new Error('Mention did not render the stored label');
+}
+if ((await mentionMenu.count()) !== 0) {
+  throw new Error('Mention menu stayed open after selection');
+}
+console.log('mention: ok');
+
+await pageA.keyboard.press('End');
+await pageA.keyboard.press('Enter');
+await pageA.keyboard.type('/table');
+const commandMenu = pageA.locator('.lce-typeahead');
+await commandMenu.waitFor({timeout: 15000});
+await pageA.getByRole('option', {name: /Table/}).click();
+await pageA.locator('.lce-table').waitFor({timeout: 15000});
+console.log('slash command: ok');
+
 await pageA.screenshot({
   path: 'docs/screenshots/editor-e2e.png',
   fullPage: true,

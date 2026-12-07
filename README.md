@@ -55,6 +55,8 @@ Core choices:
   working Postgres-backed HTTP adapter
 - Writer-first block gutter: `+` and drag on hover, one status chip for
   template instructions and open notes, inline guidance while writing
+- `/` block commands and `@` body mentions, with a host-supplied people
+  directory and host-defined commands
 - Floating selection toolbar and inline comment composer, modeled on the
   Lexical playground
 - Table action bar for adding/removing rows and columns
@@ -318,6 +320,48 @@ Yjs document. Disable it with `showBlockGutter={false}`.
 
 ![Block gutter with an open comment](docs/screenshots/block-gutter-comments.png)
 
+### Commands and mentions
+
+Typing `/` at the start of a line (or after a space) opens the command menu:
+paragraph, headings, quote, lists, table, plus image and inline host anchor when
+those adapters are configured. Hosts can append their own commands:
+
+```tsx
+<CollaborativeEditor
+  commands={{
+    items: [
+      {
+        id: 'date',
+        label: 'Insert date',
+        keywords: ['today'],
+        run: ({insertText}) => insertText(new Date().toLocaleDateString()),
+      },
+    ],
+  }}
+  mentions={{
+    search: (query) => people.filter((person) =>
+      person.label.toLowerCase().includes(query.toLowerCase())),
+  }}
+  // …
+/>
+```
+
+Typing `@` opens the people picker. The document stores only
+`{id, label}`, an inline `mention` node; FlowDoc validates the id and label,
+renders the stored label, and never calls a host backend. The host owns the
+directory, the profile, click behavior (`onOpen` or a custom `render`), and any
+notifications. Without a `mentions` prop, `@` stays plain text and existing
+mentions still render their label.
+
+Mentions live in the document body. Comment bodies stay plain text, so a host
+that wants to notify reviewers from comments does so in its own comment UI.
+Markdown export writes `@label`; importing Markdown yields ordinary text,
+because an opaque identity must not be reconstructed from a label.
+
+Both menus are keyboard-complete (arrows, Enter, Escape) and refuse to change
+a block the caller cannot write. `/` commands share their block logic with the
+toolbar, and both are DOM overlays that never enter the Yjs document.
+
 ### Selection toolbar and tables
 
 Select text to get a floating toolbar with bold, italic, underline,
@@ -523,8 +567,8 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
-- `npm test` — 1268 server tests with a disposable `TEST_DATABASE_URL`
-  (1205 pass / 63 skip without one), 94 React, 104 web, and 37 MCP tests, with
+- `npm test` — 1276 server tests with a disposable `TEST_DATABASE_URL`
+  (1205 pass / 63 skip without one), 133 React, 104 web, and 37 MCP tests, with
   no skipped suites once Postgres is available
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
 - `npm run smoke:flowdoc` — real PNG + host-anchor setup, archive/content
@@ -576,6 +620,9 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
   is client-authoritative and every reader receives the whole document; the
   server enforces lock state on content routes, and unlocks are append-only
   audit events.
+- Mentions are body-only and identity is host-owned. The server stores the
+  opaque id and label but has no people directory, profile service, or
+  notification delivery. Mention search runs in the host app.
 - Markdown is lossy for underline, colors, merged cells, and column widths.
 - Yjs 14 is deliberately deferred until a supported backend and a stable
   document layout exist; the platform stays on Yjs 13.6, `@lexical/yjs`, and

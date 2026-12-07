@@ -1,5 +1,7 @@
 import type {CommentsConfig} from './comments/types';
 import type {AssetsConfig} from './assets/types';
+import type {CommandsConfig} from './commands/types';
+import type {MentionsConfig} from './mentions/types';
 import type {HostAnchorConfig} from './anchors/types';
 import type {
   BlockPolicyMap,
@@ -78,6 +80,16 @@ export type CollaborativeEditorProps = {
    * reorder, and open-comment counts. Defaults to `true`.
    */
   showBlockGutter?: boolean;
+  /**
+   * Optional host people directory for `@` mentions. Without it, typing `@`
+   * stays plain text; stored mentions still render their label.
+   */
+  mentions?: MentionsConfig;
+  /**
+   * Extra `/` commands supplied by the host. Built-in block commands stay
+   * available unless `includeBuiltins` is false.
+   */
+  commands?: CommandsConfig;
   /**
    * Section policy from the requirements projection. When present, the editor
    * refuses edits that touch a section without `write`, renders section chrome
