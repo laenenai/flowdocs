@@ -57,8 +57,11 @@ Core choices:
   template instructions and open notes, inline guidance while writing
 - Markdown shortcuts (`# `, `- `, `1. `, `> `), typed auto-linking, and an
   inline link editor instead of a browser prompt
-- Table size picker, header row/column toggles, merge/unmerge, and delete
-  table in the table action bar
+- Table size picker with a bounded custom size, hover row/column insert,
+  column resizing, header toggles, merge/unmerge, freeze panes, row striping,
+  cell fill/alignment, and delete table
+- Opt-in developer debug panel: tree JSON, selection, Yjs/provider health,
+  and key-to-update latency (`debug` prop; sandbox `?debug=1`)
 - `/` block commands and `@` body mentions, with a host-supplied people
   directory and host-defined commands
 - Floating selection toolbar and inline comment composer, modeled on the
@@ -324,6 +327,16 @@ Yjs document. Disable it with `showBlockGutter={false}`.
 
 ![Block gutter with an open comment](docs/screenshots/block-gutter-comments.png)
 
+### Debug panel
+
+Hosts can pass `debug` to show a developer panel. The sandbox enables it with
+`?debug=1`. The panel has four tabs: **overview** (status, sections, blocks,
+locks, comments, awareness, Yjs state size, unsynced changes), **state** (the
+editor JSON with copy), **selection** (anchor/focus keys, block id, section),
+and **perf** (update count, dirty nodes, last key-to-update latency). It is
+off by default, never contains access tokens or decrypted asset bytes, and is
+not rendered for production readers.
+
 ### Commands and mentions
 
 Typing `/` at the start of a line (or after a space) opens the command menu:
@@ -380,10 +393,17 @@ Auto-linking only touches the text being typed, so opening an existing
 document never rewrites its links.
 
 Click inside a table to reveal a floating action bar for adding a row below,
-adding a column to the right, deleting the active row or column, toggling
-header rows and columns, merging/unmerging cells, and deleting the table.
-The `/` menu and the block menu ask for the table size (1–6 rows by 1–6
-columns); the toolbar’s table button inserts a 3×3 table in one click.
+adding a column to the right, and deleting the active row or column. The
+**Options** menu toggles header rows and columns, merges/unmerges cells,
+freezes the first row or column, toggles row striping, sets cell alignment
+and fill, and deletes the table. Hover a cell for a `+` beside the row and
+above the column to insert there; drag a cell’s right edge to resize its
+column (widths are stored in `colWidths` and survive collaboration/export).
+
+The `/` menu and the block menu ask for the table size: a 1–6 × 1–6 quick
+grid plus bounded custom inputs (up to 50 rows × 12 columns). The toolbar’s
+table button inserts a 3×3 table in one click. Nested tables are not
+supported.
 
 ### History and who changed what
 
@@ -582,7 +602,7 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
 - `npm test` — 1278 server tests with a disposable `TEST_DATABASE_URL`
-  (1205 pass / 63 skip without one), 147 React, 104 web, and 37 MCP tests, with
+  (1205 pass / 63 skip without one), 153 React, 104 web, and 37 MCP tests, with
   no skipped suites once Postgres is available
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
 - `npm run smoke:flowdoc` — real PNG + host-anchor setup, archive/content

@@ -11,13 +11,18 @@ import './table-size-picker.css';
 
 const VIEWPORT_MARGIN = 12;
 const DEFAULT_MAX = 6;
+const DEFAULT_MAX_ROWS = 50;
+const DEFAULT_MAX_COLUMNS = 12;
 
 export type TableSizePickerProps = {
   anchor: {left: number; top: number};
   onSelect: (rows: number, columns: number) => void;
   onClose: () => void;
-  /** Largest rows/columns offered. Defaults to 6. */
+  /** Largest rows/columns offered by the quick grid. Defaults to 6. */
   max?: number;
+  /** Bounds for the custom size inputs. */
+  maxRows?: number;
+  maxColumns?: number;
 };
 
 /**
@@ -30,8 +35,12 @@ export function TableSizePicker({
   onSelect,
   onClose,
   max = DEFAULT_MAX,
+  maxRows = DEFAULT_MAX_ROWS,
+  maxColumns = DEFAULT_MAX_COLUMNS,
 }: TableSizePickerProps): JSX.Element {
   const [size, setSize] = useState({columns: 3, rows: 3});
+  const [customRows, setCustomRows] = useState('3');
+  const [customColumns, setCustomColumns] = useState('3');
   const [position, setPosition] = useState({left: anchor.left, top: anchor.top});
   const cardRef = useRef<HTMLDivElement>(null);
   const cells = Array.from({length: max}, (_, row) =>
@@ -71,7 +80,30 @@ export function TableSizePicker({
 
   const clamp = (value: number) => Math.min(max, Math.max(1, value));
 
+  const customSize = () => {
+    const rows = Number.parseInt(customRows, 10);
+    const columns = Number.parseInt(customColumns, 10);
+    if (
+      !Number.isFinite(rows) ||
+      !Number.isFinite(columns) ||
+      rows < 1 ||
+      columns < 1 ||
+      rows > maxRows ||
+      columns > maxColumns
+    ) {
+      return null;
+    }
+    return {columns, rows};
+  };
+
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (
+      event.target instanceof HTMLInputElement &&
+      event.key !== 'Enter' &&
+      event.key !== 'Escape'
+    ) {
+      return;
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
       onClose();
@@ -137,6 +169,44 @@ export function TableSizePicker({
             })}
           </div>
         ))}
+      </div>
+      <div className="lce-table-size-custom">
+        <label>
+          Rows
+          <input
+            aria-label="Rows"
+            max={maxRows}
+            min={1}
+            onChange={(event) => setCustomRows(event.target.value)}
+            type="number"
+            value={customRows}
+          />
+        </label>
+        <span aria-hidden="true">×</span>
+        <label>
+          Cols
+          <input
+            aria-label="Columns"
+            max={maxColumns}
+            min={1}
+            onChange={(event) => setCustomColumns(event.target.value)}
+            type="number"
+            value={customColumns}
+          />
+        </label>
+        <button
+          className="lce-table-size-insert"
+          disabled={customSize() === null}
+          onClick={() => {
+            const next = customSize();
+            if (next !== null) {
+              onSelect(next.rows, next.columns);
+            }
+          }}
+          type="button"
+        >
+          Insert
+        </button>
       </div>
       <div className="lce-table-size-hint">Enter to insert · Esc to cancel</div>
     </div>

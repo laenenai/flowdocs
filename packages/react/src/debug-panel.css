@@ -1,0 +1,139 @@
+.lce-debug {
+  background: #0f172a;
+  border-left: 1px solid #1e293b;
+  bottom: 0;
+  box-shadow: -8px 0 24px rgb(15 23 42 / 18%);
+  color: #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  max-width: 100vw;
+  position: fixed;
+  right: 0;
+  top: 0;
+  width: 440px;
+  z-index: 90;
+}
+
+.lce-debug-header {
+  align-items: center;
+  border-bottom: 1px solid #1e293b;
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.lce-debug-doc {
+  color: #94a3b8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.lce-debug-close {
+  background: transparent;
+  border: 0;
+  color: #cbd5e1;
+  cursor: pointer;
+  font-size: 20px;
+  line-height: 1;
+  margin-left: auto;
+  padding: 0 4px;
+}
+
+.lce-debug-close:hover {
+  color: #ffffff;
+}
+
+.lce-debug-tabs {
+  background: #111c33;
+  border-bottom: 1px solid #1e293b;
+  display: flex;
+  gap: 2px;
+  padding: 6px 8px;
+}
+
+.lce-debug-tab {
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  color: #94a3b8;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  padding: 4px 8px;
+  text-transform: capitalize;
+}
+
+.lce-debug-tab--active,
+.lce-debug-tab:hover {
+  background: #1e293b;
+  color: #f8fafc;
+}
+
+.lce-debug-body {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 12px;
+}
+
+.lce-debug-grid {
+  display: grid;
+  gap: 6px 12px;
+  grid-template-columns: max-content 1fr;
+  margin: 0;
+}
+
+.lce-debug-grid dt {
+  color: #94a3b8;
+}
+
+.lce-debug-grid dd {
+  color: #f8fafc;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.lce-debug-json {
+  background: #020617;
+  border: 1px solid #1e293b;
+  border-radius: 6px;
+  color: #cbd5e1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  line-height: 1.5;
+  margin: 8px 0 0;
+  overflow: auto;
+  padding: 8px;
+  white-space: pre-wrap;
+}
+
+.lce-debug-action {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 5px;
+  color: #e2e8f0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  padding: 4px 8px;
+}
+
+.lce-debug-action:hover {
+  background: #334155;
+}
+
+.lce-debug-toggle {
+  background: transparent;
+  border: 1px solid var(--lce-border);
+  border-radius: 999px;
+  color: var(--lce-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 9px;
+}
+
+.lce-debug-toggle:hover {
+  border-color: var(--lce-accent);
+  color: var(--lce-accent);
+}

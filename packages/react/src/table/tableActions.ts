@@ -94,6 +94,75 @@ export function $deleteCurrentTable(): boolean {
   return true;
 }
 
+/** Every cell in a table selection, or the caret's cell. */
+export function $selectedTableCells(): TableCellNode[] {
+  const selection = $getSelection();
+  if ($isTableSelection(selection)) {
+    return selection.getNodes().filter($isTableCellNode);
+  }
+  const cell = $currentTableCell();
+  return cell === null ? [] : [cell];
+}
+
+/** Toggle freezing the first row (single header row stays visible). */
+export function $toggleFrozenRow(): boolean {
+  const cell = $currentTableCell();
+  if (cell === null) {
+    return false;
+  }
+  const table = $getTableNodeFromLexicalNodeOrThrow(cell);
+  table.setFrozenRows(table.getFrozenRows() > 0 ? 0 : 1);
+  return true;
+}
+
+/** Toggle freezing the first column. */
+export function $toggleFrozenColumn(): boolean {
+  const cell = $currentTableCell();
+  if (cell === null) {
+    return false;
+  }
+  const table = $getTableNodeFromLexicalNodeOrThrow(cell);
+  table.setFrozenColumns(table.getFrozenColumns() > 0 ? 0 : 1);
+  return true;
+}
+
+/** Toggle zebra striping on the table. */
+export function $toggleRowStriping(): boolean {
+  const cell = $currentTableCell();
+  if (cell === null) {
+    return false;
+  }
+  const table = $getTableNodeFromLexicalNodeOrThrow(cell);
+  table.setRowStriping(!table.getRowStriping());
+  return true;
+}
+
+/** Set the vertical alignment of the selected cells or the caret's cell. */
+export function $setCellVerticalAlign(
+  align: 'top' | 'middle' | 'bottom' | null,
+): boolean {
+  const cells = $selectedTableCells();
+  if (cells.length === 0) {
+    return false;
+  }
+  for (const cell of cells) {
+    cell.setVerticalAlign(align);
+  }
+  return true;
+}
+
+/** Set the background color of the selected cells or the caret's cell. */
+export function $setCellBackground(color: string | null): boolean {
+  const cells = $selectedTableCells();
+  if (cells.length === 0) {
+    return false;
+  }
+  for (const cell of cells) {
+    cell.setBackgroundColor(color);
+  }
+  return true;
+}
+
 /** True when the caret's cell spans more than one grid slot. */
 export function $currentCellIsMerged(): boolean {
   const cell = $currentTableCell();

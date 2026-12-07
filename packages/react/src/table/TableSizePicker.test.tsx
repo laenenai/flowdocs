@@ -44,6 +44,27 @@ describe('TableSizePicker', () => {
     expect(onSelect).toHaveBeenCalledWith(2, 4);
   });
 
+  it('inserts a custom size within bounds', () => {
+    const onSelect = vi.fn();
+    render(picker({onSelect}));
+    fireEvent.change(screen.getByLabelText('Rows'), {target: {value: '12'}});
+    fireEvent.change(screen.getByLabelText('Columns'), {target: {value: '4'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Insert'}));
+    expect(onSelect).toHaveBeenCalledWith(12, 4);
+  });
+
+  it('refuses a custom size above the bound', () => {
+    const onSelect = vi.fn();
+    render(picker({onSelect}));
+    fireEvent.change(screen.getByLabelText('Rows'), {target: {value: '999'}});
+    expect(
+      (screen.getByRole('button', {name: 'Insert'}) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    fireEvent.click(screen.getByRole('button', {name: 'Insert'}));
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it('closes on Escape and outside pointer down', () => {
     const onClose = vi.fn();
     render(picker({onClose}));

@@ -1396,7 +1396,9 @@ await commandMenu.waitFor({timeout: 15000});
 await pageA.getByRole('option', {name: /Table/}).click();
 const tableSize = pageA.getByRole('dialog', {name: 'Table size'});
 await tableSize.waitFor({timeout: 15000});
-await tableSize.getByRole('gridcell', {name: '2 by 3'}).click();
+await tableSize.getByLabel('Rows').fill('2');
+await tableSize.getByLabel('Columns').fill('3');
+await tableSize.getByRole('button', {name: 'Insert'}).click();
 await pageA.locator('.lce-table').waitFor({timeout: 15000});
 if ((await pageA.locator('.lce-content table tr').count()) !== 2) {
   throw new Error('Table size picker did not create two rows');
@@ -1415,7 +1417,11 @@ const writingTableActions = pageA.locator('.lce-table-actions');
 await writingTableActions.waitFor({timeout: 15000});
 const headersBefore = await pageA.locator('.lce-content table th').count();
 await writingTableActions
-  .getByRole('button', {name: 'Toggle header row'})
+  .getByRole('button', {name: 'Table options'})
+  .click();
+await pageA
+  .getByRole('menu', {name: 'Table options'})
+  .getByRole('menuitem', {name: 'Toggle header row'})
   .click();
 await pageA.waitForFunction(
   (before) =>
@@ -1424,6 +1430,40 @@ await pageA.waitForFunction(
   {timeout: 15000},
 );
 console.log('table header toggle: ok');
+
+await writingTableActions
+  .getByRole('button', {name: 'Table options'})
+  .click();
+await pageA
+  .getByRole('menu', {name: 'Table options'})
+  .getByRole('menuitem', {name: 'Freeze first row'})
+  .click();
+await pageA
+  .locator('.lce-content table[data-lexical-frozen-row="true"]')
+  .waitFor({timeout: 15000});
+await writingTableActions
+  .getByRole('button', {name: 'Table options'})
+  .click();
+await pageA
+  .getByRole('menu', {name: 'Table options'})
+  .getByRole('menuitem', {name: 'Toggle row striping'})
+  .click();
+await pageA
+  .locator('.lce-content table[data-lexical-row-striping="true"]')
+  .waitFor({timeout: 15000});
+console.log('table options: ok');
+
+const rowsBeforeHover = await pageA.locator('.lce-content table tr').count();
+await pageA.locator('.lce-content table td').last().hover();
+await pageA
+  .getByRole('button', {name: 'Insert row below'})
+  .click();
+await pageA.waitForFunction(
+  (count) => document.querySelectorAll('.lce-content table tr').length === count + 1,
+  rowsBeforeHover,
+  {timeout: 15000},
+);
+console.log('table hover insert: ok');
 
 await pageA.screenshot({
   path: 'docs/screenshots/editor-e2e.png',

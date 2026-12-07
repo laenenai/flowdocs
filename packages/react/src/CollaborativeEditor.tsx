@@ -16,6 +16,7 @@ import {
 } from 'react';
 import {BlockGutter} from './BlockGutter';
 import {ConnectionBadge} from './ConnectionBadge';
+import {DebugPanel} from './DebugPanel';
 import {FloatingToolbar} from './FloatingToolbar';
 import {AssetsProvider} from './assets/AssetsContext';
 import {
@@ -36,6 +37,8 @@ import {FloatingLinkEditor} from './writing/LinkEditor';
 import {MARKDOWN_TRANSFORMERS} from './writing/markdown';
 import {SectionPolicyPlugin} from './sections/SectionPolicyPlugin';
 import {TableActionBar} from './TableActionBar';
+import {TableHoverInsert} from './table/TableHoverInsert';
+import {TableResizer} from './table/TableResizer';
 import {Toolbar} from './Toolbar';
 import {CommentsPanel} from './comments/CommentsPanel';
 import {
@@ -94,6 +97,7 @@ type EditorWorkspaceProps = Pick<
   | 'collabUrl'
   | 'commands'
   | 'comments'
+  | 'debug'
   | 'documentId'
   | 'mentions'
   | 'onDocumentChange'
@@ -171,6 +175,7 @@ function EditorWorkspace({
   collabUrl,
   commands,
   comments,
+  debug = false,
   documentId,
   mentions,
   onDocumentChange,
@@ -195,6 +200,7 @@ function EditorWorkspace({
     comments?.pollIntervalMs ?? 0,
   );
   const [commentsOpen, setCommentsOpen] = useState(false);
+  const [debugOpen, setDebugOpen] = useState(false);
   const [pendingComment, setPendingComment] = useState<{
     anchor: InlineCommentAnchor | null;
     id: string;
@@ -460,6 +466,16 @@ function EditorWorkspace({
         <div className="lce-topbar">
           <PresenceBar users={presence} />
           <div className="lce-topbar-actions">
+            {debug ? (
+              <button
+                aria-expanded={debugOpen}
+                className="lce-debug-toggle"
+                onClick={() => setDebugOpen((open) => !open)}
+                type="button"
+              >
+                Debug
+              </button>
+            ) : null}
             {comments ? (
               <button
                 className={`lce-comments-toggle${
@@ -539,9 +555,10 @@ function EditorWorkspace({
             />
 
             <TableActionBar />
-
             {readOnly ? null : (
               <>
+                <TableHoverInsert />
+                <TableResizer />
                 <MarkdownShortcutPlugin transformers={MARKDOWN_TRANSFORMERS} />
                 <FloatingLinkEditor />
               </>
@@ -618,6 +635,21 @@ function EditorWorkspace({
             />
           ) : null}
         </div>
+      {debug ? (
+        <DebugPanel
+          blocks={blocks}
+          documentId={documentId}
+          editor={editor}
+          onClose={() => setDebugOpen(false)}
+          open={debugOpen}
+          readOnly={readOnly}
+          sections={sections}
+          session={session}
+          status={status}
+          threads={commentState.threads}
+          user={user}
+        />
+      ) : null}
       </div>
   );
 }
@@ -633,6 +665,7 @@ function CollaborativeEditorInstance(
     collabUrl,
     commands,
     comments,
+    debug,
     documentId,
     mentions,
     onDocumentChange,
@@ -694,6 +727,7 @@ function CollaborativeEditorInstance(
                 collabUrl={collabUrl}
                 commands={commands}
                 comments={comments}
+                debug={debug}
                 documentId={documentId}
                 mentions={mentions}
                 onDocumentChange={onDocumentChange}

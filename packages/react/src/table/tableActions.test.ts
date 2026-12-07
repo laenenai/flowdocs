@@ -21,8 +21,13 @@ import {
   $currentCellIsMerged,
   $deleteCurrentTable,
   $mergeSelectedCells,
+  $setCellBackground,
+  $setCellVerticalAlign,
   $toggleColumnHeader,
+  $toggleFrozenColumn,
+  $toggleFrozenRow,
   $toggleRowHeader,
+  $toggleRowStriping,
   $unmergeSelectedCell,
 } from './tableActions';
 
@@ -122,6 +127,46 @@ describe('table actions', () => {
         expect($currentCellIsMerged()).toBe(true);
         expect($unmergeSelectedCell()).toBe(true);
         expect(rowCells(table, 0)).toHaveLength(2);
+      },
+      {discrete: true},
+    );
+  });
+
+  it('toggles frozen panes and row striping', () => {
+    const instance = editor();
+    const table = makeTable(instance);
+    instance.update(
+      () => {
+        const [cell] = rowCells(table, 0);
+        if (cell === undefined) {
+          throw new Error('cell missing');
+        }
+        selectCell(cell);
+        expect($toggleFrozenRow()).toBe(true);
+        expect(table.getFrozenRows()).toBe(1);
+        expect($toggleFrozenColumn()).toBe(true);
+        expect(table.getFrozenColumns()).toBe(1);
+        expect($toggleRowStriping()).toBe(true);
+        expect(table.getRowStriping()).toBe(true);
+      },
+      {discrete: true},
+    );
+  });
+
+  it('sets vertical alignment and background on the current cell', () => {
+    const instance = editor();
+    const table = makeTable(instance);
+    instance.update(
+      () => {
+        const [cell] = rowCells(table, 0);
+        if (cell === undefined) {
+          throw new Error('cell missing');
+        }
+        selectCell(cell);
+        expect($setCellVerticalAlign('middle')).toBe(true);
+        expect(rowCells(table, 0)[0]?.getVerticalAlign()).toBe('middle');
+        expect($setCellBackground('#fff3bf')).toBe(true);
+        expect(rowCells(table, 0)[0]?.getBackgroundColor()).toBe('#fff3bf');
       },
       {discrete: true},
     );
