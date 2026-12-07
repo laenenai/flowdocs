@@ -47,6 +47,15 @@ vi.mock('./document-store.js', () => ({
   writeStoredState: vi.fn(),
 }));
 
+// `importDocumentMarkdown` reads the document's digest version before it
+// takes the room, and the restore guard reads the documents/document_blocks
+// rows on the lock-held client. Keep both off the default template schema.
+vi.mock('./db-pool.js', () => ({
+  pool: {
+    query: vi.fn(async () => ({rows: [{digest_version: 1}]})),
+  },
+}));
+
 type FakeConnection = {
   document: Y.Doc | null;
   transact: (fn: () => void) => Promise<void>;
@@ -106,6 +115,13 @@ function persistedStateAheadOfRoom(): Uint8Array {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(readStoredState).mockResolvedValue(null);
+  // The restore guard runs on the lock-held client: answer its two reads.
+  vi.mocked(mocks.lockClient.query).mockImplementation(
+    async (sql: string) =>
+      (sql.includes('document_blocks')
+        ? {rows: []}
+        : {rows: [{digest_version: 1}]}) as never,
+  );
 });
 
 describe('agent document writes', () => {

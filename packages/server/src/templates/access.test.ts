@@ -17,7 +17,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../db-pool.js', () => ({
-  pool: {query: mocks.query},
+  pool: {
+    query: mocks.query,
+    connect: vi.fn(async () => ({query: mocks.query, release: vi.fn()})),
+  },
 }));
 
 vi.mock('../auth.js', async (importOriginal) => ({
@@ -190,6 +193,19 @@ function installQueries(): void {
   mocks.query.mockImplementation(
     async (sql: string, params: unknown[] = []) => {
       const text = sql.replace(/\s+/gu, ' ').trim();
+    // withLiveDocument takes the Postgres agent lock around every call.
+    // The live-document base check reads the stored state through the
+    // agent-lock client. These suites have no persisted state.
+    if (text.includes('document_keys')) {
+      return {rowCount: 0, rows: []};
+    }
+    if (text.includes('pg_try_advisory_lock')) {
+      return {rowCount: 1, rows: [{locked: true}]};
+    }
+    if (text.includes('pg_advisory_unlock')) {
+      return {rowCount: 1, rows: [{pg_advisory_unlock: true}]};
+    }
+
       if (text.includes('FROM documents')) {
         return {rowCount: 1, rows: [state.document]};
       }

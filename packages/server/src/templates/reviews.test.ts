@@ -48,6 +48,8 @@ import type {
 const mocks = vi.hoisted(() => ({
   clientQuery: vi.fn(),
   connect: vi.fn(),
+  // The base check's stored-state read (no persisted state in these suites).
+  lockQuery: vi.fn(async () => ({rowCount: 0, rows: []})),
   query: vi.fn(),
   release: vi.fn(),
 }));
@@ -58,6 +60,22 @@ vi.mock('../db-pool.js', () => ({
     query: mocks.query,
   },
 }));
+
+// These suites pin the review SQL/transaction shape. The cross-instance agent
+// lock is exercised in markdown-lock.test.ts and the integration harnesses;
+// here it would only add a second checkout to the transaction-count
+// assertions, so hand the callback the same fake client without a connect.
+vi.mock('../document-locks.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../document-locks.js')>();
+  return {
+    ...actual,
+    withAgentDocumentLock: <T>(
+      _documentId: string,
+      fn: (client: unknown) => Promise<T>,
+    ): Promise<T> => fn({query: mocks.lockQuery, release: mocks.release}),
+  };
+});
 
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
 const AUTHOR: Actor = {color: '#2563eb', id: 'user-author', name: 'Ada'};
@@ -529,6 +547,19 @@ function parseSnapshot(value: unknown): Record<string, unknown> | null {
 function installQueries(): void {
   const query = async (sql: string, params: unknown[] = []) => {
     const text = sql.replace(/\s+/gu, ' ').trim();
+    // withLiveDocument takes the Postgres agent lock around every call.
+    // The live-document base check reads the stored state through the
+    // agent-lock client. These suites have no persisted state.
+    if (text.includes('document_keys')) {
+      return {rowCount: 0, rows: []};
+    }
+    if (text.includes('pg_try_advisory_lock')) {
+      return {rowCount: 1, rows: [{locked: true}]};
+    }
+    if (text.includes('pg_advisory_unlock')) {
+      return {rowCount: 1, rows: [{pg_advisory_unlock: true}]};
+    }
+
 
     if (
       text === 'BEGIN' ||

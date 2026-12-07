@@ -37,7 +37,10 @@ import type {
 const mocks = vi.hoisted(() => ({query: vi.fn()}));
 
 vi.mock('../db-pool.js', () => ({
-  pool: {query: mocks.query},
+  pool: {
+    query: mocks.query,
+    connect: vi.fn(async () => ({query: mocks.query, release: vi.fn()})),
+  },
 }));
 
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
@@ -555,6 +558,18 @@ function comment(
 
 function installQueries(): void {
   mocks.query.mockImplementation(async (sql: string) => {
+    // withLiveDocument takes the Postgres agent lock around every call.
+    // The live-document base check reads the stored state through the
+    // agent-lock client. These suites have no persisted state.
+    if (sql.includes('document_keys')) {
+      return {rowCount: 0, rows: []};
+    }
+    if (sql.includes('pg_try_advisory_lock')) {
+      return {rowCount: 1, rows: [{locked: true}]};
+    }
+    if (sql.includes('pg_advisory_unlock')) {
+      return {rowCount: 1, rows: [{pg_advisory_unlock: true}]};
+    }
     if (sql.startsWith('UPDATE documents')) {
       state.document.acceptance_invalidated_at = new Date(
         Date.UTC(2026, 11, 6, 11, 0, 0),

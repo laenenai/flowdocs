@@ -257,6 +257,19 @@ function blockRow(blockId: string): BlockState {
 function installQueries(): void {
   const query = async (sql: string, params: unknown[] = []) => {
     const text = sql.replace(/\s+/gu, ' ').trim();
+    // withLiveDocument takes the Postgres agent lock around every call.
+    // The live-document base check reads the stored state through the
+    // agent-lock client. These suites have no persisted state.
+    if (text.includes('document_keys')) {
+      return {rowCount: 0, rows: []};
+    }
+    if (text.includes('pg_try_advisory_lock')) {
+      return {rowCount: 1, rows: [{locked: true}]};
+    }
+    if (text.includes('pg_advisory_unlock')) {
+      return {rowCount: 1, rows: [{pg_advisory_unlock: true}]};
+    }
+
 
     if (
       text === 'BEGIN' ||
@@ -467,7 +480,9 @@ describe('setBlockLock', () => {
     });
     expect(blockRow(BLOCK_IDS.standard_clause).locked).toBe(false);
     expect(await lockEvents(BLOCK_IDS.standard_clause)).toHaveLength(1);
-    expect(mocks.connect).toHaveBeenCalledTimes(1);
+    // Two checkouts: the live-section read holds the Postgres agent lock,
+    // and the audit write runs in its own document transaction.
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
     expectDocumentLockOrder();
   });
 

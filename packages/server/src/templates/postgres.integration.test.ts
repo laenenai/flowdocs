@@ -58,6 +58,7 @@ import {createApi} from '../api.js';
 import {signDevToken} from '../auth-dev.js';
 import type {Actor, DocumentRole} from '../auth-types.js';
 import {createBucket, deleteBucket} from '../buckets-db.js';
+import {storeDocumentRevision} from '../document-persistence.js';
 import {getDocumentState, pool, updateDocumentState} from '../db.js';
 import {insertVersion} from '../history-db.js';
 import {HistoryRecorder, summarizeStates} from '../history.js';
@@ -618,7 +619,10 @@ describe.skipIf(!TEST_DATABASE_URL)(
         ],
       });
 
-      const app = createApi(hocuspocus, new HistoryRecorder());
+      const app = createApi(
+        hocuspocus,
+        new HistoryRecorder({storeRevision: storeDocumentRevision}),
+      );
       server = app.listen(0);
       await new Promise<void>((resolve, reject) => {
         server!.once('listening', () => resolve());
