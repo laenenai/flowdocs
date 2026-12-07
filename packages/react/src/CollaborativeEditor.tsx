@@ -730,6 +730,7 @@ function CollaborativeEditorInstance(
     assets,
     blocks,
     collabUrl,
+    collaborationSocket,
     commands,
     comments,
     debug,
@@ -754,6 +755,7 @@ function CollaborativeEditorInstance(
     collabUrl,
     resolveProviderToken(accessToken, user),
     onError,
+    collaborationSocket,
   );
 
   if (session === null) {
