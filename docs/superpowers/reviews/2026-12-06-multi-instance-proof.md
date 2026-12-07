@@ -808,3 +808,33 @@ history before the 1.5 s coalescing window had flushed the recovered edit,
 so the row count alternated between two and three. The harness now waits
 for the flush and asserts uniqueness on the `document_versions.state_sha256`
 fingerprints (the store's actual dedupe key).
+
+## Merge with main — integration verification (2026-12-07)
+
+The feature branch was cut well before main's template, writing-polish,
+section-folding, table, and find/replace work. The integration merged
+`github/main` twice (90 then 8 commits) onto the multi-instance branch at
+`dd89552`, with these resolution decisions:
+
+- `api.ts`: keep main's template-role/service routes plus the branch's
+  expensive-endpoint limiter on FlowDoc transfers.
+- `collab.ts`: keep main's pinned-template pool access plus the branch's
+  transactional revision store and fence gate.
+- `locks.ts`: keep main's in-process chain for template callers; the
+  branch's Postgres agent lock moved into the shared `withLiveDocument`,
+  so markdown *and* template writes are serialized across instances.
+- `markdown.ts`: adopt main's section/template-aware restore and delete
+  paths; read the restore guard on the agent-lock client.
+- Migrations: renumber `0007_multi_instance` -> `0012_multi_instance`
+  (main's template migrations occupy 0007-0011); update the expectations
+  and runbook.
+
+Verified on the merged tree: `npm run typecheck`, `npm test` (1,445
+server + 104 web), `bash deploy/validate.sh`, `npm run test:multi`
+(all checks), `npm run test:load` (500 clients, p95 4 ms / p99 6 ms),
+`test:chaos -- partition` (12/12, markers 1-4), and
+`test:chaos -- postgres-failover` 3/3.
+
+GitLab's `origin/main` is a separate, unrelated history (no merge base),
+so the integration branch was pushed there for review but its `main` was
+not advanced. GitHub `main` is at `dd89552`.
