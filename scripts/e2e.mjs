@@ -755,12 +755,30 @@ await pageA
   .waitFor({state: 'detached', timeout: 15000});
 console.log('active comment highlight: ok');
 
-const gutterComment = pageA.locator('.lce-block-gutter-comment').first();
-await gutterComment.waitFor({timeout: 15000});
-if ((await gutterComment.textContent())?.trim() !== '1') {
-  throw new Error('Block gutter did not show one open comment');
+const gutterStatus = pageA.locator('.lce-block-status-trigger').first();
+await gutterStatus.waitFor({timeout: 15000});
+if ((await gutterStatus.textContent())?.trim() !== '1') {
+  throw new Error('Block status chip did not show one open note');
 }
-console.log('gutter comment count: ok');
+if ((await gutterStatus.getAttribute('aria-label'))?.includes('1 open note') !== true) {
+  throw new Error('Block status chip did not name the open note');
+}
+if ((await pageA.locator('.lce-block-gutter-row--section').count()) !== 0) {
+  throw new Error('Gutter rendered section rows in a flat document');
+}
+if ((await pageA.locator('.lce-block-gutter-row--add').count()) !== 0) {
+  throw new Error('Gutter rendered add-block rows in a flat document');
+}
+const chipBox = await gutterStatus.boundingBox();
+const contentPadding = await pageA.$eval('.lce-content', (element) =>
+  Number.parseFloat(getComputedStyle(element).paddingRight),
+);
+if (chipBox === null || chipBox.width > contentPadding - 6) {
+  throw new Error(
+    `Status chip (${chipBox?.width}px) does not fit the reserved lane (${contentPadding}px)`,
+  );
+}
+console.log('block status chip: ok');
 
 await commentsPanel.getByLabel('Reply to comment').fill('Looks good to me.');
 await commentsPanel.getByRole('button', {name: 'Reply'}).click();

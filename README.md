@@ -4,9 +4,11 @@ A standalone collaboration server, a reusable React editor, and an MCP server
 that lets agents read and edit documents alongside people.
 
 FlowDoc now includes signed bucket/prefix access with per-document roles,
-OpenBao-backed encryption at rest, encrypted image assets, host-rendered
-anchors, image annotations, read-only translation, versioned SQL migrations,
-and S3-style document addresses. The decisions behind the platform are recorded
+schema-2 templates with sections and named section roles, a requirements and
+review workflow with audited soft-locked blocks, OpenBao-backed encryption at
+rest, encrypted image assets, host-rendered anchors, image annotations,
+read-only translation, versioned SQL migrations, and S3-style document
+addresses. The decisions behind the platform are recorded
 as [ADRs](docs/adr/README.md); the original MVP narrative remains in
 [`docs/DECISION_LOG.md`](docs/DECISION_LOG.md).
 
@@ -51,8 +53,8 @@ Core choices:
 - `BlockIdExtension` for stable block addressing (used by MCP)
 - `MarkStateExtension` comments with a pluggable `CommentsAdapter`, plus a
   working Postgres-backed HTTP adapter
-- Notion-style block gutter: block-type insert menu, drag to reorder,
-  open-comment counts
+- Writer-first block gutter: `+` and drag on hover, one status chip for
+  template instructions and open notes, inline guidance while writing
 - Floating selection toolbar and inline comment composer, modeled on the
   Lexical playground
 - Table action bar for adding/removing rows and columns
@@ -64,6 +66,11 @@ Core choices:
 - `@lexical/mdast` CommonMark + GFM for document/block import and export
 - Buckets and keys: S3-style `bucket/key` addresses, prefix listing, and
   path-scoped JWTs enforced in REST and Hocuspocus
+- Schema-2 templates authored as YAML: ordered sections, named-role section
+  ACLs, per-block instructions and read-only blocks, a pinned workflow, and
+  `table.initialRows` seeding
+- Requirements projection with per-section status, audited block locks, and
+  an acceptance snapshot that records workflow, digest, policy, and lock state
 - Versioned SQL migrations with checksums, an advisory lock, and an optional
   `AUTO_MIGRATE` startup gate
 - Postgres 16 in Docker; `documents` for Yjs snapshots and addresses,
@@ -297,12 +304,17 @@ for the Phase 3 conflict-policy gate; see
 
 ### Block gutter
 
-Hover or focus a block to get its gutter controls: `+` opens a block-type
-insert menu (paragraph, headings, quote, lists, table), `⠿` drags the block to
-reorder, and the numbered badge opens the open-comment threads that touch that
-block. The main toolbar has the same block-type menu for the current selection.
-The gutter is a DOM overlay; controls are not stored in the Yjs document.
-Disable it with `showBlockGutter={false}`.
+The gutter is writer-first. Hover or focus a block to reveal two verbs: `+`
+opens the block-type insert menu (paragraph, headings, quote, lists, table) and
+`⠿` drags the block. One status chip sits in the right lane: `i` when the block
+has template instructions, a count when it has open notes, and both when both.
+Opening the chip shows the instructions, the open notes, and **Move up** /
+**Move down** for keyboard reordering. While a block with instructions is
+focused or empty, its guidance appears as a muted line under it.
+
+Section label, approval progress, and lock state live in the section header,
+not in the gutter. The gutter is a DOM overlay; controls are not stored in the
+Yjs document. Disable it with `showBlockGutter={false}`.
 
 ![Block gutter with an open comment](docs/screenshots/block-gutter-comments.png)
 
@@ -422,6 +434,16 @@ discovery document. The short version:
   assets, and translations under `/api/documents/:id/…`; the flat
   `/api/documents` collection routes remain as deprecated single-bucket
   aliases.
+- Templates: `GET /api/templates` and `GET /api/templates/:id/:version`;
+  create with `POST /api/documents` and a `templateId`/`templateVersion`.
+- Review: `GET /api/documents/:id/requirements`,
+  `POST /api/documents/:id/blocks/:blockId/approval`,
+  `POST /api/documents/:id/blocks/:blockId/lock`, and
+  `POST /api/documents/:id/{submit,accept,return,reopen}`.
+- Host roles: a signed token may carry `templateRoles`, mapping a template id
+  to named role keys. The base token role is a floor; named grants only add
+  section capabilities. To scope an editor to one section, mint a lower base
+  role plus the named role — never a high base role plus a section role.
 - `POST /api/documents/:id/move` requires `owner` on the source and a token
   covering both source and destination; crossing buckets additionally
   requires `AUTH_SERVICE_TOKEN`, which also administers buckets but is never
@@ -463,9 +485,24 @@ stale schema. Current tables:
   anchors, authors, and replies
 - `document_translations` — cached block-keyed translation snapshots
 - `document_moves` — audit log for address changes
+- `templates` — immutable published template versions with their canonical
+  manifest, hash, schema version, and scope
+- `document_sections` — the section order, labels, instructions, and lock
+  override roles pinned per document
+- `document_blocks` — per-block template key, section, ordinal, read-only seed,
+  and the latest locked state
+- `document_block_signoffs` — block approvals with the expected digest
+- `document_block_lock_events` — append-only unlock/re-lock audit
+- `document_status_events` — submit/accept/return/reopen events with workflow,
+  transition, guard, and decision context
+- `comment_blocking_events` — who marked a comment blocking or cleared it
+- `flowdoc_imports` / `flowdoc_transfers` — import and cross-bucket move jobs
+- `flowdoc_concurrency_leases` — per-document single-writer leases
 
-New documents are seeded server-side with one empty paragraph. Hocuspocus
-stores the encoded Yjs state on a 1s debounce (5s max). The store path only
+A plain document is seeded server-side with one empty paragraph. A document
+created from a template is seeded from its pinned manifest instead: sections,
+blocks, initial text, and table rows. Hocuspocus stores the encoded Yjs state
+on a 1s debounce (5s max). The store path only
 runs `UPDATE`, so a late save cannot resurrect a deleted document. Graceful
 shutdown flushes pending stores.
 
@@ -486,12 +523,9 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
-- `npm test` — 1198 pass and 40 skip across 73 files in all four workspaces
-  without a database: server 1005 pass / 40 skip, MCP 30 pass, React 71 pass,
-  web 92 pass. With a disposable `TEST_DATABASE_URL` (as CI runs it) the
-  Postgres-gated tests run too: server 1045 pass and 1238 pass overall, with
-  no skipped suites (the migration and Postgres integration tests are the
-  gated set)
+- `npm test` — 1268 server tests with a disposable `TEST_DATABASE_URL`
+  (1205 pass / 63 skip without one), 94 React, 104 web, and 37 MCP tests, with
+  no skipped suites once Postgres is available
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
 - `npm run smoke:flowdoc` — real PNG + host-anchor setup, archive/content
   exports, new-id archive and comment-free content imports, byte-identical image
@@ -527,8 +561,9 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
   injected adapter/store.
 - History stores a full Yjs snapshot per coalesced version. It is simple and
   restorable, but needs retention/compaction before very long-lived documents.
-- The gutter reorders top-level blocks only. The table action bar supports
-  add/delete row and column, not sorting, merging, or column drag.
+- The gutter reorders blocks within their section and across sections the
+  caller may write; it does not reorder sections themselves. The table action
+  bar supports add/delete row and column, not sorting, merging, or column drag.
 - The inline comment composer is anchored at selection time; it does not follow
   the text if the page scrolls while it is open.
 - RTL support covers text direction and logical text alignment. The gutter and
@@ -537,6 +572,10 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
   edits, but editing the target language requires the Phase 3 conflict policy.
 - Self-asserted identity exists only in `AUTH_MODE=dev`; JWT mode takes the
   actor and role from verified claims.
+- Block locks are audited soft controls, not a confidentiality boundary. Yjs
+  is client-authoritative and every reader receives the whole document; the
+  server enforces lock state on content routes, and unlocks are append-only
+  audit events.
 - Markdown is lossy for underline, colors, merged cells, and column widths.
 - Yjs 14 is deliberately deferred until a supported backend and a stable
   document layout exist; the platform stays on Yjs 13.6, `@lexical/yjs`, and

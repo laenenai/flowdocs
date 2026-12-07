@@ -104,7 +104,11 @@ function applySectionPolicyToDom(
       '[data-section-summary]',
     );
     if (summary !== null) {
-      summary.textContent = summaryText(state);
+      // Lexical owns the section header's child nodes and drops text inserted
+      // imperatively. An attribute survives, and CSS renders its value.
+      const text = summaryText(state);
+      summary.setAttribute('data-summary', text);
+      summary.title = text;
     }
   }
 }

@@ -12,6 +12,9 @@ import {
   $isElementNode,
   $isRangeSelection,
   $isRootNode,
+  COMMAND_PRIORITY_HIGH,
+  KEY_ARROW_DOWN_COMMAND,
+  KEY_ARROW_UP_COMMAND,
   type LexicalNode,
 } from 'lexical';
 import {
@@ -23,54 +26,26 @@ import {
   type JSX,
 } from 'react';
 import {BlockMenu, type BlockMenuKind} from './BlockMenu';
-import {InfoPopover} from './sections/InfoPopover';
+import {BlockStatusChip} from './sections/BlockStatusChip';
+import {
+  $gutterSnapshots,
+  moveBlockBy,
+  type GutterRow,
+} from './sections/gutter';
 import {$isSectionNode} from './sections/SectionNode';
-import {$walkDocumentBlocks} from './sections/walk';
 import {
   $blockForNode,
+  blockStatus,
   canEditSection,
+  canMoveBetween,
   canMutateRange,
   isBlockLocked,
   sectionForNode,
+  showInstructionHint,
   type BlockPolicyMap,
   type SectionPolicyMap,
 } from './sections/policy';
 import type {CommentThread} from './comments/types';
-
-type BlockSnapshot = {
-  kind: 'block';
-  key: string;
-  blockId: string | null;
-  sectionKey: string | null;
-  threadIds: string[];
-};
-
-type SectionSnapshot = {
-  kind: 'section';
-  key: string;
-  sectionKey: string;
-  label: string;
-  requiredMet: number | null;
-  requiredTotal: number | null;
-  writable: boolean;
-  lockedCount: number;
-};
-
-type AddSnapshot = {
-  kind: 'add';
-  key: string;
-  sectionKey: string;
-  sectionNodeKey: string;
-  label: string;
-  targetKey: string | null;
-};
-
-type GutterSnapshot = BlockSnapshot | SectionSnapshot | AddSnapshot;
-
-type GutterRow = GutterSnapshot & {
-  top: number;
-  height: number;
-};
 
 type DropTarget = {
   key: string;
@@ -90,92 +65,6 @@ export type BlockGutterProps = {
   blocks?: BlockPolicyMap;
 };
 
-function threadIdsForNode(node: LexicalNode): string[] {
-  const threadIds = new Set<string>();
-  const visit = (current: LexicalNode): void => {
-    for (const id of $getNodeMarkIDs(current)) {
-      threadIds.add(id);
-    }
-    if ($isElementNode(current)) {
-      for (const child of current.getChildren()) {
-        visit(child);
-      }
-    }
-  };
-  visit(node);
-  return [...threadIds];
-}
-
-/**
- * Flattens the document into section header rows and their blocks. The section
- * wrapper is never a block row; it contributes a header row and an "Add block"
- * row at the end of a writable section. Stray root-level blocks render as flat
- * rows until the policy transform normalizes them.
- */
-function $gutterSnapshots(
-  sections: SectionPolicyMap,
-  blocks: BlockPolicyMap,
-): GutterSnapshot[] {
-  const blocksBySection = new Map<string, BlockSnapshot[]>();
-  const looseBlocks: BlockSnapshot[] = [];
-
-  for (const {sectionKey, node} of $walkDocumentBlocks()) {
-    const snapshot: BlockSnapshot = {
-      blockId: $getBlockId(node),
-      key: node.getKey(),
-      kind: 'block',
-      sectionKey,
-      threadIds: threadIdsForNode(node),
-    };
-    if (sectionKey === null) {
-      looseBlocks.push(snapshot);
-    } else {
-      const sectionBlocks = blocksBySection.get(sectionKey) ?? [];
-      sectionBlocks.push(snapshot);
-      blocksBySection.set(sectionKey, sectionBlocks);
-    }
-  }
-
-  const snapshots: GutterSnapshot[] = [];
-  for (const child of $getRoot().getChildren()) {
-    if (!$isSectionNode(child)) {
-      continue;
-    }
-    const sectionKey = child.getSectionKey();
-    const policy = sections[sectionKey];
-    const sectionBlocks = blocksBySection.get(sectionKey) ?? [];
-    const lockedCount = sectionBlocks.filter(
-      (block) => block.blockId !== null && blocks[block.blockId]?.locked === true,
-    ).length;
-
-    snapshots.push({
-      key: child.getKey(),
-      kind: 'section',
-      label: child.getLabel(),
-      lockedCount,
-      requiredMet: policy?.requiredMet ?? null,
-      requiredTotal: policy?.requiredTotal ?? null,
-      sectionKey,
-      writable: policy?.capabilities.write === true,
-    });
-    snapshots.push(...sectionBlocks);
-
-    if (policy?.capabilities.write === true) {
-      snapshots.push({
-        key: `add:${child.getKey()}`,
-        kind: 'add',
-        label: policy.label,
-        sectionKey,
-        sectionNodeKey: child.getKey(),
-        targetKey: sectionBlocks.at(-1)?.key ?? null,
-      });
-    }
-  }
-
-  snapshots.push(...looseBlocks);
-  return snapshots;
-}
-
 function $activeBlockKey(): string | null {
   const selection = $getSelection();
   if (!$isRangeSelection(selection)) {
@@ -189,11 +78,10 @@ function $isBlockParent(node: LexicalNode | null): boolean {
 }
 
 /**
- * Notion-style block controls in the left margin. The gutter is an overlay so
- * it never enters the document model or the collaborative state. When section
- * policy is supplied it renders section header rows, hides destructive
- * controls for locked/read-only blocks, and adds “Add block” at the end of
- * each writable section.
+ * Writer-first block controls. The left rail carries the two verbs (`+` and
+ * drag) on hover; the right lane carries one status chip for instructions and
+ * open notes. The gutter is an overlay, so it never enters the document model
+ * or the collaborative state.
  */
 export function BlockGutter({
   threads,
@@ -215,6 +103,11 @@ export function BlockGutter({
     anchor: {left: number; top: number};
     key: string;
   } | null>(null);
+  const [editorFocused, setEditorFocused] = useState(false);
+  const [hintKey, setHintKey] = useState<string | null>(null);
+  const [hintText, setHintText] = useState('');
+  const hintElementRef = useRef<HTMLElement | null>(null);
+  const hintMarginRef = useRef('');
   const lockedBlockIds = new Set(
     Object.values(blocks ?? {})
       .filter((blockPolicy) => blockPolicy.locked)
@@ -246,53 +139,99 @@ export function BlockGutter({
       .read(() => $gutterSnapshots(sections ?? {}, blocks ?? {}));
 
     for (const snapshot of snapshots) {
-      if (snapshot.kind === 'block') {
-        const element = editor.getElementByKey(snapshot.key);
-        if (!element) {
-          continue;
-        }
-        const rect = element.getBoundingClientRect();
-        elements.set(snapshot.key, element);
-        if (snapshot.sectionKey !== null) {
-          sectionBottoms.set(snapshot.sectionKey, rect.bottom - containerRect.top);
-        }
-        next.push({
-          ...snapshot,
-          height: rect.height,
-          top: rect.top - containerRect.top,
-        });
-        continue;
-      }
-
-      if (snapshot.kind === 'section') {
-        const sectionElement = editor.getElementByKey(snapshot.key);
-        const header =
-          sectionElement?.querySelector<HTMLElement>('.lce-section-header') ??
+      if (snapshot.kind === 'empty') {
+        const sectionElement = editor.getElementByKey(snapshot.sectionNodeKey);
+        const content =
+          sectionElement?.querySelector<HTMLElement>('[data-section-content]') ??
           sectionElement;
-        if (!header) {
+        if (!content) {
           continue;
         }
-        const rect = header.getBoundingClientRect();
-        elements.set(snapshot.key, header);
-        sectionBottoms.set(snapshot.sectionKey, rect.bottom - containerRect.top);
+        const rect = content.getBoundingClientRect();
         next.push({
           ...snapshot,
-          height: rect.height,
+          height: Math.max(rect.height, 22),
           top: rect.top - containerRect.top,
         });
         continue;
       }
-
+      const element = editor.getElementByKey(snapshot.key);
+      if (!element) {
+        continue;
+      }
+      const rect = element.getBoundingClientRect();
+      elements.set(snapshot.key, element);
       next.push({
         ...snapshot,
-        height: 24,
-        top: sectionBottoms.get(snapshot.sectionKey) ?? 0,
+        height: rect.height,
+        top: rect.top - containerRect.top,
       });
     }
 
     elementsRef.current = elements;
     setRows(next);
-  }, [blocks, editor, sections]);
+
+    const focused =
+      activeKey === null ? undefined : next.find((row) => row.key === activeKey);
+    const focusedBlock = focused?.kind === 'block' ? focused : undefined;
+    const policy =
+      focusedBlock?.blockId === null || focusedBlock?.blockId === undefined
+        ? undefined
+        : blocks?.[focusedBlock.blockId];
+    const empty =
+      focused === undefined
+        ? false
+        : editor.getEditorState().read(() => {
+            const node = $getNodeByKey(focused!.key);
+            return node === null ? false : node.getTextContent().trim() === '';
+          });
+    if (
+      editorFocused &&
+      focused !== undefined &&
+      showInstructionHint(policy?.instructions ?? null, {empty, focused: true})
+    ) {
+      setHintKey(focused.key);
+      setHintText(policy?.instructions?.trim() ?? '');
+    } else {
+      setHintKey(null);
+      setHintText('');
+    }
+  }, [activeKey, blocks, editor, editorFocused, sections]);
+
+  useEffect(() => {
+    const root = editor.getRootElement();
+    if (root === null) {
+      return;
+    }
+    const onFocus = () => setEditorFocused(true);
+    const onBlur = () => setEditorFocused(false);
+    setEditorFocused(document.activeElement === root);
+    root.addEventListener('focus', onFocus);
+    root.addEventListener('blur', onBlur);
+    return () => {
+      root.removeEventListener('focus', onFocus);
+      root.removeEventListener('blur', onBlur);
+    };
+  }, [editor]);
+
+  useEffect(() => {
+    if (hintKey === null) {
+      return;
+    }
+    const element = elementsRef.current.get(hintKey);
+    if (element === undefined) {
+      return;
+    }
+    hintMarginRef.current = element.style.marginBottom;
+    element.style.marginBottom = '26px';
+    hintElementRef.current = element;
+    return () => {
+      element.style.marginBottom = hintMarginRef.current;
+      if (hintElementRef.current === element) {
+        hintElementRef.current = null;
+      }
+    };
+  }, [hintKey]);
 
   useEffect(() => {
     let frame = 0;
@@ -369,7 +308,7 @@ export function BlockGutter({
       () => {
         const node = $getNodeByKey(key);
         const parent = node?.getParent() ?? null;
-        if (!node || !$isBlockParent(parent)) {
+        if (!node || parent === null || !$isBlockParent(parent)) {
           return;
         }
         if (!canEditSection(sections ?? {}, sectionForNode(node))) {
@@ -393,37 +332,6 @@ export function BlockGutter({
               : $createHeadingNode(kind);
         node.insertAfter(block);
         block.select();
-      },
-      {discrete: true},
-    );
-    editor.focus();
-  };
-
-  const addBlockToSection = (
-    sectionNodeKey: string,
-    targetKey: string | null,
-  ) => {
-    editor.update(
-      () => {
-        const section = $getNodeByKey(sectionNodeKey);
-        if (!section || !$isSectionNode(section)) {
-          return;
-        }
-        if (!canEditSection(sections ?? {}, section.getSectionKey())) {
-          return;
-        }
-
-        const paragraph = $createParagraphNode();
-        if (targetKey !== null) {
-          const target = $getNodeByKey(targetKey);
-          if (target !== null && target.getParent() === section) {
-            target.insertAfter(paragraph);
-            paragraph.select();
-            return;
-          }
-        }
-        section.append(paragraph);
-        paragraph.select();
       },
       {discrete: true},
     );
@@ -479,6 +387,58 @@ export function BlockGutter({
     editor.focus();
   };
 
+  const addFirstBlock = (sectionNodeKey: string) => {
+    editor.update(
+      () => {
+        const section = $getNodeByKey(sectionNodeKey);
+        if (section === null || !$isSectionNode(section)) {
+          return;
+        }
+        if (!canEditSection(sections ?? {}, section.getSectionKey())) {
+          return;
+        }
+        const paragraph = $createParagraphNode();
+        section.append(paragraph);
+        paragraph.select();
+      },
+      {discrete: true},
+    );
+    editor.focus();
+  };
+
+  useEffect(() => {
+    const register = (
+      command: typeof KEY_ARROW_UP_COMMAND,
+      direction: -1 | 1,
+    ) =>
+      editor.registerCommand(
+        command,
+        (event: KeyboardEvent) => {
+          if (!event.altKey) {
+            return false;
+          }
+          const key = editor.getEditorState().read($activeBlockKey);
+          if (key === null) {
+            return false;
+          }
+          return moveBlockBy(
+            editor,
+            key,
+            direction,
+            sections ?? {},
+            blocks ?? {},
+          );
+        },
+        COMMAND_PRIORITY_HIGH,
+      );
+    const removeUp = register(KEY_ARROW_UP_COMMAND, -1);
+    const removeDown = register(KEY_ARROW_DOWN_COMMAND, 1);
+    return () => {
+      removeUp();
+      removeDown();
+    };
+  }, [blocks, editor, sections]);
+
   /**
    * Whether a drag would actually be accepted. Checking it on dragover keeps
    * the drop line off read-only sections and locked blocks instead of showing
@@ -487,7 +447,12 @@ export function BlockGutter({
   const canDropOn = (fromKey: string, toKey: string): boolean => {
     const fromRow = rows.find((row) => row.key === fromKey);
     const toRow = rows.find((row) => row.key === toKey);
-    if (fromRow?.kind !== 'block' || toRow?.kind !== 'block') {
+    if (
+      fromRow === undefined ||
+      fromRow.kind !== 'block' ||
+      toRow === undefined ||
+      toRow.kind !== 'block'
+    ) {
       return false;
     }
     const fromBlockId = fromRow.blockId;
@@ -542,9 +507,6 @@ export function BlockGutter({
   const dropRow = dropTarget
     ? rows.find((row) => row.key === dropTarget.key) ?? null
     : null;
-  const activeSection =
-    rows.find((row) => row.key === (hoveredKey ?? activeKey))?.sectionKey ?? null;
-
   return (
     <div className="lce-block-gutter" ref={containerRef}>
       {dropRow ? (
@@ -558,89 +520,33 @@ export function BlockGutter({
         />
       ) : null}
       {rows.map((row) => {
-        if (row.kind === 'section') {
-          const visible =
-            row.key === hoveredKey ||
-            row.key === activeKey ||
-            row.sectionKey === activeSection;
+        if (row.kind === 'empty') {
           return (
             <div
-              aria-hidden={visible ? undefined : true}
-              className={`lce-block-gutter-row lce-block-gutter-row--section${
-                visible ? ' lce-block-gutter-row--visible' : ''
-              }${row.writable ? '' : ' lce-block-gutter-row--readonly'}`}
-              data-readonly={row.writable ? undefined : 'true'}
+              className="lce-block-gutter-row lce-block-gutter-row--empty"
               key={row.key}
-              onPointerEnter={() => setHoveredKey(row.key)}
-              style={{height: row.height, top: row.top}}
-            >
-              <span
-                className="lce-block-gutter-section-label"
-                title={row.label}
-              >
-                {row.label}
-              </span>
-              {row.requiredTotal !== null && row.requiredMet !== null ? (
-                <span className="lce-block-gutter-section-progress">
-                  {row.requiredMet}/{row.requiredTotal}
-                </span>
-              ) : null}
-              {row.lockedCount > 0 ? (
-                <span
-                  className="lce-block-gutter-section-lock"
-                  title={`${row.lockedCount} locked ${
-                    row.lockedCount === 1 ? 'block' : 'blocks'
-                  }`}
-                >
-                  {row.lockedCount}
-                </span>
-              ) : null}
-            </div>
-          );
-        }
-
-        if (row.kind === 'add') {
-          return (
-            <div
-              className="lce-block-gutter-row lce-block-gutter-row--add lce-block-gutter-row--visible"
-              key={row.key}
-              onPointerEnter={() => setHoveredKey(row.key)}
               style={{height: row.height, top: row.top}}
             >
               <button
-                aria-label={`Add block to ${row.label}`}
                 className="lce-block-gutter-add"
-                onClick={() => addBlockToSection(row.sectionNodeKey, row.targetKey)}
-                tabIndex={0}
-                title={`Add block to ${row.label}`}
+                onClick={() => addFirstBlock(row.sectionNodeKey)}
+                title={`Add the first block to ${row.label}`}
                 type="button"
               >
-                Add block
+                Add first block
               </button>
             </div>
           );
         }
-
-        const threadIds = row.threadIds.filter((id) => unresolved.has(id));
         const editable = canEditSection(sections ?? {}, row.sectionKey);
         const locked = isBlockLocked(lockedBlockIds, row.blockId);
-        const blockPolicy =
-          row.blockId !== null ? blocks?.[row.blockId] : undefined;
-        const hasInstructions =
-          blockPolicy !== undefined &&
-          blockPolicy.instructions !== null &&
-          blockPolicy.instructions.trim() !== '';
-        // Instruction rows stay visible so their info control is never a
-        // hover-only, aria-hidden affordance for keyboard users.
         const visible =
           row.key === hoveredKey ||
           row.key === activeKey ||
-          threadIds.length > 0 ||
-          hasInstructions;
+          insertMenu?.key === row.key;
 
         return (
           <div
-            aria-hidden={visible ? undefined : true}
             className={`lce-block-gutter-row${
               visible ? ' lce-block-gutter-row--visible' : ''
             }${locked ? ' lce-block-gutter-row--locked' : ''}`}
@@ -652,88 +558,122 @@ export function BlockGutter({
             onPointerEnter={() => setHoveredKey(row.key)}
             style={{height: row.height, top: row.top}}
           >
-            {editable ? (
-              <button
-                aria-expanded={insertMenu?.key === row.key}
-                aria-haspopup="menu"
-                aria-label="Insert block below"
-                className="lce-block-gutter-button"
-                onClick={(event) => {
-                  if (insertMenu?.key === row.key) {
-                    setInsertMenu(null);
-                    insertTriggerRef.current?.focus();
-                    return;
-                  }
-                  insertTriggerRef.current = event.currentTarget;
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  setInsertMenu({
-                    anchor: {left: rect.right + 6, top: rect.top},
-                    key: row.key,
-                  });
-                }}
-                onMouseDown={(event) => {
-                  // Keep focus in the editor (or menu) so the trigger's click
-                  // can toggle the menu without a focus-out closing it first.
-                  event.preventDefault();
-                }}
-                tabIndex={-1}
-                title="Insert block below"
-                type="button"
-              >
-                +
-              </button>
-            ) : null}
-            {editable && !locked ? (
-              <button
-                aria-label="Drag to move block"
-                className="lce-block-gutter-button lce-block-gutter-handle"
-                draggable
-                onDragEnd={() => {
-                  dragKeyRef.current = null;
-                  setDropTarget(null);
-                }}
-                onDragStart={(event) => {
-                  dragKeyRef.current = row.key;
-                  event.dataTransfer.effectAllowed = 'move';
-                  event.dataTransfer.setData('text/plain', row.key);
-                }}
-                tabIndex={-1}
-                title="Drag to move block"
-                type="button"
-              >
-                ⠿
-              </button>
-            ) : null}
-            {hasInstructions && blockPolicy !== undefined ? (
-              <InfoPopover
-                className="lce-block-gutter-info"
-                instructions={blockPolicy.instructions ?? ''}
-                label={blockPolicy.label}
-              />
-            ) : null}
-            {threadIds.length > 0 ? (
-              <button
-                aria-label={`${threadIds.length} open ${
-                  threadIds.length === 1 ? 'comment' : 'comments'
-                }`}
-                className="lce-block-gutter-comment"
-                onClick={() => {
-                  onHoverThread?.(threadIds[0]);
-                  onOpenThread?.(threadIds[0]);
-                }}
-                onPointerEnter={() => onHoverThread?.(threadIds[0])}
-                onPointerLeave={() => onHoverThread?.(null)}
-                title={`${threadIds.length} open ${
-                  threadIds.length === 1 ? 'comment' : 'comments'
-                }`}
-                type="button"
-              >
-                {threadIds.length}
-              </button>
-            ) : null}
+            <span className="lce-block-gutter-rail" aria-hidden={!visible}>
+              {editable ? (
+                <button
+                  aria-expanded={insertMenu?.key === row.key}
+                  aria-haspopup="menu"
+                  aria-label="Insert block below"
+                  className="lce-block-gutter-button"
+                  onClick={(event) => {
+                    if (insertMenu?.key === row.key) {
+                      setInsertMenu(null);
+                      insertTriggerRef.current?.focus();
+                      return;
+                    }
+                    insertTriggerRef.current = event.currentTarget;
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    setInsertMenu({
+                      anchor: {left: rect.right + 6, top: rect.top},
+                      key: row.key,
+                    });
+                  }}
+                  onMouseDown={(event) => {
+                    // Keep focus in the editor (or menu) so the trigger's click
+                    // can toggle the menu without a focus-out closing it first.
+                    event.preventDefault();
+                  }}
+                  tabIndex={-1}
+                  title="Insert block below"
+                  type="button"
+                >
+                  +
+                </button>
+              ) : null}
+              {editable && !locked ? (
+                <button
+                  aria-label="Drag to move block"
+                  className="lce-block-gutter-button lce-block-gutter-handle"
+                  draggable
+                  onDragEnd={() => {
+                    dragKeyRef.current = null;
+                    setDropTarget(null);
+                  }}
+                  onDragStart={(event) => {
+                    dragKeyRef.current = row.key;
+                    event.dataTransfer.effectAllowed = 'move';
+                    event.dataTransfer.setData('text/plain', row.key);
+                  }}
+                  tabIndex={-1}
+                  title="Drag to move block"
+                  type="button"
+                >
+                  ⠿
+                </button>
+              ) : null}
+            </span>
           </div>
         );
       })}
+      {rows.map((row) => {
+        if (row.kind !== 'block') {
+          return null;
+        }
+        const blockPolicy =
+          row.blockId !== null ? blocks?.[row.blockId] : undefined;
+        const threadIds = row.threadIds.filter((id) => unresolved.has(id));
+        const status = blockStatus(blockPolicy, threadIds.length);
+        if (status === 'none') {
+          return null;
+        }
+        const notes = threadIds
+          .map((id) => threads.find((thread) => thread.id === id))
+          .filter((thread): thread is CommentThread => thread !== undefined)
+          .map((thread) => ({
+            author: thread.author.name,
+            body: thread.body,
+            id: thread.id,
+          }));
+
+        return (
+          <div
+            className="lce-block-status-lane"
+            key={`status:${row.key}`}
+            style={{top: row.top}}
+          >
+            <BlockStatusChip
+              canMoveDown={row.canMoveDown}
+              canMoveUp={row.canMoveUp}
+              instructions={blockPolicy?.instructions ?? null}
+              label={blockPolicy?.label ?? 'Block'}
+              notes={notes}
+              onMoveDown={() => moveBlockBy(editor, row.key, 1, sections ?? {}, blocks ?? {})}
+              onMoveUp={() => moveBlockBy(editor, row.key, -1, sections ?? {}, blocks ?? {})}
+              onOpenNote={(threadId) => {
+                onHoverThread?.(threadId);
+                onOpenThread?.(threadId);
+              }}
+            />
+          </div>
+        );
+      })}
+      {hintKey !== null && hintText !== ''
+        ? (() => {
+            const hintRow = rows.find((row) => row.key === hintKey);
+            if (hintRow === undefined) {
+              return null;
+            }
+            return (
+              <div
+                aria-hidden="true"
+                className="lce-block-instruction-hint"
+                style={{top: hintRow.top + hintRow.height + 2}}
+              >
+                {hintText}
+              </div>
+            );
+          })()
+        : null}
       {insertMenu !== null ? (
         <BlockMenu
           anchor={insertMenu.anchor}

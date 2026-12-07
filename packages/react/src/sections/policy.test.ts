@@ -29,6 +29,11 @@ import {
 import {
   $canMutateSelection,
   $normalizeStrayRootBlocks,
+  blockStatus,
+  popoverPlacement,
+  showInstructionHint,
+  blockStatusLabel,
+  canMoveBetween,
   GUARDED_CONTENT_COMMANDS,
   boundaryCommandFor,
   canEditSection,
@@ -468,5 +473,92 @@ describe('$canMutateSelection', () => {
         expect($canMutateSelection(sections, blocks, 'delete')).toBe(false);
       },
     );
+  });
+});
+
+describe('block status and moves', () => {
+  const block = {
+    blockId: 'b1',
+    label: 'Budget',
+    instructions: 'One row per cost centre.',
+    locked: false,
+  };
+
+  it('derives the chip state from instructions and open notes', () => {
+    expect(blockStatus(block, 0)).toBe('instructions');
+    expect(blockStatus({...block, instructions: null}, 2)).toBe('notes');
+    expect(blockStatus(block, 2)).toBe('both');
+    expect(blockStatus({...block, instructions: null}, 0)).toBe('none');
+    expect(blockStatus(undefined, 2)).toBe('notes');
+  });
+
+  it('names the chip for assistive technology', () => {
+    expect(
+      blockStatusLabel({label: 'Budget', status: 'both', openNotes: 2}),
+    ).toBe('Budget: instructions, 2 open notes');
+    expect(
+      blockStatusLabel({label: 'Budget', status: 'notes', openNotes: 1}),
+    ).toBe('Budget: 1 open note');
+    expect(blockStatusLabel({label: 'Budget', status: 'instructions', openNotes: 0})).toBe(
+      'Budget: instructions',
+    );
+    expect(blockStatusLabel({label: 'Budget', status: 'none', openNotes: 0})).toBe(
+      'Budget',
+    );
+  });
+
+  it('refuses a move into a section the caller cannot write or from a locked block', () => {
+    const sections = {
+      finance: policy({write: true}),
+      legal: policy({write: false}),
+    };
+    expect(
+      canMoveBetween({
+        sections,
+        fromSection: 'finance',
+        toSection: 'legal',
+        locked: false,
+      }),
+    ).toBe(false);
+    expect(
+      canMoveBetween({
+        sections,
+        fromSection: 'finance',
+        toSection: 'finance',
+        locked: true,
+      }),
+    ).toBe(false);
+    expect(
+      canMoveBetween({
+        sections,
+        fromSection: 'finance',
+        toSection: 'finance',
+        locked: false,
+      }),
+    ).toBe(true);
+    expect(
+      canMoveBetween({sections: {}, fromSection: null, toSection: null, locked: false}),
+    ).toBe(true);
+  });
+});
+
+describe('showInstructionHint', () => {
+  it('shows the hint only for a focused or empty block with instructions', () => {
+    expect(showInstructionHint('Rows', {focused: true, empty: false})).toBe(true);
+    expect(showInstructionHint('Rows', {focused: false, empty: true})).toBe(true);
+    expect(showInstructionHint('Rows', {focused: false, empty: false})).toBe(false);
+    expect(showInstructionHint(null, {focused: true, empty: true})).toBe(false);
+    expect(showInstructionHint('   ', {focused: true, empty: true})).toBe(false);
+  });
+});
+
+describe('popoverPlacement', () => {
+  it('opens above when the trigger is close to the bottom of the viewport', () => {
+    expect(
+      popoverPlacement({popoverHeight: 200, triggerBottom: 900, viewportHeight: 1000}),
+    ).toBe('above');
+    expect(
+      popoverPlacement({popoverHeight: 200, triggerBottom: 300, viewportHeight: 1000}),
+    ).toBe('below');
   });
 });

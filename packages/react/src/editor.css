@@ -675,7 +675,7 @@
   min-height: 400px;
   outline: none;
   overflow-wrap: break-word;
-  padding: 22px 26px 22px 84px;
+  padding: 22px 60px 22px 84px;
   position: relative;
   z-index: 1;
 }
@@ -731,8 +731,14 @@
 
 .lce-section-summary {
   color: var(--lce-muted);
-  font-size: 12px;
+  font-size: 11px;
+  margin-left: 2px;
 }
+
+.lce-section-summary::after {
+  content: attr(data-summary);
+}
+
 
 .lce-section[data-readonly='true'] .lce-section-label {
   color: #b45309;
@@ -1224,22 +1230,27 @@
   z-index: 2;
 }
 
+/* Left rail: the two writing verbs, only while the block is hovered or
+ * focused. It fits inside the content's 84px left padding. */
 .lce-block-gutter-row {
-  align-items: flex-start;
   display: flex;
   gap: 2px;
   left: 4px;
-  opacity: 0;
-  padding-top: 2px;
   pointer-events: auto;
   position: absolute;
-  transition: opacity 100ms ease;
-  width: 72px;
+  width: 48px;
 }
 
-.lce-block-gutter-row--visible,
-.lce-block-gutter-row:hover,
-.lce-block-gutter-row:focus-within {
+.lce-block-gutter-rail {
+  display: inline-flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+
+.lce-block-gutter-row--visible .lce-block-gutter-rail,
+.lce-block-gutter-row:hover .lce-block-gutter-rail,
+.lce-block-gutter-row:focus-within .lce-block-gutter-rail {
   opacity: 1;
 }
 
@@ -1284,36 +1295,6 @@
   cursor: grabbing;
 }
 
-.lce-block-gutter-comment {
-  align-items: center;
-  background: var(--lce-accent);
-  border: 1px solid var(--lce-accent);
-  border-radius: 999px;
-  color: #ffffff;
-  cursor: pointer;
-  display: inline-flex;
-  flex: 0 0 auto;
-  font-family: inherit;
-  font-size: 10px;
-  font-weight: 700;
-  height: 18px;
-  justify-content: center;
-  line-height: 1;
-  margin: 2px 0 0 1px;
-  min-width: 18px;
-  padding: 0 5px;
-}
-
-.lce-block-gutter-comment:hover {
-  background: #1d4ed8;
-  border-color: #1d4ed8;
-}
-
-.lce-block-gutter-comment:focus-visible {
-  box-shadow: 0 0 0 2px rgb(37 99 235 / 25%);
-  outline: none;
-}
-
 .lce-block-drop-line {
   background: var(--lce-accent);
   border-radius: 2px;
@@ -1326,85 +1307,197 @@
   z-index: 1;
 }
 
-.lce-block-gutter-row--section {
+/* Right lane: one status chip per block, outside the text column so it can
+ * never land on a table or image. */
+.lce-block-status-lane {
+  pointer-events: auto;
+  position: absolute;
+  right: 6px;
+  z-index: 3;
+}
+
+.lce-block-status {
+  display: inline-flex;
+  position: relative;
+}
+
+.lce-block-status-trigger {
   align-items: center;
-  gap: 4px;
-  width: 80px;
-}
-
-.lce-block-gutter-section-label {
-  color: var(--lce-muted);
-  flex: 0 1 auto;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.lce-block-gutter-section-progress {
-  color: var(--lce-muted);
-  flex: 0 0 auto;
-  font-size: 10px;
-  white-space: nowrap;
-}
-
-.lce-block-gutter-section-lock {
-  background: var(--lce-danger);
+  background: #ffffff;
+  border: 1px solid var(--lce-border);
   border-radius: 999px;
-  color: #ffffff;
-  flex: 0 0 auto;
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 1;
-  padding: 1px 4px;
-}
-
-.lce-block-gutter-row--readonly .lce-block-gutter-section-label {
-  color: #b45309;
-}
-
-.lce-block-gutter-row--add {
-  align-items: center;
-  width: 80px;
-}
-
-.lce-block-gutter-add {
-  background: transparent;
-  border: 1px dashed var(--lce-border-strong);
-  border-radius: 5px;
-  color: var(--lce-muted);
+  color: #4b5563;
   cursor: pointer;
+  display: inline-flex;
   font-family: inherit;
   font-size: 10px;
-  font-weight: 600;
+  gap: 4px;
+  height: 21px;
   line-height: 1;
-  padding: 3px 6px;
+  padding: 0 6px 0 5px;
   white-space: nowrap;
 }
 
-.lce-block-gutter-add:hover {
-  background: var(--lce-toolbar-hover);
-  border-color: var(--lce-accent);
-  color: var(--lce-accent);
+.lce-block-status-trigger:hover {
+  background: #fafafa;
+  border-color: #cbd5e1;
 }
 
-.lce-block-gutter-add:focus-visible {
+.lce-block-status-trigger:focus-visible {
   border-color: var(--lce-accent);
   box-shadow: 0 0 0 2px rgb(37 99 235 / 20%);
   outline: none;
 }
 
-.lce-block-gutter-info {
-  flex: 0 0 auto;
-  margin: 1px 0 0 1px;
+.lce-block-status-icon {
+  align-items: center;
+  border: 1px solid #cbd5e1;
+  border-radius: 50%;
+  color: #4b5563;
+  display: inline-flex;
+  font-size: 9px;
+  font-weight: 700;
+  height: 13px;
+  justify-content: center;
+  width: 13px;
 }
 
-.lce-block-gutter-row--locked .lce-block-gutter-info {
-  opacity: 0.75;
+.lce-block-status-count {
+  align-items: center;
+  background: var(--lce-accent);
+  border-radius: 999px;
+  color: #ffffff;
+  display: inline-flex;
+  font-size: 9.5px;
+  font-weight: 700;
+  height: 15px;
+  justify-content: center;
+  min-width: 15px;
+  padding: 0 4px;
+}
+
+.lce-block-status-popover {
+  background: #ffffff;
+  border: 1px solid #dbe1e8;
+  border-radius: 10px;
+  box-shadow: 0 12px 28px rgb(15 23 42 / 14%);
+  color: var(--lce-text);
+  font-size: 12px;
+  padding: 12px;
+  position: absolute;
+  right: 0;
+  top: 26px;
+  width: 280px;
+  z-index: 6;
+}
+
+.lce-block-status-popover--above {
+  bottom: 26px;
+  top: auto;
+}
+
+.lce-block-status-title {
+  font-size: 12px;
+  margin: 0 0 2px;
+}
+
+.lce-block-status-instructions {
+  color: #374151;
+  font-size: 11.5px;
+  margin: 0;
+}
+
+.lce-block-status-heading {
+  color: var(--lce-muted);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  margin: 10px 0 3px;
+  text-transform: uppercase;
+}
+
+.lce-block-status-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.lce-block-status-note {
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: #4b5563;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  font: inherit;
+  font-size: 11px;
+  gap: 1px;
+  padding: 3px 4px;
+  text-align: left;
+}
+
+.lce-block-status-note:hover {
+  background: var(--lce-toolbar-hover);
+}
+
+.lce-block-status-note strong {
+  color: var(--lce-text);
+  font-size: 10.5px;
+}
+
+.lce-block-status-actions {
+  align-items: center;
+  border-top: 1px solid var(--lce-border);
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 8px;
+}
+
+.lce-block-status-action,
+.lce-block-status-close {
+  background: transparent;
+  border: 1px solid var(--lce-border);
+  border-radius: 5px;
+  color: var(--lce-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 10.5px;
+  padding: 3px 7px;
+}
+
+.lce-block-status-action:hover:not(:disabled),
+.lce-block-status-close:hover {
+  border-color: var(--lce-accent);
+  color: var(--lce-accent);
+}
+
+.lce-block-status-action:disabled {
+  color: var(--lce-faint);
+  cursor: default;
+  opacity: 0.6;
+}
+
+.lce-block-status-close {
+  margin-left: auto;
+}
+
+/* One muted line under the focused block; the margin is reserved by the
+ * gutter so the hint never covers the next block. */
+.lce-block-instruction-hint {
+  color: var(--lce-muted);
+  font-size: 11.5px;
+  left: 84px;
+  overflow: hidden;
+  pointer-events: none;
+  position: absolute;
+  right: 60px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lce-paragraph,
@@ -1723,7 +1816,7 @@
   }
 
   .lce-content {
-    padding: 18px;
+    padding: 18px 64px 18px 56px;
   }
 
   .lce-placeholder {
