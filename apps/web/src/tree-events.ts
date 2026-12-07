@@ -130,6 +130,7 @@ export async function readTreeEventStream(
   response: Response,
   onMessage: (message: TreeStreamMessage) => void,
   signal?: AbortSignal,
+  onReady?: () => void,
 ): Promise<void> {
   const body = response.body;
   if (body === null) {
@@ -143,6 +144,7 @@ export async function readTreeEventStream(
   const decoder = new TextDecoder();
   let buffer = '';
   let drained = false;
+  let ready = false;
 
   // Resolves (never rejects) when the caller aborts, so a blocked `read()`
   // loses the race without leaving an unhandled rejection behind.
@@ -163,6 +165,13 @@ export async function readTreeEventStream(
     while (boundary !== -1) {
       const frame = buffer.slice(0, boundary);
       buffer = buffer.slice(boundary + 2);
+      if (
+        !ready &&
+        frame.split('\n').some((line) => line === ': ready' || line === ': ready\r')
+      ) {
+        ready = true;
+        onReady?.();
+      }
       const message = decodeTreeStreamFrame(frame);
       if (message !== null) {
         onMessage(message);
@@ -238,9 +247,10 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
 export async function subscribeTreeEvents(input: {
   documentIds: string[];
   onMessage: (message: TreeStreamMessage) => void;
+  onReady?: () => void;
   signal?: AbortSignal;
 }): Promise<void> {
-  const {documentIds, onMessage, signal} = input;
+  const {documentIds, onMessage, onReady, signal} = input;
   const documents = documentIds.join(',');
   let lastEventSeq: number | null = null;
   let retryDelayMs = INITIAL_RETRY_DELAY_MS;
@@ -274,6 +284,7 @@ export async function subscribeTreeEvents(input: {
           onMessage(message);
         },
         signal,
+        onReady,
       );
       retryDelayMs = INITIAL_RETRY_DELAY_MS;
     } catch {

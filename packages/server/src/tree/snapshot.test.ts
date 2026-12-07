@@ -245,6 +245,15 @@ describe('validateTreeSnapshot', () => {
     expectInvalid(() => validateTreeSnapshot(snapshot));
   });
 
+  it.each([Number.MAX_SAFE_INTEGER + 1, 2147483648])(
+    'rejects a position outside the safe PostgreSQL integer range: %s',
+    (position) => {
+      const snapshot = snapshotOf([{id: 'root'}, {id: 'child'}]);
+      snapshot.nodes[1]!.position = position;
+      expectInvalid(() => validateTreeSnapshot(snapshot));
+    },
+  );
+
   it('rejects duplicate sibling positions', () => {
     const snapshot = snapshotOf([{id: 'root'}, {id: 'a'}, {id: 'b'}]);
     snapshot.nodes[2]!.position = snapshot.nodes[1]!.position;

@@ -16,7 +16,7 @@ import {
   type DocumentRole,
   type DocumentTreeSnapshot,
 } from '../api';
-import {outlineRows, planContentTokens} from '../tree';
+import {canEditContent, outlineRows, planContentTokens} from '../tree';
 import {subscribeTreeEvents} from '../tree-events';
 import {useLocalUser} from '../useLocalUser';
 import {TreeHistoryPanel} from './TreeHistoryPanel';
@@ -127,6 +127,11 @@ export function TreePage() {
         void subscribeTreeEvents({
           documentIds: [treeId],
           signal: streamController.signal,
+          onReady() {
+            if (active()) {
+              void refreshTree();
+            }
+          },
           onMessage(message) {
             if (!active()) {
               return;
@@ -322,7 +327,7 @@ export function TreePage() {
                           collabUrl={collabUrl}
                           collaborationSocket={socket}
                           accessToken={tokens[section.contentDocumentId]}
-                          readOnly={role === 'viewer'}
+                          readOnly={!canEditContent(role)}
                           user={user}
                           placeholder={`Write ${section.label.toLowerCase()}…`}
                           className="collab-editor"

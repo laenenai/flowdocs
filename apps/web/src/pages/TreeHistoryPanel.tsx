@@ -11,7 +11,7 @@ import {
   type TreeVersionDetail,
 } from '../api';
 import {formatRelativeTime} from '../time';
-import {outlineRows, versionMarks} from '../tree';
+import {appendHistoryPage, outlineRows, versionMarks} from '../tree';
 
 type Props = {
   treeId: string;
@@ -60,6 +60,8 @@ export function TreeHistoryPanel({
   onRestored,
 }: Props) {
   const [versions, setVersions] = useState<TreeHistoryVersion[] | null>(null);
+  const [nextBeforeVersion, setNextBeforeVersion] = useState<number | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
   const [detail, setDetail] = useState<TreeVersionDetail | null>(null);
@@ -67,6 +69,7 @@ export function TreeHistoryPanel({
   const [actionError, setActionError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
   const selectionRequestRef = useRef(0);
+  const historyRequestRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -78,12 +81,15 @@ export function TreeHistoryPanel({
 
   useEffect(() => {
     ++selectionRequestRef.current;
+    const request = ++historyRequestRef.current;
     if (!open) {
       return;
     }
 
     let cancelled = false;
     setVersions(null);
+    setNextBeforeVersion(null);
+    setLoadingOlder(false);
     setListError(null);
     setSelectedVersion(null);
     setDetail(null);
@@ -92,16 +98,17 @@ export function TreeHistoryPanel({
 
     listTreeHistory(treeId)
       .then((page) => {
-        if (!cancelled) {
+        if (!cancelled && historyRequestRef.current === request) {
           setVersions(
             page.versions
               .slice()
               .sort((left, right) => right.treeVersion - left.treeVersion),
           );
+          setNextBeforeVersion(page.nextBeforeVersion);
         }
       })
       .catch((error: unknown) => {
-        if (!cancelled) {
+        if (!cancelled && historyRequestRef.current === request) {
           setListError(getErrorMessage(error));
         }
       });
@@ -110,6 +117,34 @@ export function TreeHistoryPanel({
       cancelled = true;
     };
   }, [open, treeId]);
+
+  async function loadOlderVersions() {
+    if (versions === null || nextBeforeVersion === null || loadingOlder) {
+      return;
+    }
+    const request = ++historyRequestRef.current;
+    const currentPage = {versions, nextBeforeVersion};
+    setLoadingOlder(true);
+    setListError(null);
+    try {
+      const page = await listTreeHistory(treeId, {
+        beforeVersion: nextBeforeVersion,
+      });
+      if (mountedRef.current && historyRequestRef.current === request) {
+        const next = appendHistoryPage(currentPage, page);
+        setVersions(next.versions);
+        setNextBeforeVersion(next.nextBeforeVersion);
+      }
+    } catch (error) {
+      if (mountedRef.current && historyRequestRef.current === request) {
+        setListError(getErrorMessage(error));
+      }
+    } finally {
+      if (mountedRef.current && historyRequestRef.current === request) {
+        setLoadingOlder(false);
+      }
+    }
+  }
 
   async function selectVersion(version: number) {
     const request = ++selectionRequestRef.current;
@@ -149,17 +184,20 @@ export function TreeHistoryPanel({
     setActionError(null);
     try {
       await restoreTreeVersion(treeId, version, currentVersion);
+      const request = ++historyRequestRef.current;
+      setLoadingOlder(false);
       try {
         const page = await listTreeHistory(treeId);
-        if (mountedRef.current) {
+        if (mountedRef.current && historyRequestRef.current === request) {
           setVersions(
             page.versions
               .slice()
               .sort((left, right) => right.treeVersion - left.treeVersion),
           );
+          setNextBeforeVersion(page.nextBeforeVersion);
         }
       } catch (error) {
-        if (mountedRef.current) {
+        if (mountedRef.current && historyRequestRef.current === request) {
           setActionError(
             `Restored the structure, but could not refresh history. ${getErrorMessage(error)}`,
           );
@@ -269,6 +307,16 @@ export function TreeHistoryPanel({
                 <span className="tree-history-summary">{version.summary}</span>
               </button>
             ))}
+            {versions !== null && nextBeforeVersion !== null ? (
+              <button
+                type="button"
+                className="button button-small"
+                onClick={() => void loadOlderVersions()}
+                disabled={loadingOlder || restoring}
+              >
+                {loadingOlder ? 'Loading older versions…' : 'Load older versions'}
+              </button>
+            ) : null}
           </div>
 
           <div className="tree-history-preview">

@@ -530,11 +530,17 @@ UI:
 
 1. **Phase 1a:** create snapshots from this point forward; backfill a baseline
    for existing trees; ship the real tree page with owner-only history and
-   read-only time travel behind a feature flag.
+   read-only time travel.
 2. Enable restore after the restore integration tests and the delete guard pass.
 3. **Phase 1b:** add create, rename, delete (detach), visibility, and ACL
    commands on the same helper and event vocabulary.
 4. Keep content history unchanged; link to it per section.
+
+**Rollout amendment (2026-12-08):** Phase 1a merges with history and restore
+enabled because the restore integration tests, delete guard, and multi-instance
+proof are green, satisfying the enablement condition above. No separate
+application feature flag is introduced; staged deployments can gate the history
+and restore routes at the deployment layer.
 
 ## Open decisions
 

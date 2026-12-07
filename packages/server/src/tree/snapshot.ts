@@ -135,7 +135,11 @@ export function validateTreeSnapshot(snapshot: TreeSnapshotState): void {
     if (!isPlainObject(node.acl)) {
       throw invalidSnapshot();
     }
-    if (!Number.isInteger(node.position) || node.position < 0) {
+    if (
+      !Number.isSafeInteger(node.position) ||
+      node.position < 0 ||
+      node.position > 2147483647
+    ) {
       throw invalidSnapshot();
     }
     if (node.parentId === null) {

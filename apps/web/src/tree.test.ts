@@ -1,7 +1,13 @@
 // @vitest-environment node
 import {describe, expect, it} from 'vitest';
-import type {DocumentTreeNode, TreeDiff} from './api.js';
-import {outlineRows, planContentTokens, versionMarks} from './tree.js';
+import type {DocumentTreeNode, TreeDiff, TreeHistoryPage} from './api.js';
+import {
+  appendHistoryPage,
+  canEditContent,
+  outlineRows,
+  planContentTokens,
+  versionMarks,
+} from './tree.js';
 
 function node(
   id: string,
@@ -17,6 +23,50 @@ function node(
     contentDocumentId: `content-${id}`,
   };
 }
+
+function historyVersion(treeVersion: number): TreeHistoryPage['versions'][number] {
+  return {
+    treeVersion,
+    source: 'mutation',
+    actor: {id: 'actor-1', name: 'Owner'},
+    createdAt: '2026-12-08T10:00:00.000Z',
+    summary: `Version ${treeVersion}`,
+    eventType: 'tree.node.moved',
+    nodeId: 'child',
+  };
+}
+
+describe('canEditContent', () => {
+  it('allows only editors and owners to edit section content', () => {
+    expect(
+      (['viewer', 'commenter', 'editor', 'owner'] as const).map(canEditContent),
+    ).toEqual([false, false, true, true]);
+  });
+});
+
+describe('appendHistoryPage', () => {
+  it('appends older versions without duplicates and carries the new cursor', () => {
+    const current: TreeHistoryPage = {
+      versions: [historyVersion(8), historyVersion(7)],
+      nextBeforeVersion: 7,
+    };
+    const page: TreeHistoryPage = {
+      versions: [historyVersion(7), historyVersion(6), historyVersion(5)],
+      nextBeforeVersion: null,
+    };
+
+    expect(appendHistoryPage(current, page)).toEqual({
+      versions: [
+        historyVersion(8),
+        historyVersion(7),
+        historyVersion(6),
+        historyVersion(5),
+      ],
+      nextBeforeVersion: null,
+    });
+    expect(current.versions.map((version) => version.treeVersion)).toEqual([8, 7]);
+  });
+});
 
 describe('outlineRows', () => {
   it('returns a pre-order outline with sorted siblings and preserved depth', () => {

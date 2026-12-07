@@ -166,6 +166,17 @@ describe('readTreeEventStream', () => {
     ]);
   });
 
+  it('fires onReady once for ready comments and not for connected comments', async () => {
+    const response = sseResponse([
+      ': connected\n\n: ready\n\n: connected\n\n: ready\n\n',
+    ]);
+    const onReady = vi.fn();
+
+    await readTreeEventStream(response, () => {}, undefined, onReady);
+
+    expect(onReady).toHaveBeenCalledTimes(1);
+  });
+
   it('throws when the response has no body', async () => {
     await expect(
       readTreeEventStream(new Response(null), () => {}),
@@ -258,6 +269,25 @@ describe('subscribeTreeEvents', () => {
     controller.abort();
     await expect(subscription).resolves.toBeUndefined();
     expect(messages.map((message) => message.eventSeq)).toEqual([5, 6]);
+  });
+
+  it('forwards the stream ready callback', async () => {
+    fetchMock.mockResolvedValueOnce(sseResponse([': ready\n\n']));
+
+    const controller = new AbortController();
+    const onReady = vi.fn();
+    const subscription = subscribeTreeEvents({
+      documentIds: [DOC_ID],
+      onMessage: () => {},
+      onReady,
+      signal: controller.signal,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onReady).toHaveBeenCalledTimes(1);
+
+    controller.abort();
+    await expect(subscription).resolves.toBeUndefined();
   });
 
   it('stops without reconnecting when aborted mid-stream', async () => {
