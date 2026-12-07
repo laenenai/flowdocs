@@ -39,13 +39,33 @@
  *     connected and synced;
  *   - memory: no unbounded growth — gated at <= 256MiB growth per
  *     instance over the steady window (the spec's 2-hour soak owns the
- *     long-run claim; the 2-minute window still catches runaway leaks);
+ *     long-run claim; this 2-minute window still catches runaway leaks.
+ *     The soak itself IS runnable with LOAD_STEADY_SECONDS=7200 — a
+ *     multi-hour run that must be recorded wherever it is executed);
  *   - reconnect p95/p99 (10s/30s) is N/A here: no instance failure is
  *     injected. scripts/chaos-multi-instance.mjs kill-instance asserts it.
  *
  * The report is printed as JSON; exit code 0 only when every gate passes.
  * If the host cannot sustain the full 500-client target, run with e.g.
  * LOAD_CLIENTS=200 — the report records target vs actual and the gap.
+ *
+ * Profiles (review I9 — the spec's load matrix, made runnable):
+ *
+ *   full (default)       three instances, 500 clients.
+ *   N-1                  LOAD_SKIP_INSTANCES=server-2 — the stack boots
+ *                        WITHOUT that instance (--scale <svc>=0) and the
+ *                        FULL client target runs on the remaining
+ *                        instances: the degraded-capacity measurement the
+ *                        spec's "repeat with one instance down" row asks
+ *                        for.
+ *   staging / cross-DC   LOAD_BASE_URLS="api=...,ws=...,health=...;..." —
+ *                        no local stack is booted; the generator targets
+ *                        the given instances (a staging cluster spanning
+ *                        DCs). Without docker access the per-instance
+ *                        memory gate is NOT EVALUATED and the run exits 2
+ *                        (done-with-unevaluated-gates) instead of 0 — a
+ *                        cross-DC pass can only be recorded where the
+ *                        memory evidence can be gathered, never faked.
  */
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
@@ -77,7 +97,7 @@ const MAX_WORKERS = Number(process.env.LOAD_WORKERS ?? 8);
 const SAMPLE_STALENESS_MS = 5_000;
 const MEM_GROWTH_LIMIT_MIB = 256;
 
-const INSTANCES = [
+const ALL_INSTANCES = [
   {
     name: 'server-1',
     api: 'http://127.0.0.1:3001',
@@ -97,6 +117,64 @@ const INSTANCES = [
     wsHealth: 'http://127.0.0.1:1239',
   },
 ];
+
+/** The N-1 profile: instances the local stack must boot WITHOUT. */
+const SKIP_INSTANCES = (process.env.LOAD_SKIP_INSTANCES ?? '')
+  .split(',')
+  .map((name) => name.trim())
+  .filter((name) => name !== '');
+for (const name of SKIP_INSTANCES) {
+  if (!ALL_INSTANCES.some((instance) => instance.name === name)) {
+    throw new Error(
+      `LOAD_SKIP_INSTANCES names an unknown instance: ${name} (known: ${ALL_INSTANCES.map((i) => i.name).join(', ')})`,
+    );
+  }
+}
+
+/** The staging/cross-DC seam: target a remote cluster instead of booting one. */
+const STAGING_URLS = (process.env.LOAD_BASE_URLS ?? '').trim();
+function parseStagingInstances(raw) {
+  return raw
+    .split(';')
+    .map((item) => item.trim())
+    .filter((item) => item !== '')
+    .map((item, index) => {
+      const fields = Object.fromEntries(
+        item
+          .split(',')
+          .map((field) => field.trim())
+          .filter((field) => field !== '')
+          .map((field) => {
+            const [key, value] = field.split('=');
+            return [key?.trim(), value?.trim()];
+          }),
+      );
+      if (!fields.api || !fields.ws) {
+        throw new Error(
+          `LOAD_BASE_URLS item ${index + 1} is malformed (${item}); expected api=...,ws=...,health=...`,
+        );
+      }
+      return {
+        name: fields.name ?? `staging-${index + 1}`,
+        api: fields.api,
+        ws: fields.ws,
+        wsHealth: fields.health ?? null,
+      };
+    });
+}
+
+const IS_STAGING = STAGING_URLS !== '';
+const INSTANCES = IS_STAGING
+  ? parseStagingInstances(STAGING_URLS)
+  : ALL_INSTANCES.filter((instance) => !SKIP_INSTANCES.includes(instance.name));
+if (INSTANCES.length === 0) {
+  throw new Error('no instances to target: LOAD_SKIP_INSTANCES removed all of them');
+}
+const LOAD_PROFILE = IS_STAGING
+  ? `staging (LOAD_BASE_URLS, ${INSTANCES.length} instance(s))`
+  : SKIP_INSTANCES.length > 0
+    ? `N-1 (instances down: ${SKIP_INSTANCES.join(', ')})`
+    : 'full (3 instances)';
 
 const runId = `${new Date().toISOString()} ${randomUUID().slice(0, 8)}`;
 
@@ -574,16 +652,36 @@ async function runWorker() {
 // ---------------------------------------------------------------------------
 
 async function startStack() {
-  log(`# stack: docker compose project "${COMPOSE_PROJECT}"`);
+  if (IS_STAGING) {
+    log(`# staging profile: no local stack (LOAD_BASE_URLS with ${INSTANCES.length} instance(s))`);
+    return;
+  }
+  log(`# stack: docker compose project "${COMPOSE_PROJECT}" (${LOAD_PROFILE})`);
   try {
     await composeInherit(['down', '-v', '--remove-orphans'], {stdio: 'ignore'});
   } catch {
     // Nothing was running.
   }
-  await composeInherit(['up', '-d', '--build', '--wait', '--wait-timeout', '600']);
+  const scaleArgs = SKIP_INSTANCES.flatMap((name) => ['--scale', `${name}=0`]);
+  await composeInherit([
+    'up',
+    '-d',
+    '--build',
+    ...scaleArgs,
+    '--wait',
+    '--wait-timeout',
+    '600',
+  ]);
+  if (SKIP_INSTANCES.length > 0) {
+    log(`# N-1 profile: ${SKIP_INSTANCES.join(', ')} not started (--scale 0)`);
+  }
   for (const instance of INSTANCES) {
+    const probes = [`${instance.api}/api/ready`];
+    if (instance.wsHealth !== null) {
+      probes.push(`${instance.wsHealth}/ws/ready`);
+    }
     await Promise.all(
-      [`${instance.api}/api/ready`, `${instance.wsHealth}/ws/ready`].map((url) =>
+      probes.map((url) =>
         waitFor(
           `${instance.name} readiness (${url})`,
           () => fetchJson(url),
@@ -813,10 +911,12 @@ async function orchestrate() {
   await Promise.all(workers.map((worker) => worker.terminate()));
 
   // Teardown the stack before computing (also bounds container stat noise).
-  try {
-    await composeInherit(['down', '-v', '--remove-orphans'], {stdio: 'ignore'});
-  } catch {
-    // Best effort.
+  if (!IS_STAGING) {
+    try {
+      await composeInherit(['down', '-v', '--remove-orphans'], {stdio: 'ignore'});
+    } catch {
+      // Best effort.
+    }
   }
 
   // ----- aggregate -----
@@ -958,15 +1058,21 @@ async function orchestrate() {
       target: MEM_GROWTH_LIMIT_MIB,
       actual: Math.max(...Object.values(memGrowth).map((value) => value ?? 0)),
       pass:
+        !IS_STAGING &&
         Object.values(memGrowth).length === INSTANCES.length &&
         Object.values(memGrowth).every((value) => value !== null && value <= MEM_GROWTH_LIMIT_MIB),
+      notEvaluated: IS_STAGING,
+      notEvaluatedReason: IS_STAGING
+        ? 'staging profile (LOAD_BASE_URLS): no docker access to the remote instances, so per-instance memory cannot be sampled'
+        : undefined,
     },
   ];
 
   const report = {
     meta: {
       run: runId,
-      command: `npm run test:load (LOAD_CLIENTS=${TARGET_CLIENTS}, LOAD_HOT_DOC_CLIENTS=${TARGET_HOT_DOC_CLIENTS}, LOAD_RAMP_SECONDS=${RAMP_SECONDS}, LOAD_STEADY_SECONDS=${STEADY_SECONDS}, LOAD_WORKERS=${workerCount})`,
+      command: `npm run test:load (LOAD_CLIENTS=${TARGET_CLIENTS}, LOAD_HOT_DOC_CLIENTS=${TARGET_HOT_DOC_CLIENTS}, LOAD_RAMP_SECONDS=${RAMP_SECONDS}, LOAD_STEADY_SECONDS=${STEADY_SECONDS}, LOAD_WORKERS=${workerCount}${SKIP_INSTANCES.length > 0 ? `, LOAD_SKIP_INSTANCES=${SKIP_INSTANCES.join(',')}` : ''}${IS_STAGING ? ', LOAD_BASE_URLS=<staging>' : ''})`,
+      profile: LOAD_PROFILE,
       stack: `${COMPOSE_FILE} (compose project ${COMPOSE_PROJECT})`,
       host: {
         hostname: hostname(),
@@ -1036,26 +1142,43 @@ async function orchestrate() {
     slo: {
       source: 'docs/superpowers/specs/2026-12-06-multi-instance-deployment-design.md — Observability and SLOs',
       na: [
-        'cross-DC propagation p95 <= 500ms — N/A: single-DC local stack',
+        IS_STAGING
+          ? 'cross-DC propagation p95 <= 500ms — measured here only if the LOAD_BASE_URLS instances actually span data centres (record which)'
+          : 'cross-DC propagation p95 <= 500ms — N/A: single-DC local stack; the staging seam is LOAD_BASE_URLS',
         'reconnect p95/p99 10s/30s — N/A in this mode: no instance failure injected (asserted by test:chaos kill-instance)',
         'availability/RPO/RTO rows — asserted by the chaos modes, not by a plain load run',
       ],
       rules,
       pass: rules.every((rule) => rule.pass),
+      notEvaluated: rules
+        .filter((rule) => rule.notEvaluated)
+        .map((rule) => rule.name),
     },
   };
 
   log('\n# ----- JSON report -----');
   log(JSON.stringify(report, null, 2));
   log('# ----- end report -----');
-  if (!report.slo.pass) {
+  const failed = rules.filter((rule) => !rule.pass && !rule.notEvaluated);
+  const notEvaluated = rules.filter((rule) => rule.notEvaluated);
+  if (failed.length > 0) {
     console.error('\nload: FAILED — SLO gate(s) missed:');
-    for (const rule of rules.filter((rule) => !rule.pass)) {
+    for (const rule of failed) {
       console.error(`  - ${rule.name}: actual ${rule.actual} vs target ${rule.target}`);
     }
     process.exitCode = 1;
+  } else if (notEvaluated.length > 0) {
+    // Every gate that COULD be evaluated passed, but at least one cannot be
+    // in this environment. That is a done-with-unevaluated-gates run: the
+    // exit code is 2 so no downstream record can mistake it for a full
+    // pass (the same never-a-fake-pass contract as the chaos harness).
+    console.error('\nload: DONE WITH UNEVALUATED GATES — never record this run as a full pass:');
+    for (const rule of notEvaluated) {
+      console.error(`  - ${rule.name}: ${rule.notEvaluatedReason ?? 'not evaluable in this environment'}`);
+    }
+    process.exitCode = 2;
   } else {
-    log(`\nload: PASS — ${totals.editsSent} edits, p95 ${propagation.all.p95}ms, p99 ${propagation.all.p99}ms`);
+    log(`\nload: PASS (${LOAD_PROFILE}) — ${totals.editsSent} edits, p95 ${propagation.all.p95}ms, p99 ${propagation.all.p99}ms`);
   }
   return process.exitCode ?? 0;
 }

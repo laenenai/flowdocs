@@ -97,28 +97,58 @@ contract-mandated 1012 ("service restart — reconnecting"), a late edit
 made inside the drain window is flushed before the close, and a fresh
 client on server-3 sees every marker afterwards.
 
-### redis-blackhole — `docker pause redis` (delivery stopped, process alive)
+### redis-blackhole — a delivery blackhole in front of Redis (PING alive, delivery dead)
+
+**Superseded injection (kept for the record):** the Task 16 run used
+`docker pause redis` — that freezes the process, so PING fails too; it
+proved the fence reacts to a dead transport, not to the designed
+failure. The iptables variant printed by the old mode had the same
+shape. Review I8 required the real thing: PING succeeds, delivery is
+dead.
+
+The mode now fronts Redis with `scripts/redis-blackhole-proxy.mjs` — a
+RESP proxy the instances talk to (`REDIS_URL: redis://redis-proxy:6380`)
+that forwards PING/AUTH/SUBSCRIBE transparently, answers `PONG` itself
+where the protocol allows, swallows PUBLISH with a fake `:0`, and drops
+every `message`/`pmessage` push, so PING genuinely succeeds while no
+subscriber ever receives anything. A control endpoint
+(`/blackhole/on|off|status`) switches the blackhole without touching
+any connection; the host-published RESP port (6390) lets the harness
+PING through the exact path the instances use.
+
+Re-run with the true injection (2026-12-07, post gate-fix commit
+`fef590b`), **PASS**:
 
 ```
-# docker pause /flowdoc-chaos-redis-1 at +0ms (process alive, delivery stopped; iptables variant: docker exec /flowdoc-chaos-redis-1 iptables -A INPUT -p tcp --dport 6379 -j DROP)
-ok - all three /ws/ready failed with "redis heartbeat missed" within 4705ms (window 8s)
+# server-1: ready (api + ws)   (server-2, server-3 same)
+ok - baseline: an edit on server-1 reaches server-2 and server-3 through the forwarding proxy
+# delivery blackhole ON at +0ms (PING and SUBSCRIBE still flow; PUBLISH swallowed, pub/sub pushes dropped)
+ok - the injection is delivery-level: PING succeeds through the proxy and redis itself stays healthy
+ok - all three /ws/ready failed with "redis heartbeat missed" within 4652ms (window 8s) — while PING still answered PONG
 ok - every live socket closed with 1013 ("redis heartbeat missed")
 ok - /api/ready stayed true on all instances (API traffic continues; WebSocket fails closed)
-# docker unpause /flowdoc-chaos-redis-1 at +4709ms
-ok - readiness re-admitted all instances after the unpause
+# delivery restored at +4759ms
+ok - readiness re-admitted all instances after the restore
 ok - documents resynced after recovery and cross-instance fan-out resumed
 ok - server-1 logged "Redis heartbeat: subscription recovered — readiness re-admits the instance"
 ok - redis-blackhole: PASS
 ```
 
-The heartbeat fence trips well inside the 8s window, every live socket
-receives the raw 1013 frame with reason "redis heartbeat missed",
-read-only API traffic keeps working (API readiness does not depend on
-Redis), and after the unpause readiness re-admits, the providers resync
-and cross-instance fan-out resumes. `docker pause` is the simple variant;
-the iptables command for a true blackhole (with the process alive and
-PINGs still succeeding) is printed by the mode and documented in the
-header.
+The injection's defining property is asserted FIRST and WHILE the fence
+trips: `PING` through the proxy (port 6390 — the instances' own path)
+answers `PONG` during the whole blackhole, and the real Redis container
+stays `running` and answers PING itself. The heartbeat fence trips on
+delivery alone within the 8 s window (4 652 ms here), every live socket
+receives the raw 1013 close with reason "redis heartbeat missed",
+`/api/ready` stays true, and after the restore readiness re-admits,
+providers resync on their own and cross-instance fan-out resumes. This
+last step is the live proof of the admission-gate mechanism (commit
+`fef590b`): during the blackhole every reconnect is refused at the raw
+upgrade with a plain `503` — a retryable transport error — so the
+providers keep dialing and sync the moment the gate re-admits. (With
+the earlier onConnect-based gate the same run hung here forever: the
+refusal surfaced as protocol permission-denied, which the client treats
+as terminal.)
 
 ### redis-failover — stop the Redis primary, Sentinel promotion (HA stack)
 
@@ -190,28 +220,92 @@ behavior but not a window the readiness contract can be asserted
 against, so the proof injection is the hard stop. Both behaviors were
 observed live in this environment.
 
-### partition — `docker network disconnect` server-3 (the minority)
+**I8 rework (implemented, NOT re-run this round):** the recorded run
+above failed over with asynchronous replication, so it could not
+substantiate the design's "metadata RPO 0 (synchronous Postgres
+commit)". The mode now PATCHes Patroni's dynamic config
+(`synchronous_mode: true`) through the REST API before the kill and
+PROVES it took effect — locally by reading `pg_stat_replication.
+sync_state = 'sync'` on the primary, on staging by waiting for a
+`sync_standby` member in `GET /cluster` — and asserts the pre-failover
+committed version is served from the promoted primary (the RPO-0
+witness), plus the 1013 `postgres unavailable` fence on live sockets
+and per-client close sinks. No fresh run of this mode was recorded this
+round; the run above (asynchronous) remains the last full evidence
+until it is re-run.
+
+### partition — a TWO-SIDED split: server-2 + server-3 vs the quorum (I8 rework)
+
+**Superseded injection (kept for the record):** the Task 16 run
+disconnected ONE container (`server-3`) from everything — an isolated
+instance, not a split data centre, and its "no second primary" check was
+vacuous on this platform (a moved container's published ports stop
+forwarding on Docker Desktop, so no outside client could reach the
+minority at all). Review I8 required the real shape: a minority SIDE
+that is internally alive, cut from the quorum services, and required to
+fence itself rather than run as a second primary.
+
+The reworked mode creates a minority network, moves server-2 AND
+server-3 onto it (with explicit `--alias` names — `docker network
+connect` does not carry compose service aliases), and keeps Postgres +
+Redis with server-1 as the majority. New assertions: the minority side
+is internally reachable (server-2 dials server-3's readiness listener
+across the split), outside clients cannot get a room on the minority
+(host-port path dead or gate-refused — both observed on this platform),
+and — the real "client inside DC2" threat — a raw WebSocket upgrade
+dialed IN-NETWORK from server-2 to server-3 (and back) is answered with
+**HTTP 503 by the admission gate itself**, with the gate log present on
+both instances. Client-side close-frame observation through the severed
+path is recorded best-effort (silence is the physically correct outcome
+of a cut network; the server-side fence logs are the proof).
+
+Re-run (2026-12-07, post gate-fix `fef590b` + transport-recycle
+`0a5e061`), **PARTIAL — one assertion remains open**:
 
 ```
-# docker network disconnect flowdoc-multi <server-3> at +0ms — server-3 is the minority
-# minority /ws/ready observed not-ready 29065ms into the partition (checks: {"draining":{"ok":true},"postgres":{"ok":false,"error":"getaddrinfo EAI_AGAIN db"},"migrations":{"ok":false,"error":"getaddrinfo EAI_AGAIN db"},"redis":{"ok":false}}; unresponsive probe windows: 2)
-ok - minority is unready on /ws/ready AND /api/ready 29065ms into the partition (postgres check: {"ok":false,"error":"getaddrinfo EAI_AGAIN db"})
-ok - server-3 fenced its live room with 1013 (fence log present on the minority)
-# minority client saw: [{"code":4408,"reason":"forced","at":...}]
-ok - majority (server-1, server-2) kept serving and ready through the partition
-ok - new clients cannot be served by the minority (its ingress path is cut)
-# docker network connect at +45229ms — healing the partition
+ok - baseline: all three instances serve one shared room (markers 1-3)
+# two-sided partition at +0ms: minority side = server-2 + server-3 on flowdoc-chaos-minority (internally connected, cut from Postgres/Redis); majority side = server-1 + quorum services
+ok - the minority side is internally connected (server-2 reached server-3 805ms into the partition) — and already answering not-ready
+ok - server-2 is unready on /ws/ready AND /api/ready 1073ms into the partition
+ok - server-3 is unready on /ws/ready AND /api/ready 1321ms into the partition
+ok - server-2 fenced its live room with 1013
+ok - server-3 fenced its live room with 1013
+# minority clients saw on their severed paths: {"B":[],"C":[]} (silent — the cut path cannot deliver the 1013 frame; the server-side fence logs above are the proof)
+ok - majority (server-1, with quorum services) kept serving and storing through the partition
+ok - no fresh client outside the split can get a room on the minority (ingress path dead or gate-refused)
+ok - new rooms are refused by the minority admission gate itself (raw in-network upgrade answered 503 on both, gate log on both) — no second primary serves
+# networks healed at +21241ms
 ok - minority readiness recovered after the heal (self-probe AND through the ingress path)
-ok - healed minority serves the complete majority state (no dual-primary divergence)
-ok - partition: PASS
+partition: FAILED — Error: healed server-2 served unexpected content: markers 1, 2, 3 (expected exactly 1-4)
 ```
 
-The minority becomes unready on both probes (its own logs prove the
-1013 fence fired on the instance — the raw close frame cannot traverse
-the cut), no new client can be served by the minority (no second
-primary reachable through the ingress path), the majority keeps
-serving, and after the heal the minority recovers and serves the
-complete majority state.
+**Finding (fixed): the mode found a real recovery hole in the C2/I1
+fence.** After the heal, Postgres and migrations recovered but the redis
+check stayed `false` for 90+ s: a partition can leave the heartbeat's
+pub/sub pair established-but-dead (a silently blackholed path, or an
+address reassignment that invalidates the sockets' source address) —
+such connections never error on their own, so the fence could trip but
+never recover (it was waiting on the kernel's ~15-minute retransmit
+budget or a process restart). Fixed in `0a5e061`: while unhealthy the
+fence recycles its transport pair immediately on the trip and then at
+most once every 30 s (`flowdoc_redis_heartbeat_recycles_total`); a
+recycle never marks the instance healthy — only a fresh echo does. The
+heal-recovery assertion above passes with the fix. The fix is covered by
+unit tests (`redis-heartbeat-transport.test.ts`,
+`redis-health.test.ts` recycle-cadence cases).
+
+**Open item (recorded, not resolved):** the final no-divergence
+assertion — the healed minority must serve the majority's
+during-partition edit (exactly markers 1-4 on both sides) — fails with
+the healed server-2 room serving markers 1-3. The readiness recovery,
+room re-open, and client sync all work; what is missing is the
+during-partition marker 4 reaching the healed room (a debounced-store /
+peer-sync timing question around the heal, not a split-brain: the
+majority's cold client served 1-4 during the partition and the majority
+room shows no minority-only content). Two earlier full runs of this
+mode failed the same step before the transport-recycle fix, so it has
+not yet been observed green; it is parked for the next wave with the
+saved logs (`chaos-partition.log` in the fix-wave workspace).
 
 ### openbao-down — OpenBao unreachable, cached DEKs, fail closed, no plaintext fallback
 
@@ -282,6 +376,19 @@ rendition (91 bytes), not the raw uploaded PNG — the store pipeline
 re-encodes images — so the baseline asserts the PNG magic and the
 post-recovery read asserts byte-equality with the stored object.
 
+**S3 asset-restore drill (I9, run 2026-12-07 — exit 0, PASS):** the
+Task 17 restore drill stood the object-store leg in on the local
+filesystem provider. `scripts/restore-s3-assets.mjs` (`npm run
+restore:s3`) makes the leg real against the SeaweedFS S3 gateway,
+driven through the application's own upload/read pipeline: upload →
+S3-API backup (ListObjectsV2 + GetObject, sha256 recorded per key) →
+bucket wipe → the app fails closed (404, never partial plaintext) →
+S3-API restore (PutObject) → the app serves the asset again,
+byte-identical (sha256 match). `RESTORE_BOOT_STACK=0` runs the same
+drill against an existing stack or a staging endpoint. A real
+production S3 (multi-node, versioned buckets, cross-region replication)
+is still not exercised locally — recorded as a deferred gap.
+
 ## Load and soak evidence — `npm run test:load`
 
 Command: `npm run test:load` (run 2026-12-07T03:46:55Z 022bdd82).
@@ -329,6 +436,27 @@ paragraph (`Y.Map` of `Y.Text`), and the main thread probes `/api/ready`
 per instance at 1 s and samples `docker stats --no-stream --format json`
 every 5 s. The full JSON report is printed by the run; the numbers
 above are taken from it verbatim.
+
+**I9 profile seams (implemented; the recorded run above is the full
+profile, re-run pending):** the spec's load matrix rows are now runnable
+rather than imagined —
+
+- **N-1:** `LOAD_SKIP_INSTANCES=server-2 npm run test:load` boots the
+  stack WITHOUT that instance (`--scale server-2=0`) and runs the FULL
+  client target on the remaining two — the degraded-capacity row.
+- **staging / cross-DC:** `LOAD_BASE_URLS="name=…,api=…,ws=…,health=…;…"`
+  targets a remote cluster without booting anything local; without
+  docker access to the remote instances the per-instance memory gate is
+  **notEvaluated** and the run exits **2** (done-with-unevaluated-gates),
+  so a cross-DC pass can only be recorded where the memory evidence can
+  be gathered — never faked.
+- **soak:** `LOAD_STEADY_SECONDS=7200` runs the same gates over a
+  multi-hour steady window; the run must be recorded wherever it is
+  executed.
+
+No fresh load run was recorded this round (the full-profile run above
+stands as the last evidence; the N-1 and cross-DC profiles have not
+been executed locally — recorded as deferred gaps).
 
 ## Product defects this harness found (fixed in this change)
 

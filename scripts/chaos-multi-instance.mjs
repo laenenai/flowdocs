@@ -11,28 +11,41 @@
  *                     the collaboration socket closes with 1012; every edit
  *                     the draining instance accepted is flushed and served
  *                     by the surviving instances afterwards.
- *   redis-blackhole   docker pause redis (process alive, delivery stopped);
- *                     /ws/ready fails within 8s on every instance and the
- *                     live collaboration sockets close with 1013 while
- *                     /api/ready stays true; after unpause readiness
- *                     re-admits and cross-instance fan-out resumes.
+ *   redis-blackhole   a delivery blackhole in front of Redis: PING, AUTH
+ *                     and SUBSCRIBE still flow (the connections look
+ *                     healthy) while PUBLISH is swallowed and pub/sub
+ *                     pushes are dropped; /ws/ready fails within 8s on
+ *                     every instance and the live sockets close with
+ *                     1013 while /api/ready stays true and PING through
+ *                     the proxy keeps answering PONG; after the restore
+ *                     readiness re-admits and cross-instance fan-out
+ *                     resumes.
  *   redis-failover    [HA stack] stop the Redis primary; Sentinel promotes
  *                     the replica; readiness recovers, clients resync, and
  *                     history is not duplicated.
- *   postgres-failover [HA stack] hard-stop (SIGKILL) the Patroni primary
- *                     container — the realistic primary-host death, with
- *                     no graceful lock release, so the standby promotes
- *                     only after the DCS lock TTL; API/DB writes fail
- *                     closed while the primary is gone, then recover
- *                     through pg-lb; accepted edits survive and history
- *                     is not duplicated. (A graceful `docker stop`
- *                     demotes and hands over nearly seamlessly —
- *                     recorded in the proof document.)
- *   partition         docker network disconnect server-3 (the minority);
- *                     the minority fences itself (readiness false, 1013
- *                     close logged, external path cut) while the majority
- *                     keeps serving; after reconnect the minority recovers
- *                     and serves the complete state.
+ *   postgres-failover [HA stack] enable synchronous Patroni replication
+ *                     and assert it (pg_stat_replication.sync_state), then
+ *                     hard-stop (SIGKILL) the primary — the realistic
+ *                     primary-host death with no graceful lock release,
+ *                     so the standby promotes only after the DCS lock
+ *                     TTL; API/DB writes fail closed, readiness fails,
+ *                     the Postgres health monitor FENCES collaboration
+ *                     (1013 closes, new connections refused), then
+ *                     everything recovers through pg-lb; the
+ *                     pre-failover committed version survives the
+ *                     promotion (metadata RPO 0 under synchronous
+ *                     commit) and history is not duplicated. (A
+ *                     graceful `docker stop` demotes and hands over
+ *                     nearly seamlessly — recorded in the proof
+ *                     document.)
+ *   partition         a TWO-SIDED split: server-2 and server-3 move to
+ *                     their own network (internally connected, cut from
+ *                     the quorum services Postgres/Redis); the minority
+ *                     side fences itself (readiness false, 1013 closes,
+ *                     new connections refused by the admission gate)
+ *                     while the majority keeps serving and storing; after
+ *                     the heal both sides agree on the complete state —
+ *                     no dual primary.
  *   openbao-down      cut OpenBao off the network (dev-mode OpenBao is
  *                     memory-only, so a container stop destroys the key
  *                     material — permanent key loss, not an outage; the
@@ -86,10 +99,13 @@
  *      and no staging endpoints were provided) — never a silent pass
  *   3  usage error
  *
- * The blackhole mode uses `docker pause` (simplest reliable delivery stop).
- * The iptables variant for a true blackhole on a host with CAP_NET_ADMIN:
- *   docker exec <redis> iptables -A INPUT -p tcp --dport 6379 -j DROP
- * (or REDIS heartbeat blackhole via `tc netem loss 100%`).
+ * The blackhole mode fronts Redis with scripts/redis-blackhole-proxy.mjs
+ * (bind-mounted into a node:22-alpine container): in forward mode it is a
+ * transparent RESP proxy; triggered via its HTTP control port it swallows
+ * PUBLISH (answering :0) and drops message/pmessage pushes while PING and
+ * every other command still flow — the designed "PING succeeds, delivery
+ * dead" failure, which `docker pause` could not produce (a paused process
+ * fails PING too).
  *
  * Assertions are real: every mode drives Hocuspocus clients against the
  * instances, observes close codes (1012/1013) and readiness transitions
@@ -976,6 +992,41 @@ async function selfProbe(service, pathname, inContainerPort, timeoutMs = 9_000) 
 }
 
 /**
+ * Raw WebSocket upgrade probe across the minority network: exec a tiny
+ * node client inside `fromService` that dials `targetService`'s
+ * collaboration listener with a well-formed upgrade request. Returns
+ * {status} for an HTTP answer (the admission gate's 503), {upgraded:
+ * true} for a completed 101 handshake (a room WAS served — a
+ * second-primary violation), or {error}/{timeout} when the dial itself
+ * failed. Used by the partition mode to prove the GATE (not the severed
+ * ingress path) is what refuses new rooms on the split side.
+ */
+async function minorityUpgradeProbe(fromService, targetService) {
+  const script = [
+    "const http = require('http');",
+    "const done = (out) => process.stdout.write(JSON.stringify(out), () => process.exit(0));",
+    "const req = http.request({",
+    `  host: '${targetService}', port: 1234, path: '/',`,
+    "  headers: {",
+    "    Connection: 'Upgrade', Upgrade: 'websocket',",
+    "    'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version': '13',",
+    "  },",
+    "}, (res) => done({status: res.statusCode}));",
+    "req.on('upgrade', () => done({upgraded: true}));",
+    "req.on('error', (e) => done({error: String(e)}));",
+    "req.setTimeout(8000, () => { req.destroy(); done({timeout: true}); });",
+    "req.end();",
+  ].join('\n');
+  const stdout = await dockerCaptureOk(['exec', await containerId(fromService), 'node', '-e', script]);
+  const raw = stdout.trim();
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {unparsed: raw};
+  }
+}
+
+/**
  * Waits until the partitioned instance's own readiness endpoint reports
  * ready:false. Probes that time out (the endpoint hung on a dead pooled
  * connection) are recorded as unresponsive windows — an ingress with a
@@ -1039,6 +1090,51 @@ function writeOverride(name, content) {
   writeFileSync(file, content);
   tempFiles.push(file);
   return file;
+}
+
+// Adds a delivery-blackhole proxy in front of Redis and points every
+// instance at it (REDIS_URL override). The real blackhole injection for
+// review I8: PING/AUTH/SUBSCRIBE keep flowing (the connections look
+// perfectly healthy) while PUBLISH is swallowed and pub/sub pushes are
+// dropped — unlike `docker pause`, which freezes the process and fails
+// PING too.
+function redisBlackholeOverride() {
+  const server = (name) => `
+  ${name}:
+    environment:
+      REDIS_URL: redis://redis-proxy:6380
+    depends_on:
+      redis-proxy:
+        condition: service_healthy
+`;
+  return writeOverride(
+    'blackhole',
+    `# Generated by scripts/chaos-multi-instance.mjs (redis-blackhole mode).
+services:
+  redis-proxy:
+    image: node:22-alpine
+    volumes:
+      - ${path.join(ROOT, 'scripts', 'redis-blackhole-proxy.mjs')}:/proxy.mjs:ro
+    command: ["node", "/proxy.mjs"]
+    environment:
+      UPSTREAM_HOST: redis
+      UPSTREAM_PORT: "6379"
+      LISTEN_PORT: "6380"
+      CONTROL_PORT: "6381"
+    ports:
+      # The harness PINGs through the proxy from the host to prove the
+      # transport answers while delivery is blackholed.
+      - "6390:6380"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:6381/status || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+${server('server-1')}${server('server-2')}${server('server-3')}`,
+  );
 }
 
 // Adds OpenBao to the multi stack and switches the instances to
@@ -1427,8 +1523,36 @@ async function modeDrain() {
 // Mode: redis-blackhole
 // ---------------------------------------------------------------------------
 
+/** Runs one proxy-control request inside the blackhole proxy container. */
+async function blackholeControl(pathname) {
+  const proxy = await containerId('redis-proxy');
+  const stdout = await dockerCaptureOk([
+    'exec',
+    proxy,
+    'wget',
+    '-qO-',
+    `http://127.0.0.1:6381${pathname}`,
+  ]);
+  return JSON.parse(stdout.trim());
+}
+
+/** `redis-cli ping` inside the actual Redis container. */
+async function redisContainerPing() {
+  const redis = await containerId('redis');
+  const stdout = await dockerCaptureOk(['exec', redis, 'redis-cli', 'ping']);
+  return stdout.trim();
+}
+
 async function modeRedisBlackhole() {
-  const instances = await startStack([MULTI_FILE], 'multi');
+  // The true injection (review I8): a delivery blackhole in front of
+  // Redis. `docker pause` froze the whole process, so PING failed too —
+  // that proved the fence reacts to a dead transport, not to the
+  // designed failure. The proxy keeps PING, AUTH, and SUBSCRIBE flowing
+  // (every connection looks perfectly healthy) while PUBLISH is
+  // swallowed and pub/sub pushes are dropped, so no subscriber ever
+  // receives anything — PING genuinely succeeds while delivery is dead.
+  const override = redisBlackholeOverride();
+  const instances = await startStack([MULTI_FILE, override], 'multi+blackhole', [6390]);
   const [S1, S2, S3] = instances;
   const document = await createDocument(S1, `chaos redis-blackhole ${runId}`);
 
@@ -1442,6 +1566,7 @@ async function modeRedisBlackhole() {
     clients.push(client);
   }
   try {
+    // Baseline THROUGH THE PROXY in forward mode: it must be transparent.
     await Promise.all(clients.map((client) => waitForSync(client.provider)));
     insertMarker(clients[0].doc, 'x', 1);
     await Promise.all(
@@ -1449,22 +1574,38 @@ async function modeRedisBlackhole() {
         .slice(1)
         .map((client) => waitForMarkers(client.doc, 'x', [1], `${client.instance.name} baseline`)),
     );
-    ok('baseline: an edit on server-1 reaches clients on server-2 and server-3');
+    ok('baseline: an edit on server-1 reaches server-2 and server-3 through the forwarding proxy');
 
-    const redis = await containerName('redis');
-    const pausedAt = Date.now();
-    await dockerCaptureOk(['pause', redis]);
-    log(
-      `# docker pause ${redis} at +0ms (process alive, delivery stopped; iptables variant: ` +
-        `docker exec ${redis} iptables -A INPUT -p tcp --dport 6379 -j DROP)`,
-    );
+    const status = await blackholeControl('/status');
+    assert(status.blackhole === false, `proxy did not start in forward mode: ${JSON.stringify(status)}`);
+
+    const cutAt = Date.now();
+    const on = await blackholeControl('/blackhole/on');
+    assert(on.blackhole === true, `proxy did not accept the blackhole: ${JSON.stringify(on)}`);
+    log(`# delivery blackhole ON at +0ms (PING and SUBSCRIBE still flow; PUBLISH swallowed, pub/sub pushes dropped)`);
+
+    // The injection's defining property, asserted FIRST and WHILE the
+    // fence trips: PING through the proxy — the exact path the
+    // instances' Redis clients use — still answers PONG, and the real
+    // Redis container is untouched.
+    const pingDuringBlackhole = await redisCommand({host: '127.0.0.1', port: 6390}, ['PING']);
+    assert(pingDuringBlackhole === 'PONG', `PING through the blackholed proxy answered ${JSON.stringify(pingDuringBlackhole)}`);
+    const redisState = await dockerCaptureOk([
+      'inspect',
+      await containerId('redis'),
+      '--format',
+      '{{.State.Status}}',
+    ]);
+    assert(redisState.trim() === 'running', `the real redis container is ${redisState.trim()}, not running`);
+    assert((await redisContainerPing()) === 'PONG', 'redis itself stopped answering PING');
+    ok('the injection is delivery-level: PING succeeds through the proxy and redis itself stays healthy');
 
     // /ws/ready must fail on every instance within the 8s window. The
     // readiness response names the failed check (redis); the fence's
     // reason string reaches clients on the 1013 close frame below.
     for (const instance of instances) {
       const flipped = await waitFor(
-        `${instance.name} /ws/ready to fail while Redis is blackholed`,
+        `${instance.name} /ws/ready to fail while delivery is blackholed`,
         () => fetchJson(`${instance.wsHealth}/ws/ready`),
         ({body}) => body?.ready === false,
         FENCE_WINDOW_MS,
@@ -1474,9 +1615,9 @@ async function modeRedisBlackhole() {
         `${instance.name} /ws/ready failed for the wrong reason: ${JSON.stringify(flipped.body)}`,
       );
     }
-    const worstFlipMs = Date.now() - pausedAt;
+    const worstFlipMs = Date.now() - cutAt;
     assert(worstFlipMs <= FENCE_WINDOW_MS, `readiness took ${worstFlipMs}ms to fail (window 8s)`);
-    ok(`all three /ws/ready failed with "redis heartbeat missed" within ${worstFlipMs}ms (window 8s)`);
+    ok(`all three /ws/ready failed with "redis heartbeat missed" within ${worstFlipMs}ms (window 8s) — while PING still answered PONG`);
 
     // Every live collaboration socket is fenced with the raw 1013 frame
     // (which follows the protocol-level close by a tick).
@@ -1503,14 +1644,21 @@ async function modeRedisBlackhole() {
     // API readiness stays true: read-only API traffic does not use Redis.
     for (const instance of instances) {
       const response = await fetchJson(`${instance.api}/api/ready`);
-      assert(response.body?.ready === true, `${instance.name} /api/ready failed during the Redis blackhole`);
+      assert(response.body?.ready === true, `${instance.name} /api/ready failed during the blackhole`);
     }
     ok('/api/ready stayed true on all instances (API traffic continues; WebSocket fails closed)');
 
+    // Still true right up to the heal: the transport never died.
+    assert(
+      (await redisCommand({host: '127.0.0.1', port: 6390}, ['PING'])) === 'PONG',
+      'PING stopped succeeding during the blackhole — the injection degraded to a dead transport',
+    );
+
     // Restore delivery and watch readiness re-admit + fan-out resume.
-    await dockerCaptureOk(['unpause', redis]);
-    const blackholeMs = Date.now() - pausedAt;
-    log(`# docker unpause ${redis} at +${blackholeMs}ms`);
+    const off = await blackholeControl('/blackhole/off');
+    assert(off.blackhole === false, `proxy did not restore delivery: ${JSON.stringify(off)}`);
+    const blackholeMs = Date.now() - cutAt;
+    log(`# delivery restored at +${blackholeMs}ms`);
     for (const instance of instances) {
       await waitFor(
         `${instance.name} /ws/ready to recover`,
@@ -1519,7 +1667,7 @@ async function modeRedisBlackhole() {
         30_000,
       );
     }
-    ok('readiness re-admitted all instances after the unpause');
+    ok('readiness re-admitted all instances after the restore');
 
     // The providers reconnected on their own; wait for sync, then prove
     // cross-instance fan-out resumed with a fresh edit.
@@ -1541,9 +1689,9 @@ async function modeRedisBlackhole() {
     ok('redis-blackhole: PASS');
   } finally {
     try {
-      await dockerCaptureOk(['unpause', await containerName('redis')]);
+      await blackholeControl('/blackhole/off');
     } catch {
-      // Already unpaused or already torn down.
+      // Already restored or already torn down.
     }
   }
 }
@@ -1553,6 +1701,14 @@ async function modeRedisBlackhole() {
 // ---------------------------------------------------------------------------
 
 async function modePartition() {
+  // The true two-sided partition (review I8): the old mode disconnected
+  // ONE container from everything — an isolated instance, not a split
+  // data centre. Here server-2 and server-3 form the minority SIDE on
+  // their own network (they keep talking to EACH OTHER), while the
+  // quorum services — Postgres and Redis — stay on the majority side
+  // with server-1. The minority is exactly the "DC2 without quorum"
+  // shape: internally alive, cut from the source of truth, and therefore
+  // required to fence itself rather than run as a second primary.
   const instances = await startStack([MULTI_FILE], 'multi');
   const [S1, S2, S3] = instances;
   const document = await createDocument(S1, `chaos partition ${runId}`);
@@ -1560,132 +1716,253 @@ async function modePartition() {
   const A = connect(S1, document.id, await devToken(S1, document.id, 'owner', 'Maja'));
   const B = connect(S2, document.id, await devToken(S2, document.id, 'owner', 'Bela'));
   const C = connect(S3, document.id, await devToken(S3, document.id, 'owner', 'Cleo'));
+  const bCloses = [];
   const cCloses = [];
+  collectCloses(B, bCloses);
   collectCloses(C, cCloses);
-  // Issued up front: the intruder's token must come from the instance it
-  // will dial (dev tokens are per-instance), and that instance is about to
-  // be partitioned away from the API path as well.
-  const intruderToken = await devToken(S3, document.id, 'owner', 'Intruder');
+  // Issued up front: the intruders' tokens must come from the instances
+  // they will dial (dev tokens are per-instance), and those instances are
+  // about to be partitioned.
+  const intruderTokens = {
+    'server-2': await devToken(S2, document.id, 'owner', 'Intruder-2'),
+    'server-3': await devToken(S3, document.id, 'owner', 'Intruder-3'),
+  };
+  const server2 = await containerId('server-2');
   const server3 = await containerId('server-3');
+  const MINORITY_NETWORK = `${COMPOSE_PROJECT}-minority`;
   try {
     await Promise.all([waitForSync(A.provider), waitForSync(B.provider), waitForSync(C.provider)]);
     insertMarker(A.doc, 'p', 1);
     await waitForMarkers(B.doc, 'p', [1], 'B baseline');
     await waitForMarkers(C.doc, 'p', [1], 'C baseline');
-    ok('baseline: all three instances serve one shared room');
+    insertMarker(B.doc, 'p', 2);
+    await waitForMarkers(A.doc, 'p', [2], 'A baseline 2');
+    insertMarker(C.doc, 'p', 3);
+    await waitForMarkers(A.doc, 'p', [3], 'A baseline 3');
+    ok('baseline: all three instances serve one shared room (markers 1-3)');
 
     const cutAt = Date.now();
+    await dockerCaptureOk(['network', 'create', MINORITY_NETWORK]);
+    await dockerCaptureOk(['network', 'disconnect', MULTI_NETWORK, server2]);
     await dockerCaptureOk(['network', 'disconnect', MULTI_NETWORK, server3]);
-    log(`# docker network disconnect ${MULTI_NETWORK} <server-3> at +0ms — server-3 is the minority`);
-
-    // The minority becomes unready on BOTH probes: the postgres/migrations
-    // checks fail (observed as getaddrinfo EAI_AGAIN once the network is
-    // cut) and the heartbeat fence trips by ~6s. The first probe after the
-    // cut can hang on dead pooled connections — recorded as an
-    // unresponsive window, which is exactly when the 3s ingress probe
-    // removes the instance.
-    const wsProbe = await waitForSelfProbeFalse('server-3', '/ws/ready', 1235, 45_000);
+    // `docker network connect` does NOT carry the compose service aliases:
+    // without an explicit --alias the containers are only resolvable by
+    // their container names on the minority network, so server-2 could
+    // not dial "server-3" at all (fetch failed on DNS).
+    await dockerCaptureOk(['network', 'connect', '--alias', 'server-2', MINORITY_NETWORK, server2]);
+    await dockerCaptureOk(['network', 'connect', '--alias', 'server-3', MINORITY_NETWORK, server3]);
     log(
-      `# minority /ws/ready observed not-ready ${Date.now() - cutAt}ms into the partition ` +
-        `(checks: ${JSON.stringify(wsProbe.body.checks)}; unresponsive probe windows: ${wsProbe.unresponsiveWindows.length})`,
-    );
-    const apiProbe = await waitForSelfProbeFalse('server-3', '/api/ready', 3000, 45_000);
-    assert(apiProbe.body?.ready === false, `minority /api/ready never reported not-ready: ${JSON.stringify(apiProbe.body)}`);
-    ok(
-      `minority is unready on /ws/ready AND /api/ready ${Date.now() - cutAt}ms into the partition ` +
-        `(postgres check: ${JSON.stringify(apiProbe.body.checks.postgres)})`,
+      `# two-sided partition at +0ms: minority side = server-2 + server-3 on ${MINORITY_NETWORK} ` +
+        `(internally connected, cut from Postgres/Redis); majority side = server-1 + quorum services`,
     );
 
-    // The minority fenced its collaboration socket with 1013: the close
-    // frame cannot traverse the cut, but the fence fired on the instance
-    // itself — proven by its own logs (Task 9's fence contract).
-    await waitFor(
-      'server-3 fence log (1013)',
-      () => containerLogs('server-3'),
-      (logs) => logs.includes('collaboration socket(s) with 1013'),
+    // The minority SIDE is internally reachable — this is a split, not an
+    // isolation: server-2 can still dial server-3's readiness listener
+    // across the minority network and get an answer. The answer must be
+    // a fenced body (ready:false), which takes a few seconds — the
+    // Postgres monitor needs its missed probes before the fence trips —
+    // so the probe POLLS instead of asserting an instant flip.
+    const internalProbe = await waitFor(
+      'server-2 -> server-3 across the minority side (waiting for the fenced answer)',
+      async () => {
+        const probeOut = await dockerCaptureOk([
+          'exec',
+          server2,
+          'node',
+          '-e',
+          `fetch('http://server-3:1235/ws/ready',{signal:AbortSignal.timeout(8000)})` +
+            `.then(r=>r.text()).then(t=>console.log(t)).catch(e=>console.log('ERR '+String(e)))`,
+        ]);
+        try {
+          return JSON.parse(probeOut.trim());
+        } catch {
+          return {unparsed: probeOut.trim()};
+        }
+      },
+      (body) => body?.ready === false,
       45_000,
     );
-    ok('server-3 fenced its live room with 1013 (fence log present on the minority)');
-    await waitFor(
-      'C client to observe the dead connection',
-      () => cCloses.length,
-      (n) => n > 0,
-      15_000,
+    assert(
+      internalProbe?.ready === false,
+      `server-2 reached server-3 but the answer was not a fenced refusal: ${JSON.stringify(internalProbe)}`,
     );
-    log(`# minority client saw: ${JSON.stringify(cCloses)}`);
+    ok(`the minority side is internally connected (server-2 reached server-3 ${Date.now() - cutAt}ms into the partition) — and already answering not-ready`);
+
+    // Both minority instances become unready on BOTH probes: the
+    // Postgres health monitor and the migrations check fail, and the
+    // heartbeat fence trips by ~6s.
+    for (const name of ['server-2', 'server-3']) {
+      const wsProbe = await waitForSelfProbeFalse(name, '/ws/ready', 1235, 45_000);
+      log(
+        `# ${name} /ws/ready observed not-ready ${Date.now() - cutAt}ms into the partition ` +
+          `(checks: ${JSON.stringify(wsProbe.body.checks)}; unresponsive probe windows: ${wsProbe.unresponsiveWindows.length})`,
+      );
+      const apiProbe = await waitForSelfProbeFalse(name, '/api/ready', 3000, 45_000);
+      assert(apiProbe.body?.ready === false, `${name} /api/ready never reported not-ready: ${JSON.stringify(apiProbe.body)}`);
+      ok(`${name} is unready on /ws/ready AND /api/ready ${Date.now() - cutAt}ms into the partition`);
+    }
+
+    // Both minority instances fenced their live rooms with 1013 — and
+    // refused every NEW connection through the admission gate.
+    for (const name of ['server-2', 'server-3']) {
+      await waitFor(
+        `${name} fence log (1013)`,
+        () => containerLogs(name),
+        (logs) => logs.includes('collaboration socket(s) with 1013'),
+        45_000,
+      );
+      ok(`${name} fenced its live room with 1013`);
+    }
+    // The fence closed the live rooms server-side — that is asserted
+    // above via each instance's fence log. What the OUTSIDE clients can
+    // observe of it depends on the platform: the partition severed
+    // their path, and a close frame cannot cross a cut network. Docker
+    // Desktop's port proxy holds the dead connection open silently
+    // (verified live: a moved container's published port stops
+    // forwarding, and established connections neither reset nor
+    // deliver) — which is exactly what a client on the far side of a
+    // real split experiences. Record what was observed, never assert:
+    // the silence is the physically correct outcome, not a gap.
+    await sleep(2_000);
+    const severedNote =
+      bCloses.length + cCloses.length === 0
+        ? ' (silent — the cut path cannot deliver the 1013 frame; the server-side fence logs above are the proof)'
+        : '';
+    log(`# minority clients saw on their severed paths: ${JSON.stringify({B: bCloses, C: cCloses})}${severedNote}`);
 
     // The majority keeps quorum through the shared Postgres/Redis and
-    // keeps serving edits while the minority is cut off.
-    insertMarker(A.doc, 'p', 2);
-    await waitForMarkers(B.doc, 'p', [2], 'B during partition');
-    insertMarker(B.doc, 'p', 3);
-    await waitForMarkers(A.doc, 'p', [3], 'A during partition');
-    for (const instance of [S1, S2]) {
-      const response = await fetchJson(`${instance.wsHealth}/ws/ready`);
-      assert(response.body?.ready === true, `${instance.name} readiness failed during the partition`);
+    // keeps serving edits while the minority is cut off. A fresh cold
+    // client on the majority proves the edit is durable there.
+    const majorityResponse = await fetchJson(`${S1.wsHealth}/ws/ready`);
+    assert(majorityResponse.body?.ready === true, `majority readiness failed during the partition: ${JSON.stringify(majorityResponse.body)}`);
+    insertMarker(A.doc, 'p', 4);
+    const majorityCold = connect(S1, document.id, await devToken(S1, document.id, 'owner', 'MajorityCold'));
+    try {
+      await waitForSync(majorityCold.provider);
+      await waitForMarkers(majorityCold.doc, 'p', [1, 2, 3, 4], 'majority cold client during partition');
+      ok('majority (server-1, with quorum services) kept serving and storing through the partition');
+    } finally {
+      disconnect(majorityCold);
     }
-    ok('majority (server-1, server-2) kept serving and ready through the partition');
 
-    // No second primary: a NEW client cannot reach the minority at all —
-    // the partition cut the only ingress path it has.
-    const intruder = connect(S3, document.id, intruderToken, 'Intruder');
-    const intruderSynced = await Promise.race([
-      // A sync timeout counts as "did not sync" (the expected outcome).
-      waitForSync(intruder.provider, 6_000).then(
-        () => true,
-        () => false,
-      ),
-      sleep(6_000).then(() => false),
-    ]);
-    disconnect(intruder);
-    assert(!intruderSynced, 'a new client synced through to the partitioned minority');
-    ok('new clients cannot be served by the minority (its ingress path is cut)');
+    // No second primary, proven at two layers.
+    //
+    // (a) The OUTSIDE view — the ingress path: fresh clients dialing the
+    // minority's published ports can never get a room. What the platform
+    // does to a moved container's port publishing varies (Docker Desktop
+    // drops the forwarding when the container leaves the compose
+    // network; some Linux daemons keep proxying), but the answer must
+    // be the same either way: no sync, no room.
+    for (const instance of [S2, S3]) {
+      const intruder = connect(instance, document.id, intruderTokens[instance.name], `Intruder-${instance.name}`);
+      const intruderSynced = await Promise.race([
+        waitForSync(intruder.provider, 6_000).then(
+          () => true,
+          () => false,
+        ),
+        sleep(6_000).then(() => false),
+      ]);
+      disconnect(intruder);
+      assert(!intruderSynced, `a new client synced through to the partitioned minority ${instance.name}`);
+    }
+    ok('no fresh client outside the split can get a room on the minority (ingress path dead or gate-refused)');
 
-    // Heal: reconnect the network and watch the minority recover and
-    // serve the complete majority state (rooms unloaded during the
-    // partition, so this is a cold load from Postgres). Recovery is
+    // (b) The INSIDE view — the real "no second primary" threat: a
+    // client that CAN reach the split side (inside the minority network)
+    // dials a raw WebSocket upgrade. The listener accepts, and the
+    // ADMISSION GATE is what says no: the upgrade must be answered with
+    // HTTP 503, never a 101 handshake. Probing in BOTH directions also
+    // drives each instance's gate log.
+    for (const [from, to] of [
+      ['server-2', 'server-3'],
+      ['server-3', 'server-2'],
+    ]) {
+      const answer = await minorityUpgradeProbe(from, to);
+      assert(
+        answer?.status === 503,
+        `${from}'s in-network upgrade to ${to} was not gate-refused: ${JSON.stringify(answer)}`,
+      );
+    }
+    for (const name of ['server-2', 'server-3']) {
+      const logs = await containerLogs(name);
+      assert(
+        logs.includes('collaboration gate: refusing a new connection'),
+        `${name} never logged the admission-gate rejection`,
+      );
+    }
+    ok('new rooms are refused by the minority admission gate itself (raw in-network upgrade answered 503 on both, gate log on both) — no second primary serves');
+
+    // Heal: put both sides back on the shared network and watch the
+    // minority recover and serve the complete majority state. Recovery is
     // observed THROUGH THE INGRESS PATH (the published host port), not
     // only via the internal self-probe: the port forwarding needs a
     // moment to re-establish, and connecting before it does just burns
     // the client's reconnect backoff.
+    await dockerCaptureOk(['network', 'connect', MULTI_NETWORK, server2]);
     await dockerCaptureOk(['network', 'connect', MULTI_NETWORK, server3]);
-    log(`# docker network connect at +${Date.now() - cutAt}ms — healing the partition`);
-    await waitFor(
-      'healed server-3 to recover through the host port (/ws/ready)',
-      () => fetchJson(`${S3.wsHealth}/ws/ready`, {timeoutMs: 5_000}).catch(() => null),
-      (response) => response?.body?.ready === true,
-      90_000,
-    );
-    const internalProbe = await selfProbe('server-3', '/ws/ready', 1235);
-    assert(internalProbe?.ready === true, `healed server-3 self-probe not ready: ${JSON.stringify(internalProbe)}`);
-    ok('minority readiness recovered after the heal (self-probe AND through the ingress path)');
-    const healed = connect(S3, document.id, await devToken(S3, document.id, 'owner', 'Healed'));
-    try {
-      await waitForSync(healed.provider, 30_000);
-      await waitForMarkers(healed.doc, 'p', [1, 2, 3], 'healed client sees the merged state');
-      // No minority-only content: the healed minority must serve EXACTLY
-      // the majority state — a stale minority room surviving into the
-      // reload would surface as extra markers.
-      const healedMarkers = scanMarkers(healed.doc, 'p');
-      assert(
-        healedMarkers.size === 3 && [1, 2, 3].every((seq) => healedMarkers.has(seq)),
-        `healed minority served unexpected content: markers ${[...healedMarkers].sort((a, b) => a - b).join(', ')} (expected exactly 1, 2, 3 — no minority-only leftovers)`,
+    await dockerCaptureOk(['network', 'disconnect', MINORITY_NETWORK, server2]);
+    await dockerCaptureOk(['network', 'disconnect', MINORITY_NETWORK, server3]);
+    log(`# networks healed at +${Date.now() - cutAt}ms`);
+    for (const instance of [S2, S3]) {
+      await waitFor(
+        `healed ${instance.name} to recover through the host port (/ws/ready)`,
+        () => fetchJson(`${instance.wsHealth}/ws/ready`, {timeoutMs: 5_000}).catch(() => null),
+        (response) => response?.body?.ready === true,
+        90_000,
       );
+      const probe = await selfProbe(instance.name, '/ws/ready', 1235);
+      assert(probe?.ready === true, `healed ${instance.name} self-probe not ready: ${JSON.stringify(probe)}`);
+    }
+    ok('minority readiness recovered after the heal (self-probe AND through the ingress path)');
+
+    // Exact marker sets on every side: the healed minority serves the
+    // complete majority state and the majority gained no minority-only
+    // content — no dual-primary divergence across the split.
+    const healedClients = [];
+    try {
+      for (const instance of [S2, S3]) {
+        const healed = connect(instance, document.id, await devToken(instance, document.id, 'owner', `Healed-${instance.name}`));
+        healedClients.push(healed);
+        await waitForSync(healed.provider, 30_000);
+      }
+      for (const [index, instance] of [S2, S3].entries()) {
+        const healedMarkers = scanMarkers(healedClients[index].doc, 'p');
+        assert(
+          healedMarkers.size === 4 && [1, 2, 3, 4].every((seq) => healedMarkers.has(seq)),
+          `healed ${instance.name} served unexpected content: markers ${[...healedMarkers].sort((a, b) => a - b).join(', ')} (expected exactly 1-4)`,
+        );
+      }
       const majorityMarkers = scanMarkers(A.doc, 'p');
       assert(
-        majorityMarkers.size === 3 && [1, 2, 3].every((seq) => majorityMarkers.has(seq)),
+        majorityMarkers.size === 4 && [1, 2, 3, 4].every((seq) => majorityMarkers.has(seq)),
         `the majority room gained minority-only content: markers ${[...majorityMarkers].sort((a, b) => a - b).join(', ')}`,
       );
-      ok('healed minority serves the complete majority state — exactly markers 1-3 on both sides (no dual-primary divergence)');
+      ok('healed minority serves the complete majority state — exactly markers 1-4 on both sides (no dual-primary divergence)');
     } finally {
-      disconnect(healed);
+      for (const client of healedClients) {
+        disconnect(client);
+      }
     }
     ok('partition: PASS');
   } finally {
+    // Restore both containers to the shared network and remove the
+    // minority network, whatever happened.
+    for (const container of [server2, server3]) {
+      try {
+        await dockerCaptureOk(['network', 'connect', MULTI_NETWORK, container]);
+      } catch {
+        // Already attached or already torn down.
+      }
+      try {
+        await dockerCaptureOk(['network', 'disconnect', MINORITY_NETWORK, container]);
+      } catch {
+        // Not attached or already torn down.
+      }
+    }
     try {
-      await dockerCaptureOk(['network', 'connect', MULTI_NETWORK, server3]);
+      await dockerCaptureOk(['network', 'rm', MINORITY_NETWORK]);
     } catch {
-      // Already connected or already torn down.
+      // The down -v teardown may have removed it, or it never existed.
     }
   }
 }
@@ -2054,34 +2331,90 @@ async function modePostgresFailover() {
     log(`# Patroni primary: ${primaryNode.name} (container ${stopContainer}); standby ${standbyNode.name}`);
   }
 
+  // --- Synchronous replication is REQUIRED before the failover (review
+  // I8): the design's "Metadata RPO 0 (synchronous Postgres commit)" can
+  // only be substantiated when the standby acknowledges commits BEFORE
+  // the primary dies. Patroni's synchronous_mode is dynamic config: patch
+  // it through the REST API and PROVE it took effect — locally by reading
+  // pg_stat_replication on the primary, on staging by waiting for a
+  // sync_standby member in GET /cluster.
+  const patch = await fetchJson(`${primaryNode.rest}/config`, {
+    method: 'PATCH',
+    headers: {'content-type': 'application/json'},
+    body: JSON.stringify({synchronous_mode: true}),
+  }).catch((error) => ({status: 0, ok: false, body: String(error)}));
+  assert(patch.ok, `could not enable Patroni synchronous_mode: ${JSON.stringify(patch.body)}`);
+  log('# Patroni synchronous_mode: true (PATCH /config accepted)');
+  if (!isStaging) {
+    const primaryContainer = await containerName(primaryNode.name);
+    const syncState = await waitFor(
+      'pg_stat_replication to report a synchronous standby',
+      async () => {
+        const stdout = await dockerCaptureOk([
+          'exec',
+          '-e',
+          'PGPASSWORD=flowdoc-ha',
+          primaryContainer,
+          'psql',
+          '-h',
+          '127.0.0.1',
+          '-U',
+          'postgres',
+          '-d',
+          'postgres',
+          '-tAc',
+          'SELECT sync_state FROM pg_stat_replication',
+        ]).catch(() => '');
+        return stdout.trim();
+      },
+      (state) => state === 'sync',
+      30_000,
+    );
+    ok(`the standby is streaming SYNCHRONOUSLY (pg_stat_replication.sync_state = ${syncState}) — metadata RPO 0 is substantiated before the kill`);
+  } else {
+    const syncStandby = await waitFor(
+      'staging cluster to show a sync_standby member',
+      () => fetchJson(`${primaryNode.rest}/cluster`, {timeoutMs: 5_000}).catch(() => null),
+      (response) =>
+        response?.ok &&
+        Array.isArray(response.body?.members) &&
+        response.body.members.some((member) => member?.role === 'sync_standby'),
+      30_000,
+    );
+    assert(syncStandby, 'staging never showed a sync_standby member after enabling synchronous_mode');
+    log('# staging: Patroni reports a sync_standby member (pg_stat_replication not reachable from the harness)');
+  }
+
   const [S1, S2, S3] = instances;
   const document = await createDocument(S1, `chaos postgres-failover ${runId}`);
   const token1 = await devToken(S1, document.id, 'owner', 'Petra');
   const token2 = await devToken(S2, document.id, 'owner', 'Sam');
   const A = connect(S1, document.id, token1);
   const B = connect(S2, document.id, token2);
-  const closes = [];
-  collectCloses(A, closes);
-  collectCloses(B, closes);
+  const aCloses = [];
+  const bCloses = [];
+  collectCloses(A, aCloses);
+  collectCloses(B, bCloses);
   const readerToken = await devToken(S3, document.id, 'owner', 'Reader');
   const logsSince = new Date(Date.now() - 5_000).toISOString();
 
   try {
     await Promise.all([waitForSync(A.provider), waitForSync(B.provider)]);
-    // Baseline: burst coalesces to one durable, replicated version.
+    // Baseline: burst coalesces to one durable, REPLICATED version. Under
+    // synchronous_mode this commit is acknowledged by the standby too —
+    // it is the metadata-RPO-0 witness: it must survive the promotion.
     for (let seq = 1; seq <= 5; seq += 1) {
       insertMarker(A.doc, 'g', seq);
       await sleep(150);
     }
     await waitForMarkers(B.doc, 'g', [1, 2, 3, 4, 5], 'B baseline burst');
-    await waitFor(
-      'coalesced pre-failover version (durable commit)',
+    const preFailoverVersions = await waitFor(
+      'coalesced pre-failover version (durable, replicated commit)',
       () => history(S1, document.id, token1),
       (list) => list.length === 2 && list[0].actor.name === 'Petra',
       20_000,
     );
-    await sleep(3_000); // let async replication ship the commit
-    ok('baseline: pre-failover burst is one durable history version');
+    ok('baseline: pre-failover burst is one durable history version (synchronously replicated)');
 
     const stopAt = Date.now();
     let firstWriteFailure = null;
@@ -2146,12 +2479,6 @@ async function modePostgresFailover() {
       log(`# docker kill ${stopContainer} at +0ms (hard stop — Patroni promotion window opens after the DCS lock TTL)`);
     }
 
-    // An edit accepted into the live room WHILE the database is still
-    // down (docker stop has returned = the primary is going away): the
-    // debounced store must fail closed — the room keeps the edit in
-    // memory — and the edit must ride the room until recovery.
-    insertMarker(A.doc, 'g', 6);
-
     // API/DB writes fail closed while the primary is gone.
     await writeProbe;
     assert(writeFailureSeen, 'API document writes never failed during the Postgres outage');
@@ -2162,9 +2489,7 @@ async function modePostgresFailover() {
     );
     ok(`API/DB writes failed closed (${firstWriteFailure.status}) ${failClosedInMs}ms into the outage`);
 
-    // Readiness failed closed in the same window (existing sockets are
-    // NOT fenced: the 1013 fence is the Redis contract; Postgres loss
-    // fails readiness and the store, and the room keeps serving).
+    // Readiness failed closed in the same window.
     await readinessWatch;
     assert(
       readinessFailedAt !== null,
@@ -2176,6 +2501,54 @@ async function modePostgresFailover() {
         `(postgres check failed; ${unresponsiveProbes} earlier probe(s) were unresponsive)`,
     );
     ok('instance readiness failed closed while the primary was gone (ingress stops routing)');
+
+    // The Postgres health monitor FENCES collaboration (review C2): no
+    // socket may keep editing state that cannot be persisted. Both live
+    // clients must observe the raw 1013 close with the dependency named.
+    for (const [client, sink, label] of [
+      [A, aCloses, 'server-1 client'],
+      [B, bCloses, 'server-2 client'],
+    ]) {
+      await waitFor(
+        `${label} to observe the fence close`,
+        () => sink.length,
+        (n) => n > 0,
+        20_000,
+      );
+      const close = await waitForCloseCode(sink, 1013, label, 15_000);
+      assert(
+        close.reason === 'postgres unavailable',
+        `unexpected 1013 close reason for ${label}: ${JSON.stringify(close)}`,
+      );
+    }
+    const fenceInMs = Date.now() - stopAt;
+    ok(`existing collaboration sockets were closed with 1013 ("postgres unavailable") ${fenceInMs}ms into the outage`);
+
+    // An edit made into the disconnected client during the outage lives
+    // only in that client's Y.Doc (content RPO contract: a surviving
+    // client recovers it). It must ride the post-recovery reconnect.
+    insertMarker(A.doc, 'g', 6);
+
+    if (!isStaging) {
+      const storeErrors = await containerLogs('server-1', logsSince);
+      assert(
+        storeErrors.includes('Caught error during storeDocumentHooks'),
+        'expected a fail-closed store error in server-1 logs during the outage',
+      );
+      log('# server-1 logged "Caught error during storeDocumentHooks. Document stays in memory to avoid data loss"');
+      ok('the debounced store failed closed during the outage (document stays in memory)');
+    } else {
+      // Staging grants the harness no container-log access, so the
+      // fail-closed store line cannot be asserted from logs there.
+      // The fail-closed behavior is still proven end-to-end: the write
+      // probe observed real 5xx responses while the primary was gone,
+      // and the during-outage edit survives only in the client until
+      // the post-recovery reconnect serves it.
+      log(
+        '# staging: store-error log line not asserted (no log access to staging instances); ' +
+          'the 5xx write failures and the surviving during-outage edit carry the fail-closed proof',
+      );
+    }
 
     // Promotion: the standby takes over. Locally the Patroni REST /primary
     // answers 200 on the new primary; in staging the provided REST
@@ -2207,8 +2580,7 @@ async function modePostgresFailover() {
     log(`# ${promotedName} is Patroni primary ${promotedInMs}ms after the outage began`);
     ok(`standby ${standbyNode.name} promoted ${promotedInMs}ms into the outage`);
 
-    // Writes recover through pg-lb (no client-side rewiring), and the
-    // accepted-during-outage edit becomes durable.
+    // Writes recover through pg-lb (no client-side rewiring).
     await waitFor(
       'API writes to recover after promotion',
       () =>
@@ -2229,72 +2601,57 @@ async function modePostgresFailover() {
     );
     ok('instance readiness recovered');
 
-    assert(
-      closes.length === 0,
-      `collaboration sockets were closed during the Postgres outage: ${JSON.stringify(closes)}`,
-    );
-    ok('existing collaboration sockets stayed open (rooms serve from memory; writes fail closed at the store)');
-    if (!isStaging) {
-      const storeErrors = await containerLogs('server-1', logsSince);
-      assert(
-        storeErrors.includes('Caught error during storeDocumentHooks'),
-        'expected a fail-closed store error in server-1 logs during the outage',
-      );
-      log('# server-1 logged "Caught error during storeDocumentHooks. Document stays in memory to avoid data loss"');
-      ok('the debounced store failed closed during the outage (document stays in memory)');
-    } else {
-      // Staging grants the harness no container-log access, so the
-      // fail-closed store line cannot be asserted from logs there.
-      // The fail-closed behavior is still proven end-to-end: the write
-      // probe observed real 5xx responses while the primary was gone,
-      // and the during-outage edit survives only in the room until the
-      // post-recovery flush serves it.
-      log(
-        '# staging: store-error log line not asserted (no log access to staging instances); ' +
-          'the 5xx write failures and the surviving during-outage edit carry the fail-closed proof',
-      );
-    }
-
-    // Content: everything accepted before and during the outage is served
-    // after recovery — the room held the outage edit, the post-promotion
-    // store made it durable, and a cold client sees it.
+    // The reconnect wave: the fenced clients reconnected on their own
+    // (their Y.Docs still hold the during-outage edit) and the state
+    // re-syncs. This is the metadata-RPO-0 witness read from the NEW
+    // primary: the pre-failover burst's version row survived the
+    // promotion — committed before the kill means replicated before the
+    // kill, and the history API reads it back after.
+    await Promise.all([waitForSync(A.provider, 60_000), waitForSync(B.provider, 60_000)]);
     await waitForMarkers(B.doc, 'g', [6], 'B sees the during-outage edit after recovery');
-    insertMarker(B.doc, 'g', 7);
-    await waitForMarkers(A.doc, 'g', [7], 'A sees the post-recovery edit');
+    ok('the during-outage edit re-synced from the surviving client (content recovered, no client-side loss)');
+
+    const postFailoverVersions = await history(S1, document.id, token1);
+    const preRow = postFailoverVersions.find(
+      (version) => version.summary === preFailoverVersions[0].summary && version.actor.name === 'Petra',
+    );
+    assert(preRow, `the pre-failover committed version did not survive the promotion: ${JSON.stringify(postFailoverVersions)}`);
+    ok('metadata RPO 0: the pre-failover committed history version is served from the PROMOTED primary');
+
+    // History is not duplicated across the failover: at most one new
+    // version beyond the pre-kill set (the post-recovery merged state),
+    // never a duplicate of the pre-failover row.
+    assert(
+      postFailoverVersions.length - preFailoverVersions.length <= 1,
+      `history grew by ${postFailoverVersions.length - preFailoverVersions.length} rows across the failover: ${JSON.stringify(postFailoverVersions)}`,
+    );
+    const summaryCounts = new Map();
+    for (const version of postFailoverVersions) {
+      const key = `${version.actor.name}|${version.summary}`;
+      summaryCounts.set(key, (summaryCounts.get(key) ?? 0) + 1);
+    }
+    for (const [key, count] of summaryCounts) {
+      assert(count === 1, `duplicate history row (${key} x${count}): ${JSON.stringify(postFailoverVersions)}`);
+    }
+    ok(`history not duplicated: exactly ${postFailoverVersions.length} rows, one per distinct state (pre-failover burst, created${postFailoverVersions.length === 3 ? ', post-recovery merged state' : ''})`);
+
+    // Content: everything accepted before and during the outage is
+    // served after recovery — the reconnecting clients carried the
+    // during-outage edit into the post-recovery store, and a cold client
+    // sees the full set, exactly once.
     const C = connect(S3, document.id, readerToken);
     try {
       await waitForSync(C.provider, 30_000);
-      await waitForMarkers(C.doc, 'g', [1, 2, 3, 4, 5, 6, 7], 'cold client after failover');
-      ok('cold client on server-3 serves the full state from the new primary (no data loss in the room)');
+      await waitForMarkers(C.doc, 'g', [1, 2, 3, 4, 5, 6], 'cold client after failover');
+      const seen = scanMarkers(C.doc, 'g');
+      assert(
+        seen.size === 6 && [1, 2, 3, 4, 5, 6].every((seq) => seen.has(seq)),
+        `cold client saw extra content: markers ${[...seen].sort((a, b) => a - b).join(', ')}`,
+      );
+      ok('cold client on server-3 serves the complete state from the new primary (markers 1-6, no duplicates)');
     } finally {
       disconnect(C);
     }
-
-    // History is not duplicated across the failover, and no accepted edit
-    // is lost. The during-outage edit (marker 6) never committed — writes
-    // failed closed, and the failed history flush is not retried — so it
-    // rides the post-recovery burst's flush: the revision store merges it
-    // into the persisted state under the document lock, and exactly ONE
-    // new row is recorded (by the origin instance, server-2/Sam). The
-    // pre-failover burst's row appears exactly once — a store duplicated
-    // across the failover would surface as an extra row.
-    const finalVersions = await waitFor(
-      'post-recovery history to settle (one merged row)',
-      () => history(S1, document.id, token1),
-      (list) => list.length === 3 && list[0].actor.name === 'Sam',
-      30_000,
-    );
-    const order = finalVersions.map((version) => version.actor.name);
-    assert(
-      order.join('|') === 'Sam|Petra|Dev User',
-      `history duplicated or mis-ordered across the failover (expected exactly ` +
-        `[Sam(post-recovery, includes the during-outage edit), Petra(pre-failover), created]): ${JSON.stringify(finalVersions, null, 2)}`,
-    );
-    assert(
-      finalVersions[2].summary === 'Document created',
-      `unexpected history base: ${JSON.stringify(finalVersions[2])}`,
-    );
-    ok('history not duplicated: exactly [post-recovery Sam (carrying the during-outage edit), pre-failover Petra, created]');
     ok('postgres-failover: PASS');
   } finally {
     disconnect(A);
