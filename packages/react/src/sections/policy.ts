@@ -1,5 +1,29 @@
-import {$getRoot, type LexicalNode} from 'lexical';
+import {INSERT_CHECK_LIST_COMMAND, INSERT_ORDERED_LIST_COMMAND, INSERT_UNORDERED_LIST_COMMAND, REMOVE_LIST_COMMAND} from '@lexical/list';
+import {TOGGLE_LINK_COMMAND} from '@lexical/link';
+import {INSERT_TABLE_COMMAND} from '@lexical/table';
+import {$getBlockId} from '@lexical/extension';
+import {
+  $getRoot,
+  $getSelection,
+  $isElementNode,
+  $isNodeSelection,
+  $isRangeSelection,
+  $isTextNode,
+  CONTROLLED_TEXT_INSERTION_COMMAND,
+  CUT_COMMAND,
+  FORMAT_ELEMENT_COMMAND,
+  FORMAT_TEXT_COMMAND,
+  KEY_BACKSPACE_COMMAND,
+  KEY_DELETE_COMMAND,
+  KEY_ENTER_COMMAND,
+  PASTE_COMMAND,
+  type AnyLexicalCommand,
+  type LexicalNode,
+  type RangeSelection,
+} from 'lexical';
 
+import {INSERT_ANCHOR_COMMAND} from '../anchors/HostAnchorPlugin';
+import {INSERT_IMAGE_COMMAND} from '../assets/ImageUploadPlugin';
 import {$isSectionNode} from './SectionNode';
 
 /** The capabilities the caller holds on one section; mirrors the server. */
@@ -146,4 +170,195 @@ export function canMutateRange({
     return false;
   }
   return touched.every((sectionKey) => canEditSection(sections, sectionKey));
+}
+
+/** The two keystrokes whose target depends on the caret edge. */
+export type BoundaryCommand = 'backspace' | 'delete';
+export type BoundaryDirection = 'previous' | 'next' | null;
+
+/**
+ * Which adjacent block a Backspace/Delete would reach. Only a collapsed caret
+ * at the true edge of its block touches a neighbour: Backspace looks at the
+ * previous block only at the block start, Delete at the next block only at the
+ * block end. A non-collapsed selection deletes what it spans, so it never
+ * pulls in an outside block.
+ */
+export function neighbourDirection({
+  command,
+  collapsed,
+  atStart,
+  atEnd,
+}: {
+  command: BoundaryCommand;
+  collapsed: boolean;
+  atStart: boolean;
+  atEnd: boolean;
+}): BoundaryDirection {
+  if (!collapsed) {
+    return null;
+  }
+  if (command === 'backspace') {
+    return atStart ? 'previous' : null;
+  }
+  return atEnd ? 'next' : null;
+}
+
+/**
+ * The canonical list of commands that can change document content. Guarding
+ * this one list keeps the plugin and any disabled-state logic in sync with the
+ * toolbar. Selection, history, and view commands are deliberately absent.
+ */
+export const GUARDED_CONTENT_COMMANDS: readonly AnyLexicalCommand[] = [
+  CONTROLLED_TEXT_INSERTION_COMMAND,
+  FORMAT_TEXT_COMMAND,
+  FORMAT_ELEMENT_COMMAND,
+  KEY_ENTER_COMMAND,
+  KEY_BACKSPACE_COMMAND,
+  KEY_DELETE_COMMAND,
+  CUT_COMMAND,
+  PASTE_COMMAND,
+  INSERT_UNORDERED_LIST_COMMAND,
+  INSERT_ORDERED_LIST_COMMAND,
+  INSERT_CHECK_LIST_COMMAND,
+  REMOVE_LIST_COMMAND,
+  INSERT_TABLE_COMMAND,
+  TOGGLE_LINK_COMMAND,
+  INSERT_IMAGE_COMMAND,
+  INSERT_ANCHOR_COMMAND,
+];
+
+/** The directional boundary semantics for a guarded command, if any. */
+export function boundaryCommandFor(
+  command: AnyLexicalCommand,
+): BoundaryCommand | null {
+  if (command === KEY_BACKSPACE_COMMAND) {
+    return 'backspace';
+  }
+  if (command === KEY_DELETE_COMMAND) {
+    return 'delete';
+  }
+  return null;
+}
+
+function $isCaretAtBlockEdge(
+  block: LexicalNode,
+  selection: RangeSelection,
+  edge: 'start' | 'end',
+): boolean {
+  const point = edge === 'start' ? selection.anchor : selection.focus;
+  const pointNode = point.getNode();
+
+  if ($isElementNode(block)) {
+    const textNodes = block.getAllTextNodes();
+    if (textNodes.length > 0) {
+      const target =
+        edge === 'start' ? textNodes[0] : textNodes[textNodes.length - 1];
+      const targetOffset =
+        edge === 'start' ? 0 : target.getTextContentSize();
+      return pointNode === target && point.offset === targetOffset;
+    }
+
+    const child =
+      edge === 'start' ? block.getFirstChild() : block.getLastChild();
+    if (child !== null) {
+      const childOffset =
+        edge === 'start' ? 0 : child.getTextContentSize();
+      return pointNode === child && point.offset === childOffset;
+    }
+
+    // An empty block holds the caret directly at offset 0 on both edges.
+    return pointNode === block && point.offset === 0;
+  }
+
+  if ($isTextNode(block)) {
+    const offset = edge === 'start' ? 0 : block.getTextContentSize();
+    return pointNode === block && point.offset === offset;
+  }
+
+  return false;
+}
+
+type TouchedSelection = {
+  touched: Array<string | null>;
+  lockedBlockIds: string[];
+};
+
+function $touchedSelection(
+  blocks: BlockPolicyMap,
+  boundary: BoundaryCommand | null,
+): TouchedSelection {
+  const touched = new Set<string | null>();
+  const blockIds = new Set<string>();
+  const lockedIds = new Set(
+    Object.values(blocks)
+      .filter((blockPolicy) => blockPolicy.locked)
+      .map((blockPolicy) => blockPolicy.blockId),
+  );
+
+  const collect = (node: LexicalNode): void => {
+    touched.add(sectionForNode(node));
+    const block = $blockForNode(node);
+    if (block !== null) {
+      const blockId = $getBlockId(block);
+      if (blockId !== null) {
+        blockIds.add(blockId);
+      }
+    }
+  };
+
+  const selection = $getSelection();
+  if (
+    selection !== null &&
+    ($isRangeSelection(selection) || $isNodeSelection(selection))
+  ) {
+    for (const node of selection.getNodes()) {
+      collect(node);
+    }
+
+    if ($isRangeSelection(selection)) {
+      collect(selection.anchor.getNode());
+      collect(selection.focus.getNode());
+
+      if (boundary !== null && selection.isCollapsed()) {
+        const block = $blockForNode(selection.anchor.getNode());
+        if (block !== null) {
+          const direction = neighbourDirection({
+            atEnd: $isCaretAtBlockEdge(block, selection, 'end'),
+            atStart: $isCaretAtBlockEdge(block, selection, 'start'),
+            collapsed: true,
+            command: boundary,
+          });
+          const neighbour =
+            direction === 'previous'
+              ? block.getPreviousSibling()
+              : direction === 'next'
+                ? block.getNextSibling()
+                : null;
+          if (neighbour !== null) {
+            collect(neighbour);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    lockedBlockIds: [...blockIds].filter((blockId) =>
+      isBlockLocked(lockedIds, blockId),
+    ),
+    touched: [...touched],
+  };
+}
+
+/**
+ * The shared selection guard used by both the plugin and toolbar preflights.
+ * `boundary` adds at most the one adjacent block a Backspace/Delete can reach.
+ */
+export function $canMutateSelection(
+  sections: SectionPolicyMap,
+  blocks: BlockPolicyMap,
+  boundary: BoundaryCommand | null = null,
+): boolean {
+  const {touched, lockedBlockIds} = $touchedSelection(blocks, boundary);
+  return canMutateRange({lockedBlockIds, sections, touched});
 }

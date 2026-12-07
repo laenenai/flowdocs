@@ -2,29 +2,17 @@ import {$getBlockId} from '@lexical/extension';
 import {useLexicalComposerContext} from '@lexical/react/LexicalComposerContext';
 import {
   $getRoot,
-  $getSelection,
-  $isNodeSelection,
-  $isRangeSelection,
   COMMAND_PRIORITY_HIGH,
-  CONTROLLED_TEXT_INSERTION_COMMAND,
-  CUT_COMMAND,
-  FORMAT_TEXT_COMMAND,
-  KEY_BACKSPACE_COMMAND,
-  KEY_DELETE_COMMAND,
-  KEY_ENTER_COMMAND,
-  PASTE_COMMAND,
   RootNode,
   type LexicalEditor,
-  type LexicalNode,
 } from 'lexical';
 import {useEffect} from 'react';
 
 import {$isSectionNode} from './SectionNode';
 import {
-  $blockForNode,
-  canMutateRange,
-  isBlockLocked,
-  sectionForNode,
+  $canMutateSelection,
+  boundaryCommandFor,
+  GUARDED_CONTENT_COMMANDS,
   type BlockPolicyMap,
   type SectionPolicyMap,
 } from './policy';
@@ -36,75 +24,6 @@ export type SectionPolicyPluginProps = {
 };
 
 const NO_BLOCKS: BlockPolicyMap = {};
-
-type TouchedRange = {
-  touched: Array<string | null>;
-  lockedBlockIds: string[];
-};
-
-/**
- * Collects the section keys and block ids an operation would touch. The
- * selection's anchor/focus and every node it spans are included. For
- * Backspace/Delete a collapsed caret can also merge with an adjacent block, so
- * the neighbour is included when requested.
- */
-function $touchedRange(
-  blocks: BlockPolicyMap,
-  includeNeighbours: boolean,
-): TouchedRange {
-  const touched = new Set<string | null>();
-  const blockIds = new Set<string>();
-  const lockedIds = new Set(
-    Object.values(blocks)
-      .filter((blockPolicy) => blockPolicy.locked)
-      .map((blockPolicy) => blockPolicy.blockId),
-  );
-
-  const collect = (node: LexicalNode): void => {
-    touched.add(sectionForNode(node));
-    const block = $blockForNode(node);
-    if (block !== null) {
-      const blockId = $getBlockId(block);
-      if (blockId !== null) {
-        blockIds.add(blockId);
-      }
-    }
-  };
-
-  const selection = $getSelection();
-  if (
-    selection !== null &&
-    ($isRangeSelection(selection) || $isNodeSelection(selection))
-  ) {
-    for (const node of selection.getNodes()) {
-      collect(node);
-    }
-
-    if ($isRangeSelection(selection)) {
-      collect(selection.anchor.getNode());
-      collect(selection.focus.getNode());
-
-      if (includeNeighbours && selection.isCollapsed()) {
-        const block = $blockForNode(selection.anchor.getNode());
-        for (const neighbour of [
-          block?.getPreviousSibling() ?? null,
-          block?.getNextSibling() ?? null,
-        ]) {
-          if (neighbour !== null) {
-            collect(neighbour);
-          }
-        }
-      }
-    }
-  }
-
-  return {
-    lockedBlockIds: [...blockIds].filter((blockId) =>
-      isBlockLocked(lockedIds, blockId),
-    ),
-    touched: [...touched],
-  };
-}
 
 /**
  * Moves any stray root-level block into the preceding section, or to the start
@@ -237,47 +156,14 @@ export function SectionPolicyPlugin({
   const [editor] = useLexicalComposerContext();
 
   useEffect(() => {
-    const guard = (includeNeighbours: boolean) => (): boolean => {
-      const {touched, lockedBlockIds} = $touchedRange(
-        blocks,
-        includeNeighbours,
+    const unregister = GUARDED_CONTENT_COMMANDS.map((command) => {
+      const boundary = boundaryCommandFor(command);
+      return editor.registerCommand(
+        command,
+        () => !$canMutateSelection(sections, blocks, boundary),
+        COMMAND_PRIORITY_HIGH,
       );
-      return !canMutateRange({lockedBlockIds, sections, touched});
-    };
-
-    const unregister = [
-      editor.registerCommand(
-        CONTROLLED_TEXT_INSERTION_COMMAND,
-        guard(false),
-        COMMAND_PRIORITY_HIGH,
-      ),
-      editor.registerCommand(
-        FORMAT_TEXT_COMMAND,
-        guard(false),
-        COMMAND_PRIORITY_HIGH,
-      ),
-      editor.registerCommand(
-        KEY_ENTER_COMMAND,
-        guard(false),
-        COMMAND_PRIORITY_HIGH,
-      ),
-      editor.registerCommand(
-        KEY_BACKSPACE_COMMAND,
-        guard(true),
-        COMMAND_PRIORITY_HIGH,
-      ),
-      editor.registerCommand(
-        KEY_DELETE_COMMAND,
-        guard(true),
-        COMMAND_PRIORITY_HIGH,
-      ),
-      editor.registerCommand(CUT_COMMAND, guard(false), COMMAND_PRIORITY_HIGH),
-      editor.registerCommand(
-        PASTE_COMMAND,
-        guard(false),
-        COMMAND_PRIORITY_HIGH,
-      ),
-    ];
+    });
 
     return () => {
       for (const remove of unregister) {

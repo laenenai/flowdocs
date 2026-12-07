@@ -1,19 +1,36 @@
-import {buildEditorFromExtensions, defineExtension} from '@lexical/extension';
+import {BlockIdExtension, buildEditorFromExtensions, defineExtension} from '@lexical/extension';
+import {$getBlockId} from '@lexical/extension';
+import {INSERT_CHECK_LIST_COMMAND, INSERT_ORDERED_LIST_COMMAND, INSERT_UNORDERED_LIST_COMMAND, REMOVE_LIST_COMMAND} from '@lexical/list';
+import {TOGGLE_LINK_COMMAND} from '@lexical/link';
+import {INSERT_TABLE_COMMAND} from '@lexical/table';
 import {
   $createParagraphNode,
+  $createRangeSelection,
   $createTextNode,
   $getRoot,
+  $setSelection,
+  configExtension,
+  FORMAT_ELEMENT_COMMAND,
+  FORMAT_TEXT_COMMAND,
+  SELECTION_CHANGE_COMMAND,
   type ElementNode,
   type LexicalEditor,
 } from 'lexical';
 import {beforeEach, describe, expect, it} from 'vitest';
 
-import {$createSectionNode, SectionNode} from './SectionNode';
+import {INSERT_ANCHOR_COMMAND} from '../anchors/HostAnchorPlugin';
+import {INSERT_IMAGE_COMMAND} from '../assets/ImageUploadPlugin';
+import {$createSectionNode, $isIdentifiedBlock, SectionNode} from './SectionNode';
 import {
+  $canMutateSelection,
+  GUARDED_CONTENT_COMMANDS,
+  boundaryCommandFor,
   canEditSection,
   canMutateRange,
   isBlockLocked,
+  neighbourDirection,
   sectionForNode,
+  type BlockPolicy,
   type SectionPolicy,
 } from './policy';
 
@@ -44,6 +61,11 @@ let editor: LexicalEditor;
 beforeEach(() => {
   editor = buildEditorFromExtensions(
     defineExtension({
+      dependencies: [
+        configExtension(BlockIdExtension, {
+          $isIdentifiedBlock,
+        }),
+      ],
       name: 'flowdoc-policy-test',
       nodes: () => [SectionNode],
     }),
@@ -172,5 +194,176 @@ describe('sectionForNode', () => {
       expect(sectionForNode(null)).toBeNull();
       expect(sectionForNode(undefined)).toBeNull();
     });
+  });
+});
+
+function blockPolicy(blockId: string, locked: boolean): BlockPolicy {
+  return {blockId, instructions: null, label: blockId, locked};
+}
+
+describe('GUARDED_CONTENT_COMMANDS', () => {
+  it('includes every command the toolbar can use to mutate content', () => {
+    const mutating = [
+      INSERT_UNORDERED_LIST_COMMAND,
+      INSERT_ORDERED_LIST_COMMAND,
+      INSERT_CHECK_LIST_COMMAND,
+      REMOVE_LIST_COMMAND,
+      INSERT_TABLE_COMMAND,
+      TOGGLE_LINK_COMMAND,
+      INSERT_IMAGE_COMMAND,
+      INSERT_ANCHOR_COMMAND,
+      FORMAT_TEXT_COMMAND,
+      FORMAT_ELEMENT_COMMAND,
+    ];
+
+    for (const command of mutating) {
+      expect(GUARDED_CONTENT_COMMANDS).toContain(command);
+    }
+  });
+
+  it('does not guard selection/view commands', () => {
+    expect(GUARDED_CONTENT_COMMANDS).not.toContain(SELECTION_CHANGE_COMMAND);
+  });
+
+  it('maps Backspace/Delete to their directional boundary semantics', () => {
+    const backspace = GUARDED_CONTENT_COMMANDS.find(
+      (command) => boundaryCommandFor(command) === 'backspace',
+    );
+    const del = GUARDED_CONTENT_COMMANDS.find(
+      (command) => boundaryCommandFor(command) === 'delete',
+    );
+    expect(backspace).toBeDefined();
+    expect(del).toBeDefined();
+    expect(boundaryCommandFor(INSERT_TABLE_COMMAND)).toBeNull();
+  });
+});
+
+describe('neighbourDirection', () => {
+  it('reaches the previous block only for Backspace at the block start', () => {
+    expect(
+      neighbourDirection({
+        atEnd: false,
+        atStart: true,
+        collapsed: true,
+        command: 'backspace',
+      }),
+    ).toBe('previous');
+    expect(
+      neighbourDirection({
+        atEnd: false,
+        atStart: false,
+        collapsed: true,
+        command: 'backspace',
+      }),
+    ).toBeNull();
+  });
+
+  it('reaches the next block only for Delete at the block end', () => {
+    expect(
+      neighbourDirection({
+        atEnd: true,
+        atStart: false,
+        collapsed: true,
+        command: 'delete',
+      }),
+    ).toBe('next');
+    expect(
+      neighbourDirection({
+        atEnd: false,
+        atStart: false,
+        collapsed: true,
+        command: 'delete',
+      }),
+    ).toBeNull();
+  });
+
+  it('never reaches outside a non-collapsed selection', () => {
+    expect(
+      neighbourDirection({
+        atEnd: true,
+        atStart: true,
+        collapsed: false,
+        command: 'backspace',
+      }),
+    ).toBeNull();
+    expect(
+      neighbourDirection({
+        atEnd: true,
+        atStart: true,
+        collapsed: false,
+        command: 'delete',
+      }),
+    ).toBeNull();
+  });
+});
+
+describe('$canMutateSelection', () => {
+  function seedThreeBlocks(): void {
+    editor.update(
+      () => {
+        const root = $getRoot();
+        root.clear();
+        const section = $createSectionNode({
+          label: 'Finance',
+          sectionKey: 'finance',
+        });
+        section.append(
+          $createParagraphNode().append($createTextNode('Locked before')),
+          $createParagraphNode().append($createTextNode('Editable middle')),
+          $createParagraphNode().append($createTextNode('Locked after')),
+        );
+        root.append(section);
+      },
+      {discrete: true},
+    );
+  }
+
+  it('only consults the neighbour in the direction the key actually reaches', () => {
+    seedThreeBlocks();
+    const sections = {finance: policy({write: true})};
+
+    editor.update(
+      () => {
+        const section = $getRoot().getFirstChildOrThrow() as ElementNode;
+        const previous = section.getChildAtIndex(0) as ElementNode;
+        const middle = section.getChildAtIndex(1) as ElementNode;
+        const next = section.getChildAtIndex(2) as ElementNode;
+        const text = middle.getFirstChildOrThrow();
+        const previousId = $getBlockId(previous);
+        const middleId = $getBlockId(middle);
+        const nextId = $getBlockId(next);
+        if (previousId === null || middleId === null || nextId === null) {
+          throw new Error('Expected block ids');
+        }
+        const blocks = {
+          [middleId]: blockPolicy(middleId, false),
+          [nextId]: blockPolicy(nextId, true),
+          [previousId]: blockPolicy(previousId, true),
+        };
+
+        const caretAt = (offset: number) => {
+          const selection = $createRangeSelection();
+          selection.anchor.set(text.getKey(), offset, 'text');
+          selection.focus.set(text.getKey(), offset, 'text');
+          $setSelection(selection);
+        };
+
+        // Mid-block Backspace/Delete do not reach a locked neighbour.
+        caretAt(3);
+        expect($canMutateSelection(sections, blocks, 'backspace')).toBe(true);
+        expect($canMutateSelection(sections, blocks, 'delete')).toBe(true);
+
+        // At the start, Backspace reaches the locked previous block; Delete
+        // does not reach forward until the caret is at the block end.
+        caretAt(0);
+        expect($canMutateSelection(sections, blocks, 'backspace')).toBe(false);
+        expect($canMutateSelection(sections, blocks, 'delete')).toBe(true);
+
+        // At the end, Delete reaches the locked next block.
+        caretAt(text.getTextContentSize());
+        expect($canMutateSelection(sections, blocks, 'backspace')).toBe(true);
+        expect($canMutateSelection(sections, blocks, 'delete')).toBe(false);
+      },
+    );
   });
 });

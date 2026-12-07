@@ -38,6 +38,12 @@ import {useAssets} from './assets/AssetsContext';
 import {INSERT_IMAGE_COMMAND} from './assets/ImageUploadPlugin';
 import {useHostAnchorConfig} from './anchors/HostAnchorContext';
 import {INSERT_ANCHOR_COMMAND} from './anchors/HostAnchorPlugin';
+import {
+  $canMutateSelection,
+  type BlockPolicyMap,
+  type BoundaryCommand,
+  type SectionPolicyMap,
+} from './sections/policy';
 
 type BlockKind =
   | 'paragraph'
@@ -205,11 +211,17 @@ function ToolbarButton({
 export type ToolbarProps = {
   onAddComment?: () => void;
   readOnly?: boolean;
+  /** Section policy, used to refuse toolbar mutations in protected content. */
+  sections?: SectionPolicyMap;
+  /** Live block locks, used with `sections` for the same preflight. */
+  blocks?: BlockPolicyMap;
 };
 
 export function Toolbar({
   onAddComment,
   readOnly = false,
+  sections,
+  blocks,
 }: ToolbarProps = {}): JSX.Element {
   const [editor] = useLexicalComposerContext();
   const assets = useAssets();
@@ -222,6 +234,16 @@ export function Toolbar({
     left: number;
     top: number;
   } | null>(null);
+
+  /**
+   * The toolbar's own preflight. Command guards catch dispatched mutations, but
+   * block-type changes call `$setBlocksType` directly and table insertion moves
+   * the selection first, so both must refuse before touching the tree.
+   */
+  const canMutateNow = (boundary: BoundaryCommand | null = null): boolean =>
+    editor.getEditorState().read(() =>
+      $canMutateSelection(sections ?? {}, blocks ?? {}, boundary),
+    );
 
   useEffect(() => {
     const sync = (editorState: EditorState) => {
@@ -263,6 +285,9 @@ export function Toolbar({
 
   const changeBlockKind = (kind: BlockMenuKind) => {
     setBlockMenuAnchor(null);
+    if (!canMutateNow()) {
+      return;
+    }
 
     if (kind === 'table') {
       insertTable();
@@ -299,10 +324,16 @@ export function Toolbar({
   };
 
   const toggleTextFormat = (format: TextFormatType) => {
+    if (!canMutateNow()) {
+      return;
+    }
     editor.dispatchCommand(FORMAT_TEXT_COMMAND, format);
   };
 
   const addLink = () => {
+    if (!canMutateNow()) {
+      return;
+    }
     const input = window.prompt('Link URL');
     if (input === null) {
       return;
@@ -315,6 +346,9 @@ export function Toolbar({
   };
 
   const insertTable = () => {
+    if (!canMutateNow()) {
+      return;
+    }
     editor.update(
       () => {
         const selection = $getSelection();
@@ -441,7 +475,11 @@ export function Toolbar({
         <ToolbarButton
           disabled={!state.link}
           label="Remove link"
-          onClick={() => editor.dispatchCommand(TOGGLE_LINK_COMMAND, null)}
+          onClick={() => {
+            if (canMutateNow()) {
+              editor.dispatchCommand(TOGGLE_LINK_COMMAND, null);
+            }
+          }}
         >
           <span aria-hidden="true">⊘</span>
         </ToolbarButton>
@@ -451,9 +489,11 @@ export function Toolbar({
         {assets && !readOnly ? (
           <ToolbarButton
             label="Insert image"
-            onClick={() =>
-              editor.dispatchCommand(INSERT_IMAGE_COMMAND, undefined)
-            }
+            onClick={() => {
+              if (canMutateNow()) {
+                editor.dispatchCommand(INSERT_IMAGE_COMMAND, undefined);
+              }
+            }}
           >
             <span aria-hidden="true">🖼</span>
           </ToolbarButton>
@@ -462,18 +502,22 @@ export function Toolbar({
           <>
             <ToolbarButton
               label="Insert anchor"
-              onClick={() =>
-                editor.dispatchCommand(INSERT_ANCHOR_COMMAND, 'inline')
-              }
+              onClick={() => {
+                if (canMutateNow()) {
+                  editor.dispatchCommand(INSERT_ANCHOR_COMMAND, 'inline');
+                }
+              }}
               title="Insert an inline host anchor"
             >
               <span aria-hidden="true">⚓</span>
             </ToolbarButton>
             <ToolbarButton
               label="Insert anchor block"
-              onClick={() =>
-                editor.dispatchCommand(INSERT_ANCHOR_COMMAND, 'block')
-              }
+              onClick={() => {
+                if (canMutateNow()) {
+                  editor.dispatchCommand(INSERT_ANCHOR_COMMAND, 'block');
+                }
+              }}
               title="Insert a block host anchor"
             >
               <span aria-hidden="true">▤</span>

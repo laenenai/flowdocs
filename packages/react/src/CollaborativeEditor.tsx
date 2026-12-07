@@ -475,8 +475,10 @@ function EditorWorkspace({
         </div>
 
         <Toolbar
+          blocks={blocks}
           onAddComment={canComment ? beginComment : undefined}
           readOnly={readOnly}
+          sections={sections}
         />
 
         <ImageUploadPlugin assets={assets} />

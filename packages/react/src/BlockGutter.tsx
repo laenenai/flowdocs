@@ -215,6 +215,11 @@ export function BlockGutter({
     anchor: {left: number; top: number};
     key: string;
   } | null>(null);
+  const lockedBlockIds = new Set(
+    Object.values(blocks ?? {})
+      .filter((blockPolicy) => blockPolicy.locked)
+      .map((blockPolicy) => blockPolicy.blockId),
+  );
 
   const setHoverFromTarget = useCallback((target: Node) => {
     for (const [key, element] of elementsRef.current) {
@@ -474,11 +479,38 @@ export function BlockGutter({
     editor.focus();
   };
 
+  /**
+   * Whether a drag would actually be accepted. Checking it on dragover keeps
+   * the drop line off read-only sections and locked blocks instead of showing
+   * an affordance that `moveBlock` will silently refuse.
+   */
+  const canDropOn = (fromKey: string, toKey: string): boolean => {
+    const fromRow = rows.find((row) => row.key === fromKey);
+    const toRow = rows.find((row) => row.key === toKey);
+    if (fromRow?.kind !== 'block' || toRow?.kind !== 'block') {
+      return false;
+    }
+    const fromBlockId = fromRow.blockId;
+    const lockedBlockIdsForMove =
+      fromBlockId !== null && isBlockLocked(lockedBlockIds, fromBlockId)
+        ? [fromBlockId]
+        : [];
+    return canMutateRange({
+      lockedBlockIds: lockedBlockIdsForMove,
+      sections: sections ?? {},
+      touched: [fromRow.sectionKey, toRow.sectionKey],
+    });
+  };
+
   const handleDragOver = (
     event: DragEvent<HTMLDivElement>,
     key: string,
   ) => {
     if (!dragKeyRef.current) {
+      return;
+    }
+    if (!canDropOn(dragKeyRef.current, key)) {
+      setDropTarget(null);
       return;
     }
     event.preventDefault();
@@ -499,7 +531,7 @@ export function BlockGutter({
     const position = dropTarget?.position ?? 'before';
     dragKeyRef.current = null;
     setDropTarget(null);
-    if (fromKey) {
+    if (fromKey && canDropOn(fromKey, key)) {
       moveBlock(fromKey, key, position);
     }
   };
@@ -512,11 +544,6 @@ export function BlockGutter({
     : null;
   const activeSection =
     rows.find((row) => row.key === (hoveredKey ?? activeKey))?.sectionKey ?? null;
-  const lockedBlockIds = new Set(
-    Object.values(blocks ?? {})
-      .filter((blockPolicy) => blockPolicy.locked)
-      .map((blockPolicy) => blockPolicy.blockId),
-  );
 
   return (
     <div className="lce-block-gutter" ref={containerRef}>

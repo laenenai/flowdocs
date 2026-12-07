@@ -34,14 +34,20 @@ export type {DocumentBlock} from './sections/walk';
 export {InfoPopover} from './sections/InfoPopover';
 export type {InfoPopoverProps} from './sections/InfoPopover';
 export {
+  $canMutateSelection,
+  GUARDED_CONTENT_COMMANDS,
+  boundaryCommandFor,
   canEditSection,
   canMutateRange,
   isBlockLocked,
+  neighbourDirection,
   sectionForNode,
 } from './sections/policy';
 export type {
   BlockPolicy,
   BlockPolicyMap,
+  BoundaryCommand,
+  BoundaryDirection,
   MutationRange,
   SectionCapabilities,
   SectionPolicy,
