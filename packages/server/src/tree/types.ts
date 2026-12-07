@@ -1,0 +1,107 @@
+/**
+ * Document-tree domain types.
+ *
+ * A tree is content-free structure over section documents. The visibility
+ * projection is the security boundary: hidden nodes are omitted, never
+ * masked, and a child is visible only when its parent is visible.
+ */
+
+import type {DocumentRole} from '../auth-types.js';
+
+export const TREE_CAPABILITIES = [
+  'read',
+  'comment',
+  'edit',
+  'review',
+  'manage_tree',
+] as const;
+
+export type TreeCapability = (typeof TREE_CAPABILITIES)[number];
+
+/** Capability grants keyed by role key (base role or named template role). */
+export type NodeAcl = Record<string, TreeCapability[]>;
+
+export type TreeClaims = {
+  role: DocumentRole;
+  /**
+   * Optional per-node named roles. The spike uses base roles; the shape is
+   * present so the node-role contract can be added without changing the
+   * projection.
+   */
+  nodeRoles?: Record<string, string[]>;
+};
+
+export type TreeNodeRow = {
+  id: string;
+  documentId: string;
+  parentId: string | null;
+  position: number;
+  kind: 'section';
+  label: string;
+  contentDocumentId: string;
+  acl: NodeAcl;
+};
+
+export type VisibleTreeNode = {
+  id: string;
+  parentId: string | null;
+  position: number;
+  kind: 'section';
+  label: string;
+  contentDocumentId: string;
+};
+
+export type TreeSnapshot = {
+  documentId: string;
+  treeVersion: number;
+  rootId: string | null;
+  nodes: VisibleTreeNode[];
+};
+
+export type TreeEventType =
+  | 'tree.node.created'
+  | 'tree.node.moved'
+  | 'tree.node.renamed'
+  | 'tree.node.deleted'
+  | 'tree.node.visibility'
+  | 'tree.changed';
+
+export type TreeEvent = {
+  type: TreeEventType;
+  treeVersion: number;
+  nodeId?: string;
+  parentId?: string | null;
+  position?: number;
+  label?: string;
+  visible?: boolean;
+  at: string;
+};
+
+export type TreeVersionConflict = {
+  code: 'TreeVersionConflict';
+  currentVersion: number;
+};
+
+/**
+ * Expands a declared capability into the capabilities it implies. The
+ * projection stores the expanded set, so callers only need to ask for the
+ * capability they want to exercise.
+ */
+export function expandCapabilities(
+  capabilities: Iterable<TreeCapability>,
+): Set<TreeCapability> {
+  const result = new Set<TreeCapability>();
+  for (const capability of capabilities) {
+    result.add(capability);
+    if (capability === 'comment' || capability === 'edit' || capability === 'review') {
+      result.add('read');
+    }
+    if (capability === 'edit') {
+      result.add('comment');
+    }
+    if (capability === 'manage_tree') {
+      result.add('read');
+    }
+  }
+  return result;
+}
