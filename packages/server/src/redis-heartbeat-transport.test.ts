@@ -11,17 +11,17 @@ import {
  * tests can use to hand out (and track) successive client generations.
  */
 function fakeClient() {
-  const listeners = new Map<string, Array<(...args: never[]) => void>>();
+  const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
   const client = {
     publish: vi.fn(async () => 1),
     subscribe: vi.fn(async () => 'OK'),
     disconnect: vi.fn(),
-    on: vi.fn((event: string, listener: (...args: never[]) => void) => {
+    on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
       const existing = listeners.get(event) ?? [];
       existing.push(listener);
       listeners.set(event, existing);
     }),
-    emit: (event: string, ...args: never[]) => {
+    emit: (event: string, ...args: unknown[]) => {
       for (const listener of listeners.get(event) ?? []) {
         listener(...args);
       }
@@ -31,7 +31,7 @@ function fakeClient() {
     publish: ReturnType<typeof vi.fn>;
     subscribe: ReturnType<typeof vi.fn>;
     disconnect: ReturnType<typeof vi.fn>;
-    emit(event: string, ...args: never[]): void;
+    emit(event: string, ...args: unknown[]): void;
   };
 }
 

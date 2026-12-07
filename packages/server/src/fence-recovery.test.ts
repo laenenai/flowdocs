@@ -8,7 +8,7 @@
 // current truth from Postgres. A room that cannot be flushed is KEPT:
 // unloading it would drop its unsaved state.
 
-import {describe, expect, it, vi} from 'vitest';
+import {describe, expect, it, vi, type Mock} from 'vitest';
 
 import {
   reconcileRoomsAtFenceRecovery,
@@ -17,16 +17,20 @@ import {
 
 function room(
   documentId: string,
-  overrides: Partial<RecoveringRoom> = {},
+  overrides: {
+    /** Replaces the default no-op flush (e.g. a rejection). */
+    flush?: () => Promise<void>;
+    /** Replaces the default no-op unload (e.g. a rejection). */
+    unload?: () => Promise<void>;
+  } = {},
 ): RecoveringRoom & {
-  flush: ReturnType<typeof vi.fn>;
-  unload: ReturnType<typeof vi.fn>;
+  flush: Mock<() => Promise<void>>;
+  unload: Mock<() => Promise<void>>;
 } {
   return {
     documentId,
-    flush: vi.fn(async () => {}),
-    unload: vi.fn(async () => {}),
-    ...overrides,
+    flush: vi.fn(overrides.flush ?? (async () => {})),
+    unload: vi.fn(overrides.unload ?? (async () => {})),
   };
 }
 
@@ -50,9 +54,9 @@ describe('reconcileRoomsAtFenceRecovery', () => {
   it('keeps a room whose flush fails — unsaved state is never dropped', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const failing = room('doc-stuck', {
-      flush: vi.fn(async () => {
+      flush: async () => {
         throw new Error('postgres still down');
-      }),
+      },
     });
     const healthy = room('doc-ok');
     const result = await reconcileRoomsAtFenceRecovery({
@@ -70,9 +74,9 @@ describe('reconcileRoomsAtFenceRecovery', () => {
   it('keeps a room whose unload fails and continues with the rest', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const stuck = room('doc-unload-stuck', {
-      unload: vi.fn(async () => {
+      unload: async () => {
         throw new Error('unload rejected');
-      }),
+      },
     });
     const other = room('doc-other');
     const result = await reconcileRoomsAtFenceRecovery({
