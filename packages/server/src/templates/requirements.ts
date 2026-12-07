@@ -914,14 +914,22 @@ export async function getRequirements({
     const changesRequested = required.some(
       (row) => row.status === 'changes_requested',
     );
-    const sectionStatus = changesRequested
-      ? 'changes_requested'
-      : approved
-        ? 'approved'
-        : status === 'submitted' ||
-            required.some((row) => row.status === 'approved')
-          ? 'in_review'
-          : 'draft';
+    const sectionStatus: RequirementSection['status'] =
+      required.length === 0
+        ? // R16: an empty section has nothing to review, so it only becomes
+          // `approved` as part of an accepted document; before that it stays
+          // `draft` rather than vacuously approved.
+          status === 'accepted'
+          ? 'approved'
+          : 'draft'
+        : changesRequested
+          ? 'changes_requested'
+          : approved
+            ? 'approved'
+            : status === 'submitted' ||
+                required.some((row) => row.status === 'approved')
+              ? 'in_review'
+              : 'draft';
     const capabilities = effectiveCapabilities({
       actorId: actor.id,
       claims,

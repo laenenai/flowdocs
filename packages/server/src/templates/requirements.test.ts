@@ -961,6 +961,40 @@ describe('getRequirements', () => {
     );
   });
 
+  it('keeps an empty section draft until the document is accepted', async () => {
+    resetState(SECTIONED_MANIFEST, 2);
+    await seedSectionedLive();
+    state.sections.push({
+      section_key: 'appendix',
+      ordinal: 2,
+      label: {en: 'Appendix'},
+      instructions: null,
+      lock_override_roles: null,
+    });
+    const first = await projectAs(AUTHOR_CLAIMS);
+    const digestOf = (key: string): string =>
+      first.blocks.find((block) => block.key === key)!.digest;
+    state.signoffs = [
+      signoff(SECTIONED_BLOCK_IDS.budget, digestOf('budget')),
+      signoff(SECTIONED_BLOCK_IDS.assumptions, digestOf('assumptions')),
+      signoff(SECTIONED_BLOCK_IDS.jurisdiction, digestOf('jurisdiction')),
+    ];
+    state.events = [statusEvent('submit', first.manifestDigest)];
+
+    const submitted = await projectAs(AUTHOR_CLAIMS);
+    expect(submitted.status).toBe('submitted');
+    expect(
+      submitted.sections.find((section) => section.key === 'appendix'),
+    ).toMatchObject({requiredMet: 0, requiredTotal: 0, status: 'draft'});
+
+    state.events.push(statusEvent('accept', first.manifestDigest));
+    const accepted = await projectAs(AUTHOR_CLAIMS);
+    expect(accepted.status).toBe('accepted');
+    expect(
+      accepted.sections.find((section) => section.key === 'appendix'),
+    ).toMatchObject({requiredMet: 0, requiredTotal: 0, status: 'approved'});
+  });
+
   it('counts required blocks as met when present and filled, without approvals', async () => {
     await seedLive(baseLiveBlocks());
 

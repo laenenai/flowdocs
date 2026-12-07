@@ -236,7 +236,10 @@ export function evaluateChecks(
         blockId: instance?.blockId ?? '',
         status: 'unknown',
         message: `Unsupported check kind: ${String(check.kind)}`,
-        severity: check.severity ?? 'blocking',
+        // An unknown implementation is always blocking, even when a
+        // future/foreign manifest labelled it advisory: this server cannot
+        // evaluate the rule, so it must never let acceptance proceed.
+        severity: 'blocking',
         checkVersion: 0,
         details: {kind: String(check.kind)},
         evaluatedAt,
@@ -277,6 +280,8 @@ export function allBlockingChecksPass(
   results: readonly CheckResult[],
 ): boolean {
   return results.every(
-    (result) => result.severity !== 'blocking' || result.status === 'pass',
+    (result) =>
+      result.status !== 'unknown' &&
+      (result.severity !== 'blocking' || result.status === 'pass'),
   );
 }

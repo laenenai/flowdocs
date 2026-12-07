@@ -533,6 +533,29 @@ describe('evaluateChecks', () => {
     expect(allBlockingChecksPass(results)).toBe(false);
   });
 
+  it('treats an advisory unknown kind as blocking', () => {
+    const unknown = {
+      id: 'future-advisory',
+      kind: 'future_check_kind',
+      block: 'purpose',
+      message: 'An advisory rule this server does not implement.',
+      severity: 'advisory',
+    } as unknown as TemplateCheck;
+
+    const results = run(
+      [unknown],
+      [PURPOSE],
+      [blockProjection('block-purpose', {text: 'Filled'})],
+    );
+
+    expect(results[0]).toMatchObject({
+      status: 'unknown',
+      checkVersion: 0,
+      severity: 'blocking',
+    });
+    expect(allBlockingChecksPass(results)).toBe(false);
+  });
+
   describe('allBlockingChecksPass', () => {
     it('ignores advisory failures and fails on blocking failures', () => {      const results = run(
         [
