@@ -12,6 +12,9 @@ import {
   $isElementNode,
   $isRangeSelection,
   $isRootNode,
+  COMMAND_PRIORITY_HIGH,
+  KEY_ARROW_DOWN_COMMAND,
+  KEY_ARROW_UP_COMMAND,
   type LexicalNode,
 } from 'lexical';
 import {
@@ -24,7 +27,11 @@ import {
 } from 'react';
 import {BlockMenu, type BlockMenuKind} from './BlockMenu';
 import {BlockStatusChip} from './sections/BlockStatusChip';
-import {$gutterSnapshots, type GutterRow} from './sections/gutter';
+import {
+  $gutterSnapshots,
+  moveBlockBy,
+  type GutterRow,
+} from './sections/gutter';
 import {$isSectionNode} from './sections/SectionNode';
 import {
   $blockForNode,
@@ -96,6 +103,7 @@ export function BlockGutter({
     anchor: {left: number; top: number};
     key: string;
   } | null>(null);
+  const [editorFocused, setEditorFocused] = useState(false);
   const [hintKey, setHintKey] = useState<string | null>(null);
   const [hintText, setHintText] = useState('');
   const hintElementRef = useRef<HTMLElement | null>(null);
@@ -131,6 +139,22 @@ export function BlockGutter({
       .read(() => $gutterSnapshots(sections ?? {}, blocks ?? {}));
 
     for (const snapshot of snapshots) {
+      if (snapshot.kind === 'empty') {
+        const sectionElement = editor.getElementByKey(snapshot.sectionNodeKey);
+        const content =
+          sectionElement?.querySelector<HTMLElement>('[data-section-content]') ??
+          sectionElement;
+        if (!content) {
+          continue;
+        }
+        const rect = content.getBoundingClientRect();
+        next.push({
+          ...snapshot,
+          height: Math.max(rect.height, 22),
+          top: rect.top - containerRect.top,
+        });
+        continue;
+      }
       const element = editor.getElementByKey(snapshot.key);
       if (!element) {
         continue;
@@ -149,18 +173,20 @@ export function BlockGutter({
 
     const focused =
       activeKey === null ? undefined : next.find((row) => row.key === activeKey);
+    const focusedBlock = focused?.kind === 'block' ? focused : undefined;
     const policy =
-      focused?.blockId === null || focused?.blockId === undefined
+      focusedBlock?.blockId === null || focusedBlock?.blockId === undefined
         ? undefined
-        : blocks?.[focused.blockId];
+        : blocks?.[focusedBlock.blockId];
     const empty =
       focused === undefined
         ? false
         : editor.getEditorState().read(() => {
-            const node = $getNodeByKey(focused.key);
+            const node = $getNodeByKey(focused!.key);
             return node === null ? false : node.getTextContent().trim() === '';
           });
     if (
+      editorFocused &&
       focused !== undefined &&
       showInstructionHint(policy?.instructions ?? null, {empty, focused: true})
     ) {
@@ -170,7 +196,23 @@ export function BlockGutter({
       setHintKey(null);
       setHintText('');
     }
-  }, [activeKey, blocks, editor, sections]);
+  }, [activeKey, blocks, editor, editorFocused, sections]);
+
+  useEffect(() => {
+    const root = editor.getRootElement();
+    if (root === null) {
+      return;
+    }
+    const onFocus = () => setEditorFocused(true);
+    const onBlur = () => setEditorFocused(false);
+    setEditorFocused(document.activeElement === root);
+    root.addEventListener('focus', onFocus);
+    root.addEventListener('blur', onBlur);
+    return () => {
+      root.removeEventListener('focus', onFocus);
+      root.removeEventListener('blur', onBlur);
+    };
+  }, [editor]);
 
   useEffect(() => {
     if (hintKey === null) {
@@ -345,42 +387,57 @@ export function BlockGutter({
     editor.focus();
   };
 
-  const moveBlockBy = (blockKey: string, direction: -1 | 1) => {
+  const addFirstBlock = (sectionNodeKey: string) => {
     editor.update(
       () => {
-        const node = $getNodeByKey(blockKey);
-        const parent = node?.getParent() ?? null;
-        if (!node || parent === null || !$isBlockParent(parent)) {
+        const section = $getNodeByKey(sectionNodeKey);
+        if (section === null || !$isSectionNode(section)) {
           return;
         }
-        const siblings = parent.getChildren();
-        const target = siblings[siblings.indexOf(node) + direction];
-        if (target === undefined || $isSectionNode(target)) {
+        if (!canEditSection(sections ?? {}, section.getSectionKey())) {
           return;
         }
-        const blockId = $getBlockId(node);
-        const locked =
-          blockId !== null && blocks?.[blockId]?.locked === true;
-        const allowed = canMoveBetween({
-          fromSection: sectionForNode(node),
-          locked,
-          sections: sections ?? {},
-          toSection: sectionForNode(target),
-        });
-        if (!allowed) {
-          return;
-        }
-        node.remove();
-        if (direction < 0) {
-          target.insertBefore(node);
-        } else {
-          target.insertAfter(node);
-        }
+        const paragraph = $createParagraphNode();
+        section.append(paragraph);
+        paragraph.select();
       },
       {discrete: true},
     );
     editor.focus();
   };
+
+  useEffect(() => {
+    const register = (
+      command: typeof KEY_ARROW_UP_COMMAND,
+      direction: -1 | 1,
+    ) =>
+      editor.registerCommand(
+        command,
+        (event: KeyboardEvent) => {
+          if (!event.altKey) {
+            return false;
+          }
+          const key = editor.getEditorState().read($activeBlockKey);
+          if (key === null) {
+            return false;
+          }
+          return moveBlockBy(
+            editor,
+            key,
+            direction,
+            sections ?? {},
+            blocks ?? {},
+          );
+        },
+        COMMAND_PRIORITY_HIGH,
+      );
+    const removeUp = register(KEY_ARROW_UP_COMMAND, -1);
+    const removeDown = register(KEY_ARROW_DOWN_COMMAND, 1);
+    return () => {
+      removeUp();
+      removeDown();
+    };
+  }, [blocks, editor, sections]);
 
   /**
    * Whether a drag would actually be accepted. Checking it on dragover keeps
@@ -390,7 +447,12 @@ export function BlockGutter({
   const canDropOn = (fromKey: string, toKey: string): boolean => {
     const fromRow = rows.find((row) => row.key === fromKey);
     const toRow = rows.find((row) => row.key === toKey);
-    if (fromRow === undefined || toRow === undefined) {
+    if (
+      fromRow === undefined ||
+      fromRow.kind !== 'block' ||
+      toRow === undefined ||
+      toRow.kind !== 'block'
+    ) {
       return false;
     }
     const fromBlockId = fromRow.blockId;
@@ -458,6 +520,24 @@ export function BlockGutter({
         />
       ) : null}
       {rows.map((row) => {
+        if (row.kind === 'empty') {
+          return (
+            <div
+              className="lce-block-gutter-row lce-block-gutter-row--empty"
+              key={row.key}
+              style={{height: row.height, top: row.top}}
+            >
+              <button
+                className="lce-block-gutter-add"
+                onClick={() => addFirstBlock(row.sectionNodeKey)}
+                title={`Add the first block to ${row.label}`}
+                type="button"
+              >
+                Add first block
+              </button>
+            </div>
+          );
+        }
         const editable = canEditSection(sections ?? {}, row.sectionKey);
         const locked = isBlockLocked(lockedBlockIds, row.blockId);
         const visible =
@@ -536,6 +616,9 @@ export function BlockGutter({
         );
       })}
       {rows.map((row) => {
+        if (row.kind !== 'block') {
+          return null;
+        }
         const blockPolicy =
           row.blockId !== null ? blocks?.[row.blockId] : undefined;
         const threadIds = row.threadIds.filter((id) => unresolved.has(id));
@@ -564,8 +647,8 @@ export function BlockGutter({
               instructions={blockPolicy?.instructions ?? null}
               label={blockPolicy?.label ?? 'Block'}
               notes={notes}
-              onMoveDown={() => moveBlockBy(row.key, 1)}
-              onMoveUp={() => moveBlockBy(row.key, -1)}
+              onMoveDown={() => moveBlockBy(editor, row.key, 1, sections ?? {}, blocks ?? {})}
+              onMoveUp={() => moveBlockBy(editor, row.key, -1, sections ?? {}, blocks ?? {})}
               onOpenNote={(threadId) => {
                 onHoverThread?.(threadId);
                 onOpenThread?.(threadId);

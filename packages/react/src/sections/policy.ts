@@ -317,6 +317,20 @@ export function blockStatusLabel(input: {
 }
 
 /**
+ * A status popover opens downward by default. Flip it above the trigger when
+ * the space below cannot hold it, so the last block's move actions stay
+ * reachable instead of being clipped by the editor.
+ */
+export function popoverPlacement(input: {
+  viewportHeight: number;
+  triggerBottom: number;
+  popoverHeight?: number;
+}): 'below' | 'above' {
+  const needed = (input.popoverHeight ?? 220) + 12;
+  return input.viewportHeight - input.triggerBottom < needed ? 'above' : 'below';
+}
+
+/**
  * Guidance belongs next to the block a writer is in: show it while the block
  * is focused, or while it is still empty and the instruction is acting as the
  * prompt.

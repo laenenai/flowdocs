@@ -769,6 +769,15 @@ if ((await pageA.locator('.lce-block-gutter-row--section').count()) !== 0) {
 if ((await pageA.locator('.lce-block-gutter-row--add').count()) !== 0) {
   throw new Error('Gutter rendered add-block rows in a flat document');
 }
+const chipBox = await gutterStatus.boundingBox();
+const contentPadding = await pageA.$eval('.lce-content', (element) =>
+  Number.parseFloat(getComputedStyle(element).paddingRight),
+);
+if (chipBox === null || chipBox.width > contentPadding - 6) {
+  throw new Error(
+    `Status chip (${chipBox?.width}px) does not fit the reserved lane (${contentPadding}px)`,
+  );
+}
 console.log('block status chip: ok');
 
 await commentsPanel.getByLabel('Reply to comment').fill('Looks good to me.');

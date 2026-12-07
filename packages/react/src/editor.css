@@ -675,7 +675,7 @@
   min-height: 400px;
   outline: none;
   overflow-wrap: break-word;
-  padding: 22px 48px 22px 84px;
+  padding: 22px 60px 22px 84px;
   position: relative;
   z-index: 1;
 }
@@ -1391,6 +1391,11 @@
   z-index: 6;
 }
 
+.lce-block-status-popover--above {
+  bottom: 26px;
+  top: auto;
+}
+
 .lce-block-status-title {
   font-size: 12px;
   margin: 0 0 2px;
@@ -1490,7 +1495,7 @@
   overflow: hidden;
   pointer-events: none;
   position: absolute;
-  right: 48px;
+  right: 60px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1811,7 +1816,7 @@
   }
 
   .lce-content {
-    padding: 18px 44px 18px 50px;
+    padding: 18px 64px 18px 56px;
   }
 
   .lce-placeholder {

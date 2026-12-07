@@ -30,6 +30,7 @@ import {
   $canMutateSelection,
   $normalizeStrayRootBlocks,
   blockStatus,
+  popoverPlacement,
   showInstructionHint,
   blockStatusLabel,
   canMoveBetween,
@@ -548,5 +549,16 @@ describe('showInstructionHint', () => {
     expect(showInstructionHint('Rows', {focused: false, empty: false})).toBe(false);
     expect(showInstructionHint(null, {focused: true, empty: true})).toBe(false);
     expect(showInstructionHint('   ', {focused: true, empty: true})).toBe(false);
+  });
+});
+
+describe('popoverPlacement', () => {
+  it('opens above when the trigger is close to the bottom of the viewport', () => {
+    expect(
+      popoverPlacement({popoverHeight: 200, triggerBottom: 900, viewportHeight: 1000}),
+    ).toBe('above');
+    expect(
+      popoverPlacement({popoverHeight: 200, triggerBottom: 300, viewportHeight: 1000}),
+    ).toBe('below');
   });
 });

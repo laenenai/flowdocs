@@ -3,6 +3,7 @@ import {useEffect, useId, useRef, useState} from 'react';
 import {
   blockStatus,
   blockStatusLabel,
+  popoverPlacement,
   type BlockStatus,
 } from './policy';
 
@@ -53,6 +54,7 @@ export function BlockStatusChip({
   onOpenNote,
 }: BlockStatusChipProps) {
   const [open, setOpen] = useState(false);
+  const [placement, setPlacement] = useState<'below' | 'above'>('below');
   const buttonRef = useRef<HTMLButtonElement>(null);
   const regionRef = useRef<HTMLDivElement>(null);
   const regionId = useId();
@@ -119,7 +121,20 @@ export function BlockStatusChip({
           status,
         })}
         title={blockStatusLabel({label, openNotes: notes.length, status})}
-        onClick={() => setOpen((expanded) => !expanded)}
+        onClick={() => {
+          if (!open) {
+            const rect = buttonRef.current?.getBoundingClientRect();
+            if (rect !== undefined) {
+              setPlacement(
+                popoverPlacement({
+                  triggerBottom: rect.bottom,
+                  viewportHeight: window.innerHeight,
+                }),
+              );
+            }
+          }
+          setOpen((expanded) => !expanded);
+        }}
       >
         {hasInstructions ? (
           <span className="lce-block-status-icon" aria-hidden="true">
@@ -135,7 +150,9 @@ export function BlockStatusChip({
       <div
         ref={regionRef}
         id={regionId}
-        className="lce-block-status-popover"
+        className={`lce-block-status-popover${
+          placement === 'above' ? ' lce-block-status-popover--above' : ''
+        }`}
         role="dialog"
         aria-label={`${label} status`}
         tabIndex={-1}
