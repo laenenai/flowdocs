@@ -11,6 +11,7 @@ import {useEffect} from 'react';
 import {$isSectionNode} from './SectionNode';
 import {
   $canMutateSelection,
+  $normalizeStrayRootBlocks,
   boundaryCommandFor,
   GUARDED_CONTENT_COMMANDS,
   type BlockPolicyMap,
@@ -24,41 +25,6 @@ export type SectionPolicyPluginProps = {
 };
 
 const NO_BLOCKS: BlockPolicyMap = {};
-
-/**
- * Moves any stray root-level block into the preceding section, or to the start
- * of the first section. A sectioned document therefore never keeps content
- * outside a section. Flat documents have no sections and are left untouched.
- */
-function $normalizeStrayRootBlocks(): void {
-  const root = $getRoot();
-  const children = root.getChildren();
-  const sections = children.filter((child) => $isSectionNode(child));
-  if (sections.length === 0) {
-    return;
-  }
-
-  const firstSection = sections[0];
-  let beforeFirstCount = 0;
-  for (let index = 0; index < children.length; index += 1) {
-    const child = children[index];
-    if ($isSectionNode(child)) {
-      continue;
-    }
-    const preceding = children
-      .slice(0, index)
-      .reverse()
-      .find((candidate) => $isSectionNode(candidate));
-    if (preceding !== undefined) {
-      preceding.append(child);
-    } else {
-      // A block before the first section still belongs to it; insert in
-      // document order so several strays do not reverse.
-      firstSection.splice(beforeFirstCount, 0, [child]);
-      beforeFirstCount += 1;
-    }
-  }
-}
 
 type SectionDomState = {
   elementKey: string;
@@ -172,10 +138,41 @@ export function SectionPolicyPlugin({
     };
   }, [blocks, editor, sections]);
 
+  // A RootNode transform alone is not enough: the collaborative binding can
+  // apply the stored document before this effect registers, and an editor
+  // mounted on an empty root carries a bootstrap paragraph by then. Re-check
+  // after every update and normalize once on mount so that artifact is
+  // removed before it can change the document.
   useEffect(() => {
-    return editor.registerNodeTransform(RootNode, () => {
+    let scheduled = false;
+    const normalizeIfNeeded = () => {
+      if (scheduled) {
+        return;
+      }
+      scheduled = true;
+      queueMicrotask(() => {
+        scheduled = false;
+        const strays = editor.getEditorState().read(() => {
+          const children = $getRoot().getChildren();
+          return (
+            children.some($isSectionNode) &&
+            children.some((child) => !$isSectionNode(child))
+          );
+        });
+        if (strays) {
+          editor.update(() => $normalizeStrayRootBlocks(), {discrete: true});
+        }
+      });
+    };
+    const unregisterTransform = editor.registerNodeTransform(RootNode, () => {
       $normalizeStrayRootBlocks();
     });
+    const unregisterListener = editor.registerUpdateListener(normalizeIfNeeded);
+    normalizeIfNeeded();
+    return () => {
+      unregisterTransform();
+      unregisterListener();
+    };
   }, [editor]);
 
   useEffect(() => {

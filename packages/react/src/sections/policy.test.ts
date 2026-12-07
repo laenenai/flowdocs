@@ -20,9 +20,15 @@ import {beforeEach, describe, expect, it} from 'vitest';
 
 import {INSERT_ANCHOR_COMMAND} from '../anchors/HostAnchorPlugin';
 import {INSERT_IMAGE_COMMAND} from '../assets/ImageUploadPlugin';
-import {$createSectionNode, $isIdentifiedBlock, SectionNode} from './SectionNode';
+import {
+  $createSectionNode,
+  $isIdentifiedBlock,
+  $isSectionNode,
+  SectionNode,
+} from './SectionNode';
 import {
   $canMutateSelection,
+  $normalizeStrayRootBlocks,
   GUARDED_CONTENT_COMMANDS,
   boundaryCommandFor,
   canEditSection,
@@ -153,6 +159,103 @@ describe('isBlockLocked', () => {
     expect(isBlockLocked([], null)).toBe(false);
     expect(isBlockLocked([], undefined)).toBe(false);
     expect(isBlockLocked([], 'untracked')).toBe(false);
+  });
+});
+
+describe('$normalizeStrayRootBlocks', () => {
+  function seed(
+    rootNodes: Array<'section' | 'empty' | 'content'>,
+  ): void {
+    editor.update(
+      () => {
+        const root = $getRoot();
+        root.clear();
+        for (const kind of rootNodes) {
+          if (kind === 'section') {
+            const section = $createSectionNode({
+              label: 'Finance',
+              sectionKey: 'finance',
+            });
+            section.append(
+              $createParagraphNode().append($createTextNode('Budget')),
+            );
+            root.append(section);
+          } else if (kind === 'empty') {
+            root.append($createParagraphNode());
+          } else {
+            root.append(
+              $createParagraphNode().append($createTextNode('Stray content')),
+            );
+          }
+        }
+      },
+      {discrete: true},
+    );
+  }
+
+  const shape = (): Array<{type: string; text: string}> =>
+    editor.getEditorState().read(() => {
+      const out: Array<{type: string; text: string}> = [];
+      for (const child of $getRoot().getChildren()) {
+        out.push({
+          type: $isSectionNode(child) ? 'section' : child.getType(),
+          text: child.getTextContent(),
+        });
+      }
+      return out;
+    });
+
+  it('drops the empty-root bootstrap paragraph instead of promoting it', () => {
+    // The editor mounts with an empty-root paragraph before the collaborative
+    // state arrives; promoting it would change the document digest on open.
+    seed(['empty', 'section']);
+    editor.update(() => $normalizeStrayRootBlocks(), {discrete: true});
+
+    const nodes = shape();
+    expect(nodes.map((node) => node.type)).toEqual(['section']);
+    expect(nodes[0]?.text).toBe('Budget');
+  });
+
+  it('moves a stray block with content into the preceding section', () => {
+    seed(['section', 'content']);
+    editor.update(() => $normalizeStrayRootBlocks(), {discrete: true});
+
+    const nodes = shape();
+    expect(nodes.map((node) => node.type)).toEqual(['section']);
+    expect(nodes[0]?.text.replace(/\s+/g, ' ').trim()).toBe(
+      'Budget Stray content',
+    );
+  });
+
+  it('inserts a stray before the first section at its start', () => {
+    seed(['content', 'section']);
+    editor.update(() => $normalizeStrayRootBlocks(), {discrete: true});
+
+    const nodes = shape();
+    expect(nodes.map((node) => node.type)).toEqual(['section']);
+    expect(nodes[0]?.text.replace(/\s+/g, ' ').trim()).toBe(
+      'Stray content Budget',
+    );
+  });
+
+  it('leaves a flat document untouched', () => {
+    editor.update(
+      () => {
+        const root = $getRoot();
+        root.clear();
+        root.append($createParagraphNode());
+        root.append(
+          $createParagraphNode().append($createTextNode('Flat content')),
+        );
+      },
+      {discrete: true},
+    );
+    editor.update(() => $normalizeStrayRootBlocks(), {discrete: true});
+
+    expect(shape()).toEqual([
+      {type: 'paragraph', text: ''},
+      {type: 'paragraph', text: 'Flat content'},
+    ]);
   });
 });
 

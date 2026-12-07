@@ -6,7 +6,9 @@ import {
   $getRoot,
   $getSelection,
   $isElementNode,
+  $isLineBreakNode,
   $isNodeSelection,
+  $isParagraphNode,
   $isRangeSelection,
   $isTextNode,
   CONTROLLED_TEXT_INSERTION_COMMAND,
@@ -78,6 +80,64 @@ export function sectionForNode(
     current = current.getParent();
   }
   return null;
+}
+
+/**
+ * A pristine empty paragraph carries no content: no children and no text.
+ * Lexical recreates one when it is handed an empty root, which happens once
+ * per editor mount before the collaborative state arrives. That bootstrap
+ * paragraph is not user content.
+ */
+export function $isPristineEmptyParagraph(node: LexicalNode): boolean {
+  return (
+    $isParagraphNode(node) &&
+    node.getTextContent() === '' &&
+    // Yjs materialises an empty paragraph with a line-break child.
+    node.getChildren().every($isLineBreakNode)
+  );
+}
+
+/**
+ * A sectioned document never keeps content outside a section. A stray block
+ * with content moves into the preceding section (or the first section, in
+ * document order). A pristine empty paragraph at the root is dropped instead:
+ * it is the editor's empty-root bootstrap artifact, and promoting it into a
+ * section would add an untracked block to a document the user only opened --
+ * enough to change the manifest digest and reopen an accepted document.
+ * Flat documents have no sections and are left untouched.
+ */
+export function $normalizeStrayRootBlocks(): void {
+  const root = $getRoot();
+  const children = root.getChildren();
+  const sections = children.filter((child) => $isSectionNode(child));
+  if (sections.length === 0) {
+    return;
+  }
+
+  const firstSection = sections[0]!;
+  let beforeFirstCount = 0;
+  for (let index = 0; index < children.length; index += 1) {
+    const child = children[index]!;
+    if ($isSectionNode(child)) {
+      continue;
+    }
+    if ($isPristineEmptyParagraph(child)) {
+      child.remove();
+      continue;
+    }
+    const preceding = children
+      .slice(0, index)
+      .reverse()
+      .find((candidate) => $isSectionNode(candidate));
+    if (preceding !== undefined) {
+      preceding.append(child);
+    } else {
+      // A block before the first section still belongs to it; insert in
+      // document order so several strays do not reverse.
+      firstSection.splice(beforeFirstCount, 0, [child]);
+      beforeFirstCount += 1;
+    }
+  }
 }
 
 /**
