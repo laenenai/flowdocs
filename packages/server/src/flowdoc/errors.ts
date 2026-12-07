@@ -26,6 +26,7 @@ export type FlowdocErrorCode =
   | 'AssetIntegrityError'
   | 'InvalidLink'
   | 'InvalidHostAnchor'
+  | 'InvalidMention'
   | 'InvalidBlockId'
   | 'InvalidComments'
   | 'InvalidHistory'
