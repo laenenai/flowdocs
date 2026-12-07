@@ -28,6 +28,7 @@ import {$walkDocumentBlocks} from './section-walk.js';
 import type {TranslationSegment} from './translation-types.js';
 import {blockDigest} from './templates/digest.js';
 import {$projectBlock} from './templates/projection.js';
+import {recordBlockSection} from './templates/registry.js';
 import {BlockNotFoundError, HttpError, type BlockSummary} from './types.js';
 
 function $blockById(blockId: string): ElementNode {
@@ -333,10 +334,15 @@ export async function deleteBlock(
     withLiveDocument(
       hocuspocus,
       documentId,
-      ({editor, transact}) =>
-        transact(() => {
+      async ({editor, transact}) => {
+        let removedSectionKey: string | null | undefined;
+        await transact(() => {
           editor.update(
             () => {
+              const entry = $walkDocumentBlocks().find(
+                ({node}) => $getBlockId(node) === blockId,
+              );
+              removedSectionKey = entry?.sectionKey;
               const block = $blockById(blockId);
               block.remove();
               if ($getRoot().getChildrenSize() === 0) {
@@ -345,7 +351,14 @@ export async function deleteBlock(
             },
             {discrete: true},
           );
-        }),
+        });
+        // Persist the section the block left. A later restore reads the
+        // registry hint and must put the block back where it was deleted from,
+        // not the section it had when the template seeded it.
+        if (removedSectionKey !== undefined) {
+          await recordBlockSection(documentId, blockId, removedSectionKey);
+        }
+      },
       actor,
     ),
   );

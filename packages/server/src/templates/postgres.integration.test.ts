@@ -2818,6 +2818,39 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(projection.body.details?.path).toBe('$.checks[0].kind');
     });
 
+    it('restores a moved and deleted block into its live section', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createSectionedDocument('Moved restore');
+      await moveBlockToSection(documentId, 'assumptions', 'legal');
+      const moved = await requirements(documentId, authorToken);
+      const assumptions = blockByKey(moved, 'assumptions');
+      expect(assumptions.sectionKey).toBe('legal');
+
+      const deleted = await request(
+        `/api/documents/${documentId}/blocks/${assumptions.blockId}`,
+        {method: 'DELETE', token: authorToken},
+      );
+      expect(deleted.status, JSON.stringify(deleted.body)).toBe(204);
+
+      const restored = await request(
+        `/api/documents/${documentId}/blocks/${assumptions.blockId}/restore`,
+        {method: 'POST', token: authorToken},
+      );
+      expect(restored.status, JSON.stringify(restored.body)).toBe(200);
+
+      const after = await requirements(documentId, authorToken);
+      expect(
+        after.blocks.find((block) => block.blockId === assumptions.blockId)
+          ?.sectionKey,
+      ).toBe('legal');
+      const registry = await admin!.query<{section_key: string | null}>(
+        `SELECT section_key FROM document_blocks
+          WHERE document_id = $1 AND block_id = $2`,
+        [documentId, assumptions.blockId],
+      );
+      expect(registry.rows[0]!.section_key).toBe('legal');
+    });
+
     it('refuses a section editor on another section and on whole-document restore', async () => {
       const template = await publishYamlFixture();
       const documentId = await createFromTemplate(template, {
