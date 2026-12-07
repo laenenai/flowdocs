@@ -69,16 +69,17 @@ describeDb('migration runner', () => {
         '0012_multi_instance.sql',
         '0013_document_tree.sql',
         '0014_document_tree_event_seq.sql',
+        '0015_document_tree_history.sql',
       ]);
 
       const status = await getMigrationStatus(options(harness));
       expect(status.pending).toEqual([]);
       expect(status.drifted).toEqual([]);
-      expect(status.applied).toHaveLength(14);
+      expect(status.applied).toHaveLength(15);
 
       const second = await runMigrations(options(harness));
       expect(second.applied).toEqual([]);
-      expect(second.alreadyApplied).toHaveLength(14);
+      expect(second.alreadyApplied).toHaveLength(15);
     } finally {
       await dropSchema(harness);
     }
@@ -127,9 +128,10 @@ describeDb('migration runner', () => {
         '0012_multi_instance.sql',
         '0013_document_tree.sql',
         '0014_document_tree_event_seq.sql',
+        '0015_document_tree_history.sql',
       ]);
       const status = await getMigrationStatus(options(harness));
-      expect(status.applied).toHaveLength(14);
+      expect(status.applied).toHaveLength(15);
     } finally {
       await dropSchema(harness);
     }
@@ -187,6 +189,7 @@ describeDb('migration runner', () => {
       await runMigrations(options(harness));
       const result = await rollbackMigration(2, options(harness));
       expect(result.reverted).toEqual([
+        '0015_document_tree_history.sql',
         '0014_document_tree_event_seq.sql',
         '0013_document_tree.sql',
         '0012_multi_instance.sql',
@@ -216,6 +219,7 @@ describeDb('migration runner', () => {
         '0012_multi_instance.sql',
         '0013_document_tree.sql',
         '0014_document_tree_event_seq.sql',
+        '0015_document_tree_history.sql',
       ]);
     } finally {
       await dropSchema(harness);
