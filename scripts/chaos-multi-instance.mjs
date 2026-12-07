@@ -61,16 +61,22 @@
  *                          each item "api=<url>,ws=<url>,health=<url>",
  *                          e.g.
  *                          "api=http://10.0.0.1:3000,ws=ws://10.0.0.1:1234,health=http://10.0.0.1:1235;api=http://10.0.0.2:3000,..."
- *       DATABASE_URL       staging Postgres DSN (write fail-closed /
- *                          recovery probe from the harness vantage).
+ *       DATABASE_URL       staging Postgres DSN. Accepted and recorded
+ *                          for the proof document; the harness opens no
+ *                          database connection — every assertion runs
+ *                          through the instance HTTP APIs.
  *       REDIS_SENTINELS    comma-separated sentinel host[:port] list
- *                          (with REDIS_NAME; REDIS_PASSWORD /
- *                          REDIS_SENTINEL_PASSWORD honored). The harness
- *                          queries the Sentinels to observe promotion and
- *                          triggers the failover via SENTINEL FAILOVER.
+ *                          (required with BASE_URLS for redis-failover,
+ *                          else the mode SKIPs). REDIS_SENTINEL_PASSWORD
+ *                          authenticates to the Sentinels; REDIS_PASSWORD
+ *                          authenticates the harness's PING probe of the
+ *                          promoted master (the data-node path). The
+ *                          harness queries the Sentinels to observe the
+ *                          promotion and triggers it via SENTINEL FAILOVER.
  *       PATRONI_API_URLS   (postgres-failover only) comma-separated Patroni
  *                          REST endpoints; the switchover is triggered via
- *                          POST /switchover. Without them the staging
+ *                          POST /switchover with the REAL member names
+ *                          discovered from GET /cluster. Without them the staging
  *                          postgres-failover mode is SKIPped, not faked.
  *
  * Exit codes:
@@ -622,9 +628,15 @@ function encodeResp(args) {
 }
 
 /** Minimal RESP reply reader for one command response. */
-function readResp(buffer, offset) {
+export function readResp(buffer, offset) {
+  if (offset >= buffer.length) {
+    throw new Error('incomplete reply');
+  }
   const type = buffer.toString('latin1', offset, offset + 1);
   const lineEnd = buffer.indexOf('\r\n', offset);
+  if (lineEnd === -1) {
+    throw new Error('incomplete reply');
+  }
   const line = buffer.toString('latin1', offset + 1, lineEnd);
   if (type === '+') {
     return {value: line, next: lineEnd + 2};
@@ -641,6 +653,11 @@ function readResp(buffer, offset) {
       return {value: null, next: lineEnd + 2};
     }
     const start = lineEnd + 2;
+    // A bulk payload can arrive split across TCP chunks: only parse it
+    // once every byte (plus the trailing CRLF) is buffered.
+    if (buffer.length < start + length + 2) {
+      throw new Error('incomplete reply');
+    }
     const value = buffer.toString('utf8', start, start + length);
     return {value, next: start + length + 2};
   }
@@ -661,7 +678,14 @@ function readResp(buffer, offset) {
   throw new Error(`Unsupported RESP type ${JSON.stringify(type)}`);
 }
 
-async function redisCommand({host, port, password}, args, timeoutMs = 5_000) {
+/**
+ * Runs one command against a Redis-compatible endpoint. When a password
+ * is set, AUTH is pipelined ahead of the command and BOTH replies are
+ * consumed in order — resolving on the first reply returned AUTH's
+ * `+OK` for every authed command, so a Sentinel query with
+ * REDIS_SENTINEL_PASSWORD set could never see the address array.
+ */
+export async function redisCommand({host, port, password}, args, timeoutMs = 5_000) {
   return new Promise((resolve, reject) => {
     const socket = net.connect({host, port});
     let buffer = Buffer.alloc(0);
@@ -685,17 +709,24 @@ async function redisCommand({host, port, password}, args, timeoutMs = 5_000) {
     });
     socket.on('data', (chunk) => {
       buffer = Buffer.concat([buffer, chunk]);
-      try {
-        const {value} = readResp(buffer, 0);
-        finish(() => {
-          if (value instanceof Error) {
-            reject(value);
-          } else {
-            resolve(value);
-          }
-        });
-      } catch {
-        // Incomplete reply: wait for more data.
+      let pending = password ? 2 : 1; // AUTH's reply, then the command's
+      while (pending > 0) {
+        let parsed;
+        try {
+          parsed = readResp(buffer, 0);
+        } catch {
+          return; // incomplete reply: wait for more data
+        }
+        buffer = buffer.subarray(parsed.next);
+        if (parsed.value instanceof Error) {
+          finish(() => reject(parsed.value));
+          return;
+        }
+        pending -= 1;
+        if (pending === 0) {
+          const value = parsed.value;
+          finish(() => resolve(value));
+        }
       }
     });
   });
@@ -1308,10 +1339,15 @@ async function modeDrain() {
     );
 
     // The container exits gracefully (0) once the envelope completes.
+    // Parse the integer: a suffix match on "0" would also accept 10, 20,
+    // 100, 130...
     await waitFor(
       'server-2 container to exit',
       () => containerState('server-2'),
-      (state) => state.startsWith('exited') && state.endsWith('0'),
+      (state) => {
+        const [status, rawCode] = state.split(' ');
+        return status === 'exited' && Number.parseInt(rawCode, 10) === 0;
+      },
       90_000,
     );
     ok('server-2 exited gracefully (exit code 0)');
@@ -1582,7 +1618,20 @@ async function modePartition() {
     try {
       await waitForSync(healed.provider, 30_000);
       await waitForMarkers(healed.doc, 'p', [1, 2, 3], 'healed client sees the merged state');
-      ok('healed minority serves the complete majority state (no dual-primary divergence)');
+      // No minority-only content: the healed minority must serve EXACTLY
+      // the majority state — a stale minority room surviving into the
+      // reload would surface as extra markers.
+      const healedMarkers = scanMarkers(healed.doc, 'p');
+      assert(
+        healedMarkers.size === 3 && [1, 2, 3].every((seq) => healedMarkers.has(seq)),
+        `healed minority served unexpected content: markers ${[...healedMarkers].sort((a, b) => a - b).join(', ')} (expected exactly 1, 2, 3 — no minority-only leftovers)`,
+      );
+      const majorityMarkers = scanMarkers(A.doc, 'p');
+      assert(
+        majorityMarkers.size === 3 && [1, 2, 3].every((seq) => majorityMarkers.has(seq)),
+        `the majority room gained minority-only content: markers ${[...majorityMarkers].sort((a, b) => a - b).join(', ')}`,
+      );
+      ok('healed minority serves the complete majority state — exactly markers 1-3 on both sides (no dual-primary divergence)');
     } finally {
       disconnect(healed);
     }
@@ -1640,7 +1689,16 @@ async function modeRedisFailover() {
   if (isStaging) {
     instances = parseBaseUrls(stagingBase);
     if (stagingSentinels === '') {
-      fail('redis-failover against BASE_URLS requires REDIS_SENTINELS (the harness must observe the promotion)');
+      // Honest skip, never a fake pass and never a hard failure: the
+      // harness must observe the Sentinel promotion first-hand, which
+      // needs the Sentinel addresses.
+      log(
+        'SKIP redis-failover (staging): BASE_URLS is set but REDIS_SENTINELS is not — ' +
+          'the harness must query the Sentinels to observe the promotion, and refusing to fake one. ' +
+          'Provide REDIS_SENTINELS (comma-separated sentinel host[:port] list; REDIS_NAME, ' +
+          'REDIS_SENTINEL_PASSWORD, REDIS_PASSWORD honored) to run this mode against staging.',
+      );
+      return {skipped: true};
     }
     sentinels = parseSentinels(stagingSentinels);
     log(`# staging mode: ${instances.length} instance(s) from BASE_URLS, sentinels ${stagingSentinels}`);
@@ -1757,6 +1815,27 @@ async function modeRedisFailover() {
       }
       ok(`Sentinel promoted the replica (${promoted.host}:${promoted.port}) ${promotedInMs}ms after the primary stopped`);
 
+      // Apply REDIS_PASSWORD where the interface documents it: the data
+      // nodes. In staging the promoted master is directly reachable, so
+      // prove it answers (and authenticates) — the app's data-node path.
+      // Locally the redis containers publish no host ports, so the app
+      // instances carry that proof via their own resync below.
+      if (isStaging) {
+        const dataPassword = process.env.REDIS_PASSWORD?.trim() ?? '';
+        const pong = await redisCommand(
+          {host: promoted.host, port: promoted.port, password: dataPassword},
+          ['PING'],
+          10_000,
+        );
+        assert(
+          pong === 'PONG',
+          `promoted master ${promoted.host}:${promoted.port} did not answer PING (${JSON.stringify(pong)})`,
+        );
+        ok(
+          `promoted master reachable and authenticated${dataPassword !== '' ? ' (REDIS_PASSWORD)' : ' (no REDIS_PASSWORD set)'}: PONG`,
+        );
+      }
+
       // Every instance must be ready again within a bounded window of the
       // promotion (the app follows the new master through the Sentinels
       // without a restart). Record whether readiness flapped at all.
@@ -1775,7 +1854,7 @@ async function modeRedisFailover() {
       const notReadySamples = readinessHistory.filter((sample) =>
         sample.entries.some((entry) => !entry.ready),
       );
-      const fencedClients = ['server-1', 'server-2'].filter((name) =>
+      const fencedClients = [...closes.keys()].filter((name) =>
         closes.get(name)?.some((close) => close.code === 1013),
       );
       log(
@@ -1856,12 +1935,20 @@ async function modePostgresFailover() {
   let instances;
   let primaryNode;
   let standbyNode;
+  let stagingNodes = [];
   let stopContainer = null;
 
   if (isStaging) {
     instances = parseBaseUrls(stagingBase);
     if (databaseUrl !== '') {
-      log(`# staging DATABASE_URL accepted (harness write-visibility vantage: ${databaseUrl.replace(/:[^:@/]*@/, ':***@')})`);
+      // Accepted per the interface contract and recorded for the proof
+      // document — but the harness opens no database connection: every
+      // assertion runs through the instance HTTP APIs, so no pg client
+      // ships with the harness.
+      log(
+        `# staging DATABASE_URL accepted (recorded: ${databaseUrl.replace(/:[^:@/]*@/, ':***@')}); ` +
+          'assertions run through the instance HTTP APIs',
+      );
     }
     if (patroniUrls === '') {
       // Honest skip: without a way to trigger the Patroni switchover the
@@ -1873,19 +1960,47 @@ async function modePostgresFailover() {
       );
       return {skipped: true};
     }
-    const nodes = patroniUrls.split(',').map((url, index) => ({
-      name: `patroni-${index + 1}`,
-      rest: url.trim(),
-    }));
+    stagingNodes = patroniUrls
+      .split(',')
+      .map((url) => url.trim())
+      .filter((url) => url !== '')
+      .map((rest) => ({name: rest, rest}));
     primaryNode = await waitFor(
       'staging Patroni primary',
-      () => patroniPrimary(nodes),
+      () => patroniPrimary(stagingNodes),
       (node) => node !== null,
       30_000,
     );
-    standbyNode = nodes.find((node) => node !== primaryNode);
-    assert(standbyNode, 'PATRONI_API_URLS must list at least two Patroni nodes');
-    log(`# staging mode: primary ${primaryNode.rest}, standby ${standbyNode.rest}`);
+    // Real member names: Patroni validates the switchover's leader and
+    // candidate names against the cluster, so fabricated names
+    // (patroni-1, patroni-2, ...) are rejected. GET /cluster lists
+    // every member's actual name.
+    const cluster = await waitFor(
+      'staging Patroni cluster topology (GET /cluster)',
+      () => fetchJson(`${primaryNode.rest}/cluster`, {timeoutMs: 5_000}).catch(() => null),
+      (response) => response !== null && response.ok && Array.isArray(response.body?.members),
+      30_000,
+    );
+    const members = cluster.body.members;
+    const leaderMember = members.find(
+      (member) => member.role === 'leader' && member.state === 'running',
+    );
+    assert(leaderMember, `no running leader in the Patroni cluster: ${JSON.stringify(members)}`);
+    const candidateMember = members.find(
+      (member) =>
+        member.role === 'replica' &&
+        member.state === 'running' &&
+        member.name !== leaderMember.name,
+    );
+    assert(
+      candidateMember,
+      `no running replica to switch over to: ${JSON.stringify(members)}`,
+    );
+    primaryNode = {...primaryNode, name: leaderMember.name};
+    standbyNode = {name: candidateMember.name, rest: primaryNode.rest};
+    log(
+      `# staging mode: primary ${primaryNode.name} (${primaryNode.rest}), candidate ${standbyNode.name} (names from GET /cluster)`,
+    );
   } else {
     instances = await startStack([HA_FILE], 'ha', [8008, 8009, 26379, 26380, 26381]);
     primaryNode = await waitFor(
@@ -2024,15 +2139,36 @@ async function modePostgresFailover() {
     );
     ok('instance readiness failed closed while the primary was gone (ingress stops routing)');
 
-    // Promotion: the standby takes over (Patroni REST /primary).
-    const promoted = await waitFor(
+    // Promotion: the standby takes over. Locally the Patroni REST /primary
+    // answers 200 on the new primary; in staging the provided REST
+    // endpoints map to nodes by URL (not by member), so the promotion is
+    // observed where the names came from: GET /cluster, waiting for the
+    // candidate to be the running leader.
+    const promotedName = await waitFor(
       `Patroni to promote ${standbyNode.name}`,
-      () => patroniPrimary([standbyNode, primaryNode]),
-      (node) => node === standbyNode,
+      async () => {
+        if (isStaging) {
+          for (const node of stagingNodes) {
+            const response = await fetchJson(`${node.rest}/cluster`, {timeoutMs: 5_000}).catch(() => null);
+            if (response !== null && response.ok) {
+              const leader = response.body?.members?.find(
+                (member) => member.role === 'leader' && member.state === 'running',
+              );
+              if (leader !== undefined) {
+                return leader.name;
+              }
+            }
+          }
+          return null;
+        }
+        const primary = await patroniPrimary([standbyNode, primaryNode]);
+        return primary?.name ?? null;
+      },
+      (name) => name === standbyNode.name,
       150_000,
     );
     const promotedInMs = Date.now() - stopAt;
-    log(`# ${promoted.name} is Patroni primary ${promotedInMs}ms after the outage began`);
+    log(`# ${promotedName} is Patroni primary ${promotedInMs}ms after the outage began`);
     ok(`standby ${standbyNode.name} promoted ${promotedInMs}ms into the outage`);
 
     // Writes recover through pg-lb (no client-side rewiring), and the
@@ -2062,14 +2198,25 @@ async function modePostgresFailover() {
       `collaboration sockets were closed during the Postgres outage: ${JSON.stringify(closes)}`,
     );
     ok('existing collaboration sockets stayed open (rooms serve from memory; writes fail closed at the store)');
-    const storeErrors = await containerLogs('server-1', logsSince);
     if (!isStaging) {
+      const storeErrors = await containerLogs('server-1', logsSince);
       assert(
         storeErrors.includes('Caught error during storeDocumentHooks'),
         'expected a fail-closed store error in server-1 logs during the outage',
       );
       log('# server-1 logged "Caught error during storeDocumentHooks. Document stays in memory to avoid data loss"');
       ok('the debounced store failed closed during the outage (document stays in memory)');
+    } else {
+      // Staging grants the harness no container-log access, so the
+      // fail-closed store line cannot be asserted from logs there.
+      // The fail-closed behavior is still proven end-to-end: the write
+      // probe observed real 5xx responses while the primary was gone,
+      // and the during-outage edit survives only in the room until the
+      // post-recovery flush serves it.
+      log(
+        '# staging: store-error log line not asserted (no log access to staging instances); ' +
+          'the 5xx write failures and the surviving during-outage edit carry the fail-closed proof',
+      );
     }
 
     // Content: everything accepted before and during the outage is served
@@ -2423,12 +2570,16 @@ Exit codes: 0 pass, 1 assertion failure, 2 SKIP/BLOCKED, 3 usage.
 Staging fallback for the HA modes (redis-failover, postgres-failover) when
 the local docker-compose.ha.yml cannot run:
   BASE_URLS          "api=<url>,ws=<url>,health=<url>" items separated by ";"
-  REDIS_SENTINELS    comma-separated sentinel host[:port] (+ REDIS_NAME,
-                     REDIS_PASSWORD, REDIS_SENTINEL_PASSWORD)
+  REDIS_SENTINELS    comma-separated sentinel host[:port] (required for
+                     redis-failover, else the mode SKIPs with exit 2);
+                     REDIS_NAME names the monitored master,
+                     REDIS_SENTINEL_PASSWORD authenticates to the Sentinels,
+                     REDIS_PASSWORD authenticates the promoted-master probe
   PATRONI_API_URLS   comma-separated Patroni REST endpoints
-                    (postgres-failover triggers POST /switchover)
-  DATABASE_URL       staging Postgres DSN (accepted, recorded as the harness
-                     write-visibility vantage)`);
+                    (postgres-failover triggers POST /switchover with the
+                    real member names discovered via GET /cluster)
+  DATABASE_URL       staging Postgres DSN (accepted and recorded; all
+                     assertions run through the instance HTTP APIs)`);
 }
 
 async function runMode(mode) {
@@ -2483,11 +2634,25 @@ async function main() {
   return {code: skipped ? 2 : 0, skipped};
 }
 
-const {code, skipped} = await main();
-if (code === 2) {
-  console.error(
-    '\nchaos: DONE WITH SKIPS — at least one mode could not run in this environment (see the SKIP lines above); ' +
-      'this is never recorded as a pass. Point BASE_URLS/REDIS_SENTINELS/PATRONI_API_URLS at a staging cluster to run it there.',
+/**
+ * The CLI below runs only when this file is the invoked entry point, so
+ * tooling can import the RESP/Sentinel helpers (redisCommand and
+ * friends) for verification without triggering a chaos run.
+ */
+function invokedDirectly() {
+  return (
+    process.argv[1] !== undefined &&
+    path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
   );
 }
-process.exit(code);
+
+if (invokedDirectly()) {
+  const {code} = await main();
+  if (code === 2) {
+    console.error(
+      '\nchaos: DONE WITH SKIPS — at least one mode could not run in this environment (see the SKIP lines above); ' +
+        'this is never recorded as a pass. Point BASE_URLS/REDIS_SENTINELS/PATRONI_API_URLS at a staging cluster to run it there.',
+    );
+  }
+  process.exit(code);
+}

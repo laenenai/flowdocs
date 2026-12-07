@@ -49,10 +49,15 @@ and `/ws/ready` on all three instances, and always tears the stack down
 **Modes skipped / BLOCKED: none.** The local Docker environment (including
 the `docker-compose.ha.yml` Patroni/etcd/Sentinel profile) ran every mode,
 so the `BASE_URLS`/`DATABASE_URL`/`REDIS_SENTINELS` staging fallback was
-never needed. The fallback paths remain implemented and are exercised for
-their guard behavior (a `redis-failover`/`postgres-failover` run with
-`BASE_URLS` set but no `REDIS_SENTINELS`/`PATRONI_API_URLS` exits 2 with
-an explicit SKIP message rather than a fake pass).
+never needed for the assertions. The fallback guards themselves are
+verified: with `BASE_URLS` set but `REDIS_SENTINELS` (redis-failover) or
+`PATRONI_API_URLS` (postgres-failover) missing, each mode prints an
+explicit SKIP message and the process exits 2 — never a fake pass and
+never a hard failure (both guard runs captured in the review-round
+section below). The staging data paths are also integration-tested at
+the protocol level: the harness's RESP client authenticates against a
+password-protected Redis data node and a password-protected Sentinel and
+consumes the correct reply (see review round 1).
 
 ## Failure-mode evidence
 
@@ -340,3 +345,92 @@ above are taken from it verbatim.
    "writes fail closed, then recover" contract). Regression test:
    `packages/server/src/db-pool.test.ts` (RED first: the unhandled
    'error' event throws; GREEN after the handler).
+
+## Review round 1 (harness hardening, 2026-12-07)
+
+A review of the initial proof found two Important harness defects and
+several minors. All were fixed; the affected paths were re-run against
+the fixed harness and every result below is from the post-fix code.
+
+### Fixes
+
+1. **Load SLO gates could pass on truncated data** (Important): a
+   crashed worker silently dropped its stats, a client shortfall (e.g.
+   438/500) still exited 0, and `authFailures`, `maxAttemptsFailed` and
+   recorded close frames were never gated. The gate table now also
+   requires every worker thread to report (`workerErrors` empty, all
+   `workerStats` present) and the full `LOAD_CLIENTS` target to be
+   connected and synced, and the connection-error gate counts drops,
+   connect failures, auth failures, max-attempts-failed and ANY recorded
+   close frame.
+2. **Staging fallback paths were broken** (Important):
+   - `redisCommand` resolved on the first reply — AUTH's `+OK` — so any
+     staging Sentinel query with `REDIS_SENTINEL_PASSWORD` set could
+     never see the address array. Fixed (both pipelined replies are
+     consumed; error replies reject; bulk/array replies split across TCP
+     chunks are handled) and **verified against real password-protected
+     endpoints**: PING/SET/GET with `--requirepass` return the command
+     replies (not `+OK`), a wrong password rejects with WRONGPASS, and a
+     `requirepass` Sentinel answers `SENTINEL get-master-addr-by-name`
+     with the 2-element array. `REDIS_PASSWORD` is now applied where
+     documented: the staging mode PINGs the promoted master through the
+     data-node auth path.
+   - Staging postgres-failover POSTed `/switchover` with fabricated
+     member names (`patroni-1`, ...), which Patroni rejects. The mode
+     now discovers the real leader/candidate names from `GET /cluster`
+     and observes the promotion through the cluster state (the running
+     leader's name) instead of URL-to-node guessing. Additionally, the
+     staging branch previously would have crashed fetching container
+     logs it has no access to — the log assertion is now explicitly
+     local-only, with the staging note recorded in the output.
+3. **Minors**: the redis-failover staging guard now SKIPs with exit 2
+   (previously a hard exit 1, contradicting this document); the drain
+   exit-code check parses the integer (a suffix match on "0" also
+   accepted 10/20/100/130); the partition healed-state check asserts the
+   EXACT marker set {1, 2, 3} on both the healed minority and the
+   majority witness (no minority-only leftovers); the load container
+   stats match is scoped to `${COMPOSE_PROJECT}-<service>-` instead of
+   any name containing the instance name; the load workers' marker
+   dedupe is bounded (receive-time keyed, 2x the staleness horizon with
+   an oldest-first hard cap) so the multi-hour soak cannot grow it into
+   GBs; `fencedClients` is derived from the actual instance names instead
+   of hardcoded server-1/server-2; the load report labels the
+   per-instance split as the ASSIGNMENT (observed total = `connected`)
+   and the edits-per-second denominator is the full edit window
+   (ramp + settle + steady) instead of just the steady window.
+
+### Staging guard verification (exit 2, explicit SKIP — matches this document's claim)
+
+```
+$ BASE_URLS='api=http://10.0.0.1:3000,...' npm run test:chaos -- redis-failover
+SKIP redis-failover (staging): BASE_URLS is set but REDIS_SENTINELS is not — ...
+chaos: DONE WITH SKIPS — ... never recorded as a pass.         EXIT: 2
+
+$ BASE_URLS='api=http://10.0.0.1:3000,...' npm run test:chaos -- postgres-failover
+SKIP postgres-failover (staging): BASE_URLS set but no PATRONI_API_URLS — ...
+chaos: DONE WITH SKIPS — ... never recorded as a pass.         EXIT: 2
+```
+
+### AUTH-path verification (throwaway password-protected Redis + Sentinel)
+
+```
+AUTH_FIX_VERIFIED {"pong":"PONG","setReply":"OK","got":"real-value",
+ "wrongAuth":"WRONGPASS invalid username-password pair or user is disabled.",
+ "master":["host.docker.internal","6390"]}
+```
+
+### Re-run evidence (post-fix harness, 2026-12-07)
+
+| Mode | Run | Result |
+| --- | --- | --- |
+| kill-instance | 04:09:05Z c3726846 | **PASS** — reconnect 6 ms; 14 peer-observed markers survived; room not split; cold load 14 markers |
+| drain | 04:09:34Z ea50f3fd | **PASS** — flip +27 ms; 1012 at +30 021 ms; exit code 0 (integer-parsed); all 11 markers served |
+| partition | 04:10:22Z e2251810 | **PASS** — minority unready + fenced; **exactly markers 1-3 on both sides** (no minority-only content) |
+| redis-failover | 04:11:46Z 9158b66f | **PASS** — replica promoted 4 427 ms; readiness false 1/117 polls; 1013 fences server-1/server-2 (derived, not hardcoded); history [Rima, Sven, Rima, created] |
+| postgres-failover | 04:14:00Z 9ecc7dfc | **PASS** — writes 500 at +12 039 ms; readiness not-ready from +7 045 ms; pg-1 promoted +25 116 ms; sockets stayed open; store failed closed; history [Sam, Petra, created] |
+| load (500 clients) | 04:15:45Z f2e304b0 | **PASS** — all 8 gates green: workers 8/8 reported, 500/500 connected, 0 connection errors (incl. auth/max-attempts/close frames), p95 3 ms / p99 4 ms (cross-instance p95 3 ms), API p95 12 ms / p99 17 ms, memory growth <= 32.2 MiB; 57 344 edits at 316.8/s over the full 181 s edit window |
+
+Modes whose committed sections were untouched by this round
+(openbao-down, s3-down) were not re-run; their evidence above stands from
+the identical code paths, and the shared machinery they exercise was
+re-proven by the five re-runs.

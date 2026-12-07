@@ -30,7 +30,13 @@
  *     stack and is reported as N/A);
  *   - API latency p95 <= 300ms, p99 <= 1s;
  *   - connection errors: none (no failure is injected in this mode — a
- *     drop here means the stack or the generator dropped the ball);
+ *     drop here means the stack or the generator dropped the ball).
+ *     Drops, connect failures, auth failures, max-attempts-failed, and
+ *     ANY recorded close frame all count against this gate;
+ *   - generator integrity: every worker thread must report its stats
+ *     (a crashed or truncated worker fails the run instead of silently
+ *     dropping its numbers) and the full LOAD_CLIENTS target must be
+ *     connected and synced;
  *   - memory: no unbounded growth — gated at <= 256MiB growth per
  *     instance over the steady window (the spec's 2-hour soak owns the
  *     long-run claim; the 2-minute window still catches runaway leaks);
@@ -352,7 +358,16 @@ async function runWorker() {
   }
 
   function observe(client, spec) {
-    const seen = new Set();
+    // Bounded marker dedupe, keyed by marker with the receive time. The
+    // naive unbounded Set grows for as long as the run lasts — GBs over
+    // a multi-hour soak — while a marker only needs to be remembered
+    // for as long as a redelivery could still yield a fresh sample
+    // (< SAMPLE_STALENESS_MS). The horizon gives 2x that margin; the
+    // hard cap additionally evicts oldest-first under a pathological
+    // flood, where a redelivery would be stale-excluded anyway.
+    const seen = new Map(); // marker -> receive epoch ms
+    const DEDUPE_HORIZON_MS = 2 * SAMPLE_STALENESS_MS;
+    const DEDUPE_SOFT_SIZE = 1024;
     const map = client.doc.getMap(SHARED_MAP);
     map.observeDeep((events) => {
       for (const event of events) {
@@ -375,7 +390,21 @@ async function runWorker() {
             if (seen.has(marker)) {
               continue;
             }
-            seen.add(marker);
+            seen.set(marker, receiveTime);
+            if (seen.size >= DEDUPE_SOFT_SIZE) {
+              for (const [known, at] of seen) {
+                if (receiveTime - at > DEDUPE_HORIZON_MS) {
+                  seen.delete(known);
+                }
+              }
+              while (seen.size > 2 * DEDUPE_SOFT_SIZE) {
+                const oldest = seen.keys().next().value;
+                if (oldest === undefined) {
+                  break;
+                }
+                seen.delete(oldest);
+              }
+            }
             const latency = receiveTime - Number(match[3]);
             if (latency > SAMPLE_STALENESS_MS) {
               // Old markers replayed by an initial sync are not
@@ -630,8 +659,14 @@ async function orchestrate() {
   const crossSamples = [];
   const workerStats = [];
   const workerProgress = [];
+  const workerErrors = [];
   let workersDone = 0;
   const rampMs = RAMP_SECONDS * 1000;
+  // The edit window starts when the generator starts ramping, so the
+  // edits-per-second denominator covers ramp + settle + steady (edits
+  // happen from the first synced client until steadyEnd), not just the
+  // steady window.
+  const generatorStartAt = Date.now();
 
   for (let index = 0; index < workerCount; index += 1) {
     const worker = new Worker(new URL(import.meta.url), {
@@ -661,6 +696,7 @@ async function orchestrate() {
     });
     worker.on('error', (error) => {
       console.error(`worker ${index} crashed:`, error);
+      workerErrors.push({workerIndex: index, error: String(error?.message ?? error)});
       workersDone += 1;
     });
     workers.push(worker);
@@ -694,8 +730,11 @@ async function orchestrate() {
         lastStatsAt = Date.now();
         const stats = await containerStats().catch(() => ({}));
         for (const instance of INSTANCES) {
+          // Scope the match to THIS compose project's containers
+          // (flowdoc-load-server-1-1, not any other container whose name
+          // merely contains "server-1").
           const container = Object.entries(stats).find(([name]) =>
-            name.includes(`${instance.name}`),
+            name.startsWith(`${COMPOSE_PROJECT}-${instance.name}-`),
           );
           if (!container) {
             continue;
@@ -852,7 +891,44 @@ async function orchestrate() {
     {p95: 0, p99: 0},
   );
 
+  const closeCodeEvents = Object.values(totals.closeCodes).reduce(
+    (sum, count) => sum + count,
+    0,
+  );
+  // A crashed worker (or one whose report never arrived) silently drops
+  // its stats, and a client shortfall would otherwise still pass the
+  // error gates — so completeness and the target count are gates now.
+  const workerReportsComplete =
+    workersDone === workerCount &&
+    workerErrors.length === 0 &&
+    workerStats.length === workerCount &&
+    workerStats.every((stats) => stats !== undefined);
+  const connectionErrorTotal =
+    totals.connectionDrops +
+    totals.connectFailures +
+    totals.authFailures +
+    totals.maxAttemptsFailed +
+    closeCodeEvents;
+
   const rules = [
+    {
+      name: 'generator workers all reported (no crashed or truncated workers)',
+      target: workerCount,
+      actual: workerStats.filter((stats) => stats !== undefined).length,
+      pass: workerReportsComplete,
+    },
+    {
+      name: `all ${TARGET_CLIENTS} target clients connected and synced`,
+      target: TARGET_CLIENTS,
+      actual: totals.syncedClients,
+      pass: totals.syncedClients === TARGET_CLIENTS,
+    },
+    {
+      name: 'no connection errors (drops, connect failures, auth failures, max-attempts, close frames)',
+      target: 0,
+      actual: connectionErrorTotal,
+      pass: connectionErrorTotal === 0,
+    },
     {
       name: 'propagation p95 (same DC, <= 250ms)',
       target: 250,
@@ -864,12 +940,6 @@ async function orchestrate() {
       target: 250,
       actual: propagation.crossInstance.p95,
       pass: propagation.crossInstance.p95 !== null && propagation.crossInstance.p95 <= 250,
-    },
-    {
-      name: 'no connection errors (0 drops, 0 connect failures)',
-      target: 0,
-      actual: totals.connectionDrops + totals.connectFailures,
-      pass: totals.connectionDrops === 0 && totals.connectFailures === 0,
     },
     {
       name: 'API latency p95 (<= 300ms)',
@@ -907,6 +977,13 @@ async function orchestrate() {
       },
       totalRuntimeSeconds: Math.round((Date.now() - startedAt) / 1000),
     },
+    generator: {
+      workers: workerCount,
+      workersDone,
+      workerStatsReceived: workerStats.filter((stats) => stats !== undefined).length,
+      workerErrors,
+      note: 'a crashed or non-reporting worker fails the "generator workers all reported" gate — its stats cannot be silently dropped',
+    },
     clients: {
       target: TARGET_CLIENTS,
       connected: totals.syncedClients,
@@ -914,12 +991,13 @@ async function orchestrate() {
       drops: totals.connectionDrops,
       authFailures: totals.authFailures,
       maxAttemptsFailed: totals.maxAttemptsFailed,
-      perInstance: Object.fromEntries(
+      assignedPerInstance: Object.fromEntries(
         INSTANCES.map((instance, index) => [
           instance.name,
           Math.floor((TARGET_CLIENTS - index - 1) / INSTANCES.length) + 1,
         ]),
       ),
+      assignedPerInstanceNote: 'the round-robin ASSIGNMENT split (the observed total is "connected")',
     },
     documents: {
       hotDocClients: TARGET_HOT_DOC_CLIENTS,
@@ -935,7 +1013,13 @@ async function orchestrate() {
     },
     edits: {
       total: totals.editsSent,
-      perSecondAvg: Number((totals.editsSent / (STEADY_SECONDS || 1)).toFixed(1)),
+      perSecondAvg: Number(
+        (
+          totals.editsSent /
+          Math.max(1, (steadyEnd - generatorStartAt) / 1000)
+        ).toFixed(1),
+      ),
+      perSecondNote: 'denominator = steadyEnd - generatorStart (ramp + settle + steady, the full edit window)',
     },
     propagationMs: {
       ...propagation,
