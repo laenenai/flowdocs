@@ -74,6 +74,7 @@ import {MemoryTreeEventBus, type TreeEventBus} from './tree/event-bus.js';
 import {mountTreeEventStream} from './tree/event-stream.js';
 import type {TreeEventHub} from './tree/event-hub.js';
 import {mountTreeRoutes} from './tree/routes.js';
+import {isTreeContentDocument} from './tree/tree-db.js';
 import {getVersion, listVersions} from './history-db.js';
 import type {HistoryRecorder} from './history.js';
 import type {InstanceState} from './instance.js';
@@ -1062,6 +1063,13 @@ export function createApi(
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       await requireDocumentAccess(req, id, 'owner');
+      if (await isTreeContentDocument(id)) {
+        throw new HttpError(
+          409,
+          'This document is section content in a document tree; delete the section first',
+          'TreeContentInUse',
+        );
+      }
       hocuspocus.closeConnections(id);
       const deleted = await deleteDocumentRecord(id);
       if (!deleted) {

@@ -7,6 +7,7 @@ import * as Y from 'yjs';
 
 import {createApi} from './api.js';
 import {assertStorageConfigured} from './assets.js';
+import {assertClaimsAccess} from './auth.js';
 import {
   startCollaborationServer,
   type CollaborationGate,
@@ -15,7 +16,7 @@ import {
   assertEncryptionConfigured,
   clearDocumentKeyCache,
 } from './crypto.js';
-import {pool} from './db.js';
+import {getDocumentLocation, pool} from './db.js';
 import {startDocumentEventBridge} from './document-events.js';
 import {storeDocumentRevision} from './document-persistence.js';
 import {env} from './env.js';
@@ -431,6 +432,18 @@ export async function main(): Promise<void> {
     loadSnapshot: loadFilteredTree,
     loadHeadEventSeq: loadTreeEventHead,
     loadRetentionFloor: loadTreeEventFloor,
+    authorizeDocument: async ({documentId, access}) => {
+      const location = await getDocumentLocation(documentId);
+      if (location === null) {
+        return false;
+      }
+      try {
+        assertClaimsAccess(access, location, 'read');
+        return true;
+      } catch {
+        return false;
+      }
+    },
   });
   await treeHub.start();
 

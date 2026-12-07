@@ -166,6 +166,7 @@ export function mountTreeEventStream(
           requireDocumentAccess(req, documentId, 'read'),
         ),
       );
+      const primaryAccess = access[0]!;
 
       res.status(200);
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -179,11 +180,22 @@ export function mountTreeEventStream(
 
       let subscription: {close(): void} | null = null;
       let heartbeat: ReturnType<typeof setInterval> | null = null;
+      let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const closeTransport = (): void => {
+        if (!res.writableEnded && !res.destroyed) {
+          res.end();
+        }
+      };
 
       const cleanup = (): void => {
         if (heartbeat !== null) {
           clearInterval(heartbeat);
           heartbeat = null;
+        }
+        if (expiryTimer !== null) {
+          clearTimeout(expiryTimer);
+          expiryTimer = null;
         }
         subscription?.close();
         subscription = null;
@@ -192,8 +204,10 @@ export function mountTreeEventStream(
 
       subscription = await deps.hub.subscribe({
         documents,
-        claims: toTreeClaims(access[0]!),
+        access: primaryAccess,
+        claims: toTreeClaims(primaryAccess),
         lastEventSeq: cursor,
+        closeTransport,
         send(message) {
           if (res.writableEnded || res.destroyed) {
             return false;
@@ -202,27 +216,34 @@ export function mountTreeEventStream(
           if (!accepted) {
             // A slow client is disconnected, not buffered without bound. It
             // resumes from its last event_seq on reconnect.
-            res.end();
+            closeTransport();
             return false;
           }
           return true;
         },
       });
 
-      if (res.destroyed) {
+      if (res.writableEnded || res.destroyed) {
         cleanup();
         return;
       }
 
       // Subscribed and replayed: the stream is now attached to live events.
       res.write(': ready\n\n');
+      if (primaryAccess.expiresAt !== undefined) {
+        expiryTimer = setTimeout(() => {
+          closeTransport();
+          cleanup();
+        }, Math.max(0, primaryAccess.expiresAt - Date.now()));
+        expiryTimer.unref();
+      }
       heartbeat = setInterval(() => {
         if (res.writableEnded || res.destroyed) {
           cleanup();
           return;
         }
         if (!res.write(': heartbeat\n\n')) {
-          res.end();
+          closeTransport();
           cleanup();
         }
       }, heartbeatMs);

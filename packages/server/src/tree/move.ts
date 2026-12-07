@@ -134,19 +134,63 @@ function assertNoCycle(
   }
 }
 
-function assertDepth(parentId: string, parentById: ReadonlyMap<string, string | null>): void {
+function movedNodeDepth(
+  parentId: string,
+  parentById: ReadonlyMap<string, string | null>,
+): number {
+  // The root is depth 1; a child of the root is depth 2.
   let depth = 1;
   let cursor: string | null = parentId;
   while (cursor !== null) {
     depth += 1;
-    if (depth > MAX_TREE_DEPTH) {
-      throw new HttpError(
-        422,
-        `Section depth cannot exceed ${MAX_TREE_DEPTH}`,
-        'TreeDepth',
-      );
-    }
     cursor = parentById.get(cursor) ?? null;
+  }
+  return depth;
+}
+
+function subtreeHeight(
+  nodeId: string,
+  parentById: ReadonlyMap<string, string | null>,
+): number {
+  const children = new Map<string, string[]>();
+  for (const [id, parentId] of parentById) {
+    if (parentId === null) {
+      continue;
+    }
+    const siblings = children.get(parentId) ?? [];
+    siblings.push(id);
+    children.set(parentId, siblings);
+  }
+
+  let height = 0;
+  const stack: Array<[string, number]> = [[nodeId, 0]];
+  while (stack.length > 0) {
+    const [id, distance] = stack.pop()!;
+    for (const child of children.get(id) ?? []) {
+      height = Math.max(height, distance + 1);
+      stack.push([child, distance + 1]);
+    }
+  }
+  return height;
+}
+
+function assertSubtreeDepth(
+  parentId: string,
+  nodeId: string,
+  parentById: ReadonlyMap<string, string | null>,
+): void {
+  // The moved node's depth plus its deepest descendant must stay within the
+  // limit; checking only the target parent lets a deep subtree slip through.
+  const deepest = movedNodeDepth(parentId, parentById) + subtreeHeight(
+    nodeId,
+    parentById,
+  );
+  if (deepest > MAX_TREE_DEPTH) {
+    throw new HttpError(
+      422,
+      `Section depth cannot exceed ${MAX_TREE_DEPTH}`,
+      'TreeDepth',
+    );
   }
 }
 
@@ -211,7 +255,7 @@ export async function moveNode(input: MoveNodeInput): Promise<MoveNodeResult> {
       throw new HttpError(404, 'Target section not found', 'TreeNotFound');
     }
     assertNoCycle(input.nodeId, input.parentId, parentById);
-    assertDepth(input.parentId, parentById);
+    assertSubtreeDepth(input.parentId, input.nodeId, parentById);
 
     if (node.parent_id === input.parentId && node.position === requestedPosition) {
       await client.query('COMMIT');

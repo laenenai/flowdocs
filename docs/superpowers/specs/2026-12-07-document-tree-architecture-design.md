@@ -534,7 +534,10 @@ The response is the new `tree_version` and the moved node:
 #### Events
 
 Events are small, versioned, and contain no hidden content. They are delivered
-over an authenticated document event stream (SSE for v1).
+over an authenticated document event stream (SSE for v1). `parentId` and
+`position` are projected through the recipient's filtered snapshot, never
+copied from the raw tree row: a move beside a hidden sibling arrives at the
+recipient's visible position, and a hidden parent ID is never sent.
 
 ```json
 {"type":"tree.node.moved","treeVersion":43,"nodeId":"node-legal","parentId":"node-root","position":2,"at":"2026-12-07T12:34:56.000Z"}

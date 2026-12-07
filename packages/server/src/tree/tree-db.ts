@@ -177,6 +177,21 @@ export async function loadTreeEventFloor(
   return Number(result.rows[0]?.floor ?? 0);
 }
 
+/** True when the document is the content document of a tree section. */
+export async function isTreeContentDocument(
+  documentId: string,
+  db: Db = pool,
+): Promise<boolean> {
+  const result = await db.query(
+    `SELECT 1
+       FROM document_nodes
+      WHERE content_document_id = $1
+      LIMIT 1`,
+    [documentId],
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
 export type CreateTreeInput = {
   documentId: string;
   root: {

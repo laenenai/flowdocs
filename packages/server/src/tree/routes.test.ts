@@ -105,13 +105,15 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
 }
 
 describe('tree routes', () => {
-  it('returns the filtered snapshot and a tree ETag', async () => {
+  it('returns the filtered snapshot and a projection-specific ETag', async () => {
     vi.mocked(loadFilteredTree).mockResolvedValue(SNAPSHOT);
 
     const response = await request(`/api/documents/${DOCUMENT_ID}/tree`);
 
     expect(response.status).toBe(200);
-    expect(response.headers.get('etag')).toBe('"tree-3"');
+    expect(response.headers.get('etag')).toMatch(/^"tree-3-[0-9a-f]{16}"$/);
+    expect(response.headers.get('cache-control')).toBe('private, no-cache');
+    expect(response.headers.get('vary')).toContain('Authorization');
     expect(await response.json()).toEqual(SNAPSHOT);
     expect(vi.mocked(requireDocumentAccess)).toHaveBeenCalledWith(
       expect.anything(),
@@ -120,15 +122,35 @@ describe('tree routes', () => {
     );
   });
 
-  it('returns 304 for the current ETag', async () => {
+  it('returns 304 for the current projection ETag', async () => {
     vi.mocked(loadFilteredTree).mockResolvedValue(SNAPSHOT);
+    const first = await request(`/api/documents/${DOCUMENT_ID}/tree`);
+    const etag = first.headers.get('etag');
+    expect(etag).not.toBeNull();
 
     const response = await request(`/api/documents/${DOCUMENT_ID}/tree`, {
-      headers: {'If-None-Match': '"tree-3"'},
+      headers: {'If-None-Match': etag!},
     });
 
     expect(response.status).toBe(304);
     expect(await response.text()).toBe('');
+  });
+
+  it('gives different projections a different validator at the same version', async () => {
+    const viewerSnapshot: TreeSnapshot = {
+      ...SNAPSHOT,
+      nodes: SNAPSHOT.nodes.filter((node) => node.id === ROOT_ID),
+    };
+    vi.mocked(loadFilteredTree)
+      .mockResolvedValueOnce(SNAPSHOT)
+      .mockResolvedValueOnce(viewerSnapshot);
+
+    const owner = await request(`/api/documents/${DOCUMENT_ID}/tree`);
+    const viewer = await request(`/api/documents/${DOCUMENT_ID}/tree`);
+
+    expect(owner.status).toBe(200);
+    expect(viewer.status).toBe(200);
+    expect(owner.headers.get('etag')).not.toBe(viewer.headers.get('etag'));
   });
 
   it('returns 404 when the document has no tree', async () => {

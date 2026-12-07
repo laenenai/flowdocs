@@ -10,6 +10,7 @@ import {
   getAuthConfig,
   getDocumentTree,
   getErrorMessage,
+  type DocumentRole,
   type DocumentTreeNode,
   type DocumentTreeSnapshot,
 } from '../api';
@@ -64,6 +65,7 @@ function visibleSections(snapshot: DocumentTreeSnapshot): DocumentTreeNode[] {
 export function TreeSpikePage() {
   const [params] = useSearchParams();
   const treeId = params.get('tree')?.trim() ?? '';
+  const [role, setRole] = useState<DocumentRole>('owner');
   const [snapshot, setSnapshot] = useState<DocumentTreeSnapshot | null>(null);
   const [tokens, setTokens] = useState<Record<string, string>>({});
   const [loadState, setLoadState] = useState<LoadState>('idle');
@@ -89,7 +91,7 @@ export function TreeSpikePage() {
         let treeToken: string | undefined;
         if (config.mode === 'dev') {
           treeToken = (
-            await createDevToken(treeId, 'owner', 'Tree spike')
+            await createDevToken(treeId, role, `Tree spike ${role}`)
           ).token;
         }
 
@@ -104,8 +106,8 @@ export function TreeSpikePage() {
             nextTokens[section.contentDocumentId] = (
               await createDevToken(
                 section.contentDocumentId,
-                'owner',
-                'Tree spike',
+                role,
+                `Tree spike ${role}`,
               )
             ).token;
           }
@@ -131,7 +133,7 @@ export function TreeSpikePage() {
     return () => {
       cancelled = true;
     };
-  }, [treeId]);
+  }, [role, treeId]);
 
   const rows = snapshot === null ? [] : outlineRows(snapshot.nodes);
   const sections = snapshot === null ? [] : visibleSections(snapshot);
@@ -150,11 +152,23 @@ export function TreeSpikePage() {
             editors.
           </p>
         </div>
-        {snapshot !== null ? (
-          <span className="tree-spike-version">
-            tree v{snapshot.treeVersion}
-          </span>
-        ) : null}
+        <div className="tree-spike-controls">
+          <label className="tree-spike-role">
+            View as
+            <select
+              value={role}
+              onChange={(event) => setRole(event.target.value as DocumentRole)}
+            >
+              <option value="owner">Owner</option>
+              <option value="viewer">Viewer</option>
+            </select>
+          </label>
+          {snapshot !== null ? (
+            <span className="tree-spike-version">
+              tree v{snapshot.treeVersion}
+            </span>
+          ) : null}
+        </div>
       </header>
 
       <p className="tree-spike-note">
@@ -163,7 +177,9 @@ export function TreeSpikePage() {
         editor below still opens its own Hocuspocus connection; routing all
         visible sections through one shared socket is the Phase 1 editor
         wrapper change, proven at the provider layer by{' '}
-        <code>scripts/tree-shared-socket-spike.mjs</code>.
+        <code>scripts/tree-shared-socket-spike.mjs</code>. Switch{' '}
+        <strong>View as</strong> to <em>Viewer</em> to confirm hidden nodes
+        disappear with no gap or placeholder.
       </p>
 
       {treeId === '' ? (
@@ -232,7 +248,8 @@ export function TreeSpikePage() {
                     documentId={section.contentDocumentId}
                     collabUrl={collabUrl}
                     accessToken={tokens[section.contentDocumentId]}
-                    user={{name: 'Tree spike', color: '#2563eb'}}
+                    readOnly={role === 'viewer'}
+                    user={{name: `Tree spike ${role}`, color: '#2563eb'}}
                     placeholder={`Write ${section.label.toLowerCase()}…`}
                     onStatusChange={setStatus}
                   />

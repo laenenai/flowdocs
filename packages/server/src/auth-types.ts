@@ -119,6 +119,8 @@ export type AccessClaims = {
   documentId?: string;
   /** Optional host-signed named-role assignments keyed by template id. */
   templateRoles?: TemplateRoleGrants;
+  /** Token expiry as epoch milliseconds; absent for dev wildcard access. */
+  expiresAt?: number;
   /** Internal dev-mode wildcard; never produced by JWT verification. */
   wildcard?: true;
 };

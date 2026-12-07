@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+
 import type {Request, RequestHandler, Response} from 'express';
 import type express from 'express';
 
@@ -80,7 +82,13 @@ function readPosition(value: unknown): number {
 }
 
 function treeEtag(snapshot: TreeSnapshot): string {
-  return `"tree-${snapshot.treeVersion}"`;
+  // The same version produces different bodies for different callers, so the
+  // validator must cover the projection, not only the version.
+  const projection = createHash('sha256')
+    .update(JSON.stringify(snapshot))
+    .digest('hex')
+    .slice(0, 16);
+  return `"tree-${snapshot.treeVersion}-${projection}"`;
 }
 
 export function mountTreeRoutes(
@@ -102,6 +110,8 @@ export function mountTreeRoutes(
 
       const etag = treeEtag(snapshot);
       res.setHeader('ETag', etag);
+      res.setHeader('Cache-Control', 'private, no-cache');
+      res.setHeader('Vary', 'Authorization');
       if (headerValue(req.headers['if-none-match']) === etag) {
         res.status(304).end();
         return;

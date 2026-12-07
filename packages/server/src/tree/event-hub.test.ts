@@ -1,5 +1,6 @@
 import {describe, expect, it, vi} from 'vitest';
 
+import type {AccessClaims} from '../auth-types.js';
 import {MemoryTreeEventBus} from './event-bus.js';
 import {
   createTreeEventHub,
@@ -66,6 +67,11 @@ type HarnessOptions = {
   snapshots?: Record<string, TreeSnapshot>;
   head?: number;
   floor?: number;
+  authorizeDocument?: (input: {
+    documentId: string;
+    access: AccessClaims;
+  }) => Promise<boolean>;
+  snapshotGate?: Promise<void>;
 };
 
 function harness(options: HarnessOptions) {
@@ -85,10 +91,16 @@ function harness(options: HarnessOptions) {
         .filter((item) => item.eventSeq > input.afterEventSeq)
         .slice(0, input.limit),
   );
+  const loadSnapshot = vi.fn(async ({documentId}: {documentId: string}) => {
+    if (options.snapshotGate !== undefined) {
+      await options.snapshotGate;
+    }
+    return snapshots[documentId] ?? null;
+  });
   const hub = createTreeEventHub({
     bus,
     loadEvents,
-    loadSnapshot: async ({documentId}) => snapshots[documentId] ?? null,
+    loadSnapshot,
     loadHeadEventSeq: async (documentIds) =>
       options.head ??
       Math.max(
@@ -98,24 +110,37 @@ function harness(options: HarnessOptions) {
           .map((item) => item.eventSeq),
       ),
     loadRetentionFloor: async () => options.floor ?? 0,
+    authorizeDocument: options.authorizeDocument,
     catchUpIntervalMs: 60_000,
   });
-  return {hub, bus, loadEvents, snapshots, rows};
+  return {hub, bus, loadEvents, loadSnapshot, snapshots, rows};
 }
+
+const ACCESS: AccessClaims = {
+  actor: {id: 'actor-1', name: 'Viewer'},
+  bucket: 'default',
+  prefix: '',
+  role: 'viewer',
+};
 
 async function collect(
   hub: ReturnType<typeof harness>['hub'],
   input: {
     documents: string[];
     lastEventSeq: number | null;
+    access?: AccessClaims;
+    closeTransport?: () => void;
     send?: (message: TreeEventStreamMessage) => boolean;
   },
 ): Promise<TreeEventStreamMessage[]> {
   const messages: TreeEventStreamMessage[] = [];
+  const access = input.access ?? ACCESS;
   await hub.subscribe({
     documents: input.documents,
-    claims: {role: 'viewer'},
+    access,
+    claims: {role: access.role},
     lastEventSeq: input.lastEventSeq,
+    closeTransport: input.closeTransport,
     send: (message) => {
       messages.push(message);
       return input.send?.(message) ?? true;
@@ -260,5 +285,111 @@ describe('createTreeEventHub', () => {
 
     expect(messages.map((message) => message.eventSeq)).toEqual([1, 2]);
     await hub.stop();
+  });
+
+  it('projects a visible move around hidden siblings', async () => {
+    const {hub} = harness({
+      rows: [row(1, DOC_A, 2, moved(2, CHILD_A, 5))],
+      snapshots: {
+        [DOC_A]: snapshot(DOC_A, 2, [ROOT_A, CHILD_A]),
+      },
+    });
+
+    const messages = await collect(hub, {
+      documents: [DOC_A],
+      lastEventSeq: 0,
+    });
+
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      type: 'event',
+      event: {
+        type: 'tree.node.moved',
+        nodeId: CHILD_A,
+        parentId: ROOT_A,
+        position: 1,
+      },
+    });
+    expect(JSON.stringify(messages)).not.toContain('"position":5');
+    await hub.stop();
+  });
+
+  it('closes the transport when the access token has expired', async () => {
+    const {hub} = harness({rows: [row(1, DOC_A, 2, moved(2, CHILD_A, 0))]});
+    const closeTransport = vi.fn();
+    const messages = await collect(hub, {
+      documents: [DOC_A],
+      lastEventSeq: 0,
+      access: {...ACCESS, expiresAt: Date.now() - 1},
+      closeTransport,
+    });
+
+    expect(messages).toEqual([]);
+    expect(closeTransport).toHaveBeenCalledTimes(1);
+    await hub.stop();
+  });
+
+  it('closes the transport when a document is no longer authorized', async () => {
+    const {hub} = harness({
+      rows: [row(1, DOC_A, 2, moved(2, CHILD_A, 0))],
+      authorizeDocument: async () => false,
+    });
+    const closeTransport = vi.fn();
+    const messages = await collect(hub, {
+      documents: [DOC_A],
+      lastEventSeq: 0,
+      closeTransport,
+    });
+
+    expect(messages).toEqual([]);
+    expect(closeTransport).toHaveBeenCalledTimes(1);
+    await hub.stop();
+  });
+
+  it('serializes a retention reset ahead of live events', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const {hub, rows} = harness({
+      rows: [row(1, DOC_A, 2, moved(2, CHILD_A, 0))],
+      head: 1,
+      floor: 10,
+      snapshots: {[DOC_A]: snapshot(DOC_A, 2, [ROOT_A, CHILD_A])},
+      snapshotGate: gate,
+    });
+
+    const collected = collect(hub, {
+      documents: [DOC_A],
+      lastEventSeq: 3,
+    });
+    // Let subscribe read the head and enter the gated reset snapshot load.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    rows.push(row(2, DOC_A, 3, moved(3, CHILD_A, 1)));
+    await hub.handleNotification({
+      documentId: DOC_A,
+      eventSeq: 2,
+      treeVersion: 3,
+    });
+    release();
+
+    const messages = await collected;
+    expect(messages.map((message) => message.type)).toEqual(['reset', 'event']);
+    expect(messages.map((message) => message.eventSeq)).toEqual([1, 2]);
+    await hub.stop();
+  });
+
+  it('ends subscriber transports during hub shutdown', async () => {
+    const {hub} = harness({rows: []});
+    const closeTransport = vi.fn();
+    await collect(hub, {
+      documents: [DOC_A],
+      lastEventSeq: null,
+      closeTransport,
+    });
+
+    await hub.stop();
+
+    expect(closeTransport).toHaveBeenCalledTimes(1);
   });
 });

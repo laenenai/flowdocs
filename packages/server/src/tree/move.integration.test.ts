@@ -18,8 +18,11 @@ import {createTree, insertNode} from './tree-db.js';
 import {MemoryTreeEventBus} from './event-bus.js';
 import {moveNode} from './move.js';
 
+import type {NodeAcl} from './types.js';
+
 const actor: Actor = {id: 'tree-move-actor', name: 'Tree Move Tester'};
 const OWNER = {role: 'owner'} as const;
+const OWNER_ACL: NodeAcl = {owner: ['read', 'edit', 'manage_tree']};
 
 async function insertDocument(id: string, title: string): Promise<void> {
   await pool.query(
@@ -260,6 +263,115 @@ describe.skipIf(!TEST_DATABASE_URL)('tree move', () => {
           bus,
         }),
       ).rejects.toMatchObject({status: 403, code: 'TreeForbidden'});
+
+      await bus.stop();
+    } finally {
+      await pool.query('DELETE FROM documents WHERE id = ANY($1::text[])', [
+        documentIds,
+      ]);
+    }
+  });
+
+  it('rejects a move that pushes a subtree past the depth limit', async () => {
+    const documentId = randomUUID();
+    const contentRoot = randomUUID();
+    const rootId = randomUUID();
+    const contentIds = [contentRoot];
+    const documentIds = [documentId, contentRoot];
+    const chainIds: string[] = [];
+    const subtreeRootId = randomUUID();
+    const subtreeChildId = randomUUID();
+
+    try {
+      await insertDocument(documentId, 'Deep tree');
+      await insertDocument(contentRoot, 'Deep root content');
+      await createTree({
+        documentId,
+        root: {
+          id: rootId,
+          label: 'Root',
+          contentDocumentId: contentRoot,
+          acl: OWNER_ACL,
+        },
+      });
+
+      // Root plus 14 child nodes puts the deepest chain node at depth 15.
+      let parentId = rootId;
+      for (let index = 0; index < 14; index += 1) {
+        const nodeId = randomUUID();
+        const contentId = randomUUID();
+        await insertDocument(contentId, `Chain content ${index}`);
+        contentIds.push(contentId);
+        documentIds.push(contentId);
+        await insertNode({
+          id: nodeId,
+          documentId,
+          parentId,
+          position: 0,
+          label: `Chain ${index}`,
+          contentDocumentId: contentId,
+          acl: OWNER_ACL,
+        });
+        chainIds.push(nodeId);
+        parentId = nodeId;
+      }
+      const deepestId = chainIds[chainIds.length - 1]!;
+
+      const subtreeContent = randomUUID();
+      const subtreeChildContent = randomUUID();
+      await insertDocument(subtreeContent, 'Subtree content');
+      await insertDocument(subtreeChildContent, 'Subtree child content');
+      contentIds.push(subtreeContent, subtreeChildContent);
+      documentIds.push(subtreeContent, subtreeChildContent);
+
+      await insertNode({
+        id: subtreeRootId,
+        documentId,
+        parentId: rootId,
+        position: 1,
+        label: 'Subtree',
+        contentDocumentId: subtreeContent,
+        acl: OWNER_ACL,
+      });
+      await insertNode({
+        id: subtreeChildId,
+        documentId,
+        parentId: subtreeRootId,
+        position: 0,
+        label: 'Subtree child',
+        contentDocumentId: subtreeChildContent,
+        acl: OWNER_ACL,
+      });
+
+      const bus = new MemoryTreeEventBus();
+      await bus.start();
+
+      // Subtree height 1 under depth 15 would put the child at depth 17.
+      await expect(
+        moveNode({
+          documentId,
+          nodeId: subtreeRootId,
+          parentId: deepestId,
+          position: 0,
+          baseVersion: 1,
+          actor,
+          claims: OWNER,
+          bus,
+        }),
+      ).rejects.toMatchObject({status: 422, code: 'TreeDepth'});
+
+      // A leaf at depth 16 is still allowed.
+      const moved = await moveNode({
+        documentId,
+        nodeId: subtreeChildId,
+        parentId: deepestId,
+        position: 0,
+        baseVersion: 1,
+        actor,
+        claims: OWNER,
+        bus,
+      });
+      expect(moved.treeVersion).toBe(2);
 
       await bus.stop();
     } finally {

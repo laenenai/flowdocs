@@ -684,7 +684,7 @@ async function main() {
       'tree A visible move',
       SSE_TIMEOUT_MS,
     );
-    assertVisibleMove(moveA, treeA, 1);
+    assertVisibleMove(moveA, treeA, 0);
     firstEventId = moveA.id;
     log(
       `one tab stream: ok (tree A move, documentId=${treeA.documentId}, event_seq=${moveA.id})`,
@@ -704,7 +704,7 @@ async function main() {
       'tree B visible move',
       SSE_TIMEOUT_MS,
     );
-    assertVisibleMove(moveB, treeB, 1);
+    assertVisibleMove(moveB, treeB, 0);
     if (moveB.id <= moveA.id) {
       throw new Error(`event_seq did not advance: ${moveA.id} -> ${moveB.id}`);
     }
@@ -752,7 +752,7 @@ async function main() {
         'replayed tree B move',
         SSE_TIMEOUT_MS,
       );
-      assertVisibleMove(replayedB, treeB, 1);
+      assertVisibleMove(replayedB, treeB, 0);
       const replayedHidden = await waitForDocument(
         replay,
         treeA.documentId,
@@ -838,6 +838,61 @@ async function main() {
       assertVisibleSnapshot(snapshotB, treeB, 'server-3 tree B snapshot');
       log(
         'filtered snapshot: ok (contiguous positions, no hidden fields on server-3)',
+      );
+
+      // 6. Commit a durable change without publishing a bus wake-up. The
+      // connected stream must still receive it from the periodic catch-up.
+      const beforeMissed = await loadTree(
+        SERVER_3,
+        treeA.documentId,
+        tokenAfterStop,
+      );
+      const missedVersion = beforeMissed.treeVersion + 1;
+      const caughtUpLabel = `Visible A caught up ${runId}`;
+      const caughtUpAt = new Date().toISOString();
+      await sql(`
+        UPDATE document_nodes
+           SET label = ${literal(caughtUpLabel)}, updated_at = now()
+         WHERE document_id = ${literal(treeA.documentId)}
+           AND id = ${literal(treeA.visibleId)};
+        UPDATE document_trees
+           SET tree_version = ${missedVersion}, updated_at = now()
+         WHERE document_id = ${literal(treeA.documentId)};
+        INSERT INTO document_tree_events
+          (id, document_id, tree_version, type, node_id, payload,
+           actor_id, actor_name)
+        VALUES
+          (${literal(randomUUID())}, ${literal(treeA.documentId)},
+           ${missedVersion}, 'tree.node.renamed',
+           ${literal(treeA.visibleId)},
+           ${literal(
+             JSON.stringify({
+               type: 'tree.node.renamed',
+               treeVersion: missedVersion,
+               nodeId: treeA.visibleId,
+               label: caughtUpLabel,
+               at: caughtUpAt,
+             }),
+           )}::jsonb,
+           'catch-up-test', 'Catch-up test');
+      `);
+
+      const missed = await waitForDocument(
+        catchUp,
+        treeA.documentId,
+        'periodic catch-up event',
+        30_000,
+      );
+      if (
+        missed.data.event.type !== 'tree.node.renamed' ||
+        missed.data.event.label !== caughtUpLabel
+      ) {
+        throw new Error(
+          `periodic catch-up did not deliver the missed rename: ${JSON.stringify(missed)}`,
+        );
+      }
+      log(
+        'missed publish: ok (periodic catch-up delivered a change committed without a bus wake-up)',
       );
     } finally {
       catchUp.close();

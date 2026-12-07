@@ -10,7 +10,9 @@ export default function App() {
       <Routes>
         <Route path="/" element={<DocumentsPage />} />
         <Route path="/templates" element={<TemplatesPage />} />
-        <Route path="/dev/tree-spike" element={<TreeSpikePage />} />
+        {import.meta.env.DEV ? (
+          <Route path="/dev/tree-spike" element={<TreeSpikePage />} />
+        ) : null}
         <Route path="/doc/:id" element={<DocumentPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

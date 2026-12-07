@@ -18,6 +18,7 @@ import {pool} from '../db.js';
 import {
   createTree,
   insertNode,
+  isTreeContentDocument,
   loadFilteredTree,
   loadTreeRows,
   loadTreeVersion,
@@ -132,6 +133,8 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
 
       expect(await loadTreeVersion(documentId)).toBe(1);
       expect(await loadTreeRows(documentId)).toHaveLength(5);
+      expect(await isTreeContentDocument(contentLegal)).toBe(true);
+      expect(await isTreeContentDocument(documentId)).toBe(false);
 
       const viewer = await loadFilteredTree({
         documentId,

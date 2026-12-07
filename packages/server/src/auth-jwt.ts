@@ -130,6 +130,7 @@ function toAccessClaims(payload: Record<string, unknown>): AccessClaims {
     actor,
     bucket,
     ...(documentId === undefined ? {} : {documentId}),
+    expiresAt: payload.exp * 1000,
     prefix,
     role: role as DocumentRole,
     ...(templateRoles === undefined ? {} : {templateRoles}),

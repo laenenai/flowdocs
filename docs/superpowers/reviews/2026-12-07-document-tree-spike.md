@@ -72,10 +72,19 @@ transport decision.
 - The SSE hub filters against the caller's **current** visibility on every
   event. A hidden node-specific event is delivered as `tree.changed`; during
   replay it may be replaced by a filtered `tree.reset` snapshot.
+- Event positions and parent IDs are **projected through the filtered
+  snapshot**, never taken from the raw event row. A visible move next to a
+  hidden sibling arrives at the caller's visible position, and a raw hidden
+  parent ID is never forwarded.
 - The three-instance proof moved a hidden child and asserted the stream
-  received only `tree.changed`, with no hidden ID, label, or position.
+  received only `tree.changed`, with no hidden ID, label, or position. It also
+  moves a visible child beside a hidden sibling and expects the filtered
+  position, not the raw one.
 - Snapshot payloads contain only visible IDs, labels, positions, and content
   document pointers. There is no count, progress, or gap field to leak.
+- An established stream retains token expiry and rechecks document scope
+  during delivery. Expiry, revocation, or leaving the token's bucket/prefix
+  closes the transport instead of continuing to deliver filtered data.
 
 Tree suite: 9 files / 37 tests, including the visibility and event-filter cases.
 
@@ -92,13 +101,15 @@ Last-Event-ID replay: ok (both documents replayed from event_seq 1; hidden recov
 host stop: ok (server-2 stream closed: terminated)
 instance failover: ok (server-3 replayed the move missed while server-2 was down)
 filtered snapshot: ok (contiguous positions, no hidden fields on server-3)
+missed publish: ok (periodic catch-up delivered a change committed without a bus wake-up)
 tree multi-instance e2e: all checks passed
 ```
 
 This proves the bus is a wake-up only, the Postgres event table is the replay
-authority, and a client resumes a move missed while its host instance is down.
-The hub also has unit coverage for the replay/live race and for a cursor older
-than the retention floor (`tree.reset`).
+authority, a client resumes a move missed while its host instance is down, and
+the periodic catch-up delivers a committed row whose bus publish never
+happened. The hub also has unit coverage for the replay/live race, retention
+resets (`tree.reset`), expiry, revocation, and shutdown.
 
 ### Metadata-only moves — passed at the control plane
 
@@ -125,6 +136,23 @@ is the known Phase 0 limitation, not a finding about Lexical itself. Composition
 issues remain a Phase 1 risk: one composer over section documents, cross-section
 selection, undo boundaries, find/replace, and outline drag behavior.
 
+### Review hardening
+
+The final review found and this branch fixes:
+
+- visible move events now carry filtered positions/parents, not raw ones;
+- replay never forwards a hidden raw parent ID;
+- token expiry and document-scope revocation close an open stream;
+- move depth validates the moved subtree's height, not only the target parent;
+- retention resets run inside the per-subscriber flush mutex;
+- hub shutdown ends every SSE transport;
+- tree ETags cover the projection and are `private`/`Vary: Authorization`;
+- deleting section content through the ordinary document API returns `409`
+  until an explicit tree-delete command exists;
+- the multi-instance proof now commits a change without a bus publish and
+  asserts periodic catch-up delivers it;
+- `/dev/tree-spike` is development-only and has an owner/viewer selector.
+
 ### Known limitations
 
 - No tree-create/rename/delete HTTP API in this slice; the harness seeds trees
@@ -135,6 +163,11 @@ selection, undo boundaries, find/replace, and outline drag behavior.
   benefit from a batched visibility read.
 - `tree.reset` is an SSE event name; clients must handle it alongside
   `data.event`.
+- The ordinary document API refuses to delete a section content document
+  (`409 TreeContentInUse`), but the schema still cascades if a content
+  document is deleted directly through SQL. A future tree-delete migration
+  should add the same-tree parent FK and unique content-ownership constraint,
+  and perform subtree deletion explicitly with an event.
 - One stream per tab and one shared socket per tab are server/provider proven,
   but the web app does not yet use either at the editor-list level.
 
@@ -160,6 +193,9 @@ npm run build
 node scripts/tree-multi-instance-e2e.mjs
 node scripts/tree-shared-socket-spike.mjs
 ```
+
+Results: server 100 files / 1567 tests green; flowdoc 30 files / 192 tests
+green; web 3 files / 104 tests green; docs check, typecheck, and build green.
 
 The manual page was typechecked and built, but was not opened against a live
 owner/limited-user pair in this run; the automated visibility and SSE proofs

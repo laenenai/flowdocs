@@ -1,7 +1,9 @@
+import type {AccessClaims} from '../auth-types.js';
 import type {TreeEventBus, TreeNotification} from './event-bus.js';
-import {filterTreeEvent} from './events.js';
+import {projectTreeEvent} from './events.js';
 import type {
   TreeClaims,
+  TreeEvent,
   TreeEventRow,
   TreeSnapshot,
 } from './types.js';
@@ -21,7 +23,7 @@ export type TreeEventStreamMessage =
       eventSeq: number;
       documentId: string;
       treeVersion: number;
-      event: ReturnType<typeof filterTreeEvent>;
+      event: TreeEvent;
     }
   | {
       type: 'reset';
@@ -46,6 +48,14 @@ export type TreeEventHubDeps = {
   loadHeadEventSeq(documentIds: string[]): Promise<number>;
   /** The oldest retained cursor for these documents; 0 when none. */
   loadRetentionFloor?(documentIds: string[]): Promise<number>;
+  /**
+   * Re-checks the token scope against the current document location. The
+   * stream is long-lived, so connection-time authorization is not enough.
+   */
+  authorizeDocument?(input: {
+    documentId: string;
+    access: AccessClaims;
+  }): Promise<boolean>;
   pageSize?: number;
   catchUpIntervalMs?: number;
 };
@@ -53,6 +63,8 @@ export type TreeEventHubDeps = {
 export type TreeEventSubscriberInput = {
   documents: string[];
   claims: TreeClaims;
+  /** Full token claims, retained for expiry and scope revalidation. */
+  access?: AccessClaims;
   /**
    * `null` means a new tab with no `Last-Event-ID`: attach live from the
    * current head instead of replaying history.
@@ -60,6 +72,8 @@ export type TreeEventSubscriberInput = {
   lastEventSeq: number | null;
   /** Return false when the transport is closed and the subscriber must go. */
   send(message: TreeEventStreamMessage): boolean;
+  /** End the underlying transport when the hub drops the subscriber. */
+  closeTransport?(): void;
 };
 
 export type TreeEventHub = {
@@ -73,9 +87,12 @@ export type TreeEventHub = {
 type Subscriber = {
   documents: Set<string>;
   claims: TreeClaims;
+  access?: AccessClaims;
   lastEventSeq: number;
   send: TreeEventSubscriberInput['send'];
+  closeTransport?: () => void;
   replaying: boolean;
+  resetRequired: boolean;
   flushing: boolean;
   dirty: boolean;
   closed: boolean;
@@ -84,18 +101,19 @@ type Subscriber = {
 const DEFAULT_PAGE_SIZE = 200;
 const DEFAULT_CATCH_UP_MS = 5_000;
 
-function visibleIds(snapshot: TreeSnapshot | null): Set<string> {
-  return new Set(snapshot?.nodes.map((node) => node.id) ?? []);
+function expired(subscriber: Subscriber): boolean {
+  const expiresAt = subscriber.access?.expiresAt;
+  return expiresAt !== undefined && Date.now() >= expiresAt;
 }
 
 /**
  * Per-instance SSE fan-out hub.
  *
  * The bus is only a wake-up. The hub always reads the durable event table,
- * filters against the subscriber's current visibility, and advances the
- * subscriber's `event_seq` cursor. A replay/live race cannot drop an event:
- * a notification that arrives while a flush is running sets `dirty`, and the
- * same subscriber flushes again.
+ * projects every row against the caller's current visibility, and advances
+ * the subscriber's `event_seq` cursor. A replay/live race cannot drop an
+ * event: a notification that arrives while a flush is running sets `dirty`,
+ * and the same subscriber flushes again.
  */
 export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
   const pageSize = deps.pageSize ?? DEFAULT_PAGE_SIZE;
@@ -107,15 +125,44 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
   let started = false;
 
   function closeSubscriber(subscriber: Subscriber): void {
+    if (subscriber.closed) {
+      return;
+    }
     subscriber.closed = true;
     subscribers.delete(subscriber);
+    subscriber.closeTransport?.();
+  }
+
+  async function authorized(
+    subscriber: Subscriber,
+    documentId: string,
+  ): Promise<boolean> {
+    if (subscriber.access === undefined || deps.authorizeDocument === undefined) {
+      return true;
+    }
+    try {
+      return await deps.authorizeDocument({
+        documentId,
+        access: subscriber.access,
+      });
+    } catch {
+      return false;
+    }
   }
 
   async function sendReset(subscriber: Subscriber): Promise<void> {
+    if (expired(subscriber)) {
+      closeSubscriber(subscriber);
+      return;
+    }
     const documents = [...subscriber.documents];
     const eventSeq = await deps.loadHeadEventSeq(documents);
     for (const documentId of documents) {
       if (subscriber.closed) {
+        return;
+      }
+      if (!(await authorized(subscriber, documentId))) {
+        closeSubscriber(subscriber);
         return;
       }
       const snapshot = await deps.loadSnapshot({
@@ -141,6 +188,17 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
   }
 
   async function flushOnce(subscriber: Subscriber): Promise<void> {
+    if (expired(subscriber)) {
+      closeSubscriber(subscriber);
+      return;
+    }
+
+    if (subscriber.resetRequired) {
+      subscriber.resetRequired = false;
+      await sendReset(subscriber);
+      return;
+    }
+
     const rows = await deps.loadEvents({
       documentIds: [...subscriber.documents],
       afterEventSeq: subscriber.lastEventSeq,
@@ -157,6 +215,14 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       if (!subscriber.documents.has(row.documentId)) {
         continue;
       }
+      if (expired(subscriber)) {
+        closeSubscriber(subscriber);
+        return;
+      }
+      if (!(await authorized(subscriber, row.documentId))) {
+        closeSubscriber(subscriber);
+        return;
+      }
 
       // Reload visibility before every event. Tree events are low-volume, and
       // this closes the revocation window where an ACL change would otherwise
@@ -165,9 +231,10 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
         documentId: row.documentId,
         claims: subscriber.claims,
       });
-      const filtered = filterTreeEvent(row.event, visibleIds(snapshot));
+      const projected = projectTreeEvent(row.event, snapshot);
       const hidden =
-        filtered.type === 'tree.changed' && row.event.type !== 'tree.changed';
+        projected.type === 'tree.changed' &&
+        row.event.type !== 'tree.changed';
 
       // During replay the client is carrying an older snapshot. A hidden
       // node-specific row means its visibility changed since that cursor, so
@@ -182,7 +249,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
         eventSeq: row.eventSeq,
         documentId: row.documentId,
         treeVersion: row.treeVersion,
-        event: filtered,
+        event: projected,
       });
       subscriber.lastEventSeq = row.eventSeq;
       if (!accepted) {
@@ -253,7 +320,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       unsubscribeBus?.();
       unsubscribeBus = null;
       for (const subscriber of [...subscribers]) {
-        subscriber.closed = true;
+        closeSubscriber(subscriber);
       }
       subscribers.clear();
       await deps.bus.stop();
@@ -269,9 +336,14 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       const subscriber: Subscriber = {
         documents: new Set(input.documents),
         claims: input.claims,
+        ...(input.access === undefined ? {} : {access: input.access}),
         lastEventSeq: cursor,
         send: input.send,
+        ...(input.closeTransport === undefined
+          ? {}
+          : {closeTransport: input.closeTransport}),
         replaying,
+        resetRequired: replaying && floor > 0 && cursor + 1 < floor,
         flushing: false,
         dirty: false,
         closed: false,
@@ -279,13 +351,9 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
 
       subscribers.add(subscriber);
       try {
-        if (replaying && floor > 0 && cursor + 1 < floor) {
-          await sendReset(subscriber);
-        } else {
-          // Replay before returning; notifications that arrive during this
-          // flush set `dirty` and are picked up by the same subscriber.
-          await flush(subscriber);
-        }
+        // Replay or reset before returning; notifications that arrive during
+        // this flush set `dirty` and are picked up by the same subscriber.
+        await flush(subscriber);
       } finally {
         subscriber.replaying = false;
       }
