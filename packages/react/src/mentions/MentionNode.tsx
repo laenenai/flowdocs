@@ -139,7 +139,11 @@ function MentionLabel({
   );
 }
 
-function MentionRenderer({mention}: {mention: MentionPayload}): JSX.Element {
+export function MentionRenderer({
+  mention,
+}: {
+  mention: MentionPayload;
+}): JSX.Element {
   const config = useMentionsConfig();
   const fallback = <MentionLabel className="lce-mention-label" label={mention.label} />;
   if (config?.render === undefined && config?.onOpen === undefined) {

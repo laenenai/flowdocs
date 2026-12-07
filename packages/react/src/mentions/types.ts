@@ -16,7 +16,7 @@ export type MentionCandidate = MentionPayload & {
  * Host-supplied mention integration. Without it, typing `@` stays plain text
  * and existing mentions still render their stored label.
  */
-export type MentionsViewsConfig = {
+export type MentionsConfig = {
   /**
    * Return candidates for a query. Called with an empty query when the menu
    * opens, so the host can suggest recent or relevant people. The signal is

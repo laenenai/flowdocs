@@ -7,6 +7,7 @@ import {
 import {$getRoot, type LexicalNode} from 'lexical';
 import {describe, expect, it} from 'vitest';
 
+import { $isIdentifiedBlock } from '../sections/SectionNode';
 import {
   $createMentionNode,
   $isMentionNode,
@@ -18,7 +19,7 @@ function mentionEditor() {
   return buildEditorFromExtensions(
     defineExtension({
       dependencies: [
-        configExtension(BlockIdExtension, {isIdentifiedBlock: () => true}),
+        configExtension(BlockIdExtension, {$isIdentifiedBlock}),
       ],
       name: 'flowdoc-mention-test',
       nodes: () => [MentionNode],
