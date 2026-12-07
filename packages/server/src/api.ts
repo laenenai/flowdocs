@@ -70,6 +70,8 @@ import {
 import {mountApiDocs} from './docs.js';
 import {env} from './env.js';
 import {mountFlowdocRoutes} from './flowdoc-routes.js';
+import {MemoryTreeEventBus, type TreeEventBus} from './tree/event-bus.js';
+import {mountTreeRoutes} from './tree/routes.js';
 import {getVersion, listVersions} from './history-db.js';
 import type {HistoryRecorder} from './history.js';
 import type {InstanceState} from './instance.js';
@@ -550,7 +552,11 @@ function readServiceAuthor(value: unknown): {id: string; name: string} {
   }
   return {id, name};
 }
-export type ApiOptions = {readiness?: Readiness; instance?: InstanceState};
+export type ApiOptions = {
+  readiness?: Readiness;
+  instance?: InstanceState;
+  treeBus?: TreeEventBus;
+};
 
 export function createApi(
   hocuspocus: Hocuspocus,
@@ -1552,6 +1558,9 @@ export function createApi(
     expensiveRateLimit: expensiveEndpointLimiter,
   });
   mountTemplateRoutes(app, hocuspocus);
+  mountTreeRoutes(app, {
+    bus: options.treeBus ?? new MemoryTreeEventBus(),
+  });
 
   app.use(
     (

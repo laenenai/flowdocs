@@ -23,6 +23,7 @@ import {reconcileRoomsAtFenceRecovery} from './fence-recovery.js';
 import {startFlowdocImportJanitor} from './flowdoc/import-service.js';
 import {HistoryRecorder} from './history.js';
 import {createInstanceState} from './instance.js';
+import {PostgresTreeEventBus} from './tree/event-bus.js';
 import {
   documentLifecycleListenerUp,
   metrics,
@@ -409,6 +410,11 @@ export async function main(): Promise<void> {
     },
   });
 
+  const treeBus = new PostgresTreeEventBus({
+    connectionString: env.DATABASE_URL,
+  });
+  await treeBus.start();
+
   const readiness = createReadiness({
     instance,
     // The monitor IS the live probe (a bounded dedicated client); readiness
@@ -435,7 +441,11 @@ export async function main(): Promise<void> {
       return healthy;
     },
   });
-  const app = createApi(collab.hocuspocus, history, {readiness, instance});
+  const app = createApi(collab.hocuspocus, history, {
+    readiness,
+    instance,
+    treeBus,
+  });
   const httpServer: HttpServer = app.listen(env.API_PORT, () => {
     console.log(`API        http://localhost:${env.API_PORT}`);
     console.log(`Hocuspocus ws://localhost:${env.COLLAB_PORT}`);
@@ -468,6 +478,7 @@ export async function main(): Promise<void> {
         void documentEvents
           .stop()
           .catch(() => undefined)
+          .then(() => treeBus.stop().catch(() => undefined))
           .then(() => {
             reconciliation.stop();
             httpServer.close(callback);
