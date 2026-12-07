@@ -6,6 +6,7 @@ import path from 'node:path';
 const BASE = process.env.WEB_URL ?? 'http://localhost:5173';
 const API_URL = process.env.E2E_API_URL ?? 'http://localhost:3000';
 const COLLAB_URL = process.env.E2E_COLLAB_URL ?? 'ws://127.0.0.1:1334';
+const META = process.platform === 'darwin' ? 'Meta' : 'Control';
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const ASSET_MAGIC = 'LCEIMG1';
 
@@ -1465,6 +1466,69 @@ await pageA.waitForFunction(
 );
 console.log('table hover insert: ok');
 
+// Find and replace over a flat document. The added paragraph keeps the
+// expected count deterministic without depending on earlier seeded text.
+const lastParagraph = pageA.locator('.lce-content > p').last();
+await lastParagraph.click();
+await pageA.keyboard.press('End');
+await pageA.keyboard.press('Enter');
+await pageA.keyboard.type('Find alpha, find alpha.');
+await pageA.keyboard.press(`${META}+f`);
+const findBar = pageA.locator('.lce-find');
+await findBar.waitFor({timeout: 15000});
+const findInput = findBar.getByLabel('Find', {exact: true});
+await findInput.fill('alpha');
+const waitForFindCount = (expected) =>
+  pageA.waitForFunction(
+    (value) =>
+      document.querySelector('.lce-find-count')?.textContent?.trim() ===
+      value,
+    expected,
+    {timeout: 15000},
+  );
+await waitForFindCount('1 of 2');
+await findBar.getByRole('button', {name: 'Next match'}).click();
+await waitForFindCount('2 of 2');
+await findBar.getByRole('button', {name: 'Next match'}).click();
+await waitForFindCount('1 of 2');
+await findBar.getByLabel('Replace with').fill('omega');
+await findBar.getByRole('button', {name: 'Replace', exact: true}).click();
+await pageA.waitForFunction(
+  () =>
+    document
+      .querySelector('.lce-content')
+      ?.textContent?.includes('Find omega, find alpha.') === true,
+  undefined,
+  {timeout: 15000},
+);
+await findBar.getByRole('button', {name: 'Replace all'}).click();
+await pageA.waitForFunction(
+  () =>
+    document
+      .querySelector('.lce-content')
+      ?.textContent?.includes('Find omega, find omega.') === true,
+  undefined,
+  {timeout: 15000},
+);
+const replaceStatus = await findBar
+  .locator('.lce-find-status')
+  .textContent();
+if (!replaceStatus?.includes('Replaced 1')) {
+  throw new Error(`Unexpected replace-all status: ${replaceStatus}`);
+}
+await pageA.keyboard.press(`${META}+z`);
+await pageA.waitForFunction(
+  () =>
+    document
+      .querySelector('.lce-content')
+      ?.textContent?.includes('Find omega, find alpha.') === true,
+  undefined,
+  {timeout: 15000},
+);
+await pageA.keyboard.press('Escape');
+await findBar.waitFor({state: 'detached', timeout: 15000});
+console.log('find and replace: ok');
+
 await pageA.screenshot({
   path: 'docs/screenshots/editor-e2e.png',
   fullPage: true,
@@ -1584,6 +1648,50 @@ if (!hasVendorPolicy) {
   }
   await pageA.keyboard.press('Escape');
   await outlinePanel.waitFor({state: 'detached', timeout: 5000});
+
+  // Folding is view-only, but find/replace must respect the live policy. The
+  // standard clause is a read-only template block, so its match is found and
+  // navigable but replacement is refused.
+  await pageA
+    .locator('.lce-section[data-section-key="legal"] [data-section-content]')
+    .click();
+  await pageA.keyboard.press(`${META}+f`);
+  const sectionFind = pageA.locator('.lce-find');
+  await sectionFind.waitFor({timeout: 15000});
+  await sectionFind.getByLabel('Find', {exact: true}).fill('disputes');
+  await pageA.waitForFunction(
+    () =>
+      document.querySelector('.lce-find-count')?.textContent?.trim() ===
+      '1 of 1',
+    undefined,
+    {timeout: 15000},
+  );
+  await sectionFind.getByLabel('Replace with').fill('talks');
+  if (
+    (await sectionFind
+      .getByRole('button', {name: 'Replace', exact: true})
+      .isDisabled()) !== true
+  ) {
+    throw new Error('Replace was enabled for a locked block');
+  }
+  await sectionFind.getByRole('button', {name: 'Replace all'}).click();
+  await pageA.waitForFunction(
+    () =>
+      document
+        .querySelector('.lce-find-status')
+        ?.textContent?.includes('skipped (locked/read-only)') === true,
+    undefined,
+    {timeout: 15000},
+  );
+  const standardClause = await pageA
+    .locator('.lce-section[data-section-key="legal"] [data-section-content]')
+    .textContent();
+  if (!standardClause?.includes('disputes')) {
+    throw new Error('A locked block was rewritten by replace all');
+  }
+  await pageA.keyboard.press('Escape');
+  await sectionFind.waitFor({state: 'detached', timeout: 15000});
+  console.log('find/replace locked block skip: ok');
 
   // Reloading resets fold state; it is not persisted in the document.
   await pageA.reload();

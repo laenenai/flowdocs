@@ -312,6 +312,7 @@
 }
 
 .lce-comments-toggle,
+.lce-find-toggle,
 .lce-outline-toggle {
   align-items: center;
   background: var(--lce-bg);
@@ -330,6 +331,8 @@
 
 .lce-comments-toggle:hover,
 .lce-comments-toggle--active,
+.lce-find-toggle:hover,
+.lce-find-toggle--active,
 .lce-outline-toggle:hover,
 .lce-outline-toggle--active {
   background: var(--lce-accent-soft);

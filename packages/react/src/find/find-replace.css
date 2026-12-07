@@ -1,0 +1,160 @@
+/*
+ * Find and replace bar. It floats over the editor rather than taking layout
+ * space, so the comments sidebar, outline, and table chrome keep their
+ * existing geometry. All classes stay `lce-` namespaced.
+ */
+
+.lce-find {
+  background: var(--lce-bg);
+  border: 1px solid var(--lce-border);
+  border-radius: 12px;
+  box-shadow: 0 18px 40px rgb(15 23 42 / 18%);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  left: 12px;
+  max-width: min(460px, calc(100% - 24px));
+  padding: 8px 10px;
+  position: absolute;
+  top: 10px;
+  width: max-content;
+  z-index: 35;
+}
+
+.lce-find-row {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
+.lce-find-field {
+  align-items: center;
+  display: flex;
+  flex: 1 1 160px;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lce-find-label {
+  color: var(--lce-muted);
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.lce-find-input {
+  background: var(--lce-bg);
+  border: 1px solid var(--lce-border-strong);
+  border-radius: 6px;
+  color: var(--lce-text);
+  flex: 1 1 auto;
+  font: inherit;
+  font-size: 13px;
+  min-width: 0;
+  padding: 5px 7px;
+}
+
+.lce-find-input:focus {
+  border-color: var(--lce-accent);
+  outline: 2px solid var(--lce-accent-soft);
+}
+
+.lce-find-count {
+  color: var(--lce-muted);
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  min-width: 42px;
+  text-align: right;
+}
+
+.lce-find-button {
+  background: var(--lce-bg);
+  border: 1px solid var(--lce-border);
+  border-radius: 6px;
+  color: var(--lce-text);
+  cursor: pointer;
+  flex: 0 0 auto;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 6px 8px;
+}
+
+.lce-find-button:hover:not(:disabled) {
+  background: var(--lce-toolbar-hover);
+}
+
+.lce-find-button:focus-visible {
+  outline: 2px solid var(--lce-accent);
+  outline-offset: 1px;
+}
+
+.lce-find-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.lce-find-button--icon {
+  align-items: center;
+  display: inline-flex;
+  font-size: 14px;
+  height: 28px;
+  justify-content: center;
+  padding: 0;
+  width: 28px;
+}
+
+.lce-find-button--toggle {
+  letter-spacing: 0.02em;
+  padding: 6px 7px;
+}
+
+.lce-find-button--active {
+  background: var(--lce-accent-soft);
+  border-color: var(--lce-accent);
+  color: var(--lce-accent);
+}
+
+.lce-find-button--primary {
+  border-color: var(--lce-accent);
+  color: var(--lce-accent);
+}
+
+.lce-find-note,
+.lce-find-status {
+  color: var(--lce-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.lce-find-status {
+  color: var(--lce-text);
+}
+
+/* CSS Custom Highlight API: never inserts spans into the editor DOM. */
+::highlight(lce-find-match) {
+  background-color: #fde68a;
+  color: inherit;
+}
+
+::highlight(lce-find-current) {
+  background-color: #f59e0b;
+  color: #1e293b;
+}
+
+@media (max-width: 600px) {
+  .lce-find {
+    left: 8px;
+    max-width: none;
+    right: 8px;
+    top: 6px;
+    width: auto;
+  }
+}

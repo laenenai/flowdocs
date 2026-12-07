@@ -81,6 +81,30 @@ export type {
 } from './sections/policy';
 export {SectionPolicyPlugin} from './sections/SectionPolicyPlugin';
 export type {SectionPolicyPluginProps} from './sections/SectionPolicyPlugin';
+export {
+  applyTextEdits,
+  findMatches,
+  lockedBlockIds,
+  planReplaceAll,
+  resolveCurrentIndex,
+} from './find/findMatches';
+export type {
+  FindMatch,
+  FindOptions,
+  FindSkipReason,
+  FindTextSegment,
+  ReplacePlan,
+  TextEdit,
+  TextEditResult,
+} from './find/findMatches';
+export {
+  FIND_CURRENT_HIGHLIGHT,
+  FIND_MATCH_HIGHLIGHT,
+  FindReplacePlugin,
+  applyFindHighlights,
+  clearFindHighlights,
+} from './find/FindReplacePlugin';
+export type {FindReplacePluginProps} from './find/FindReplacePlugin';
 export {OutlinePanel, OUTLINE_PANEL_ID} from './sections/OutlinePanel';
 export type {OutlinePanelProps} from './sections/OutlinePanel';
 export {
