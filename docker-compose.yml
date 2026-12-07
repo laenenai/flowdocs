@@ -15,19 +15,37 @@ services:
       timeout: 3s
       retries: 20
 
+  # Redis is the cross-instance live-collaboration transport and heartbeat.
+  # It is ephemeral: Postgres remains the correctness authority.
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   server:
     build: .
     profiles: ["full"]
     environment:
       DATABASE_URL: postgres://lexical:lexical@db:5432/lexical
+      REDIS_URL: redis://redis:6379
       API_PORT: 3000
       COLLAB_PORT: 1234
+      WS_HEALTH_PORT: 1235
       CORS_ORIGIN: http://localhost:5173
     ports:
       - "3000:3000"
       - "1234:1234"
+      - "1235:1235"
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   # --- Real-service e2e stack -------------------------------------------------

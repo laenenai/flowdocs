@@ -355,7 +355,7 @@ tbody tr:nth-child(even) { background: #fafbfc; }
   <div class="nav-sub"><a class="nav-sub-link" href="#getting-started-prerequisites">Prerequisites</a>
 <a class="nav-sub-link" href="#getting-started-1-install">1. Install</a>
 <a class="nav-sub-link" href="#getting-started-2-create-the-local-environment">2. Create the local environment</a>
-<a class="nav-sub-link" href="#getting-started-3-start-postgres-and-run-migrations">3. Start Postgres and run migrations</a>
+<a class="nav-sub-link" href="#getting-started-3-start-postgres-and-redis-then-run-migrations">3. Start Postgres and Redis, then run migrations</a>
 <a class="nav-sub-link" href="#getting-started-4-run-the-stack">4. Run the stack</a>
 <a class="nav-sub-link" href="#getting-started-5-create-your-first-document">5. Create your first document</a>
 <a class="nav-sub-link" href="#getting-started-6-publish-your-first-template">6. Publish your first template</a>
@@ -871,25 +871,31 @@ provider. It prefixes each block with <code>[&lt;language&gt;]</code>.</li>
 </ul>
 <p>The default <code>DATABASE_URL</code> is:</p>
 <div class="code-block"><pre><code class="language-dotenv">DATABASE_URL=postgres://lexical:lexical@localhost:5434/lexical
+REDIS_URL=redis://localhost:6379
 </code></pre></div>
 <p>Postgres is exposed on host port <strong>5434</strong> because 5433 is often already taken
-by another local container. The container itself still listens on 5432.</p>
+by another local container. The container itself still listens on 5432. Redis
+is exposed on <strong>6379</strong> and is required for live collaboration and readiness;
+<code>npm run up</code> starts both containers.</p>
 <p>The local asset store uses <code>.data/assets</code> and needs no S3 bucket.</p>
 <blockquote>
 <p><strong>Production:</strong> do not copy these local values. See
 <a href="#operations-environment-variables">Operations</a> and
 <a href="#security">Security</a> for the JWT, OpenBao, and S3 settings.</p>
 </blockquote>
-<h2 id="getting-started-3-start-postgres-and-run-migrations">3. Start Postgres and run migrations<a class="anchor" href="#getting-started-3-start-postgres-and-run-migrations" aria-label="Link to this section">#</a></h2>
-<div class="code-block"><pre><code class="language-bash">npm run db:up
+<h2 id="getting-started-3-start-postgres-and-redis-then-run-migrations">3. Start Postgres and Redis, then run migrations<a class="anchor" href="#getting-started-3-start-postgres-and-redis-then-run-migrations" aria-label="Link to this section">#</a></h2>
+<div class="code-block"><pre><code class="language-bash">npm run up
 npm run db:migrate
 </code></pre></div>
-<p><code>db:up</code> starts the <code>db</code> service from <code>docker-compose.yml</code> and waits for its
-health check. <code>db:migrate</code> applies the versioned SQL files in <code>migrations/</code>.</p>
-<p>Useful database commands:</p>
+<p>With <code>mise</code>, <code>mise run up</code> does the first line. <code>npm run up</code> starts the <code>db</code>
+and <code>redis</code> services from <code>docker-compose.yml</code> and waits for their health
+checks. <code>db:migrate</code> applies the versioned SQL files in <code>migrations/</code>. In
+development the server also auto-applies pending migrations at startup, so the
+explicit migration command is mainly a preflight check.</p>
+<p>Useful dependency commands:</p>
 <div class="code-block"><pre><code class="language-bash">npm run db:migrate:status   # applied, pending, and checksum-drift state
-npm run db:down             # stop the container
-npm run db:reset            # destroy the volume, then start a fresh database
+npm run down                # stop Postgres and Redis
+npm run db:reset            # destroy the Postgres volume, then start fresh
 </code></pre></div>
 <p><code>db:reset</code> is destructive. Use it only for local development.</p>
 <p>Migration behaviour:</p>
@@ -905,8 +911,9 @@ edit an applied migration; add a forward migration.</li>
 <h2 id="getting-started-4-run-the-stack">4. Run the stack<a class="anchor" href="#getting-started-4-run-the-stack" aria-label="Link to this section">#</a></h2>
 <div class="code-block"><pre><code class="language-bash">npm run dev
 </code></pre></div>
-<p>This starts the API and the Vite sandbox together. You can also run them
-separately:</p>
+<p>This starts the API and the Vite sandbox together. With <code>mise</code>, <code>mise run dev</code>
+starts the dependencies first and then does the same thing. You can also run
+the processes separately:</p>
 <div class="code-block"><pre><code class="language-bash">npm run dev:server   # API + Hocuspocus
 npm run dev:web      # Vite only
 </code></pre></div>
@@ -942,6 +949,14 @@ npm run dev:web      # Vite only
 <td><code>ws://localhost:1234</code></td>
 </tr>
 <tr>
+<td>WebSocket health</td>
+<td><a href="http://localhost:1235/ws/ready" target="_blank" rel="noopener noreferrer">http://localhost:1235/ws/ready</a></td>
+</tr>
+<tr>
+<td>Redis</td>
+<td><code>localhost:6379</code></td>
+</tr>
+<tr>
 <td>Postgres (host)</td>
 <td><code>localhost:5434</code></td>
 </tr>
@@ -950,8 +965,16 @@ npm run dev:web      # Vite only
 <div class="code-block"><pre><code class="language-bash">curl -s http://localhost:3000/api/health
 # {&quot;ok&quot;:true}
 </code></pre></div>
-<p><code>/api/health</code> performs <code>SELECT 1</code>, so it confirms both the HTTP process and the
-database connection.</p>
+<p><code>/api/health</code> is a pure liveness check; it does not touch dependencies, so a
+restart is never masked by a healthy process. Readiness is separate:</p>
+<ul>
+<li><code>/api/ready</code> covers Postgres, migrations, and drain state.</li>
+<li><code>/ws/ready</code> (on <code>WS_HEALTH_PORT</code>) additionally requires the Redis heartbeat,
+because live rooms cannot be hosted without fan-out.</li>
+</ul>
+<div class="code-block"><pre><code class="language-bash">curl -s http://localhost:3000/api/ready
+curl -s http://localhost:1235/ws/ready
+</code></pre></div>
 <h2 id="getting-started-5-create-your-first-document">5. Create your first document<a class="anchor" href="#getting-started-5-create-your-first-document" aria-label="Link to this section">#</a></h2>
 <h3 id="getting-started-in-the-sandbox">In the sandbox<a class="anchor" href="#getting-started-in-the-sandbox" aria-label="Link to this section">#</a></h3>
 <ol>
@@ -1270,8 +1293,11 @@ cannot write any section. Hocuspocus then rejects document updates from that
 socket. Section-level write and block-lock enforcement happen on REST and in
 the editor.</li>
 </ul>
-<p>Postgres is the correctness authority. Redis is <strong>not</strong> in the shipped server
-at this revision. The multi-instance design and its status are covered in
+<p>Postgres is the correctness authority. Redis is the cross-instance
+live-collaboration transport: Hocuspocus pub/sub fan-out and a heartbeat flow
+through it, but no durable document state does. API readiness follows Postgres
+and the schema; WebSocket readiness also follows the Redis heartbeat, and an
+instance fences collaboration sockets when either dependency is unhealthy. See
 <a href="#operations-deployment-shape">Operations — deployment shape</a>.</p>
 <h2 id="concepts-requirements-projection">Requirements projection<a class="anchor" href="#concepts-requirements-projection" aria-label="Link to this section">#</a></h2>
 <p><code>GET /api/documents/:id/requirements</code> returns the reviewer-facing view of a
@@ -3487,7 +3513,12 @@ dev tokens.</p>
 <tbody><tr>
 <td>GET</td>
 <td><code>/api/health</code></td>
-<td>Liveness plus <code>SELECT 1</code>; <code>{ok: true}</code> when the DB answers.</td>
+<td>Pure liveness; <code>{ok: true}</code> without dependency checks.</td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/api/ready</code></td>
+<td>Readiness for API traffic: Postgres, migrations, and drain state.</td>
 </tr>
 <tr>
 <td>GET</td>
@@ -5775,6 +5806,21 @@ live in <a href="https://github.com/laenenai/flowdocs/blob/main/packages/server/
 <td>Postgres connection string.</td>
 </tr>
 <tr>
+<td><code>REDIS_URL</code></td>
+<td><code>redis://localhost:6379</code></td>
+<td>Redis transport and heartbeat; required for live collaboration.</td>
+</tr>
+<tr>
+<td><code>REDIS_PREFIX</code></td>
+<td><code>hocuspocus</code></td>
+<td>Pub/sub key prefix; align every instance in a deployment.</td>
+</tr>
+<tr>
+<td><code>REDIS_SENTINELS</code> / <code>REDIS_NAME</code></td>
+<td>unset</td>
+<td>Sentinel endpoints and master name for HA Redis.</td>
+</tr>
+<tr>
 <td><code>API_PORT</code></td>
 <td><code>3000</code></td>
 <td>REST API port.</td>
@@ -5783,6 +5829,21 @@ live in <a href="https://github.com/laenenai/flowdocs/blob/main/packages/server/
 <td><code>COLLAB_PORT</code></td>
 <td><code>1234</code></td>
 <td>Hocuspocus WebSocket port.</td>
+</tr>
+<tr>
+<td><code>WS_HEALTH_PORT</code></td>
+<td><code>COLLAB_PORT + 1</code></td>
+<td>WebSocket readiness listener (<code>/ws/ready</code>).</td>
+</tr>
+<tr>
+<td><code>DRAIN_DELAY_MS</code></td>
+<td><code>30000</code></td>
+<td>Time for the ingress to remove an instance after readiness fails.</td>
+</tr>
+<tr>
+<td><code>SHUTDOWN_TIMEOUT_MS</code></td>
+<td><code>80000</code></td>
+<td>Hard stop bound; must exceed <code>DRAIN_DELAY_MS</code>.</td>
 </tr>
 <tr>
 <td><code>CORS_ORIGIN</code></td>
@@ -6079,44 +6140,33 @@ sections.</p>
 <ul>
 <li>an Express HTTP listener on <code>API_PORT</code>,</li>
 <li>a Hocuspocus WebSocket listener on <code>COLLAB_PORT</code>,</li>
+<li>a WebSocket readiness listener on <code>WS_HEALTH_PORT</code>,</li>
+<li>Redis pub/sub clients plus the heartbeat fence,</li>
+<li>a Postgres health monitor and the readiness gate,</li>
 <li>an in-process <code>HistoryRecorder</code> with timers,</li>
 <li>an in-process per-document DEK cache,</li>
 <li>an in-process FlowDoc import janitor,</li>
 <li>one Postgres pool.</li>
 </ul>
 <p>Startup order: validate encryption and storage configuration, prepare the
-database (migrate or check), start Hocuspocus, start the HTTP API, start the
-import janitor. If encryption, storage, or the schema is invalid, the process
+database (migrate or check), start Hocuspocus, start the HTTP API and WS health
+listener, start the import janitor, then admit traffic once Postgres and Redis
+are healthy. If encryption, storage, or the schema is invalid, the process
 exits before accepting traffic.</p>
 <h3 id="operations-multi-instance-status">Multi-instance status<a class="anchor" href="#operations-multi-instance-status" aria-label="Link to this section">#</a></h3>
-<p><strong>Redis multi-instance fan-out is not shipped in this tree.</strong> The server has no
-Redis dependency, reads no <code>REDIS_*</code> variables, and starts a single Hocuspocus
-listener. There is also no built-in <code>/api/ready</code> or <code>/ws/ready</code> endpoint and no
-pre-drain readiness flip.</p>
-<p>The accepted deployment decision is <a href="https://github.com/laenenai/flowdocs/blob/main/docs/adr/0020-single-region-document-affinity.md" target="_blank" rel="noopener noreferrer">ADR 0020: single-region deployment with
-document affinity</a>:</p>
-<ul>
-<li>API and comment requests may go to any instance.</li>
-<li>A WebSocket room must be routed consistently to one instance (document
-affinity at ingress).</li>
-<li>Postgres remains the correctness authority.</li>
-<li>A later any-instance design would add the Hocuspocus Redis extension plus a
-per-document Postgres lock or leader; that design is specified in
-<a href="https://github.com/laenenai/flowdocs/blob/main/docs/superpowers/specs/2026-12-06-multi-instance-deployment-design.md" target="_blank" rel="noopener noreferrer"><code>docs/superpowers/specs/2026-12-06-multi-instance-deployment-design.md</code></a>
-but is not implemented here.</li>
-</ul>
-<p>If you run multiple instances at this revision:</p>
-<ol>
-<li>Route each document id to one instance for the life of its WebSocket
-connections.</li>
-<li>Share Postgres, S3, and OpenBao.</li>
-<li>Stop routing new WebSocket connections to an instance before sending
-<code>SIGTERM</code>.</li>
-<li>Allow in-flight work to finish; do not assume a zero-downtime drain gate.</li>
-<li>Expect a reconnect wave; clients reconnect to the room.</li>
-</ol>
-<p>Do not run any-instance rooms and assume Redis will converge them. It will not
-at this revision.</p>
+<p>Single-region <strong>multi-instance</strong> is shipped. Any instance may host any
+document: live rooms are shared through Redis pub/sub fan-out with no affinity
+routing. Postgres advisory locks are the write authority for snapshots,
+history, and agent writes. The Redis heartbeat and Postgres health monitor
+drive readiness, and unhealthy instances fence collaboration sockets (1013)
+until the dependency recovers.</p>
+<p>See the <a href="https://github.com/laenenai/flowdocs/blob/main/docs/runbooks/multi-instance-operations.md" target="_blank" rel="noopener noreferrer">multi-instance operations runbook</a>,
+the <a href="https://github.com/laenenai/flowdocs/blob/main/docs/superpowers/specs/2026-12-06-multi-instance-deployment-design.md" target="_blank" rel="noopener noreferrer">design</a>,
+and the <a href="https://github.com/laenenai/flowdocs/blob/main/docs/superpowers/reviews/2026-12-06-multi-instance-proof.md" target="_blank" rel="noopener noreferrer">proof report</a>.
+<a href="https://github.com/laenenai/flowdocs/blob/main/docs/adr/0020-single-region-document-affinity.md" target="_blank" rel="noopener noreferrer">ADR 0020</a> is retained as the
+fallback model. Multi-region active-active is out of scope, and the initial
+three-VM phase is capacity-degraded for a full data-centre failure until each
+DC is sized for the whole load.</p>
 <h3 id="operations-health-and-readiness">Health and readiness<a class="anchor" href="#operations-health-and-readiness" aria-label="Link to this section">#</a></h3>
 <div class="table-wrap"><table>
 <thead>
@@ -6127,35 +6177,41 @@ at this revision.</p>
 </thead>
 <tbody><tr>
 <td><code>GET /api/health</code></td>
-<td>Runs <code>SELECT 1</code> and returns <code>{ok: true}</code>. Use it as a liveness/DB check.</td>
+<td>Pure liveness: returns <code>{ok: true}</code> without touching dependencies.</td>
+</tr>
+<tr>
+<td><code>GET /api/ready</code></td>
+<td>Readiness for API traffic: Postgres, migrations, and drain state.</td>
+</tr>
+<tr>
+<td><code>GET /ws/ready</code> (WS health port)</td>
+<td>Readiness for new WebSocket rooms: the API checks plus Redis heartbeat and fence recovery.</td>
 </tr>
 <tr>
 <td><code>GET /api/auth/config</code></td>
 <td>Public auth mode.</td>
 </tr>
-<tr>
-<td><code>GET /ws/health</code></td>
-<td>Not implemented in this tree.</td>
-</tr>
 </tbody></table></div>
-<p>Because <code>/api/health</code> checks Postgres, it is stricter than a pure process
-liveness probe. If Postgres is down, the endpoint fails and the process should
-be treated as unhealthy.</p>
+<p><code>/api/health</code> is deliberately dependency-free so a restart is not masked by a
+healthy process. <code>/api/ready</code> fails while Postgres, migrations, or drain state
+are unhealthy; <code>/ws/ready</code> also fails without the Redis heartbeat. Use the
+readiness endpoints for ingress admission and <code>/api/health</code> for liveness.</p>
 <h3 id="operations-shutdown-and-drain">Shutdown and drain<a class="anchor" href="#operations-shutdown-and-drain" aria-label="Link to this section">#</a></h3>
 <p>On <code>SIGINT</code> or <code>SIGTERM</code> the server:</p>
 <ol>
-<li>Stops the FlowDoc import janitor.</li>
-<li>Closes the HTTP listener and waits for it to close.</li>
-<li>Destroys the Hocuspocus server.</li>
-<li>Flushes history.</li>
-<li>Ends the Postgres pool.</li>
-<li>Exits 0.</li>
+<li>Flips readiness to false and waits <code>DRAIN_DELAY_MS</code> for the ingress to
+remove the instance.</li>
+<li>Closes the HTTP and WS-health listeners.</li>
+<li>Flushes pending Hocuspocus stores, closes remaining collaboration sockets
+with 1012 (service restart), and destroys the Hocuspocus server.</li>
+<li>Flushes coalesced history, ends the Postgres pool, and exits 0.</li>
+<li>A <code>SHUTDOWN_TIMEOUT_MS</code> watchdog exits 1 if any step stalls; it must stay
+above <code>DRAIN_DELAY_MS</code>.</li>
 </ol>
-<p>There is no configurable pre-drain delay and no readiness endpoint to flip
-first. Put the drain orchestration in your platform: remove the instance from
-the load balancer, wait for WebSocket connections to finish or reconnect
-elsewhere, then send the signal. For a single instance, stop the process after
-clients have saved; the Hocuspocus store debounce is at most 5 s.</p>
+<p>Point the ingress readiness probe at <code>/api/ready</code> (and <code>/ws/ready</code> for
+WebSocket admission) so the drain window has an effect. The Hocuspocus store
+debounce is at most 5 s; the drain delay is the orchestration window, not a
+data-loss window.</p>
 <h2 id="operations-storage-and-encryption">Storage and encryption<a class="anchor" href="#operations-storage-and-encryption" aria-label="Link to this section">#</a></h2>
 <p>FlowDoc encrypts document state, history, and assets at rest with envelope
 encryption:</p>
@@ -6273,7 +6329,7 @@ E2E_KEEP_STACK=1 npm run e2e
 <p>The server logs startup, migration, and shutdown messages to stdout/stderr. It
 does not ship a metrics endpoint at this revision. Monitor:</p>
 <ul>
-<li><code>GET /api/health</code> success and latency,</li>
+<li><code>GET /api/health</code> liveness and <code>GET /api/ready</code> / <code>/ws/ready</code> readiness,</li>
 <li>process restarts and startup errors,</li>
 <li>Postgres connection and migration status,</li>
 <li>Hocuspocus connection counts and reconnect rate (from your proxy or logs),</li>
@@ -6959,8 +7015,9 @@ are configuration, a stale schema, or an authorization scope.</p>
 <div class="code-block"><pre><code class="language-bash"># Is Postgres up and healthy?
 docker compose ps
 
-# Is the API process alive and can it reach Postgres?
+# Is the API process alive, and are its dependencies ready?
 curl -s http://localhost:3000/api/health
+curl -s http://localhost:3000/api/ready
 
 # Is the schema current?
 npm run db:migrate:status
@@ -7004,11 +7061,20 @@ from your host backend.</p>
 <h2 id="troubleshooting-database-and-migrations">Database and migrations<a class="anchor" href="#troubleshooting-database-and-migrations" aria-label="Link to this section">#</a></h2>
 <h3 id="troubleshooting-econnrefused-127-0-0-1-5434"><code>ECONNREFUSED 127.0.0.1:5434</code><a class="anchor" href="#troubleshooting-econnrefused-127-0-0-1-5434" aria-label="Link to this section">#</a></h3>
 <p>Postgres is not running, or it is on a different port.</p>
-<div class="code-block"><pre><code class="language-bash">npm run db:up
+<div class="code-block"><pre><code class="language-bash">npm run up
 docker compose ps
 </code></pre></div>
 <p>The local container maps host port <strong>5434</strong> to container port 5432. If you use
 your own Postgres, update <code>DATABASE_URL</code>.</p>
+<h3 id="troubleshooting-redis-connection-refused-readiness-stays-false">Redis connection refused / readiness stays false<a class="anchor" href="#troubleshooting-redis-connection-refused-readiness-stays-false" aria-label="Link to this section">#</a></h3>
+<p>Live collaboration and readiness need Redis on <code>REDIS_URL</code> (default
+<code>redis://localhost:6379</code>).</p>
+<div class="code-block"><pre><code class="language-bash">npm run up
+docker compose ps redis
+docker exec lexical-redis-1 redis-cli ping
+</code></pre></div>
+<p>If you run your own Redis, set <code>REDIS_URL</code> (and <code>REDIS_PREFIX</code> when several
+deployments share it) before restarting the server.</p>
 <h3 id="troubleshooting-database-migrations-are-pending"><code>Database migrations are pending (...)</code><a class="anchor" href="#troubleshooting-database-migrations-are-pending" aria-label="Link to this section">#</a></h3>
 <div class="code-block"><pre><code class="language-bash">npm run db:migrate
 </code></pre></div>

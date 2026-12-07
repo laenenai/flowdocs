@@ -102,7 +102,8 @@ Requests without a token fall back to the built-in dev actor. MCP can send
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/health` | Liveness plus `SELECT 1`; `{ok: true}` when the DB answers. |
+| GET | `/api/health` | Pure liveness; `{ok: true}` without dependency checks. |
+| GET | `/api/ready` | Readiness for API traffic: Postgres, migrations, and drain state. |
 | GET | `/api/auth/config` | Public auth mode; `{mode: "dev" \| "jwt"}`. |
 | GET | `/api` | API discovery document. |
 | GET | `/openapi.json`, `/api/openapi.json` | OpenAPI 3.1 document. |

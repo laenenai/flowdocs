@@ -69,10 +69,13 @@ The default `DATABASE_URL` is:
 
 ```dotenv
 DATABASE_URL=postgres://lexical:lexical@localhost:5434/lexical
+REDIS_URL=redis://localhost:6379
 ```
 
 Postgres is exposed on host port **5434** because 5433 is often already taken
-by another local container. The container itself still listens on 5432.
+by another local container. The container itself still listens on 5432. Redis
+is exposed on **6379** and is required for live collaboration and readiness;
+`npm run up` starts both containers.
 
 The local asset store uses `.data/assets` and needs no S3 bucket.
 
@@ -80,22 +83,25 @@ The local asset store uses `.data/assets` and needs no S3 bucket.
 > [Operations](operations.md#environment-variables) and
 > [Security](SECURITY.md) for the JWT, OpenBao, and S3 settings.
 
-## 3. Start Postgres and run migrations
+## 3. Start Postgres and Redis, then run migrations
 
 ```bash
-npm run db:up
+npm run up
 npm run db:migrate
 ```
 
-`db:up` starts the `db` service from `docker-compose.yml` and waits for its
-health check. `db:migrate` applies the versioned SQL files in `migrations/`.
+With `mise`, `mise run up` does the first line. `npm run up` starts the `db`
+and `redis` services from `docker-compose.yml` and waits for their health
+checks. `db:migrate` applies the versioned SQL files in `migrations/`. In
+development the server also auto-applies pending migrations at startup, so the
+explicit migration command is mainly a preflight check.
 
-Useful database commands:
+Useful dependency commands:
 
 ```bash
 npm run db:migrate:status   # applied, pending, and checksum-drift state
-npm run db:down             # stop the container
-npm run db:reset            # destroy the volume, then start a fresh database
+npm run down                # stop Postgres and Redis
+npm run db:reset            # destroy the Postgres volume, then start fresh
 ```
 
 `db:reset` is destructive. Use it only for local development.
@@ -117,8 +123,9 @@ Full details: [Operations — migrations](operations.md#migrations).
 npm run dev
 ```
 
-This starts the API and the Vite sandbox together. You can also run them
-separately:
+This starts the API and the Vite sandbox together. With `mise`, `mise run dev`
+starts the dependencies first and then does the same thing. You can also run
+the processes separately:
 
 ```bash
 npm run dev:server   # API + Hocuspocus
@@ -133,6 +140,8 @@ npm run dev:web      # Vite only
 | OpenAPI document | <http://localhost:3000/openapi.json> |
 | API discovery | <http://localhost:3000/api> |
 | Hocuspocus WebSocket | `ws://localhost:1234` |
+| WebSocket health | <http://localhost:1235/ws/ready> |
+| Redis | `localhost:6379` |
 | Postgres (host) | `localhost:5434` |
 
 Check the API is alive:
@@ -142,8 +151,17 @@ curl -s http://localhost:3000/api/health
 # {"ok":true}
 ```
 
-`/api/health` performs `SELECT 1`, so it confirms both the HTTP process and the
-database connection.
+`/api/health` is a pure liveness check; it does not touch dependencies, so a
+restart is never masked by a healthy process. Readiness is separate:
+
+- `/api/ready` covers Postgres, migrations, and drain state.
+- `/ws/ready` (on `WS_HEALTH_PORT`) additionally requires the Redis heartbeat,
+  because live rooms cannot be hosted without fan-out.
+
+```bash
+curl -s http://localhost:3000/api/ready
+curl -s http://localhost:1235/ws/ready
+```
 
 ## 5. Create your first document
 

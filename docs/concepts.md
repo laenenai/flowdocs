@@ -113,8 +113,11 @@ Agent REST write ───┘
   socket. Section-level write and block-lock enforcement happen on REST and in
   the editor.
 
-Postgres is the correctness authority. Redis is **not** in the shipped server
-at this revision. The multi-instance design and its status are covered in
+Postgres is the correctness authority. Redis is the cross-instance
+live-collaboration transport: Hocuspocus pub/sub fan-out and a heartbeat flow
+through it, but no durable document state does. API readiness follows Postgres
+and the schema; WebSocket readiness also follows the Redis heartbeat, and an
+instance fences collaboration sockets when either dependency is unhealthy. See
 [Operations — deployment shape](operations.md#deployment-shape).
 
 ## Requirements projection
