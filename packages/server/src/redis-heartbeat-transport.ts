@@ -18,6 +18,13 @@
  * instance's current address, and re-subscribes the control channel,
  * so recovery depends only on the network being back — not on the
  * client library noticing that the old connections are dead.
+ *
+ * A recycle that fails at any point after constructing a fresh client
+ * (the second construction, the attach, the re-SUBSCRIBE) force-closes
+ * every fresh client it managed to build before the failure surfaces:
+ * they are neither current (the swap never happened) nor reachable by
+ * close() (which only ever touches the CURRENT pair), so leaving them
+ * open would leak a reconnecting pair per failed recycle.
  */
 
 /**
@@ -100,22 +107,48 @@ export function createHeartbeatTransport(input: {
       }
       recycling = true;
       try {
-        // Build and arm the fresh pair FIRST: if construction fails, the
-        // old pair keeps serving and the next recycle retries.
-        const nextPublisher = input.connectClient();
-        const nextSubscriber = input.connectClient();
-        attach(nextPublisher, 'heartbeat-publisher');
-        attach(nextSubscriber, 'heartbeat-subscriber');
-        if (subscribedChannel !== undefined) {
-          // Queued offline while disconnected: the subscribe lands with
-          // the connection, so the channel is live the moment the fresh
-          // client connects.
-          await nextSubscriber.subscribe(subscribedChannel);
+        // Build and arm the fresh pair FIRST: if anything fails below,
+        // the old pair keeps serving and the next recycle retries. The
+        // fresh pair is tracked as it is constructed so a failure at ANY
+        // point — the second construction, the attach, the re-SUBSCRIBE —
+        // disconnects every fresh client that exists before the failure
+        // surfaces: they are neither current (the swap never happened)
+        // nor reachable by close() (which only ever touches the CURRENT
+        // pair), so leaving them open would leak a reconnecting pair per
+        // failed recycle.
+        const fresh: Array<
+          [HeartbeatRedisClient, 'heartbeat-publisher' | 'heartbeat-subscriber']
+        > = [];
+        try {
+          const nextPublisher = input.connectClient();
+          fresh.push([nextPublisher, 'heartbeat-publisher']);
+          const nextSubscriber = input.connectClient();
+          fresh.push([nextSubscriber, 'heartbeat-subscriber']);
+          attach(nextPublisher, 'heartbeat-publisher');
+          attach(nextSubscriber, 'heartbeat-subscriber');
+          if (subscribedChannel !== undefined) {
+            // Queued offline while disconnected: the subscribe lands with
+            // the connection, so the channel is live the moment the fresh
+            // client connects.
+            await nextSubscriber.subscribe(subscribedChannel);
+          }
+        } catch (error) {
+          for (const [client, role] of fresh) {
+            try {
+              client.disconnect();
+            } catch (closeError) {
+              console.error(
+                `redis heartbeat transport: closing the fresh ${role} after a rejected recycle failed`,
+                closeError,
+              );
+            }
+          }
+          throw error;
         }
         const oldPublisher = publisher;
         const oldSubscriber = subscriber;
-        publisher = nextPublisher;
-        subscriber = nextSubscriber;
+        publisher = fresh[0][0];
+        subscriber = fresh[1][0];
         // Old pair last: never leave the fence without a transport, and
         // never let a dead client's close failure surface as recycle
         // failure (the replacement is already armed).

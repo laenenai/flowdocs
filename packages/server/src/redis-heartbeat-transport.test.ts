@@ -160,6 +160,87 @@ describe('redis heartbeat transport', () => {
     expect(clients[0].disconnect).not.toHaveBeenCalled();
   });
 
+  it('disconnects both fresh clients when the new subscriber cannot re-subscribe', async () => {
+    // The leak this pins (remediation of the transport-recycle review
+    // finding): a recycle that fails AFTER construction — the new
+    // subscriber's re-SUBSCRIBE rejecting, not the client construction —
+    // left the fresh pair neither current nor disconnected. close()
+    // only ever reaches the CURRENT pair, so every failed recycle
+    // orphaned a reconnecting pub/sub pair that retried forever.
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const {connectClient, clients} = fakeFactory();
+    const connect = vi.fn(() => {
+      const client = connectClient();
+      // The 4th constructed client is the fresh pair's SUBSCRIBER.
+      if (clients.length === 4) {
+        client.subscribe.mockRejectedValue(new Error('SUBSCRIBE down'));
+      }
+      return client;
+    });
+    const transport = createHeartbeatTransport({
+      connectClient: connect,
+      onReconnect: () => {},
+    });
+    const handler = vi.fn();
+    await transport.subscribe('chan', handler);
+
+    await expect(transport.recycle()).rejects.toThrow('SUBSCRIBE down');
+
+    // BOTH fresh clients were force-closed by the failed recycle.
+    expect(clients[2].disconnect).toHaveBeenCalledTimes(1);
+    expect(clients[3].disconnect).toHaveBeenCalledTimes(1);
+    // The OLD pair is still current, untouched, and routed.
+    expect(clients[0].disconnect).not.toHaveBeenCalled();
+    expect(clients[1].disconnect).not.toHaveBeenCalled();
+    clients[1].emit('message', 'chan', 'still routed');
+    expect(handler).toHaveBeenCalledWith('still routed');
+    await transport.publish('chan', 'beat');
+    expect(clients[0].publish).toHaveBeenCalledWith('chan', 'beat');
+
+    // close() still closes only the CURRENT pair: the fresh pair was
+    // already closed by the failed recycle, never again by close().
+    transport.close();
+    expect(clients[0].disconnect).toHaveBeenCalledTimes(1);
+    expect(clients[1].disconnect).toHaveBeenCalledTimes(1);
+    expect(clients[2].disconnect).toHaveBeenCalledTimes(1);
+    expect(clients[3].disconnect).toHaveBeenCalledTimes(1);
+    expect(connectClient).toHaveBeenCalledTimes(4);
+  });
+
+  it('disconnects the fresh publisher when the fresh subscriber cannot even be constructed', async () => {
+    // The same leak one step earlier: if the SECOND construction fails,
+    // the FIRST fresh client was already armed — it must be closed too,
+    // not orphaned half-built.
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const {connectClient, clients} = fakeFactory();
+    let freshCount = 0;
+    const connect = vi.fn(() => {
+      freshCount += 1;
+      if (freshCount === 4) {
+        throw new Error('second construction exploded');
+      }
+      return connectClient();
+    });
+    const transport = createHeartbeatTransport({
+      connectClient: connect,
+      onReconnect: () => {},
+    });
+    await transport.subscribe('chan', () => {});
+
+    await expect(transport.recycle()).rejects.toThrow(
+      'second construction exploded',
+    );
+
+    // The one fresh client that WAS constructed is closed; the current
+    // pair is untouched and close() still reaches only it.
+    expect(clients[2].disconnect).toHaveBeenCalledTimes(1);
+    expect(clients[0].disconnect).not.toHaveBeenCalled();
+    transport.close();
+    expect(clients[0].disconnect).toHaveBeenCalledTimes(1);
+    expect(clients[1].disconnect).toHaveBeenCalledTimes(1);
+    expect(clients[2].disconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('closes both clients and ignores later subscribe/recycle calls', async () => {
     const {connectClient, clients} = fakeFactory();
     const transport = createHeartbeatTransport({
