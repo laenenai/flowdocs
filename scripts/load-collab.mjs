@@ -214,17 +214,34 @@ function composeInherit(args, options = {}) {
 
 function runCapture(command, args, options = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {cwd: ROOT, ...options});
+    const {timeoutMs, ...spawnOptions} = options;
+    const child = spawn(command, args, {cwd: ROOT, ...spawnOptions});
     let stdout = '';
     let stderr = '';
+    let timer = null;
+    const settle = (fn, value) => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      fn(value);
+    };
+    if (timeoutMs) {
+      timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        settle(reject, new Error(`${command} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+    }
     child.stdout.on('data', (chunk) => {
       stdout += chunk;
     });
     child.stderr.on('data', (chunk) => {
       stderr += chunk;
     });
-    child.on('error', reject);
-    child.on('exit', (code) => resolve({code: code ?? -1, stdout, stderr}));
+    child.on('error', (error) => settle(reject, error));
+    child.on('exit', (code) =>
+      settle(resolve, {code: code ?? -1, stdout, stderr}),
+    );
   });
 }
 
@@ -695,12 +712,11 @@ async function startStack() {
 }
 
 async function containerStats() {
-  const result = await runCapture('docker', [
-    'stats',
-    '--no-stream',
-    '--format',
-    'json',
-  ]);
+  const result = await runCapture(
+    'docker',
+    ['stats', '--no-stream', '--format', 'json'],
+    {timeoutMs: 10_000},
+  );
   const samples = {};
   for (const line of result.stdout.split('\n') ) {
     const trimmed = line.trim();
