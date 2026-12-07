@@ -21,6 +21,14 @@ grep -q '/ws/ready' deploy/haproxy/haproxy.cfg
 #     per-instance limiter keys every client to the proxy's address.
 grep -q 'AUTH_SERVICE_TOKEN=' deploy/nomad/flowdoc-api.nomad.hcl
 grep -q 'sslmode=verify-full&sslrootcert=' deploy/nomad/flowdoc-api.nomad.hcl
+# Migration job TLS hardening (review I7 remediation): the DDL-owner
+# connection must verify the server certificate with the same rendered
+# CA as the API job. A Nomad DSN may never regress to encryption-only
+# sslmode=require — matched only in DSN position (& or a closing quote
+# or end of line), so prose that mentions the word is still allowed.
+grep -q 'sslmode=verify-full&sslrootcert=' deploy/nomad/flowdoc-migrate.nomad.hcl
+grep -q 'destination = "secrets/postgres-ca.pem"' deploy/nomad/flowdoc-migrate.nomad.hcl
+! grep -RnE 'sslmode=require(&|"|$)' deploy/nomad/
 grep -q 'AUTH_DISABLE_COLLECTION_ROUTES' deploy/nomad/flowdoc-api.nomad.hcl || true
 collab_service=$(sed -n '/name = "flowdoc-collab"/,/name = "flowdoc-ws-health"/p' deploy/nomad/flowdoc-api.nomad.hcl)
 echo "$collab_service" | grep -q 'path     = "/ws/ready"'

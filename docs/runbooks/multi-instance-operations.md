@@ -424,8 +424,13 @@ steady window — see
   URLs use
   `?uselibpqcompat=true&sslmode=verify-full&sslrootcert=/etc/flowdoc/postgres-ca.pem`
   (Nomad renders the same CA from `kv/data/flowdoc/postgres` to
-  `/secrets/postgres-ca.pem`), so the server certificate and its hostname
-  are verified — a misrouted or impostor endpoint fails the connection.
+  `/secrets/postgres-ca.pem` — for **both** the API job and the
+  **migration job**: the DDL-owner credential is held to the same
+  standard as the runtime one, and `deploy/validate.sh` plus
+  `nomad-production-config.test.ts` fail any Nomad DSN that regresses
+  to encryption-only `sslmode=require`), so the server certificate and
+  its hostname are verified — a misrouted or impostor endpoint fails
+  the connection.
   A URL with only `sslmode=require` encrypts without verifying the
   server and is not acceptable outside disposable lab clusters.
   (Historical note: the interim form was

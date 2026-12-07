@@ -61,25 +61,43 @@ job "flowdoc-migrate" {
         NODE_ENV = "production"
       }
 
-      # OpenBao workload-identity role: only the migration database
-      # credential path is granted here — the job holds no API secrets.
+      # OpenBao workload-identity role: the migration database credential
+      # path AND the Postgres cluster CA path (kv/data/flowdoc/postgres —
+      # the same CA the API job renders) are granted here — the job holds
+      # no API secrets.
       vault {
         role        = "flowdoc-migrate"
         change_mode = "noop"
       }
 
-      # TLS-only Postgres (roles.sql pg_hba gate). Under the pinned
-      # driver (pg 8.23.1 / pg-connection-string 2.14) a bare
-      # sslmode=require means verify-full, which needs the cluster CA —
-      # see the API job for the semantics and the verify-full+CA
-      # hardening follow-up. uselibpqcompat=true gives libpq `require`:
-      # encrypted, certificate not verified.
+      # TLS-only AND server-authenticated Postgres (roles.sql pg_hba
+      # gate), identical in strength to the API job (review I7
+      # remediation): sslmode=verify-full verifies the server certificate
+      # AND its hostname against the rendered cluster CA. The old
+      # uselibpqcompat=true&sslmode=require form only encrypted — a
+      # misrouted or impostor endpoint was accepted — and this job holds
+      # the DDL-OWNER credential, so it must not regress to it (guarded
+      # by deploy/validate.sh and nomad-production-config.test.ts).
       template {
         data = <<EOT
-DATABASE_URL=postgres://{{ with secret "database/static-creds/flowdoc-migrate" }}{{ .Data.username }}:{{ .Data.password }}{{ end }}@postgres.flowdoc.internal:5432/flowdoc?uselibpqcompat=true&sslmode=require
+DATABASE_URL=postgres://{{ with secret "database/static-creds/flowdoc-migrate" }}{{ .Data.username }}:{{ .Data.password }}{{ end }}@postgres.flowdoc.internal:5432/flowdoc?uselibpqcompat=true&sslmode=verify-full&sslrootcert=/secrets/postgres-ca.pem
 EOT
         destination = "secrets/env"
         env         = true
+        change_mode = "noop"
+        perms       = "0600"
+      }
+
+      # The Postgres cluster CA for sslmode=verify-full server
+      # authentication — the same kv/data/flowdoc/postgres CA the API
+      # job renders to the same path. A batch job has nothing to restart
+      # on CA rotation (change_mode = "noop"); the next scheduled
+      # migration run picks the fresh CA up.
+      template {
+        data = <<EOT
+{{ with secret "kv/data/flowdoc/postgres" }}{{ .Data.data.ca_pem }}{{ end }}
+EOT
+        destination = "secrets/postgres-ca.pem"
         change_mode = "noop"
         perms       = "0600"
       }

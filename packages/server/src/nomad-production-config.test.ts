@@ -24,6 +24,13 @@ const ROOT = path.resolve(
 );
 const JOB_PATH = path.join(ROOT, 'deploy', 'nomad', 'flowdoc-api.nomad.hcl');
 const JOB = readFileSync(JOB_PATH, 'utf8');
+const MIGRATE_JOB_PATH = path.join(
+  ROOT,
+  'deploy',
+  'nomad',
+  'flowdoc-migrate.nomad.hcl',
+);
+const MIGRATE_JOB = readFileSync(MIGRATE_JOB_PATH, 'utf8');
 
 /** `KEY = "value"` entries of the job's `env {}` block. */
 function envBlockEntries(hcl: string): Record<string, string> {
@@ -201,5 +208,35 @@ describe('the shipped Nomad API job', () => {
     // not from an unrelated validation.
     const {env} = await import('./env.js');
     expect(env.NODE_ENV).toBe('production');
+  });
+});
+
+describe('the shipped Nomad migration job', () => {
+  // Review I7 remediation: the migration job holds the DDL-OWNER
+  // credential — a connection that encrypts without verifying the server
+  // certificate accepts an impostor Postgres endpoint, so it must not
+  // regress to the `uselibpqcompat=true&sslmode=require` form it shipped.
+  it('demands verify-full postgres TLS with the same rendered CA as the API job', () => {
+    const template = templateEnvEntries(MIGRATE_JOB);
+    expect(template.DATABASE_URL).toMatch(
+      /sslmode=verify-full&sslrootcert=\/secrets\/postgres-ca\.pem/,
+    );
+    expect(template.DATABASE_URL).not.toMatch(/sslmode=require(&|"|$)/);
+    expect(template.DATABASE_URL).toContain(
+      'database/static-creds/flowdoc-migrate',
+    );
+    // The CA is rendered by its own template stanza from the same
+    // kv/data/flowdoc/postgres path the API job uses.
+    expect(MIGRATE_JOB).toMatch(
+      /destination\s*=\s*"secrets\/postgres-ca\.pem"/,
+    );
+    expect(MIGRATE_JOB).toContain('kv/data/flowdoc/postgres');
+  });
+
+  it('renders no encryption-only DSN anywhere in the job (the regression guard)', () => {
+    // DSN position only: & or a closing quote or end of line after
+    // `require`. Comments may still mention the word.
+    expect(MIGRATE_JOB).not.toMatch(/sslmode=require(&|"|$)/);
+    expect(JOB).not.toMatch(/sslmode=require(&|"|$)/);
   });
 });
