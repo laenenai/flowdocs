@@ -12,6 +12,7 @@ import {
   restoreBlock,
   returnDocument,
   setApiAccessToken,
+  setBlockLock,
   setCommentBlocking,
   submitDocument,
   type DocumentSummary,
@@ -22,6 +23,7 @@ import {
   blockOpenHref,
   blockStatusLabel,
   canManageBlockingComments,
+  canUnlock,
   checkStatusLabel,
   commentBlockingControl,
   describeReviewError,
@@ -29,13 +31,17 @@ import {
   formatDigest,
   groupTemplateBlocks,
   hasAction,
+  lockLabel,
   localizedText,
+  policyReasonLabel,
   primaryAction,
   requirementBlockInstructions,
   requirementBlockLabel,
   requirementStatusHint,
   requirementStatusLabel,
   reviewTimestampLabel,
+  sectionBlockGroups,
+  sectionStatusLabel,
   submissionProgress,
   templateBlockSummary,
   templateCreateBody,
@@ -43,6 +49,7 @@ import {
   templateScopeLabel,
   visibleDocumentActions,
   type RequirementsProjection,
+  type RequirementBlock,
   type TemplateDetail,
   type TemplateSummary,
 } from './templates';
@@ -142,6 +149,10 @@ const PROJECTION: RequirementsProjection = {
         createdAt: '2026-12-06T10:00:00.000Z',
       },
       allowedActions: ['open', 'approve', 'request_changes'],
+      sectionKey: 'finance',
+      readonly: false,
+      locked: false,
+      canUnlock: false,
     },
     {
       blockId: 'block-2',
@@ -158,6 +169,10 @@ const PROJECTION: RequirementsProjection = {
       submissionMet: true,
       latestSignoff: null,
       allowedActions: ['open', 'approve', 'request_changes'],
+      sectionKey: 'legal',
+      readonly: false,
+      locked: false,
+      canUnlock: false,
     },
   ],
   checks: [
@@ -177,6 +192,41 @@ const PROJECTION: RequirementsProjection = {
       blocking: true,
       resolved: false,
       quote: 'Name both parties.',
+      canManageBlocking: true,
+    },
+  ],
+  sections: [
+    {
+      key: 'finance',
+      label: {en: 'Finance'},
+      instructions: {en: 'Budget, assumptions, and financial risks.'},
+      ordinal: 1,
+      status: 'in_review',
+      capabilities: {read: true, comment: true, write: true, review: false},
+      canUnlock: true,
+      requiredTotal: 1,
+      requiredMet: 1,
+    },
+    {
+      key: 'legal',
+      label: {en: 'Legal'},
+      instructions: null,
+      ordinal: 2,
+      status: 'draft',
+      capabilities: {read: true, comment: true, write: false, review: false},
+      canUnlock: false,
+      requiredTotal: 1,
+      requiredMet: 0,
+    },
+  ],
+  workflow: {id: 'flowdoc/single-review', version: 1, state: 'submitted'},
+  digestVersion: 2,
+  reasons: [
+    {
+      code: 'AuthorSelfReview',
+      message: 'Authors cannot review their own document.',
+      target: 'document',
+      remediation: 'Ask another reviewer.',
     },
   ],
   latestSignoff: {
@@ -194,6 +244,36 @@ const PROJECTION: RequirementsProjection = {
   },
   allowedActions: ['accept', 'return', 'mark_blocking'],
   canManageBlockingComments: true,
+};
+
+const LOCKED_BLOCK: RequirementBlock = {
+  ...PROJECTION.blocks[1]!,
+  blockId: 'block-3',
+  key: 'standard_clause',
+  label: {en: 'Standard clause'},
+  sectionKey: 'finance',
+  readonly: true,
+  locked: true,
+  canUnlock: false,
+  status: 'draft',
+  stale: false,
+  latestSignoff: null,
+  allowedActions: ['open'],
+};
+
+const SECTIONED_PROJECTION: RequirementsProjection = {
+  ...PROJECTION,
+  blocks: [
+    {
+      ...PROJECTION.blocks[0]!,
+      sectionKey: 'finance',
+    },
+    LOCKED_BLOCK,
+    {
+      ...PROJECTION.blocks[1]!,
+      sectionKey: 'legal',
+    },
+  ],
 };
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -645,6 +725,45 @@ describe('requirements API', () => {
     );
   });
 
+  it('posts a lock with the exact body and errors on 409', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({blockId: 'b1', locked: false}),
+    );
+
+    await expect(
+      setBlockLock('doc/1', 'b1', false, 'policy update'),
+    ).resolves.toEqual({blockId: 'b1', locked: false});
+
+    const {url, init} = lastFetchCall();
+    expect(url).toBe('/api/documents/doc%2F1/blocks/b1/lock');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({
+      locked: false,
+      reason: 'policy update',
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({error: 'Block is not readonly', code: 'NotReadonly'}, 409),
+    );
+    const denied = await setBlockLock('doc-1', 'b1', true).catch(
+      (cause: unknown) => cause,
+    );
+    expect(denied).toBeInstanceOf(ApiError);
+    expect(denied).toMatchObject({status: 409});
+  });
+
+  it('omits a blank lock reason on re-lock', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({blockId: 'b1', locked: true}),
+    );
+
+    await setBlockLock('doc-1', 'b1', true, '   ');
+
+    expect(JSON.parse(String(lastFetchCall().init.body))).toEqual({
+      locked: true,
+    });
+  });
+
   it('preserves server 403/409/422 review messages', async () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({error: 'Authors cannot review their own document'}, 403),
@@ -769,41 +888,113 @@ describe('requirement presentation helpers', () => {
 
   it('shows Mark blocking to an author-owner on an open comment', () => {
     expect(
-      commentBlockingControl(
-        {canManageBlockingComments: true},
-        {blocking: false, resolved: false},
-      ),
+      commentBlockingControl({
+        canManageBlocking: true,
+        blocking: false,
+        resolved: false,
+      }),
     ).toBe('mark');
   });
 
   it('shows Clear blocking after a comment was marked blocking', () => {
     expect(
-      commentBlockingControl(
-        {canManageBlockingComments: true},
-        {blocking: true, resolved: false},
-      ),
+      commentBlockingControl({
+        canManageBlocking: true,
+        blocking: true,
+        resolved: false,
+      }),
     ).toBe('clear');
   });
 
-  it('hides blocking controls from non-reviewers and on resolved threads', () => {
+  it('hides blocking controls per comment and on resolved threads', () => {
     expect(
-      commentBlockingControl(
-        {canManageBlockingComments: false},
-        {blocking: false, resolved: false},
-      ),
+      commentBlockingControl({
+        canManageBlocking: false,
+        blocking: false,
+        resolved: false,
+      }),
     ).toBeNull();
     expect(
-      commentBlockingControl(
-        {canManageBlockingComments: false},
-        {blocking: true, resolved: false},
-      ),
+      commentBlockingControl({
+        canManageBlocking: false,
+        blocking: true,
+        resolved: false,
+      }),
     ).toBeNull();
     expect(
-      commentBlockingControl(
-        {canManageBlockingComments: true},
-        {blocking: false, resolved: true},
-      ),
+      commentBlockingControl({
+        canManageBlocking: true,
+        blocking: false,
+        resolved: true,
+      }),
     ).toBeNull();
+    expect(
+      commentBlockingControl({
+        canManageBlocking: true,
+        blocking: false,
+        resolved: false,
+      }),
+    ).toBe('mark');
+  });
+
+  it('groups blocks under their sections and surfaces lock state', () => {
+    const groups = sectionBlockGroups(SECTIONED_PROJECTION, 'en');
+
+    expect(groups.map((group) => group.key)).toEqual(['finance', 'legal']);
+    expect(groups[0]!.statusLabel).toBe('In review');
+    expect(groups[0]!.instructions).toBe(
+      'Budget, assumptions, and financial risks.',
+    );
+    expect(
+      groups[0]!.blocks.find((block) => block.key === 'standard_clause'),
+    ).toMatchObject({locked: true, canUnlock: false});
+    expect(groups[1]!.statusLabel).toBe('Draft');
+  });
+
+  it('keeps ungrouped blocks visible for flat or unknown sections', () => {
+    const groups = sectionBlockGroups(
+      {sections: [], blocks: PROJECTION.blocks},
+      'en',
+    );
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({key: '', blocks: PROJECTION.blocks});
+  });
+
+  it('labels section statuses', () => {
+    expect(sectionStatusLabel('draft')).toBe('Draft');
+    expect(sectionStatusLabel('in_review')).toBe('In review');
+    expect(sectionStatusLabel('approved')).toBe('Approved');
+    expect(sectionStatusLabel('changes_requested')).toBe('Changes requested');
+  });
+
+  it('labels lock state only for protected blocks', () => {
+    expect(lockLabel({readonly: true, locked: true})).toBe('Locked');
+    expect(lockLabel({readonly: true, locked: false})).toBe('Unlocked');
+    expect(lockLabel({readonly: false, locked: false})).toBeNull();
+    expect(canUnlock({readonly: true, canUnlock: true})).toBe(true);
+    expect(canUnlock({readonly: true, canUnlock: false})).toBe(false);
+    expect(canUnlock({readonly: false, canUnlock: true})).toBe(false);
+  });
+
+  it('adds the remediation to a policy denial in place', () => {
+    expect(
+      policyReasonLabel({
+        code: 'SectionReviewDenied',
+        message: 'Only Finance reviewers can approve this block.',
+        target: 'block',
+        remediation: 'Ask a Finance reviewer or an owner.',
+      }),
+    ).toBe(
+      'Only Finance reviewers can approve this block. — Ask a Finance reviewer or an owner.',
+    );
+    expect(
+      policyReasonLabel({
+        code: 'Denied',
+        message: 'Action denied.',
+        target: 'document',
+      }),
+    ).toBe('Action denied.');
   });
 
   it('formats digests and block links', () => {
@@ -844,6 +1035,16 @@ describe('describeReviewError', () => {
     expect(message).toContain('Submission requirements are not met');
     expect(message).toContain('refresh the checklist');
     expect(message).not.toContain('This changed since it was approved');
+  });
+
+  it('explains a lock denial in section-edit terms', () => {
+    const message = describeReviewError(
+      new ApiError(403, 'Your role cannot unlock this block.'),
+    );
+
+    expect(message).toContain('Your role cannot unlock this block.');
+    expect(message).toContain('edit permission on that section');
+    expect(message).not.toContain('review permission');
   });
 
   it('keeps server messages readable across review statuses', () => {

@@ -104,12 +104,53 @@ export type BlockStatus =
   | 'changes_requested'
   | 'stale';
 
+/** A section review status derived from its blocks; never stored. */
+export type SectionStatus =
+  | 'draft'
+  | 'in_review'
+  | 'approved'
+  | 'changes_requested';
+
+/** A capability a template can grant a role on a section. */
+export type TemplateCapability = 'read' | 'comment' | 'edit' | 'review';
+
+/** The capabilities the caller holds on one section; hints only. */
+export type SectionCapabilities = {
+  read: boolean;
+  comment: boolean;
+  write: boolean;
+  review: boolean;
+};
+
+/** The reviewer-facing projection of one ordered document section. */
+export type RequirementSection = {
+  key: string;
+  label: LocalizedText;
+  instructions: LocalizedText | null;
+  ordinal: number;
+  status: SectionStatus;
+  capabilities: SectionCapabilities;
+  canUnlock: boolean;
+  requiredTotal: number;
+  requiredMet: number;
+};
+
+/** A document-level denial hint with the resolver's remediation. */
+export type PolicyReason = {
+  code: string;
+  message: string;
+  target: 'document' | 'section' | 'block' | 'comment';
+  remediation?: string;
+};
+
 export type RequirementAction =
   | 'open'
   | 'restore'
   | 'approve'
   | 'request_changes'
   | 'mark_blocking'
+  | 'unlock'
+  | 'lock'
   | 'submit'
   | 'accept'
   | 'return'
@@ -130,6 +171,14 @@ export type RequirementBlock = {
   submissionMet: boolean;
   latestSignoff: ReviewerSignoff | null;
   allowedActions: RequirementAction[];
+  /** Live section membership; `null` for a flat document. */
+  sectionKey: string | null;
+  /** Protected in the template and seeded locked. */
+  readonly: boolean;
+  /** The server-owned latest lock state; the event history is the audit. */
+  locked: boolean;
+  /** Whether the caller may unlock this block under the section policy. */
+  canUnlock: boolean;
 };
 
 export type RequirementSummary = {
@@ -146,6 +195,8 @@ export type RequirementComment = {
   blocking: boolean;
   resolved: boolean;
   quote?: string;
+  /** The caller may mark or clear this thread's blocker. */
+  canManageBlocking: boolean;
 };
 
 export type ReviewerSignoff = {
@@ -183,6 +234,14 @@ export type RequirementsProjection = {
   blocks: RequirementBlock[];
   checks: CheckResult[];
   comments: RequirementComment[];
+  /** Ordered document sections; empty for a flat schema-1 document. */
+  sections: RequirementSection[];
+  /** The pinned workflow and its projected state; `null` when untemplated. */
+  workflow: {id: string; version: number; state: DocumentStatus} | null;
+  /** The digest canonical form in force (`1` flat, `2` section-aware). */
+  digestVersion: number;
+  /** Document-level denial hints and their remediation. */
+  reasons: PolicyReason[];
   latestSignoff: ReviewerSignoff | null;
   latestStatusEvent: ReviewerStatusEvent | null;
   allowedActions: RequirementAction[];
@@ -211,6 +270,21 @@ export type RequirementProgress = {
   label: string;
 };
 
+/** One section heading plus the blocks the panel lists beneath it. */
+export type SectionBlockGroup = {
+  key: string;
+  label: string;
+  instructions: string | null;
+  ordinal: number;
+  status: SectionStatus;
+  statusLabel: string;
+  canUnlock: boolean;
+  requiredTotal: number;
+  requiredMet: number;
+  progress: RequirementProgress;
+  blocks: RequirementBlock[];
+};
+
 const LIFECYCLE_ACTIONS: readonly RequirementAction[] = [
   'submit',
   'accept',
@@ -224,6 +298,8 @@ const ACTION_LABELS: Record<RequirementAction, string> = {
   approve: 'Approve',
   request_changes: 'Request changes',
   mark_blocking: 'Mark comment blocking',
+  unlock: 'Unlock block',
+  lock: 'Re-lock block',
   submit: 'Submit for review',
   accept: 'Accept document',
   return: 'Return for changes',
@@ -264,6 +340,20 @@ const DOCUMENT_STATUS_HINTS: Record<DocumentStatus, string> = {
     'A reviewer returned the document for changes. Address the reason and submit it again.',
   reopened:
     'An accepted document was reopened and needs a fresh review before it can be accepted again.',
+};
+
+const SECTION_STATUS_LABELS: Record<SectionStatus, string> = {
+  draft: 'Draft',
+  in_review: 'In review',
+  approved: 'Approved',
+  changes_requested: 'Changes requested',
+};
+
+const SECTION_STATUS_TONES: Record<SectionStatus, RequirementTone> = {
+  draft: 'neutral',
+  in_review: 'info',
+  approved: 'success',
+  changes_requested: 'danger',
 };
 
 const BLOCK_STATUS_LABELS: Record<BlockStatus, string> = {
@@ -314,6 +404,14 @@ export function blockStatusLabel(status: BlockStatus): string {
 
 export function blockStatusTone(status: BlockStatus): RequirementTone {
   return BLOCK_STATUS_TONES[status];
+}
+
+export function sectionStatusLabel(status: SectionStatus): string {
+  return SECTION_STATUS_LABELS[status];
+}
+
+export function sectionStatusTone(status: SectionStatus): RequirementTone {
+  return SECTION_STATUS_TONES[status];
 }
 
 export function checkStatusLabel(status: CheckStatus): string {
@@ -378,6 +476,24 @@ export function approvalProgress(
   };
 }
 
+/** Required-block completion for one section. */
+export function sectionProgress(
+  section: Pick<RequirementSection, 'requiredMet' | 'requiredTotal'>,
+): RequirementProgress {
+  const progress = normalizedProgress(
+    section.requiredMet,
+    section.requiredTotal,
+  );
+  return {
+    ...progress,
+    complete: progress.total === 0 || progress.met === progress.total,
+    label:
+      progress.total === 0
+        ? 'No required blocks'
+        : `${progress.met} of ${progress.total} required complete`,
+  };
+}
+
 export function hasAction(
   actions: readonly RequirementAction[],
   action: RequirementAction,
@@ -411,15 +527,18 @@ export function canManageBlockingComments(
 }
 
 /**
- * Which blocking control an open comment needs, or `null` when the actor
- * cannot manage blockers or the thread is resolved. Clearing is never gated on
- * another non-blocking comment existing.
+ * Which blocking control an open comment needs, or `null` when the caller
+ * cannot manage this thread's blocker or it is resolved. The projection is
+ * per-comment because a section-scoped reviewer may manage blockers only on
+ * their sections. Clearing is never gated on another comment existing.
  */
 export function commentBlockingControl(
-  projection: Pick<RequirementsProjection, 'canManageBlockingComments'>,
-  comment: Pick<RequirementComment, 'blocking' | 'resolved'>,
+  comment: Pick<
+    RequirementComment,
+    'canManageBlocking' | 'blocking' | 'resolved'
+  >,
 ): CommentBlockingControl {
-  if (!projection.canManageBlockingComments || comment.resolved) {
+  if (!comment.canManageBlocking || comment.resolved) {
     return null;
   }
   return comment.blocking ? 'clear' : 'mark';
@@ -464,6 +583,89 @@ export function requirementBlockInstructions(
   return localizedText(block.instructions, locale) || null;
 }
 
+/**
+ * Groups blocks under their ordered sections. A flat document (or a block
+ * whose live section is not in the projection) still gets one unlabelled
+ * trailing group so nothing disappears from the checklist.
+ */
+export function sectionBlockGroups(
+  projection: Pick<RequirementsProjection, 'sections' | 'blocks'>,
+  locale = 'en',
+): SectionBlockGroup[] {
+  const groups: SectionBlockGroup[] = [...projection.sections]
+    .sort((left, right) => left.ordinal - right.ordinal)
+    .map((section) => ({
+      key: section.key,
+      label: localizedText(section.label, locale) || section.key,
+      instructions: localizedText(section.instructions, locale) || null,
+      ordinal: section.ordinal,
+      status: section.status,
+      statusLabel: sectionStatusLabel(section.status),
+      canUnlock: section.canUnlock,
+      requiredTotal: section.requiredTotal,
+      requiredMet: section.requiredMet,
+      progress: sectionProgress(section),
+      blocks: [],
+    }));
+  const byKey = new Map(groups.map((group) => [group.key, group]));
+  const ungrouped: RequirementBlock[] = [];
+
+  for (const block of projection.blocks) {
+    const group =
+      block.sectionKey === null ? undefined : byKey.get(block.sectionKey);
+    if (group === undefined) {
+      ungrouped.push(block);
+    } else {
+      group.blocks.push(block);
+    }
+  }
+
+  if (ungrouped.length > 0) {
+    groups.push({
+      key: '',
+      label: '',
+      instructions: null,
+      ordinal: Number.MAX_SAFE_INTEGER,
+      status: 'draft',
+      statusLabel: sectionStatusLabel('draft'),
+      canUnlock: false,
+      requiredTotal: 0,
+      requiredMet: 0,
+      progress: sectionProgress({requiredMet: 0, requiredTotal: 0}),
+      blocks: ungrouped,
+    });
+  }
+
+  return groups;
+}
+
+/** The lock badge text for a protected block, or `null` when it is editable. */
+export function lockLabel(
+  block: Pick<RequirementBlock, 'readonly' | 'locked'>,
+): string | null {
+  if (!block.readonly) {
+    return null;
+  }
+  return block.locked ? 'Locked' : 'Unlocked';
+}
+
+/** Whether the caller may unlock this protected block under section policy. */
+export function canUnlock(
+  block: Pick<RequirementBlock, 'readonly' | 'canUnlock'>,
+): boolean {
+  return block.readonly && block.canUnlock;
+}
+
+/** Renders a policy denial with its remediation in one sentence. */
+export function policyReasonLabel(reason: PolicyReason): string {
+  const message = reason.message.trim();
+  const remediation = reason.remediation?.trim() ?? '';
+  if (message === '') {
+    return remediation === '' ? 'This action is not allowed.' : remediation;
+  }
+  return remediation === '' ? message : `${message} — ${remediation}`;
+}
+
 function withGuidance(message: string, guidance: string): string {
   return `${message} — ${guidance}`;
 }
@@ -485,6 +687,12 @@ export function describeReviewError(error: unknown): string {
       return withGuidance(
         detail,
         'ask another reviewer to approve this document.',
+      );
+    }
+    if (/unlock|re-?lock|lock this block/i.test(detail)) {
+      return withGuidance(
+        detail,
+        'you need edit permission on that section, an override role, or an owner.',
       );
     }
     return withGuidance(

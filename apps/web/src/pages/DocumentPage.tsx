@@ -26,6 +26,7 @@ import {
 } from '../api';
 import { formatDateTime, formatRelativeTime } from '../time';
 import { useLocalUser } from '../useLocalUser';
+import { useRequirements } from '../useRequirements';
 import { HistoryDrawer } from './HistoryDrawer';
 import {
   CollaborativeEditor,
@@ -128,6 +129,12 @@ export function DocumentPage() {
   const [loadState, setLoadState] = useState<LoadState>('loading');
   const [loadError, setLoadError] = useState<string | null>(null);
   const activeDocumentId = doc?.id;
+  // The page mints the document-scoped token before `doc` is set, so the
+  // projection only starts once the document is ready. The hook then polls
+  // while the tab is visible and refreshes on focus.
+  const requirements = useRequirements(activeDocumentId, {
+    enabled: loadState === 'ready',
+  });
 
   /**
    * The picker is page-owned. A create call parks its resolver here while the
@@ -913,7 +920,14 @@ export function DocumentPage() {
               </section>
             )}
           </div>
-          <RequirementsPanel documentId={doc.id} />
+          <RequirementsPanel
+            key={doc.id}
+            documentId={doc.id}
+            projection={requirements.projection}
+            loading={requirements.loading}
+            error={requirements.error}
+            onRefresh={requirements.refresh}
+          />
         </div>
       </main>
 

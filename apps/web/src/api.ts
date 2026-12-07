@@ -654,6 +654,45 @@ export function restoreBlock(
   );
 }
 
+export type BlockLockAction = 'unlock' | 'lock';
+
+export type BlockLockEvent = {
+  action: BlockLockAction;
+  actorId: string;
+  actorName: string;
+  reason: string | null;
+  createdAt: string;
+};
+
+export type BlockLockResponse = {
+  blockId: string;
+  locked: boolean;
+  /** Absent when the requested state already held (a no-op). */
+  event?: BlockLockEvent;
+};
+
+/**
+ * Unlocks or re-locks one protected block document-wide. The server owns the
+ * lock state and appends an audit event for a real change; a policy denial is
+ * a 403, a non-readonly block a 409, and a bad body a 422.
+ */
+export function setBlockLock(
+  documentId: string,
+  blockId: string,
+  locked: boolean,
+  reason?: string,
+): Promise<BlockLockResponse> {
+  return request<BlockLockResponse>(
+    `/api/documents/${encodeURIComponent(documentId)}/blocks/${encodeURIComponent(
+      blockId,
+    )}/lock`,
+    {
+      method: 'POST',
+      body: JSON.stringify({locked, ...reasonField(reason)}),
+    },
+  );
+}
+
 // Assets
 
 /**

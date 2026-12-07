@@ -6,14 +6,15 @@ import {
   type FormEvent,
   type MouseEvent,
 } from 'react';
+import {InfoPopover} from 'flowdoc';
 import {
   acceptDocument,
   approveBlock,
   getErrorMessage,
-  getRequirements,
   reopenDocument,
   restoreBlock,
   returnDocument,
+  setBlockLock,
   setCommentBlocking,
   submitDocument,
   type RequirementsProjection,
@@ -23,12 +24,15 @@ import {
   blockOpenHref,
   blockStatusLabel,
   blockStatusTone,
+  canUnlock,
   checkStatusLabel,
   checkStatusTone,
   commentBlockingControl,
   describeReviewError,
   formatDigest,
   hasAction,
+  lockLabel,
+  policyReasonLabel,
   primaryAction,
   requirementBlockInstructions,
   requirementBlockLabel,
@@ -37,6 +41,8 @@ import {
   requirementStatusTone,
   reviewActionLabel,
   reviewTimestampLabel,
+  sectionBlockGroups,
+  sectionStatusTone,
   submissionProgress,
   templateLabel,
   visibleDocumentActions,
@@ -47,6 +53,10 @@ import {
 
 type RequirementsPanelProps = {
   documentId: string;
+  projection: RequirementsProjection | null;
+  loading: boolean;
+  error: string | null;
+  onRefresh: () => Promise<void>;
   locale?: string;
 };
 
@@ -68,12 +78,12 @@ function pillClass(tone: string): string {
 
 export function RequirementsPanel({
   documentId,
+  projection,
+  loading,
+  error,
+  onRefresh,
   locale = 'en',
 }: RequirementsPanelProps) {
-  const [projection, setProjection] = useState<RequirementsProjection | null>(
-    null,
-  );
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -89,47 +99,16 @@ export function RequirementsPanel({
 
   useEffect(() => {
     alive.current = true;
-    setProjection(null);
-    setLoadError(null);
-    setActionError(null);
-    setNotice(null);
-    setBusy(null);
-    setReasonRequest(null);
-    setReasonDraft('');
-    setReasonError(null);
-
-    let cancelled = false;
-    getRequirements(documentId)
-      .then((next) => {
-        if (!cancelled) {
-          setProjection(next);
-        }
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setLoadError(getErrorMessage(error));
-        }
-      });
-
     return () => {
-      cancelled = true;
       alive.current = false;
     };
-  }, [documentId]);
+  }, []);
 
   useEffect(() => {
     if (reasonRequest !== null) {
       reasonRef.current?.focus();
     }
   }, [reasonRequest]);
-
-  async function refreshProjection(): Promise<void> {
-    const next = await getRequirements(documentId);
-    if (alive.current) {
-      setProjection(next);
-      setLoadError(null);
-    }
-  }
 
   async function handleRefresh() {
     if (busy !== null) {
@@ -139,11 +118,11 @@ export function RequirementsPanel({
     setBusy('refresh');
     setActionError(null);
     try {
-      await refreshProjection();
-    } catch (error) {
+      await onRefresh();
+    } catch (cause) {
       if (alive.current) {
         setActionError(
-          `Could not refresh the checklist. ${getErrorMessage(error)}`,
+          `Could not refresh the checklist. ${getErrorMessage(cause)}`,
         );
       }
     } finally {
@@ -154,18 +133,7 @@ export function RequirementsPanel({
   }
 
   function retryLoad() {
-    setLoadError(null);
-    getRequirements(documentId)
-      .then((next) => {
-        if (alive.current) {
-          setProjection(next);
-        }
-      })
-      .catch((error: unknown) => {
-        if (alive.current) {
-          setLoadError(getErrorMessage(error));
-        }
-      });
+    void handleRefresh();
   }
 
   async function perform(
@@ -183,23 +151,23 @@ export function RequirementsPanel({
 
     try {
       await action();
-    } catch (error) {
+    } catch (cause) {
       if (alive.current) {
-        setActionError(describeReviewError(error));
+        setActionError(describeReviewError(cause));
         setBusy(null);
       }
       return false;
     }
 
     try {
-      await refreshProjection();
-    } catch (error) {
+      await onRefresh();
+    } catch (cause) {
       if (alive.current) {
         // The write already committed; close any reason form so the user does
         // not accidentally repeat the action while the refresh is retried.
         setActionError(
           `Saved, but the checklist could not be refreshed. ${getErrorMessage(
-            error,
+            cause,
           )}`,
         );
         setBusy(null);
@@ -256,8 +224,7 @@ export function RequirementsPanel({
       if (confirmed) {
         void perform(
           'accept',
-          () =>
-            acceptDocument(documentId, projection.manifestDigest),
+          () => acceptDocument(documentId, projection.manifestDigest),
           'Document accepted.',
         );
       }
@@ -380,6 +347,26 @@ export function RequirementsPanel({
     );
   }
 
+  function handleBlockLock(block: RequirementBlock, locked: boolean) {
+    const blockLabel = requirementBlockLabel(block, locale);
+    if (
+      !locked &&
+      !window.confirm(
+        `Unlock “${blockLabel}”? It becomes editable for everyone and the unlock is recorded for review.`,
+      )
+    ) {
+      return;
+    }
+
+    void perform(
+      `block:${block.blockId}:${locked ? 'lock' : 'unlock'}`,
+      () => setBlockLock(documentId, block.blockId, locked),
+      locked
+        ? `Re-locked “${blockLabel}”.`
+        : `Unlocked “${blockLabel}”.`,
+    );
+  }
+
   function handleCommentBlocking(
     comment: RequirementComment,
     blocking: boolean,
@@ -421,8 +408,21 @@ export function RequirementsPanel({
   }
 
   if (projection === null) {
-    if (loadError === null) {
-      return null;
+    if (error === null) {
+      return (
+        <aside
+          className="requirements-panel"
+          aria-label="Document requirements"
+          aria-busy={loading}
+        >
+          <header className="requirements-header">
+            <div>
+              <h2>Requirements</h2>
+              <p className="muted small-text">Loading the checklist…</p>
+            </div>
+          </header>
+        </aside>
+      );
     }
     return (
       <aside className="requirements-panel" aria-label="Document requirements">
@@ -433,13 +433,13 @@ export function RequirementsPanel({
           </div>
         </header>
         <div className="banner banner-error" role="alert">
-          <span>{loadError}</span>
+          <span>{error}</span>
         </div>
         <button
           type="button"
           className="button button-small"
           onClick={retryLoad}
-          disabled={busy !== null}
+          disabled={busy !== null || loading}
         >
           Try again
         </button>
@@ -456,6 +456,7 @@ export function RequirementsPanel({
   const primary = primaryAction(projection.allowedActions);
   const submission = submissionProgress(projection.summary);
   const approval = approvalProgress(projection.summary);
+  const groups = sectionBlockGroups(projection, locale);
   const openComments = projection.comments.filter(
     (comment) => !comment.resolved,
   );
@@ -467,11 +468,212 @@ export function RequirementsPanel({
   );
   const statusTone = requirementStatusTone(projection.status);
 
+  function renderBlock(block: RequirementBlock) {
+    const blockLabel = requirementBlockLabel(block, locale);
+    const instructions = requirementBlockInstructions(block, locale);
+    const canApprove = hasAction(block.allowedActions, 'approve');
+    const canRequestChanges = hasAction(
+      block.allowedActions,
+      'request_changes',
+    );
+    const canRestore = hasAction(block.allowedActions, 'restore');
+    const canUnlockHere = canUnlock(block) && hasAction(block.allowedActions, 'unlock');
+    const canRelockHere = hasAction(block.allowedActions, 'lock');
+    const lockText = lockLabel(block);
+    const blockBusyPrefix = `block:${block.blockId}:`;
+    const busyHere =
+      busy !== null && busy.startsWith(blockBusyPrefix) ? busy : null;
+
+    return (
+      <li
+        className={`requirements-block requirements-block-${block.status}`}
+        key={block.blockId}
+      >
+        <div className="requirements-block-head">
+          <div className="requirements-block-title">
+            <span className="requirements-block-label">{blockLabel}</span>
+            {instructions !== null ? (
+              <InfoPopover label={blockLabel} instructions={instructions} />
+            ) : null}
+            <span className="requirements-flag">
+              {block.required ? 'Required' : 'Optional'}
+            </span>
+            {!block.tracked ? (
+              <span className="requirements-flag">Not in template</span>
+            ) : null}
+            {lockText !== null ? (
+              <span
+                className={`requirements-lock requirements-lock-${
+                  block.locked ? 'locked' : 'unlocked'
+                }`}
+              >
+                {lockText}
+              </span>
+            ) : null}
+          </div>
+          <span className={pillClass(blockStatusTone(block.status))}>
+            {blockStatusLabel(block.status)}
+          </span>
+        </div>
+
+        {block.status === 'stale' ? (
+          <p className="requirements-warning">
+            This changed since it was approved. Review the latest content
+            before approving.
+          </p>
+        ) : null}
+
+        {!block.present ? (
+          <p className="requirements-warning">Missing from the document.</p>
+        ) : null}
+
+        {block.readonly && block.locked && !canUnlock(block) ? (
+          <p className="muted small-text requirements-lock-hint">
+            An authorised reviewer can unlock this protected block. Ask a
+            section reviewer or an owner.
+          </p>
+        ) : null}
+
+        {block.latestSignoff !== null ? (
+          <p className="requirements-block-review">
+            <strong>
+              {block.latestSignoff.decision === 'approved'
+                ? 'Approved'
+                : 'Changes requested'}
+            </strong>{' '}
+            by {block.latestSignoff.reviewerName}{' '}
+            <span className="muted small-text">
+              {reviewTimestampLabel(block.latestSignoff.createdAt)}
+            </span>
+            {block.latestSignoff.reason !== null
+              ? `: ${block.latestSignoff.reason}`
+              : '.'}
+          </p>
+        ) : null}
+
+        {canRestore ? (
+          <div className="requirements-block-actions">
+            <button
+              type="button"
+              className="button button-small button-primary"
+              onClick={(event) => {
+                actionTrigger.current = event.currentTarget;
+                handleRestoreBlock(block);
+              }}
+              disabled={busy !== null}
+              aria-label={`Restore ${blockLabel}`}
+            >
+              {busyHere === `${blockBusyPrefix}restore`
+                ? 'Restoring…'
+                : 'Restore block'}
+            </button>
+          </div>
+        ) : null}
+
+        <div className="requirements-block-meta">
+          {block.present ? (
+            <a
+              className="requirements-link"
+              href={blockOpenHref(block.blockId)}
+              onClick={(event) => handleOpenBlock(event, block.blockId)}
+              aria-label={`Open ${blockLabel} in the document`}
+            >
+              Open block
+            </a>
+          ) : null}
+          {block.digest !== '' ? (
+            <span className="requirements-digest" title={block.digest}>
+              {formatDigest(block.digest)}
+            </span>
+          ) : null}
+        </div>
+
+        {canUnlockHere || canRelockHere ? (
+          <div className="requirements-block-actions">
+            {canUnlockHere ? (
+              <button
+                type="button"
+                className="button button-small button-quiet"
+                onClick={(event) => {
+                  actionTrigger.current = event.currentTarget;
+                  handleBlockLock(block, false);
+                }}
+                disabled={busy !== null}
+                aria-label={`Unlock ${blockLabel}`}
+              >
+                {busyHere === `${blockBusyPrefix}unlock`
+                  ? 'Unlocking…'
+                  : 'Unlock'}
+              </button>
+            ) : null}
+            {canRelockHere ? (
+              <button
+                type="button"
+                className="button button-small button-quiet"
+                onClick={(event) => {
+                  actionTrigger.current = event.currentTarget;
+                  handleBlockLock(block, true);
+                }}
+                disabled={busy !== null}
+                aria-label={`Re-lock ${blockLabel}`}
+              >
+                {busyHere === `${blockBusyPrefix}lock`
+                  ? 'Re-locking…'
+                  : 'Re-lock'}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {canApprove || canRequestChanges ? (
+          <div className="requirements-block-actions">
+            {canApprove ? (
+              <button
+                type="button"
+                className="button button-small"
+                onClick={(event) => {
+                  actionTrigger.current = event.currentTarget;
+                  handleApproveBlock(block);
+                }}
+                disabled={busy !== null}
+                aria-label={`Approve ${blockLabel}`}
+              >
+                {busyHere === `${blockBusyPrefix}approve`
+                  ? 'Approving…'
+                  : 'Approve'}
+              </button>
+            ) : null}
+            {canRequestChanges ? (
+              <button
+                type="button"
+                className="button button-small button-danger-quiet"
+                onClick={(event) => {
+                  actionTrigger.current = event.currentTarget;
+                  openReasonForm({
+                    kind: 'request_changes',
+                    blockId: block.blockId,
+                    label: blockLabel,
+                  });
+                }}
+                disabled={busy !== null}
+                aria-label={`Request changes on ${blockLabel}`}
+              >
+                {busyHere === `${blockBusyPrefix}request_changes`
+                  ? 'Requesting…'
+                  : 'Request changes'}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </li>
+    );
+  }
+
   return (
     <aside
       className="requirements-panel"
       aria-label="Document requirements"
-      aria-busy={busy !== null}
+      aria-busy={busy !== null || loading}
     >
       <header className="requirements-header">
         <div className="requirements-title">
@@ -484,9 +686,9 @@ export function RequirementsPanel({
           type="button"
           className="button button-small button-quiet"
           onClick={() => void handleRefresh()}
-          disabled={busy !== null}
+          disabled={busy !== null || loading}
         >
-          {busy === 'refresh' ? 'Refreshing…' : 'Refresh'}
+          {busy === 'refresh' || loading ? 'Refreshing…' : 'Refresh'}
         </button>
       </header>
 
@@ -502,14 +704,14 @@ export function RequirementsPanel({
             ×
           </button>
         </div>
+      ) : error !== null ? (
+        <div className="banner banner-error requirements-banner" role="alert">
+          <span>Could not refresh the checklist. {error}</span>
+        </div>
       ) : null}
 
       {notice !== null ? (
-        <p
-          className="requirements-notice"
-          role="status"
-          aria-live="polite"
-        >
+        <p className="requirements-notice" role="status" aria-live="polite">
           {notice}
         </p>
       ) : null}
@@ -529,11 +731,24 @@ export function RequirementsPanel({
         </span>
       </div>
 
+      {projection.reasons.length > 0 ? (
+        <div
+          className="requirements-reasons"
+          role="note"
+          aria-label="Review restrictions"
+        >
+          {projection.reasons.map((reason) => (
+            <p key={`${reason.code}:${reason.target}:${reason.message}`}>
+              {policyReasonLabel(reason)}
+            </p>
+          ))}
+        </div>
+      ) : null}
+
       {projection.latestStatusEvent !== null ? (
         <p className="requirements-latest-review">
           Last event: <strong>{projection.latestStatusEvent.event}</strong> by{' '}
-          {projection.latestStatusEvent.actorName}
-          {' '}
+          {projection.latestStatusEvent.actorName}{' '}
           <span className="muted small-text">
             {reviewTimestampLabel(projection.latestStatusEvent.createdAt)}
           </span>
@@ -580,164 +795,49 @@ export function RequirementsPanel({
             {projection.summary.requiredTotal} required approved
           </span>
         </div>
-        <ul className="requirements-block-list">
-          {projection.blocks.map((block) => {
-            const blockLabel = requirementBlockLabel(block, locale);
-            const instructions = requirementBlockInstructions(block, locale);
-            const canApprove = hasAction(block.allowedActions, 'approve');
-            const canRequestChanges = hasAction(
-              block.allowedActions,
-              'request_changes',
-            );
-            const canRestore = hasAction(block.allowedActions, 'restore');
-            const blockBusyPrefix = `block:${block.blockId}:`;
-            const busyHere =
-              busy !== null && busy.startsWith(blockBusyPrefix)
-                ? busy
-                : null;
-
-            return (
-              <li
-                className={`requirements-block requirements-block-${block.status}`}
-                key={block.blockId}
+        {groups.map((group) => (
+          <div
+            className="requirements-section-group"
+            key={group.key === '' ? '__ungrouped' : group.key}
+          >
+            {group.key !== '' ? (
+              <div
+                className={`requirements-group-head requirements-group-${sectionStatusTone(
+                  group.status,
+                )}`}
               >
-                <div className="requirements-block-head">
-                  <div className="requirements-block-title">
-                    <span className="requirements-block-label">{blockLabel}</span>
-                    <span className="requirements-flag">
-                      {block.required ? 'Required' : 'Optional'}
-                    </span>
-                    {!block.tracked ? (
-                      <span className="requirements-flag">Not in template</span>
-                    ) : null}
-                  </div>
-                  <span className={pillClass(blockStatusTone(block.status))}>
-                    {blockStatusLabel(block.status)}
+                <div className="requirements-group-title">
+                  <h4>{group.label}</h4>
+                  <span className={pillClass(sectionStatusTone(group.status))}>
+                    {group.statusLabel}
                   </span>
-                </div>
-
-                {instructions !== null ? (
-                  <p className="requirements-block-instructions">
-                    {instructions}
-                  </p>
-                ) : null}
-
-                {block.status === 'stale' ? (
-                  <p className="requirements-warning">
-                    This changed since it was approved. Review the latest
-                    content before approving.
-                  </p>
-                ) : null}
-
-                {!block.present ? (
-                  <p className="requirements-warning">
-                    Missing from the document.
-                  </p>
-                ) : null}
-
-                {block.latestSignoff !== null ? (
-                  <p className="requirements-block-review">
-                    <strong>
-                      {block.latestSignoff.decision === 'approved'
-                        ? 'Approved'
-                        : 'Changes requested'}
-                    </strong>{' '}
-                    by {block.latestSignoff.reviewerName}{' '}
-                    <span className="muted small-text">
-                      {reviewTimestampLabel(block.latestSignoff.createdAt)}
-                    </span>
-                    {block.latestSignoff.reason !== null
-                      ? `: ${block.latestSignoff.reason}`
-                      : '.'}
-                  </p>
-                ) : null}
-
-                {canRestore ? (
-                  <div className="requirements-block-actions">
-                    <button
-                      type="button"
-                      className="button button-small button-primary"
-                      onClick={(event) => {
-                        actionTrigger.current = event.currentTarget;
-                        handleRestoreBlock(block);
-                      }}
-                      disabled={busy !== null}
-                      aria-label={`Restore ${blockLabel}`}
-                    >
-                      {busyHere === `${blockBusyPrefix}restore`
-                        ? 'Restoring…'
-                        : 'Restore block'}
-                    </button>
-                  </div>
-                ) : null}
-
-                <div className="requirements-block-meta">
-                  {block.present ? (
-                    <a
-                      className="requirements-link"
-                      href={blockOpenHref(block.blockId)}
-                      onClick={(event) =>
-                        handleOpenBlock(event, block.blockId)
-                      }
-                      aria-label={`Open ${blockLabel} in the document`}
-                    >
-                      Open block
-                    </a>
-                  ) : null}
-                  {block.digest !== '' ? (
-                    <span
-                      className="requirements-digest"
-                      title={block.digest}
-                    >
-                      {formatDigest(block.digest)}
-                    </span>
+                  {group.instructions !== null ? (
+                    <InfoPopover
+                      label={group.label}
+                      instructions={group.instructions}
+                    />
                   ) : null}
                 </div>
-
-                {canApprove || canRequestChanges ? (
-                  <div className="requirements-block-actions">
-                    {canApprove ? (
-                      <button
-                        type="button"
-                        className="button button-small"
-                        onClick={(event) => {
-                          actionTrigger.current = event.currentTarget;
-                          handleApproveBlock(block);
-                        }}
-                        disabled={busy !== null}
-                        aria-label={`Approve ${blockLabel}`}
-                      >
-                        {busyHere === `${blockBusyPrefix}approve`
-                          ? 'Approving…'
-                          : 'Approve'}
-                      </button>
-                    ) : null}
-                    {canRequestChanges ? (
-                      <button
-                        type="button"
-                        className="button button-small button-danger-quiet"
-                        onClick={(event) => {
-                          actionTrigger.current = event.currentTarget;
-                          openReasonForm({
-                            kind: 'request_changes',
-                            blockId: block.blockId,
-                            label: blockLabel,
-                          });
-                        }}
-                        disabled={busy !== null}
-                        aria-label={`Request changes on ${blockLabel}`}
-                      >
-                        {busyHere === `${blockBusyPrefix}request_changes`
-                          ? 'Requesting…'
-                          : 'Request changes'}
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
+                <span className="muted small-text">{group.progress.label}</span>
+                <div
+                  className={`requirements-progress-bar requirements-progress-small${
+                    group.progress.complete ? ' is-complete' : ''
+                  }`}
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={group.progress.percent}
+                  aria-label={`${group.label} progress: ${group.progress.label}`}
+                >
+                  <span style={{width: `${group.progress.percent}%`}} />
+                </div>
+              </div>
+            ) : null}
+            <ul className="requirements-block-list">
+              {group.blocks.map((block) => renderBlock(block))}
+            </ul>
+          </div>
+        ))}
       </section>
 
       {projection.checks.length > 0 ? (
@@ -747,10 +847,7 @@ export function RequirementsPanel({
           </div>
           <ul className="requirements-check-list">
             {projection.checks.map((check) => (
-              <li
-                className="requirements-check"
-                key={check.id}
-              >
+              <li className="requirements-check" key={check.id}>
                 <div className="requirements-check-head">
                   <span className={pillClass(checkStatusTone(check.status))}>
                     {checkStatusLabel(check.status)}
@@ -778,13 +875,12 @@ export function RequirementsPanel({
         ) : (
           <ul className="requirements-comment-list">
             {openComments.map((comment) => {
-              const busyHere =
-                busy === `comment:${comment.threadId}`;
+              const busyHere = busy === `comment:${comment.threadId}`;
               const quote =
                 comment.quote !== undefined && comment.quote.trim() !== ''
                   ? comment.quote
                   : `Comment ${comment.threadId}`;
-              const control = commentBlockingControl(projection, comment);
+              const control = commentBlockingControl(comment);
               const commentBlockLabel =
                 comment.blockId === null
                   ? 'referenced block'

@@ -31,6 +31,8 @@ export type {
 } from './sections/SectionNode';
 export {$walkDocumentBlocks} from './sections/walk';
 export type {DocumentBlock} from './sections/walk';
+export {InfoPopover} from './sections/InfoPopover';
+export type {InfoPopoverProps} from './sections/InfoPopover';
 export {ImageLightbox} from './assets/ImageLightbox';
 export type {
   ImageLightboxAsset,
