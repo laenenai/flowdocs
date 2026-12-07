@@ -3,6 +3,7 @@ import {ContentEditable} from '@lexical/react/LexicalContentEditable';
 import {LexicalCollaboration} from '@lexical/react/LexicalCollaborationContext';
 import {CollaborationPluginV2__EXPERIMENTAL} from '@lexical/react/LexicalCollaborationPlugin';
 import {useLexicalComposerContext} from '@lexical/react/LexicalComposerContext';
+import {MarkdownShortcutPlugin} from '@lexical/react/LexicalMarkdownShortcutPlugin';
 import {LexicalExtensionComposer} from '@lexical/react/LexicalExtensionComposer';
 import {$getSelection, $isRangeSelection} from 'lexical';
 import {
@@ -31,6 +32,8 @@ import {PresenceBar} from './PresenceBar';
 import {MentionPlugin} from './mentions/MentionPlugin';
 import {MentionsProvider} from './mentions/MentionsContext';
 import {SlashCommandPlugin} from './commands/SlashCommandPlugin';
+import {FloatingLinkEditor} from './writing/LinkEditor';
+import {MARKDOWN_TRANSFORMERS} from './writing/markdown';
 import {SectionPolicyPlugin} from './sections/SectionPolicyPlugin';
 import {TableActionBar} from './TableActionBar';
 import {Toolbar} from './Toolbar';
@@ -536,6 +539,13 @@ function EditorWorkspace({
             />
 
             <TableActionBar />
+
+            {readOnly ? null : (
+              <>
+                <MarkdownShortcutPlugin transformers={MARKDOWN_TRANSFORMERS} />
+                <FloatingLinkEditor />
+              </>
+            )}
 
             <SlashCommandPlugin
               anchorsAvailable={anchors !== undefined}

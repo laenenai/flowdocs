@@ -25,6 +25,7 @@ import {
   type DragEvent,
   type JSX,
 } from 'react';
+import {INSERT_HORIZONTAL_RULE_COMMAND} from '@lexical/extension';
 import {BlockMenu, type BlockMenuKind} from './BlockMenu';
 import {BlockStatusChip} from './sections/BlockStatusChip';
 import {
@@ -312,6 +313,11 @@ export function BlockGutter({
           return;
         }
         if (!canEditSection(sections ?? {}, sectionForNode(node))) {
+          return;
+        }
+
+        if (kind === 'divider') {
+          editor.dispatchCommand(INSERT_HORIZONTAL_RULE_COMMAND, undefined);
           return;
         }
 

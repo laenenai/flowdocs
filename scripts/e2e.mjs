@@ -1356,12 +1356,74 @@ console.log('mention: ok');
 
 await pageA.keyboard.press('End');
 await pageA.keyboard.press('Enter');
+await pageA.keyboard.type('## Finance');
+await pageA.locator('.lce-content .lce-heading-h2').last().waitFor({
+  timeout: 15000,
+});
+console.log('markdown shortcut: ok');
+
+await pageA.keyboard.press('End');
+await pageA.keyboard.press('Enter');
+await pageA.keyboard.type('https://example.com ');
+await pageA
+  .locator('.lce-content a[href="https://example.com"]')
+  .last()
+  .waitFor({timeout: 15000});
+console.log('auto-link: ok');
+
+await pageA.keyboard.press('End');
+await pageA.keyboard.press('Enter');
+await pageA.keyboard.type('Example site');
+await pageA.locator('.lce-content > p').last().click({clickCount: 3});
+await pageA
+  .locator('.lce-toolbar')
+  .getByRole('button', {name: 'Add link'})
+  .click();
+const linkDialog = pageA.getByRole('dialog', {name: 'Edit link'});
+await linkDialog.waitFor({timeout: 15000});
+await linkDialog.getByLabel('Link URL').fill('https://example.com/about');
+await linkDialog.getByRole('button', {name: 'Apply'}).click();
+await pageA
+  .locator('.lce-content a[href="https://example.com/about"]')
+  .waitFor({timeout: 15000});
+console.log('link editor: ok');
+
+await pageA.keyboard.press('End');
+await pageA.keyboard.press('Enter');
 await pageA.keyboard.type('/table');
 const commandMenu = pageA.locator('.lce-typeahead');
 await commandMenu.waitFor({timeout: 15000});
 await pageA.getByRole('option', {name: /Table/}).click();
+const tableSize = pageA.getByRole('dialog', {name: 'Table size'});
+await tableSize.waitFor({timeout: 15000});
+await tableSize.getByRole('gridcell', {name: '2 by 3'}).click();
 await pageA.locator('.lce-table').waitFor({timeout: 15000});
-console.log('slash command: ok');
+if ((await pageA.locator('.lce-content table tr').count()) !== 2) {
+  throw new Error('Table size picker did not create two rows');
+}
+if (
+  (await pageA
+    .locator('.lce-content table th, .lce-content table td')
+    .count()) !== 6
+) {
+  throw new Error('Table size picker did not create six cells');
+}
+console.log('slash command + table size: ok');
+
+await pageA.locator('.lce-content table th').first().click();
+const writingTableActions = pageA.locator('.lce-table-actions');
+await writingTableActions.waitFor({timeout: 15000});
+const headersBefore = await pageA.locator('.lce-content table th').count();
+await writingTableActions
+  .getByRole('button', {name: 'Toggle header row'})
+  .click();
+await pageA.waitForFunction(
+  (before) =>
+    document.querySelectorAll('.lce-content table th').length !== before,
+  headersBefore,
+  {timeout: 15000},
+);
+console.log('table header toggle: ok');
 
 await pageA.screenshot({
   path: 'docs/screenshots/editor-e2e.png',

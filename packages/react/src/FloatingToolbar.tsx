@@ -1,4 +1,4 @@
-import {formatUrl, TOGGLE_LINK_COMMAND} from '@lexical/link';
+import {TOGGLE_LINK_COMMAND} from '@lexical/link';
 import {useLexicalComposerContext} from '@lexical/react/LexicalComposerContext';
 import {
   $getSelection,
@@ -18,6 +18,7 @@ import {
 import {createPortal} from 'react-dom';
 import {INSERT_ANCHOR_COMMAND} from './anchors/HostAnchorPlugin';
 import {useHostAnchorContext} from './anchors/HostAnchorContext';
+import {OPEN_LINK_EDITOR_COMMAND} from './writing/LinkEditor';
 import './floating-toolbar.css';
 
 /** Gap between the top of the selection rectangle and the toolbar. */
@@ -203,15 +204,7 @@ export function FloatingToolbar({
   };
 
   const addLink = () => {
-    const input = window.prompt('Link URL');
-    if (input === null) {
-      return;
-    }
-    const trimmed = input.trim();
-    if (trimmed.length === 0) {
-      return;
-    }
-    editor.dispatchCommand(TOGGLE_LINK_COMMAND, formatUrl(trimmed));
+    editor.dispatchCommand(OPEN_LINK_EDITOR_COMMAND, undefined);
   };
 
   if (state === null) {

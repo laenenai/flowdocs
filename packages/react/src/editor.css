@@ -1095,6 +1095,12 @@
  * Host anchors
  * ---------------------------------------------------------------------- */
 
+.lce-horizontal-rule {
+  border: 0;
+  border-top: 1px solid var(--lce-border);
+  margin: 18px 0;
+}
+
 .lce-mention {
   background: #e5eaff;
   border-radius: 4px;

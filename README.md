@@ -55,6 +55,10 @@ Core choices:
   working Postgres-backed HTTP adapter
 - Writer-first block gutter: `+` and drag on hover, one status chip for
   template instructions and open notes, inline guidance while writing
+- Markdown shortcuts (`# `, `- `, `1. `, `> `), typed auto-linking, and an
+  inline link editor instead of a browser prompt
+- Table size picker, header row/column toggles, merge/unmerge, and delete
+  table in the table action bar
 - `/` block commands and `@` body mentions, with a host-supplied people
   directory and host-defined commands
 - Floating selection toolbar and inline comment composer, modeled on the
@@ -367,9 +371,19 @@ toolbar, and both are DOM overlays that never enter the Yjs document.
 Select text to get a floating toolbar with bold, italic, underline,
 strikethrough, inline code, link, and comment actions. The toolbar flips below
 the selection when there is no room above, so it never covers the main toolbar.
+The link action opens an inline URL popover with Apply, Open, Remove, and
+Escape-to-close; it never uses a browser prompt.
+
+Typing a markdown prefix turns the block into a heading, quote, list, or
+checklist, and a URL becomes a link once it is followed by a separator.
+Auto-linking only touches the text being typed, so opening an existing
+document never rewrites its links.
 
 Click inside a table to reveal a floating action bar for adding a row below,
-adding a column to the right, and deleting the active row or column.
+adding a column to the right, deleting the active row or column, toggling
+header rows and columns, merging/unmerging cells, and deleting the table.
+The `/` menu and the block menu ask for the table size (1–6 rows by 1–6
+columns); the toolbar’s table button inserts a 3×3 table in one click.
 
 ### History and who changed what
 
@@ -567,8 +581,8 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
-- `npm test` — 1276 server tests with a disposable `TEST_DATABASE_URL`
-  (1205 pass / 63 skip without one), 133 React, 104 web, and 37 MCP tests, with
+- `npm test` — 1278 server tests with a disposable `TEST_DATABASE_URL`
+  (1205 pass / 63 skip without one), 147 React, 104 web, and 37 MCP tests, with
   no skipped suites once Postgres is available
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
 - `npm run smoke:flowdoc` — real PNG + host-anchor setup, archive/content

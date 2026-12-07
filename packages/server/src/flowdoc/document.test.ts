@@ -52,6 +52,29 @@ it('accepts an inline mention and rejects unknown fields', () => {
   expect(() => validate(dirty)).toThrow(/unknown field/i);
 });
 
+it('accepts an auto-link and keeps its URL', () => {
+  const doc = makeDocument({
+    node: {
+      type: 'autolink',
+      version: 1,
+      url: 'https://example.com/docs',
+      isUnlinked: false,
+      rel: null,
+      target: null,
+      title: null,
+      children: [makeText('https://example.com/docs')],
+      direction: null,
+      format: '',
+      indent: 0,
+    },
+  });
+  const result = validate(doc, 'export');
+  expect(firstParagraph(result.document).children[1]).toMatchObject({
+    type: 'autolink',
+    url: 'https://example.com/docs',
+  });
+});
+
 it('falls back to the label for an invalid mention on import but fails on export', () => {
   const doc = makeDocument({
     node: {type: 'mention', version: 1, id: '', label: 'Safe label'},

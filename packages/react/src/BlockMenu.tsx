@@ -19,6 +19,7 @@ export type BlockMenuKind =
   | 'bullet'
   | 'number'
   | 'check'
+  | 'divider'
   | 'table';
 
 type BlockMenuMode = 'turn-into' | 'insert';
@@ -49,6 +50,7 @@ const MENU_ITEMS: readonly BlockMenuItem[] = [
   {kind: 'bullet', label: 'Bullet list', shortcut: '-'},
   {kind: 'number', label: 'Numbered list', shortcut: '1.'},
   {kind: 'check', label: 'Check list', shortcut: '[]'},
+  {kind: 'divider', label: 'Divider', shortcut: '—'},
   {kind: 'table', label: 'Table', shortcut: '3×3'},
 ];
 

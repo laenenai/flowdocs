@@ -24,6 +24,7 @@ describe('buildCommandOptions', () => {
   it('lists built-ins in menu order when the query is empty', () => {
     const ids = build({hostCommands: [dateCommand]}).map((option) => option.id);
     expect(ids.slice(0, 4)).toEqual(['paragraph', 'h1', 'h2', 'h3']);
+    expect(ids).toContain('divider');
     expect(ids).toContain('table');
     expect(ids.at(-1)).toBe('date');
     expect(ids).not.toContain('image');
@@ -38,6 +39,9 @@ describe('buildCommandOptions', () => {
     ]);
     expect(build({query: 'numbered'}).map((option) => option.id)).toEqual([
       'number',
+    ]);
+    expect(build({query: 'separator'}).map((option) => option.id)).toEqual([
+      'divider',
     ]);
     expect(
       build({hostCommands: [dateCommand], query: 'calendar'}).map(

@@ -22,6 +22,7 @@ export const KNOWN_NODE_TYPES: Record<string, number> = {
   tablecell: 1,
   'lce-image': 1,
   'host-anchor': 1,
+  autolink: 1,
   mention: 1,
   section: 1,
 };
@@ -113,6 +114,14 @@ const NODE_FIELDS: Record<string, ReadonlySet<string>> = {
   list: fieldSet(...ELEMENT_FIELDS, 'listType', 'start', 'tag'),
   listitem: fieldSet(...ELEMENT_FIELDS, 'checked', 'value'),
   link: fieldSet(...ELEMENT_FIELDS, 'rel', 'target', 'title', 'url'),
+  autolink: fieldSet(
+    ...ELEMENT_FIELDS,
+    'isUnlinked',
+    'rel',
+    'target',
+    'title',
+    'url',
+  ),
   table: fieldSet(
     ...ELEMENT_FIELDS,
     'colWidths',
@@ -158,6 +167,7 @@ const INLINE_CHILDREN = new Set([
   'tab',
   'linebreak',
   'link',
+  'autolink',
   'lce-image',
   'host-anchor',
   'mention',
@@ -193,6 +203,7 @@ const ALLOWED_CHILDREN: Record<string, ReadonlySet<string>> = {
   list: new Set(['listitem']),
   listitem: LIST_ITEM_CHILDREN,
   link: LINK_CHILDREN,
+  autolink: LINK_CHILDREN,
   table: new Set(['tablerow']),
   tablerow: new Set(['tablecell']),
   tablecell: BLOCK_CHILDREN,
@@ -832,6 +843,7 @@ function validateVersion(node: NodeRecord, type: string, path: string): void {
     version > KNOWN_NODE_TYPES[type] ||
     ((type === 'lce-image' ||
       type === 'host-anchor' ||
+      type === 'autolink' ||
       type === 'mention') &&
       version !== 1)
   ) {
@@ -926,6 +938,13 @@ function validateElementFields(
     case 'link':
       node.url = canonicalizeLink(node.url);
       validateLinkAttributes(node, path);
+      break;
+    case 'autolink':
+      node.url = canonicalizeLink(node.url);
+      validateLinkAttributes(node, path);
+      if (hasOwn(node, 'isUnlinked') && typeof node.isUnlinked !== 'boolean') {
+        throw invalidDocument(`${path}.isUnlinked must be a boolean`);
+      }
       break;
     case 'table':
       validateTableFields(node, path);

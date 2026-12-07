@@ -1,0 +1,84 @@
+.lce-link-editor {
+  background: #ffffff;
+  border: 1px solid #dbe1e8;
+  border-radius: 10px;
+  box-shadow: 0 14px 32px rgb(15 23 42 / 16%);
+  padding: 8px;
+  position: fixed;
+  width: min(360px, calc(100vw - 24px));
+  z-index: 40;
+}
+
+.lce-link-editor-form {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+}
+
+.lce-link-editor-input {
+  border: 1px solid var(--lce-border);
+  border-radius: 6px;
+  flex: 1 1 auto;
+  font: inherit;
+  font-size: 12px;
+  min-width: 0;
+  padding: 5px 7px;
+}
+
+.lce-link-editor-input:focus {
+  border-color: var(--lce-accent);
+  box-shadow: 0 0 0 2px rgb(37 99 235 / 18%);
+  outline: none;
+}
+
+.lce-link-editor-button {
+  background: transparent;
+  border: 1px solid var(--lce-border);
+  border-radius: 6px;
+  color: var(--lce-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  padding: 4px 7px;
+  white-space: nowrap;
+}
+
+.lce-link-editor-button:hover:not(:disabled) {
+  border-color: var(--lce-accent);
+  color: var(--lce-accent);
+}
+
+.lce-link-editor-button--primary {
+  background: var(--lce-accent);
+  border-color: var(--lce-accent);
+  color: #ffffff;
+}
+
+.lce-link-editor-button--primary:hover:not(:disabled) {
+  background: #1d4ed8;
+  color: #ffffff;
+}
+
+.lce-link-editor-button--danger:hover {
+  border-color: var(--lce-danger);
+  color: var(--lce-danger);
+}
+
+.lce-link-editor-button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.lce-link-editor-close {
+  background: transparent;
+  border: 0;
+  color: var(--lce-muted);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 4px;
+}
+
+.lce-link-editor-close:hover {
+  color: var(--lce-text);
+}

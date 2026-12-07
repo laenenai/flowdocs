@@ -6,6 +6,8 @@ import {
   $getTableNodeFromLexicalNodeOrThrow,
   $insertTableColumnAtSelection,
   $insertTableRowAtSelection,
+  $isTableCellNode,
+  $isTableSelection,
 } from '@lexical/table';
 import {$getSelection, $isRangeSelection} from 'lexical';
 import {
@@ -18,6 +20,14 @@ import {
   type ReactNode,
 } from 'react';
 import {createPortal} from 'react-dom';
+import {
+  $currentTableCell,
+  $deleteCurrentTable,
+  $mergeSelectedCells,
+  $toggleColumnHeader,
+  $toggleRowHeader,
+  $unmergeSelectedCell,
+} from './table/tableActions';
 import './table-action-bar.css';
 
 /** Gap kept between the toolbar and the table it belongs to. */
@@ -30,6 +40,10 @@ type TableActionBarAnchor = {
   cellRect: DOMRect;
   /** Viewport rectangle of the table element. */
   tableRect: DOMRect;
+  /** A table selection spans at least two cells. */
+  canMerge: boolean;
+  /** The caret's cell spans more than one grid slot. */
+  canUnmerge: boolean;
 };
 
 type TableActionBarPosition = {
@@ -40,6 +54,7 @@ type TableActionBarPosition = {
 type TableActionBarButtonProps = {
   children: ReactNode;
   danger?: boolean;
+  disabled?: boolean;
   label: string;
   onClick: () => void;
 };
@@ -47,6 +62,7 @@ type TableActionBarButtonProps = {
 function TableActionBarButton({
   children,
   danger,
+  disabled = false,
   label,
   onClick,
 }: TableActionBarButtonProps): JSX.Element {
@@ -58,6 +74,7 @@ function TableActionBarButton({
           ? 'lce-table-actions-button lce-table-actions-button--danger'
           : 'lce-table-actions-button'
       }
+      disabled={disabled}
       onClick={onClick}
       onMouseDown={(event) => {
         // Keep the caret in the table while pressing an action.
@@ -111,6 +128,19 @@ export function TableActionBar(): JSX.Element | null {
 
     const keys = editor.getEditorState().read(() => {
       const selection = $getSelection();
+      if ($isTableSelection(selection)) {
+        const cells = selection.getNodes().filter($isTableCellNode);
+        const cell = cells.at(-1);
+        if (cell === undefined) {
+          return null;
+        }
+        return {
+          canMerge: cells.length > 1,
+          canUnmerge: false,
+          cellKey: cell.getKey(),
+          tableKey: $getTableNodeFromLexicalNodeOrThrow(cell).getKey(),
+        };
+      }
       if (!$isRangeSelection(selection) || !selection.isCollapsed()) {
         return null;
       }
@@ -129,6 +159,8 @@ export function TableActionBar(): JSX.Element | null {
         return null;
       }
       return {
+        canMerge: false,
+        canUnmerge: anchorCell.getColSpan() > 1 || anchorCell.getRowSpan() > 1,
         cellKey: anchorCell.getKey(),
         tableKey,
       };
@@ -161,6 +193,8 @@ export function TableActionBar(): JSX.Element | null {
     }
 
     setAnchor({
+      canMerge: keys.canMerge,
+      canUnmerge: keys.canUnmerge,
       cellRect: cellElement.getBoundingClientRect(),
       tableRect: tableElement.getBoundingClientRect(),
     });
@@ -321,6 +355,39 @@ export function TableActionBar(): JSX.Element | null {
         onClick={() => runTableAction(() => $deleteTableColumnAtSelection())}
       >
         <span aria-hidden="true">− Col</span>
+      </TableActionBarButton>
+      <TableActionBarButton
+        label="Toggle header row"
+        onClick={() => runTableAction(() => $toggleRowHeader())}
+      >
+        <span aria-hidden="true">H row</span>
+      </TableActionBarButton>
+      <TableActionBarButton
+        label="Toggle header column"
+        onClick={() => runTableAction(() => $toggleColumnHeader())}
+      >
+        <span aria-hidden="true">H col</span>
+      </TableActionBarButton>
+      <TableActionBarButton
+        disabled={!anchor.canMerge}
+        label="Merge cells"
+        onClick={() => runTableAction(() => $mergeSelectedCells())}
+      >
+        <span aria-hidden="true">Merge</span>
+      </TableActionBarButton>
+      <TableActionBarButton
+        disabled={!anchor.canUnmerge}
+        label="Unmerge cell"
+        onClick={() => runTableAction(() => $unmergeSelectedCell())}
+      >
+        <span aria-hidden="true">Split</span>
+      </TableActionBarButton>
+      <TableActionBarButton
+        danger
+        label="Delete table"
+        onClick={() => runTableAction(() => $deleteCurrentTable())}
+      >
+        <span aria-hidden="true">Delete</span>
       </TableActionBarButton>
     </div>,
     document.body,

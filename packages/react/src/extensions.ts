@@ -1,6 +1,9 @@
-import {BlockIdExtension} from '@lexical/extension';
+import {
+  BlockIdExtension,
+  HorizontalRuleExtension,
+} from '@lexical/extension';
 import {HistoryExtension} from '@lexical/history';
-import {LinkExtension} from '@lexical/link';
+import {AutoLinkNode, LinkExtension} from '@lexical/link';
 import {CheckListExtension, ListExtension} from '@lexical/list';
 import {MarkStateExtension} from '@lexical/mark';
 import {RichTextExtension} from '@lexical/rich-text';
@@ -13,6 +16,7 @@ import {
 import {ImageNode} from './assets/ImageNode';
 import {HostAnchorNode} from './anchors/HostAnchorNode';
 import {MentionNode} from './mentions/MentionNode';
+import {registerTypedAutoLink} from './writing/autoLink';
 import {
   $isIdentifiedBlock,
   SectionNodeExtension,
@@ -52,6 +56,7 @@ export const editorTheme: EditorThemeClasses = {
     ol: 'lce-list lce-list-ol',
     ul: 'lce-list lce-list-ul',
   },
+  horizontalrule: 'lce-horizontal-rule',
   paragraph: 'lce-paragraph',
   quote: 'lce-quote',
   table: 'lce-table',
@@ -89,6 +94,15 @@ export const HostAnchorExtension = defineExtension({
   nodes: () => [HostAnchorNode],
 });
 
+/**
+ * Registers the auto-link node. The transform only links text the writer is
+ * typing, so opening or approving a document never rewrites existing URLs.
+ */
+export const AutoLinkNodeExtension = defineExtension({
+  name: 'flowdoc/AutoLink',
+  nodes: () => [AutoLinkNode],
+});
+
 /** Registers the inline mention node even when the host has no directory. */
 export const MentionExtension = defineExtension({
   name: 'flowdoc/Mention',
@@ -108,6 +122,8 @@ export const collaborativeEditorExtension = defineExtension({
     ListExtension,
     CheckListExtension,
     LinkExtension,
+    AutoLinkNodeExtension,
+    HorizontalRuleExtension,
     TableExtension,
     MarkStateExtension,
     configExtension(BlockIdExtension, {
@@ -120,5 +136,6 @@ export const collaborativeEditorExtension = defineExtension({
   ],
   name: 'flowdoc',
   namespace: 'flowdoc',
+  register: registerTypedAutoLink,
   theme: editorTheme,
 });

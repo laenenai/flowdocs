@@ -1,0 +1,55 @@
+.lce-table-size {
+  background: #ffffff;
+  border: 1px solid #dbe1e8;
+  border-radius: 10px;
+  box-shadow: 0 14px 32px rgb(15 23 42 / 16%);
+  padding: 8px;
+  position: fixed;
+  width: 176px;
+  z-index: 40;
+}
+
+.lce-table-size:focus {
+  outline: none;
+}
+
+.lce-table-size-label {
+  color: var(--lce-text);
+  font-size: 11px;
+  font-weight: 600;
+  margin-bottom: 6px;
+  text-align: center;
+}
+
+.lce-table-size-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lce-table-size-row {
+  display: flex;
+  gap: 2px;
+}
+
+.lce-table-size-cell {
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  border-radius: 3px;
+  cursor: pointer;
+  flex: 1 1 auto;
+  height: 18px;
+  padding: 0;
+}
+
+.lce-table-size-cell--active {
+  background: #dbeafe;
+  border-color: var(--lce-accent);
+}
+
+.lce-table-size-hint {
+  color: var(--lce-faint);
+  font-size: 10px;
+  margin-top: 6px;
+  text-align: center;
+}
