@@ -1013,10 +1013,13 @@ async function orchestrate() {
     {p95: 0, p99: 0},
   );
 
-  const closeCodeEvents = Object.values(totals.closeCodes).reduce(
-    (sum, count) => sum + count,
-    0,
-  );
+  // 1000 (normal) and 1005 (no status) are expected during provider
+  // reconnects and are reported for diagnostics, not treated as failures.
+  // A client that exhausts reconnects is already covered by
+  // maxAttemptsFailed; auth failures have their own counter.
+  const abnormalCloseCodeEvents = Object.entries(totals.closeCodes)
+    .filter(([code]) => code !== '1000' && code !== '1005')
+    .reduce((sum, [, count]) => sum + count, 0);
   // A crashed worker (or one whose report never arrived) silently drops
   // its stats, and a client shortfall would otherwise still pass the
   // error gates — so completeness and the target count are gates now.
@@ -1030,7 +1033,7 @@ async function orchestrate() {
     totals.connectFailures +
     totals.authFailures +
     totals.maxAttemptsFailed +
-    closeCodeEvents;
+    abnormalCloseCodeEvents;
 
   const rules = [
     {
@@ -1046,7 +1049,7 @@ async function orchestrate() {
       pass: totals.syncedClients === TARGET_CLIENTS,
     },
     {
-      name: 'no connection errors (drops, connect failures, auth failures, max-attempts, close frames)',
+      name: 'no connection errors (drops, connect failures, auth failures, max-attempts, abnormal close frames)',
       target: 0,
       actual: connectionErrorTotal,
       pass: connectionErrorTotal === 0,
