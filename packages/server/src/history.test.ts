@@ -157,7 +157,7 @@ describe('HistoryRecorder.record', () => {
 });
 
 describe('HistoryRecorder.flush', () => {
-  it('records the merged persisted state returned by the store', async () => {
+  it('persists and records the version in one lock-held store call', async () => {
     const storeRevision = vi.fn(async () => ({
       state: mergedState,
       stateSha256: 'hash-1',
@@ -167,10 +167,21 @@ describe('HistoryRecorder.flush', () => {
     const recorder = new HistoryRecorder({storeRevision});
     recorder.record(localPayload(localState));
     await recorder.flush('doc-1');
-    expect(storeRevision).toHaveBeenCalledWith(expect.objectContaining({
-      state: mergedState,
-      history: expect.objectContaining({summary: expect.any(String)}),
-    }));
+    // One call: merge + latest-version comparison + summary + append are
+    // one lock-held persistence operation (review I2). The call carries
+    // the LOCAL pending snapshot — the store merges any concurrent remote
+    // edit — plus the actors and the summarize callback the store invokes
+    // inside its transaction.
+    expect(storeRevision).toHaveBeenCalledTimes(1);
+    expect(storeRevision.mock.calls[0]![0]).toMatchObject({
+      documentId: DOC_NAME,
+      state: localState,
+    });
+    const history = storeRevision.mock.calls[0]![0].history!;
+    expect(history.actor).toEqual(ACTOR);
+    expect(history.actors).toEqual([ACTOR]);
+    expect(typeof history.summarize).toBe('function');
+    expect(history.summary).toBeUndefined();
   });
 
   it('records the flush duration as a metric observation', async () => {
@@ -186,46 +197,29 @@ describe('HistoryRecorder.flush', () => {
     );
   });
 
-  it('persists the local snapshot before recording the version', async () => {
-    const storeRevision = storeRevisionReturning(storedRevision(localState, null));
-    const recorder = new HistoryRecorder({storeRevision});
-    recorder.record(localPayload(localState));
-    await recorder.flush(DOC_NAME);
-    expect(storeRevision).toHaveBeenCalledTimes(2);
-    expect(storeRevision.mock.calls[0]![0]).toMatchObject({
-      documentId: DOC_NAME,
-      state: localState,
-    });
-    // The persist call carries no history metadata: the version row is
-    // recorded by the second call, against the post-merge state.
-    expect(storeRevision.mock.calls[0]![0].history).toBeUndefined();
-    expect(storeRevision.mock.calls[1]![0]).toMatchObject({
-      documentId: DOC_NAME,
-      state: localState,
-    });
-  });
-
-  it('starts history when no previous version exists', async () => {
-    mocks.getLatestVersionState.mockResolvedValue(null);
+  it('starts history when the summarize callback sees no previous version', async () => {
     const storeRevision = storeRevisionReturning(storedRevision(mergedState));
     const recorder = new HistoryRecorder({storeRevision});
     recorder.record(localPayload(localState));
     await recorder.flush(DOC_NAME);
-    const history = storeRevision.mock.calls[1]![0].history!;
-    expect(history.summary).toBe('History started');
-    expect(history.actor).toEqual(ACTOR);
+    const summarize = storeRevision.mock.calls[0]![0].history!.summarize!;
+    // The store invokes summarize(previous, next) inside its transaction;
+    // no previous version means history starts.
+    expect(summarize(null, mergedState)).toBe('History started');
+    expect(summarize(previousVersionState(), mergedState)).not.toBe(
+      'History started',
+    );
   });
 
-  it('summarizes the merged state against the previous version', async () => {
-    mocks.getLatestVersionState.mockResolvedValue(previousVersionState());
+  it('summarizes the post-merge state against the previous version', async () => {
     const storeRevision = storeRevisionReturning(storedRevision(mergedState));
     const recorder = new HistoryRecorder({storeRevision});
     recorder.record(localPayload(localState));
     await recorder.flush(DOC_NAME);
-    const history = storeRevision.mock.calls[1]![0].history!;
-    expect(history.summary).not.toBe('History started');
-    expect(typeof history.summary).toBe('string');
-    expect(mocks.getLatestVersionState).toHaveBeenCalledWith(DOC_NAME);
+    const summarize = storeRevision.mock.calls[0]![0].history!.summarize!;
+    const summary = summarize(previousVersionState(), mergedState);
+    expect(summary).not.toBe('History started');
+    expect(typeof summary).toBe('string');
   });
 
   it('coalesces a burst of changes into one version', async () => {
@@ -237,8 +231,8 @@ describe('HistoryRecorder.flush', () => {
     recorder.record(payload({context: {user: OTHER_ACTOR}}));
     await vi.advanceTimersByTimeAsync(1500);
     expect(recorder.pendingCountForTests()).toBe(0);
-    expect(storeRevision).toHaveBeenCalledTimes(2);
-    const history = storeRevision.mock.calls[1]![0].history!;
+    expect(storeRevision).toHaveBeenCalledTimes(1);
+    const history = storeRevision.mock.calls[0]![0].history!;
     expect(history.actor).toEqual(OTHER_ACTOR);
     expect(history.actors).toEqual([ACTOR, OTHER_ACTOR]);
   });
@@ -253,7 +247,7 @@ describe('HistoryRecorder.flush', () => {
     expect(storeRevision).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(recorder.pendingCountForTests()).toBe(0);
-    expect(storeRevision).toHaveBeenCalledTimes(2);
+    expect(storeRevision).toHaveBeenCalledTimes(1);
   });
 
   it('forces a flush once the 5s window is exceeded', async () => {
@@ -271,7 +265,7 @@ describe('HistoryRecorder.flush', () => {
     }
     expect(recorder.pendingCountForTests()).toBe(0);
     await recorder.flushAll();
-    expect(storeRevision).toHaveBeenCalledTimes(2);
+    expect(storeRevision).toHaveBeenCalledTimes(1);
   });
 
   it('treats a foreign-key failure during a flush as a no-op', async () => {

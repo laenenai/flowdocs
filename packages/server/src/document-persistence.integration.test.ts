@@ -354,6 +354,83 @@ describe.skipIf(!TEST_DATABASE_URL)('document revision persistence', () => {
     }
   });
 
+  it('records the current persisted state when the history flush arrives stale (interleaving regression)', async () => {
+    // Review I2's exact window, replayed on a real database: the history
+    // recorder used to persist in one transaction and append in a second.
+    // Another instance's snapshot could commit between them; the second
+    // store then resolved `stored-dominates` and silently dropped the
+    // history request without appending anything. The store is now ONE
+    // lock-held operation, and a flush that arrives stale records the
+    // CURRENT stored state instead of discarding the version.
+    const fixture = await makeFixture();
+    const documentId = randomUUID();
+    try {
+      const base = docWith('base');
+      await createDocumentRecord(
+        documentId,
+        fixture.bucket,
+        `docs/stale-flush-${randomUUID()}`,
+        'Stale flush regression',
+        base,
+      );
+      fixture.documentIds.push(documentId);
+
+      // Another instance's snapshot commits first (no history request —
+      // a debounced store), advancing the row past this flush's snapshot.
+      const newer = nextStateOf(base, 'from-the-other-instance');
+      const theirs = await storeDocumentRevision({
+        documentId,
+        state: newer,
+        instanceId: 'instance-b',
+      });
+      expect(theirs.changed).toBe(true);
+
+      // The history flush lands with its now-stale snapshot. It must not
+      // rewrite the row — and must not drop the version either.
+      const stale = await storeDocumentRevision({
+        documentId,
+        state: base,
+        instanceId: 'instance-a',
+        history: {actor, actors: [actor], summary: 'Coalesced local edits'},
+      });
+      expect(stale.changed).toBe(false);
+      expect(stale.historyVersionId).not.toBeNull();
+      // The flush resolved to the current stored state, not its own stale
+      // snapshot.
+      expect(textOf(stale.state)).toBe('basefrom-the-other-instance');
+
+      const stored = await getDocumentState(documentId);
+      expect(textOf(new Uint8Array(stored!))).toBe(
+        'basefrom-the-other-instance',
+      );
+
+      const versions = await pool.query<{
+        id: string;
+        version_seq: string;
+        state_sha256: string;
+      }>(
+        `SELECT id, version_seq, state_sha256
+           FROM document_versions WHERE document_id = $1`,
+        [documentId],
+      );
+      expect(versions.rows).toHaveLength(1);
+      // The appended row is the other instance's committed state — the
+      // state the document actually holds, exactly once.
+      expect(versions.rows[0]?.state_sha256).toBe(
+        hashState(new Uint8Array(stored!)),
+      );
+
+      // Exactly one snapshot write happened (the other instance's); the
+      // stale flush did not rewrite or resurrect anything.
+      expect(await revisionRow(documentId)).toMatchObject({
+        state_revision: '1',
+        history_seq: '1',
+      });
+    } finally {
+      await cleanup(fixture);
+    }
+  });
+
   it('never resurrects a deleted document from a late store', async () => {
     const fixture = await makeFixture();
     const documentId = randomUUID();

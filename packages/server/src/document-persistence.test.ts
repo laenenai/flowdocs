@@ -11,6 +11,7 @@ import {describe, expect, it, vi} from 'vitest';
 import * as Y from 'yjs';
 
 import type {DocumentLocks} from './document-locks.js';
+import {hashState} from './document-state.js';
 import {
   createDocumentPersistence,
   type PersistenceDeps,
@@ -46,6 +47,13 @@ const base = docWith('base');
 const stateA = divergentFrom(base, 'from-a');
 const stateB = divergentFrom(base, 'from-b');
 
+/** A prior version whose content differs from every state above. */
+function previousVersionState(): Uint8Array {
+  const doc = new Y.Doc();
+  doc.getText('t').insert(0, 'previous version content');
+  return Y.encodeStateAsUpdate(doc);
+}
+
 const historyInput = {
   actor: {id: 'actor-1', name: 'Actor One'},
   actors: [{id: 'actor-1', name: 'Actor One'}],
@@ -60,6 +68,7 @@ type WriteCapture = {
 
 type AppendCapture = {
   documentId: string;
+  state: Uint8Array;
   stateSha256: string;
   instanceId: string;
   summary: string;
@@ -82,6 +91,7 @@ type FakeDeps = PersistenceDeps & {
 function fakeDeps(options: {
   storedState?: Uint8Array | null;
   appendHistory?: PersistenceDeps['appendHistory'];
+  latestHistoryState?: Uint8Array | null;
 } = {}): FakeDeps {
   const client = {
     query: vi.fn(async () => ({rows: [], rowCount: 0})),
@@ -128,12 +138,16 @@ function fakeDeps(options: {
       ): Promise<number | null> => {
         appends.push({
           documentId: input.documentId,
+          state: input.state,
           stateSha256: input.stateSha256,
           instanceId: input.instanceId,
           summary: input.summary,
         });
         return innerAppend(input);
       },
+    ),
+    readLatestHistoryState: vi.fn(
+      async () => options.latestHistoryState ?? null,
     ),
   };
 }
@@ -252,7 +266,14 @@ describe('document revision store', () => {
     expect(deps.appends).toEqual([]);
   });
 
-  it('never records history for a skipped stale store', async () => {
+  it('appends the current stored state when a history flush arrives stale', async () => {
+    // Review I2 regression: another instance persisted a dominating state
+    // after this flush captured its snapshot. The stale snapshot must not
+    // rewrite the row, but the requested version must not be silently
+    // dropped either — history records the CURRENT stored state (the
+    // design's "the history flush reads the current stored state under
+    // the document lock and uses that"), deduped by the unique index
+    // against whoever recorded that state first.
     const incoming = docWith('old');
     const stored = nextStateOf(incoming, 'newer');
     const deps = fakeDeps({
@@ -267,8 +288,77 @@ describe('document revision store', () => {
       history: historyInput,
     });
     expect(result.changed).toBe(false);
+    expect(result.state).toEqual(stored);
+    expect(result.historyVersionId).toBe(7);
+    // No row rewrite — but exactly one append, carrying the stored state.
+    expect(deps.writes).toEqual([]);
+    expect(deps.appends).toHaveLength(1);
+    expect(deps.appends[0]?.state).toEqual(stored);
+    expect(deps.appends[0]?.stateSha256).toBe(hashState(stored));
+  });
+
+  it('records nothing at all for a skipped stale store without a history request', async () => {
+    const incoming = docWith('old');
+    const stored = nextStateOf(incoming, 'newer');
+    const deps = fakeDeps({
+      storedState: stored,
+      appendHistory: vi.fn(async () => 7),
+    });
+    const persistence = createDocumentPersistence(deps);
+    const result = await persistence.storeRevision({
+      documentId: 'doc-1',
+      state: incoming,
+      instanceId: 'i-1',
+    });
+    expect(result.changed).toBe(false);
     expect(result.historyVersionId).toBeNull();
+    expect(deps.writes).toEqual([]);
     expect(deps.appends).toEqual([]);
+  });
+
+  it('computes the summary inside the lock against the latest recorded version', async () => {
+    // Built once: two Y.Docs get different (random) client ids, so the
+    // assertion below must compare against the exact instance the fake
+    // returned, not a freshly encoded equivalent.
+    const previousVersion = previousVersionState();
+    const deps = fakeDeps({
+      storedState: stateA,
+      latestHistoryState: previousVersion,
+      appendHistory: vi.fn(async () => 11),
+    });
+    const persistence = createDocumentPersistence(deps);
+    const summarize = vi.fn(() => 'edited the document');
+    const result = await persistence.storeRevision({
+      documentId: 'doc-1',
+      state: stateB,
+      instanceId: 'i-1',
+      history: {...historyInput, summary: undefined, summarize},
+    });
+    expect(result.historyVersionId).toBe(11);
+    // The comparison base is read on the SAME lock-held client as the
+    // append — no second checkout, no window between the two.
+    expect(deps.readLatestHistoryState).toHaveBeenCalledWith({
+      documentId: 'doc-1',
+      client: deps.client,
+    });
+    expect(summarize).toHaveBeenCalledWith(previousVersion, result.state);
+    expect(deps.appends[0]?.summary).toBe('edited the document');
+    // The append runs on the same lock-held client as the state write.
+    expect(deps.appendHistory).toHaveBeenCalledWith(
+      expect.objectContaining({documentId: 'doc-1', client: deps.client}),
+    );
+  });
+
+  it('refuses a history request carrying neither summary nor summarize', async () => {
+    const persistence = createDocumentPersistence(fakeDeps({storedState: stateA}));
+    await expect(
+      persistence.storeRevision({
+        documentId: 'doc-1',
+        state: stateB,
+        instanceId: 'i-1',
+        history: {actor: historyInput.actor, actors: historyInput.actors},
+      }),
+    ).rejects.toThrow(/summary or summarize/);
   });
 
   it('does not rewrite an equal state but still appends its history', async () => {

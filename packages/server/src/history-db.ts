@@ -454,7 +454,8 @@ export async function getLatestVersion(
 
 export async function getLatestVersionState(
   documentId: string,
+  client?: PoolClient,
 ): Promise<Buffer | null> {
-  const latest = await getLatestVersion(documentId);
+  const latest = await getLatestVersion(documentId, client);
   return latest?.state ?? null;
 }

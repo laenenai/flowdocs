@@ -3,7 +3,7 @@ import * as Y from 'yjs';
 
 import {getDevUser, type Actor} from './auth.js';
 import type {StoreRevisionInput, StoredRevision} from './document-persistence.js';
-import {getLatestVersionState, insertVersion} from './history-db.js';
+import {insertVersion} from './history-db.js';
 import {getInstanceState} from './instance.js';
 import {metrics} from './metrics.js';
 import {blocksFromYState} from './markdown.js';
@@ -241,38 +241,27 @@ export class HistoryRecorder {
     pending: PendingVersion,
   ): Promise<void> {
     try {
-      // 1. Persist the coalesced local snapshot. Another instance may have
-      //    stored a concurrent edit while this one buffered the change;
-      //    the store merges it in under the document lock and returns the
-      //    state the row now holds.
-      const revision = await this.deps.storeRevision({
-        documentId: documentName,
-        state: pending.state,
-        instanceId: getInstanceState().id,
-      });
-
-      // 2. Summarize against the last recorded version using the merged
-      //    persisted state, so the entry describes what readers see.
-      const previous = await getLatestVersionState(documentName);
-      const summary =
-        previous === null
-          ? 'History started'
-          : summarizeStates(previous, revision.state);
-
-      // 3. Record the version through the store: the merged state is the
-      //    stored state now, so the store resolves it as equal and its
-      //    history append writes exactly one deduped row behind the same
-      //    document lock. A deleted document stays a no-op — `changed` is
-      //    not consulted because a true result can also mean exactly
-      //    that.
+      // ONE lock-held store operation (review I2): merge, latest-version
+      // comparison, summary, and the deduped append all run inside the
+      // revision store's document transaction. The old two-call flow —
+      // persist, then a second store carrying history — had a normal
+      // concurrency window: another instance's snapshot could advance the
+      // stored state between the calls, the second store then resolved as
+      // `stored-dominates`, and the requested version was silently dropped
+      // without appending anything. Computing the summary inside the lock
+      // (the store reads the latest recorded version on the same client)
+      // also makes the summary describe the state the row actually holds.
       await this.deps.storeRevision({
         documentId: documentName,
-        state: revision.state,
+        state: pending.state,
         instanceId: getInstanceState().id,
         history: {
           actor: pending.lastActor,
           actors: [...pending.actors.values()],
-          summary,
+          summarize: (previous, next) =>
+            previous === null
+              ? 'History started'
+              : summarizeStates(previous, next),
         },
       });
     } catch (error) {
