@@ -101,12 +101,12 @@ function boundedPool(max: number): Pool & {events: string[]} {
     query: async (sql: string): Promise<QueryResult> => {
       events.push(`query:${sql.split(' ')[0]?.slice(0, 24)}`);
       if (sql.includes('pg_try_advisory_lock')) {
-        return {rows: [{locked: true}], rowCount: 1} as QueryResult;
+        return {rows: [{locked: true}], rowCount: 1} as unknown as QueryResult;
       }
       if (sql.includes('pg_advisory_unlock')) {
-        return {rows: [{pg_advisory_unlock: true}], rowCount: 1} as QueryResult;
+        return {rows: [{pg_advisory_unlock: true}], rowCount: 1} as unknown as QueryResult;
       }
-      return {rows: [], rowCount: 0} as QueryResult;
+      return {rows: [], rowCount: 0} as unknown as QueryResult;
     },
     release: () => {
       events.push('release');
@@ -124,7 +124,7 @@ function boundedPool(max: number): Pool & {events: string[]} {
       events.push('connect');
       return Promise.resolve(client as unknown as PoolClient);
     },
-    query: async () => ({rows: [], rowCount: 0}) as QueryResult,
+    query: async () => ({rows: [], rowCount: 0}) as unknown as QueryResult,
   } as unknown as Pool & {events: string[]};
 }
 

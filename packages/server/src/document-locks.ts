@@ -74,7 +74,9 @@ export function createDocumentLocks(
     if (cleanupFailure === undefined) {
       client.release();
     } else {
-      client.release(cleanupFailure);
+      // pg's release(err) convention: an Error (or any truthy value) makes
+      // the pool destroy the client instead of returning it.
+      client.release(cleanupFailure instanceof Error ? cleanupFailure : true);
     }
   }
 

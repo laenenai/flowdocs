@@ -158,12 +158,14 @@ describe('HistoryRecorder.record', () => {
 
 describe('HistoryRecorder.flush', () => {
   it('persists and records the version in one lock-held store call', async () => {
-    const storeRevision = vi.fn(async () => ({
-      state: mergedState,
-      stateSha256: 'hash-1',
-      changed: true,
-      historyVersionId: 7,
-    }));
+    const storeRevision = vi.fn(
+      async (_input: StoreRevisionInput): Promise<StoredRevision> => ({
+        state: mergedState,
+        stateSha256: 'hash-1',
+        changed: true,
+        historyVersionId: 7,
+      }),
+    );
     const recorder = new HistoryRecorder({storeRevision});
     recorder.record(localPayload(localState));
     await recorder.flush('doc-1');
