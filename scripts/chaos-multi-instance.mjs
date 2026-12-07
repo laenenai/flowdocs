@@ -2616,29 +2616,67 @@ async function modePostgresFailover() {
     await waitForMarkers(B.doc, 'g', [6], 'B sees the during-outage edit after recovery');
     ok('the during-outage edit re-synced from the surviving client (content recovered, no client-side loss)');
 
-    const postFailoverVersions = await history(S1, document.id, token1);
+    // The recovered edit is genuinely new state: the reconnecting client's
+    // offline structs are absent from the promoted primary's snapshot. Wait
+    // past the history coalescing window so the row (when the origin
+    // instance records it) lands before we read the set.
+    await sleep(2_500);
+    const promotedContainer = await containerName(standbyNode.name);
+    const postFailover = await waitFor(
+      'post-failover history rows and state hashes to converge',
+      async () => {
+        const versions = await history(S1, document.id, token1);
+        const stdout = await dockerCaptureOk([
+          'exec',
+          '-e',
+          'PGPASSWORD=flowdoc-ha',
+          promotedContainer,
+          'psql',
+          '-h',
+          '127.0.0.1',
+          '-U',
+          'postgres',
+          '-d',
+          'postgres',
+          '-tAc',
+          `SELECT state_sha256 FROM document_versions
+            WHERE document_id = '${document.id}'
+              AND state_sha256 IS NOT NULL`,
+        ]).catch(() => '');
+        const hashes = stdout
+          .split('\n')
+          .map((line) => line.trim())
+          .filter(Boolean);
+        return {versions, hashes};
+      },
+      ({versions, hashes}) => hashes.length === versions.length,
+      15_000,
+    );
+    const postFailoverVersions = postFailover.versions;
+    const postFailoverHashes = postFailover.hashes;
+    // RPO 0 is the SAME row surviving, not merely a row with the same
+    // actor/summary: match the pre-failover primary key.
     const preRow = postFailoverVersions.find(
-      (version) => version.summary === preFailoverVersions[0].summary && version.actor.name === 'Petra',
+      (version) => version.id === preFailoverVersions[0].id,
     );
     assert(preRow, `the pre-failover committed version did not survive the promotion: ${JSON.stringify(postFailoverVersions)}`);
     ok('metadata RPO 0: the pre-failover committed history version is served from the PROMOTED primary');
 
     // History is not duplicated across the failover: at most one new
-    // version beyond the pre-kill set (the post-recovery merged state),
-    // never a duplicate of the pre-failover row.
+    // version beyond the pre-kill set (the post-recovery state), and every
+    // row is a DIFFERENT state. Two distinct states can share an actor and
+    // summary (one user editing, pausing, then editing again), so the
+    // dedupe invariant is the state fingerprint, not (actor, summary).
     assert(
       postFailoverVersions.length - preFailoverVersions.length <= 1,
       `history grew by ${postFailoverVersions.length - preFailoverVersions.length} rows across the failover: ${JSON.stringify(postFailoverVersions)}`,
     );
-    const summaryCounts = new Map();
-    for (const version of postFailoverVersions) {
-      const key = `${version.actor.name}|${version.summary}`;
-      summaryCounts.set(key, (summaryCounts.get(key) ?? 0) + 1);
-    }
-    for (const [key, count] of summaryCounts) {
-      assert(count === 1, `duplicate history row (${key} x${count}): ${JSON.stringify(postFailoverVersions)}`);
-    }
-    ok(`history not duplicated: exactly ${postFailoverVersions.length} rows, one per distinct state (pre-failover burst, created${postFailoverVersions.length === 3 ? ', post-recovery merged state' : ''})`);
+    const uniqueHashes = new Set(postFailoverHashes);
+    assert(
+      uniqueHashes.size === postFailoverHashes.length,
+      `duplicate history state across the failover: ${postFailoverHashes.length} rows, ${uniqueHashes.size} distinct state hashes: ${JSON.stringify(postFailoverVersions)}`,
+    );
+    ok(`history not duplicated: ${postFailoverVersions.length} rows, ${uniqueHashes.size} distinct state hashes (pre-failover burst, created${postFailoverVersions.length === 3 ? ', post-recovery state' : ''})`);
 
     // Content: everything accepted before and during the outage is
     // served after recovery — the reconnecting clients carried the

@@ -789,6 +789,22 @@ row.
 - API writes failed closed at +12.0 s; existing sockets closed with 1013
   `postgres unavailable`;
 - standby promoted at +29.8 s; readiness recovered;
-- pre-failover history version served from the promoted primary (RPO 0);
-- exactly two history rows (one per distinct state), no duplicates;
+- the *same* pre-failover version row (matched by primary key) is served
+  from the promoted primary (RPO 0);
+- three history rows with three distinct `state_sha256` fingerprints: the
+  document-created row, the pre-failover coalesced burst, and the
+  post-recovery offline edit. The during-outage marker was inserted into
+  the surviving client's Y.Doc, so after reconnect it adds structs that
+  were never persisted (the observed state vector advances 15 -> 18).
+  It is a genuinely new state and correctly gets its own version, even
+  though the same actor and summary produce both rows;
 - cold client on server-3 served the complete state (markers 1-6).
+
+Runs 3/3 passed after the harness was corrected. The earlier intermittent
+"duplicate history row" failure was a harness-invariant bug, not a product
+race: it keyed dedupe on `(actor, summary)`, which repeats legitimately
+when one user edits, pauses for a failover, and edits again. It also read
+history before the 1.5 s coalescing window had flushed the recovered edit,
+so the row count alternated between two and three. The harness now waits
+for the flush and asserts uniqueness on the `document_versions.state_sha256`
+fingerprints (the store's actual dedupe key).
