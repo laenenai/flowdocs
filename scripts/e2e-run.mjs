@@ -246,6 +246,22 @@ async function main() {
     'API server',
   );
 
+  // The section folding/outline checks create a document from the vendor
+  // policy template. Publish it into the isolated e2e database so the suite
+  // never depends on state left by an earlier run.
+  await run(
+    'npm',
+    [
+      'run',
+      'templates:publish',
+      '--',
+      'templates/vendor-policy/1.0.0.yaml',
+      '--scope',
+      'deployment',
+    ],
+    {env: baseEnv},
+  );
+
   start(
     'web',
     'npm',

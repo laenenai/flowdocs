@@ -16,6 +16,8 @@ import {
 } from 'react';
 import {BlockGutter} from './BlockGutter';
 import {ConnectionBadge} from './ConnectionBadge';
+import {DebugPanel} from './DebugPanel';
+import {FindReplacePlugin} from './find/FindReplacePlugin';
 import {FloatingToolbar} from './FloatingToolbar';
 import {AssetsProvider} from './assets/AssetsContext';
 import {
@@ -34,8 +36,15 @@ import {MentionsProvider} from './mentions/MentionsContext';
 import {SlashCommandPlugin} from './commands/SlashCommandPlugin';
 import {FloatingLinkEditor} from './writing/LinkEditor';
 import {MARKDOWN_TRANSFORMERS} from './writing/markdown';
+import {
+  OUTLINE_PANEL_ID,
+  OutlinePanel,
+} from './sections/OutlinePanel';
 import {SectionPolicyPlugin} from './sections/SectionPolicyPlugin';
+import {SectionViewProvider} from './sections/SectionViewContext';
 import {TableActionBar} from './TableActionBar';
+import {TableHoverInsert} from './table/TableHoverInsert';
+import {TableResizer} from './table/TableResizer';
 import {Toolbar} from './Toolbar';
 import {CommentsPanel} from './comments/CommentsPanel';
 import {
@@ -94,6 +103,7 @@ type EditorWorkspaceProps = Pick<
   | 'collabUrl'
   | 'commands'
   | 'comments'
+  | 'debug'
   | 'documentId'
   | 'mentions'
   | 'onDocumentChange'
@@ -171,6 +181,7 @@ function EditorWorkspace({
   collabUrl,
   commands,
   comments,
+  debug = false,
   documentId,
   mentions,
   onDocumentChange,
@@ -195,6 +206,9 @@ function EditorWorkspace({
     comments?.pollIntervalMs ?? 0,
   );
   const [commentsOpen, setCommentsOpen] = useState(false);
+  const [debugOpen, setDebugOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(false);
   const [pendingComment, setPendingComment] = useState<{
     anchor: InlineCommentAnchor | null;
     id: string;
@@ -456,10 +470,58 @@ function EditorWorkspace({
   }, [imageAnnotations, onImageAnnotationsChange]);
 
   return (
-    <div className="lce-editor">
+    <SectionViewProvider readOnly={readOnly}>
+      <div className="lce-editor">
         <div className="lce-topbar">
           <PresenceBar users={presence} />
           <div className="lce-topbar-actions">
+            <button
+              aria-expanded={findOpen}
+              className={`lce-find-toggle${
+                findOpen ? ' lce-find-toggle--active' : ''
+              }`}
+              onClick={() =>
+                setFindOpen((open) => {
+                  if (!open) {
+                    setOutlineOpen(false);
+                  }
+                  return !open;
+                })
+              }
+              type="button"
+            >
+              Find
+            </button>
+            {debug ? (
+              <button
+                aria-expanded={debugOpen}
+                className="lce-debug-toggle"
+                onClick={() => setDebugOpen((open) => !open)}
+                type="button"
+              >
+                Debug
+              </button>
+            ) : null}
+            {sections !== undefined ? (
+              <button
+                aria-controls={outlineOpen ? OUTLINE_PANEL_ID : undefined}
+                aria-expanded={outlineOpen}
+                className={`lce-outline-toggle${
+                  outlineOpen ? ' lce-outline-toggle--active' : ''
+                }`}
+                onClick={() =>
+                  setOutlineOpen((open) => {
+                    if (!open) {
+                      setFindOpen(false);
+                    }
+                    return !open;
+                  })
+                }
+                type="button"
+              >
+                Outline
+              </button>
+            ) : null}
             {comments ? (
               <button
                 className={`lce-comments-toggle${
@@ -531,6 +593,18 @@ function EditorWorkspace({
 
         <div className="lce-editor-body">
           <div className="lce-editor-main">
+            <FindReplacePlugin
+              blocks={blocks}
+              onClose={() => setFindOpen(false)}
+              onOpen={() => {
+                setOutlineOpen(false);
+                setFindOpen(true);
+              }}
+              open={findOpen}
+              readOnly={readOnly}
+              sections={sections}
+            />
+
             <ContentEditable
               aria-placeholder={placeholder}
               className="lce-content"
@@ -539,9 +613,10 @@ function EditorWorkspace({
             />
 
             <TableActionBar />
-
             {readOnly ? null : (
               <>
+                <TableHoverInsert />
+                <TableResizer />
                 <MarkdownShortcutPlugin transformers={MARKDOWN_TRANSFORMERS} />
                 <FloatingLinkEditor />
               </>
@@ -592,6 +667,14 @@ function EditorWorkspace({
                 username={user.name}
               />
             ) : null}
+
+            {sections !== undefined && outlineOpen ? (
+              <OutlinePanel
+                onClose={() => setOutlineOpen(false)}
+                readOnly={readOnly}
+                sections={sections}
+              />
+            ) : null}
           </div>
 
           {comments && commentsOpen ? (
@@ -618,7 +701,23 @@ function EditorWorkspace({
             />
           ) : null}
         </div>
+      {debug ? (
+        <DebugPanel
+          blocks={blocks}
+          documentId={documentId}
+          editor={editor}
+          onClose={() => setDebugOpen(false)}
+          open={debugOpen}
+          readOnly={readOnly}
+          sections={sections}
+          session={session}
+          status={status}
+          threads={commentState.threads}
+          user={user}
+        />
+      ) : null}
       </div>
+    </SectionViewProvider>
   );
 }
 
@@ -633,6 +732,7 @@ function CollaborativeEditorInstance(
     collabUrl,
     commands,
     comments,
+    debug,
     documentId,
     mentions,
     onDocumentChange,
@@ -694,6 +794,7 @@ function CollaborativeEditorInstance(
                 collabUrl={collabUrl}
                 commands={commands}
                 comments={comments}
+                debug={debug}
                 documentId={documentId}
                 mentions={mentions}
                 onDocumentChange={onDocumentChange}

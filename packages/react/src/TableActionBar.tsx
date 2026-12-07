@@ -24,8 +24,13 @@ import {
   $currentTableCell,
   $deleteCurrentTable,
   $mergeSelectedCells,
+  $setCellBackground,
+  $setCellVerticalAlign,
   $toggleColumnHeader,
+  $toggleFrozenColumn,
+  $toggleFrozenRow,
   $toggleRowHeader,
+  $toggleRowStriping,
   $unmergeSelectedCell,
 } from './table/tableActions';
 import './table-action-bar.css';
@@ -103,6 +108,8 @@ export function TableActionBar(): JSX.Element | null {
     top: 0,
   });
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const optionsRef = useRef<HTMLDivElement | null>(null);
+  const [optionsOpen, setOptionsOpen] = useState(false);
 
   const update = useCallback((): void => {
     const rootElement = editor.getRootElement();
@@ -296,6 +303,34 @@ export function TableActionBar(): JSX.Element | null {
     };
   }, [editor, update]);
 
+  useEffect(() => {
+    if (!optionsOpen) {
+      return;
+    }
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (
+        target instanceof Node &&
+        (optionsRef.current?.contains(target) ||
+          toolbarRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setOptionsOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOptionsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [optionsOpen]);
+
   if (anchor === null) {
     return null;
   }
@@ -304,12 +339,13 @@ export function TableActionBar(): JSX.Element | null {
     editor.update(
       () => {
         const selection = $getSelection();
-        if (!$isRangeSelection(selection) || !selection.isCollapsed()) {
+        if (
+          (!$isRangeSelection(selection) && !$isTableSelection(selection)) ||
+          ($isRangeSelection(selection) && !selection.isCollapsed())
+        ) {
           return;
         }
-        if (
-          $getTableCellNodeFromLexicalNode(selection.anchor.getNode()) === null
-        ) {
+        if ($currentTableCell() === null) {
           return;
         }
         action();
@@ -357,38 +393,146 @@ export function TableActionBar(): JSX.Element | null {
         <span aria-hidden="true">− Col</span>
       </TableActionBarButton>
       <TableActionBarButton
-        label="Toggle header row"
-        onClick={() => runTableAction(() => $toggleRowHeader())}
+        label="Table options"
+        onClick={() => setOptionsOpen((open) => !open)}
       >
-        <span aria-hidden="true">H row</span>
+        <span aria-hidden="true">Options</span>
       </TableActionBarButton>
-      <TableActionBarButton
-        label="Toggle header column"
-        onClick={() => runTableAction(() => $toggleColumnHeader())}
-      >
-        <span aria-hidden="true">H col</span>
-      </TableActionBarButton>
-      <TableActionBarButton
-        disabled={!anchor.canMerge}
-        label="Merge cells"
-        onClick={() => runTableAction(() => $mergeSelectedCells())}
-      >
-        <span aria-hidden="true">Merge</span>
-      </TableActionBarButton>
-      <TableActionBarButton
-        disabled={!anchor.canUnmerge}
-        label="Unmerge cell"
-        onClick={() => runTableAction(() => $unmergeSelectedCell())}
-      >
-        <span aria-hidden="true">Split</span>
-      </TableActionBarButton>
-      <TableActionBarButton
-        danger
-        label="Delete table"
-        onClick={() => runTableAction(() => $deleteCurrentTable())}
-      >
-        <span aria-hidden="true">Delete</span>
-      </TableActionBarButton>
+      {optionsOpen ? (
+        <div
+          aria-label="Table options"
+          className="lce-table-options"
+          ref={optionsRef}
+          role="menu"
+        >
+          <button
+            onClick={() => {
+              runTableAction(() => $toggleRowHeader());
+              setOptionsOpen(false);
+            }}
+            role="menuitem"
+            type="button"
+          >
+            Toggle header row
+          </button>
+          <button
+            onClick={() => {
+              runTableAction(() => $toggleColumnHeader());
+              setOptionsOpen(false);
+            }}
+            role="menuitem"
+            type="button"
+          >
+            Toggle header column
+          </button>
+          <button
+            disabled={!anchor.canMerge}
+            onClick={() => {
+              runTableAction(() => $mergeSelectedCells());
+              setOptionsOpen(false);
+            }}
+            role="menuitem"
+            type="button"
+          >
+            Merge cells
+          </button>
+          <button
+            disabled={!anchor.canUnmerge}
+            onClick={() => {
+              runTableAction(() => $unmergeSelectedCell());
+              setOptionsOpen(false);
+            }}
+            role="menuitem"
+            type="button"
+          >
+            Unmerge cell
+          </button>
+          <button
+            onClick={() => {
+              runTableAction(() => $toggleFrozenRow());
+              setOptionsOpen(false);
+            }}
+            role="menuitem"
+            type="button"
+          >
+            Freeze first row
+          </button>
+          <button
+            onClick={() => {
+              runTableAction(() => $toggleFrozenColumn());
+              setOptionsOpen(false);
+            }}
+            role="menuitem"
+            type="button"
+          >
+            Freeze first column
+          </button>
+          <button
+            onClick={() => {
+              runTableAction(() => $toggleRowStriping());
+              setOptionsOpen(false);
+            }}
+            role="menuitem"
+            type="button"
+          >
+            Toggle row striping
+          </button>
+          <div className="lce-table-options-group" role="group">
+            <span className="lce-table-options-label">Align</span>
+            {(['top', 'middle', 'bottom'] as const).map((align) => (
+              <button
+                key={align}
+                onClick={() => {
+                  runTableAction(() => $setCellVerticalAlign(align));
+                  setOptionsOpen(false);
+                }}
+                role="menuitem"
+                type="button"
+              >
+                {align}
+              </button>
+            ))}
+          </div>
+          <button
+            className="lce-table-options-danger"
+            onClick={() => {
+              runTableAction(() => $deleteCurrentTable());
+              setOptionsOpen(false);
+            }}
+            role="menuitem"
+            type="button"
+          >
+            Delete table
+          </button>
+          <div className="lce-table-options-group" role="group">
+            <span className="lce-table-options-label">Fill</span>
+            <button
+              aria-label="No fill"
+              className="lce-table-swatch lce-table-swatch--none"
+              onClick={() => {
+                runTableAction(() => $setCellBackground(null));
+                setOptionsOpen(false);
+              }}
+              role="menuitem"
+              type="button"
+            />
+            {['#fff3bf', '#d3f9d8', '#d0ebff', '#f1f3f5'].map((color) => (
+              <button
+                aria-label={`Fill ${color}`}
+                className="lce-table-swatch"
+                key={color}
+                onClick={() => {
+                  runTableAction(() => $setCellBackground(color));
+                  setOptionsOpen(false);
+                }}
+                role="menuitem"
+                style={{backgroundColor: color}}
+                type="button"
+              />
+            ))}
+          </div>
+        </div>
+      ) : null}
     </div>,
     document.body,
   );

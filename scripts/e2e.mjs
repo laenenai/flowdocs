@@ -6,6 +6,7 @@ import path from 'node:path';
 const BASE = process.env.WEB_URL ?? 'http://localhost:5173';
 const API_URL = process.env.E2E_API_URL ?? 'http://localhost:3000';
 const COLLAB_URL = process.env.E2E_COLLAB_URL ?? 'ws://127.0.0.1:1334';
+const META = process.platform === 'darwin' ? 'Meta' : 'Control';
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const ASSET_MAGIC = 'LCEIMG1';
 
@@ -1396,7 +1397,9 @@ await commandMenu.waitFor({timeout: 15000});
 await pageA.getByRole('option', {name: /Table/}).click();
 const tableSize = pageA.getByRole('dialog', {name: 'Table size'});
 await tableSize.waitFor({timeout: 15000});
-await tableSize.getByRole('gridcell', {name: '2 by 3'}).click();
+await tableSize.getByLabel('Rows').fill('2');
+await tableSize.getByLabel('Columns').fill('3');
+await tableSize.getByRole('button', {name: 'Insert'}).click();
 await pageA.locator('.lce-table').waitFor({timeout: 15000});
 if ((await pageA.locator('.lce-content table tr').count()) !== 2) {
   throw new Error('Table size picker did not create two rows');
@@ -1415,7 +1418,11 @@ const writingTableActions = pageA.locator('.lce-table-actions');
 await writingTableActions.waitFor({timeout: 15000});
 const headersBefore = await pageA.locator('.lce-content table th').count();
 await writingTableActions
-  .getByRole('button', {name: 'Toggle header row'})
+  .getByRole('button', {name: 'Table options'})
+  .click();
+await pageA
+  .getByRole('menu', {name: 'Table options'})
+  .getByRole('menuitem', {name: 'Toggle header row'})
   .click();
 await pageA.waitForFunction(
   (before) =>
@@ -1425,11 +1432,279 @@ await pageA.waitForFunction(
 );
 console.log('table header toggle: ok');
 
+await writingTableActions
+  .getByRole('button', {name: 'Table options'})
+  .click();
+await pageA
+  .getByRole('menu', {name: 'Table options'})
+  .getByRole('menuitem', {name: 'Freeze first row'})
+  .click();
+await pageA
+  .locator('.lce-content table[data-lexical-frozen-row="true"]')
+  .waitFor({timeout: 15000});
+await writingTableActions
+  .getByRole('button', {name: 'Table options'})
+  .click();
+await pageA
+  .getByRole('menu', {name: 'Table options'})
+  .getByRole('menuitem', {name: 'Toggle row striping'})
+  .click();
+await pageA
+  .locator('.lce-content table[data-lexical-row-striping="true"]')
+  .waitFor({timeout: 15000});
+console.log('table options: ok');
+
+const rowsBeforeHover = await pageA.locator('.lce-content table tr').count();
+await pageA.locator('.lce-content table td').last().hover();
+await pageA
+  .getByRole('button', {name: 'Insert row below'})
+  .click();
+await pageA.waitForFunction(
+  (count) => document.querySelectorAll('.lce-content table tr').length === count + 1,
+  rowsBeforeHover,
+  {timeout: 15000},
+);
+console.log('table hover insert: ok');
+
+// Find and replace over a flat document. The added paragraph keeps the
+// expected count deterministic without depending on earlier seeded text.
+const lastParagraph = pageA.locator('.lce-content > p').last();
+await lastParagraph.click();
+await pageA.keyboard.press('End');
+await pageA.keyboard.press('Enter');
+await pageA.keyboard.type('Find alpha, find alpha.');
+await pageA.keyboard.press(`${META}+f`);
+const findBar = pageA.locator('.lce-find');
+await findBar.waitFor({timeout: 15000});
+const findInput = findBar.getByLabel('Find', {exact: true});
+await findInput.fill('alpha');
+const waitForFindCount = (expected) =>
+  pageA.waitForFunction(
+    (value) =>
+      document.querySelector('.lce-find-count')?.textContent?.trim() ===
+      value,
+    expected,
+    {timeout: 15000},
+  );
+await waitForFindCount('1 of 2');
+await findBar.getByRole('button', {name: 'Next match'}).click();
+await waitForFindCount('2 of 2');
+await findBar.getByRole('button', {name: 'Next match'}).click();
+await waitForFindCount('1 of 2');
+await findBar.getByLabel('Replace with').fill('omega');
+await findBar.getByRole('button', {name: 'Replace', exact: true}).click();
+await pageA.waitForFunction(
+  () =>
+    document
+      .querySelector('.lce-content')
+      ?.textContent?.includes('Find omega, find alpha.') === true,
+  undefined,
+  {timeout: 15000},
+);
+await findBar.getByRole('button', {name: 'Replace all'}).click();
+await pageA.waitForFunction(
+  () =>
+    document
+      .querySelector('.lce-content')
+      ?.textContent?.includes('Find omega, find omega.') === true,
+  undefined,
+  {timeout: 15000},
+);
+const replaceStatus = await findBar
+  .locator('.lce-find-status')
+  .textContent();
+if (!replaceStatus?.includes('Replaced 1')) {
+  throw new Error(`Unexpected replace-all status: ${replaceStatus}`);
+}
+await pageA.keyboard.press(`${META}+z`);
+await pageA.waitForFunction(
+  () =>
+    document
+      .querySelector('.lce-content')
+      ?.textContent?.includes('Find omega, find alpha.') === true,
+  undefined,
+  {timeout: 15000},
+);
+await pageA.keyboard.press('Escape');
+await findBar.waitFor({state: 'detached', timeout: 15000});
+console.log('find and replace: ok');
+
 await pageA.screenshot({
   path: 'docs/screenshots/editor-e2e.png',
   fullPage: true,
 });
 console.log('screenshot: docs/screenshots/editor-e2e.png');
+
+// Section folding and the outline are view-only. The managed e2e runner
+// publishes the vendor-policy template; when this suite runs directly against
+// an external stack without that template, skip rather than fail.
+const templateList = await jsonApi('/api/templates');
+const hasVendorPolicy =
+  templateList.status === 200 &&
+  templateList.body?.templates?.some(
+    (template) =>
+      template.id === 'vendor-policy' && template.version === '1.0.0',
+  ) === true;
+if (!hasVendorPolicy) {
+  console.log(
+    'section folding/outline: skipped (vendor-policy template is not published)',
+  );
+} else {
+  const sectionToken = await mintScopeToken('default', '');
+  const sectionDoc = await jsonApi('/api/documents', {
+    method: 'POST',
+    token: sectionToken,
+    body: {
+      title: `Section folding ${Date.now()}`,
+      templateId: 'vendor-policy',
+      templateVersion: '1.0.0',
+    },
+  });
+  if (sectionDoc.status !== 201) {
+    throw new Error(
+      `Could not create section document: ${sectionDoc.status} ${JSON.stringify(
+        sectionDoc.body,
+      )}`,
+    );
+  }
+  await pageA.goto(`${BASE}/doc/${sectionDoc.body.id}`);
+  await pageA.locator('.lce-section').first().waitFor({timeout: 20000});
+  await pageA.locator('.lce-connection--connected').waitFor({
+    timeout: 20000,
+  });
+
+  const sectionCount = await pageA.locator('.lce-section').count();
+  if (sectionCount < 2) {
+    throw new Error(`Expected a sectioned document, got ${sectionCount} sections`);
+  }
+  const financeSection = pageA.locator(
+    '.lce-section[data-section-key="finance"]',
+  );
+  await financeSection.locator('[data-section-content]').click();
+  await financeSection.locator('.lce-section-fold').click();
+  await pageA.waitForFunction(
+    () => {
+      const content = document.querySelector(
+        '.lce-section[data-section-key="finance"] [data-section-content]',
+      );
+      return (
+        content?.hidden === true &&
+        content.hasAttribute('inert') &&
+        content.getAttribute('aria-hidden') === 'true'
+      );
+    },
+    undefined,
+    {timeout: 10000},
+  );
+  const folded = await financeSection.evaluate((section) => ({
+    blockCount: section
+      .querySelector('[data-section-block-count]')
+      ?.getAttribute('data-block-count'),
+    expanded: section
+      .querySelector('.lce-section-fold')
+      ?.getAttribute('aria-expanded'),
+    summary: section
+      .querySelector('[data-section-summary]')
+      ?.getAttribute('data-summary'),
+  }));
+  if (
+    folded.expanded !== 'false' ||
+    folded.blockCount === null ||
+    !/^\d+ blocks?$/.test(folded.blockCount) ||
+    folded.summary === null ||
+    !folded.summary.includes('required')
+  ) {
+    throw new Error(`Folded section chrome is wrong: ${JSON.stringify(folded)}`);
+  }
+
+  const selectionSection = await pageA.evaluate(
+    () =>
+      window
+        .getSelection()
+        ?.anchorNode?.parentElement?.closest('.lce-section')
+        ?.getAttribute('data-section-key') ?? null,
+  );
+  if (selectionSection === 'finance') {
+    throw new Error('Caret stayed inside a folded section');
+  }
+
+  await pageA.getByRole('button', {name: 'Outline'}).click();
+  const outlinePanel = pageA.locator('#lce-outline-panel');
+  await outlinePanel.waitFor({timeout: 10000});
+  if ((await outlinePanel.locator('.lce-outline-entry').count()) !== sectionCount) {
+    throw new Error('Outline did not list every section');
+  }
+  await outlinePanel.locator('.lce-outline-entry').nth(1).click();
+  await pageA.waitForTimeout(300);
+  const outlineSelection = await pageA.evaluate(
+    () =>
+      window
+        .getSelection()
+        ?.anchorNode?.parentElement?.closest('.lce-section')
+        ?.getAttribute('data-section-key') ?? null,
+  );
+  if (outlineSelection !== 'legal') {
+    throw new Error(`Outline navigation focused ${outlineSelection}, not legal`);
+  }
+  await pageA.keyboard.press('Escape');
+  await outlinePanel.waitFor({state: 'detached', timeout: 5000});
+
+  // Folding is view-only, but find/replace must respect the live policy. The
+  // standard clause is a read-only template block, so its match is found and
+  // navigable but replacement is refused.
+  await pageA
+    .locator('.lce-section[data-section-key="legal"] [data-section-content]')
+    .click();
+  await pageA.keyboard.press(`${META}+f`);
+  const sectionFind = pageA.locator('.lce-find');
+  await sectionFind.waitFor({timeout: 15000});
+  await sectionFind.getByLabel('Find', {exact: true}).fill('disputes');
+  await pageA.waitForFunction(
+    () =>
+      document.querySelector('.lce-find-count')?.textContent?.trim() ===
+      '1 of 1',
+    undefined,
+    {timeout: 15000},
+  );
+  await sectionFind.getByLabel('Replace with').fill('talks');
+  if (
+    (await sectionFind
+      .getByRole('button', {name: 'Replace', exact: true})
+      .isDisabled()) !== true
+  ) {
+    throw new Error('Replace was enabled for a locked block');
+  }
+  await sectionFind.getByRole('button', {name: 'Replace all'}).click();
+  await pageA.waitForFunction(
+    () =>
+      document
+        .querySelector('.lce-find-status')
+        ?.textContent?.includes('skipped (locked/read-only)') === true,
+    undefined,
+    {timeout: 15000},
+  );
+  const standardClause = await pageA
+    .locator('.lce-section[data-section-key="legal"] [data-section-content]')
+    .textContent();
+  if (!standardClause?.includes('disputes')) {
+    throw new Error('A locked block was rewritten by replace all');
+  }
+  await pageA.keyboard.press('Escape');
+  await sectionFind.waitFor({state: 'detached', timeout: 15000});
+  console.log('find/replace locked block skip: ok');
+
+  // Reloading resets fold state; it is not persisted in the document.
+  await pageA.reload();
+  await pageA.locator('.lce-section').first().waitFor({timeout: 20000});
+  if (
+    (await financeSection
+      .locator('[data-section-content]')
+      .evaluate((content) => content.hidden)) !== false
+  ) {
+    throw new Error('Fold state survived a fresh load');
+  }
+  console.log('section folding + outline: ok');
+}
 
 await contextA.close();
 await contextB.close();

@@ -69,3 +69,74 @@
   border-color: #fecaca;
   color: #b91c1c;
 }
+
+.lce-table-options {
+  background: var(--lce-bg, #ffffff);
+  border: 1px solid var(--lce-border-strong, #cbd5e1);
+  border-radius: 8px;
+  box-shadow: 0 10px 24px rgb(15 23 42 / 16%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 190px;
+  padding: 5px;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 5px);
+  z-index: 2;
+}
+
+.lce-table-options button {
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  color: var(--lce-text, #1e293b);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  padding: 5px 7px;
+  text-align: left;
+}
+
+.lce-table-options button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.lce-table-options-danger {
+  color: #b91c1c !important;
+}
+
+.lce-table-options button:hover {
+  background: var(--lce-toolbar-hover, #f1f5f9);
+}
+
+.lce-table-options-group {
+  align-items: center;
+  border-top: 1px solid var(--lce-border, #e2e8f0);
+  display: flex;
+  gap: 4px;
+  margin-top: 3px;
+  padding-top: 5px;
+}
+
+.lce-table-options-label {
+  color: var(--lce-muted, #64748b);
+  font-size: 10px;
+  text-transform: uppercase;
+  width: 42px;
+}
+
+.lce-table-swatch {
+  border: 1px solid var(--lce-border-strong, #cbd5e1) !important;
+  border-radius: 4px !important;
+  height: 18px;
+  padding: 0 !important;
+  width: 18px;
+}
+
+.lce-table-swatch--none {
+  background:
+    linear-gradient(45deg, transparent 46%, #ef4444 47%, #ef4444 53%, transparent 54%),
+    #ffffff;
+}

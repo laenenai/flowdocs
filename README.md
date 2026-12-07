@@ -57,12 +57,19 @@ Core choices:
   template instructions and open notes, inline guidance while writing
 - Markdown shortcuts (`# `, `- `, `1. `, `> `), typed auto-linking, and an
   inline link editor instead of a browser prompt
-- Table size picker, header row/column toggles, merge/unmerge, and delete
-  table in the table action bar
+- Table size picker with a bounded custom size, hover row/column insert,
+  column resizing, header toggles, merge/unmerge, freeze panes, row striping,
+  cell fill/alignment, and delete table
+- Opt-in developer debug panel: tree JSON, selection, Yjs/provider health,
+  and key-to-update latency (`debug` prop; sandbox `?debug=1`)
 - `/` block commands and `@` body mentions, with a host-supplied people
   directory and host-defined commands
 - Floating selection toolbar and inline comment composer, modeled on the
   Lexical playground
+- Find and replace (`Cmd/Ctrl+F`, plus a topbar **Find** button) with
+  case-insensitive search, CSS Custom Highlight matches, wrap-around
+  navigation, and policy-aware replacement that never writes a locked block
+  or read-only section
 - Table action bar for adding/removing rows and columns
 - Arabic/RTL-friendly text direction (`dir="auto"` + plaintext bidi)
 - Side-by-side translation with cached block projections, Arabic RTL, and a
@@ -324,6 +331,55 @@ Yjs document. Disable it with `showBlockGutter={false}`.
 
 ![Block gutter with an open comment](docs/screenshots/block-gutter-comments.png)
 
+### Section folding and outline
+
+Template documents with sections show a chevron in each section header. It
+folds the section body while keeping the header, required progress, and a
+compact block count visible; folded content is inert and cannot be focused or
+edited. When a section with the caret folds, the caret moves to the next
+visible section, the previous one, or the root end. Fold state is view-only
+React state for that editor instance: it is never written to the document,
+Yjs, the server projection, or the acceptance digest, and a fresh load starts
+unfolded.
+
+When the `sections` policy is present, the top bar also offers **Outline**. It
+lists sections in document order with their label, block count, and required
+progress, highlights the section containing the selection, and toggles folds.
+Selecting an entry scrolls the section into view and places the caret in its
+first block; in read-only mode it focuses the section header instead. Escape
+closes the panel, which stays usable at mobile widths by overlaying the editor
+rather than rearranging the comments sidebar.
+
+### Find and replace
+
+`Cmd/Ctrl+F` opens a floating find bar while the editor has focus; the topbar
+**Find** button opens it too. Search is case-insensitive by default with a
+**Match case** toggle, shows `current of total`, and wraps with Enter,
+Shift+Enter, or the arrow buttons. Every match is highlighted with the CSS
+Custom Highlight API; hosts without it fall back to selecting the current
+match. Highlights never insert nodes into the editor DOM.
+
+Replace and **Replace all** stay in normal Lexical history, so `Cmd/Ctrl+Z`
+undoes them. Replacements are plain text inside one text node: surrounding
+text and formatting are preserved, and an empty search or replacement writes
+nothing. Each match is re-validated before writing, so a collaborative change
+between search and replace skips stale text rather than corrupting it.
+
+The find plugin checks section policy itself. Matches in read-only sections
+and locked blocks are still found and navigable, but are counted as skipped,
+and **Replace** is disabled while the current match is ineligible. Read-only
+editors keep find and navigation but hide the replacement controls.
+
+### Debug panel
+
+Hosts can pass `debug` to show a developer panel. The sandbox enables it with
+`?debug=1`. The panel has four tabs: **overview** (status, sections, blocks,
+locks, comments, awareness, Yjs state size, unsynced changes), **state** (the
+editor JSON with copy), **selection** (anchor/focus keys, block id, section),
+and **perf** (update count, dirty nodes, last key-to-update latency). It is
+off by default, never contains access tokens or decrypted asset bytes, and is
+not rendered for production readers.
+
 ### Commands and mentions
 
 Typing `/` at the start of a line (or after a space) opens the command menu:
@@ -380,10 +436,17 @@ Auto-linking only touches the text being typed, so opening an existing
 document never rewrites its links.
 
 Click inside a table to reveal a floating action bar for adding a row below,
-adding a column to the right, deleting the active row or column, toggling
-header rows and columns, merging/unmerging cells, and deleting the table.
-The `/` menu and the block menu ask for the table size (1–6 rows by 1–6
-columns); the toolbar’s table button inserts a 3×3 table in one click.
+adding a column to the right, and deleting the active row or column. The
+**Options** menu toggles header rows and columns, merges/unmerges cells,
+freezes the first row or column, toggles row striping, sets cell alignment
+and fill, and deletes the table. Hover a cell for a `+` beside the row and
+above the column to insert there; drag a cell’s right edge to resize its
+column (widths are stored in `colWidths` and survive collaboration/export).
+
+The `/` menu and the block menu ask for the table size: a 1–6 × 1–6 quick
+grid plus bounded custom inputs (up to 50 rows × 12 columns). The toolbar’s
+table button inserts a 3×3 table in one click. Nested tables are not
+supported.
 
 ### History and who changed what
 
@@ -582,7 +645,7 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
 - `npm test` — 1278 server tests with a disposable `TEST_DATABASE_URL`
-  (1205 pass / 63 skip without one), 147 React, 104 web, and 37 MCP tests, with
+  (1205 pass / 63 skip without one), 192 React, 104 web, and 37 MCP tests, with
   no skipped suites once Postgres is available
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
 - `npm run smoke:flowdoc` — real PNG + host-anchor setup, archive/content
@@ -598,7 +661,9 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
   linking, inline comment composer and cancel/re-entry, floating selection
   toolbar, block type and gutter insert menus, gutter comment count, gutter
   insert + drag handle, history list/preview, comments reloaded from the
-  server, side-by-side translation, and the Arabic RTL translation pane —
+  server, side-by-side translation, the Arabic RTL translation pane, and
+  find/replace with wrap-around navigation, replace one, replace all, undo,
+  and locked-block skipping —
   plus two-bucket isolation, out-of-scope document ids and subresources
   returning `404`, duplicate keys returning `409`, cross-bucket moves
   rejected for scoped tokens and audited in `document_moves`, and Hocuspocus
