@@ -1,0 +1,519 @@
+// Real-Postgres coverage for owner-only restore: atomic structure replacement,
+// applied ACLs, immutable history, and validation before any destructive write.
+//
+// Gating: the suite only runs with TEST_DATABASE_URL set; CI applies the
+// migrations first.
+
+// Must stay the first import: it configures the environment before env.ts and
+// the shared pool load.
+import {TEST_DATABASE_URL} from '../flowdoc/postgres-integration-env.js';
+
+import {randomUUID} from 'node:crypto';
+
+import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
+
+import type {Actor} from '../auth-types.js';
+import {pool} from '../db.js';
+import {MemoryTreeEventBus, type TreeEventBus} from './event-bus.js';
+import {moveNode} from './move.js';
+import {restoreTreeVersion} from './restore.js';
+import type {TreeSnapshotState} from './snapshot.js';
+import {deleteTreeFixtures} from './test-fixtures.js';
+import {createTree, insertNode, loadTreeRows, loadTreeVersion} from './tree-db.js';
+import type {NodeAcl, TreeClaims, TreeEvent} from './types.js';
+
+const actor: Actor = {id: 'tree-restore-actor', name: 'Tree Restore Tester'};
+const OWNER = {role: 'owner'} as const;
+const ACL: NodeAcl = {owner: ['read', 'edit', 'manage_tree']};
+
+type MovedTree = {
+  documentId: string;
+  contentRoot: string;
+  contentA: string;
+  contentB: string;
+  rootId: string;
+  aId: string;
+  bId: string;
+  documentIds: string[];
+};
+
+async function insertDocument(id: string, title: string): Promise<void> {
+  await pool.query(
+    `INSERT INTO documents (id, bucket, key, title)
+     VALUES ($1, 'default', $2, $3)`,
+    [id, `tree-restore/${id}`, title],
+  );
+}
+
+async function withMovedTree(
+  run: (fixture: MovedTree) => Promise<void>,
+): Promise<void> {
+  const fixture: MovedTree = {
+    documentId: randomUUID(),
+    contentRoot: randomUUID(),
+    contentA: randomUUID(),
+    contentB: randomUUID(),
+    rootId: randomUUID(),
+    aId: randomUUID(),
+    bId: randomUUID(),
+    documentIds: [],
+  };
+  fixture.documentIds = [
+    fixture.documentId,
+    fixture.contentRoot,
+    fixture.contentA,
+    fixture.contentB,
+  ];
+
+  try {
+    for (const [id, title] of [
+      [fixture.documentId, 'Tree restore agreement'],
+      [fixture.contentRoot, 'Root content'],
+      [fixture.contentA, 'A content'],
+      [fixture.contentB, 'B content'],
+    ] as const) {
+      await insertDocument(id, title);
+    }
+
+    await createTree({
+      documentId: fixture.documentId,
+      root: {
+        id: fixture.rootId,
+        label: 'Agreement',
+        contentDocumentId: fixture.contentRoot,
+        acl: ACL,
+      },
+    });
+    await insertNode({
+      id: fixture.aId,
+      documentId: fixture.documentId,
+      parentId: fixture.rootId,
+      position: 0,
+      label: 'A',
+      contentDocumentId: fixture.contentA,
+      acl: ACL,
+    });
+    await insertNode({
+      id: fixture.bId,
+      documentId: fixture.documentId,
+      parentId: fixture.rootId,
+      position: 1,
+      label: 'B',
+      contentDocumentId: fixture.contentB,
+      acl: ACL,
+    });
+
+    // v1 is root(A, B); v2 is root(A(B)). The move writer records both.
+    const bus = new MemoryTreeEventBus();
+    await bus.start();
+    try {
+      await moveNode({
+        documentId: fixture.documentId,
+        nodeId: fixture.bId,
+        parentId: fixture.aId,
+        position: 0,
+        baseVersion: 1,
+        actor,
+        claims: OWNER,
+        bus,
+      });
+    } finally {
+      await bus.stop();
+    }
+
+    await run(fixture);
+  } finally {
+    await deleteTreeFixtures(fixture.documentIds);
+  }
+}
+
+function restore(
+  fixture: MovedTree,
+  options: {
+    version?: number;
+    baseVersion?: number;
+    claims?: TreeClaims;
+    bus?: TreeEventBus;
+  } = {},
+): ReturnType<typeof restoreTreeVersion> {
+  return restoreTreeVersion({
+    documentId: fixture.documentId,
+    version: options.version ?? 1,
+    baseVersion: options.baseVersion ?? 2,
+    actor,
+    claims: options.claims ?? OWNER,
+    bus: options.bus ?? new MemoryTreeEventBus(),
+  });
+}
+
+async function captureState(documentId: string) {
+  const [nodes, tree, snapshots, events] = await Promise.all([
+    pool.query(
+      `SELECT id, parent_id, position, label, content_document_id, acl
+         FROM document_nodes
+        WHERE document_id = $1
+        ORDER BY id`,
+      [documentId],
+    ),
+    pool.query<{tree_version: string | number}>(
+      `SELECT tree_version FROM document_trees WHERE document_id = $1`,
+      [documentId],
+    ),
+    pool.query(
+      `SELECT tree_version, source, actor_id, actor_name, created_at, snapshot
+         FROM document_tree_snapshots
+        WHERE document_id = $1
+        ORDER BY tree_version`,
+      [documentId],
+    ),
+    pool.query(
+      `SELECT event_seq, tree_version, type, node_id, parent_id, position,
+              payload, actor_id, actor_name, created_at
+         FROM document_tree_events
+        WHERE document_id = $1
+        ORDER BY event_seq`,
+      [documentId],
+    ),
+  ]);
+  return {
+    nodes: nodes.rows,
+    treeVersion: Number(tree.rows[0]!.tree_version),
+    snapshots: snapshots.rows,
+    events: events.rows,
+  };
+}
+
+describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
+  beforeAll(async () => {
+    const columns = await pool.query<{column_name: string}>(
+      `SELECT column_name
+          FROM information_schema.columns
+         WHERE table_schema = current_schema()
+           AND table_name = 'document_tree_snapshots'
+           AND column_name = 'source'`,
+    );
+    expect(
+      columns.rows.map((row) => row.column_name),
+      'TEST_DATABASE_URL is set but migration 0015 is not applied; run DATABASE_URL="$TEST_DATABASE_URL" npm run db:migrate first',
+    ).toEqual(['source']);
+  });
+
+  afterAll(async () => {
+    await pool.end();
+  });
+
+  it('restores the target structure as an appended version without rewriting history', async () => {
+    await withMovedTree(async (fixture) => {
+      const historyBefore = await pool.query(
+        `SELECT tree_version, source, actor_id, actor_name, created_at, snapshot
+           FROM document_tree_snapshots
+          WHERE document_id = $1 AND tree_version <= 2
+          ORDER BY tree_version`,
+        [fixture.documentId],
+      );
+      const eventsBefore = await pool.query(
+        `SELECT event_seq, tree_version, type, payload, actor_id, actor_name, created_at
+           FROM document_tree_events
+          WHERE document_id = $1
+          ORDER BY event_seq`,
+        [fixture.documentId],
+      );
+      await pool.query(
+        `UPDATE document_nodes
+            SET label = CASE id
+                          WHEN $2 THEN 'Current agreement'
+                          WHEN $3 THEN 'Current A'
+                          ELSE 'Current B'
+                        END,
+                updated_at = now()
+          WHERE document_id = $1`,
+        [fixture.documentId, fixture.rootId, fixture.aId],
+      );
+
+      const bus = new MemoryTreeEventBus();
+      await bus.start();
+      const wake = vi.fn();
+      bus.subscribe(wake);
+      const result = await restore(fixture, {bus});
+      await bus.stop();
+
+      expect(result).toEqual({treeVersion: 3, restoredFrom: 1, noop: false});
+      expect(await loadTreeVersion(fixture.documentId)).toBe(3);
+      const rows = await loadTreeRows(fixture.documentId);
+      expect(rows).toHaveLength(3);
+      expect(rows.find((row) => row.id === fixture.rootId)).toMatchObject({
+        parentId: null,
+        position: 0,
+        label: 'Agreement',
+        contentDocumentId: fixture.contentRoot,
+      });
+      expect(rows.find((row) => row.id === fixture.aId)).toMatchObject({
+        parentId: fixture.rootId,
+        position: 0,
+        label: 'A',
+        contentDocumentId: fixture.contentA,
+      });
+      expect(rows.find((row) => row.id === fixture.bId)).toMatchObject({
+        parentId: fixture.rootId,
+        position: 1,
+        label: 'B',
+        contentDocumentId: fixture.contentB,
+      });
+
+      const restored = await pool.query<{
+        tree_version: string | number;
+        source: string;
+        snapshot: TreeSnapshotState;
+      }>(
+        `SELECT tree_version, source, snapshot
+           FROM document_tree_snapshots
+          WHERE document_id = $1 AND tree_version = 3`,
+        [fixture.documentId],
+      );
+      expect(restored.rows).toHaveLength(1);
+      expect(restored.rows[0]).toMatchObject({tree_version: '3', source: 'restore'});
+      expect(restored.rows[0]!.snapshot).toEqual({
+        schema: 1,
+        rootId: fixture.rootId,
+        nodes: [
+          {
+            id: fixture.rootId,
+            parentId: null,
+            position: 0,
+            kind: 'section',
+            label: 'Agreement',
+            contentDocumentId: fixture.contentRoot,
+            acl: ACL,
+          },
+          {
+            id: fixture.aId,
+            parentId: fixture.rootId,
+            position: 0,
+            kind: 'section',
+            label: 'A',
+            contentDocumentId: fixture.contentA,
+            acl: ACL,
+          },
+          {
+            id: fixture.bId,
+            parentId: fixture.rootId,
+            position: 1,
+            kind: 'section',
+            label: 'B',
+            contentDocumentId: fixture.contentB,
+            acl: ACL,
+          },
+        ],
+      });
+
+      const restoredEvents = await pool.query<{
+        event_seq: string | number;
+        tree_version: string | number;
+        type: string;
+        payload: TreeEvent;
+      }>(
+        `SELECT event_seq, tree_version, type, payload
+           FROM document_tree_events
+          WHERE document_id = $1 AND tree_version = 3`,
+        [fixture.documentId],
+      );
+      expect(restoredEvents.rows).toHaveLength(1);
+      expect(restoredEvents.rows[0]).toMatchObject({
+        tree_version: '3',
+        type: 'tree.restored',
+        payload: {type: 'tree.restored', treeVersion: 3, restoredFrom: 1},
+      });
+      expect(wake).toHaveBeenCalledWith({
+        documentId: fixture.documentId,
+        eventSeq: Number(restoredEvents.rows[0]!.event_seq),
+        treeVersion: 3,
+      });
+
+      const historyAfter = await pool.query(
+        `SELECT tree_version, source, actor_id, actor_name, created_at, snapshot
+           FROM document_tree_snapshots
+          WHERE document_id = $1 AND tree_version <= 2
+          ORDER BY tree_version`,
+        [fixture.documentId],
+      );
+      expect(historyAfter.rows).toEqual(historyBefore.rows);
+      const eventsAfter = await pool.query(
+        `SELECT event_seq, tree_version, type, payload, actor_id, actor_name, created_at
+           FROM document_tree_events
+          WHERE document_id = $1 AND tree_version <= 2
+          ORDER BY event_seq`,
+        [fixture.documentId],
+      );
+      expect(eventsAfter.rows).toEqual(eventsBefore.rows);
+    });
+  });
+
+  it('keeps surviving current ACLs and gives re-added nodes empty ACLs', async () => {
+    await withMovedTree(async (fixture) => {
+      const currentAcl: NodeAcl = {
+        editor: ['read', 'review'],
+        reviewer: ['comment'],
+      };
+      await pool.query(
+        `UPDATE document_nodes SET acl = $2::jsonb WHERE id = $1`,
+        [fixture.aId, JSON.stringify(currentAcl)],
+      );
+      await pool.query(`DELETE FROM document_nodes WHERE id = $1`, [fixture.bId]);
+
+      expect(await restore(fixture)).toEqual({
+        treeVersion: 3,
+        restoredFrom: 1,
+        noop: false,
+      });
+
+      const rows = await loadTreeRows(fixture.documentId);
+      expect(rows.find((row) => row.id === fixture.aId)?.acl).toEqual(currentAcl);
+      expect(rows.find((row) => row.id === fixture.bId)?.acl).toEqual({});
+      const snapshot = await pool.query<{snapshot: TreeSnapshotState}>(
+        `SELECT snapshot
+           FROM document_tree_snapshots
+          WHERE document_id = $1 AND tree_version = 3`,
+        [fixture.documentId],
+      );
+      expect(
+        snapshot.rows[0]!.snapshot.nodes.find((node) => node.id === fixture.aId),
+      ).toMatchObject({acl: currentAcl, label: 'A'});
+      expect(
+        snapshot.rows[0]!.snapshot.nodes.find((node) => node.id === fixture.bId),
+      ).toMatchObject({acl: {}, label: 'B'});
+    });
+  });
+
+  it('rejects missing target content before changing nodes or history', async () => {
+    await withMovedTree(async (fixture) => {
+      await pool.query(`DELETE FROM document_nodes WHERE id = $1`, [fixture.bId]);
+      await pool.query(`DELETE FROM documents WHERE id = $1`, [fixture.contentB]);
+      const before = await captureState(fixture.documentId);
+
+      await expect(restore(fixture)).rejects.toMatchObject({
+        status: 409,
+        code: 'TreeRestoreMissingContent',
+        details: {missingContentDocumentIds: [fixture.contentB]},
+      });
+      expect(await captureState(fixture.documentId)).toEqual(before);
+    });
+  });
+
+  it('rejects a stale base version without changing the tree', async () => {
+    await withMovedTree(async (fixture) => {
+      const before = await captureState(fixture.documentId);
+
+      await expect(restore(fixture, {baseVersion: 1})).rejects.toMatchObject({
+        status: 409,
+        code: 'TreeVersionConflict',
+        details: {currentVersion: 2},
+      });
+      expect(await captureState(fixture.documentId)).toEqual(before);
+    });
+  });
+
+  it('returns a no-op for the current version without appending history', async () => {
+    await withMovedTree(async (fixture) => {
+      const before = await captureState(fixture.documentId);
+
+      await expect(restore(fixture, {version: 2})).resolves.toEqual({
+        treeVersion: 2,
+        restoredFrom: 2,
+        noop: true,
+      });
+      expect(await captureState(fixture.documentId)).toEqual(before);
+    });
+  });
+
+  it('rejects changed content pointers in the target snapshot', async () => {
+    await withMovedTree(async (fixture) => {
+      const target = await pool.query<{snapshot: TreeSnapshotState}>(
+        `SELECT snapshot
+           FROM document_tree_snapshots
+          WHERE document_id = $1 AND tree_version = 1`,
+        [fixture.documentId],
+      );
+      const edited: TreeSnapshotState = {
+        ...target.rows[0]!.snapshot,
+        nodes: target.rows[0]!.snapshot.nodes.map((node) => {
+          if (node.id === fixture.aId) {
+            return {...node, contentDocumentId: fixture.contentB};
+          }
+          if (node.id === fixture.bId) {
+            return {...node, contentDocumentId: fixture.contentA};
+          }
+          return node;
+        }),
+      };
+      await pool.query(
+        `UPDATE document_tree_snapshots
+            SET snapshot = $3::jsonb
+          WHERE document_id = $1 AND tree_version = $2`,
+        [fixture.documentId, 1, JSON.stringify(edited)],
+      );
+      const before = await captureState(fixture.documentId);
+
+      await expect(restore(fixture)).rejects.toMatchObject({
+        status: 409,
+        code: 'TreeSnapshotInvalid',
+      });
+      expect(await captureState(fixture.documentId)).toEqual(before);
+    });
+  });
+
+  it('rejects a target node id owned by another tree', async () => {
+    await withMovedTree(async (fixture) => {
+      const otherDocumentId = randomUUID();
+      const otherContentRoot = randomUUID();
+      const otherRootId = randomUUID();
+      fixture.documentIds.push(otherDocumentId, otherContentRoot);
+      await insertDocument(otherDocumentId, 'Other tree');
+      await insertDocument(otherContentRoot, 'Other root content');
+      await createTree({
+        documentId: otherDocumentId,
+        root: {
+          id: otherRootId,
+          label: 'Other root',
+          contentDocumentId: otherContentRoot,
+          acl: ACL,
+        },
+      });
+      const target = await pool.query<{snapshot: TreeSnapshotState}>(
+        `SELECT snapshot
+           FROM document_tree_snapshots
+          WHERE document_id = $1 AND tree_version = 1`,
+        [fixture.documentId],
+      );
+      const edited: TreeSnapshotState = {
+        ...target.rows[0]!.snapshot,
+        nodes: target.rows[0]!.snapshot.nodes.map((node) =>
+          node.id === fixture.bId ? {...node, id: otherRootId} : node,
+        ),
+      };
+      await pool.query(
+        `UPDATE document_tree_snapshots
+            SET snapshot = $3::jsonb
+          WHERE document_id = $1 AND tree_version = $2`,
+        [fixture.documentId, 1, JSON.stringify(edited)],
+      );
+      const before = await captureState(fixture.documentId);
+
+      await expect(restore(fixture)).rejects.toMatchObject({
+        status: 409,
+        code: 'TreeSnapshotInvalid',
+      });
+      expect(await captureState(fixture.documentId)).toEqual(before);
+    });
+  });
+
+  it('rejects non-owners before reading or changing the tree', async () => {
+    await withMovedTree(async (fixture) => {
+      const before = await captureState(fixture.documentId);
+
+      await expect(
+        restore(fixture, {claims: {role: 'editor'}}),
+      ).rejects.toMatchObject({status: 403, code: 'TreeForbidden'});
+      expect(await captureState(fixture.documentId)).toEqual(before);
+    });
+  });
+});
