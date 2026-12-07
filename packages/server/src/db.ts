@@ -13,6 +13,7 @@ import {storeDocumentRevision} from './document-persistence.js';
 import {readStoredState} from './document-store.js';
 import {publishDocumentLifecycleEvent} from './document-events.js';
 import {getInstanceState} from './instance.js';
+import {lifecycleNotifyFailures} from './metrics.js';
 import {FLOWDOC_STAGING_KEY_PREFIX} from './flowdoc/types.js';
 import {
   addressOf,
@@ -275,15 +276,20 @@ export async function deleteDocumentRecord(
     await active.query('COMMIT');
     // The delete is durable. Drop the local DEK first, then tell every
     // instance to do the same and evict the room. The publish is
-    // best-effort: a lost notification is bounded by the DEK TTL and the
-    // rooms' reconnect flow, and must not fail a delete that committed.
+    // best-effort — it must not fail a delete that committed — but a
+    // failure is NOT silent: it counts against the notify-failure metric
+    // (an alert signal) and logs at error level, because the rooms that
+    // missed the notification serve a deleted document until the
+    // reconciliation sweep evicts them.
     clearDocumentKeyCache(id);
     await publishDocumentLifecycleEvent(active, {
       documentId: id,
       kind: 'deleted',
     }).catch((error: unknown) => {
-      console.warn(
-        `Could not publish the document lifecycle event for ${id}:`,
+      lifecycleNotifyFailures.inc();
+      console.error(
+        `Could not publish the document lifecycle event for ${id} — ` +
+          `other instances' live rooms will be evicted by the reconciliation sweep:`,
         errorMessage(error),
       );
     });

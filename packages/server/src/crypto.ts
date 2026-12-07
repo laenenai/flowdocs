@@ -162,6 +162,18 @@ export function clearDocumentKeyCache(documentId?: string): void {
   keyCache.clear(documentId);
 }
 
+/**
+ * The cached DEK's key version for a document, or null when no live cache
+ * entry exists. The room-reconciliation sweep compares this against the
+ * database's current `document_keys.key_version` to detect a rotation
+ * whose lifecycle notification was lost.
+ */
+export function getCachedDocumentKeyVersion(
+  documentId: string,
+): number | null {
+  return keyCache.cachedKeyVersion(documentId);
+}
+
 /** Generate a new DEK and wrap it with the configured provider. */
 export async function createDocumentKey(
   documentId: string,

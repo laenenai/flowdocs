@@ -180,6 +180,27 @@ export const postgresProbeFailures = new Counter({
 });
 
 /**
+ * The document-lifecycle LISTEN connection's health. 0 means lifecycle
+ * notifications (delete / key-rotation eviction) are not being received —
+ * a paging alert, because live-room eviction is not covered by the DEK
+ * TTL. Dropped to 0 the moment the connection is lost, restored when
+ * LISTEN is re-established (which also evicts every loaded room).
+ */
+export const documentLifecycleListenerUp = new Gauge({
+  name: 'flowdoc_document_lifecycle_listener_up',
+  help: 'Whether the document-lifecycle LISTEN connection is established.',
+  registers: [registry],
+});
+
+/** Post-commit pg_notify failures for lifecycle events. */
+export const lifecycleNotifyFailures = new Counter({
+  name: 'flowdoc_document_lifecycle_notify_failures_total',
+  help:
+    'Post-commit document_lifecycle pg_notify failures (a failed notify leaves live rooms serving a deleted/rotated document until the reconciliation sweep evicts them).',
+  registers: [registry],
+});
+
+/**
  * Express handler that serves the registry in the Prometheus text format.
  *
  * No auth on purpose (private network only) and no caching: scrapes are

@@ -19,6 +19,7 @@ vi.mock('./db-pool.js', () => ({
 
 import * as crypto from './crypto.js';
 import {deleteDocumentRecord} from './db.js';
+import {metrics} from './metrics.js';
 
 function result(rows: unknown[] = [], rowCount = rows.length): QueryResult {
   return {rows, rowCount} as QueryResult;
@@ -134,17 +135,39 @@ describe('deleteDocumentRecord', () => {
     expect(releases).toEqual(['release']);
   });
 
-  it('keeps the committed delete when the notification publish fails', async () => {
+  it('keeps the committed delete when the notification publish fails, but never silently', async () => {
     const calls: string[] = [];
     const client = fakeClient({calls, failOn: 'pg_notify'});
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
+    const failuresBefore = await readNotifyFailureCount();
     await expect(deleteDocumentRecord('doc-1', client)).resolves.toBe(true);
 
     expect(calls).toContain('COMMIT');
-    expect(warn).toHaveBeenCalledWith(
-      'Could not publish the document lifecycle event for doc-1:',
+    // The delete stays committed, but the failure is an alert signal: the
+    // error-level log names the reconciliation sweep that will evict the
+    // rooms which missed the notification, and the notify-failure metric
+    // ticks (bounded-label metric read below rather than a global count).
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'reconciliation sweep',
+      ),
       'boom',
     );
+    const failuresAfter = await readNotifyFailureCount();
+    expect(failuresAfter).toBe(failuresBefore + 1);
   });
 });
+
+/** Reads the notify-failure counter without depending on its internals. */
+async function readNotifyFailureCount(): Promise<number> {
+  const text = await metrics.registry.getSingleMetricAsString(
+    'flowdoc_document_lifecycle_notify_failures_total',
+  );
+  // The registry-wide `instance` label rides along; match the value line.
+  const match = text.match(
+    /flowdoc_document_lifecycle_notify_failures_total(?:\{[^}]*\})? (\d+)/,
+  );
+  expect(match).not.toBeNull();
+  return Number(match![1]);
+}

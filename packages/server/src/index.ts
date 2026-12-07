@@ -21,7 +21,13 @@ import {env} from './env.js';
 import {startFlowdocImportJanitor} from './flowdoc/import-service.js';
 import {HistoryRecorder} from './history.js';
 import {createInstanceState} from './instance.js';
-import {metrics, dependencyUp, redisPublishes, redisReconnects} from './metrics.js';
+import {
+  documentLifecycleListenerUp,
+  metrics,
+  dependencyUp,
+  redisPublishes,
+  redisReconnects,
+} from './metrics.js';
 import {getMigrationStatus} from './migrations.js';
 import {prepareDatabase} from './migrations-startup.js';
 import {
@@ -32,6 +38,7 @@ import {
 } from './postgres-health.js';
 import {createReadiness} from './readiness.js';
 import {buildRedisConfig} from './redis-extension.js';
+import {startRoomReconciliation} from './room-reconciliation.js';
 import {
   createRedisHeartbeat,
   fenceCollaborationConnections,
@@ -270,11 +277,42 @@ export async function main(): Promise<void> {
   // decrypted state, so clearing the cache alone would leave it serving
   // and accepting edits. The dedicated listener connection is not the
   // collaboration Redis, so deletion keeps working while Redis is down.
+  //
+  // Lost notifications have two live-room backstops: on every listener
+  // RECONNECTION all loaded rooms are evicted (any number of events may
+  // have been missed while the subscription was down), and a periodic
+  // room-generation sweep evicts rooms whose document row is gone or
+  // whose key version no longer matches the cached DEK — the same 60 s
+  // bound the DEK TTL already accepts. Both fire the 1013 close so
+  // clients reconnect against current truth.
+  documentLifecycleListenerUp.set(0);
+  const reconciliation = startRoomReconciliation({
+    // The DEK TTL: the staleness bound the design already accepts.
+    intervalMs: 60_000,
+    loadedRooms: () => [...collab.hocuspocus.documents.keys()],
+    closeRoom: (documentId) => {
+      collab.hocuspocus.closeConnections(documentId);
+    },
+  });
   const documentEvents = await startDocumentEventBridge({
     connectionString: env.DATABASE_URL,
     onEvent: (event) => {
       clearDocumentKeyCache(event.documentId);
       collab.hocuspocus.closeConnections(event.documentId);
+    },
+    onReconnect: () => {
+      const closed = fenceCollaboration(
+        'lifecycle listener reconnected — possible missed notifications',
+      );
+      console.error(
+        `document events: listener reconnected — evicted every loaded room (${closed} socket(s) closed with 1013)`,
+      );
+      // The sweep runs immediately after the eviction wave so any room
+      // that somehow survived is generation-checked at once.
+      void reconciliation.sweepNow().catch(() => undefined);
+    },
+    onStateChange: (up) => {
+      documentLifecycleListenerUp.set(up ? 1 : 0);
     },
   });
 
@@ -324,15 +362,16 @@ export async function main(): Promise<void> {
   // at the same points the previous ad-hoc handler ran them.
   const shutdown = createShutdown({
     instance,
-    // Stop the lifecycle listener as the teardown begins, before the API
-    // listener closes: no eviction event may arrive while the servers
-    // below are tearing down.
+    // Stop the lifecycle listener and the reconciliation sweep as the
+    // teardown begins, before the API listener closes: no eviction event
+    // or sweep may run while the servers below are tearing down.
     httpServer: {
       close: (callback) => {
         void documentEvents
           .stop()
           .catch(() => undefined)
           .then(() => {
+            reconciliation.stop();
             httpServer.close(callback);
           });
       },

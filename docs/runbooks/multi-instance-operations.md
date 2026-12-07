@@ -340,6 +340,8 @@ Shipped metric families (`packages/server/src/metrics.ts`):
 | `flowdoc_rooms_loaded` | gauge | Documents loaded in memory |
 | `flowdoc_dependency_up{dependency=postgres\|redis}` | gauge | The background fences' view of each dependency (1 = healthy; 0 also during the fail-closed startup window before the first proof) |
 | `flowdoc_postgres_probe_failures_total` | counter | Postgres monitor probe failures at/after the fence threshold |
+| `flowdoc_document_lifecycle_listener_up` | gauge | The document-lifecycle LISTEN connection (0 = delete/rotation eviction is not being received — page) |
+| `flowdoc_document_lifecycle_notify_failures_total` | counter | Post-commit `pg_notify` failures for lifecycle events (each leaves rooms to the reconciliation sweep) |
 | `flowdoc_redis_publish_seconds` | histogram | Redis publish duration |
 | `flowdoc_redis_publishes_total{outcome=delivered\|error}` | counter | Fan-out publishes by outcome |
 | `flowdoc_redis_reconnects_total{client=heartbeat-publisher\|heartbeat-subscriber}` | counter | Heartbeat client reconnect attempts |
@@ -363,7 +365,8 @@ signals):
 | Duplicate-history attempt | not observable in metrics today: the `(document_id, state_sha256)` unique index makes duplicates a no-op in SQL; an explicit counter is a follow-up | — (rely on the invariant + tests) |
 | Reconnect spike | `flowdoc_ws_connections` step-down across instances + close-frame waves in logs | > 20 % of connections within 1 min |
 | Pool saturation | store lock wait + connection errors in logs (no pool-wait metric shipped) | lock wait gate above |
-| Lifecycle listener down | log line `document events: listener reconnected — it may have missed lifecycle notifications; cleared the whole document key cache` (`document-events.ts`) | any occurrence — page: live-room eviction is NOT covered by the DEK TTL |
+| Lifecycle listener down | `flowdoc_document_lifecycle_listener_up == 0` + log line `document events: listener reconnected — … cleared the whole document key cache and evicting every live room` (`document-events.ts`) | any occurrence — page: live-room eviction is NOT covered by the DEK TTL |
+| Missed lifecycle notification | `flowdoc_document_lifecycle_notify_failures_total` increase + `room reconciliation: evicted …` error logs | any occurrence — the sweep has evicted the stale rooms within one 60 s interval |
 
 Dashboards: one panel per instance and per DC — active rooms
 (`flowdoc_rooms_loaded`), connection distribution (`flowdoc_ws_connections`),

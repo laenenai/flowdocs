@@ -19,6 +19,14 @@ export type DekCache = {
   stop(): void;
   /** Test-only view of the cache's private copy; callers must not use it. */
   inspectForTests(documentId: string): Buffer | null;
+  /**
+   * The key version of a live cache entry, or null when there is none.
+   * The room-reconciliation sweep compares it against the database's
+   * current `document_keys.key_version` to detect a rotation whose
+   * notification was lost (an expired entry reads as null — the TTL
+   * bounds that staleness).
+   */
+  cachedKeyVersion(documentId: string): number | null;
 };
 
 type CacheEntry = WrappedKey & {
@@ -132,6 +140,9 @@ export function createDekCache(options: DekCacheOptions): DekCache {
     },
     inspectForTests(documentId: string): Buffer | null {
       return entries.get(documentId)?.dek ?? null;
+    },
+    cachedKeyVersion(documentId: string): number | null {
+      return entries.get(documentId)?.keyVersion ?? null;
     },
     stop(): void {
       if (timer !== null) {

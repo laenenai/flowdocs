@@ -249,21 +249,30 @@ describe('startDocumentEventBridge', () => {
     expect(client.ended).toBe(true);
   });
 
-  it('reconnects with backoff after a drop, clears the whole DEK cache, and warns', async () => {
+  it('reconnects with backoff after a drop, clears the whole DEK cache, warns, and evicts every loaded room', async () => {
     vi.useFakeTimers();
     const clear = vi.spyOn(crypto, 'clearDocumentKeyCache');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     pgMock.FakePgClient.reset([{connect: 'ok'}, {connect: 'ok'}]);
     const events: DocumentLifecycleEvent[] = [];
+    const onReconnect = vi.fn();
+    const states: boolean[] = [];
     const bridge = await startDocumentEventBridge({
       connectionString: 'postgres://listener-test',
       onEvent: (event) => {
         events.push(event);
       },
+      onReconnect,
+      onStateChange: (up) => {
+        states.push(up);
+      },
     });
-    // The first connection is not a reconnect: no cache clear, no warning.
+    // The first connection is not a reconnect: no cache clear, no warning,
+    // and the reconnect hook stays quiet.
     expect(clear).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
+    expect(onReconnect).not.toHaveBeenCalled();
+    expect(states).toEqual([true]);
 
     pgMock.FakePgClient.instances[0]!.drop();
     await vi.advanceTimersByTimeAsync(1000);
@@ -275,6 +284,13 @@ describe('startDocumentEventBridge', () => {
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining('may have missed'),
     );
+    // The room-eviction hook fired: a reconnect means any number of
+    // notifications were missed, so every loaded room is stale — clearing
+    // the DEK cache alone is not enough.
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    // The listener's health signal: up at first LISTEN, down at the drop,
+    // up again at the re-established LISTEN.
+    expect(states).toEqual([true, false, true]);
 
     replacement.notify(
       'document_lifecycle',
@@ -283,6 +299,27 @@ describe('startDocumentEventBridge', () => {
     expect(events).toEqual([{documentId: 'doc-2', kind: 'key-rotated'}]);
     await bridge.stop();
     expect(replacement.ended).toBe(true);
+  });
+
+  it('reports the listener down while it cannot reconnect', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    pgMock.FakePgClient.reset([{connect: 'ok'}, {connect: 'fail'}]);
+    const states: boolean[] = [];
+    const bridge = await startDocumentEventBridge({
+      connectionString: 'postgres://listener-test',
+      onEvent: () => undefined,
+      onStateChange: (up) => {
+        states.push(up);
+      },
+    });
+    expect(states).toEqual([true]);
+    pgMock.FakePgClient.instances[0]!.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    // The failed reconnect attempt keeps the listener down — the metric
+    // must not flap up on a connection that never LISTENed.
+    expect(states).toEqual([true, false]);
+    await bridge.stop();
   });
 
   it('retries the initial connection with backoff until it connects', async () => {

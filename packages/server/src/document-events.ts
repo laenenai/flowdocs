@@ -118,6 +118,24 @@ export function createDocumentEventBridge(input: {
   };
 }
 
+/** Hooks the production listener reports to its wiring. */
+export type LifecycleListenerHooks = {
+  /**
+   * Fires after the LISTEN is re-established following a connection
+   * loss. Any number of notifications may have been missed while the
+   * subscription was down, so the wiring must treat every loaded room as
+   * potentially stale — not just the DEK cache.
+   */
+  onReconnect?(): void;
+  /**
+   * The listener's health as a metric/alert signal: true once LISTEN is
+   * established, false from the moment the connection drops until it is
+   * back. A listener that is down is a paging alert — live-room eviction
+   * is NOT covered by the DEK TTL.
+   */
+  onStateChange?(up: boolean): void;
+};
+
 // Reconnect backoff: 1s doubling to a 30s cap per outage curve.
 const RECONNECT_BACKOFF_INITIAL_MS = 1000;
 const RECONNECT_BACKOFF_MAX_MS = 30_000;
@@ -136,11 +154,17 @@ function reconnectBackoffMs(attempt: number): number {
  * retrying in the background (the DEK TTL bounds key staleness; a listener
  * outage remains a paging alert).
  *
- * On every reconnection the whole DEK cache is cleared with a warning: any
- * number of notifications may have been missed while the subscription was
- * down, and the 60s TTL only bounds keys that are never asked for again.
+ * On every reconnection the whole DEK cache is cleared with a warning — and
+ * the wiring's `onReconnect` hook fires so it can evict every loaded room:
+ * any number of notifications may have been missed while the subscription
+ * was down, and a live room that outlived a missed delete/rotation would
+ * keep serving decrypted state. `onStateChange` exposes the listener's
+ * health for the `flowdoc_document_lifecycle_listener_up` metric.
  */
-function createLifecycleListener(connectionString: string) {
+function createLifecycleListener(
+  connectionString: string,
+  hooks: LifecycleListenerHooks = {},
+) {
   return async function listen(
     handler: (payload: string) => void,
   ): Promise<{stop(): Promise<void>}> {
@@ -211,15 +235,25 @@ function createLifecycleListener(connectionString: string) {
       const isReconnect = everConnected;
       everConnected = true;
       resolveReady();
+      hooks.onStateChange?.(true);
       if (isReconnect) {
         clearDocumentKeyCache();
         console.warn(
-          'document events: listener reconnected — it may have missed lifecycle notifications; cleared the whole document key cache',
+          'document events: listener reconnected — it may have missed lifecycle notifications; cleared the whole document key cache and evicting every live room',
         );
+        try {
+          hooks.onReconnect?.();
+        } catch (error) {
+          console.error(
+            'document events: onReconnect hook failed (rooms may be stale — see the reconciliation sweep)',
+            error,
+          );
+        }
       }
       // Park here until the connection drops; a fresh curve restarts below.
       await dropped;
       active = null;
+      hooks.onStateChange?.(false);
       scheduleReconnect(1);
     }
 
@@ -257,9 +291,14 @@ function createLifecycleListener(connectionString: string) {
 export async function startDocumentEventBridge(input: {
   connectionString: string;
   onEvent(event: DocumentLifecycleEvent): void;
+  onReconnect?(): void;
+  onStateChange?(up: boolean): void;
 }): Promise<{stop(): Promise<void>}> {
   const bridge = createDocumentEventBridge({
-    listen: createLifecycleListener(input.connectionString),
+    listen: createLifecycleListener(input.connectionString, {
+      onReconnect: input.onReconnect,
+      onStateChange: input.onStateChange,
+    }),
     onEvent: input.onEvent,
   });
   await bridge.start();
