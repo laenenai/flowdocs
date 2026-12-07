@@ -2851,6 +2851,109 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(registry.rows[0]!.section_key).toBe('legal');
     });
 
+    it('flags lock events newer than acceptance in the requirements projection', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const reviewerToken = await tokenFor(REVIEWER.role, REVIEWER.name);
+      const financeToken = await tokenForRoles('commenter', FINANCE_ROLE_NAME, {
+        [SCHEMA2_TEMPLATE_ID]: ['finance-reviewer'],
+      });
+
+      const acceptedThenUnlocked = await createSectionedDocument(
+        'Post-accept unlock',
+      );
+      let projection = await requirements(acceptedThenUnlocked, authorToken);
+      expect(
+        (
+          await submit(
+            acceptedThenUnlocked,
+            authorToken,
+            projection.manifestDigest,
+          )
+        ).status,
+      ).toBe(200);
+      await approveAllRequired(acceptedThenUnlocked, projection, reviewerToken);
+      expect(
+        (
+          await accept(
+            acceptedThenUnlocked,
+            reviewerToken,
+            projection.manifestDigest,
+          )
+        ).status,
+      ).toBe(200);
+
+      const budget = blockByKey(projection, 'budget');
+      const unlock = await request(
+        `/api/documents/${acceptedThenUnlocked}/blocks/${budget.blockId}/lock`,
+        {
+          body: {locked: false, reason: 'After acceptance'},
+          method: 'POST',
+          token: financeToken,
+        },
+      );
+      expect(unlock.status, JSON.stringify(unlock.body)).toBe(200);
+
+      const afterAcceptUnlock = await requirements(
+        acceptedThenUnlocked,
+        authorToken,
+      );
+      const afterBudget = blockByKey(afterAcceptUnlock, 'budget');
+      expect(afterBudget.lastLockEvent).toMatchObject({
+        action: 'unlock',
+        actorName: FINANCE_ROLE_NAME,
+        reason: 'After acceptance',
+      });
+      expect(typeof afterBudget.lastLockEvent?.at).toBe('string');
+      expect(afterBudget.changedSinceAcceptance).toBe(true);
+
+      const unlockedBeforeAccept = await createSectionedDocument(
+        'Pre-accept unlock',
+      );
+      projection = await requirements(unlockedBeforeAccept, authorToken);
+      const preBudgetRow = blockByKey(projection, 'budget');
+      expect(
+        (
+          await request(
+            `/api/documents/${unlockedBeforeAccept}/blocks/${preBudgetRow.blockId}/lock`,
+            {
+              body: {locked: false},
+              method: 'POST',
+              token: financeToken,
+            },
+          )
+        ).status,
+      ).toBe(200);
+      projection = await requirements(unlockedBeforeAccept, authorToken);
+      expect(
+        (
+          await submit(
+            unlockedBeforeAccept,
+            authorToken,
+            projection.manifestDigest,
+          )
+        ).status,
+      ).toBe(200);
+      await approveAllRequired(
+        unlockedBeforeAccept,
+        projection,
+        reviewerToken,
+      );
+      expect(
+        (
+          await accept(
+            unlockedBeforeAccept,
+            reviewerToken,
+            projection.manifestDigest,
+          )
+        ).status,
+      ).toBe(200);
+
+      const preAccept = await requirements(unlockedBeforeAccept, authorToken);
+      const preBudget = blockByKey(preAccept, 'budget');
+      expect(preBudget.lastLockEvent?.action).toBe('unlock');
+      expect(preBudget.changedSinceAcceptance).toBe(false);
+    });
+
     it('refuses a section editor on another section and on whole-document restore', async () => {
       const template = await publishYamlFixture();
       const documentId = await createFromTemplate(template, {

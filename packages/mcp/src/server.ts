@@ -32,6 +32,40 @@ import {
 } from './api.js';
 
 /**
+ * One requirement row for the human-readable tool output. Kept as a pure,
+ * exported function so the lock/acceptance wording is testable without an HTTP
+ * stub.
+ */
+export function formatRequirementBlock(
+  block: RequirementBlock,
+  includeLock: boolean,
+): string {
+  const key = block.key === null ? '' : ` key=${block.key}`;
+  const stale = block.stale ? ' stale' : '';
+  const reason =
+    block.latestSignoff?.reason === null ||
+    block.latestSignoff?.reason === undefined
+      ? ''
+      : ` reason=${JSON.stringify(block.latestSignoff.reason)}`;
+  const lastLock =
+    block.lastLockEvent === null
+      ? ''
+      : ` lastLock=${block.lastLockEvent.action} by ${JSON.stringify(
+          block.lastLockEvent.actorName,
+        )}${
+          block.lastLockEvent.reason === null
+            ? ''
+            : ` reason=${JSON.stringify(block.lastLockEvent.reason)}`
+        }`;
+  const lock = includeLock
+    ? ` readonly=${block.readonly} locked=${block.locked}${
+        block.canUnlock ? ' unlock available' : ''
+      }${block.changedSinceAcceptance ? ' changedSinceAcceptance=true' : ''}${lastLock}`
+    : '';
+  return `- ${block.blockId}${key} [${block.blockType}] ${block.status}${stale} required=${block.required} present=${block.present} digest=${block.digest}${reason}${lock}`;
+}
+
+/**
  * Build the MCP server without binding a transport. The stdio entry point
  * connects it; tests and the docs generator introspect it over an in-memory
  * transport so the published tool reference always matches what hosts see.
@@ -143,25 +177,6 @@ export function createMcpServer(): McpServer {
     ].join('\n');
   }
 
-  function formatRequirementBlock(
-    block: RequirementBlock,
-    includeLock: boolean,
-  ): string {
-    const key = block.key === null ? '' : ` key=${block.key}`;
-    const stale = block.stale ? ' stale' : '';
-    const reason =
-      block.latestSignoff?.reason === null ||
-      block.latestSignoff?.reason === undefined
-        ? ''
-        : ` reason=${JSON.stringify(block.latestSignoff.reason)}`;
-    const lock = includeLock
-      ? ` readonly=${block.readonly} locked=${block.locked}${
-          block.canUnlock ? ' unlock available' : ''
-        }`
-      : '';
-    return `- ${block.blockId}${key} [${block.blockType}] ${block.status}${stale} required=${block.required} present=${block.present} digest=${block.digest}${reason}${lock}`;
-  }
-
   function formatSectionCapabilities(
     capabilities: RequirementsProjection['sections'][number]['capabilities'],
   ): string {
@@ -254,7 +269,7 @@ export function createMcpServer(): McpServer {
     } else {
       lines.push('blocks:');
       for (const block of projection.blocks) {
-        lines.push(formatRequirementBlock(block, false));
+        lines.push(formatRequirementBlock(block, true));
       }
     }
     if (projection.checks.length > 0) {

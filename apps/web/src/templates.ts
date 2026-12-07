@@ -179,6 +179,15 @@ export type RequirementBlock = {
   locked: boolean;
   /** Whether the caller may unlock this block under the section policy. */
   canUnlock: boolean;
+  /** The most recent lock/unlock audit event, if any. */
+  lastLockEvent: {
+    action: 'lock' | 'unlock';
+    actorName: string;
+    reason: string | null;
+    at: string;
+  } | null;
+  /** A lock event happened after the latest acceptance. */
+  changedSinceAcceptance: boolean;
 };
 
 export type RequirementSummary = {

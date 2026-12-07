@@ -110,6 +110,14 @@ type StatusEventRow = {
   created_at: Date | string;
 };
 
+type LockEventRow = {
+  block_id: string;
+  action: string;
+  actor_name: string;
+  reason: string | null;
+  created_at: Date | string;
+};
+
 type CommentRow = {
   id: string;
   block_id: string | null;
@@ -490,6 +498,7 @@ export async function getRequirements({
     assetsResult,
     signoffsResult,
     eventsResult,
+    lockEventsResult,
     commentsResult,
   ] = await Promise.all([
     pool.query<BlockRow>(
@@ -531,6 +540,14 @@ export async function getRequirements({
         ORDER BY seq ASC`,
       [documentId],
     ),
+    pool.query<LockEventRow>(
+      `SELECT DISTINCT ON (block_id)
+              block_id, action, actor_name, reason, created_at
+         FROM document_block_lock_events
+        WHERE document_id = $1
+        ORDER BY block_id ASC, seq DESC`,
+      [documentId],
+    ),
     pool.query<CommentRow>(
       `SELECT id, block_id, blocking, resolved, quote
          FROM comment_threads
@@ -550,6 +567,10 @@ export async function getRequirements({
   const lockedByBlockId = new Map(
     blocksResult.rows.map((row) => [row.block_id, row.locked]),
   );
+  const latestLockEventByBlockId = new Map<string, LockEventRow>();
+  for (const row of lockEventsResult.rows) {
+    latestLockEventByBlockId.set(row.block_id, row);
+  }
   const assetHashes = new Map(
     assetsResult.rows.map((asset) => [asset.id, asset.sha256]),
   );
@@ -826,6 +847,8 @@ export async function getRequirements({
       readonly,
       locked,
       canUnlock: unlockDecision?.allow ?? false,
+      lastLockEvent: null,
+      changedSinceAcceptance: false,
     };
   });
 
@@ -855,6 +878,8 @@ export async function getRequirements({
       readonly: false,
       locked: false,
       canUnlock: false,
+      lastLockEvent: null,
+      changedSinceAcceptance: false,
     });
   }
 
@@ -881,6 +906,29 @@ export async function getRequirements({
     events,
     acceptanceInvalidatedAt,
   });
+
+  // Lock state is not part of the content digest. Surface a lock event newer
+  // than the latest acceptance so an accepted document cannot silently look
+  // untouched after a block was unlocked (or re-locked) behind the digest.
+  const acceptedAt =
+    lastAccept === undefined ? null : Date.parse(lastAccept.createdAt);
+  for (const row of rows) {
+    const event = latestLockEventByBlockId.get(row.blockId);
+    row.lastLockEvent =
+      event === undefined
+        ? null
+        : {
+            action: event.action === 'lock' ? 'lock' : 'unlock',
+            actorName: event.actor_name,
+            reason: event.reason,
+            at: toIsoString(event.created_at),
+          };
+    row.changedSinceAcceptance =
+      status === 'accepted' &&
+      acceptedAt !== null &&
+      event !== undefined &&
+      Date.parse(row.lastLockEvent.at) > acceptedAt;
+  }
 
   for (const row of rows) {
     row.allowedActions = blockActions(

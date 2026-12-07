@@ -369,6 +369,19 @@ export type RequirementBlock = {
   locked: boolean;
   /** Whether the caller may unlock this block under the section policy. */
   canUnlock: boolean;
+  /** The most recent lock/unlock audit event for this block, if any. */
+  lastLockEvent: {
+    action: 'lock' | 'unlock';
+    actorName: string;
+    reason: string | null;
+    at: string;
+  } | null;
+  /**
+   * A lock event happened after the latest acceptance. The content digest does
+   * not include lock state, so this is the projection's signal that the
+   * accepted document changed outside the digest.
+   */
+  changedSinceAcceptance: boolean;
 };
 
 export type RequirementSummary = {

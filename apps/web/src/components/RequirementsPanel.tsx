@@ -545,6 +545,19 @@ export function RequirementsPanel({
           </p>
         ) : null}
 
+        {block.changedSinceAcceptance && block.lastLockEvent !== null ? (
+          <p className="requirements-warning" role="note">
+            Changed since acceptance:{' '}
+            {block.lastLockEvent.action === 'unlock'
+              ? 'unlocked'
+              : 're-locked'}{' '}
+            by {block.lastLockEvent.actorName}
+            {block.lastLockEvent.reason === null
+              ? '.'
+              : `: ${block.lastLockEvent.reason}`}
+          </p>
+        ) : null}
+
         {!block.present ? (
           <p className="requirements-warning">Missing from the document.</p>
         ) : null}
