@@ -34,6 +34,7 @@ import {
   canMutateRange,
   isBlockLocked,
   sectionForNode,
+  showInstructionHint,
   type BlockPolicyMap,
   type SectionPolicyMap,
 } from './sections/policy';
@@ -95,6 +96,10 @@ export function BlockGutter({
     anchor: {left: number; top: number};
     key: string;
   } | null>(null);
+  const [hintKey, setHintKey] = useState<string | null>(null);
+  const [hintText, setHintText] = useState('');
+  const hintElementRef = useRef<HTMLElement | null>(null);
+  const hintMarginRef = useRef('');
   const lockedBlockIds = new Set(
     Object.values(blocks ?? {})
       .filter((blockPolicy) => blockPolicy.locked)
@@ -141,7 +146,50 @@ export function BlockGutter({
 
     elementsRef.current = elements;
     setRows(next);
-  }, [blocks, editor, sections]);
+
+    const focused =
+      activeKey === null ? undefined : next.find((row) => row.key === activeKey);
+    const policy =
+      focused?.blockId === null || focused?.blockId === undefined
+        ? undefined
+        : blocks?.[focused.blockId];
+    const empty =
+      focused === undefined
+        ? false
+        : editor.getEditorState().read(() => {
+            const node = $getNodeByKey(focused.key);
+            return node === null ? false : node.getTextContent().trim() === '';
+          });
+    if (
+      focused !== undefined &&
+      showInstructionHint(policy?.instructions ?? null, {empty, focused: true})
+    ) {
+      setHintKey(focused.key);
+      setHintText(policy?.instructions?.trim() ?? '');
+    } else {
+      setHintKey(null);
+      setHintText('');
+    }
+  }, [activeKey, blocks, editor, sections]);
+
+  useEffect(() => {
+    if (hintKey === null) {
+      return;
+    }
+    const element = elementsRef.current.get(hintKey);
+    if (element === undefined) {
+      return;
+    }
+    hintMarginRef.current = element.style.marginBottom;
+    element.style.marginBottom = '26px';
+    hintElementRef.current = element;
+    return () => {
+      element.style.marginBottom = hintMarginRef.current;
+      if (hintElementRef.current === element) {
+        hintElementRef.current = null;
+      }
+    };
+  }, [hintKey]);
 
   useEffect(() => {
     let frame = 0;
@@ -526,6 +574,23 @@ export function BlockGutter({
           </div>
         );
       })}
+      {hintKey !== null && hintText !== ''
+        ? (() => {
+            const hintRow = rows.find((row) => row.key === hintKey);
+            if (hintRow === undefined) {
+              return null;
+            }
+            return (
+              <div
+                aria-hidden="true"
+                className="lce-block-instruction-hint"
+                style={{top: hintRow.top + hintRow.height + 2}}
+              >
+                {hintText}
+              </div>
+            );
+          })()
+        : null}
       {insertMenu !== null ? (
         <BlockMenu
           anchor={insertMenu.anchor}

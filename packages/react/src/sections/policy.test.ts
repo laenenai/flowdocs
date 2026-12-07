@@ -30,6 +30,7 @@ import {
   $canMutateSelection,
   $normalizeStrayRootBlocks,
   blockStatus,
+  showInstructionHint,
   blockStatusLabel,
   canMoveBetween,
   GUARDED_CONTENT_COMMANDS,
@@ -537,5 +538,15 @@ describe('block status and moves', () => {
     expect(
       canMoveBetween({sections: {}, fromSection: null, toSection: null, locked: false}),
     ).toBe(true);
+  });
+});
+
+describe('showInstructionHint', () => {
+  it('shows the hint only for a focused or empty block with instructions', () => {
+    expect(showInstructionHint('Rows', {focused: true, empty: false})).toBe(true);
+    expect(showInstructionHint('Rows', {focused: false, empty: true})).toBe(true);
+    expect(showInstructionHint('Rows', {focused: false, empty: false})).toBe(false);
+    expect(showInstructionHint(null, {focused: true, empty: true})).toBe(false);
+    expect(showInstructionHint('   ', {focused: true, empty: true})).toBe(false);
   });
 });

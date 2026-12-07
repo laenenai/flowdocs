@@ -739,9 +739,6 @@
   content: attr(data-summary);
 }
 
-.lce-section-summary:empty::after {
-  content: attr(data-summary);
-}
 
 .lce-section[data-readonly='true'] .lce-section-label {
   color: #b45309;

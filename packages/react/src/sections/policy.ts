@@ -317,6 +317,20 @@ export function blockStatusLabel(input: {
 }
 
 /**
+ * Guidance belongs next to the block a writer is in: show it while the block
+ * is focused, or while it is still empty and the instruction is acting as the
+ * prompt.
+ */
+export function showInstructionHint(
+  instructions: string | null,
+  state: {focused: boolean; empty: boolean},
+): boolean {
+  return (
+    (instructions?.trim() ?? '') !== '' && (state.focused || state.empty)
+  );
+}
+
+/**
  * A move is structural, so both the source and target sections must be
  * writable and the block must be unlocked. `canMutateRange` stays the single
  * authority for section capabilities; flat documents (no policy entries)
