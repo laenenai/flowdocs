@@ -6,6 +6,7 @@
 // client (with reconnect) is exercised through a mocked `pg` module.
 
 import type {PoolClient} from 'pg';
+import {EventEmitter} from 'node:events';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 
 import * as crypto from './crypto.js';
@@ -89,8 +90,11 @@ const pgMock = vi.hoisted(() => {
 vi.mock('pg', () => ({
   default: {
     Client: pgMock.FakePgClient,
-    // db-pool.js constructs a Pool at import time; it is never used here.
-    Pool: class {},
+    // db-pool.js constructs a Pool at import time; it is never used
+    // here. The real pg.Pool is an EventEmitter (db-pool.ts attaches its
+    // idle-client error handler on it at import time), so the fake must
+    // be one too.
+    Pool: class extends EventEmitter {},
   },
 }));
 
