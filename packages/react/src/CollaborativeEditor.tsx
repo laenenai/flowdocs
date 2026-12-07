@@ -35,7 +35,12 @@ import {MentionsProvider} from './mentions/MentionsContext';
 import {SlashCommandPlugin} from './commands/SlashCommandPlugin';
 import {FloatingLinkEditor} from './writing/LinkEditor';
 import {MARKDOWN_TRANSFORMERS} from './writing/markdown';
+import {
+  OUTLINE_PANEL_ID,
+  OutlinePanel,
+} from './sections/OutlinePanel';
 import {SectionPolicyPlugin} from './sections/SectionPolicyPlugin';
+import {SectionViewProvider} from './sections/SectionViewContext';
 import {TableActionBar} from './TableActionBar';
 import {TableHoverInsert} from './table/TableHoverInsert';
 import {TableResizer} from './table/TableResizer';
@@ -201,6 +206,7 @@ function EditorWorkspace({
   );
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(false);
   const [pendingComment, setPendingComment] = useState<{
     anchor: InlineCommentAnchor | null;
     id: string;
@@ -462,7 +468,8 @@ function EditorWorkspace({
   }, [imageAnnotations, onImageAnnotationsChange]);
 
   return (
-    <div className="lce-editor">
+    <SectionViewProvider readOnly={readOnly}>
+      <div className="lce-editor">
         <div className="lce-topbar">
           <PresenceBar users={presence} />
           <div className="lce-topbar-actions">
@@ -474,6 +481,19 @@ function EditorWorkspace({
                 type="button"
               >
                 Debug
+              </button>
+            ) : null}
+            {sections !== undefined ? (
+              <button
+                aria-controls={outlineOpen ? OUTLINE_PANEL_ID : undefined}
+                aria-expanded={outlineOpen}
+                className={`lce-outline-toggle${
+                  outlineOpen ? ' lce-outline-toggle--active' : ''
+                }`}
+                onClick={() => setOutlineOpen((open) => !open)}
+                type="button"
+              >
+                Outline
               </button>
             ) : null}
             {comments ? (
@@ -609,6 +629,14 @@ function EditorWorkspace({
                 username={user.name}
               />
             ) : null}
+
+            {sections !== undefined && outlineOpen ? (
+              <OutlinePanel
+                onClose={() => setOutlineOpen(false)}
+                readOnly={readOnly}
+                sections={sections}
+              />
+            ) : null}
           </div>
 
           {comments && commentsOpen ? (
@@ -651,6 +679,7 @@ function EditorWorkspace({
         />
       ) : null}
       </div>
+    </SectionViewProvider>
   );
 }
 

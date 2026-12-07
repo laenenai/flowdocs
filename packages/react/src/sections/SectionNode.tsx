@@ -53,10 +53,37 @@ function createSectionHeader(
   labelText: string,
   instructions: string | null,
   regionId: string,
+  contentId: string,
 ): HTMLElement {
   const header = document.createElement('header');
   header.className = 'lce-section-header';
   header.contentEditable = 'false';
+  // Programmatic focus target for read-only outline navigation.
+  header.tabIndex = -1;
+
+  // The view plugin owns the click behaviour and fold state. Keeping the
+  // button in the non-editable header means it never enters the document.
+  const fold = document.createElement('button');
+  fold.type = 'button';
+  fold.className = 'lce-section-fold';
+  fold.setAttribute('aria-expanded', 'true');
+  fold.setAttribute('aria-controls', contentId);
+  fold.setAttribute('aria-label', `Collapse ${labelText}`);
+  fold.title = `Collapse ${labelText}`;
+  // Lexical's mutation observer removes text added to this non-editable area
+  // after createDOM, so render both glyphs now and let CSS pick one. The fold
+  // plugin only toggles attributes after this point.
+  for (const [state, glyph] of [
+    ['expanded', '▾'],
+    ['collapsed', '▸'],
+  ] as const) {
+    const icon = document.createElement('span');
+    icon.className = `lce-section-fold-glyph lce-section-fold-glyph--${state}`;
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = glyph;
+    fold.append(icon);
+  }
+  header.append(fold);
 
   const label = document.createElement('h2');
   label.className = 'lce-section-label';
@@ -67,6 +94,11 @@ function createSectionHeader(
   summary.className = 'lce-section-summary';
   summary.setAttribute('data-section-summary', '');
   header.append(summary);
+
+  const blockCount = document.createElement('span');
+  blockCount.className = 'lce-section-block-count';
+  blockCount.setAttribute('data-section-block-count', '');
+  header.append(blockCount);
 
   if (instructions !== null && instructions !== '') {
     const button = document.createElement('button');
@@ -185,6 +217,8 @@ export class SectionNode extends ElementNode {
     const content = document.createElement('div');
     content.className = 'lce-section-content';
     content.setAttribute('data-section-content', '');
+    const contentId = `lce-section-content-${this.getKey()}`;
+    content.id = contentId;
 
     section.append(
       createSectionHeader(
@@ -192,6 +226,7 @@ export class SectionNode extends ElementNode {
         this.__label,
         this.__instructions,
         `lce-section-instructions-${this.getKey()}`,
+        contentId,
       ),
       content,
     );

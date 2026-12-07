@@ -81,6 +81,23 @@ export type {
 } from './sections/policy';
 export {SectionPolicyPlugin} from './sections/SectionPolicyPlugin';
 export type {SectionPolicyPluginProps} from './sections/SectionPolicyPlugin';
+export {OutlinePanel, OUTLINE_PANEL_ID} from './sections/OutlinePanel';
+export type {OutlinePanelProps} from './sections/OutlinePanel';
+export {
+  SectionViewProvider,
+  useSectionView,
+} from './sections/SectionViewContext';
+export type {
+  SectionViewContextValue,
+  SectionViewProviderProps,
+} from './sections/SectionViewContext';
+export {
+  $buildOutlineEntries,
+  $countSectionBlocks,
+  $moveSelectionOutOfFoldedSection,
+  $selectSectionStart,
+} from './sections/sectionView';
+export type {OutlineEntry} from './sections/sectionView';
 export {ImageLightbox} from './assets/ImageLightbox';
 export type {
   ImageLightboxAsset,
