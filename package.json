@@ -40,6 +40,7 @@
     "test:chaos": "node scripts/chaos-multi-instance.mjs",
     "test:load": "node scripts/load-collab.mjs",
     "test:ingress": "node scripts/ingress-rate-limit.mjs",
+    "restore:s3": "node scripts/restore-s3-assets.mjs",
     "pack:react": "npm pack -w flowdoc --dry-run"
   },
   "devDependencies": {
