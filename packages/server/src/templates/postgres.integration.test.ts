@@ -32,8 +32,10 @@
 import {TEST_DATABASE_URL} from '../flowdoc/postgres-integration-env.js';
 
 import {randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
 import type {Server} from 'node:http';
 import type {AddressInfo} from 'node:net';
+import {fileURLToPath} from 'node:url';
 
 import {Database} from '@hocuspocus/extension-database';
 import {Hocuspocus} from '@hocuspocus/server';
@@ -64,6 +66,7 @@ import {
   runMigrations,
 } from '../migrations.js';
 import {$isSectionNode} from '../section-node.js';
+import {loadTemplateSource} from './authoring.js';
 import {publishTemplate} from './db.js';
 import {manifestDigestForDocument} from './digest.js';
 import {projectDocument} from './projection.js';
@@ -72,6 +75,7 @@ import type {
   TemplateBlockInstance,
   TemplateManifest,
 } from './types.js';
+import {parseTemplateManifest} from './validate.js';
 
 const MIGRATIONS_DIR = new URL('../../../../migrations', import.meta.url)
   .pathname;
@@ -82,6 +86,13 @@ const OTHER_BUCKET = `task12-other-${SUFFIX}`;
 const MOVE_BUCKET = `task12-move-${SUFFIX}`;
 const TEMPLATE_ID = `task12-policy-${SUFFIX}`;
 const SCHEMA2_TEMPLATE_ID = `task12-sections-${SUFFIX}`;
+// The end-to-end suite publishes the real YAML fixture. The id is overridden
+// to keep the suite rerunnable: `templates` is keyed by (id, version), so a
+// concurrent or retried run must not collide with the showcase template.
+const YAML_TEMPLATE_ID = `task14-vendor-policy-${SUFFIX}`;
+const YAML_FIXTURE_PATH = fileURLToPath(
+  new URL('../../../../templates/vendor-policy/1.0.0.yaml', import.meta.url),
+);
 const TEMPLATE_VERSION = '1.0.0';
 
 const AUTHOR = {name: 'Task Twelve Author', role: 'owner' as DocumentRole};
@@ -93,6 +104,10 @@ const SECOND_REVIEWER = {
   name: 'Task Twelve Second Reviewer',
   role: 'reviewer' as DocumentRole,
 };
+
+const FINANCE_ROLE_NAME = 'Amina Finance';
+const LEGAL_ROLE_NAME = 'Lee Legal';
+const OWNER_APPROVER_NAME = 'Olivia Approver';
 
 const AUTHOR_ACTOR: Actor = {id: `dev:${AUTHOR.name}`, name: AUTHOR.name};
 const REVIEWER_ACTOR: Actor = {
@@ -208,6 +223,7 @@ let baseUrl = '';
 let hocuspocus: Hocuspocus | undefined;
 let admin: Client | undefined;
 let migrationAdmin: Client | undefined;
+let yamlManifest: TemplateManifest | undefined;
 
 const createdDocumentIds: string[] = [];
 
@@ -302,6 +318,113 @@ async function createSectionedDocument(title: string): Promise<string> {
   const id = String(created.body.id);
   createdDocumentIds.push(id);
   return id;
+}
+
+/**
+ * Publish the real schema-2 YAML fixture with a run-unique template id.
+ * The file is the authoring contract the publish CLI validates, so the
+ * end-to-end suite exercises the same bytes a deployment would.
+ */
+async function publishYamlFixture(): Promise<TemplateManifest> {
+  if (yamlManifest !== undefined) {
+    return yamlManifest;
+  }
+  const source = await readFile(YAML_FIXTURE_PATH, 'utf8');
+  const raw = loadTemplateSource(source, 'templates/vendor-policy/1.0.0.yaml');
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('The YAML fixture must be a mapping');
+  }
+  // This mirrors `templates:publish`: validate the YAML fixture, then store
+  // the normalized canonical manifest the CLI would publish.
+  const manifest = parseTemplateManifest({...raw, id: YAML_TEMPLATE_ID});
+  await publishTemplate({
+    bucket: BUCKET,
+    createdBy: 'task14-ops',
+    manifest,
+    scope: 'bucket',
+  });
+  yamlManifest = manifest;
+  return manifest;
+}
+
+async function createFromTemplate(
+  template: Pick<TemplateManifest, 'id' | 'version'>,
+  {title}: {title: string},
+): Promise<string> {
+  const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+  const created = await request(`/api/buckets/${BUCKET}/documents`, {
+    body: {
+      templateId: template.id,
+      templateVersion: template.version,
+      title,
+    },
+    method: 'POST',
+    token: authorToken,
+  });
+  expect(created.status, JSON.stringify(created.body)).toBe(201);
+  const id = String(created.body.id);
+  createdDocumentIds.push(id);
+  return id;
+}
+
+/**
+ * Fill tracked blocks through the same block-markdown route an author uses.
+ * A table that is seeded by the template already satisfies its row checks; a
+ * caller only names the paragraph blocks that need content.
+ */
+async function fillBlocks(
+  documentId: string,
+  markdownByKey: Record<string, string>,
+): Promise<void> {
+  const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+  const projection = await requirements(documentId, authorToken);
+  for (const [key, markdown] of Object.entries(markdownByKey)) {
+    const block = blockByKey(projection, key);
+    const result = await request(
+      `/api/documents/${documentId}/blocks/${block.blockId}/markdown`,
+      {body: {markdown}, method: 'PUT', token: authorToken},
+    );
+    expect(result.status, JSON.stringify(result.body)).toBe(200);
+  }
+}
+
+/** Move a block's live section membership through the headless editor. */
+async function moveBlockToSection(
+  documentId: string,
+  key: string,
+  sectionKey: string,
+): Promise<void> {
+  const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+  const projection = await requirements(documentId, authorToken);
+  const blockId = blockByKey(projection, key).blockId;
+  await withLiveDocument(
+    requireHarness().hocuspocus,
+    documentId,
+    ({editor, transact}) =>
+      transact(() => {
+        editor.update(
+          () => {
+            const node = $getBlockById(blockId);
+            if (node === null) {
+              throw new Error(`${key} block is missing`);
+            }
+            const target = $getRoot()
+              .getChildren()
+              .find(
+                (child) =>
+                  $isSectionNode(child) &&
+                  child.getSectionKey() === sectionKey,
+              );
+            if (target === undefined || !$isSectionNode(target)) {
+              throw new Error(`${sectionKey} section is missing`);
+            }
+            node.remove();
+            target.append(node);
+          },
+          {discrete: true},
+        );
+      }),
+  );
 }
 
 async function requirements(
@@ -551,6 +674,10 @@ describe.skipIf(!TEST_DATABASE_URL)(
           'DELETE FROM templates WHERE template_id = $1 AND version = $2',
           [SCHEMA2_TEMPLATE_ID, TEMPLATE_VERSION],
         );
+        await admin.query(
+          'DELETE FROM templates WHERE template_id = $1 AND version = $2',
+          [YAML_TEMPLATE_ID, TEMPLATE_VERSION],
+        );
         await deleteBucket(BUCKET).catch(() => undefined);
         await deleteBucket(OTHER_BUCKET).catch(() => undefined);
         await deleteBucket(MOVE_BUCKET).catch(() => undefined);
@@ -562,7 +689,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
         );
         const leakedTemplates = await admin.query<{count: number}>(
           'SELECT count(*)::int AS count FROM templates WHERE template_id = ANY($1::text[])',
-          [[TEMPLATE_ID, SCHEMA2_TEMPLATE_ID]],
+          [[TEMPLATE_ID, SCHEMA2_TEMPLATE_ID, YAML_TEMPLATE_ID]],
         );
         const leakedBuckets = await admin.query<{count: number}>(
           'SELECT count(*)::int AS count FROM buckets WHERE name = ANY($1::text[])',
@@ -1116,15 +1243,15 @@ describe.skipIf(!TEST_DATABASE_URL)(
         instructions: {en: 'Budget, assumptions, and financial risks.'},
         label: {en: 'Finance'},
         ordinal: 0,
-        // The seeded table has only its header row, so the required budget is
-        // present but not filled until a body row is added below.
-        requiredMet: 0,
+        // The template seeds one body row, so the required budget is already
+        // filled at creation even though the table is locked.
+        requiredMet: 1,
         requiredTotal: 1,
         status: 'draft',
       });
       expect(authorProjection.workflow).toEqual({
         id: 'flowdoc/single-review',
-        state: 'draft',
+        state: 'ready',
         version: 1,
       });
       expect(authorProjection.digestVersion).toBe(2);
@@ -1172,7 +1299,8 @@ describe.skipIf(!TEST_DATABASE_URL)(
         ),
       ).toBe(false);
 
-      // Fill the seeded table so the required budget block is complete.
+      // Append a second body row to exercise the live table path; the seeded
+      // row already satisfies the required block.
       await withLiveDocument(
         requireHarness().hocuspocus,
         documentId,
@@ -2107,6 +2235,235 @@ describe.skipIf(!TEST_DATABASE_URL)(
         ['submit'],
       );
     });
+
+    it('runs the schema-2 lifecycle end to end from the YAML fixture', async () => {
+      const template = await publishYamlFixture();
+      const documentId = await createFromTemplate(template, {
+        title: 'Vendor policy lifecycle',
+      });
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const financeToken = await tokenForRoles('commenter', FINANCE_ROLE_NAME, {
+        [YAML_TEMPLATE_ID]: ['finance-reviewer'],
+      });
+      const legalToken = await tokenForRoles('commenter', LEGAL_ROLE_NAME, {
+        [YAML_TEMPLATE_ID]: ['legal-person'],
+      });
+      const ownerToken = await tokenFor('owner', OWNER_APPROVER_NAME);
+
+      // The fixture seeds the locked budget table with three rows; the
+      // jurisdiction paragraph is the only required block that needs text.
+      await fillBlocks(documentId, {
+        jurisdiction: 'The laws of England and Wales govern this agreement.',
+      });
+
+      const ready = await requirements(documentId, authorToken);
+      expect(ready.digestVersion).toBe(2);
+      expect(ready.sections.map((section) => section.key)).toEqual([
+        'finance',
+        'legal',
+      ]);
+      expect(ready.workflow).toEqual({
+        id: 'flowdoc/single-review',
+        state: 'ready',
+        version: 1,
+      });
+      expect(ready.summary).toMatchObject({
+        requiredTotal: 3,
+        submissionMet: true,
+      });
+
+      const submitted = await submit(
+        documentId,
+        authorToken,
+        ready.manifestDigest,
+      );
+      expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
+
+      // Named reviewers on a commenter base approve only their own section's
+      // required blocks; the document author is a different actor.
+      const financeView = await requirements(documentId, financeToken);
+      const budget = blockByKey(financeView, 'budget');
+      const financeApproval = await approve(
+        documentId,
+        financeToken,
+        budget.blockId,
+        budget.digest,
+      );
+      expect(financeApproval.status, JSON.stringify(financeApproval.body)).toBe(
+        200,
+      );
+
+      // A named grant is scoped to its section: the finance reviewer cannot
+      // approve a legal block.
+      const jurisdiction = blockByKey(financeView, 'jurisdiction');
+      const crossSection = await approve(
+        documentId,
+        financeToken,
+        jurisdiction.blockId,
+        jurisdiction.digest,
+      );
+      expect(crossSection.status).toBe(403);
+      expect(crossSection.body.code).toBe('ReviewDenied');
+
+      const legalView = await requirements(documentId, legalToken);
+      for (const key of ['standard-clause', 'jurisdiction']) {
+        const block = blockByKey(legalView, key);
+        const result = await approve(
+          documentId,
+          legalToken,
+          block.blockId,
+          block.digest,
+        );
+        expect(result.status, JSON.stringify(result.body)).toBe(200);
+      }
+
+      const accepted = await accept(
+        documentId,
+        ownerToken,
+        ready.manifestDigest,
+      );
+      expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+      expect(accepted.body.toState).toBe('accepted');
+      expect(accepted.body.snapshot).toMatchObject({
+        digestVersion: 2,
+        workflow: {id: 'flowdoc/single-review', version: 1},
+      });
+      const snapshot = accepted.body.snapshot as {
+        sections: Array<{key: string; blocks: string[]}>;
+        blocks: Array<{blockId: string; required: boolean}>;
+        locks: Array<{blockId: string; readonly: boolean; locked: boolean}>;
+      };
+      expect(snapshot.sections.map((section) => section.key)).toEqual([
+        'finance',
+        'legal',
+      ]);
+      expect(snapshot.sections[0]!.blocks).toEqual([
+        budget.blockId,
+        blockByKey(financeView, 'assumptions').blockId,
+      ]);
+      expect(snapshot.locks).toHaveLength(2);
+      expect(snapshot.locks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            blockId: budget.blockId,
+            locked: true,
+            readonly: true,
+          }),
+          expect.objectContaining({
+            blockId: blockByKey(legalView, 'standard-clause').blockId,
+            locked: true,
+            readonly: true,
+          }),
+        ]),
+      );
+      expect((await requirements(documentId, authorToken)).status).toBe(
+        'accepted',
+      );
+    });
+
+    it('stales an approval when an approved block moves between sections', async () => {
+      const template = await publishYamlFixture();
+      const documentId = await createFromTemplate(template, {
+        title: 'Vendor policy move',
+      });
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const financeToken = await tokenForRoles('commenter', FINANCE_ROLE_NAME, {
+        [YAML_TEMPLATE_ID]: ['finance-reviewer'],
+      });
+      await fillBlocks(documentId, {
+        jurisdiction: 'The laws of England and Wales govern this agreement.',
+      });
+      const before = await requirements(documentId, authorToken);
+      const submitted = await submit(
+        documentId,
+        authorToken,
+        before.manifestDigest,
+      );
+      expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
+
+      const budget = blockByKey(before, 'budget');
+      const approved = await approve(
+        documentId,
+        financeToken,
+        budget.blockId,
+        budget.digest,
+      );
+      expect(approved.status, JSON.stringify(approved.body)).toBe(200);
+      expect(
+        blockByKey(await requirements(documentId, authorToken), 'budget'),
+      ).toMatchObject({sectionKey: 'finance', status: 'approved'});
+
+      await moveBlockToSection(documentId, 'budget', 'legal');
+
+      const after = await requirements(documentId, financeToken);
+      expect(blockByKey(after, 'budget')).toMatchObject({
+        sectionKey: 'legal',
+        stale: true,
+        status: 'stale',
+      });
+      // The move changes the section-bound manifest digest and the block's
+      // section, but not the flattened block order.
+      expect(after.manifestDigest).not.toBe(before.manifestDigest);
+    });
+
+    it('refuses a section editor on another section and on whole-document restore', async () => {
+      const template = await publishYamlFixture();
+      const documentId = await createFromTemplate(template, {
+        title: 'Vendor policy refusals',
+      });
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const financeToken = await tokenForRoles('commenter', FINANCE_ROLE_NAME, {
+        [YAML_TEMPLATE_ID]: ['finance-reviewer'],
+      });
+      const projection = await requirements(documentId, authorToken);
+
+      // The named editor may write inside its own section...
+      const assumptions = blockByKey(projection, 'assumptions');
+      const ownSection = await request(
+        `/api/documents/${documentId}/blocks/${assumptions.blockId}/markdown`,
+        {
+          body: {markdown: 'Finance modelling notes.'},
+          method: 'PUT',
+          token: financeToken,
+        },
+      );
+      expect(ownSection.status, JSON.stringify(ownSection.body)).toBe(200);
+
+      // ...but not in another section.
+      const jurisdiction = blockByKey(projection, 'jurisdiction');
+      const otherSection = await request(
+        `/api/documents/${documentId}/blocks/${jurisdiction.blockId}/markdown`,
+        {
+          body: {markdown: 'A section editor cannot write this.'},
+          method: 'PUT',
+          token: financeToken,
+        },
+      );
+      expect(otherSection.status).toBe(403);
+      expect(otherSection.body.code).toBe('WriteDenied');
+
+      // Whole-document restore stays a base-write action: a section grant is
+      // never enough to rewrite history.
+      const history = await request(`/api/documents/${documentId}/history`, {
+        token: financeToken,
+      });
+      expect(history.status, JSON.stringify(history.body)).toBe(200);
+      const versionId = history.body.versions[0].id;
+      const restore = await request(
+        `/api/documents/${documentId}/history/${versionId}/restore`,
+        {method: 'POST', token: financeToken},
+      );
+      expect(restore.status).toBe(403);
+
+      // A named section reviewer cannot accept the whole document; acceptance
+      // requires the base review role.
+      const unacceptable = await accept(
+        documentId,
+        financeToken,
+        projection.manifestDigest,
+      );
+      expect(unacceptable.status).toBe(403);
+    });
   },
 );
 
@@ -2224,6 +2581,112 @@ describe.skipIf(!TEST_DATABASE_URL)(
         `SELECT to_regclass('document_sections') IS NOT NULL AS exists`,
       );
       expect(sectionsRestored.rows[0]!.exists).toBe(true);
+    });
+
+    it('applies and rolls back migration 0011 twice on a fresh scratch database', async () => {
+      const scratchDatabase = `flowdoc_sections_migrate_test_${SUFFIX}`;
+      const scratchUrl = new URL(TEST_DATABASE_URL);
+      scratchUrl.pathname = `/${scratchDatabase}`;
+      const scratchOptions = {
+        connectionString: scratchUrl.toString(),
+        migrationsDir: MIGRATIONS_DIR,
+      };
+      const serverAdmin = new Client({connectionString: TEST_DATABASE_URL});
+      await serverAdmin.connect();
+
+      // Never reuse the suite database for destructive checks: create a
+      // scratch database on the same server and drop it in `finally`.
+      const assert0011State = async (present: boolean): Promise<void> => {
+        const client = new Client({connectionString: scratchUrl.toString()});
+        await client.connect();
+        try {
+          const objects = await client.query<{
+            block_lock_events: string | null;
+            block_signoff_review_unit: boolean;
+            documents_schema_version: boolean;
+            sections_table: string | null;
+            status_event_from_state: boolean;
+          }>(
+            `SELECT
+               to_regclass('document_sections')::text AS sections_table,
+               to_regclass('document_block_lock_events')::text
+                 AS block_lock_events,
+               EXISTS (
+                 SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = current_schema()
+                    AND table_name = 'documents'
+                    AND column_name = 'template_schema_version'
+               ) AS documents_schema_version,
+               EXISTS (
+                 SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = current_schema()
+                    AND table_name = 'document_status_events'
+                    AND column_name = 'from_state'
+               ) AS status_event_from_state,
+               EXISTS (
+                 SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = current_schema()
+                    AND table_name = 'document_block_signoffs'
+                    AND column_name = 'review_unit'
+               ) AS block_signoff_review_unit`,
+          );
+          const row = objects.rows[0]!;
+          expect(row.sections_table !== null).toBe(present);
+          expect(row.block_lock_events !== null).toBe(present);
+          expect(row.documents_schema_version).toBe(present);
+          expect(row.status_event_from_state).toBe(present);
+          expect(row.block_signoff_review_unit).toBe(present);
+
+          const recorded = await client.query<{count: number}>(
+            `SELECT count(*)::int AS count
+               FROM schema_migrations
+              WHERE name = '0011_template_sections.sql'`,
+          );
+          expect(recorded.rows[0]!.count).toBe(present ? 1 : 0);
+        } finally {
+          await client.end();
+        }
+      };
+
+      try {
+        await serverAdmin.query(
+          `DROP DATABASE IF EXISTS "${scratchDatabase}" WITH (FORCE)`,
+        );
+        await serverAdmin.query(`CREATE DATABASE "${scratchDatabase}"`);
+
+        for (let cycle = 1; cycle <= 2; cycle += 1) {
+          const applied = await runMigrations(scratchOptions);
+          if (cycle === 1) {
+            expect(applied.applied).toHaveLength(11);
+            expect(applied.applied).toContain('0011_template_sections.sql');
+            expect(applied.alreadyApplied).toEqual([]);
+          } else {
+            // The first rollback removed only 0011, so the second cycle
+            // applies it on top of the ten migrations that are still there.
+            expect(applied.applied).toEqual([
+              '0011_template_sections.sql',
+            ]);
+            expect(applied.alreadyApplied).toHaveLength(10);
+          }
+          await assert0011State(true);
+
+          const rolledBack = await rollbackMigration(11, scratchOptions);
+          expect(rolledBack.reverted).toEqual([
+            '0011_template_sections.sql',
+          ]);
+          await assert0011State(false);
+
+          const status = await getMigrationStatus(scratchOptions);
+          expect(status.pending).toEqual(['0011_template_sections.sql']);
+          expect(status.applied).toHaveLength(10);
+          expect(status.drifted).toEqual([]);
+        }
+      } finally {
+        await serverAdmin
+          .query(`DROP DATABASE IF EXISTS "${scratchDatabase}" WITH (FORCE)`)
+          .catch(() => undefined);
+        await serverAdmin.end();
+      }
     });
   },
 );

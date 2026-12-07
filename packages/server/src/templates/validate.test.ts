@@ -755,6 +755,13 @@ describe('parseTemplateManifest schema 2', () => {
     },
   );
 
+  it('re-parses its own canonical output', () => {
+    const once = parseTemplateManifest(schema2Fixture());
+    // The publish CLI stores this normalized manifest. The server must be
+    // able to validate it again when it creates a document from the template.
+    expect(parseTemplateManifest(once)).toEqual(once);
+  });
+
   it('rejects an unknown lock override role and a role without edit', () => {
     const unknownRole = schema2Fixture();
     unknownRole.sections![0].lockOverrideRoles = ['missing'];

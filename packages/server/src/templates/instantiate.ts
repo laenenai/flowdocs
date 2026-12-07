@@ -6,7 +6,9 @@ import {
 } from '@lexical/list';
 import {$createHeadingNode, type HeadingTagType} from '@lexical/rich-text';
 import {
+  $createTableCellNode,
   $createTableNodeWithDimensions,
+  $createTableRowNode,
   $isTableCellNode,
   $isTableRowNode,
 } from '@lexical/table';
@@ -135,6 +137,17 @@ function buildBlockNode(
           cell.clear();
           cell.append(textParagraph(text));
         });
+      }
+      // Schema-2 tables seed their body rows after the header so a locked
+      // table can satisfy its own blocking checks at creation time.
+      for (const values of block.table?.initialRows ?? []) {
+        const row = $createTableRowNode();
+        columns.forEach((_column, index) => {
+          const cell = $createTableCellNode();
+          cell.append(textParagraph(values[index] ?? ''));
+          row.append(cell);
+        });
+        table.append(row);
       }
       return table;
     }

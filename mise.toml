@@ -43,7 +43,7 @@ run = "npm publish -w flowdoc"
 
 [tasks.ci]
 description = "Full CI gate: install, docs drift, typecheck, tests, build, package tarball, and an empty-database migration check"
-run = "npm ci && npm run docs:mcp:check && npm run typecheck && npm run build && npm run pack:react && node scripts/ci.mjs"
+run = "npm ci && npm run docs:mcp:check && npm run templates:validate -- templates/vendor-policy/1.0.0.yaml && npm run typecheck && npm run build && npm run pack:react && node scripts/ci.mjs"
 
 [tasks.e2e]
 description = "Docker-backed end-to-end suite (local or a Docker-enabled runner)"

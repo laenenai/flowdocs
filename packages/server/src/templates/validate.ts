@@ -116,6 +116,10 @@ const CAPABILITIES: ReadonlySet<string> = new Set([
   'comment',
   'edit',
   'review',
+  // The canonical stored manifest uses `write`. Accepting it here makes
+  // `parseTemplateManifest` idempotent, so a template published by the CLI can
+  // be read back and used to create documents.
+  'write',
 ]);
 
 /**
@@ -124,12 +128,16 @@ const CAPABILITIES: ReadonlySet<string> = new Set([
  * is fixed so the canonical JSON and manifest hash are deterministic.
  */
 const IMPLIED_CAPABILITIES: Readonly<
-  Record<TemplateCapability, readonly TemplateGrantCapability[]>
+  Record<
+    TemplateCapability | TemplateGrantCapability,
+    readonly TemplateGrantCapability[]
+  >
 > = {
   read: ['read'],
   comment: ['read', 'comment'],
   edit: ['read', 'comment', 'write'],
   review: ['read', 'comment', 'review'],
+  write: ['read', 'comment', 'write'],
 };
 
 const GRANT_ORDER: readonly TemplateGrantCapability[] = [
@@ -739,20 +747,21 @@ function parseCapabilities(
     );
   }
 
-  const declared = new Set<TemplateCapability>();
+  const declared = new Set<TemplateGrantCapability>();
   list.forEach((capability, index) => {
     const capabilityPath =
       typeof value === 'string' ? path : indexPath(path, index);
     if (typeof capability !== 'string' || !CAPABILITIES.has(capability)) {
       fail(
         capabilityPath,
-        `unsupported capability "${String(capability)}"; expected read, comment, edit, or review`,
+        `unsupported capability "${String(capability)}"; expected read, comment, edit, review, or write`,
       );
     }
-    if (declared.has(capability as TemplateCapability)) {
+    const granted = capability as TemplateGrantCapability;
+    if (declared.has(granted)) {
       fail(capabilityPath, `duplicate capability "${capability}"`);
     }
-    declared.add(capability as TemplateCapability);
+    declared.add(granted);
   });
 
   // Normalize implications and the manifest `edit` → internal `write` mapping.

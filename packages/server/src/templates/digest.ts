@@ -26,9 +26,20 @@ function sha256(value: unknown): string {
  * SHA-256 over the canonical JSON projection. Comment marks and other
  * non-content state are already absent from the projection, so adding a
  * comment cannot stale an approval.
+ *
+ * Schema-2 callers pass the block's live section key so an approval is bound
+ * to the section it was given in. Moving a block to another section changes
+ * this digest (and therefore stales the old sign-off) even when the block's
+ * text is unchanged. A `null` section keeps the schema-1 preimage byte-
+ * identical.
  */
-export function blockDigest(projection: BlockProjection): string {
-  return sha256(projection);
+export function blockDigest(
+  projection: BlockProjection,
+  sectionKey: string | null = null,
+): string {
+  return sha256(
+    sectionKey === null ? projection : {sectionKey, ...projection},
+  );
 }
 
 /**
@@ -55,12 +66,13 @@ export function manifestDigest(
 function digestTuples(
   blocks: readonly BlockProjection[],
   requiredByBlockId: ReadonlyMap<string, boolean>,
+  sectionKey: string | null = null,
 ): ManifestDigestBlock[] {
   return blocks.map((block) => ({
     blockId: block.blockId,
     type: block.type,
     required: requiredByBlockId.get(block.blockId) ?? false,
-    digest: blockDigest(block),
+    digest: blockDigest(block, sectionKey),
   }));
 }
 
@@ -109,7 +121,7 @@ export function manifestDigestForDocument({
       templateVersion,
       sections: sections.map((section) => ({
         key: section.key,
-        blocks: digestTuples(section.blocks, requiredByBlockId),
+        blocks: digestTuples(section.blocks, requiredByBlockId, section.key),
       })),
     });
   }

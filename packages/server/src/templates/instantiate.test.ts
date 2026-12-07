@@ -174,6 +174,32 @@ describe('buildTemplateState', () => {
     ]);
   });
 
+  it('seeds schema-2 table body rows after the header', () => {
+    const fixture = schema2Fixture();
+    const budget = fixture.blocks[0]!;
+    budget.table = {
+      columns: ['Cost centre', 'Amount'],
+      initialRows: [
+        ['Platform', '120000'],
+        ['Security', '80000'],
+      ],
+    };
+
+    const {state} = buildTemplateState(fixture);
+    const finance = children(state)[0]!;
+    const table = (finance.children ?? [])[0]!;
+    expect(table.type).toBe('table');
+    expect(
+      (table.children ?? []).map((row) =>
+        (row.children ?? []).map(textOf),
+      ),
+    ).toEqual([
+      ['Cost centre', 'Amount'],
+      ['Platform', '120000'],
+      ['Security', '80000'],
+    ]);
+  });
+
   it('returns one block instance per manifest block, with unique ids', () => {
     const value = manifest();
     const {state, blocks} = buildTemplateState(value);

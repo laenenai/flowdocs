@@ -669,7 +669,17 @@ export async function getRequirements({
 
   const digestByBlockId = new Map<string, string>();
   for (const projection of projections.blocks) {
-    digestByBlockId.set(projection.blockId, blockDigest(projection));
+    // Integrity v1 keeps the flat preimage; v2 binds the live section so a
+    // move stales the old approval even when the block text is unchanged.
+    digestByBlockId.set(
+      projection.blockId,
+      blockDigest(
+        projection,
+        digestVersion === 2
+          ? sectionKeyFor(projection.blockId)
+          : null,
+      ),
+    );
   }
   const requiredByBlockId = new Map(
     instances.map((instance) => [instance.blockId, instance.required]),

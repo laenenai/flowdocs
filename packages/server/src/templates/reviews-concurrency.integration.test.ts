@@ -3,7 +3,12 @@ import {randomUUID} from 'node:crypto';
 import {Hocuspocus} from '@hocuspocus/server';
 import {blockIdState} from '@lexical/extension';
 import {$createHeadingNode} from '@lexical/rich-text';
-import {$createTextNode, $getRoot, $setState} from 'lexical';
+import {
+  $createParagraphNode,
+  $createTextNode,
+  $getRoot,
+  $setState,
+} from 'lexical';
 import {Client} from 'pg';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
@@ -23,6 +28,57 @@ const REVIEWER_CLAIMS = {
   role: 'reviewer' as const,
 };
 const BLOCK_ID = 'block-purpose';
+
+const SECTION_TEMPLATE_ID = 'task8-sectioned-policy';
+const SECTION_BLOCK_ID = 'block-budget';
+const SECTION_ACTOR = {
+  color: '#0891b2',
+  id: 'user-finance',
+  name: 'Fin',
+};
+const SECTION_CLAIMS = {
+  actor: SECTION_ACTOR,
+  bucket: 'acme',
+  prefix: '',
+  role: 'commenter' as const,
+  templateRoles: {[SECTION_TEMPLATE_ID]: ['finance-reviewer']},
+};
+
+// Raw authoring shape; the services normalize `edit` to `write` on load.
+const SECTION_MANIFEST = {
+  schema: 2,
+  id: SECTION_TEMPLATE_ID,
+  version: '1.0.0',
+  defaultLocale: 'en',
+  label: {en: 'Sectioned policy'},
+  workflow: {id: 'flowdoc/single-review', version: 1},
+  sections: [
+    {
+      key: 'finance',
+      label: {en: 'Finance'},
+      lockOverrideRoles: ['finance-reviewer'],
+    },
+  ],
+  acl: {
+    'finance-reviewer': {
+      label: {en: 'Finance reviewer'},
+      sections: {finance: ['edit', 'review']},
+    },
+  },
+  blocks: [
+    {
+      key: 'budget',
+      section: 'finance',
+      type: 'paragraph',
+      required: true,
+      readonly: true,
+      label: {en: 'Budget'},
+      instructions: {en: 'The approved budget.'},
+      initialText: {en: 'Locked budget'},
+    },
+  ],
+  checks: [],
+};
 
 const MANIFEST = {
   schema: 1,
@@ -51,6 +107,7 @@ type Harness = {
   pool: {end: () => Promise<void>};
   hocuspocus: Hocuspocus;
   reviews: typeof import('./reviews.js');
+  lock: typeof import('./lock.js');
   comments: typeof import('../comments-db.js');
   requirements: typeof import('./requirements.js');
   manifestDigest: string;
@@ -77,6 +134,7 @@ async function buildHarness(): Promise<Harness> {
 
   process.env.DATABASE_URL = schemaUrl(schema);
   const reviews = await import('./reviews.js');
+  const lock = await import('./lock.js');
   const comments = await import('../comments-db.js');
   const requirements = await import('./requirements.js');
   const {pool} = await import('../db-pool.js');
@@ -86,6 +144,7 @@ async function buildHarness(): Promise<Harness> {
 
   const hocuspocus = new Hocuspocus({quiet: true});
   reviews.setReviewHocuspocus(hocuspocus);
+  lock.setLockHocuspocus(hocuspocus);
 
   // Seed the document, pinned template, and block registry.
   await admin.query(
@@ -179,6 +238,7 @@ async function buildHarness(): Promise<Harness> {
     pool,
     hocuspocus,
     reviews,
+    lock,
     comments,
     requirements,
     manifestDigest: projection.manifestDigest,
@@ -619,5 +679,212 @@ describeDb('accept vs. comment blocking (real Postgres)', () => {
       await early.end();
       await later.end();
     }
+  });
+
+  it('serializes a section unlock against an approval on the same document', async () => {
+    const documentId = `doc-section-${randomUUID()}`;
+    await harness.admin.query(
+      `INSERT INTO documents
+         (id, title, bucket, key, template_id, template_version, created_by,
+          created_by_name, template_schema_version, workflow_id,
+          workflow_version, digest_version)
+       VALUES ($1, 'Sectioned policy', 'default', $1, $2, '1.0.0', $3, $4,
+               2, 'flowdoc/single-review', 1, 2)`,
+      [documentId, SECTION_TEMPLATE_ID, AUTHOR.id, AUTHOR.name],
+    );
+    await harness.admin.query(
+      `INSERT INTO templates
+         (template_id, version, scope, status, label, manifest, manifest_hash,
+          schema_version)
+       VALUES ($1, '1.0.0', 'deployment', 'published', $2::jsonb, $3::jsonb,
+               'section-hash', 2)`,
+      [
+        SECTION_TEMPLATE_ID,
+        JSON.stringify(SECTION_MANIFEST.label),
+        JSON.stringify(SECTION_MANIFEST),
+      ],
+    );
+    await harness.admin.query(
+      `INSERT INTO document_sections
+         (document_id, section_key, ordinal, label, instructions,
+          lock_override_roles)
+       VALUES ($1, 'finance', 0, $2::jsonb, NULL, $3::jsonb)`,
+      [
+        documentId,
+        JSON.stringify({en: 'Finance'}),
+        JSON.stringify(['finance-reviewer']),
+      ],
+    );
+    await harness.admin.query(
+      `INSERT INTO document_blocks
+         (document_id, block_id, position_key, block_type, ordinal, required,
+          label, instructions, section_key, readonly, locked)
+       VALUES ($1, $2, 'budget', 'paragraph', 0, true, $3::jsonb, NULL,
+               'finance', true, true)`,
+      [documentId, SECTION_BLOCK_ID, JSON.stringify({en: 'Budget'})],
+    );
+
+    const {bindHeadlessDocument, createHeadlessEditor} = await import(
+      '../editor.js'
+    );
+    const {$createSectionNode} = await import('../section-node.js');
+    const connection = await harness.hocuspocus.openDirectConnection(
+      documentId,
+      {user: AUTHOR},
+    );
+    const live = connection.document;
+    if (!live) {
+      throw new Error('Sectioned live document did not open');
+    }
+    const editor = createHeadlessEditor();
+    const bound = bindHeadlessDocument(editor, live, documentId);
+    try {
+      await connection.transact(() => {
+        editor.update(
+          () => {
+            $getRoot().clear();
+            const section = $createSectionNode({
+              sectionKey: 'finance',
+              label: 'Finance',
+            });
+            const block = $createParagraphNode().append(
+              $createTextNode('Locked budget'),
+            );
+            $setState(block, blockIdState, SECTION_BLOCK_ID);
+            section.append(block);
+            $getRoot().append(section);
+          },
+          {discrete: true},
+        );
+      });
+    } finally {
+      bound.dispose();
+      await connection.disconnect({unloadImmediately: false});
+    }
+
+    const projection = await harness.requirements.getRequirements({
+      documentId,
+      hocuspocus: harness.hocuspocus,
+      actor: SECTION_ACTOR,
+      claims: SECTION_CLAIMS,
+    });
+    const block = projection.blocks.find(
+      (candidate) => candidate.blockId === SECTION_BLOCK_ID,
+    )!;
+    await harness.admin.query(
+      `INSERT INTO document_status_events
+         (id, document_id, event, actor_id, actor_name, reason,
+          manifest_digest)
+       VALUES ($1, $2, 'submit', $3, $4, NULL, $5)`,
+      [
+        randomUUID(),
+        documentId,
+        AUTHOR.id,
+        AUTHOR.name,
+        projection.manifestDigest,
+      ],
+    );
+
+    // Hold the document row: both writes must queue rather than race past it.
+    await harness.blocker.query('BEGIN');
+    let committed = false;
+    let approveOutcome: unknown = null;
+    let unlockOutcome: unknown = null;
+    try {
+      await harness.blocker.query(
+        'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
+        [documentId],
+      );
+
+      const approving = harness.reviews
+        .recordBlockDecision({
+          documentId,
+          blockId: SECTION_BLOCK_ID,
+          decision: 'approved',
+          expectedDigest: block.digest,
+          actor: SECTION_ACTOR,
+          claims: SECTION_CLAIMS,
+        })
+        .then(
+          (value) => {
+            approveOutcome = value;
+          },
+          (error: unknown) => {
+            approveOutcome = error;
+          },
+        );
+      const unlocking = harness.lock
+        .setBlockLock({
+          documentId,
+          blockId: SECTION_BLOCK_ID,
+          locked: false,
+          actor: SECTION_ACTOR,
+          claims: SECTION_CLAIMS,
+          reason: 'Concurrent unlock',
+        })
+        .then(
+          (value) => {
+            unlockOutcome = value;
+          },
+          (error: unknown) => {
+            unlockOutcome = error;
+          },
+        );
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(approveOutcome).toBeNull();
+      expect(unlockOutcome).toBeNull();
+
+      await harness.blocker.query('COMMIT');
+      committed = true;
+      await Promise.all([approving, unlocking]);
+    } finally {
+      if (!committed) {
+        await harness.blocker.query('ROLLBACK');
+      }
+    }
+
+    expect(approveOutcome).toMatchObject({
+      blockId: SECTION_BLOCK_ID,
+      decision: 'approved',
+    });
+    expect(unlockOutcome).toMatchObject({
+      blockId: SECTION_BLOCK_ID,
+      event: {action: 'unlock'},
+      locked: false,
+    });
+
+    const signoffs = await harness.admin.query<{count: number}>(
+      `SELECT count(*)::int AS count
+         FROM document_block_signoffs
+        WHERE document_id = $1`,
+      [documentId],
+    );
+    expect(signoffs.rows[0]!.count).toBe(1);
+    const lockEvents = await harness.admin.query<{action: string}>(
+      `SELECT action
+         FROM document_block_lock_events
+        WHERE document_id = $1
+        ORDER BY seq ASC`,
+      [documentId],
+    );
+    expect(lockEvents.rows).toEqual([{action: 'unlock'}]);
+    const registry = await harness.admin.query<{locked: boolean}>(
+      `SELECT locked FROM document_blocks
+        WHERE document_id = $1 AND block_id = $2`,
+      [documentId, SECTION_BLOCK_ID],
+    );
+    expect(registry.rows).toEqual([{locked: false}]);
+
+    const after = await harness.requirements.getRequirements({
+      documentId,
+      hocuspocus: harness.hocuspocus,
+      actor: SECTION_ACTOR,
+      claims: SECTION_CLAIMS,
+    });
+    expect(
+      after.blocks.find((candidate) => candidate.blockId === SECTION_BLOCK_ID)
+        ?.status,
+    ).toBe('approved');
   });
 });

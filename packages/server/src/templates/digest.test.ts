@@ -313,7 +313,7 @@ async function projectDocument(
 async function digestsFor(options: DocOptions = {}): Promise<string[]> {
   const documentId = await seedDocument(options);
   const projections = await projectDocument(documentId);
-  return projections.map(blockDigest);
+  return projections.map((projection) => blockDigest(projection));
 }
 
 describe('projectBlocks', () => {
@@ -554,7 +554,7 @@ describe('projectDocument', () => {
 describe('blockDigest', () => {
   it('does not change when a comment mark is added or removed', async () => {
     const documentId = await seedDocument();
-    const before = (await projectDocument(documentId)).map(blockDigest);
+    const before = (await projectDocument(documentId)).map((projection) => blockDigest(projection));
 
     const marked = await editLiveDocument(documentId, () => {
       const paragraph = $getBlockById(BLOCK.paragraph);
@@ -573,14 +573,14 @@ describe('blockDigest', () => {
     });
     expect(JSON.stringify(marked)).toContain('markIds');
 
-    const afterAdd = (await projectDocument(documentId)).map(blockDigest);
+    const afterAdd = (await projectDocument(documentId)).map((projection) => blockDigest(projection));
     expect(afterAdd).toEqual(before);
 
     const removed = await editLiveDocument(documentId, () => {
       $removeMarkID('comment-1');
     });
     expect(JSON.stringify(removed)).not.toContain('markIds');
-    const afterRemove = (await projectDocument(documentId)).map(blockDigest);
+    const afterRemove = (await projectDocument(documentId)).map((projection) => blockDigest(projection));
     expect(afterRemove).toEqual(before);
   });
 
@@ -661,13 +661,13 @@ describe('blockDigest', () => {
 
   it('changes when the asset sha256 changes', async () => {
     const documentId = await seedDocument();
-    const base = (await projectDocument(documentId)).map(blockDigest);
+    const base = (await projectDocument(documentId)).map((projection) => blockDigest(projection));
     const changed = (
       await projectDocument(
         documentId,
         new Map([[ASSET_A, 'sha-asset-changed']]),
       )
-    ).map(blockDigest);
+    ).map((projection) => blockDigest(projection));
 
     expect(changed).not.toEqual(base);
     expect(changed.slice(0, 5)).toEqual(base.slice(0, 5));
@@ -787,6 +787,17 @@ describe('blockDigest', () => {
     };
 
     expect(blockDigest(decomposed)).toBe(blockDigest(composed));
+  });
+
+  it('binds the digest to the live section when one is supplied', () => {
+    const block = projection('block-1', 'Budget');
+    expect(blockDigest(block, null)).toBe(blockDigest(block));
+    expect(blockDigest(block, 'finance')).toBe(
+      blockDigest(block, 'finance'),
+    );
+    expect(blockDigest(block, 'finance')).not.toBe(
+      blockDigest(block, 'legal'),
+    );
   });
 });
 

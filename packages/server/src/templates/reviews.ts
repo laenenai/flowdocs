@@ -520,10 +520,6 @@ async function loadContext({
     projections.map((projection) => [projection.blockId, projection]),
   );
 
-  const digestByBlockId = new Map<string, string>();
-  for (const projection of projections) {
-    digestByBlockId.set(projection.blockId, blockDigest(projection));
-  }
   const sectionKeyByBlockId = new Map<string, string | null>();
   if (projected.sections === null) {
     for (const projection of projections) {
@@ -541,6 +537,18 @@ async function loadContext({
         sectionKeyByBlockId.set(projection.blockId, null);
       }
     }
+  }
+  const digestByBlockId = new Map<string, string>();
+  for (const projection of projections) {
+    digestByBlockId.set(
+      projection.blockId,
+      blockDigest(
+        projection,
+        digestVersion === 2
+          ? (sectionKeyByBlockId.get(projection.blockId) ?? null)
+          : null,
+      ),
+    );
   }
   const requiredByBlockId = new Map(
     instances.map((instance) => [instance.blockId, instance.required]),

@@ -114,6 +114,13 @@ try {
   compose('--profile', 'e2e', 'up', '-d', '--wait', 'db-e2e');
   run('npm', ['run', 'db:migrate']);
   run('npm', ['run', 'db:migrate:status']);
+  // Malformed template YAML must fail the gate before anything is published.
+  run('npm', [
+    'run',
+    'templates:validate',
+    '--',
+    'templates/vendor-policy/1.0.0.yaml',
+  ]);
   run('npm', ['test']);
 
   rmSync(SMOKE_ASSET_DIR, {recursive: true, force: true});
