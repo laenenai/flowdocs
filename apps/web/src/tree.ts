@@ -25,6 +25,25 @@ export function outlineRows(nodes: DocumentTreeNode[]): OutlineRow[] {
   return rows;
 }
 
+/** Keeps live-document tokens and identifies only newly visible documents. */
+export function planContentTokens(
+  nodes: DocumentTreeNode[],
+  current: Record<string, string>,
+): {tokens: Record<string, string>; missingContentDocumentIds: string[]} {
+  const visible = new Set(nodes.map((node) => node.contentDocumentId));
+  const tokens = Object.fromEntries(
+    Object.entries(current).filter(([documentId]) => visible.has(documentId)),
+  );
+  const missingContentDocumentIds = [
+    ...new Set(
+      nodes
+        .map((node) => node.contentDocumentId)
+        .filter((documentId) => current[documentId] === undefined),
+    ),
+  ];
+  return {tokens, missingContentDocumentIds};
+}
+
 export function versionMarks(diff: TreeDiff): {
   added: Set<string>;
   moved: Set<string>;

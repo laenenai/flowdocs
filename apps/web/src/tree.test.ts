@@ -1,7 +1,7 @@
 // @vitest-environment node
 import {describe, expect, it} from 'vitest';
 import type {DocumentTreeNode, TreeDiff} from './api.js';
-import {outlineRows, versionMarks} from './tree.js';
+import {outlineRows, planContentTokens, versionMarks} from './tree.js';
 
 function node(
   id: string,
@@ -45,6 +45,34 @@ describe('outlineRows', () => {
       'root-first',
       'child-first',
     ]);
+  });
+});
+
+describe('planContentTokens', () => {
+  it('preserves visible tokens and only requests missing visible documents', () => {
+    const current = {
+      'content-root-first': 'root-token',
+      'content-child-first': 'child-token',
+      'content-hidden': 'hidden-token',
+    };
+    const nodes = [
+      node('root-first', null, 0),
+      node('child-first', 'root-first', 0),
+      node('child-last', 'root-first', 1),
+    ];
+
+    expect(planContentTokens(nodes, current)).toEqual({
+      tokens: {
+        'content-root-first': 'root-token',
+        'content-child-first': 'child-token',
+      },
+      missingContentDocumentIds: ['content-child-last'],
+    });
+    expect(current).toEqual({
+      'content-root-first': 'root-token',
+      'content-child-first': 'child-token',
+      'content-hidden': 'hidden-token',
+    });
   });
 });
 

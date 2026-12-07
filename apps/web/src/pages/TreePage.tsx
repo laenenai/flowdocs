@@ -16,7 +16,7 @@ import {
   type DocumentRole,
   type DocumentTreeSnapshot,
 } from '../api';
-import {outlineRows} from '../tree';
+import {outlineRows, planContentTokens} from '../tree';
 import {subscribeTreeEvents} from '../tree-events';
 import {useLocalUser} from '../useLocalUser';
 import {TreeHistoryPanel} from './TreeHistoryPanel';
@@ -35,6 +35,8 @@ export function TreePage() {
   const [role, setRole] = useState<DocumentRole>('viewer');
   const [authMode, setAuthMode] = useState<AuthMode | null>(null);
   const [tokens, setTokens] = useState<Record<string, string>>({});
+  const tokensRef = useRef<Record<string, string>>({});
+  tokensRef.current = tokens;
   const [loadState, setLoadState] = useState<LoadState>('loading');
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<EditorStatus>('connecting');
@@ -161,37 +163,46 @@ export function TreePage() {
   useEffect(() => {
     let cancelled = false;
     if (authMode !== 'dev' || snapshot === null) {
+      tokensRef.current = {};
       setTokens({});
       return () => {
         cancelled = true;
       };
     }
 
-    setTokens({});
-    void (async () => {
-      try {
-        const entries = await Promise.all(
-          snapshot.nodes.map(async (section) => [
-            section.contentDocumentId,
-            (
-              await createDevToken(
-                section.contentDocumentId,
-                role,
-                user.name,
-              )
-            ).token,
-          ] as const),
-        );
-        if (!cancelled) {
-          setTokens(Object.fromEntries(entries));
+    const plan = planContentTokens(snapshot.nodes, tokensRef.current);
+    tokensRef.current = plan.tokens;
+    setTokens(plan.tokens);
+    if (plan.missingContentDocumentIds.length > 0) {
+      void (async () => {
+        try {
+          const entries = await Promise.all(
+            plan.missingContentDocumentIds.map(async (documentId) => [
+              documentId,
+              (await createDevToken(documentId, role, user.name)).token,
+            ] as const),
+          );
+          if (!cancelled) {
+            // A newer snapshot cancels this effect. Merge only into documents
+            // that are still visible so surviving editors keep their session.
+            const current = planContentTokens(
+              snapshot.nodes,
+              tokensRef.current,
+            );
+            const next = {
+              ...current.tokens,
+              ...Object.fromEntries(entries),
+            };
+            tokensRef.current = next;
+            setTokens(next);
+          }
+        } catch (cause) {
+          if (!cancelled) {
+            setError(`Could not authorize section editors. ${getErrorMessage(cause)}`);
+          }
         }
-      } catch (cause) {
-        if (!cancelled) {
-          setTokens({});
-          setError(`Could not authorize section editors. ${getErrorMessage(cause)}`);
-        }
-      }
-    })();
+      })();
+    }
 
     return () => {
       cancelled = true;
@@ -205,12 +216,6 @@ export function TreePage() {
 
   const rows = snapshot === null ? [] : outlineRows(snapshot.nodes);
   const sections = snapshot?.nodes ?? [];
-  const tokensReady =
-    authMode !== 'dev' ||
-    (snapshot !== null &&
-      sections.every(
-        (section) => tokens[section.contentDocumentId] !== undefined,
-      ));
 
   return (
     <main className="page tree-spike-page">
@@ -291,7 +296,7 @@ export function TreePage() {
                 This tree has no visible section content.
               </p>
             ) : null}
-            {socket !== null && tokensReady
+            {socket !== null
               ? sections.map((section) => (
                   <section key={section.id} className="tree-spike-section">
                     <header>
@@ -306,17 +311,24 @@ export function TreePage() {
                       </span>
                     </header>
                     <div className="editor-card">
-                      <CollaborativeEditor
-                        documentId={section.contentDocumentId}
-                        collabUrl={collabUrl}
-                        collaborationSocket={socket}
-                        accessToken={tokens[section.contentDocumentId]}
-                        readOnly={role === 'viewer'}
-                        user={user}
-                        placeholder={`Write ${section.label.toLowerCase()}…`}
-                        className="collab-editor"
-                        onStatusChange={setStatus}
-                      />
+                      {authMode === 'dev' &&
+                      tokens[section.contentDocumentId] === undefined ? (
+                        <p className="tree-spike-hint" role="status">
+                          Connecting section editor…
+                        </p>
+                      ) : (
+                        <CollaborativeEditor
+                          documentId={section.contentDocumentId}
+                          collabUrl={collabUrl}
+                          collaborationSocket={socket}
+                          accessToken={tokens[section.contentDocumentId]}
+                          readOnly={role === 'viewer'}
+                          user={user}
+                          placeholder={`Write ${section.label.toLowerCase()}…`}
+                          className="collab-editor"
+                          onStatusChange={setStatus}
+                        />
+                      )}
                     </div>
                   </section>
                 ))
