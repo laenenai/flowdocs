@@ -17,6 +17,7 @@ import {
 import {BlockGutter} from './BlockGutter';
 import {ConnectionBadge} from './ConnectionBadge';
 import {DebugPanel} from './DebugPanel';
+import {FindReplacePlugin} from './find/FindReplacePlugin';
 import {FloatingToolbar} from './FloatingToolbar';
 import {AssetsProvider} from './assets/AssetsContext';
 import {
@@ -206,6 +207,7 @@ function EditorWorkspace({
   );
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [pendingComment, setPendingComment] = useState<{
     anchor: InlineCommentAnchor | null;
@@ -473,6 +475,23 @@ function EditorWorkspace({
         <div className="lce-topbar">
           <PresenceBar users={presence} />
           <div className="lce-topbar-actions">
+            <button
+              aria-expanded={findOpen}
+              className={`lce-find-toggle${
+                findOpen ? ' lce-find-toggle--active' : ''
+              }`}
+              onClick={() =>
+                setFindOpen((open) => {
+                  if (!open) {
+                    setOutlineOpen(false);
+                  }
+                  return !open;
+                })
+              }
+              type="button"
+            >
+              Find
+            </button>
             {debug ? (
               <button
                 aria-expanded={debugOpen}
@@ -490,7 +509,14 @@ function EditorWorkspace({
                 className={`lce-outline-toggle${
                   outlineOpen ? ' lce-outline-toggle--active' : ''
                 }`}
-                onClick={() => setOutlineOpen((open) => !open)}
+                onClick={() =>
+                  setOutlineOpen((open) => {
+                    if (!open) {
+                      setFindOpen(false);
+                    }
+                    return !open;
+                  })
+                }
                 type="button"
               >
                 Outline
@@ -567,6 +593,18 @@ function EditorWorkspace({
 
         <div className="lce-editor-body">
           <div className="lce-editor-main">
+            <FindReplacePlugin
+              blocks={blocks}
+              onClose={() => setFindOpen(false)}
+              onOpen={() => {
+                setOutlineOpen(false);
+                setFindOpen(true);
+              }}
+              open={findOpen}
+              readOnly={readOnly}
+              sections={sections}
+            />
+
             <ContentEditable
               aria-placeholder={placeholder}
               className="lce-content"

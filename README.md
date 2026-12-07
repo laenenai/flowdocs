@@ -66,6 +66,10 @@ Core choices:
   directory and host-defined commands
 - Floating selection toolbar and inline comment composer, modeled on the
   Lexical playground
+- Find and replace (`Cmd/Ctrl+F`, plus a topbar **Find** button) with
+  case-insensitive search, CSS Custom Highlight matches, wrap-around
+  navigation, and policy-aware replacement that never writes a locked block
+  or read-only section
 - Table action bar for adding/removing rows and columns
 - Arabic/RTL-friendly text direction (`dir="auto"` + plaintext bidi)
 - Side-by-side translation with cached block projections, Arabic RTL, and a
@@ -346,6 +350,26 @@ first block; in read-only mode it focuses the section header instead. Escape
 closes the panel, which stays usable at mobile widths by overlaying the editor
 rather than rearranging the comments sidebar.
 
+### Find and replace
+
+`Cmd/Ctrl+F` opens a floating find bar while the editor has focus; the topbar
+**Find** button opens it too. Search is case-insensitive by default with a
+**Match case** toggle, shows `current of total`, and wraps with Enter,
+Shift+Enter, or the arrow buttons. Every match is highlighted with the CSS
+Custom Highlight API; hosts without it fall back to selecting the current
+match. Highlights never insert nodes into the editor DOM.
+
+Replace and **Replace all** stay in normal Lexical history, so `Cmd/Ctrl+Z`
+undoes them. Replacements are plain text inside one text node: surrounding
+text and formatting are preserved, and an empty search or replacement writes
+nothing. Each match is re-validated before writing, so a collaborative change
+between search and replace skips stale text rather than corrupting it.
+
+The find plugin checks section policy itself. Matches in read-only sections
+and locked blocks are still found and navigable, but are counted as skipped,
+and **Replace** is disabled while the current match is ineligible. Read-only
+editors keep find and navigation but hide the replacement controls.
+
 ### Debug panel
 
 Hosts can pass `debug` to show a developer panel. The sandbox enables it with
@@ -621,7 +645,7 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
 - `npm test` — 1278 server tests with a disposable `TEST_DATABASE_URL`
-  (1205 pass / 63 skip without one), 166 React, 104 web, and 37 MCP tests, with
+  (1205 pass / 63 skip without one), 192 React, 104 web, and 37 MCP tests, with
   no skipped suites once Postgres is available
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
 - `npm run smoke:flowdoc` — real PNG + host-anchor setup, archive/content
@@ -637,7 +661,9 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
   linking, inline comment composer and cancel/re-entry, floating selection
   toolbar, block type and gutter insert menus, gutter comment count, gutter
   insert + drag handle, history list/preview, comments reloaded from the
-  server, side-by-side translation, and the Arabic RTL translation pane —
+  server, side-by-side translation, the Arabic RTL translation pane, and
+  find/replace with wrap-around navigation, replace one, replace all, undo,
+  and locked-block skipping —
   plus two-bucket isolation, out-of-scope document ids and subresources
   returning `404`, duplicate keys returning `409`, cross-bucket moves
   rejected for scoped tokens and audited in `document_moves`, and Hocuspocus
