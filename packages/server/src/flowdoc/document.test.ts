@@ -29,6 +29,42 @@ function firstParagraph(document: SerializedEditorState): Record<string, any> {
   return asRecord(document.root.children[0]);
 }
 
+it('accepts an inline mention and rejects unknown fields', () => {
+  const doc = makeDocument({
+    node: {type: 'mention', version: 1, id: 'u-17', label: 'Finance Reviewer'},
+  });
+  const result = validate(doc, 'export');
+  expect(firstParagraph(result.document).children[1]).toMatchObject({
+    type: 'mention',
+    id: 'u-17',
+    label: 'Finance Reviewer',
+  });
+
+  const dirty = makeDocument({
+    node: {
+      type: 'mention',
+      version: 1,
+      id: 'u-17',
+      label: 'Finance Reviewer',
+      email: 'leak@example.com',
+    },
+  });
+  expect(() => validate(dirty)).toThrow(/unknown field/i);
+});
+
+it('falls back to the label for an invalid mention on import but fails on export', () => {
+  const doc = makeDocument({
+    node: {type: 'mention', version: 1, id: '', label: 'Safe label'},
+  });
+  const result = validate(doc);
+  expect(result.warnings).toContain('invalid mention replaced with its label');
+  expect(firstParagraph(result.document).children[1]).toMatchObject({
+    type: 'text',
+    text: 'Safe label',
+  });
+  expect(() => validate(doc, 'export')).toThrow(/mention/i);
+});
+
 function firstText(document: SerializedEditorState): Record<string, any> {
   return firstParagraph(document).children[0];
 }

@@ -22,6 +22,7 @@ export const KNOWN_NODE_TYPES: Record<string, number> = {
   tablecell: 1,
   'lce-image': 1,
   'host-anchor': 1,
+  mention: 1,
   section: 1,
 };
 
@@ -76,6 +77,8 @@ const MAX_STYLE_CHARS = 2_048;
 const MAX_ANCHOR_TYPE_CHARS = 256;
 const MAX_ANCHOR_REF_CHARS = 4_096;
 const MAX_ANCHOR_LABEL_CHARS = 4_096;
+const MAX_MENTION_ID_CHARS = 4_096;
+const MAX_MENTION_LABEL_CHARS = 4_096;
 const MAX_SECTION_KEY_CHARS = 64;
 const MAX_SECTION_LABEL_CHARS = 4_096;
 const MAX_SECTION_INSTRUCTIONS_CHARS = 100_000;
@@ -141,6 +144,7 @@ const NODE_FIELDS: Record<string, ReadonlySet<string>> = {
     'label',
     'ref',
   ),
+  mention: fieldSet(...BASE_FIELDS, 'id', 'label'),
   section: fieldSet(
     ...ELEMENT_FIELDS,
     'sectionKey',
@@ -156,8 +160,16 @@ const INLINE_CHILDREN = new Set([
   'link',
   'lce-image',
   'host-anchor',
+  'mention',
 ]);
-const LINK_CHILDREN = new Set(['text', 'tab', 'linebreak', 'lce-image', 'host-anchor']);
+const LINK_CHILDREN = new Set([
+  'text',
+  'tab',
+  'linebreak',
+  'lce-image',
+  'host-anchor',
+  'mention',
+]);
 const BLOCK_CHILDREN = new Set([
   'paragraph',
   'heading',
@@ -200,6 +212,10 @@ function invalidLink(message: string): FlowdocError {
 
 function invalidAnchor(message: string): FlowdocError {
   return new FlowdocError(422, 'InvalidHostAnchor', `Invalid host anchor: ${message}`);
+}
+
+function invalidMention(message: string): FlowdocError {
+  return new FlowdocError(422, 'InvalidMention', `Invalid mention: ${message}`);
 }
 
 function invalidBlockId(message: string): FlowdocError {
@@ -814,7 +830,10 @@ function validateVersion(node: NodeRecord, type: string, path: string): void {
   if (
     !isPositiveInteger(version) ||
     version > KNOWN_NODE_TYPES[type] ||
-    ((type === 'lce-image' || type === 'host-anchor') && version !== 1)
+    ((type === 'lce-image' ||
+      type === 'host-anchor' ||
+      type === 'mention') &&
+      version !== 1)
   ) {
     throw new FlowdocError(
       422,
@@ -1060,6 +1079,66 @@ function hostAnchorProblem(node: NodeRecord): string | null {
   return null;
 }
 
+function mentionProblem(node: NodeRecord): string | null {
+  if (
+    typeof node.id !== 'string' ||
+    node.id.trim() === '' ||
+    node.id.length > MAX_MENTION_ID_CHARS
+  ) {
+    return 'id is invalid';
+  }
+  if (CONTROL_OR_LINE_BREAK_RE.test(node.id)) {
+    return 'id contains control characters';
+  }
+  if (
+    typeof node.label !== 'string' ||
+    node.label.trim() === '' ||
+    node.label.length > MAX_MENTION_LABEL_CHARS
+  ) {
+    return 'label is invalid';
+  }
+  if (CONTROL_OR_LINE_BREAK_RE.test(node.label)) {
+    return 'label contains control characters';
+  }
+  return null;
+}
+
+function replaceInvalidMention(
+  node: NodeRecord,
+  path: string,
+  problem: string,
+  context: ValidationContext,
+): void {
+  if (context.options.mode === 'export') {
+    throw invalidMention(`${path}: ${problem}`);
+  }
+  addWarning(context, 'invalid mention replaced with its label');
+  const state = hasOwn(node, '$') ? node.$ : undefined;
+  const rawLabel = typeof node.label === 'string' ? node.label : '';
+  const rawId = typeof node.id === 'string' ? node.id : '';
+  const text =
+    rawLabel.trim() !== ''
+      ? rawLabel
+          .slice(0, MAX_MENTION_LABEL_CHARS)
+          .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, ' ')
+      : `@${rawId.slice(0, MAX_MENTION_ID_CHARS)}`;
+  for (const key of Object.keys(node)) {
+    delete node[key];
+  }
+  Object.assign(node, {
+    type: 'text',
+    version: 1,
+    detail: 0,
+    format: 0,
+    mode: 'normal',
+    style: '',
+    text,
+  });
+  if (state !== undefined) {
+    node.$ = state;
+  }
+}
+
 function replaceInvalidHostAnchor(
   node: NodeRecord,
   path: string,
@@ -1179,6 +1258,13 @@ function visitNode(node: unknown, path: string, context: ValidationContext): voi
     }
   }
 
+  if (type === 'mention') {
+    const problem = mentionProblem(node);
+    if (problem !== null) {
+      replaceInvalidMention(node, path, problem, context);
+    }
+  }
+
   const currentType = node.type as string;
   validateNodeState(node, path, context);
   if (currentType === 'text' || currentType === 'tab') {
@@ -1192,7 +1278,11 @@ function visitNode(node: unknown, path: string, context: ValidationContext): voi
     validateImageNode(node, path, context);
     return;
   }
-  if (currentType === 'linebreak' || currentType === 'host-anchor') {
+  if (
+    currentType === 'linebreak' ||
+    currentType === 'host-anchor' ||
+    currentType === 'mention'
+  ) {
     return;
   }
 

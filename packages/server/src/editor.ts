@@ -27,6 +27,7 @@ import type {Doc, Transaction, XmlElement, XmlText, YEvent} from 'yjs';
 
 import {ImageNodeExtension} from './image-node.js';
 import {HostAnchorNodeExtension} from './host-anchor-node.js';
+import {MentionNodeExtension} from './mention-node.js';
 import {
   $isIdentifiedBlock,
   SectionNodeExtension,
@@ -75,6 +76,7 @@ export function createHeadlessEditor(): LexicalEditor {
         MdastExtension,
         ImageNodeExtension,
         HostAnchorNodeExtension,
+        MentionNodeExtension,
         SectionNodeExtension,
       ],
     }),
