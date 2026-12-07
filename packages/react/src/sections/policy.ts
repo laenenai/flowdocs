@@ -268,6 +268,75 @@ export function neighbourDirection({
  * this one list keeps the plugin and any disabled-state logic in sync with the
  * toolbar. Selection, history, and view commands are deliberately absent.
  */
+/** The state a block's status affordance should show. */
+export type BlockStatus = 'none' | 'instructions' | 'notes' | 'both';
+
+/** True when the block carries non-empty author instructions. */
+function hasInstructions(block: BlockPolicy | undefined): boolean {
+  return block?.instructions !== null &&
+    block?.instructions !== undefined &&
+    block.instructions.trim() !== '';
+}
+
+/**
+ * One chip replaces the separate instruction and note controls: instructions,
+ * open notes, both, or nothing. A block outside the template still shows its
+ * notes, so comments are never hidden.
+ */
+export function blockStatus(
+  block: BlockPolicy | undefined,
+  openNotes: number,
+): BlockStatus {
+  const instructions = hasInstructions(block);
+  const notes = openNotes > 0;
+  if (instructions && notes) {
+    return 'both';
+  }
+  if (instructions) {
+    return 'instructions';
+  }
+  return notes ? 'notes' : 'none';
+}
+
+/** The accessible name for the status chip. */
+export function blockStatusLabel(input: {
+  label: string;
+  status: BlockStatus;
+  openNotes: number;
+}): string {
+  const parts: string[] = [];
+  if (input.status === 'instructions' || input.status === 'both') {
+    parts.push('instructions');
+  }
+  if (input.openNotes > 0) {
+    parts.push(
+      `${input.openNotes} open ${input.openNotes === 1 ? 'note' : 'notes'}`,
+    );
+  }
+  return parts.length === 0 ? input.label : `${input.label}: ${parts.join(', ')}`;
+}
+
+/**
+ * A move is structural, so both the source and target sections must be
+ * writable and the block must be unlocked. `canMutateRange` stays the single
+ * authority for section capabilities; flat documents (no policy entries)
+ * resolve to writable.
+ */
+export function canMoveBetween(input: {
+  sections: SectionPolicyMap;
+  fromSection: string | null;
+  toSection: string | null;
+  locked: boolean;
+}): boolean {
+  if (input.locked) {
+    return false;
+  }
+  return canMutateRange({
+    sections: input.sections,
+    touched: [input.fromSection, input.toSection],
+  });
+}
+
 export const GUARDED_CONTENT_COMMANDS: readonly AnyLexicalCommand[] = [
   CONTROLLED_TEXT_INSERTION_COMMAND,
   FORMAT_TEXT_COMMAND,
