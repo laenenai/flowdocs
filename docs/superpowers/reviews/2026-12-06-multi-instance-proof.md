@@ -434,3 +434,63 @@ Modes whose committed sections were untouched by this round
 (openbao-down, s3-down) were not re-run; their evidence above stands from
 the identical code paths, and the shared machinery they exercise was
 re-proven by the five re-runs.
+
+## Review round 2 (2026-12-07): split-delivery race + Patroni streaming state
+
+Re-review left two findings open; both fixed and both reproduced first.
+
+1. **`redisCommand` split-delivery race** — the round-1 fix consumed two
+   pipelined replies, but re-initialized the owed-reply counter inside
+   each `data` event. When AUTH's `+OK` and the command reply arrive as
+   separate TCP chunks, the command reply was consumed as AUTH's, the
+   counter never reached zero, and the query died on the socket timeout.
+   The counter now lives beside the receive buffer and decrements across
+   data events. **Reproduced against the harness's own function**, with
+   a TCP proxy that splits the reply exactly after AUTH's `+OK\r\n`:
+   the pre-fix code times out, the fixed code resolves; the coalesced
+   case and a no-auth reply split mid-bulk both still resolve.
+
+   ```
+   PASS  OLD redisCommand, AUTH+reply SPLIT across data events -> times out (the bug)
+         — {"ok":false,"error":"redis command timed out after 3000ms"}
+   PASS  NEW redisCommand, AUTH+reply SPLIT across data events -> command reply
+         — {"ok":true,"value":"real-value"}
+   PASS  NEW redisCommand, AUTH+reply COALESCED in one data event -> command reply
+   PASS  NEW redisCommand, no-auth reply split MID-BULK across data events -> reply
+   PASS  NEW redisCommand, no-auth coalesced -> reply
+   ```
+
+   (The round-1 verification above was coalesced-only; this round's
+   split-delivery reproduction supersedes it.)
+
+2. **Staging Patroni candidate selection required `state === 'running'`**
+   — but a healthy Patroni replica reports `state: 'streaming'` in
+   `GET /cluster`, so the assert fired deterministically on a healthy
+   cluster and staging postgres-failover exited 1 before the
+   switchover. Selection is now exported and tested against
+   `/cluster`-shaped fixtures: the candidate is a `replica` (or
+   `sync_standby`) that is `streaming` or `running`, excluding the
+   leader; crashed replicas and non-running leaders are rejected.
+
+   ```
+   PASS  selectPatroniLeader on a healthy cluster -> the running leader
+   PASS  selectPatroniCandidate accepts a STREAMING replica (the old running-only filter rejected every healthy cluster)
+   PASS  OLD inline predicate (state === "running") on the same fixture -> null (the deterministic staging failure)
+   PASS  selectPatroniCandidate accepts a streaming sync_standby
+   PASS  selectPatroniCandidate rejects a crashed replica (fails closed)
+   PASS  selectPatroniLeader rejects a non-running leader
+   ```
+
+   Minor fixed alongside: the CLI entry-point check now resolves
+   realpath on both sides — the old path comparison silently no-opped
+   (exit 0, no output) when the script was invoked through a symlink;
+   the fixed guard prints usage and exits 3 (verified with a symlinked
+   invocation against both versions).
+
+### Re-run evidence (post-round-2 harness)
+
+| Mode | Run | Result |
+| --- | --- | --- |
+| kill-instance | 04:28:08Z 3310896d | **PASS** — reconnect 7 ms; 16 peer-observed markers survived; room not split; cold load 16 markers |
+| redis-failover | 04:28:36Z 0da3f5a3 | **PASS** — Sentinel queries ran through the fixed RESP client; replica promoted 4 663 ms; history [Rima, Sven, Rima, created] |
+| load (500 clients) | 04:30:51Z 65141847 | **PASS** — all 8 gates green: 8/8 workers, 500/500 clients, 0 connection errors, p95 3 ms / p99 4 ms, API p95 12 ms / p99 16 ms, memory growth <= 29 MiB; 57 266 edits |

@@ -97,7 +97,7 @@
  */
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {mkdtempSync, writeFileSync, rmSync} from 'node:fs';
+import {mkdtempSync, realpathSync, writeFileSync, rmSync} from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -689,6 +689,12 @@ export async function redisCommand({host, port, password}, args, timeoutMs = 5_0
   return new Promise((resolve, reject) => {
     const socket = net.connect({host, port});
     let buffer = Buffer.alloc(0);
+    // Replies still owed, ACROSS data events: AUTH's +OK and the
+    // command's reply can arrive in separate TCP chunks, so this must
+    // live beside `buffer` — re-initializing it per data event consumed
+    // the command reply as AUTH's and the query died on the socket
+    // timeout.
+    let pending = password ? 2 : 1;
     let settled = false;
     const finish = (fn) => {
       if (!settled) {
@@ -709,7 +715,6 @@ export async function redisCommand({host, port, password}, args, timeoutMs = 5_0
     });
     socket.on('data', (chunk) => {
       buffer = Buffer.concat([buffer, chunk]);
-      let pending = password ? 2 : 1; // AUTH's reply, then the command's
       while (pending > 0) {
         let parsed;
         try {
@@ -770,6 +775,46 @@ async function patroniPrimary(nodes) {
     }
   }
   return null;
+}
+
+/**
+ * Picks the healthy leader from a `GET /cluster` member list. A healthy
+ * Patroni leader reports role "leader" and state "running" (the
+ * documented Patroni API states are running, streaming, stopped,
+ * creating, starting, restart, crash, wait).
+ */
+export function selectPatroniLeader(members) {
+  if (!Array.isArray(members)) {
+    return null;
+  }
+  return (
+    members.find(
+      (member) =>
+        member?.role === 'leader' && member?.state === 'running',
+    ) ?? null
+  );
+}
+
+/**
+ * Picks a switchover candidate from a `GET /cluster` member list: a
+ * replica (or synchronous standby) that is streaming — the state a
+ * HEALTHY replica reports; "running" is accepted too for the moment
+ * right after a restart — and is not the leader itself. Requiring
+ * state "running" here rejected every healthy streaming replica and
+ * failed the staging mode deterministically before the switchover.
+ */
+export function selectPatroniCandidate(members, leaderName) {
+  if (!Array.isArray(members)) {
+    return null;
+  }
+  return (
+    members.find(
+      (member) =>
+        (member?.role === 'replica' || member?.role === 'sync_standby') &&
+        (member?.state === 'streaming' || member?.state === 'running') &&
+        member?.name !== leaderName,
+    ) ?? null
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1982,19 +2027,12 @@ async function modePostgresFailover() {
       30_000,
     );
     const members = cluster.body.members;
-    const leaderMember = members.find(
-      (member) => member.role === 'leader' && member.state === 'running',
-    );
-    assert(leaderMember, `no running leader in the Patroni cluster: ${JSON.stringify(members)}`);
-    const candidateMember = members.find(
-      (member) =>
-        member.role === 'replica' &&
-        member.state === 'running' &&
-        member.name !== leaderMember.name,
-    );
+    const leaderMember = selectPatroniLeader(members);
+    assert(leaderMember, `no healthy leader in the Patroni cluster: ${JSON.stringify(members)}`);
+    const candidateMember = selectPatroniCandidate(members, leaderMember.name);
     assert(
       candidateMember,
-      `no running replica to switch over to: ${JSON.stringify(members)}`,
+      `no streaming/running replica to switch over to: ${JSON.stringify(members)}`,
     );
     primaryNode = {...primaryNode, name: leaderMember.name};
     standbyNode = {name: candidateMember.name, rest: primaryNode.rest};
@@ -2151,10 +2189,8 @@ async function modePostgresFailover() {
           for (const node of stagingNodes) {
             const response = await fetchJson(`${node.rest}/cluster`, {timeoutMs: 5_000}).catch(() => null);
             if (response !== null && response.ok) {
-              const leader = response.body?.members?.find(
-                (member) => member.role === 'leader' && member.state === 'running',
-              );
-              if (leader !== undefined) {
+              const leader = selectPatroniLeader(response.body?.members);
+              if (leader !== null) {
                 return leader.name;
               }
             }
@@ -2637,13 +2673,21 @@ async function main() {
 /**
  * The CLI below runs only when this file is the invoked entry point, so
  * tooling can import the RESP/Sentinel helpers (redisCommand and
- * friends) for verification without triggering a chaos run.
+ * friends) for verification without triggering a chaos run. Both
+ * sides go through realpath: an entry point reached through a symlink
+ * still runs the CLI instead of silently no-opping (a plain path
+ * comparison would exit 0 without doing anything).
  */
 function invokedDirectly() {
-  return (
-    process.argv[1] !== undefined &&
-    path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-  );
+  if (process.argv[1] === undefined) {
+    return false;
+  }
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    // The candidate path cannot be resolved — fail closed.
+    return false;
+  }
 }
 
 if (invokedDirectly()) {
