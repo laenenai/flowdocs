@@ -21,6 +21,19 @@
  * The core is pure dependency injection so the policy is unit-testable;
  * `startRoomReconciliation` is the production wiring over the pool,
  * Hocuspocus, and the DEK cache.
+ *
+ * Rotation policy (remediation of review I4): a room whose cached DEK
+ * version is UNAVAILABLE (null — the 60 s TTL expired or the entry was
+ * invalidated) is evicted, not skipped. The cache TTL never covered live
+ * rooms, so the skip left a room that missed the `key-rotated`
+ * notification serving pre-rotation decrypted state indefinitely. The
+ * database's `document_keys.key_version` is the truth the room is
+ * reconciled against; when THAT is unknown (no key row), the sweep cannot
+ * prove anything and the room stays (fail-quiet containment, like a
+ * failed lookup). The accepted cost: an idle room — no edit, no load,
+ * nothing refreshing the cache — is closed once per sweep interval and
+ * its clients reconnect. That is the deliberate trade: reconnect for
+ * safety rather than serve a room whose key state cannot be proven.
  */
 
 import {clearDocumentKeyCache, getCachedDocumentKeyVersion} from './crypto.js';
@@ -76,11 +89,27 @@ export async function reconcileLoadedRooms(
       continue;
     }
     const cached = input.cachedKeyVersion(documentId);
+    if (generation.keyVersion === null) {
+      // No known truth on the database side (no document_keys row): the
+      // sweep cannot prove this room stale, so it stays — the same
+      // fail-quiet containment a failed lookup gets.
+      continue;
+    }
     if (
-      generation.keyVersion !== null &&
-      cached !== null &&
+      cached === null ||
       cached !== generation.keyVersion
     ) {
+      // `cached === null` is the security-critical half of this policy
+      // (remediation of review I4): the room's DEK cache entry is gone
+      // (TTL expired, or invalidated without the room being closed), so
+      // the room's key state is UNPROVEN — a missed `key-rotated`
+      // notification would otherwise leave it serving pre-rotation
+      // decrypted state indefinitely, because nothing else re-checks a
+      // live room against the current key version. Evict: the reconnect
+      // reopens the room through the normal load path, which decrypts
+      // under the current key. Trade-off: a room whose clients neither
+      // edit nor load for a full sweep interval pays one reconnect —
+      // reconnect for safety over serving an unproven room.
       input.evict(documentId, 'key-rotated');
       evicted.push({documentId, reason: 'key-rotated'});
     }

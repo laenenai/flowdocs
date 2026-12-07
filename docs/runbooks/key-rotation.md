@@ -89,10 +89,25 @@ makes this safe with multiple instances:
 ### The 60 s backstop
 
 If the `LISTEN` bridge is down when a rotation commits, the notification is
-lost. The DEK cache TTL (**60 s**) bounds how long a stale DEK can still be
-served: after the TTL, the next unwrap fetches the new wrapped key and the
-plaintext stops flowing. **Live-room eviction is NOT covered by the TTL** —
-an already-open room would keep serving its in-memory state indefinitely.
+lost. Two bounds close the gap:
+
+- The DEK cache TTL (**60 s**) bounds how long a stale DEK can still be
+  served: after the TTL, the next unwrap fetches the new wrapped key and
+  the plaintext stops flowing. Live-room eviction is NOT covered by the
+  TTL on its own — an already-open room keeps its in-memory state.
+- The **room-reconciliation sweep** (60 s cadence, the same bound)
+  re-checks every loaded room against `document_keys.key_version`.
+  A room whose cached DEK version is **unavailable** (cache entry
+  expired — the missed-rotation case once the TTL has passed) or
+  **mismatched** is evicted as `key-rotated`, so the stale room is gone
+  within one sweep interval regardless of whether it would ever reload.
+  **Trade-off, accepted deliberately:** a room whose clients neither
+  edit nor reload for a full interval has no live cache entry either, so
+  it is closed once per 60 s and its clients reconnect (reconnect for
+  safety over serving a room whose key state cannot be proven). Active
+  rooms are unaffected — every debounced store refreshes the cache
+  entry.
+
 Therefore:
 
 - A lifecycle-listener outage is a **paging alert**, not a wait-and-see
@@ -100,10 +115,8 @@ Therefore:
   runbook's alert table).
 - During any rotation, watch for the eviction: the closed rooms show up as a
   `flowdoc_ws_connections` step-down and "Reset Connection" closes in the
-  logs. If the notification was missed, the stale room is gone within 60 s
-  of its next cache miss only if it reloads — when in doubt, restart the
-  instances after an un-notified rotation (rooms are stateless; clients
-  reconnect and resync).
+  logs. If the notification was missed, the sweep evicts the stale room
+  within one 60 s interval — no instance restart is needed.
 
 ### Procedure (staging drill it first)
 
@@ -130,7 +143,8 @@ In practice this is a small maintenance script/application job (the
 operation is intentionally not interactive SQL); it must use the same crypto
 helpers (`packages/server/src/crypto.ts`) so contexts and AEAD parameters
 cannot drift. The notification is fired **after** commit and is best-effort
-from the writer's perspective — the 60 s TTL bounds a lost one.
+from the writer's perspective — the 60 s TTL plus the reconciliation sweep
+bound a lost one.
 
 Verification checklist (per rotated document, across at least two instances):
 
