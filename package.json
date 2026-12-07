@@ -37,6 +37,8 @@
     "e2e:infra:up": "docker compose -p lexical-e2e --profile e2e up -d --wait db-e2e openbao seaweedfs && docker compose -p lexical-e2e --profile e2e run --rm openbao-init",
     "e2e:infra:down": "docker compose -p lexical-e2e --profile e2e down -v --remove-orphans",
     "test:multi": "node scripts/multi-instance-e2e.mjs",
+    "test:chaos": "node scripts/chaos-multi-instance.mjs",
+    "test:load": "node scripts/load-collab.mjs",
     "pack:react": "npm pack -w flowdoc --dry-run"
   },
   "devDependencies": {

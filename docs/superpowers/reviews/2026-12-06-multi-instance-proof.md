@@ -1,0 +1,342 @@
+# Multi-instance failure and load proof (Task 16)
+
+Date of runs: **2026-12-07** (all runs below). Every command was executed
+in this checkout against the harness exactly as committed; each mode's log
+lines below are verbatim from `stdout`, including the run id and timing.
+
+## Environment
+
+| Item | Value |
+| --- | --- |
+| Host | macOS arm64 (Apple Silicon), 18 CPUs, Node v22.23.5 |
+| Docker | Docker Desktop, server 29.9.2, linux/arm64 VM (18 CPUs / 8 GiB) |
+| Stacks | `docker-compose.multi.yml` (basic) and `docker-compose.ha.yml` (Patroni/etcd + Redis Sentinel), compose project `flowdoc-chaos` for chaos, `flowdoc-load` for load |
+| Harness | `scripts/chaos-multi-instance.mjs`, `scripts/load-collab.mjs` (this commit) |
+| App image | built from this working tree (`docker compose up --build`) |
+
+## Reproduction
+
+```bash
+npm run test:chaos -- kill-instance
+npm run test:chaos -- drain
+npm run test:chaos -- redis-blackhole
+npm run test:chaos -- redis-failover
+npm run test:chaos -- postgres-failover
+npm run test:chaos -- partition
+npm run test:chaos -- openbao-down
+npm run test:chaos -- s3-down
+npm run test:load
+```
+
+Every mode boots its own isolated compose project, waits for `/api/ready`
+and `/ws/ready` on all three instances, and always tears the stack down
+(`down -v --remove-orphans`) in `finally`.
+
+## Result matrix
+
+| Mode | Command | Run | Result |
+| --- | --- | --- | --- |
+| kill-instance | `npm run test:chaos -- kill-instance` | 2026-12-07T03:50:35Z ba14b295 | **PASS** (exit 0) |
+| drain | `npm run test:chaos -- drain` | 2026-12-07T03:51:00Z 600dfa89 | **PASS** (exit 0) |
+| redis-blackhole | `npm run test:chaos -- redis-blackhole` | 2026-12-07T03:51:47Z 1c29b34a | **PASS** (exit 0) |
+| redis-failover | `npm run test:chaos -- redis-failover` | 2026-12-07T03:55:59Z d3e47b8c | **PASS** (exit 0) |
+| postgres-failover | `npm run test:chaos -- postgres-failover` | 2026-12-07T03:44:45Z 89676af4 | **PASS** (exit 0) |
+| partition | `npm run test:chaos -- partition` | 2026-12-07T03:52:07Z 4dde3a0d | **PASS** (exit 0) |
+| openbao-down | `npm run test:chaos -- openbao-down` | 2026-12-07T03:53:38Z 08ff0db9 | **PASS** (exit 0) |
+| s3-down | `npm run test:chaos -- s3-down` | 2026-12-07T03:55:07Z 24fa3fb9 | **PASS** (exit 0) |
+| load (500 clients) | `npm run test:load` | 2026-12-07T03:46:55Z 022bdd82 | **PASS** (exit 0, all SLO gates) |
+
+**Modes skipped / BLOCKED: none.** The local Docker environment (including
+the `docker-compose.ha.yml` Patroni/etcd/Sentinel profile) ran every mode,
+so the `BASE_URLS`/`DATABASE_URL`/`REDIS_SENTINELS` staging fallback was
+never needed. The fallback paths remain implemented and are exercised for
+their guard behavior (a `redis-failover`/`postgres-failover` run with
+`BASE_URLS` set but no `REDIS_SENTINELS`/`PATRONI_API_URLS` exits 2 with
+an explicit SKIP message rather than a fake pass).
+
+## Failure-mode evidence
+
+### kill-instance — `docker kill` server-2 mid-edit
+
+```
+# killed /flowdoc-chaos-server-2-1 after 16 B markers; 16 had reached a peer
+ok - client on the killed instance reconnected to server-3 in 6ms (SLO p95 <= 10s)
+ok - content survived: all 16 peer-observed markers served to the reconnected client
+# markers sent but unobserved at kill time (allowed to be lost under SIGKILL): none
+ok - room not split: the reconnected client edits and is visible on server-1 and server-3
+ok - cold load from Postgres serves the surviving state (16 markers)
+ok - kill-instance: PASS
+```
+
+A client on the killed instance fails over to another instance (fresh
+Y.Doc, so the served state comes from the fleet), every peer-observed
+edit survives, presence recovers, and a cold client after full disconnect
+is served the surviving state from Postgres. Reconnect 6 ms against the
+reconnect SLO (p95 <= 10s).
+
+### drain — `SIGTERM` server-2 mid-edit
+
+```
+# SIGTERM -> /flowdoc-chaos-server-2-1 at +0ms; drain window is 30000ms
+ok - server-2 /api/ready flipped to not-ready (draining) 29ms after SIGTERM
+ok - server-2 /ws/ready is not-ready during the drain window
+ok - server-1 and server-3 stayed ready during the drain
+ok - socket closed with 1012 ("service restart — reconnecting") at +30023ms — readiness flipped 29994ms earlier
+ok - server-2 exited gracefully (exit code 0)
+ok - no edit lost: all 11 markers (including the late-drain edit) served after the drain
+ok - drain: PASS
+```
+
+Readiness flips to `draining` **before** the socket closes with the
+contract-mandated 1012 ("service restart — reconnecting"), a late edit
+made inside the drain window is flushed before the close, and a fresh
+client on server-3 sees every marker afterwards.
+
+### redis-blackhole — `docker pause redis` (delivery stopped, process alive)
+
+```
+# docker pause /flowdoc-chaos-redis-1 at +0ms (process alive, delivery stopped; iptables variant: docker exec /flowdoc-chaos-redis-1 iptables -A INPUT -p tcp --dport 6379 -j DROP)
+ok - all three /ws/ready failed with "redis heartbeat missed" within 4705ms (window 8s)
+ok - every live socket closed with 1013 ("redis heartbeat missed")
+ok - /api/ready stayed true on all instances (API traffic continues; WebSocket fails closed)
+# docker unpause /flowdoc-chaos-redis-1 at +4709ms
+ok - readiness re-admitted all instances after the unpause
+ok - documents resynced after recovery and cross-instance fan-out resumed
+ok - server-1 logged "Redis heartbeat: subscription recovered — readiness re-admits the instance"
+ok - redis-blackhole: PASS
+```
+
+The heartbeat fence trips well inside the 8s window, every live socket
+receives the raw 1013 frame with reason "redis heartbeat missed",
+read-only API traffic keeps working (API readiness does not depend on
+Redis), and after the unpause readiness re-admits, the providers resync
+and cross-instance fan-out resumes. `docker pause` is the simple variant;
+the iptables command for a true blackhole (with the process alive and
+PINGs still succeeding) is printed by the mode and documented in the
+header.
+
+### redis-failover — stop the Redis primary, Sentinel promotion (HA stack)
+
+```
+# Sentinel reports master: redis-primary:6379
+# docker stop /flowdoc-chaos-redis-primary-1 at +0ms (Sentinel promotion window opens)
+# Sentinel promoted the replica (172.19.0.4:6379) 4527ms after the primary stopped
+# readiness was false in 4/117 polls; clients fenced with 1013: server-1, server-2
+ok - all instances ready again after the promotion (app followed the new master without restart)
+ok - documents resynced: cold client on server-3 serves the full state through the new master
+ok - history not duplicated: exactly [Rima(burst 7-11), Sven(edit 6), Rima(burst 1-5), created], newest first
+ok - redis-failover: PASS
+```
+
+The local `docker-compose.ha.yml` stack (etcd, Patroni, pg-lb, Redis
+primary/replica, Sentinel quorum 2) came up and served this proof. The
+promotion is tied to the redis-replica container's network address (a
+promoted replica announces itself by IP, not by the monitored hostname).
+The failover window trips the heartbeat fence (1013 closes observed on
+server-1/server-2, readiness false in 4/117 polls), the app follows the
+new master through the Sentinels without a restart, clients resync, and
+the burst-coalesced history is exactly one row per burst — no
+duplicates — with strict sequencing (each burst gets its own quiet
+window; Redis-origin updates record history only on the origin
+instance).
+
+### postgres-failover — hard-stop the Patroni primary, promotion, recovery (HA stack)
+
+```
+# Patroni primary: pg-2 (container /flowdoc-chaos-pg-2-1); standby pg-1
+ok - baseline: pre-failover burst is one durable history version
+# docker kill /flowdoc-chaos-pg-2-1 at +0ms (hard stop — Patroni promotion window opens after the DCS lock TTL)
+# API write failed closed 12027ms after the primary stopped: 500 {"error":"Internal server error"}
+ok - API/DB writes failed closed (500) 12027ms into the outage
+# instance readiness was not-ready from +7034ms into the outage (postgres check failed; 3 earlier probe(s) were unresponsive)
+ok - instance readiness failed closed while the primary was gone (ingress stops routing)
+# pg-1 is Patroni primary 25164ms after the outage began
+ok - standby pg-1 promoted 25164ms into the outage
+ok - API writes recovered through the load balancer after the promotion
+ok - instance readiness recovered
+ok - existing collaboration sockets stayed open (rooms serve from memory; writes fail closed at the store)
+# server-1 logged "Caught error during storeDocumentHooks. Document stays in memory to avoid data loss"
+ok - the debounced store failed closed during the outage (document stays in memory)
+ok - cold client on server-3 serves the full state from the new primary (no data loss in the room)
+ok - history not duplicated: exactly [post-recovery Sam (carrying the during-outage edit), pre-failover Petra, created]
+ok - postgres-failover: PASS
+```
+
+The chaos action is a `docker kill` (SIGKILL — the realistic primary-host
+death: Patroni gets no chance to demote or release the DCS lock, so the
+standby promotes only after the lock TTL and there is a genuine outage
+window). Writes fail closed with 500s, readiness fails closed (the
+unresponsive probes before it — requests hung on dead pooled
+connections — are exactly when a bounded ingress probe removes the
+instance), existing collaboration sockets stay open, the debounced
+store fails closed ("document stays in memory"), and after the
+promotion writes recover through pg-lb with no client-side rewiring.
+The during-outage edit (never committed — writes failed closed) rides
+the live room and merges into the single post-recovery history row: no
+data loss in the room, no duplicated rows.
+
+**Graceful-stop contrast (recorded honestly):** an earlier run used a
+graceful `docker stop`. Patroni demotes, releases the DCS lock, and the
+standby promotes *before* the primary's postgres stops serving, so the
+app barely notices: readiness never reports not-ready and the only
+failed write is an in-flight request that catches the 57P01 termination
+(a 500 was still observed, at +9 s). That is a better production
+behavior but not a window the readiness contract can be asserted
+against, so the proof injection is the hard stop. Both behaviors were
+observed live in this environment.
+
+### partition — `docker network disconnect` server-3 (the minority)
+
+```
+# docker network disconnect flowdoc-multi <server-3> at +0ms — server-3 is the minority
+# minority /ws/ready observed not-ready 29065ms into the partition (checks: {"draining":{"ok":true},"postgres":{"ok":false,"error":"getaddrinfo EAI_AGAIN db"},"migrations":{"ok":false,"error":"getaddrinfo EAI_AGAIN db"},"redis":{"ok":false}}; unresponsive probe windows: 2)
+ok - minority is unready on /ws/ready AND /api/ready 29065ms into the partition (postgres check: {"ok":false,"error":"getaddrinfo EAI_AGAIN db"})
+ok - server-3 fenced its live room with 1013 (fence log present on the minority)
+# minority client saw: [{"code":4408,"reason":"forced","at":...}]
+ok - majority (server-1, server-2) kept serving and ready through the partition
+ok - new clients cannot be served by the minority (its ingress path is cut)
+# docker network connect at +45229ms — healing the partition
+ok - minority readiness recovered after the heal (self-probe AND through the ingress path)
+ok - healed minority serves the complete majority state (no dual-primary divergence)
+ok - partition: PASS
+```
+
+The minority becomes unready on both probes (its own logs prove the
+1013 fence fired on the instance — the raw close frame cannot traverse
+the cut), no new client can be served by the minority (no second
+primary reachable through the ingress path), the majority keeps
+serving, and after the heal the minority recovers and serves the
+complete majority state.
+
+### openbao-down — OpenBao unreachable, cached DEKs, fail closed, no plaintext fallback
+
+```
+ok - OpenBao transit key initialized (lexical-documents)
+ok - baseline: document + DEK wrapped by OpenBao, asset stored, edits propagate
+# docker network disconnect flowdoc-multi /flowdoc-chaos-openbao-1 at +0ms (OpenBao unreachable from every instance; DEK cache TTL is 60s)
+ok - live rooms keep serving edits while OpenBao is down (in-memory state)
+ok - cached DEKs served the debounced stores during the warm window (no store errors)
+ok - after the DEK cache TTL the store failed closed ("Document stays in memory to avoid data loss")
+# document create failed closed: 500 (no plaintext fallback)
+ok - document + asset operations failed closed with no plaintext fallback
+ok - a cold instance (empty DEK cache) refused to serve the document — no key, no plaintext
+# OpenBao reachable again at +74897ms (same key material)
+ok - after restart a cold instance serves the full state — including the post-TTL edit that failed to store
+ok - asset upload recovered after the restart
+ok - the failed-closed creation left no partial document behind
+ok - openbao-down: PASS
+```
+
+Outage mechanism note (recorded honestly): the first implementation used
+`docker stop`. The dev-mode OpenBao container keeps its **entire backend
+in memory**, so a stopped container comes back **empty** — the transit
+key that wrapped every DEK is gone and all existing ciphertexts would
+be permanently undecryptable. That models unrecoverable key-material
+loss, not an outage (production OpenBao runs a durable backend and
+survives a restart with the same key). The committed mode therefore
+cuts OpenBao off the network — the identical app-side failure (every
+instance's unwrap fails closed; live rooms and the warm DEK cache are
+indistinguishable from a stopped server) — while the key material
+survives, and asserts the full recovery contract. The failed `docker
+stop` run is preserved in this repository's task report.
+
+The assertions are real either way: rooms keep serving in memory,
+stores succeed while the 60 s DEK cache is warm, the first store after
+TTL expiry fails closed (the harness makes an edit once the cache is
+past expiry — a store only runs on change), document creation and
+asset upload fail closed with 500s (no plaintext fallback), a cold
+instance with an empty cache refuses to serve the document, and after
+OpenBao returns a cold instance serves the complete state including
+the edit whose store had failed.
+
+### s3-down — object storage stopped
+
+```
+ok - baseline: asset uploaded to object storage and read back (re-encoded PNG, 91 bytes; encrypted at rest)
+ok - baseline: document editing works with STORAGE_PROVIDER=s3
+# docker stop /flowdoc-chaos-seaweedfs-1 at +0ms
+ok - document text editing continues while object storage is down
+# asset upload failed: 500 {"error":"Internal server error"} (3493ms)
+ok - asset upload fails with a clear error while object storage is down
+# asset read failed closed: 404 (3624ms)
+ok - asset read fails closed (404 — never partial plaintext) while object storage is down
+# object storage restarted at +7851ms
+ok - asset operations recovered after the restart
+ok - cold client serves every edit made before and during the outage
+ok - s3-down: PASS
+```
+
+Document text editing (the collaboration path) continues throughout the
+object-storage outage. Asset writes fail with 500s. Asset reads fail
+**closed as 404**: that is the product's documented `readAsset` contract
+("Any failure (missing row/object, bad header, wrong AAD, length
+mismatch, SHA-256 mismatch) becomes a 404 and never returns partial
+plaintext" — `packages/server/src/assets.ts`), which the harness pins
+instead of assuming a 5xx. Note the served object is the sharp-encoded
+rendition (91 bytes), not the raw uploaded PNG — the store pipeline
+re-encodes images — so the baseline asserts the PNG magic and the
+post-recovery read asserts byte-equality with the stored object.
+
+## Load and soak evidence — `npm run test:load`
+
+Command: `npm run test:load` (run 2026-12-07T03:46:55Z 022bdd82).
+Full 500-client target on the local stack — no reduced count needed.
+Generator: 8 `worker_threads` (the generator is not the bottleneck;
+per-instance app CPU averaged ~30 %). Phases: 60 s ramp, settle until
+every client is synced (500/500 at window start), 120 s steady state.
+
+| Measurement | Result |
+| --- | --- |
+| Clients (target / connected / failures / drops) | 500 / 500 / 0 / 0 |
+| Distribution | server-1 167, server-2 167, server-3 166 |
+| Documents | 1 hot (50 clients, each editing its own paragraph) + 45 docs x 10 clients (2 typing each) |
+| Edits | 57,339 total (~478/s over the steady window) |
+| Propagation, all pairs (p50 / p95 / p99 / max) | 2 ms / **4 ms** / **11 ms** / 83 ms (809,876 samples) |
+| Propagation, cross-instance (p95 / p99) | **5 ms** / 13 ms (574,327 samples) |
+| Propagation, same-instance (p95 / p99) | 2 ms / 5 ms (235,549 samples) |
+| API latency, worst instance (p95 / p99) | **44 ms** / **120 ms** |
+| Memory growth per instance over the window | server-1 +23.7 MiB, server-2 +33.5 MiB, server-3 +0.9 MiB (max 112-122 MiB absolute) |
+| CPU per instance (avg / max) | ~29-31 % / 54 % |
+| Unexpected socket closes | none (`closeCodes` empty) |
+
+SLO gates (from the design's Observability and SLOs table):
+
+| SLO | Target | Actual | Verdict |
+| --- | --- | --- | --- |
+| Update propagation, same DC, p95 | <= 250 ms | 4 ms | PASS |
+| Update propagation, cross-instance p95 (same-DC row) | <= 250 ms | 5 ms | PASS |
+| Connection errors (no failure injected) | 0 | 0 | PASS |
+| API latency p95 | <= 300 ms | 44 ms | PASS |
+| API latency p99 | <= 1 s | 120 ms | PASS |
+| Memory growth per instance (leak bound) | <= 256 MiB | 33.5 MiB | PASS |
+
+N/A rows, recorded rather than silently dropped: cross-DC propagation
+p95 (single-DC local stack), reconnect p95/p99 (no instance failure is
+injected in this mode — asserted by `test:chaos kill-instance`), and the
+availability/RPO/RTO rows (asserted by the chaos modes). The spec's
+2-hour soak owns the long-run memory claim; this 2-minute window gates
+runaway growth at <= 256 MiB and the report records first/last/max.
+
+The generator embeds a send timestamp in every edit marker and measures
+receive-minus-send on the receiving client (same host clock), one Y.Doc
+per client, hot document with every client typing into its own
+paragraph (`Y.Map` of `Y.Text`), and the main thread probes `/api/ready`
+per instance at 1 s and samples `docker stats --no-stream --format json`
+every 5 s. The full JSON report is printed by the run; the numbers
+above are taken from it verbatim.
+
+## Product defects this harness found (fixed in this change)
+
+1. **The server crashed on Postgres failover** — found live by
+   `postgres-failover`. When Patroni stops the primary, Postgres
+   terminates idle pooled connections (FATAL 57P01); pg-pool re-emits
+   the error on the pool, and with no `pool.on('error')` handler Node
+   exits with `Unhandled 'error' event` (observed: all three instances
+   `Up 2 seconds`, `RestartCount=2`, every live room and the dev
+   signing keypair lost, writes returning connection-refused for ~20 s).
+   Fixed in `packages/server/src/db-pool.ts` (idle-client errors are
+   logged and the dead client is discarded; the next checkout opens a
+   fresh connection — fail-closed in-process, per the design's
+   "writes fail closed, then recover" contract). Regression test:
+   `packages/server/src/db-pool.test.ts` (RED first: the unhandled
+   'error' event throws; GREEN after the handler).
