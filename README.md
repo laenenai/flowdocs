@@ -32,7 +32,9 @@ server's `tools/list` response and checked in CI.
 
 **New to FlowDoc? Start at the [documentation home](docs/README.md).** It maps
 the guides from a clean checkout through templates, embedding, the API/MCP,
-operations, and troubleshooting.
+operations, and troubleshooting. Prefer one page? Open the generated
+[single-file guide](docs/guide.html) (also ready to publish with GitHub Pages
+from `/docs`).
 
 | Guide | What it covers |
 | --- | --- |

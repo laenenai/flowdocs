@@ -10,6 +10,11 @@ If you are new to FlowDoc, stop reading this page and open
 start Postgres, run migrations, open the sandbox, create a document, publish a
 template, and embed the editor.
 
+Prefer one page? Open the generated [guide.html](guide.html), or serve the
+`docs/` directory directly. The Markdown files here remain the source of truth;
+`npm run docs:html` rebuilds the single-file guide and `npm run docs:html:check`
+verifies it is current.
+
 ## Start here
 
 | Guide | What it answers |
@@ -79,6 +84,27 @@ guides are verified against:
 | Connect an agent over MCP | [MCP guide](mcp.md) |
 | Deploy, back up, or upgrade | [Operations](operations.md) |
 | Fix a local failure | [Troubleshooting](troubleshooting.md) |
+
+## Read or host the guide
+
+The Markdown in this directory is the source. `npm run docs:html` renders it
+into one self-contained `guide.html` with a sidebar, search filter, heading
+anchors, copy buttons, and a print view; `npm run docs:html:check` fails when
+the generated file is stale.
+
+To publish it as a Git-hosted site with GitHub Pages:
+
+1. In the repository, open **Settings → Pages**.
+2. Under **Build and deployment**, choose **Deploy from a branch**.
+3. Select the `main` branch and the `/docs` folder, then save.
+4. The site root serves `docs/index.html`, which redirects to `guide.html`;
+   assets, `openapi.json`, `mcp-tools.json`, and the embedding guide are served
+   from the same root. A checked-in `docs/.nojekyll` keeps Pages from running
+   Jekyll over the files.
+
+GitHub Pages on a private repository requires a plan that supports it. For a
+custom domain, add it in the same Pages settings; the site itself needs no
+build step because `guide.html` is checked in.
 
 ## Documentation conventions
 
