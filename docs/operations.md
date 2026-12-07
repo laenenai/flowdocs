@@ -1,0 +1,373 @@
+# Operations
+
+This page covers configuration, database migrations, deployment shape, storage,
+encryption, backups, health, shutdown, and verification. The security design is
+in [Security and encryption](SECURITY.md); the complete import/export procedure
+is in the [operator runbook](runbooks/flowdoc-import-export.md).
+
+## Environment variables
+
+Every value is read at startup. Restart after changing configuration. The
+canonical template is [`.env.example`](../.env.example); parsing and validation
+live in [`packages/server/src/env.ts`](../packages/server/src/env.ts).
+
+### Core
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `NODE_ENV` | `development` | `production` enables production guardrails. |
+| `DATABASE_URL` | `postgres://lexical:lexical@localhost:5434/lexical` | Postgres connection string. |
+| `API_PORT` | `3000` | REST API port. |
+| `COLLAB_PORT` | `1234` | Hocuspocus WebSocket port. |
+| `CORS_ORIGIN` | `http://localhost:5173` | Allowed browser origin. |
+| `AUTO_MIGRATE` | `true` outside production, `false` in production | Apply pending SQL migrations before listening. |
+| `ALLOW_PENDING_MIGRATIONS` | `false` | Non-production test override; refused when `NODE_ENV=production`. |
+| `API_DOCS_ENABLED` | `true` | Serve `/openapi.json` and `/docs`. |
+| `MIGRATIONS_DIR` | `migrations/` | Optional migration directory override. |
+| `TEST_DATABASE_URL` | unset | Test-only database override. |
+
+### Authentication
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `AUTH_MODE` | `jwt` | `dev` must be explicit and is refused in production. |
+| `AUTH_ISSUER` | required in JWT mode | Expected `iss`. |
+| `AUTH_AUDIENCE` | `lexical-collab` | Expected `aud`. |
+| `AUTH_JWKS_URL` | unset | JWKS endpoint; one of this or `AUTH_PUBLIC_KEY_FILE` is required in JWT mode. |
+| `AUTH_PUBLIC_KEY_FILE` | unset | PEM public key file. |
+| `AUTH_SERVICE_TOKEN` | unset | Admin/service credential for buckets and cross-bucket moves; required in JWT mode unless collection routes are disabled. |
+| `AUTH_DISABLE_COLLECTION_ROUTES` | `false` | Disable the deprecated flat `/api/documents` collection aliases. |
+
+### Encryption
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `ENCRYPTION_PROVIDER` | `local` in dev, `openbao` in production | `local` is refused in production. |
+| `ENCRYPTION_DEV_KEY` | unset | Base64 32-byte AES-256 master key for local development. Generate with `openssl rand -base64 32`. |
+| `ENCRYPTION_ALLOW_LEGACY_PLAINTEXT` | `false` | Non-production migration window only; refused in production. |
+| `OPENBAO_ADDR` | unset | OpenBao address; required for `openbao`. |
+| `OPENBAO_TOKEN_FILE` | unset | Preferred token source. |
+| `OPENBAO_TOKEN` | unset | Inline token; local development only. |
+| `OPENBAO_ALLOW_HTTP` | `false` | Plaintext OpenBao is refused in production. |
+| `OPENBAO_TRANSIT_MOUNT` | `transit` | Transit secrets engine mount. |
+| `OPENBAO_DOCUMENT_KEY` | `lexical-documents` | Transit key name. |
+| `OPENBAO_TIMEOUT_MS` | `5000` | OpenBao request timeout. |
+| `OPENBAO_CA_FILE` | unset | Optional PEM CA bundle for a private certificate. |
+
+### Asset storage
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `STORAGE_PROVIDER` | `local` in dev, `s3` in production | `local` is refused in production. |
+| `ASSET_LOCAL_DIR` | `.data/assets` | Local ciphertext directory. |
+| `ASSET_MAX_BYTES` | `10485760` (10 MiB) | Hard maximum 15 MiB. |
+| `ASSET_MAX_PIXELS` | `40000000` | Decoded image pixel cap. |
+| `S3_ENDPOINT` | unset | Absolute `http://` or `https://` URL. |
+| `S3_REGION` | `us-east-1` | S3 region. |
+| `S3_BUCKET` | required for `s3` | Private bucket. |
+| `S3_ACCESS_KEY_ID` | required for `s3` | Access key. |
+| `S3_SECRET_ACCESS_KEY` | required for `s3` | Secret key. |
+| `S3_FORCE_PATH_STYLE` | `true` | SeaweedFS/MinIO usually need path-style addressing. |
+| `S3_AUTO_CREATE_BUCKET` | `false` | Provision the bucket at startup. |
+
+### Translation and export
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `TRANSLATION_PROVIDER` | empty | `mock`, `http`, or empty. Empty uses `http` when `TRANSLATION_API_URL` is set, otherwise `mock`. |
+| `TRANSLATION_API_URL` | unset | HTTP provider endpoint. |
+| `TRANSLATION_API_KEY` | unset | Optional bearer token for the provider. |
+| `TRANSLATION_TIMEOUT_MS` | `15000` | Provider timeout. |
+| `ANCHOR_EXPORT_REFS` | `false` | Export host-anchor refs as `[label](anchor:<type>:<ref>)` instead of label-only Markdown. |
+
+`.flowdoc` import/export limits (`FLOWDOC_*`) are documented in
+[API — Limits](API.md#limits-idempotency-and-quotas) and the
+[import/export runbook](runbooks/flowdoc-import-export.md#configuration-and-capacity-d3).
+They are positive integers read at startup; restart after changing them.
+
+### Production guardrails
+
+Startup fails closed when:
+
+- `AUTH_MODE=dev` and `NODE_ENV=production`.
+- `ALLOW_PENDING_MIGRATIONS=true` in production.
+- `ENCRYPTION_PROVIDER=local` in production.
+- `ENCRYPTION_ALLOW_LEGACY_PLAINTEXT=true` in production.
+- `OPENBAO_ALLOW_HTTP=true` in production.
+- `STORAGE_PROVIDER=local` in production.
+- JWT mode lacks `AUTH_ISSUER`, a verification key, or a service token (unless
+  collection routes are disabled).
+- S3 mode lacks the bucket or credentials.
+- The local encryption key does not decode to exactly 32 bytes.
+
+## Migrations
+
+Schema changes are versioned SQL files in [`migrations/`](../migrations).
+There are no ORM-generated migrations.
+
+```bash
+npm run db:migrate             # apply pending migrations
+npm run db:migrate:status      # applied, pending, checksum drift
+npm run db:migrate:create -- add_widgets
+npm run db:migrate:down -- 2   # development only
+npm run db:migrate:ci          # CI wrapper
+```
+
+Rules:
+
+- Migrations run in filename order (`0001_...`, `0002_...`).
+- Each file has a checksum recorded in `schema_migrations`. Editing an applied
+  file is checksum drift and stops startup; add a forward migration instead.
+- A Postgres advisory lock prevents concurrent migration runners.
+- Production policy is **forward-fix**. `db:migrate:down` is refused when
+  `NODE_ENV=production`.
+- `db:migrate:status` exits non-zero when migrations are pending or drifted, so
+  it works as a readiness gate.
+- Startup behaviour:
+  - `AUTO_MIGRATE=true`: apply pending files, then listen.
+  - `AUTO_MIGRATE=false`: check status; pending or drifted schema stops startup
+    with an instruction to run `npm run db:migrate`.
+  - `ALLOW_PENDING_MIGRATIONS=true` is a non-production test convenience.
+
+The current migration set covers the baseline, bucket/key expansion and
+constraints, FlowDoc transfer/concurrency tables, audit indexes, templates,
+document workflow, comment blocking events, lifecycle sequences, and template
+sections.
+
+## Deployment shape
+
+The shipped server is **one process** with:
+
+- an Express HTTP listener on `API_PORT`,
+- a Hocuspocus WebSocket listener on `COLLAB_PORT`,
+- an in-process `HistoryRecorder` with timers,
+- an in-process per-document DEK cache,
+- an in-process FlowDoc import janitor,
+- one Postgres pool.
+
+Startup order: validate encryption and storage configuration, prepare the
+database (migrate or check), start Hocuspocus, start the HTTP API, start the
+import janitor. If encryption, storage, or the schema is invalid, the process
+exits before accepting traffic.
+
+### Multi-instance status
+
+**Redis multi-instance fan-out is not shipped in this tree.** The server has no
+Redis dependency, reads no `REDIS_*` variables, and starts a single Hocuspocus
+listener. There is also no built-in `/api/ready` or `/ws/ready` endpoint and no
+pre-drain readiness flip.
+
+The accepted deployment decision is [ADR 0020: single-region deployment with
+document affinity](adr/0020-single-region-document-affinity.md):
+
+- API and comment requests may go to any instance.
+- A WebSocket room must be routed consistently to one instance (document
+  affinity at ingress).
+- Postgres remains the correctness authority.
+- A later any-instance design would add the Hocuspocus Redis extension plus a
+  per-document Postgres lock or leader; that design is specified in
+  [`docs/superpowers/specs/2026-12-06-multi-instance-deployment-design.md`](superpowers/specs/2026-12-06-multi-instance-deployment-design.md)
+  but is not implemented here.
+
+If you run multiple instances at this revision:
+
+1. Route each document id to one instance for the life of its WebSocket
+   connections.
+2. Share Postgres, S3, and OpenBao.
+3. Stop routing new WebSocket connections to an instance before sending
+   `SIGTERM`.
+4. Allow in-flight work to finish; do not assume a zero-downtime drain gate.
+5. Expect a reconnect wave; clients reconnect to the room.
+
+Do not run any-instance rooms and assume Redis will converge them. It will not
+at this revision.
+
+### Health and readiness
+
+| Endpoint | Behaviour |
+| --- | --- |
+| `GET /api/health` | Runs `SELECT 1` and returns `{ok: true}`. Use it as a liveness/DB check. |
+| `GET /api/auth/config` | Public auth mode. |
+| `GET /ws/health` | Not implemented in this tree. |
+
+Because `/api/health` checks Postgres, it is stricter than a pure process
+liveness probe. If Postgres is down, the endpoint fails and the process should
+be treated as unhealthy.
+
+### Shutdown and drain
+
+On `SIGINT` or `SIGTERM` the server:
+
+1. Stops the FlowDoc import janitor.
+2. Closes the HTTP listener and waits for it to close.
+3. Destroys the Hocuspocus server.
+4. Flushes history.
+5. Ends the Postgres pool.
+6. Exits 0.
+
+There is no configurable pre-drain delay and no readiness endpoint to flip
+first. Put the drain orchestration in your platform: remove the instance from
+the load balancer, wait for WebSocket connections to finish or reconnect
+elsewhere, then send the signal. For a single instance, stop the process after
+clients have saved; the Hocuspocus store debounce is at most 5 s.
+
+## Storage and encryption
+
+FlowDoc encrypts document state, history, and assets at rest with envelope
+encryption:
+
+- Each document has a random 32-byte DEK.
+- The DEK is wrapped by the configured key provider (local AES-256-GCM in
+  development, OpenBao Transit in production).
+- Document state and history snapshots are encrypted with the DEK and
+  authenticated with a context string.
+- Each asset rendition has its own DEK; the object store holds only ciphertext.
+- Reads go through the authenticated asset proxy, which returns decrypted bytes
+  with `Cache-Control: private` and a SHA-256 `ETag`.
+
+Local development:
+
+```dotenv
+ENCRYPTION_PROVIDER=local
+ENCRYPTION_DEV_KEY=<openssl rand -base64 32>
+STORAGE_PROVIDER=local
+ASSET_LOCAL_DIR=.data/assets
+```
+
+Production:
+
+```dotenv
+ENCRYPTION_PROVIDER=openbao
+OPENBAO_ADDR=https://bao.example.com
+OPENBAO_TOKEN_FILE=/run/secrets/openbao-token
+STORAGE_PROVIDER=s3
+S3_ENDPOINT=https://s3.example.com
+S3_BUCKET=flowdoc-assets
+S3_ACCESS_KEY_ID=...
+S3_SECRET_ACCESS_KEY=...
+```
+
+Operational rules:
+
+- Back up OpenBao/key material and the S3 bucket. A Postgres backup without the
+  key material cannot decrypt document state.
+- Keep the S3 bucket private. The application is the only reader.
+- Do not enable `OPENBAO_ALLOW_HTTP` in production.
+- Do not enable `ENCRYPTION_ALLOW_LEGACY_PLAINTEXT` in production. Run the
+  encryption migration instead: `npm run migrate:encryption`.
+- Rotate keys through the provider's supported procedure, not by deleting rows.
+- A deleted asset is crypto-shredded: the row is removed first, then the
+  ciphertext object.
+
+See [Security and encryption](SECURITY.md) for the threat model and detailed
+key handling.
+
+## Backups and disaster recovery
+
+There are two complementary layers.
+
+### Platform backups
+
+Back up:
+
+1. **Postgres** — documents, history, templates, comments, sign-offs, audit
+   rows, and addresses. Use your platform's PITR or `pg_dump`/`pg_restore`
+   procedure.
+2. **OpenBao / key material** — without the wrapping keys, encrypted rows are
+   unreadable.
+3. **Object storage** — asset ciphertext, even though it is encrypted. Losing
+   the objects loses the images.
+
+Test restoration into an isolated environment. A database restore without the
+matching key material is not a restore.
+
+### Document-level portability
+
+`.flowdoc` archives are the document-level backup/interchange format:
+
+- `profile=archive` requires document `owner`, includes comments and optionally
+  history, and is the backup profile.
+- `profile=content` requires `read`, strips comment mark ids, and is the
+  template/interchange profile.
+- Exported archives are **plaintext ZIPs**. Encryption at rest does not protect
+  the downloaded file. Store them only in approved encrypted storage.
+- Import always creates a new document with new document/asset/comment/reply
+  ids. Block ids are preserved and references are remapped.
+- Import is quota-limited and idempotent with `Idempotency-Key`; see the
+  [runbook](runbooks/flowdoc-import-export.md).
+
+`includeHistory=true` with a `content` export is `400 InvalidProfileOption`.
+Archive exports are owner-only even when history is omitted because they include
+bulk comment and asset egress.
+
+Run the quarterly restore drill from the runbook:
+
+```bash
+COLLAB_API_URL=http://127.0.0.1:3000 AUTH_MODE=dev \
+  node scripts/flowdoc-smoke.mjs --drill
+```
+
+Use a disposable database. The drill creates, exports, deletes, imports, and
+verifies content, comments, and image bytes, then cleans up. It consumes the dev
+actor's import/export quota.
+
+## Verification
+
+Useful gates, from lightest to heaviest:
+
+```bash
+npm run typecheck
+npm test
+npm run build
+npm run docs:mcp:check
+```
+
+Executable smokes (expect the normal dev server and, for `smoke:mcp`, a mock
+translation provider):
+
+```bash
+npm run smoke:collab
+npm run smoke:history
+npm run smoke:crypto
+npm run smoke:flowdoc
+npm run smoke:mcp
+npm run smoke:translation
+```
+
+The self-contained browser suite starts an isolated stack:
+
+```bash
+npm run e2e
+```
+
+It uses a separate Docker Compose project (`lexical-e2e`) with Postgres on
+5435, OpenBao on 8201, and SeaweedFS S3 on 8333, starts the API on 3100 and web
+on 5273, runs the Playwright suite, and tears everything down. It proves
+document encryption with OpenBao, per-asset DEKs, ciphertext-only S3 objects,
+the authenticated asset proxy, and role enforcement.
+
+Useful variants:
+
+```bash
+npm run e2e:infra:up
+npm run e2e:infra:down
+npm run e2e:playwright
+E2E_EXTERNAL=1 WEB_URL=http://localhost:5173 npm run e2e
+E2E_KEEP_STACK=1 npm run e2e
+```
+
+## Logging and monitoring
+
+The server logs startup, migration, and shutdown messages to stdout/stderr. It
+does not ship a metrics endpoint at this revision. Monitor:
+
+- `GET /api/health` success and latency,
+- process restarts and startup errors,
+- Postgres connection and migration status,
+- Hocuspocus connection counts and reconnect rate (from your proxy or logs),
+- import/export `429`/`503` rates and `Retry-After`,
+- OpenBao and S3 errors,
+- disk usage for `.data/assets` when using local storage.
+
+Use structured log collection from the container/platform; do not log tokens,
+authorization headers, archive contents, or decrypted asset bytes.

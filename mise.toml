@@ -9,9 +9,13 @@ run = "npm ci"
 description = "Regenerate docs/mcp-tools.json from the MCP tools/list response"
 run = "npm run docs:mcp"
 
+[tasks.docs-html]
+description = "Regenerate docs/guide.html from the Markdown sources"
+run = "npm run docs:html"
+
 [tasks.docs-check]
-description = "Fail if the committed MCP tool reference is stale"
-run = "npm run docs:mcp:check"
+description = "Fail if the committed MCP reference or single-page guide is stale"
+run = "npm run docs:mcp:check && npm run docs:html:check"
 
 [tasks.typecheck]
 description = "Typecheck every workspace"
@@ -43,7 +47,7 @@ run = "npm publish -w flowdoc"
 
 [tasks.ci]
 description = "Full CI gate: install, docs drift, typecheck, tests, build, package tarball, and an empty-database migration check"
-run = "npm ci && npm run docs:mcp:check && npm run templates:validate -- templates/vendor-policy/1.0.0.yaml && npm run typecheck && npm run build && npm run pack:react && node scripts/ci.mjs"
+run = "npm ci && npm run docs:mcp:check && npm run docs:html:check && npm run templates:validate -- templates/vendor-policy/1.0.0.yaml && npm run typecheck && npm run build && npm run pack:react && node scripts/ci.mjs"
 
 [tasks.e2e]
 description = "Docker-backed end-to-end suite (local or a Docker-enabled runner)"
