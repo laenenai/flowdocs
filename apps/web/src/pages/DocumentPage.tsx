@@ -50,6 +50,26 @@ import {flowdocExportDeniedMessage} from '../flowdoc';
 import {localizedText, markdownImportAvailability} from '../templates';
 
 const DEFAULT_COLLAB_URL = 'ws://localhost:1234';
+
+/**
+ * `?debug=1` turns the developer panel on for the session; `?debug=0` turns it
+ * off. The flag is stored so it survives the client-side navigation from the
+ * document list to an editor without a query string.
+ */
+function resolveDebug(): boolean {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('debug') === '1') {
+    window.localStorage.setItem('flowdoc:debug', '1');
+    return true;
+  }
+  if (params.get('debug') === '0') {
+    window.localStorage.removeItem('flowdoc:debug');
+    return false;
+  }
+  return window.localStorage.getItem('flowdoc:debug') === '1';
+}
+
+const DEMO_DEBUG = resolveDebug();
 const collabUrl = import.meta.env.VITE_COLLAB_URL?.trim() || DEFAULT_COLLAB_URL;
 
 /** Client-side image cap; the server enforces the authoritative limit. */
@@ -991,6 +1011,7 @@ export function DocumentPage() {
                   blocks={blockPolicies}
                   commands={demoCommands}
                   comments={comments}
+                  debug={DEMO_DEBUG}
                   mentions={demoMentions}
                   sections={sectionPolicies}
                   user={user}
@@ -1013,6 +1034,7 @@ export function DocumentPage() {
                   blocks={blockPolicies}
                   commands={demoCommands}
                   comments={comments}
+                  debug={DEMO_DEBUG}
                   mentions={demoMentions}
                   sections={sectionPolicies}
                   user={user}

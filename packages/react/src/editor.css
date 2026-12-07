@@ -1700,6 +1700,16 @@
  * ---------------------------------------------------------------------- */
 
 .lce-table-scrollable {
+  background:
+    linear-gradient(to right, #ffffff 30%, rgb(255 255 255 / 0)) left center,
+    linear-gradient(to left, #ffffff 30%, rgb(255 255 255 / 0)) right center,
+    radial-gradient(farthest-side at 0 50%, rgb(15 23 42 / 14%), transparent)
+      left center,
+    radial-gradient(farthest-side at 100% 50%, rgb(15 23 42 / 14%), transparent)
+      right center;
+  background-attachment: local, local, scroll, scroll;
+  background-repeat: no-repeat;
+  background-size: 40px 100%, 40px 100%, 14px 100%, 14px 100%;
   margin: 1em 0;
   max-width: 100%;
   overflow-x: auto;
@@ -1737,6 +1747,30 @@
 
 .lce-table-selection {
   background: rgb(37 99 235 / 10%);
+}
+
+.lce-table-row-striping tbody tr:nth-child(even) .lce-table-cell {
+  background: #f8fafc;
+}
+
+.lce-table[data-lexical-frozen-row='true']
+  tbody
+  tr:first-child
+  .lce-table-cell {
+  background: var(--lce-subtle);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.lce-table[data-lexical-frozen-column='true']
+  tbody
+  tr
+  .lce-table-cell:first-child {
+  background: var(--lce-bg);
+  position: sticky;
+  left: 0;
+  z-index: 1;
 }
 
 .lce-table-selected {

@@ -91,6 +91,11 @@ export type CollaborativeEditorProps = {
    */
   commands?: CommandsConfig;
   /**
+   * Show the developer debug panel. Off by default; the sandbox enables it
+   * with `?debug=1`. Never contains access tokens or decrypted assets.
+   */
+  debug?: boolean;
+  /**
    * Section policy from the requirements projection. When present, the editor
    * refuses edits that touch a section without `write`, renders section chrome
    * (progress, lock/read-only summaries), and makes the gutter section-aware.

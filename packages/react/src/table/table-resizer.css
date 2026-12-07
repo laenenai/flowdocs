@@ -1,0 +1,13 @@
+.lce-table-resizer {
+  background: transparent;
+  cursor: col-resize;
+  position: fixed;
+  touch-action: none;
+  width: 7px;
+  z-index: 1002;
+}
+
+.lce-table-resizer:hover,
+.lce-table-resizer:active {
+  background: rgb(37 99 235 / 35%);
+}
