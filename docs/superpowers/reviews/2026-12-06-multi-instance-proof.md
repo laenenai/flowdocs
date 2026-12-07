@@ -454,9 +454,19 @@ rather than imagined —
   multi-hour steady window; the run must be recorded wherever it is
   executed.
 
-No fresh load run was recorded this round (the full-profile run above
-stands as the last evidence; the N-1 and cross-DC profiles have not
-been executed locally — recorded as deferred gaps).
+**Post-remediation re-runs (2026-12-07):** the full profile and the N-1
+profile were both executed after the final review fixes.
+
+| Run | Result |
+| --- | --- |
+| Full, 500 clients, 120 s steady | **PASS** — 8/8 workers, 500/500 clients, 0 connection errors (0 abnormal close frames), propagation p95 5 ms / p99 11 ms, cross-instance p95 6 ms, API p95 16 ms / p99 26 ms, memory growth max 33 MiB, 57,321 edits |
+| N-1, `LOAD_SKIP_INSTANCES=server-2`, 500 clients | **PASS** — 8/8 workers, 500/500 clients, 0 connection errors, propagation p95 3 ms / p99 6 ms, API p95 17 ms / p99 51 ms, memory growth max 15.2 MiB, 57,284 edits |
+
+Normal provider close frames (1000/1005) are recorded as diagnostics, not
+SLO failures; a client that exhausts reconnects is covered by
+`maxAttemptsFailed`, and auth failures have their own counter. The 2-hour
+soak is launched separately and its result must be recorded here before
+it is claimed. Cross-DC remains a staging-only gate.
 
 ## Product defects this harness found (fixed in this change)
 
