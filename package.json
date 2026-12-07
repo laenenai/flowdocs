@@ -39,6 +39,7 @@
     "test:multi": "node scripts/multi-instance-e2e.mjs",
     "test:chaos": "node scripts/chaos-multi-instance.mjs",
     "test:load": "node scripts/load-collab.mjs",
+    "test:ingress": "node scripts/ingress-rate-limit.mjs",
     "pack:react": "npm pack -w flowdoc --dry-run"
   },
   "devDependencies": {
