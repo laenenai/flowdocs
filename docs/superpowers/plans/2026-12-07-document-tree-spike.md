@@ -300,24 +300,24 @@ Vitest, React 19, existing dev auth.
 - Create: `docs/superpowers/reviews/2026-12-07-document-tree-spike.md`
 - Modify: `docs/superpowers/specs/2026-12-07-document-tree-architecture-design.md`
 
-- [ ] Record:
+- [x] Record:
   - whether one shared WebSocket served both providers;
   - whether the filtered tree leaked any hidden ID/title/position/count;
   - whether multi-instance SSE replay and catch-up passed;
   - whether section moves were metadata-only and visibility changes mounted/
     unmounted providers correctly;
   - any Lexical composition issues.
-- [ ] Decide the content transport for Phase 1: separate section documents over
+- [x] Decide the content transport for Phase 1: separate section documents over
   a shared socket, or Yjs subdocuments.
-- [ ] Update the spec's open decisions and status.
-- [ ] Run the full gate:
+- [x] Update the spec's open decisions and status.
+- [x] Run the full gate:
   - `npm run docs:html:check`
   - `npm run typecheck`
   - `TEST_DATABASE_URL=... npm test -w @lexical-collab/server`
   - `npm test -w flowdoc`
   - `npm test -w @lexical-collab/web`
   - `npm run build`
-- [ ] Commit.
+- [x] Commit.
 
 ## Verification
 

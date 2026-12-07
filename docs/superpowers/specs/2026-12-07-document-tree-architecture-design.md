@@ -1,6 +1,6 @@
 # Document tree architecture: section-scoped documents, filtered trees, and tree moves
 
-**Status:** draft for review
+**Status:** Phase 0 spike complete; Phase 1 direction accepted
 **Date:** 2026-12-07
 **Related:** ADR 0001, ADR 0007, ADR 0008, ADR 0010, ADR 0012, ADR 0016,
 ADR 0018, ADR 0019, ADR 0020, ADR 0021
@@ -8,6 +8,27 @@ ADR 0018, ADR 0019, ADR 0020, ADR 0021
 its own FlowDoc document; users receive only the section documents they may
 read; hidden sections are omitted entirely — including their titles, IDs,
 positions, counts, and existence.
+
+## Spike outcome (2026-12-08)
+
+The Phase 0 spike is complete; see
+[the results and decision](../reviews/2026-12-07-document-tree-spike.md).
+
+- One shared Hocuspocus WebSocket served two section providers, and both
+  resynced on one new socket after reconnect.
+- Filtered snapshots and events disclosed no hidden ID, title, position, or
+  count. Hidden-node events became `tree.changed`; replay could send a filtered
+  `tree.reset`.
+- One tab-scoped SSE stream carried two documents, replayed from `Last-Event-ID`,
+  and recovered a move missed while its host instance was down.
+- Moves changed only tree metadata; node and content-document IDs stayed stable.
+- The composite Lexical editor and the client's visibility mount/unmount path
+  were not exercised; they remain Phase 1 work.
+
+**Content transport decision:** separate top-level section documents over one
+shared WebSocket per tab. Yjs subdocuments are rejected for Phase 1 because
+per-subdocument ACL, history, comments, assets, and acceptance are not existing
+first-class boundaries, and the shared-socket capability is proven.
 
 ## Intent
 
@@ -884,8 +905,12 @@ must close affected node providers.
    `TreeEventBus` implementation. NATS core is a wake-up only; the Postgres
    event table remains the replay source. Should NATS be a production
    dependency now, or is the default enough for the first release?
-5. **Content transport:** separate top-level section documents over a shared
-   WebSocket, or Yjs subdocuments inside a container?
+5. **Content transport — decided (2026-12-08):** separate top-level section
+   documents over one shared WebSocket per tab. The provider spike opened one
+   socket for two providers and proved document isolation and reconnect; the
+   Phase 1 editor wrapper must attach providers explicitly and connect after
+   attach. Yjs subdocuments would not inherit per-section ACL, history,
+   comments, assets, or acceptance.
 6. **Cross-section block moves:** disabled in v1, or a server-side move command
    with block-ID remapping?
 7. **Acceptance:** does a pure section move invalidate acceptance immediately,
