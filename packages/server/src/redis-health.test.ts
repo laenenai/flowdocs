@@ -275,6 +275,123 @@ describe('redis heartbeat fence', () => {
     expect(publish).toHaveBeenCalledTimes(1);
   });
 
+  it('recycles the transport on the first trip and then only on the cadence', async () => {
+    vi.useFakeTimers();
+    const {subscribe, deliver} = capturingSubscribe();
+    const recycleTransport = vi.fn(async () => undefined);
+    const health = createRedisHeartbeat({
+      instanceId: 'i-1',
+      publish: vi.fn(async () => undefined),
+      subscribe,
+      intervalMs: 2000,
+      misses: 3,
+      onUnhealthy: vi.fn(),
+      recycleTransport,
+      recycleIntervalMs: 30_000,
+    });
+    health.start();
+    // Prove delivery, then go silent.
+    await vi.advanceTimersByTimeAsync(2000);
+    deliver('i-1');
+    expect(health.isHealthy()).toBe(true);
+    // 6s of silence: the fence trips and recycles IMMEDIATELY — the
+    // transport is suspect the moment delivery is proven dead, because
+    // dead-but-silent connections never error on their own.
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(health.isHealthy()).toBe(false);
+    expect(recycleTransport).toHaveBeenCalledTimes(1);
+    // Further silent ticks inside the recycle window: no rebuild storm.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(recycleTransport).toHaveBeenCalledTimes(1);
+    // 30s after the last recycle: exactly one more.
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(recycleTransport).toHaveBeenCalledTimes(2);
+    expect(health.isHealthy()).toBe(false);
+  });
+
+  it('never recycles a healthy transport', async () => {
+    vi.useFakeTimers();
+    const {subscribe, deliver} = capturingSubscribe();
+    const recycleTransport = vi.fn(async () => undefined);
+    const health = createRedisHeartbeat({
+      instanceId: 'i-1',
+      publish: vi.fn(async () => undefined),
+      subscribe,
+      intervalMs: 2000,
+      misses: 3,
+      onUnhealthy: vi.fn(),
+      recycleTransport,
+      recycleIntervalMs: 30_000,
+    });
+    health.start();
+    // Healthy the whole time: echoes arrive every interval.
+    for (let i = 0; i < 10; i += 1) {
+      await vi.advanceTimersByTimeAsync(2000);
+      deliver('i-1');
+    }
+    expect(health.isHealthy()).toBe(true);
+    expect(recycleTransport).not.toHaveBeenCalled();
+  });
+
+  it('a recycle never fakes recovery — only a fresh echo re-admits', async () => {
+    vi.useFakeTimers();
+    const {subscribe, deliver} = capturingSubscribe();
+    const recycleTransport = vi.fn(async () => undefined);
+    const health = createRedisHeartbeat({
+      instanceId: 'i-1',
+      publish: vi.fn(async () => undefined),
+      subscribe,
+      intervalMs: 2000,
+      misses: 3,
+      onUnhealthy: vi.fn(),
+      recycleTransport,
+      recycleIntervalMs: 30_000,
+    });
+    health.start();
+    await vi.advanceTimersByTimeAsync(2000);
+    deliver('i-1');
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(health.isHealthy()).toBe(false);
+    // The recycle ran (a fresh pair connected and re-subscribed, say) —
+    // but until an echo actually arrives, the fence stays down.
+    expect(recycleTransport).toHaveBeenCalledTimes(1);
+    expect(health.isHealthy()).toBe(false);
+    deliver('i-1');
+    expect(health.isHealthy()).toBe(true);
+  });
+
+  it('contains a rejected recycle and retries on the next cadence tick', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const {subscribe} = capturingSubscribe();
+    const recycleTransport = vi.fn(async () => {
+      throw new Error('connect exploded');
+    });
+    const health = createRedisHeartbeat({
+      instanceId: 'i-1',
+      publish: vi.fn(async () => undefined),
+      subscribe,
+      intervalMs: 2000,
+      misses: 3,
+      onUnhealthy: vi.fn(),
+      recycleTransport,
+      recycleIntervalMs: 30_000,
+    });
+    health.start();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(health.isHealthy()).toBe(false);
+    expect(recycleTransport).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(
+      'redis heartbeat: transport recycle failed',
+      expect.any(Error),
+    );
+    // The failed recycle is contained: the fence keeps firing, and the
+    // next cadence tick tries again.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(recycleTransport).toHaveBeenCalledTimes(2);
+    expect(health.isHealthy()).toBe(false);
+  });
+
   it('contains a throwing onUnhealthy callback', async () => {
     vi.useFakeTimers();
     vi.spyOn(console, 'error').mockImplementation(() => undefined);

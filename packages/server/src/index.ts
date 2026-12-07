@@ -25,6 +25,7 @@ import {
   documentLifecycleListenerUp,
   metrics,
   dependencyUp,
+  redisHeartbeatRecycles,
   redisPublishes,
   redisReconnects,
 } from './metrics.js';
@@ -38,6 +39,7 @@ import {
 } from './postgres-health.js';
 import {createReadiness} from './readiness.js';
 import {buildRedisConfig} from './redis-extension.js';
+import {createHeartbeatTransport} from './redis-heartbeat-transport.js';
 import {startRoomReconciliation} from './room-reconciliation.js';
 import {
   createRedisHeartbeat,
@@ -55,6 +57,13 @@ import {startWsHealthServer} from './ws-health.js';
 const REDIS_HEARTBEAT_INTERVAL_MS = 2000;
 const REDIS_HEARTBEAT_MISSES = 3;
 const REDIS_HEARTBEAT_ERROR = 'redis heartbeat missed';
+// While the fence is unhealthy it rebuilds its pub/sub pair at most this
+// often: a partition can leave the old connections established-but-dead
+// (they never error on their own), so recovery must not depend on them.
+// Fresh clients carry their own retry backoff, which this cadence resets
+// — deliberately, and modestly: ~2 reconnect attempts per second worst
+// case during an outage, vs. a 15-minute kernel retransmit budget.
+const REDIS_HEARTBEAT_RECYCLE_MS = 30_000;
 // The Postgres health monitor probes on its own bounded client (never the
 // shared pool — a pooled probe hangs on dead-but-open connections) every
 // 2s, fences collaboration after 2 consecutive failures (~4-6s detection
@@ -130,7 +139,11 @@ export async function main(): Promise<void> {
   // (never the extension's private clients) and fences collaboration once
   // the echo stops arriving. The heartbeat starts UNHEALTHY: until the
   // first echo, the gate below rejects every new connection and readiness
-  // stays false.
+  // stays false. The pair is a managed transport: while the fence is down
+  // it is recycled on a bounded cadence, because a partition can leave the
+  // old connections established-but-dead (they never error on their own —
+  // the recovery would otherwise wait on the kernel's retransmit budget
+  // or a process restart).
   const heartbeatRedisConfig = buildRedisConfig(env);
   const connectHeartbeatClient = () =>
     heartbeatRedisConfig.redis
@@ -140,25 +153,20 @@ export async function main(): Promise<void> {
           port: heartbeatRedisConfig.port,
           ...heartbeatRedisConfig.options,
         });
-  const redisPublisher = connectHeartbeatClient();
-  const redisSubscriber = connectHeartbeatClient();
-
-  // The fence's transport health is exactly these two clients: every
-  // reconnect attempt they make is the earliest signal that document
-  // fan-out is degrading.
-  redisPublisher.on('reconnecting', () =>
-    redisReconnects.inc({client: 'heartbeat-publisher'}),
-  );
-  redisSubscriber.on('reconnecting', () =>
-    redisReconnects.inc({client: 'heartbeat-subscriber'}),
-  );
+  const heartbeatTransport = createHeartbeatTransport({
+    connectClient: connectHeartbeatClient,
+    // The fence's transport health is exactly these two clients: every
+    // reconnect attempt they make is the earliest signal that document
+    // fan-out is degrading.
+    onReconnect: (role) => redisReconnects.inc({client: role}),
+  });
 
   // Heartbeat publishes double as the Redis transport probe: their
   // duration and outcome are the publish-side metrics for the fan-out
   // path the fence depends on.
   const publishHeartbeat = (channel: string, payload: string) => {
     const done = metrics.redisPublishSeconds.startTimer();
-    return redisPublisher.publish(channel, payload).then(
+    return heartbeatTransport.publish(channel, payload).then(
       (receivers) => {
         done();
         redisPublishes.inc({outcome: 'delivered'});
@@ -179,14 +187,13 @@ export async function main(): Promise<void> {
   const heartbeat = createRedisHeartbeat({
     instanceId: instance.id,
     publish: publishHeartbeat,
-    subscribe: async (channel, onMessage) => {
-      redisSubscriber.on('message', (received, payload) => {
-        if (received === channel) {
-          onMessage(payload);
-        }
-      });
-      await redisSubscriber.subscribe(channel);
+    subscribe: (channel, onMessage) =>
+      heartbeatTransport.subscribe(channel, onMessage),
+    recycleTransport: async () => {
+      redisHeartbeatRecycles.inc();
+      await heartbeatTransport.recycle();
     },
+    recycleIntervalMs: REDIS_HEARTBEAT_RECYCLE_MS,
     intervalMs: REDIS_HEARTBEAT_INTERVAL_MS,
     misses: REDIS_HEARTBEAT_MISSES,
     onUnhealthy: () => {
@@ -398,8 +405,7 @@ export async function main(): Promise<void> {
       destroy: async () => {
         await heartbeat.stop();
         await postgresMonitor.stop();
-        redisPublisher.disconnect();
-        redisSubscriber.disconnect();
+        heartbeatTransport.close();
         await collab.server.destroy();
       },
     },

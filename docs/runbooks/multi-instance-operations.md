@@ -174,9 +174,21 @@ knob) it **fences itself**:
   until recovery.
 
 Recovery is automatic and requires a fresh echo: when delivery resumes
-(unpause, network heal), the next received heartbeat re-admits the
+(pause, network heal), the next received heartbeat re-admits the
 instance (log line: *"Redis heartbeat: subscription recovered — readiness
 re-admits the instance"*).
+
+**Transport recycle while unhealthy (bounded):** a partition can leave
+the pair's TCP connections established-but-dead — a silently blackholed
+path, or an address reassignment that invalidates the sockets' source
+address — and such connections never error on their own, so recovery
+must not depend on noticing them. While the fence is unhealthy it
+therefore rebuilds the pub/sub pair immediately on the trip and then at
+most once every 30 s (`flowdoc_redis_heartbeat_recycles_total`): a fresh
+pair re-resolves DNS, binds the instance's current address, and
+re-subscribes, so recovery is bounded by the network healing — never by
+the kernel's retransmit budget (~15 min) or a process restart. A
+recycle never marks the instance healthy: only a fresh echo does.
 
 **Recovery reconciliation (documented bounded equivalent of per-room
 SyncStep1 re-negotiation):** the fence closes every collaboration
@@ -351,6 +363,7 @@ Shipped metric families (`packages/server/src/metrics.ts`):
 | `flowdoc_redis_publish_seconds` | histogram | Redis publish duration |
 | `flowdoc_redis_publishes_total{outcome=delivered\|error}` | counter | Fan-out publishes by outcome |
 | `flowdoc_redis_reconnects_total{client=heartbeat-publisher\|heartbeat-subscriber}` | counter | Heartbeat client reconnect attempts |
+| `flowdoc_redis_heartbeat_recycles_total` | counter | Heartbeat transport rebuilds (fires on the bounded recycle cadence while the fence is unhealthy — a persistently climbing value means the transport stays suspect: the outage is real and not healing) |
 | `flowdoc_document_store_seconds{outcome=written\|skipped\|error}` | histogram | Transactional revision stores; `skipped` = stale/equal state correctly not written |
 | `flowdoc_document_store_lock_wait_seconds` | histogram | Time to acquire the document advisory lock |
 | `flowdoc_history_flush_seconds` | histogram | Coalesced history flush duration |

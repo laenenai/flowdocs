@@ -159,6 +159,19 @@ export const redisReconnects = new Counter({
 });
 
 /**
+ * Transport rebuilds by the heartbeat fence: the fence recycles its
+ * pub/sub pair on a bounded cadence while unhealthy, because a partition
+ * can leave the old connections established-but-dead. A persistently
+ * climbing value means the fence keeps suspecting its transport — the
+ * outage is real and not healing.
+ */
+export const redisHeartbeatRecycles = new Counter({
+  name: 'flowdoc_redis_heartbeat_recycles_total',
+  help: 'Heartbeat transport rebuilds by this instance (fires while the fence is unhealthy).',
+  registers: [registry],
+});
+
+/**
  * The design's `dependency_up{dependency=...}` signal, fed by the
  * background fences: the Postgres health monitor and the Redis heartbeat.
  * 0 means the instance has fenced (or never proven) that dependency —

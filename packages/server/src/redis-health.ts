@@ -111,6 +111,19 @@ export function createRedisHeartbeat(input: {
   onUnhealthy(): void;
   /** Fires once on the unhealthy → healthy transition (a fresh echo). */
   onRecovered?(): void;
+  /**
+   * Rebuilds the transport (fresh connections, fresh DNS) while the
+   * fence is unhealthy. Dead-but-silent connections never error on
+   * their own — a partition that blackholes the path or reassigns the
+   * instance's address can leave them established-but-unusable — so
+   * recovery must not depend on the old connections failing: the fence
+   * recycles on the cadence below and the next echo proves the fresh
+   * pair. Recovery itself still requires a real echo; recycling can
+   * never fake one.
+   */
+  recycleTransport?(): Promise<void>;
+  /** Minimum spacing between transport recycles while unhealthy. */
+  recycleIntervalMs?: number;
 }): RedisHealth {
   const channel = heartbeatChannel(input.instanceId);
   // Fail-closed start: healthy only once an echo has been observed.
@@ -120,6 +133,8 @@ export function createRedisHeartbeat(input: {
   let missed = 0;
   let stopped = false;
   let timer: ReturnType<typeof setInterval> | undefined;
+  const recycleIntervalMs = input.recycleIntervalMs ?? 30_000;
+  let lastRecycleAt = 0;
 
   function onMessage(_payload: string): void {
     // stop() detaches the handler: a late delivery from a subscription the
@@ -160,6 +175,24 @@ export function createRedisHeartbeat(input: {
         // The fence must survive a broken callback: crashing the process
         // over its own error handling would defeat the fence's purpose.
         console.error('redis heartbeat: onUnhealthy callback failed', error);
+      }
+      // The fence is down, so the transport is suspect. Connections can
+      // sit established-but-dead through a whole outage (a blackholed
+      // path, an address reassignment) and never error on their own, so
+      // the fence rebuilds the transport on a bounded cadence: a fresh
+      // pair re-resolves, re-connects, and re-subscribes as soon as the
+      // network allows, and the next echo — not the recycle itself —
+      // marks recovery.
+      if (
+        input.recycleTransport !== undefined &&
+        Date.now() - lastRecycleAt >= recycleIntervalMs
+      ) {
+        lastRecycleAt = Date.now();
+        void input.recycleTransport().catch((error) => {
+          // Contained: the old pair may still recover on its own, and the
+          // next unhealthy tick retries the recycle.
+          console.error('redis heartbeat: transport recycle failed', error);
+        });
       }
     }
   }
