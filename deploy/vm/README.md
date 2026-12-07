@@ -70,18 +70,22 @@ REDIS_PASSWORD=<data-node password from OpenBao>   # both connection modes;
 REDIS_SENTINEL_PASSWORD=<sentinel password>       # only if the Sentinels
                                    # themselves require authentication
 REDIS_TLS_CA_FILE=/etc/flowdoc/redis-ca.pem
-# TLS is mandatory for the database roles (see "Postgres roles"), so the
-# connection URL must ask for TLS. Under the pinned driver
-# (pg 8.23.1 / pg-connection-string 2.14) a bare sslmode=require means
-# verify-full — full certificate + hostname verification — which cannot
-# connect to a private-CA cluster without the CA mounted.
-# uselibpqcompat=true restores libpq's `require` semantics: encrypted,
-# server certificate NOT verified.
-DATABASE_URL='postgres://flowdoc_runtime:<password>@postgres-primary:5432/flowdoc?uselibpqcompat=true&sslmode=require'
-# Hardening follow-up (needs the cluster CA distributed, e.g. an OpenBao
-# secret rendered to /etc/flowdoc/postgres-ca.pem): verify the server
-# certificate with
-#   ...?sslmode=verify-full&sslrootcert=/etc/flowdoc/postgres-ca.pem
+# TLS is mandatory for the database roles (see "Postgres roles"), and the
+# production form is server-authenticated TLS: the Postgres cluster CA is
+# rendered from OpenBao (kv/data/flowdoc/postgres, field ca_pem — the same
+# secret the Nomad job templates) to /etc/flowdoc/postgres-ca.pem, and the
+# connection URL demands libpq's strictest mode: verify-full verifies the
+# server certificate AND its hostname, so a misrouted or impostor endpoint
+# fails the connection instead of silently downgrading.
+# uselibpqcompat=true pins libpq DSN semantics for the pinned driver
+# (pg 8.23.1 / pg-connection-string 2.14).
+# NOT FOR PRODUCTION: `sslmode=require` under uselibpqcompat=true only
+# encrypts — it does not verify the server — and must never be shipped
+# outside a disposable lab cluster.
+DATABASE_URL='postgres://flowdoc_runtime:<password>@postgres-primary:5432/flowdoc?uselibpqcompat=true&sslmode=verify-full&sslrootcert=/etc/flowdoc/postgres-ca.pem'
+AUTH_SERVICE_TOKEN=<JWT service token from OpenBao (kv/data/flowdoc/auth)>  # required
+                                    # for collection routes under AUTH_MODE=jwt,
+                                    # or set AUTH_DISABLE_COLLECTION_ROUTES=true
 DB_POOL_MAX=20                   # keep 3 * DB_POOL_MAX well under max_connections
 MAX_WS_CONNECTIONS=2000
 DRAIN_DELAY_MS=30000             # ingress removal window after readiness flips
@@ -121,10 +125,11 @@ alter tables — and both roles require TLS: `pg_hba.conf` must hold the
 file pins the cluster-wide protocol floor
 (`ALTER SYSTEM SET ssl_min_protocol_version = 'TLSv1.2'` — the parameter
 is SIGHUP-context, so a per-role `ALTER ROLE ... SET` cannot set it).
-Every connection URL must therefore ask for TLS; with the pinned
-node-postgres, that means `?uselibpqcompat=true&sslmode=require`
-(encrypted, certificate not verified) until the cluster CA is
-distributed, then `?sslmode=verify-full&sslrootcert=...`.
+Every connection URL must therefore ask for TLS, and the production form
+is `?uselibpqcompat=true&sslmode=verify-full&sslrootcert=...` with the
+cluster CA rendered from OpenBao — server-authenticated TLS. A URL with
+only `sslmode=require` encrypts without verifying the server and is
+acceptable exclusively on disposable lab clusters, never in production.
 
 ## Redis ACL
 
@@ -175,7 +180,8 @@ Runbook:
 
    ```bash
    docker run --rm \
-     -e DATABASE_URL='postgres://flowdoc_migrate:<password>@postgres-primary:5432/flowdoc?uselibpqcompat=true&sslmode=require' \
+     -v /etc/flowdoc/postgres-ca.pem:/etc/flowdoc/postgres-ca.pem:ro \
+     -e DATABASE_URL='postgres://flowdoc_migrate:<password>@postgres-primary:5432/flowdoc?uselibpqcompat=true&sslmode=verify-full&sslrootcert=/etc/flowdoc/postgres-ca.pem' \
      registry.example.com/flowdoc/server:<v2-tag> \
      node packages/server/dist/migrate-cli.js up
    ```

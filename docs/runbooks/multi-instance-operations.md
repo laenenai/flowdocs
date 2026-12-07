@@ -53,7 +53,8 @@ later release rolls one instance at a time.
 
    ```bash
    docker run --rm \
-     -e DATABASE_URL='postgres://flowdoc_migrate:<password>@postgres-primary:5432/flowdoc?uselibpqcompat=true&sslmode=require' \
+     -v /etc/flowdoc/postgres-ca.pem:/etc/flowdoc/postgres-ca.pem:ro \
+     -e DATABASE_URL='postgres://flowdoc_migrate:<password>@postgres-primary:5432/flowdoc?uselibpqcompat=true&sslmode=verify-full&sslrootcert=/etc/flowdoc/postgres-ca.pem' \
      registry.example.com/flowdoc/server:<v2-tag> \
      node packages/server/dist/migrate-cli.js up
    ```
@@ -401,14 +402,19 @@ steady window — see
 
 ## Production TLS and credentials posture
 
-- **Postgres TLS is currently encrypt-without-verify**: every production URL
-  uses `?uselibpqcompat=true&sslmode=require`. Under the pinned driver
-  (pg 8.23.1) a bare `sslmode=require` would mean verify-full and cannot
-  reach a private-CA cluster without the CA mounted, so the interim form
-  restores libpq's `require` semantics (encrypted, server certificate not
-  verified). **Documented follow-up**: distribute the cluster CA (e.g. an
-  OpenBao secret rendered by a Nomad template) and switch to
-  `?sslmode=verify-full&sslrootcert=/etc/flowdoc/postgres-ca.pem`.
+- **Postgres TLS is server-authenticated (verify-full)**: production
+  URLs use
+  `?uselibpqcompat=true&sslmode=verify-full&sslrootcert=/etc/flowdoc/postgres-ca.pem`
+  (Nomad renders the same CA from `kv/data/flowdoc/postgres` to
+  `/secrets/postgres-ca.pem`), so the server certificate and its hostname
+  are verified — a misrouted or impostor endpoint fails the connection.
+  A URL with only `sslmode=require` encrypts without verifying the
+  server and is not acceptable outside disposable lab clusters.
+  (Historical note: the interim form was
+  `?uselibpqcompat=true&sslmode=require`, because a bare `sslmode=require`
+  under the pinned pg driver meant verify-full and could not reach a
+  private-CA cluster without the CA mounted; the CA is now wired, so the
+  strict form ships.)
 - **Redis ACL**: the application authenticates with a bare-password `AUTH`
   (`REDIS_PASSWORD`, grants on the ACL's `default` user — no named user is
   defined) and `REDIS_SENTINEL_PASSWORD` for the Sentinels. The grants are
@@ -423,14 +429,19 @@ steady window — see
 - `/metrics` is unauthenticated by design and must never be public; the
   shipped ingress denies it (verified live, including normalization-bypass
   variants) and the firewall restricts port 3000 to ingress + monitoring.
-- Rate limiting today is the **per-instance, in-memory layer only**: a
+- Rate limiting is layered. The **per-instance, in-memory layer** is a
   per-client token bucket (600 tokens, 100/s refill, a 401 costs 24 extra)
   plus a stricter budget on expensive endpoints (live-room opens,
   translation), and `MAX_WS_CONNECTIONS` as the per-instance connection
-  cap. **Distributed edge rate limiting is delegated to the production
-  ingress and is NOT configured in the shipped example config**
-  (`deploy/haproxy/haproxy.cfg` contains no stick-table or 429 rules).
-  Because the per-instance buckets do not aggregate across clients, a
-  many-client flood is absorbed by neither layer until the edge is
-  configured: enable and size ingress-side rate limiting (or an equivalent
-  edge control) before exposing the fleet publicly.
+  cap. The shipped ingress makes the per-client key **real**: it deletes
+  any client-supplied `X-Forwarded-For` and writes the observed client
+  address (`option forwardfor` — verified end to end by
+  `scripts/ingress-rate-limit.mjs`: two clients get independent buckets
+  through the shipped config, and a spoofed forwarded-for cannot merge
+  them). Without that, every client would share the proxy's single
+  address as its bucket key.
+  **Distributed edge rate limiting (aggregate caps across the fleet) is
+  still delegated to the production ingress and is NOT configured in the
+  shipped example config** (`deploy/haproxy/haproxy.cfg` contains no
+  stick-table or 429 rules): enable and size ingress-side rate limiting
+  (or an equivalent edge control) before exposing the fleet publicly.

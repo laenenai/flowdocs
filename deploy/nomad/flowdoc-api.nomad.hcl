@@ -11,11 +11,17 @@
 #     network block.
 #
 #   * Health: service checks GET /api/ready (API) and GET /ws/ready
-#     (collaboration readiness on its dedicated listener). An instance
-#     that begins draining fails both, the ingress removes it, and only
-#     then do its sockets close — the sequence the graceful-shutdown
-#     envelope (DRAIN_DELAY_MS 30s + SHUTDOWN_TIMEOUT_MS 80s watchdog)
-#     performs inside the 90s kill_timeout below.
+#     (collaboration readiness on its dedicated listener). The
+#     collaboration service registration carries BOTH a TCP listener
+#     probe and the GET /ws/ready readiness probe (on the ws_health
+#     port), so a fenced instance — one whose collaboration readiness
+#     is false even though its socket still accepts — is deregistered
+#     from discovery and no ingress built on the catalog can admit it.
+#     An instance that begins draining fails all checks, the ingress
+#     removes it, and only then do its sockets close — the sequence the
+#     graceful-shutdown envelope (DRAIN_DELAY_MS 30s +
+#     SHUTDOWN_TIMEOUT_MS 80s watchdog) performs inside the 90s
+#     kill_timeout below.
 #
 #   * Rolling deploys: max_parallel = 1 — at most one instance drains at a
 #     time; auto_revert stops the fleet on a failed rollout.
@@ -94,6 +100,8 @@ job "flowdoc-api" {
     # role maps to policies that may read:
     #   database/static-creds/flowdoc-runtime   (runtime DB role)
     #   kv/data/flowdoc/redis                   (Redis ACL + Sentinel passwords, TLS CA)
+    #   kv/data/flowdoc/postgres                (Postgres cluster CA for verify-full TLS)
+    #   kv/data/flowdoc/auth                    (JWT service token for collection routes)
     #   kv/data/flowdoc/openbao                  (transit token)
     #   kv/data/flowdoc/s3                      (object-storage keys)
     vault {
@@ -114,8 +122,13 @@ job "flowdoc-api" {
       }
     }
 
-    # Registered for ingress discovery (the TCP probe is liveness of the
-    # listener itself; routing health comes from ws-ready below).
+    # Registered for ingress discovery. BOTH checks must pass before the
+    # service is healthy: the TCP probe proves the collaboration listener
+    # is up, and the /ws/ready probe (on the same instance's dedicated
+    # ws_health port) proves the instance is ADMITTING collaboration — an
+    # instance fenced by the Postgres or Redis health monitors, or one
+    # that is draining, keeps answering TCP while refusing every
+    # collaboration connection, and must leave the discovery pool.
     service {
       name = "flowdoc-collab"
       port = "collab"
@@ -124,6 +137,20 @@ job "flowdoc-api" {
         name     = "collab-tcp"
         type     = "tcp"
         interval = "10s"
+        timeout  = "3s"
+      }
+
+      # Readiness on the collaboration service itself: GET /ws/ready on
+      # the dedicated health listener. `port` here overrides the service
+      # port label — Nomad's check blocks support a different port label
+      # for services that listen on several ports (data on `collab`
+      # :1234, readiness on `ws_health` :1235).
+      check {
+        name     = "collab-ws-ready"
+        type     = "http"
+        port     = "ws_health"
+        path     = "/ws/ready"
+        interval = "5s"
         timeout  = "3s"
       }
     }
@@ -206,26 +233,34 @@ job "flowdoc-api" {
       # (deploy/postgres/roles.sql).
       #
       # Postgres connections are TLS-only (roles.sql pins the pg_hba
-      # gate), so the URL must ask for TLS. Under the pinned driver
-      # (pg 8.23.1 / pg-connection-string 2.14), a bare sslmode=require
-      # means verify-full: full certificate + hostname verification, which
-      # cannot connect to a private-CA cluster without the CA mounted.
-      # uselibpqcompat=true restores libpq's `require` semantics: the
-      # connection is encrypted, the server certificate is NOT verified.
-      # Hardening follow-up (needs a CA secret path wired): render the
-      # cluster CA with a Nomad template like the Redis CA below and
-      # switch to
-      #   ...?sslmode=verify-full&sslrootcert=/secrets/postgres-ca.pem
+      # gate) AND server-authenticated: the cluster CA is rendered to
+      # /secrets/postgres-ca.pem (template below) and the DSN demands
+      # libpq's strictest mode — sslmode=verify-full verifies the server
+      # certificate AND its hostname, so a misrouted or impostor
+      # endpoint fails the connection instead of silently downgrading to
+      # encryption-only. (A bare sslmode=require under the pinned driver
+      # means verify-full anyway; uselibpqcompat=true pins libpq
+      # semantics, where `require` would encrypt WITHOUT verification —
+      # the shipped config never relies on that form.)
       #
       # Redis: REDIS_PASSWORD authenticates the data nodes (OpenBao-rotated,
       # matching deploy/redis/acl.txt) for both direct and Sentinel
       # deployments and overrides any password embedded in REDIS_URL;
       # REDIS_SENTINEL_PASSWORD authenticates the Sentinel processes
       # themselves when they require it.
+      #
+      # Auth: AUTH_MODE=jwt requires either a service token (collection
+      # create/list routes) or AUTH_DISABLE_COLLECTION_ROUTES=true. The
+      # API job ships the service token, rendered from OpenBao; jobs that
+      # must not expose collection routes at all may delete this line and
+      # set AUTH_DISABLE_COLLECTION_ROUTES=true instead — env.ts rejects
+      # any jwt-mode configuration with neither (proved by
+      # packages/server/src/nomad-production-config.test.ts).
       template {
         data = <<EOT
-DATABASE_URL=postgres://{{ with secret "database/static-creds/flowdoc-runtime" }}{{ .Data.username }}:{{ .Data.password }}{{ end }}@postgres.flowdoc.internal:5432/flowdoc?uselibpqcompat=true&sslmode=require
+DATABASE_URL=postgres://{{ with secret "database/static-creds/flowdoc-runtime" }}{{ .Data.username }}:{{ .Data.password }}{{ end }}@postgres.flowdoc.internal:5432/flowdoc?uselibpqcompat=true&sslmode=verify-full&sslrootcert=/secrets/postgres-ca.pem
 INSTANCE_ID={{ env "NOMAD_ALLOC_ID" }}
+AUTH_SERVICE_TOKEN={{ with secret "kv/data/flowdoc/auth" }}{{ .Data.data.service_token }}{{ end }}
 REDIS_SENTINELS=sentinel-1.flowdoc.internal:26379,sentinel-2.flowdoc.internal:26379,sentinel-3.flowdoc.internal:26379
 REDIS_NAME=flowdoc
 REDIS_PASSWORD={{ with secret "kv/data/flowdoc/redis" }}{{ .Data.data.password }}{{ end }}
@@ -251,6 +286,19 @@ EOT
 {{ with secret "kv/data/flowdoc/redis" }}{{ .Data.data.ca_pem }}{{ end }}
 EOT
         destination = "secrets/redis-ca.pem"
+        change_mode = "restart"
+        perms       = "0600"
+      }
+
+      # Postgres cluster CA for sslmode=verify-full server authentication.
+      # Stored under kv/data/flowdoc/postgres (ca_pem); rotating the CA
+      # restarts the task, and the DSN above fails closed against any
+      # endpoint whose certificate this CA does not sign.
+      template {
+        data = <<EOT
+{{ with secret "kv/data/flowdoc/postgres" }}{{ .Data.data.ca_pem }}{{ end }}
+EOT
+        destination = "secrets/postgres-ca.pem"
         change_mode = "restart"
         perms       = "0600"
       }

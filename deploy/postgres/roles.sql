@@ -18,7 +18,7 @@
 --       anything)
 --   4. run migrations AS flowdoc_migrate
 --      (node packages/server/dist/migrate-cli.js up with
---       DATABASE_URL=postgres://flowdoc_migrate:...@host/flowdoc?uselibpqcompat=true&sslmode=require);
+--       DATABASE_URL=postgres://flowdoc_migrate:...@host/flowdoc?uselibpqcompat=true&sslmode=verify-full&sslrootcert=/etc/flowdoc/postgres-ca.pem);
 --   5. run this file AGAIN (the revoke in the DO block now fires and
 --      leaves schema_migrations read-only for the runtime role; also
 --      grants DML on every table step 4 created);
