@@ -103,9 +103,18 @@ async function main() {
   );
   console.log('unknown document rejected: ok');
 
-  const wrongDocumentToken = await devToken(
-    '00000000-0000-4000-8000-000000000000',
-  );
+  // The dev-token route rejects unknown documents (404), so a wrong-document
+  // token has to be minted for a second real document.
+  const otherResponse = await fetch(`${API_URL}/api/documents`, {
+    method: 'POST',
+    headers: {'content-type': 'application/json'},
+    body: JSON.stringify({title: 'Collab smoke (other)'}),
+  });
+  if (!otherResponse.ok) {
+    throw new Error(`Create failed: ${otherResponse.status}`);
+  }
+  const otherDocument = (await otherResponse.json()) as {id: string};
+  const wrongDocumentToken = await devToken(otherDocument.id);
   await expectRejected(
     document.id,
     wrongDocumentToken,
@@ -130,6 +139,16 @@ async function main() {
     readOnly.provider.destroy();
     console.log(`${role} connection is read-only: ok`);
   }
+
+  const auth = {authorization: `Bearer ${token}`};
+  await fetch(`${API_URL}/api/documents/${document.id}`, {
+    headers: auth,
+    method: 'DELETE',
+  });
+  await fetch(`${API_URL}/api/documents/${otherDocument.id}`, {
+    headers: auth,
+    method: 'DELETE',
+  });
 
   console.log(JSON.stringify({documentId: document.id}));
 }
