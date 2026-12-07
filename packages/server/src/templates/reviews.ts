@@ -26,7 +26,7 @@ import type {
   TemplateManifest,
   WorkflowDefinition,
 } from './types.js';
-import {parseTemplateManifest} from './validate.js';
+import {parsePinnedTemplateManifest} from './manifest.js';
 import {
   assertTransition,
   workflowForDocument,
@@ -501,7 +501,7 @@ async function loadContext({
       'TemplateUnavailable',
     );
   }
-  const manifest: TemplateManifest = parseTemplateManifest(
+  const manifest: TemplateManifest = parsePinnedTemplateManifest(
     templateRow.manifest,
   );
 

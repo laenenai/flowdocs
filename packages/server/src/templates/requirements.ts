@@ -37,7 +37,7 @@ import type {
   TemplateBlockInstance,
   TemplateManifest,
 } from './types.js';
-import {parseTemplateManifest} from './validate.js';
+import {parsePinnedTemplateManifest} from './manifest.js';
 import {workflowForDocument} from './workflow.js';
 
 export type GetRequirementsInput = {
@@ -446,7 +446,7 @@ export async function getRequirements({
         'TemplateUnavailable',
       );
     }
-    manifest = parseTemplateManifest(row.manifest);
+    manifest = parsePinnedTemplateManifest(row.manifest);
     templateLabel = row.label as LocalizedText;
   }
 

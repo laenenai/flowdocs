@@ -89,6 +89,8 @@ const OTHER_BUCKET = `task12-other-${SUFFIX}`;
 const MOVE_BUCKET = `task12-move-${SUFFIX}`;
 const TEMPLATE_ID = `task12-policy-${SUFFIX}`;
 const SCHEMA2_TEMPLATE_ID = `task12-sections-${SUFFIX}`;
+const SCHEMA3_TEMPLATE_ID = `task12-schema3-${SUFFIX}`;
+const BAD_CHECK_TEMPLATE_ID = `task12-badcheck-${SUFFIX}`;
 // The end-to-end suite publishes the real YAML fixture. The id is overridden
 // to keep the suite rerunnable: `templates` is keyed by (id, version), so a
 // concurrent or retried run must not collide with the showcase template.
@@ -678,6 +680,10 @@ describe.skipIf(!TEST_DATABASE_URL)(
           [SCHEMA2_TEMPLATE_ID, TEMPLATE_VERSION],
         );
         await admin.query(
+          'DELETE FROM templates WHERE template_id = ANY($1::text[]) AND version = $2',
+          [[SCHEMA3_TEMPLATE_ID, BAD_CHECK_TEMPLATE_ID], TEMPLATE_VERSION],
+        );
+        await admin.query(
           'DELETE FROM templates WHERE template_id = $1 AND version = $2',
           [YAML_TEMPLATE_ID, TEMPLATE_VERSION],
         );
@@ -692,7 +698,13 @@ describe.skipIf(!TEST_DATABASE_URL)(
         );
         const leakedTemplates = await admin.query<{count: number}>(
           'SELECT count(*)::int AS count FROM templates WHERE template_id = ANY($1::text[])',
-          [[TEMPLATE_ID, SCHEMA2_TEMPLATE_ID, YAML_TEMPLATE_ID]],
+          [[
+            TEMPLATE_ID,
+            SCHEMA2_TEMPLATE_ID,
+            SCHEMA3_TEMPLATE_ID,
+            BAD_CHECK_TEMPLATE_ID,
+            YAML_TEMPLATE_ID,
+          ]],
         );
         const leakedBuckets = await admin.query<{count: number}>(
           'SELECT count(*)::int AS count FROM buckets WHERE name = ANY($1::text[])',
@@ -2712,6 +2724,98 @@ describe.skipIf(!TEST_DATABASE_URL)(
         restored.blocks.find((block) => block.blockId === assumptions.blockId)
           ?.digest,
       ).toBe(assumptions.digest);
+    });
+
+    it('fails closed with 409 UnsupportedDefinition for an unsupported pinned manifest', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createDocument('Unsupported pinned schema');
+      const blocks = await request(`/api/documents/${documentId}/blocks`, {
+        token: authorToken,
+      });
+      const blockId = String(blocks.body.blocks[0].id);
+
+      await admin!.query(
+        `INSERT INTO templates
+           (template_id, version, scope, bucket, status, label, manifest,
+            manifest_hash, schema_version, created_by, published_at)
+         VALUES ($1, $2, 'bucket', $3, 'published', $4, $5, 'bad', 3,
+                 'task12-ops', now())`,
+        [
+          SCHEMA3_TEMPLATE_ID,
+          TEMPLATE_VERSION,
+          BUCKET,
+          JSON.stringify({en: 'Future schema template'}),
+          JSON.stringify({
+            id: SCHEMA3_TEMPLATE_ID,
+            schema: 3,
+            version: TEMPLATE_VERSION,
+          }),
+        ],
+      );
+      await admin!.query(
+        `UPDATE documents SET template_id = $2, template_version = $3
+          WHERE id = $1`,
+        [documentId, SCHEMA3_TEMPLATE_ID, TEMPLATE_VERSION],
+      );
+
+      const projection = await request(
+        `/api/documents/${documentId}/requirements`,
+        {token: authorToken},
+      );
+      expect(projection.status, JSON.stringify(projection.body)).toBe(409);
+      expect(projection.body.code).toBe('UnsupportedDefinition');
+      expect(projection.body.details?.path).toBe('$.schema');
+
+      // The access/lock path uses the same loader: never a generic 500.
+      const lock = await request(
+        `/api/documents/${documentId}/blocks/${blockId}/lock`,
+        {body: {locked: false}, method: 'POST', token: authorToken},
+      );
+      expect(lock.status, JSON.stringify(lock.body)).toBe(409);
+      expect(lock.body.code).toBe('UnsupportedDefinition');
+    });
+
+    it('fails closed with 409 UnsupportedDefinition for an unknown stored check kind', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createDocument('Unsupported pinned check');
+      await admin!.query(
+        `INSERT INTO templates
+           (template_id, version, scope, bucket, status, label, manifest,
+            manifest_hash, schema_version, created_by, published_at)
+         VALUES ($1, $2, 'bucket', $3, 'published', $4, $5, 'bad', 1,
+                 'task12-ops', now())`,
+        [
+          BAD_CHECK_TEMPLATE_ID,
+          TEMPLATE_VERSION,
+          BUCKET,
+          JSON.stringify({en: 'Unknown check template'}),
+          JSON.stringify({
+            ...MANIFEST,
+            id: BAD_CHECK_TEMPLATE_ID,
+            checks: [
+              {
+                id: 'mystery-check',
+                kind: 'mystery',
+                block: 'purpose',
+                message: 'Not a known check',
+              },
+            ],
+          }),
+        ],
+      );
+      await admin!.query(
+        `UPDATE documents SET template_id = $2, template_version = $3
+          WHERE id = $1`,
+        [documentId, BAD_CHECK_TEMPLATE_ID, TEMPLATE_VERSION],
+      );
+
+      const projection = await request(
+        `/api/documents/${documentId}/requirements`,
+        {token: authorToken},
+      );
+      expect(projection.status, JSON.stringify(projection.body)).toBe(409);
+      expect(projection.body.code).toBe('UnsupportedDefinition');
+      expect(projection.body.details?.path).toBe('$.checks[0].kind');
     });
 
     it('refuses a section editor on another section and on whole-document restore', async () => {

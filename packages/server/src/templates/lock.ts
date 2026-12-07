@@ -17,7 +17,7 @@ import {
   type PolicyTarget,
 } from './policy.js';
 import type {TemplateManifest} from './types.js';
-import {parseTemplateManifest} from './validate.js';
+import {parsePinnedTemplateManifest} from './manifest.js';
 
 /**
  * The write side of the block lock. `document_blocks.locked` is the
@@ -168,7 +168,7 @@ async function loadManifest(
       'TemplateUnavailable',
     );
   }
-  return parseTemplateManifest(row.manifest);
+  return parsePinnedTemplateManifest(row.manifest);
 }
 
 async function loadRegistryRow(

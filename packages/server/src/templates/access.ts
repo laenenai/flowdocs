@@ -11,7 +11,7 @@ import {
 } from './policy.js';
 import {projectDocument} from './projection.js';
 import type {TemplateManifest} from './types.js';
-import {parseTemplateManifest} from './validate.js';
+import {parsePinnedTemplateManifest} from './manifest.js';
 
 /**
  * Section-aware content authorization.
@@ -103,7 +103,7 @@ async function loadManifest(
       'TemplateUnavailable',
     );
   }
-  return parseTemplateManifest(row.manifest);
+  return parsePinnedTemplateManifest(row.manifest);
 }
 
 async function loadRegistryRow(
