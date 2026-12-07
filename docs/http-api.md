@@ -52,6 +52,12 @@ Base roles: `viewer`, `commenter`, `editor`, `reviewer`, `owner`. Template
 `acl` roles are carried in `templateRoles` and can only add section grants. See
 [Concepts — Roles and capabilities](concepts.md#roles-and-capabilities).
 
+Tokens are verified per REST request and once per Hocuspocus connection. An
+open WebSocket is not re-verified when the JWT expires, so a host running long
+sessions must refresh the token before expiry and replace the editor's
+`accessToken`. See
+[Security — Token lifetime and refresh](SECURITY.md#token-lifetime-and-refresh).
+
 JWT configuration:
 
 ```dotenv
@@ -79,8 +85,8 @@ AUTH_MODE=dev
 ```
 
 `POST /api/dev/token` signs a real short-lived Ed25519 JWT with an in-memory
-keypair. The keypair is never persisted; restarting the server invalidates all
-dev tokens.
+keypair. Tokens expire after one hour. The keypair is never persisted;
+restarting the server invalidates all dev tokens.
 
 Request either a document token or a bucket/prefix token — never both:
 
@@ -102,7 +108,8 @@ Requests without a token fall back to the built-in dev actor. MCP can send
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/health` | Liveness plus `SELECT 1`; `{ok: true}` when the DB answers. |
+| GET | `/api/health` | Pure liveness; `{ok: true}` without dependency checks. |
+| GET | `/api/ready` | Readiness for API traffic: Postgres, migrations, and drain state. |
 | GET | `/api/auth/config` | Public auth mode; `{mode: "dev" \| "jwt"}`. |
 | GET | `/api` | API discovery document. |
 | GET | `/openapi.json`, `/api/openapi.json` | OpenAPI 3.1 document. |

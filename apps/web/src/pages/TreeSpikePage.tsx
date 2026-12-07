@@ -1,0 +1,264 @@
+import {useEffect, useState} from 'react';
+import {Link, useSearchParams} from 'react-router-dom';
+import {
+  CollaborativeEditor,
+  type EditorStatus,
+} from 'flowdoc';
+
+import {
+  createDevToken,
+  getAuthConfig,
+  getDocumentTree,
+  getErrorMessage,
+  type DocumentRole,
+  type DocumentTreeNode,
+  type DocumentTreeSnapshot,
+} from '../api';
+
+const DEFAULT_COLLAB_URL = 'ws://localhost:1234';
+const collabUrl =
+  import.meta.env.VITE_COLLAB_URL?.trim() || DEFAULT_COLLAB_URL;
+
+type LoadState = 'idle' | 'loading' | 'ready' | 'error';
+
+type OutlineRow = {node: DocumentTreeNode; depth: number};
+
+function outlineRows(nodes: DocumentTreeNode[]): OutlineRow[] {
+  const byParent = new Map<string | null, DocumentTreeNode[]>();
+  for (const node of nodes) {
+    const siblings = byParent.get(node.parentId) ?? [];
+    siblings.push(node);
+    byParent.set(node.parentId, siblings);
+  }
+  for (const siblings of byParent.values()) {
+    siblings.sort((left, right) => left.position - right.position);
+  }
+
+  const rows: OutlineRow[] = [];
+  const visit = (parentId: string | null, depth: number): void => {
+    for (const node of byParent.get(parentId) ?? []) {
+      rows.push({node, depth});
+      visit(node.id, depth + 1);
+    }
+  };
+  visit(null, 0);
+  return rows;
+}
+
+function visibleSections(snapshot: DocumentTreeSnapshot): DocumentTreeNode[] {
+  const children = snapshot.nodes.filter(
+    (node) => node.parentId === snapshot.rootId,
+  );
+  return (children.length > 0 ? children : snapshot.nodes).slice(0, 2);
+}
+
+/**
+ * Manual Phase 0 spike page.
+ *
+ * It renders exactly the filtered snapshot the server sends: hidden subtrees
+ * are absent, not masked. The two section editors are real FlowDoc editors,
+ * but each `CollaborativeEditor` still owns its own Hocuspocus connection.
+ * Moving the shared `HocuspocusProviderWebsocket` through the editor wrapper
+ * is the Phase 1 change; the provider-level proof lives in
+ * `scripts/tree-shared-socket-spike.mjs`.
+ */
+export function TreeSpikePage() {
+  const [params] = useSearchParams();
+  const treeId = params.get('tree')?.trim() ?? '';
+  const [role, setRole] = useState<DocumentRole>('owner');
+  const [snapshot, setSnapshot] = useState<DocumentTreeSnapshot | null>(null);
+  const [tokens, setTokens] = useState<Record<string, string>>({});
+  const [loadState, setLoadState] = useState<LoadState>('idle');
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<EditorStatus>('connecting');
+
+  useEffect(() => {
+    if (treeId === '') {
+      setSnapshot(null);
+      setTokens({});
+      setLoadState('idle');
+      setError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadState('loading');
+    setError(null);
+
+    void (async () => {
+      try {
+        const config = await getAuthConfig();
+        let treeToken: string | undefined;
+        if (config.mode === 'dev') {
+          treeToken = (
+            await createDevToken(treeId, role, `Tree spike ${role}`)
+          ).token;
+        }
+
+        const tree = await getDocumentTree(treeId, treeToken);
+        if (cancelled) {
+          return;
+        }
+
+        const nextTokens: Record<string, string> = {};
+        if (config.mode === 'dev') {
+          for (const section of visibleSections(tree)) {
+            nextTokens[section.contentDocumentId] = (
+              await createDevToken(
+                section.contentDocumentId,
+                role,
+                `Tree spike ${role}`,
+              )
+            ).token;
+          }
+        }
+        if (cancelled) {
+          return;
+        }
+
+        setSnapshot(tree);
+        setTokens(nextTokens);
+        setLoadState('ready');
+      } catch (cause) {
+        if (cancelled) {
+          return;
+        }
+        setSnapshot(null);
+        setTokens({});
+        setLoadState('error');
+        setError(getErrorMessage(cause));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [role, treeId]);
+
+  const rows = snapshot === null ? [] : outlineRows(snapshot.nodes);
+  const sections = snapshot === null ? [] : visibleSections(snapshot);
+
+  return (
+    <main className="tree-spike-page">
+      <Link className="tree-spike-back" to="/">
+        ← Documents
+      </Link>
+
+      <header className="tree-spike-header">
+        <div>
+          <h1>Document tree spike</h1>
+          <p className="tree-spike-subtitle">
+            A manual view of one filtered section tree and two visible section
+            editors.
+          </p>
+        </div>
+        <div className="tree-spike-controls">
+          <label className="tree-spike-role">
+            View as
+            <select
+              value={role}
+              onChange={(event) => setRole(event.target.value as DocumentRole)}
+            >
+              <option value="owner">Owner</option>
+              <option value="viewer">Viewer</option>
+            </select>
+          </label>
+          {snapshot !== null ? (
+            <span className="tree-spike-version">
+              tree v{snapshot.treeVersion}
+            </span>
+          ) : null}
+        </div>
+      </header>
+
+      <p className="tree-spike-note">
+        <strong>Phase 0 limitation.</strong> The outline is the server&apos;s
+        filtered snapshot: hidden subtrees are absent, never masked. Each
+        editor below still opens its own Hocuspocus connection; routing all
+        visible sections through one shared socket is the Phase 1 editor
+        wrapper change, proven at the provider layer by{' '}
+        <code>scripts/tree-shared-socket-spike.mjs</code>. Switch{' '}
+        <strong>View as</strong> to <em>Viewer</em> to confirm hidden nodes
+        disappear with no gap or placeholder.
+      </p>
+
+      {treeId === '' ? (
+        <section className="tree-spike-empty">
+          <h2>No tree selected</h2>
+          <p>
+            Open this page with <code>?tree=&lt;document-id&gt;</code> after
+            seeding a tree. The multi-instance harness creates one:
+          </p>
+          <pre>node scripts/tree-multi-instance-e2e.mjs</pre>
+        </section>
+      ) : null}
+
+      {loadState === 'loading' ? (
+        <p className="tree-spike-message">Loading the filtered tree…</p>
+      ) : null}
+
+      {loadState === 'error' ? (
+        <p className="tree-spike-message tree-spike-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      {loadState === 'ready' && snapshot !== null ? (
+        <div className="tree-spike-layout">
+          <aside className="tree-spike-outline">
+            <h2>Filtered outline</h2>
+            <p className="tree-spike-hint">
+              {rows.length} visible node{rows.length === 1 ? '' : 's'}
+            </p>
+            <ul>
+              {rows.map(({node, depth}) => (
+                <li
+                  key={node.id}
+                  className="tree-spike-node"
+                  style={{paddingLeft: `${depth * 16}px`}}
+                >
+                  <span className="tree-spike-node-label">{node.label}</span>
+                  <span className="tree-spike-node-position">
+                    #{node.position}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </aside>
+
+          <div className="tree-spike-sections">
+            {sections.length === 0 ? (
+              <p className="tree-spike-message">
+                This tree has no visible section content.
+              </p>
+            ) : null}
+            {sections.map((section) => (
+              <section key={section.id} className="tree-spike-section">
+                <header>
+                  <div>
+                    <h2>{section.label}</h2>
+                    <p className="tree-spike-hint">
+                      section <code>{section.id}</code>
+                    </p>
+                  </div>
+                  <span className="tree-spike-status">{status}</span>
+                </header>
+                <div className="editor-card">
+                  <CollaborativeEditor
+                    documentId={section.contentDocumentId}
+                    collabUrl={collabUrl}
+                    accessToken={tokens[section.contentDocumentId]}
+                    readOnly={role === 'viewer'}
+                    user={{name: `Tree spike ${role}`, color: '#2563eb'}}
+                    placeholder={`Write ${section.label.toLowerCase()}…`}
+                    onStatusChange={setStatus}
+                  />
+                </div>
+              </section>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </main>
+  );
+}

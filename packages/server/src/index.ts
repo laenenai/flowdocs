@@ -7,6 +7,7 @@ import * as Y from 'yjs';
 
 import {createApi} from './api.js';
 import {assertStorageConfigured} from './assets.js';
+import {assertClaimsAccess} from './auth.js';
 import {
   startCollaborationServer,
   type CollaborationGate,
@@ -15,7 +16,7 @@ import {
   assertEncryptionConfigured,
   clearDocumentKeyCache,
 } from './crypto.js';
-import {pool} from './db.js';
+import {getDocumentLocation, pool} from './db.js';
 import {startDocumentEventBridge} from './document-events.js';
 import {storeDocumentRevision} from './document-persistence.js';
 import {env} from './env.js';
@@ -23,6 +24,14 @@ import {reconcileRoomsAtFenceRecovery} from './fence-recovery.js';
 import {startFlowdocImportJanitor} from './flowdoc/import-service.js';
 import {HistoryRecorder} from './history.js';
 import {createInstanceState} from './instance.js';
+import {PostgresTreeEventBus} from './tree/event-bus.js';
+import {createTreeEventHub} from './tree/event-hub.js';
+import {
+  loadFilteredTree,
+  loadTreeEventFloor,
+  loadTreeEventHead,
+  loadTreeEvents,
+} from './tree/tree-db.js';
 import {
   documentLifecycleListenerUp,
   metrics,
@@ -409,6 +418,35 @@ export async function main(): Promise<void> {
     },
   });
 
+  const treeBus = new PostgresTreeEventBus({
+    connectionString: env.DATABASE_URL,
+    onReconnect: () => {
+      // A listener reconnect may have missed wake-ups; replay from the
+      // durable event table for every local subscriber.
+      void treeHub.catchUp();
+    },
+  });
+  const treeHub = createTreeEventHub({
+    bus: treeBus,
+    loadEvents: loadTreeEvents,
+    loadSnapshot: loadFilteredTree,
+    loadHeadEventSeq: loadTreeEventHead,
+    loadRetentionFloor: loadTreeEventFloor,
+    authorizeDocument: async ({documentId, access}) => {
+      const location = await getDocumentLocation(documentId);
+      if (location === null) {
+        return false;
+      }
+      try {
+        assertClaimsAccess(access, location, 'read');
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  });
+  await treeHub.start();
+
   const readiness = createReadiness({
     instance,
     // The monitor IS the live probe (a bounded dedicated client); readiness
@@ -435,7 +473,12 @@ export async function main(): Promise<void> {
       return healthy;
     },
   });
-  const app = createApi(collab.hocuspocus, history, {readiness, instance});
+  const app = createApi(collab.hocuspocus, history, {
+    readiness,
+    instance,
+    treeBus,
+    treeHub,
+  });
   const httpServer: HttpServer = app.listen(env.API_PORT, () => {
     console.log(`API        http://localhost:${env.API_PORT}`);
     console.log(`Hocuspocus ws://localhost:${env.COLLAB_PORT}`);
@@ -468,6 +511,7 @@ export async function main(): Promise<void> {
         void documentEvents
           .stop()
           .catch(() => undefined)
+          .then(() => treeHub.stop().catch(() => undefined))
           .then(() => {
             reconciliation.stop();
             httpServer.close(callback);

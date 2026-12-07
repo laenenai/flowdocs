@@ -122,9 +122,17 @@ Core choices:
 ```bash
 npm install
 cp .env.example .env
-npm run db:up
+npm run up        # Postgres + Redis
 npm run db:migrate
 npm run dev
+```
+
+With `mise`, the same path is:
+
+```bash
+mise install
+cp .env.example .env
+mise run dev      # starts Postgres + Redis, then the API and sandbox
 ```
 
 Schema changes are versioned SQL files in [`migrations/`](migrations). The
@@ -146,10 +154,14 @@ and remote cursors.
 | Web (Vite) | `5173` |
 | REST API | `3000` |
 | Hocuspocus | `1234` |
+| WebSocket health | `1235` |
+| Redis | `6379` |
 | Postgres host port | `5434` |
 
 Postgres uses `5434` on the host because `5433` is commonly occupied by another
-local container. The container still listens on `5432`.
+local container. The container still listens on `5432`. Redis is required for
+live collaboration and readiness; `npm run up` starts both dependency
+containers.
 
 ## Scripts
 
@@ -157,9 +169,11 @@ local container. The container still listens on `5432`.
 npm run dev          # server + Vite
 npm run dev:server   # server only
 npm run dev:web      # Vite only
-npm run db:up        # Postgres, waits for healthy
-npm run db:down
-npm run db:reset     # destroys the volume
+npm run up           # Postgres + Redis, waits for healthy
+npm run down         # stop dependency containers
+npm run db:up        # alias for npm run up
+npm run db:down      # alias for npm run down
+npm run db:reset     # destroys the Postgres volume, then starts fresh
 npm run db:migrate   # apply pending SQL migrations
 npm run db:migrate:status
 npm run db:migrate:create -- add_widgets
@@ -695,15 +709,19 @@ shutdown flushes pending stores.
 
 ## Docker
 
-Default dev uses Postgres only. To run the built server in Compose as well:
+Default dev uses Postgres and Redis. To run the built server in Compose as
+well:
 
 ```bash
 docker compose --profile full up --build
 ```
 
-This starts Postgres and the server. The web app still runs with
-`npm run dev:web` so it keeps hot reload. The runtime image includes
-`migrations/`; run `docker compose exec server node packages/server/dist/migrate-cli.js up`
+This starts Postgres, Redis, and the server. The web app still runs with
+`npm run dev:web` so it keeps hot reload. The runtime image is a production
+image (`NODE_ENV=production`), so the `server` service needs the production JWT,
+OpenBao, and S3 settings; use `npm run dev` for the local-capability path. The
+runtime image includes `migrations/`; run
+`docker compose exec server node packages/server/dist/migrate-cli.js up`
 before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 
 Multi-instance and high-availability stacks live in
@@ -797,6 +815,11 @@ lints the VM/Nomad artifacts. See the
   edits, but editing the target language requires the Phase 3 conflict policy.
 - Self-asserted identity exists only in `AUTH_MODE=dev`; JWT mode takes the
   actor and role from verified claims.
+- Access tokens are verified when a collaboration connection is established,
+  not continuously. A live socket can outlast the JWT, while REST calls start
+  returning `401` at `exp`; reconnecting after expiry fails until the host
+  supplies a fresh `accessToken`. Seamless mid-session token refresh is not
+  implemented.
 - Block locks are audited soft controls, not a confidentiality boundary. Yjs
   is client-authoritative and every reader receives the whole document; the
   server enforces lock state on content routes, and unlocks are append-only

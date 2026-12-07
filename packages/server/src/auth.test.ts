@@ -112,6 +112,7 @@ describe('createJwtVerifier', () => {
       actor: {id: 'user_123', name: 'Ada Lovelace', color: '#2563eb'},
       bucket: 'acme',
       documentId: DOCUMENT_ID,
+      expiresAt: expect.any(Number),
       prefix: 'contracts/',
       role: 'commenter',
     });
@@ -123,6 +124,7 @@ describe('createJwtVerifier', () => {
     await expect(verifier(token)).resolves.toEqual({
       actor: {id: 'user_123', name: 'Ada Lovelace', color: '#2563eb'},
       bucket: 'acme',
+      expiresAt: expect.any(Number),
       prefix: 'contracts/',
       role: 'editor',
     });

@@ -9,8 +9,9 @@ are configuration, a stale schema, or an authorization scope.
 # Is Postgres up and healthy?
 docker compose ps
 
-# Is the API process alive and can it reach Postgres?
+# Is the API process alive, and are its dependencies ready?
 curl -s http://localhost:3000/api/health
+curl -s http://localhost:3000/api/ready
 
 # Is the schema current?
 npm run db:migrate:status
@@ -81,12 +82,26 @@ from your host backend.
 Postgres is not running, or it is on a different port.
 
 ```bash
-npm run db:up
+npm run up
 docker compose ps
 ```
 
 The local container maps host port **5434** to container port 5432. If you use
 your own Postgres, update `DATABASE_URL`.
+
+### Redis connection refused / readiness stays false
+
+Live collaboration and readiness need Redis on `REDIS_URL` (default
+`redis://localhost:6379`).
+
+```bash
+npm run up
+docker compose ps redis
+docker exec lexical-redis-1 redis-cli ping
+```
+
+If you run your own Redis, set `REDIS_URL` (and `REDIS_PREFIX` when several
+deployments share it) before restarting the server.
 
 ### `Database migrations are pending (...)`
 

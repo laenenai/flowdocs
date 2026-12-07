@@ -70,6 +70,11 @@ import {
 import {mountApiDocs} from './docs.js';
 import {env} from './env.js';
 import {mountFlowdocRoutes} from './flowdoc-routes.js';
+import {MemoryTreeEventBus, type TreeEventBus} from './tree/event-bus.js';
+import {mountTreeEventStream} from './tree/event-stream.js';
+import type {TreeEventHub} from './tree/event-hub.js';
+import {mountTreeRoutes} from './tree/routes.js';
+import {isTreeContentDocument} from './tree/tree-db.js';
 import {getVersion, listVersions} from './history-db.js';
 import type {HistoryRecorder} from './history.js';
 import type {InstanceState} from './instance.js';
@@ -550,7 +555,13 @@ function readServiceAuthor(value: unknown): {id: string; name: string} {
   }
   return {id, name};
 }
-export type ApiOptions = {readiness?: Readiness; instance?: InstanceState};
+export type ApiOptions = {
+  readiness?: Readiness;
+  instance?: InstanceState;
+  treeBus?: TreeEventBus;
+  /** Required to mount the tab-scoped `/api/events` stream. */
+  treeHub?: TreeEventHub;
+};
 
 export function createApi(
   hocuspocus: Hocuspocus,
@@ -1052,6 +1063,13 @@ export function createApi(
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       await requireDocumentAccess(req, id, 'owner');
+      if (await isTreeContentDocument(id)) {
+        throw new HttpError(
+          409,
+          'This document is section content in a document tree; delete the section first',
+          'TreeContentInUse',
+        );
+      }
       hocuspocus.closeConnections(id);
       const deleted = await deleteDocumentRecord(id);
       if (!deleted) {
@@ -1552,6 +1570,12 @@ export function createApi(
     expensiveRateLimit: expensiveEndpointLimiter,
   });
   mountTemplateRoutes(app, hocuspocus);
+  mountTreeRoutes(app, {
+    bus: options.treeBus ?? new MemoryTreeEventBus(),
+  });
+  if (options.treeHub !== undefined) {
+    mountTreeEventStream(app, {hub: options.treeHub});
+  }
 
   app.use(
     (

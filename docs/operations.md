@@ -17,8 +17,14 @@ live in [`packages/server/src/env.ts`](../packages/server/src/env.ts).
 | --- | --- | --- |
 | `NODE_ENV` | `development` | `production` enables production guardrails. |
 | `DATABASE_URL` | `postgres://lexical:lexical@localhost:5434/lexical` | Postgres connection string. |
+| `REDIS_URL` | `redis://localhost:6379` | Redis transport and heartbeat; required for live collaboration. |
+| `REDIS_PREFIX` | `hocuspocus` | Pub/sub key prefix; align every instance in a deployment. |
+| `REDIS_SENTINELS` / `REDIS_NAME` | unset | Sentinel endpoints and master name for HA Redis. |
 | `API_PORT` | `3000` | REST API port. |
 | `COLLAB_PORT` | `1234` | Hocuspocus WebSocket port. |
+| `WS_HEALTH_PORT` | `COLLAB_PORT + 1` | WebSocket readiness listener (`/ws/ready`). |
+| `DRAIN_DELAY_MS` | `30000` | Time for the ingress to remove an instance after readiness fails. |
+| `SHUTDOWN_TIMEOUT_MS` | `80000` | Hard stop bound; must exceed `DRAIN_DELAY_MS`. |
 | `CORS_ORIGIN` | `http://localhost:5173` | Allowed browser origin. |
 | `AUTO_MIGRATE` | `true` outside production, `false` in production | Apply pending SQL migrations before listening. |
 | `ALLOW_PENDING_MIGRATIONS` | `false` | Non-production test override; refused when `NODE_ENV=production`. |
@@ -140,76 +146,68 @@ The shipped server is **one process** with:
 
 - an Express HTTP listener on `API_PORT`,
 - a Hocuspocus WebSocket listener on `COLLAB_PORT`,
+- a WebSocket readiness listener on `WS_HEALTH_PORT`,
+- Redis pub/sub clients plus the heartbeat fence,
+- a Postgres health monitor and the readiness gate,
 - an in-process `HistoryRecorder` with timers,
 - an in-process per-document DEK cache,
 - an in-process FlowDoc import janitor,
 - one Postgres pool.
 
 Startup order: validate encryption and storage configuration, prepare the
-database (migrate or check), start Hocuspocus, start the HTTP API, start the
-import janitor. If encryption, storage, or the schema is invalid, the process
+database (migrate or check), start Hocuspocus, start the HTTP API and WS health
+listener, start the import janitor, then admit traffic once Postgres and Redis
+are healthy. If encryption, storage, or the schema is invalid, the process
 exits before accepting traffic.
 
 ### Multi-instance status
 
-**Redis multi-instance fan-out is not shipped in this tree.** The server has no
-Redis dependency, reads no `REDIS_*` variables, and starts a single Hocuspocus
-listener. There is also no built-in `/api/ready` or `/ws/ready` endpoint and no
-pre-drain readiness flip.
+Single-region **multi-instance** is shipped. Any instance may host any
+document: live rooms are shared through Redis pub/sub fan-out with no affinity
+routing. Postgres advisory locks are the write authority for snapshots,
+history, and agent writes. The Redis heartbeat and Postgres health monitor
+drive readiness, and unhealthy instances fence collaboration sockets (1013)
+until the dependency recovers.
 
-The accepted deployment decision is [ADR 0020: single-region deployment with
-document affinity](adr/0020-single-region-document-affinity.md):
-
-- API and comment requests may go to any instance.
-- A WebSocket room must be routed consistently to one instance (document
-  affinity at ingress).
-- Postgres remains the correctness authority.
-- A later any-instance design would add the Hocuspocus Redis extension plus a
-  per-document Postgres lock or leader; that design is specified in
-  [`docs/superpowers/specs/2026-12-06-multi-instance-deployment-design.md`](superpowers/specs/2026-12-06-multi-instance-deployment-design.md)
-  but is not implemented here.
-
-If you run multiple instances at this revision:
-
-1. Route each document id to one instance for the life of its WebSocket
-   connections.
-2. Share Postgres, S3, and OpenBao.
-3. Stop routing new WebSocket connections to an instance before sending
-   `SIGTERM`.
-4. Allow in-flight work to finish; do not assume a zero-downtime drain gate.
-5. Expect a reconnect wave; clients reconnect to the room.
-
-Do not run any-instance rooms and assume Redis will converge them. It will not
-at this revision.
+See the [multi-instance operations runbook](runbooks/multi-instance-operations.md),
+the [design](superpowers/specs/2026-12-06-multi-instance-deployment-design.md),
+and the [proof report](superpowers/reviews/2026-12-06-multi-instance-proof.md).
+[ADR 0020](adr/0020-single-region-document-affinity.md) is retained as the
+fallback model. Multi-region active-active is out of scope, and the initial
+three-VM phase is capacity-degraded for a full data-centre failure until each
+DC is sized for the whole load.
 
 ### Health and readiness
 
 | Endpoint | Behaviour |
 | --- | --- |
-| `GET /api/health` | Runs `SELECT 1` and returns `{ok: true}`. Use it as a liveness/DB check. |
+| `GET /api/health` | Pure liveness: returns `{ok: true}` without touching dependencies. |
+| `GET /api/ready` | Readiness for API traffic: Postgres, migrations, and drain state. |
+| `GET /ws/ready` (WS health port) | Readiness for new WebSocket rooms: the API checks plus Redis heartbeat and fence recovery. |
 | `GET /api/auth/config` | Public auth mode. |
-| `GET /ws/health` | Not implemented in this tree. |
 
-Because `/api/health` checks Postgres, it is stricter than a pure process
-liveness probe. If Postgres is down, the endpoint fails and the process should
-be treated as unhealthy.
+`/api/health` is deliberately dependency-free so a restart is not masked by a
+healthy process. `/api/ready` fails while Postgres, migrations, or drain state
+are unhealthy; `/ws/ready` also fails without the Redis heartbeat. Use the
+readiness endpoints for ingress admission and `/api/health` for liveness.
 
 ### Shutdown and drain
 
 On `SIGINT` or `SIGTERM` the server:
 
-1. Stops the FlowDoc import janitor.
-2. Closes the HTTP listener and waits for it to close.
-3. Destroys the Hocuspocus server.
-4. Flushes history.
-5. Ends the Postgres pool.
-6. Exits 0.
+1. Flips readiness to false and waits `DRAIN_DELAY_MS` for the ingress to
+   remove the instance.
+2. Closes the HTTP and WS-health listeners.
+3. Flushes pending Hocuspocus stores, closes remaining collaboration sockets
+   with 1012 (service restart), and destroys the Hocuspocus server.
+4. Flushes coalesced history, ends the Postgres pool, and exits 0.
+5. A `SHUTDOWN_TIMEOUT_MS` watchdog exits 1 if any step stalls; it must stay
+   above `DRAIN_DELAY_MS`.
 
-There is no configurable pre-drain delay and no readiness endpoint to flip
-first. Put the drain orchestration in your platform: remove the instance from
-the load balancer, wait for WebSocket connections to finish or reconnect
-elsewhere, then send the signal. For a single instance, stop the process after
-clients have saved; the Hocuspocus store debounce is at most 5 s.
+Point the ingress readiness probe at `/api/ready` (and `/ws/ready` for
+WebSocket admission) so the drain window has an effect. The Hocuspocus store
+debounce is at most 5 s; the drain delay is the orchestration window, not a
+data-loss window.
 
 ## Storage and encryption
 
@@ -361,7 +359,7 @@ E2E_KEEP_STACK=1 npm run e2e
 The server logs startup, migration, and shutdown messages to stdout/stderr. It
 does not ship a metrics endpoint at this revision. Monitor:
 
-- `GET /api/health` success and latency,
+- `GET /api/health` liveness and `GET /api/ready` / `/ws/ready` readiness,
 - process restarts and startup errors,
 - Postgres connection and migration status,
 - Hocuspocus connection counts and reconnect rate (from your proxy or logs),

@@ -14,9 +14,11 @@
     "pretypecheck": "npm run build -w flowdoc",
     "typecheck": "npm run typecheck -ws --if-present",
     "test": "npm run test -ws --if-present",
-    "db:up": "docker compose up -d --wait db",
-    "db:down": "docker compose down",
-    "db:reset": "docker compose down -v && npm run db:up",
+    "up": "docker compose up -d --wait",
+    "down": "docker compose down",
+    "db:up": "npm run up",
+    "db:down": "npm run down",
+    "db:reset": "docker compose down -v && npm run up",
     "db:migrate": "tsx packages/server/src/migrate-cli.ts up",
     "db:migrate:status": "tsx packages/server/src/migrate-cli.ts status",
     "db:migrate:create": "tsx packages/server/src/migrate-cli.ts create",
@@ -45,7 +47,9 @@
     "test:load": "node scripts/load-collab.mjs",
     "test:ingress": "node scripts/ingress-rate-limit.mjs",
     "restore:s3": "node scripts/restore-s3-assets.mjs",
-    "pack:react": "npm pack -w flowdoc --dry-run"
+    "pack:react": "npm pack -w flowdoc --dry-run",
+    "test:tree-multi": "node scripts/tree-multi-instance-e2e.mjs",
+    "test:tree-socket": "node scripts/tree-shared-socket-spike.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

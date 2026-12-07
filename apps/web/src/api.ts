@@ -33,6 +33,22 @@ export type DocumentSummary = {
   updatedAt: string;
 };
 
+export type DocumentTreeNode = {
+  id: string;
+  parentId: string | null;
+  position: number;
+  kind: 'section';
+  label: string;
+  contentDocumentId: string;
+};
+
+export type DocumentTreeSnapshot = {
+  documentId: string;
+  treeVersion: number;
+  rootId: string | null;
+  nodes: DocumentTreeNode[];
+};
+
 export type BucketSummary = {
   name: string;
   displayName?: string;
@@ -509,6 +525,18 @@ export async function listDocuments(): Promise<DocumentSummary[]> {
 
 export function getDocument(id: string): Promise<DocumentSummary> {
   return request<DocumentSummary>(`/api/documents/${encodeURIComponent(id)}`);
+}
+
+export function getDocumentTree(
+  id: string,
+  accessToken?: string,
+): Promise<DocumentTreeSnapshot> {
+  return request<DocumentTreeSnapshot>(
+    `/api/documents/${encodeURIComponent(id)}/tree`,
+    accessToken === undefined
+      ? undefined
+      : {headers: {Authorization: `Bearer ${accessToken}`}},
+  );
 }
 
 export function renameDocument(id: string, title: string): Promise<DocumentSummary> {
