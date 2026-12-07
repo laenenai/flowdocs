@@ -163,10 +163,15 @@ knob) it **fences itself**:
   (`redis heartbeat missed`) — the "try again later" code. The instance
   stops accepting edits that no peer would see instead of silently serving
   a split room.
-- While unhealthy, the admission gate in Hocuspocus `onConnect` **refuses
-  new connections**, and the fence **re-fires on every silent tick** — a
-  client that slipped in during the window (an ingress race, a direct
-  dial) is fenced on the next tick instead of surviving until recovery.
+- While unhealthy, the admission gate at the WebSocket upgrade
+  (Hocuspocus `onUpgrade`) **refuses new connections** with a plain
+  `503 Service Unavailable` on the raw HTTP upgrade — a retryable
+  transport error, so the client's own backoff keeps dialing until the
+  gate re-admits (a protocol-level permission-denied would strand the
+  client, which treats it as terminal). The fence **re-fires on every
+  silent tick** — a client that slipped in during the window (an ingress
+  race, a direct dial) is fenced on the next tick instead of surviving
+  until recovery.
 
 Recovery is automatic and requires a fresh echo: when delivery resumes
 (unpause, network heal), the next received heartbeat re-admits the

@@ -122,18 +122,35 @@ export function buildCollaborationServerConfiguration(
           `connection limit reached (${env.MAX_WS_CONNECTIONS})`,
         );
       }
-      // The fence gate: no new connection while Postgres is fenced, the
-      // Redis subscription is unproven/tripped, or the instance drains.
-      // The gate also covers the fail-closed startup window, so a socket
-      // can never be admitted before the heartbeat's first echo and the
-      // Postgres monitor's first successful probe — even though the
-      // listener itself opens first.
+    },
+    // The fence gate: no new connection while Postgres is fenced, the
+    // Redis subscription is unproven/tripped, or the instance drains.
+    // The gate also covers the fail-closed startup window, so a socket
+    // can never be admitted before the heartbeat's first echo and the
+    // Postgres monitor's first successful probe — even though the
+    // listener itself opens first.
+    //
+    // It refuses at the raw HTTP upgrade, NOT in onConnect: a thrown
+    // onConnect hook surfaces to the client as permission-denied, which
+    // the client treats as a permanent authentication failure and never
+    // retries — the opposite of the fence contract. Answering the
+    // upgrade with a plain 503 and destroying the socket keeps the
+    // client in its own reconnect backoff until the gate re-admits.
+    //
+    // Never throw from this hook either: a rejected onUpgrade escapes
+    // Hocuspocus's async `upgrade` listener as an unhandled rejection
+    // (process crash). Returning is safe — the destroyed socket makes
+    // the subsequent crossws/ws handshake short-circuit on its
+    // readable/writable check, so nothing is written to it.
+    async onUpgrade({socket}) {
       const admission = options.gate?.admit();
       if (admission !== undefined && !admission.ok) {
         console.error(
           `collaboration gate: refusing a new connection — ${admission.reason}`,
         );
-        throw new Error(`collaboration unavailable: ${admission.reason}`);
+        socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
       }
     },
     async onAuthenticate({documentName, token, connectionConfig}) {

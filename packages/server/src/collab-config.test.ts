@@ -122,9 +122,7 @@ describe('collaboration server configuration', () => {
     ).resolves.toBeUndefined();
   });
 
-  it('rejects new connections while the admission gate is down', async () => {
-    // No gate configured = the legacy default (tests, old callers):
-    // admission depends only on the connection cap.
+  it('refuses the raw upgrade while the admission gate is down', async () => {
     const server = new Server(
       buildCollaborationServerConfiguration(stubHistory(), {
         gate: {
@@ -135,27 +133,76 @@ describe('collaboration server configuration', () => {
         },
       }),
     );
-    const onConnect = server.configuration.onConnect!;
+    const onUpgrade = server.configuration.onUpgrade!;
+    const socket = {write: vi.fn(), destroy: vi.fn()};
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    // Throwing from onConnect is Hocuspocus's rejection contract: the
-    // fence reason rides the error so logs name the dependency.
+    // The refusal answers the HTTP upgrade with a plain 503 and destroys
+    // the socket: the client sees a retryable transport error (its own
+    // backoff keeps dialing) — never a protocol-level permission-denied,
+    // which it would treat as terminal and stop retrying. And the hook
+    // resolves rather than throws: a rejected onUpgrade escapes
+    // Hocuspocus's upgrade listener as an unhandled rejection.
     await expect(
-      onConnect({
-        instance: {getConnectionsCount: () => 0},
+      onUpgrade({
+        request: {} as never,
+        socket,
+        head: Buffer.alloc(0),
+        instance: {} as never,
       } as never),
-    ).rejects.toThrow('collaboration unavailable: postgres unavailable');
+    ).resolves.toBeUndefined();
+
+    expect(socket.write).toHaveBeenCalledOnce();
+    expect(socket.write).toHaveBeenCalledWith(
+      'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n',
+    );
+    expect(socket.destroy).toHaveBeenCalledOnce();
+    // The log names the dependency so operators (and the chaos harness)
+    // can see WHY the gate is refusing.
+    expect(log).toHaveBeenCalledWith(
+      'collaboration gate: refusing a new connection — postgres unavailable',
+    );
+    log.mockRestore();
   });
 
-  it('admits connections when the gate is up', async () => {
+  it('admits upgrades when the gate is up', async () => {
     const server = new Server(
       buildCollaborationServerConfiguration(stubHistory(), {
         gate: {admit: () => ({ok: true})},
       }),
     );
-    const onConnect = server.configuration.onConnect!;
+    const onUpgrade = server.configuration.onUpgrade!;
+    const socket = {write: vi.fn(), destroy: vi.fn()};
 
     await expect(
-      onConnect({
+      onUpgrade({
+        request: {} as never,
+        socket,
+        head: Buffer.alloc(0),
+        instance: {} as never,
+      } as never),
+    ).resolves.toBeUndefined();
+
+    expect(socket.write).not.toHaveBeenCalled();
+    expect(socket.destroy).not.toHaveBeenCalled();
+  });
+
+  it('keeps the fence gate out of onConnect (permission-denied strands clients)', async () => {
+    // onConnect must not enforce the gate even while it is down: a throw
+    // here surfaces to the client as permission-denied, which it treats
+    // as a permanent authentication failure and never retries — the
+    // opposite of the fence contract. The gate refuses at the raw
+    // upgrade instead (see the onUpgrade tests above).
+    const server = new Server(
+      buildCollaborationServerConfiguration(stubHistory(), {
+        gate: {
+          admit: () => ({ok: false, reason: 'postgres unavailable'}),
+        },
+      }),
+    );
+
+    await expect(
+      server.configuration.onConnect!({
         instance: {getConnectionsCount: () => 0},
       } as never),
     ).resolves.toBeUndefined();
