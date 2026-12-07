@@ -716,3 +716,27 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
   ([ADR 0022](docs/adr/0022-defer-yjs-14-migration.md)).
 - One deterministic initial block id is shared across new documents; block ids
   are unique within a document, not globally.
+
+## Open TODOs
+
+Release/distribution follow-ups that are tracked but not yet closed:
+
+- [ ] **Record the `@sesamecare-oss/redlock` license exception.** The server
+      depends on `@sesamecare-oss/redlock@1.4.0` transitively through
+      `@hocuspocus/extension-redis`. Its package metadata says
+      `UNLICENSED`, while the published tarball also ships the upstream MIT
+      `LICENSE.md` (copyright 2015 Mike Marcacci). Decision: accept the risk
+      for distribution/publication on the basis that the package is an
+      unmodified transitive dependency and the Redlock path is disabled at
+      runtime (`lockTimeout: 0`; Postgres owns all locking). Record the
+      approver and date, and include the upstream MIT notice with release
+      artifacts. Revisit at the next major release or when upstream ships
+      properly licensed metadata. This is a recorded risk acceptance, not a
+      legal opinion.
+- [ ] Keep `lockTimeout: 0`; do not re-enable the Redis Redlock without a
+      new license and architecture review.
+- [ ] Re-run the 2-hour soak on Linux staging. The local Docker Desktop run
+      completed with 500/500 clients but tripped 484 host-wide `1013` fence
+      closes, so the SLO gate did not pass on that environment.
+- [ ] Run the cross-DC proof on staging before any multi-DC production
+      rollout.
