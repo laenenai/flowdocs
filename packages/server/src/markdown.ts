@@ -22,6 +22,8 @@ import {getDevUser, type Actor} from './auth.js';
 import {bindHeadlessDocument, createHeadlessEditor} from './editor.js';
 import {withLiveDocument} from './live-document.js';
 import {withDocumentLock} from './locks.js';
+import {$isSectionNode} from './section-node.js';
+import {$walkDocumentBlocks} from './section-walk.js';
 import type {TranslationSegment} from './translation-types.js';
 import {BlockNotFoundError, type BlockSummary} from './types.js';
 
@@ -66,20 +68,51 @@ function $blockMarkdown(block: LexicalNode): string {
 }
 
 function $blockSummaries(): BlockSummary[] {
-  return $getRoot()
-    .getChildren()
-    .map((node, index) => {
-      const id = $getBlockId(node);
-      return id
-        ? {
-            id,
-            index,
-            type: node.getType(),
-            text: node.getTextContent(),
-          }
-        : null;
-    })
-    .filter((block): block is BlockSummary => block !== null);
+  const summaries: BlockSummary[] = [];
+  $walkDocumentBlocks().forEach(({node}, index) => {
+    const id = $getBlockId(node);
+    if (id) {
+      summaries.push({
+        id,
+        index,
+        type: node.getType(),
+        text: node.getTextContent(),
+      });
+    }
+  });
+  return summaries;
+}
+
+/**
+ * Flat documents keep the exact lexical serialization. A sectioned document
+ * renders each section label as a heading so the Markdown export preserves the
+ * review structure the blocks belong to.
+ */
+function $documentMarkdown(): string {
+  const root = $getRoot();
+  const sectioned = root.getChildren().some((child) => $isSectionNode(child));
+  if (!sectioned) {
+    return $convertToMarkdownString();
+  }
+
+  const parts: string[] = [];
+  const push = (markdown: string): void => {
+    if (markdown.trim() !== '') {
+      parts.push(markdown);
+    }
+  };
+  for (const child of root.getChildren()) {
+    if ($isSectionNode(child)) {
+      const label = child.getLabel().trim() || child.getSectionKey();
+      push(`## ${label}`);
+      for (const block of child.getChildren()) {
+        push($blockMarkdown(block));
+      }
+    } else {
+      push($blockMarkdown(child));
+    }
+  }
+  return parts.join('\n\n');
 }
 
 export async function listBlocks(
@@ -101,7 +134,7 @@ export async function readDocumentSegments(
     withLiveDocument(hocuspocus, documentId, ({editor}) =>
       editor.read('latest', () => {
         const segments: TranslationSegment[] = [];
-        for (const node of $getRoot().getChildren()) {
+        for (const {node} of $walkDocumentBlocks()) {
           const blockId = $getBlockId(node);
           if (blockId) {
             segments.push({
@@ -134,7 +167,7 @@ export async function exportDocumentMarkdown(
 ): Promise<string> {
   return withDocumentLock(documentId, () =>
     withLiveDocument(hocuspocus, documentId, ({editor}) =>
-      editor.read('latest', () => $convertToMarkdownString()),
+      editor.read('latest', () => $documentMarkdown()),
     ),
   );
 }
@@ -199,21 +232,20 @@ export async function insertBlocks(
 ): Promise<{inserted: number; blockIds: string[]}> {
   return withDocumentLock(documentId, () =>
     withLiveDocument(hocuspocus, documentId, async ({editor, transact}) => {
-      let startIndex = editor.read('latest', () => $getRoot().getChildrenSize());
-      let insertedCount = 0;
+      let insertedKeys: string[] = [];
 
       await transact(() => {
         editor.update(
           () => {
             const nodes = $generateNodesFromMarkdownString(markdown);
-            insertedCount = nodes.length;
             if (nodes.length === 0) {
+              insertedKeys = [];
               return;
             }
+            insertedKeys = nodes.map((node) => node.getKey());
 
             if (afterBlockId) {
               const anchor = $blockById(afterBlockId);
-              startIndex = anchor.getIndexWithinParent() + 1;
               let previous: LexicalNode = anchor;
               for (const node of nodes) {
                 previous.insertAfter(node);
@@ -222,10 +254,17 @@ export async function insertBlocks(
               return;
             }
 
+            // Appending without a target stays inside the document's structure:
+            // a sectioned document appends into its last section so a root-level
+            // block (outside the digest) is never created.
             const root = $getRoot();
-            startIndex = root.getChildrenSize();
+            const sections = root
+              .getChildren()
+              .filter((child) => $isSectionNode(child));
+            const container: ElementNode =
+              sections.length > 0 ? sections[sections.length - 1]! : root;
             for (const node of nodes) {
-              root.append(node);
+              container.append(node);
             }
           },
           {discrete: true},
@@ -233,10 +272,15 @@ export async function insertBlocks(
       });
 
       const blockIds = editor.read('latest', () => {
-        return $getRoot()
-          .getChildren()
-          .slice(startIndex, startIndex + insertedCount)
-          .map((node) => $getBlockId(node))
+        const idByKey = new Map<string, string>();
+        for (const {node} of $walkDocumentBlocks()) {
+          const id = $getBlockId(node);
+          if (id) {
+            idByKey.set(node.getKey(), id);
+          }
+        }
+        return insertedKeys
+          .map((key) => idByKey.get(key))
           .filter((id): id is string => Boolean(id));
       });
 
@@ -335,7 +379,7 @@ export function markdownFromYState(state: Uint8Array): string {
   const bound = bindHeadlessDocument(editor, doc, 'markdown-export');
 
   try {
-    return editor.read('latest', () => $convertToMarkdownString());
+    return editor.read('latest', () => $documentMarkdown());
   } finally {
     bound.dispose();
   }

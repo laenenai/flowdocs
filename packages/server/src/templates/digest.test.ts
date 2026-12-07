@@ -903,6 +903,25 @@ describe('manifestDigestForDocument', () => {
     ).not.toBe(digest);
   });
 
+  it('binds a root-level block outside sections in the v2 digest', () => {
+    const sections = [{key: 'finance', blocks: [blockA]}];
+    const withoutRoot = manifestDigestForDocument({
+      ...base,
+      digestVersion: 2,
+      sections,
+      blocks: [blockA],
+    });
+    const withRoot = manifestDigestForDocument({
+      ...base,
+      digestVersion: 2,
+      sections,
+      blocks: [blockA, blockB],
+    });
+
+    // blockB is live but absent from every section: it must still bind.
+    expect(withRoot).not.toBe(withoutRoot);
+  });
+
   it('keeps the schema-1 and schema-2 digests distinct for the same blocks', () => {
     const v1 = manifestDigestForDocument({
       ...base,

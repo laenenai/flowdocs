@@ -115,6 +115,18 @@ export function manifestDigestForDocument({
         'A schema-2 manifest digest requires the live section structure',
       );
     }
+    // The live tree is authoritative. A stray root-level block is not part of
+    // any section but must still change the digest rather than silently escape
+    // the accepted bytes. An empty group is omitted so every existing
+    // section-only digest keeps its bytes.
+    const sectionBlockIds = new Set(
+      sections.flatMap((section) =>
+        section.blocks.map((block) => block.blockId),
+      ),
+    );
+    const unsectioned = blocks.filter(
+      (block) => !sectionBlockIds.has(block.blockId),
+    );
     return sha256({
       digestVersion: 2,
       templateId,
@@ -123,6 +135,15 @@ export function manifestDigestForDocument({
         key: section.key,
         blocks: digestTuples(section.blocks, requiredByBlockId, section.key),
       })),
+      ...(unsectioned.length === 0
+        ? {}
+        : {
+            unsectioned: digestTuples(
+              unsectioned,
+              requiredByBlockId,
+              null,
+            ),
+          }),
     });
   }
   throw new Error(`Unsupported digest version: ${digestVersion}`);

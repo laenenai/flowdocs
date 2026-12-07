@@ -52,13 +52,16 @@ import {
 } from 'lexical';
 import {Client} from 'pg';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import * as Y from 'yjs';
 
 import {createApi} from '../api.js';
 import {signDevToken} from '../auth-dev.js';
 import type {Actor, DocumentRole} from '../auth-types.js';
 import {createBucket, deleteBucket} from '../buckets-db.js';
 import {getDocumentState, pool, updateDocumentState} from '../db.js';
-import {HistoryRecorder} from '../history.js';
+import {insertVersion} from '../history-db.js';
+import {HistoryRecorder, summarizeStates} from '../history.js';
+import {createYStateFromMarkdown} from '../markdown.js';
 import {withLiveDocument} from '../live-document.js';
 import {
   getMigrationStatus,
@@ -2404,6 +2407,144 @@ describe.skipIf(!TEST_DATABASE_URL)(
       // The move changes the section-bound manifest digest and the block's
       // section, but not the flattened block order.
       expect(after.manifestDigest).not.toBe(before.manifestDigest);
+    });
+
+    it('traverses sectioned documents for blocks, comments, segments, and export', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createSectionedDocument(
+        'Section-aware traversal',
+      );
+      const projection = await requirements(documentId, authorToken);
+      const budget = blockByKey(projection, 'budget');
+
+      // Block list and read address the blocks inside the section wrappers.
+      const blocks = await request(`/api/documents/${documentId}/blocks`, {
+        token: authorToken,
+      });
+      expect(blocks.status, JSON.stringify(blocks.body)).toBe(200);
+      const listed = blocks.body.blocks as Array<{
+        id: string;
+        index: number;
+        type: string;
+      }>;
+      expect(listed).toHaveLength(projection.blocks.length);
+      expect(listed.map((block) => block.id)).toEqual(
+        expect.arrayContaining(projection.blocks.map((block) => block.blockId)),
+      );
+
+      const one = await request(
+        `/api/documents/${documentId}/blocks/${budget.blockId}`,
+        {token: authorToken},
+      );
+      expect(one.status, JSON.stringify(one.body)).toBe(200);
+      expect(one.body.block.id).toBe(budget.blockId);
+
+      // A block-associated comment resolves and persists on a sectioned doc.
+      const comment = await request(`/api/documents/${documentId}/comments`, {
+        body: {blockId: budget.blockId, body: 'Sectioned comment', quote: 'Budget'},
+        method: 'POST',
+        token: authorToken,
+      });
+      expect(comment.status, JSON.stringify(comment.body)).toBe(201);
+      expect(comment.body.thread.blockId).toBe(budget.blockId);
+
+      // Translation segments are non-empty and keyed by live block ids.
+      const translation = await request(
+        `/api/documents/${documentId}/translations/ar`,
+        {body: {}, method: 'POST', token: authorToken},
+      );
+      expect(translation.status, JSON.stringify(translation.body)).toBe(200);
+      const segments = translation.body.translation.segments as Array<{
+        blockId: string;
+      }>;
+      expect(segments.length).toBeGreaterThan(0);
+      expect(segments.map((segment) => segment.blockId)).toEqual(
+        expect.arrayContaining(projection.blocks.map((block) => block.blockId)),
+      );
+
+      // A section-aware summary sees the text edit rather than an empty diff.
+      const captureState = () =>
+        withLiveDocument(
+          requireHarness().hocuspocus,
+          documentId,
+          ({document}) => Y.encodeStateAsUpdate(document),
+        );
+      const beforeEdit = await captureState();
+      const jurisdiction = blockByKey(projection, 'jurisdiction');
+      const edited = await request(
+        `/api/documents/${documentId}/blocks/${jurisdiction.blockId}/markdown`,
+        {
+          body: {markdown: 'Governing law revised'},
+          method: 'PUT',
+          token: authorToken,
+        },
+      );
+      expect(edited.status, JSON.stringify(edited.body)).toBe(200);
+      const afterEdit = await captureState();
+      expect(summarizeStates(beforeEdit, afterEdit)).toContain('edited 1 block');
+
+      // Sectioned export renders the section labels as headings.
+      const exported = await request(`/api/documents/${documentId}/markdown`, {
+        token: authorToken,
+      });
+      expect(exported.status, JSON.stringify(exported.body)).toBe(200);
+      expect(exported.body.markdown).toContain('Finance');
+      expect(exported.body.markdown).toContain('Legal');
+      expect(exported.body.markdown).toContain('Governing law revised');
+    });
+
+    it('appends without a target into the last section and reports inserted ids', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createSectionedDocument('Sectioned append');
+      const projection = await requirements(documentId, authorToken);
+      const anchor = blockByKey(projection, 'assumptions');
+
+      const insertedAfter = await request(
+        `/api/documents/${documentId}/blocks`,
+        {
+          body: {
+            afterBlockId: anchor.blockId,
+            markdown: 'Inserted after assumptions',
+          },
+          method: 'POST',
+          token: authorToken,
+        },
+      );
+      expect(insertedAfter.status, JSON.stringify(insertedAfter.body)).toBe(
+        201,
+      );
+      expect(insertedAfter.body.inserted).toBeGreaterThan(0);
+      expect(insertedAfter.body.blockIds).toHaveLength(
+        insertedAfter.body.inserted,
+      );
+
+      const appended = await request(`/api/documents/${documentId}/blocks`, {
+        body: {markdown: 'Appended to the last section'},
+        method: 'POST',
+        token: authorToken,
+      });
+      expect(appended.status, JSON.stringify(appended.body)).toBe(201);
+      const appendedIds = appended.body.blockIds as string[];
+      expect(appendedIds.length).toBe(appended.body.inserted);
+
+      const after = await requirements(documentId, authorToken);
+      const listedIds = new Set(
+        ((await request(`/api/documents/${documentId}/blocks`, {
+          token: authorToken,
+        })).body.blocks as Array<{id: string}>).map((block) => block.id),
+      );
+      for (const blockId of [
+        ...(insertedAfter.body.blockIds as string[]),
+        ...appendedIds,
+      ]) {
+        expect(listedIds.has(blockId)).toBe(true);
+      }
+      // Appending without a target never creates a root-level block.
+      for (const blockId of appendedIds) {
+        expect(
+          after.blocks.find((block) => block.blockId === blockId)?.sectionKey,
+        ).toBe('legal');
+      }
     });
 
     it('refuses a section editor on another section and on whole-document restore', async () => {
