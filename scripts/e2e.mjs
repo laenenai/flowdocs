@@ -1471,6 +1471,133 @@ await pageA.screenshot({
 });
 console.log('screenshot: docs/screenshots/editor-e2e.png');
 
+// Section folding and the outline are view-only. The managed e2e runner
+// publishes the vendor-policy template; when this suite runs directly against
+// an external stack without that template, skip rather than fail.
+const templateList = await jsonApi('/api/templates');
+const hasVendorPolicy =
+  templateList.status === 200 &&
+  templateList.body?.templates?.some(
+    (template) =>
+      template.id === 'vendor-policy' && template.version === '1.0.0',
+  ) === true;
+if (!hasVendorPolicy) {
+  console.log(
+    'section folding/outline: skipped (vendor-policy template is not published)',
+  );
+} else {
+  const sectionToken = await mintScopeToken('default', '');
+  const sectionDoc = await jsonApi('/api/documents', {
+    method: 'POST',
+    token: sectionToken,
+    body: {
+      title: `Section folding ${Date.now()}`,
+      templateId: 'vendor-policy',
+      templateVersion: '1.0.0',
+    },
+  });
+  if (sectionDoc.status !== 201) {
+    throw new Error(
+      `Could not create section document: ${sectionDoc.status} ${JSON.stringify(
+        sectionDoc.body,
+      )}`,
+    );
+  }
+  await pageA.goto(`${BASE}/doc/${sectionDoc.body.id}`);
+  await pageA.locator('.lce-section').first().waitFor({timeout: 20000});
+  await pageA.locator('.lce-connection--connected').waitFor({
+    timeout: 20000,
+  });
+
+  const sectionCount = await pageA.locator('.lce-section').count();
+  if (sectionCount < 2) {
+    throw new Error(`Expected a sectioned document, got ${sectionCount} sections`);
+  }
+  const financeSection = pageA.locator(
+    '.lce-section[data-section-key="finance"]',
+  );
+  await financeSection.locator('[data-section-content]').click();
+  await financeSection.locator('.lce-section-fold').click();
+  await pageA.waitForFunction(
+    () => {
+      const content = document.querySelector(
+        '.lce-section[data-section-key="finance"] [data-section-content]',
+      );
+      return (
+        content?.hidden === true &&
+        content.hasAttribute('inert') &&
+        content.getAttribute('aria-hidden') === 'true'
+      );
+    },
+    undefined,
+    {timeout: 10000},
+  );
+  const folded = await financeSection.evaluate((section) => ({
+    blockCount: section
+      .querySelector('[data-section-block-count]')
+      ?.getAttribute('data-block-count'),
+    expanded: section
+      .querySelector('.lce-section-fold')
+      ?.getAttribute('aria-expanded'),
+    summary: section
+      .querySelector('[data-section-summary]')
+      ?.getAttribute('data-summary'),
+  }));
+  if (
+    folded.expanded !== 'false' ||
+    folded.blockCount === null ||
+    !/^\d+ blocks?$/.test(folded.blockCount) ||
+    folded.summary === null ||
+    !folded.summary.includes('required')
+  ) {
+    throw new Error(`Folded section chrome is wrong: ${JSON.stringify(folded)}`);
+  }
+
+  const selectionSection = await pageA.evaluate(
+    () =>
+      window
+        .getSelection()
+        ?.anchorNode?.parentElement?.closest('.lce-section')
+        ?.getAttribute('data-section-key') ?? null,
+  );
+  if (selectionSection === 'finance') {
+    throw new Error('Caret stayed inside a folded section');
+  }
+
+  await pageA.getByRole('button', {name: 'Outline'}).click();
+  const outlinePanel = pageA.locator('#lce-outline-panel');
+  await outlinePanel.waitFor({timeout: 10000});
+  if ((await outlinePanel.locator('.lce-outline-entry').count()) !== sectionCount) {
+    throw new Error('Outline did not list every section');
+  }
+  await outlinePanel.locator('.lce-outline-entry').nth(1).click();
+  await pageA.waitForTimeout(300);
+  const outlineSelection = await pageA.evaluate(
+    () =>
+      window
+        .getSelection()
+        ?.anchorNode?.parentElement?.closest('.lce-section')
+        ?.getAttribute('data-section-key') ?? null,
+  );
+  if (outlineSelection !== 'legal') {
+    throw new Error(`Outline navigation focused ${outlineSelection}, not legal`);
+  }
+  await pageA.keyboard.press('Escape');
+  await outlinePanel.waitFor({state: 'detached', timeout: 5000});
+
+  // Reloading resets fold state; it is not persisted in the document.
+  await pageA.reload();
+  await pageA.locator('.lce-section').first().waitFor({timeout: 20000});
+  if (
+    (await financeSection
+      .locator('[data-section-content]')
+      .evaluate((content) => content.hidden)) !== false
+  ) {
+    throw new Error('Fold state survived a fresh load');
+  }
+  console.log('section folding + outline: ok');
+}
+
 await contextA.close();
 await contextB.close();
 await browser.close();

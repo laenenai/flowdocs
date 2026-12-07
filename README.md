@@ -327,6 +327,25 @@ Yjs document. Disable it with `showBlockGutter={false}`.
 
 ![Block gutter with an open comment](docs/screenshots/block-gutter-comments.png)
 
+### Section folding and outline
+
+Template documents with sections show a chevron in each section header. It
+folds the section body while keeping the header, required progress, and a
+compact block count visible; folded content is inert and cannot be focused or
+edited. When a section with the caret folds, the caret moves to the next
+visible section, the previous one, or the root end. Fold state is view-only
+React state for that editor instance: it is never written to the document,
+Yjs, the server projection, or the acceptance digest, and a fresh load starts
+unfolded.
+
+When the `sections` policy is present, the top bar also offers **Outline**. It
+lists sections in document order with their label, block count, and required
+progress, highlights the section containing the selection, and toggles folds.
+Selecting an entry scrolls the section into view and places the caret in its
+first block; in read-only mode it focuses the section header instead. Escape
+closes the panel, which stays usable at mobile widths by overlaying the editor
+rather than rearranging the comments sidebar.
+
 ### Debug panel
 
 Hosts can pass `debug` to show a developer panel. The sandbox enables it with
