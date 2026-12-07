@@ -1,3 +1,4 @@
+import {INSERT_HORIZONTAL_RULE_COMMAND} from '@lexical/extension';
 import {
   INSERT_CHECK_LIST_COMMAND,
   INSERT_ORDERED_LIST_COMMAND,
@@ -35,7 +36,7 @@ type BlockKind =
 
 type ListKind = 'bullet' | 'number' | 'check';
 
-export type BlockMenuCommandKind = BlockMenuKind | 'image' | 'anchor';
+export type BlockMenuCommandKind = BlockMenuKind | 'divider' | 'image' | 'anchor';
 
 function isListKind(kind: BlockMenuKind): kind is ListKind {
   return kind === 'bullet' || kind === 'number' || kind === 'check';
@@ -109,6 +110,10 @@ export function applyBlockMenuKind(
   editor: LexicalEditor,
   kind: BlockMenuCommandKind,
 ): void {
+  if (kind === 'divider') {
+    editor.dispatchCommand(INSERT_HORIZONTAL_RULE_COMMAND, undefined);
+    return;
+  }
   if (kind === 'table') {
     insertTableAtSelection(editor);
     return;

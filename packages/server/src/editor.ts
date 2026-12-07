@@ -1,5 +1,5 @@
 import {BlockIdExtension, buildEditorFromExtensions} from '@lexical/extension';
-import {LinkExtension} from '@lexical/link';
+import {AutoLinkNode, LinkExtension} from '@lexical/link';
 import {ListExtension} from '@lexical/list';
 import {MarkStateExtension} from '@lexical/mark';
 import {
@@ -62,6 +62,7 @@ export function createHeadlessEditor(): LexicalEditor {
   return buildEditorFromExtensions(
     defineExtension({
       name: '@lexical-collab/server-headless',
+      nodes: () => [AutoLinkNode],
       dependencies: [
         RichTextExtension,
         ListExtension,

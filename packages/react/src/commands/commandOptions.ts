@@ -26,6 +26,7 @@ const BUILTINS: readonly BuiltinDefinition[] = [
   {id: 'bullet', label: 'Bullet list', hint: '•', keywords: ['unordered', 'list']},
   {id: 'number', label: 'Numbered list', hint: '1.', keywords: ['ordered', 'list']},
   {id: 'check', label: 'Check list', hint: '☑', keywords: ['todo', 'task', 'list']},
+  {id: 'divider', label: 'Divider', hint: '—', keywords: ['rule', 'separator', 'hr']},
   {id: 'table', label: 'Table', hint: '3×3', keywords: ['grid', 'rows', 'columns']},
 ];
 

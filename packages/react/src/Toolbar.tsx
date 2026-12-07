@@ -1,3 +1,4 @@
+import {INSERT_HORIZONTAL_RULE_COMMAND} from '@lexical/extension';
 import {
   HeadingNode,
   QuoteNode,
@@ -262,6 +263,11 @@ export function Toolbar({
   const changeBlockKind = (kind: BlockMenuKind) => {
     setBlockMenuAnchor(null);
     if (!canMutateNow()) {
+      return;
+    }
+
+    if (kind === 'divider') {
+      editor.dispatchCommand(INSERT_HORIZONTAL_RULE_COMMAND, undefined);
       return;
     }
 
