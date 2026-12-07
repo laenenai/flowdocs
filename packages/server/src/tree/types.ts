@@ -64,6 +64,8 @@ export type TreeEventType =
   | 'tree.node.renamed'
   | 'tree.node.deleted'
   | 'tree.node.visibility'
+  | 'tree.node.acl'
+  | 'tree.restored'
   | 'tree.changed';
 
 export type TreeEvent = {
@@ -74,6 +76,8 @@ export type TreeEvent = {
   position?: number;
   label?: string;
   visible?: boolean;
+  /** Snapshot sequence number a restore reconstructed the tree from. */
+  restoredFrom?: number;
   at: string;
 };
 
