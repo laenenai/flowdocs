@@ -311,6 +311,20 @@ export function reviewActionLabel(action: RequirementAction): string {
   return ACTION_LABELS[action];
 }
 
+export type ReasonRequestKind =
+  | 'return'
+  | 'reopen'
+  | 'request_changes'
+  | 'unlock';
+
+/**
+ * Review denials and re-opens must be explained; an unlock reason is optional
+ * audit context. The panel uses this rule for both validation and copy.
+ */
+export function reasonRequired(kind: ReasonRequestKind): boolean {
+  return kind !== 'unlock';
+}
+
 const DOCUMENT_STATUS_LABELS: Record<DocumentStatus, string> = {
   draft: 'Draft',
   ready: 'Ready to submit',

@@ -34,6 +34,7 @@ import {
   lockLabel,
   policyReasonLabel,
   primaryAction,
+  reasonRequired,
   requirementBlockInstructions,
   requirementBlockLabel,
   requirementStatusHint,
@@ -63,7 +64,7 @@ type RequirementsPanelProps = {
 type ReasonRequest =
   | {kind: 'return'}
   | {kind: 'reopen'}
-  | {kind: 'request_changes'; blockId: string; label: string};
+  | {kind: 'request_changes' | 'unlock'; blockId: string; label: string};
 
 const BUSY_LABELS: Partial<Record<RequirementAction, string>> = {
   submit: 'Submitting…',
@@ -246,7 +247,7 @@ export function RequirementsPanel({
     }
 
     const reason = reasonDraft.trim();
-    if (reason === '') {
+    if (reasonRequired(reasonRequest.kind) && reason === '') {
       setReasonError('A reason is required.');
       reasonRef.current?.focus();
       return;
@@ -296,6 +297,27 @@ export function RequirementsPanel({
       setReasonError(
         'That block is no longer in the checklist. Refresh and try again.',
       );
+      return;
+    }
+
+    if (reasonRequest.kind === 'unlock') {
+      const blockLabel = requirementBlockLabel(block, locale);
+      const confirmed = window.confirm(
+        `Unlock “${blockLabel}”? It becomes editable for everyone and the unlock is recorded for review${
+          reason === '' ? '' : ' with your reason'
+        }.`,
+      );
+      if (!confirmed) {
+        return;
+      }
+      const saved = await perform(
+        `block:${block.blockId}:unlock`,
+        () => setBlockLock(documentId, block.blockId, false, reason),
+        `Unlocked “${blockLabel}”.`,
+      );
+      if (saved) {
+        closeReasonForm();
+      }
       return;
     }
 
@@ -349,21 +371,21 @@ export function RequirementsPanel({
 
   function handleBlockLock(block: RequirementBlock, locked: boolean) {
     const blockLabel = requirementBlockLabel(block, locale);
-    if (
-      !locked &&
-      !window.confirm(
-        `Unlock “${blockLabel}”? It becomes editable for everyone and the unlock is recorded for review.`,
-      )
-    ) {
+    if (!locked) {
+      // The reason form owns the confirmation so an optional audit reason can
+      // be captured with the unlock. Re-lock stays a one-click action.
+      openReasonForm({
+        kind: 'unlock',
+        blockId: block.blockId,
+        label: blockLabel,
+      });
       return;
     }
 
     void perform(
-      `block:${block.blockId}:${locked ? 'lock' : 'unlock'}`,
-      () => setBlockLock(documentId, block.blockId, locked),
-      locked
-        ? `Re-locked “${blockLabel}”.`
-        : `Unlocked “${blockLabel}”.`,
+      `block:${block.blockId}:lock`,
+      () => setBlockLock(documentId, block.blockId, true),
+      `Re-locked “${blockLabel}”.`,
     );
   }
 
@@ -985,7 +1007,9 @@ export function RequirementsPanel({
                 ? 'Reason for returning'
                 : reasonRequest.kind === 'reopen'
                   ? 'Reason for reopening'
-                  : `Reason for requesting changes on “${reasonRequest.label}”`}
+                  : reasonRequest.kind === 'unlock'
+                    ? `Reason for unlocking “${reasonRequest.label}” (optional)`
+                    : `Reason for requesting changes on “${reasonRequest.label}”`}
             </label>
             <textarea
               id={reasonId}
@@ -993,12 +1017,14 @@ export function RequirementsPanel({
               value={reasonDraft}
               onChange={(event) => setReasonDraft(event.target.value)}
               rows={3}
-              required
+              required={reasonRequired(reasonRequest.kind)}
               aria-describedby={`${reasonId}-hint`}
               aria-invalid={reasonError !== null}
             />
             <p id={`${reasonId}-hint`} className="muted small-text">
-              A reason is required. It is recorded with the review action.
+              {reasonRequired(reasonRequest.kind)
+                ? 'A reason is required. It is recorded with the review action.'
+                : 'An optional reason is recorded with the unlock for the audit.'}
             </p>
             {reasonError !== null ? (
               <p className="requirements-warning" role="alert">
@@ -1009,7 +1035,11 @@ export function RequirementsPanel({
               <button
                 type="submit"
                 className="button button-small button-primary"
-                disabled={busy !== null || reasonDraft.trim() === ''}
+                disabled={
+                  busy !== null ||
+                  (reasonRequired(reasonRequest.kind) &&
+                    reasonDraft.trim() === '')
+                }
               >
                 {busy !== null
                   ? 'Working…'
@@ -1017,7 +1047,9 @@ export function RequirementsPanel({
                     ? 'Return for changes'
                     : reasonRequest.kind === 'reopen'
                       ? 'Reopen document'
-                      : 'Request changes'}
+                      : reasonRequest.kind === 'unlock'
+                        ? 'Unlock block'
+                        : 'Request changes'}
               </button>
               <button
                 type="button"

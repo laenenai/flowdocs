@@ -35,6 +35,7 @@ import {
   localizedText,
   policyReasonLabel,
   primaryAction,
+  reasonRequired,
   requirementBlockInstructions,
   requirementBlockLabel,
   requirementStatusHint,
@@ -959,6 +960,13 @@ describe('requirement presentation helpers', () => {
 
     expect(groups).toHaveLength(1);
     expect(groups[0]).toMatchObject({key: '', blocks: PROJECTION.blocks});
+  });
+
+  it('requires a reason for review denials but not for unlock', () => {
+    expect(reasonRequired('return')).toBe(true);
+    expect(reasonRequired('reopen')).toBe(true);
+    expect(reasonRequired('request_changes')).toBe(true);
+    expect(reasonRequired('unlock')).toBe(false);
   });
 
   it('labels section statuses', () => {
