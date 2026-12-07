@@ -30,13 +30,29 @@ server's `tools/list` response and checked in CI.
 
 ## Documentation
 
-- [Embedding guide](docs/embedding-guide.html) — React props, backend setup, OpenBao/S3, anchors, security
-- [API contract](docs/API.md) · [OpenAPI spec](docs/openapi.json) · Swagger at `/docs` · discovery at `/api`
-- [Architecture decisions](docs/adr/README.md) — the durable “why” behind the platform
-- [Security and encryption](docs/SECURITY.md)
-- [FlowDoc import/export runbook](docs/runbooks/flowdoc-import-export.md)
-- [Platform roadmap](docs/PLATFORM.md) · [translation details](docs/TRANSLATION.md)
-- [Template research](docs/research/2026-12-01-flowdoc-template-samples.yaml)
+**New to FlowDoc? Start at the [documentation home](docs/README.md).** It maps
+the guides from a clean checkout through templates, embedding, the API/MCP,
+operations, and troubleshooting.
+
+| Guide | What it covers |
+| --- | --- |
+| [Getting started](docs/getting-started.md) | Install, configure, migrate, run, first document, first template publish, first embed |
+| [Concepts and architecture](docs/concepts.md) | Packages, documents vs templates, schema 1/2, Yjs/Hocuspocus + Postgres, digests, roles, locks |
+| [Editor guide](docs/editor.md) | Every React prop and every shipped writing feature |
+| [Template reference](docs/templates.md) | Every manifest field, checks, workflow, locks, publishing, instantiation, annotated examples |
+| [HTTP API and authentication](docs/http-api.md) | Endpoint map, dev/JWT auth, buckets, documents, comments, history, export/import, translation, assets |
+| [MCP guide](docs/mcp.md) | Build/configure the stdio server and its tool categories |
+| [Operations](docs/operations.md) | Environment variables, migrations, deployment, storage/encryption, backups, shutdown |
+| [Troubleshooting](docs/troubleshooting.md) · [Glossary](docs/glossary.md) | Common failures and vocabulary |
+
+Deep references: [API contract](docs/API.md) · [OpenAPI spec](docs/openapi.json) ·
+Swagger at `/docs` · discovery at `/api` · generated
+[MCP tool manifest](docs/mcp-tools.json) · [architecture decisions](docs/adr/README.md) ·
+[security and encryption](docs/SECURITY.md) ·
+[FlowDoc import/export runbook](docs/runbooks/flowdoc-import-export.md) ·
+[platform roadmap](docs/PLATFORM.md) · [translation details](docs/TRANSLATION.md) ·
+[template research](docs/research/2026-12-01-flowdoc-template-samples.yaml) ·
+[embedding guide (HTML)](docs/embedding-guide.html).
 
 ## What is in the box
 
