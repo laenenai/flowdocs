@@ -3,6 +3,7 @@ import {pathToFileURL} from 'node:url';
 import type {Server as HttpServer} from 'node:http';
 
 import {Redis as RedisClient} from 'ioredis';
+import * as Y from 'yjs';
 
 import {createApi} from './api.js';
 import {assertStorageConfigured} from './assets.js';
@@ -18,6 +19,7 @@ import {pool} from './db.js';
 import {startDocumentEventBridge} from './document-events.js';
 import {storeDocumentRevision} from './document-persistence.js';
 import {env} from './env.js';
+import {reconcileRoomsAtFenceRecovery} from './fence-recovery.js';
 import {startFlowdocImportJanitor} from './flowdoc/import-service.js';
 import {HistoryRecorder} from './history.js';
 import {createInstanceState} from './instance.js';
@@ -113,6 +115,80 @@ export async function main(): Promise<void> {
       REDIS_FENCE_CLOSE_CODE,
       reason,
     );
+  };
+
+  // Fence-recovery room reconciliation (partition-drill remediation).
+  // A room can SURVIVE a fence trip in memory: the trip closes every
+  // socket, but the room then unloads through a path that runs one
+  // final debounced store first — and when the trip coincides with a
+  // dependency outage (the partition shape: Postgres unreachable on
+  // the minority side) that store FAILS and Hocuspocus deliberately
+  // keeps the room ("document stays in memory to avoid data loss").
+  // Such a room missed every Redis publish of the outage window, and
+  // the extension's own resync only fires when ITS clients observe a
+  // reconnect — which a silently blackholed partition never produces —
+  // so after the heal the instance would serve the surviving room's
+  // stale state (observed live: the healed minority served markers 1-3
+  // instead of 1-4, racing the extension's resync).
+  //
+  // Every fence recovery therefore reconciles by RELOAD: flush each
+  // surviving room through the merge-guarded store (unsaved state is
+  // persisted, nothing regresses), then unload it — the next connection
+  // loads current truth from Postgres. The admission gate and /ws/ready
+  // stay closed while a pass is in flight, which removes the race
+  // entirely: no client can ever be served a room that survived the
+  // fence. A room whose flush fails is KEPT (never destroyed) and
+  // retried on the next recovery transition.
+  let roomReconciliationPasses = 0;
+  const runRoomReconciliationAtFenceRecovery = (): void => {
+    roomReconciliationPasses += 1;
+    void (async () => {
+      try {
+        const hocuspocus = collabRef.current?.hocuspocus;
+        if (hocuspocus === undefined) {
+          return;
+        }
+        // A client that slipped in between the gate re-admitting and
+        // this pass may have left a pending debounced store: run it
+        // through the normal path first.
+        hocuspocus.flushPendingStores();
+        const result = await reconcileRoomsAtFenceRecovery({
+          loadedRooms: () =>
+            [...hocuspocus.documents.entries()].map(
+              ([documentId, document]) => ({
+                documentId,
+                flush: async () => {
+                  // Kick any client that slipped in; it resyncs into the
+                  // fresh room this pass is about to make possible.
+                  hocuspocus.closeConnections(documentId);
+                  await storeDocumentRevision({
+                    documentId,
+                    state: Y.encodeStateAsUpdate(document),
+                    instanceId: instance.id,
+                  });
+                },
+                unload: () => hocuspocus.unloadDocument(document),
+              }),
+            ),
+        });
+        if (result.evicted.length > 0 || result.kept.length > 0) {
+          console.error(
+            `fence recovery: reconciled rooms that survived the fence by reload — ` +
+              `evicted ${JSON.stringify(result.evicted)}` +
+              (result.kept.length > 0
+                ? `; kept because the flush failed (retried on the next recovery): ${JSON.stringify(result.kept)}`
+                : ''),
+          );
+        }
+      } catch (error) {
+        console.error(
+          'fence recovery: room reconciliation pass failed',
+          error,
+        );
+      } finally {
+        roomReconciliationPasses -= 1;
+      }
+    })();
   };
 
   const markRedisDependency = (ok: boolean): void => {
@@ -220,6 +296,9 @@ export async function main(): Promise<void> {
           'Redis heartbeat: subscription recovered — readiness re-admits the instance',
         );
       }
+      // The subscription is proven again: reconcile any room that
+      // survived the outage in memory before the gate re-admits.
+      runRoomReconciliationAtFenceRecovery();
     },
   });
 
@@ -245,6 +324,10 @@ export async function main(): Promise<void> {
     },
     onRecovered: () => {
       markPostgresDependency(true);
+      // Postgres answers again: persist and reload any room whose
+      // unload store failed during the outage (its unsaved state was
+      // kept in memory — this is the moment it can be flushed).
+      runRoomReconciliationAtFenceRecovery();
     },
   });
   markRedisDependency(heartbeat.isHealthy());
@@ -263,6 +346,9 @@ export async function main(): Promise<void> {
       }
       if (!heartbeat.isHealthy()) {
         return {ok: false, reason: REDIS_HEARTBEAT_ERROR};
+      }
+      if (roomReconciliationPasses > 0) {
+        return {ok: false, reason: 'fence recovery: reconciling rooms'};
       }
       return {ok: true};
     },
@@ -338,9 +424,14 @@ export async function main(): Promise<void> {
     // The heartbeat is the real Redis subscription probe: readiness follows
     // the fence, and the dependency record is kept in sync (the transition
     // log lives in onRecovered, so a never-polled instance still logs it).
+    // WebSocket readiness also waits out any fence-recovery room pass: a
+    // room that survived the fence is stale until reconciled by reload,
+    // and reporting ready first would let the ingress admit clients into
+    // exactly that room.
     redis: async () => {
-      const healthy = heartbeat.isHealthy();
-      markRedisDependency(healthy);
+      const healthy =
+        heartbeat.isHealthy() && roomReconciliationPasses === 0;
+      markRedisDependency(heartbeat.isHealthy());
       return healthy;
     },
   });

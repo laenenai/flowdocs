@@ -190,15 +190,29 @@ re-subscribes, so recovery is bounded by the network healing — never by
 the kernel's retransmit budget (~15 min) or a process restart. A
 recycle never marks the instance healthy: only a fresh echo does.
 
-**Recovery reconciliation (documented bounded equivalent of per-room
-SyncStep1 re-negotiation):** the fence closes every collaboration
-connection at trip time, keeps rejecting and re-fencing while unhealthy,
-and re-admits only after a fresh echo. Because every room's connections
-died at trip time, rooms unload and reopen through the normal load path —
-Postgres state plus the Redis extension's initial peer sync — the exact
-path the multi-instance e2e and the chaos modes assert end to end
-(documents resync, cross-instance fan-out resumes, history stays
-deduplicated).
+**Recovery reconciliation (per-room SyncStep1 re-negotiation, by reload):**
+the fence closes every collaboration connection at trip time, keeps
+rejecting and re-fencing while unhealthy, and re-admits only after a
+fresh echo (Redis) / a successful probe (Postgres). A room then unloads
+through the normal close path — which runs one final debounced store
+first — and when that store FAILS (the partition shape: the trip
+coincides with the dependency outage) Hocuspocus deliberately keeps the
+room in memory ("Document stays in memory to avoid data loss"). Such a
+surviving room missed every Redis publish of the outage window and would
+be served stale after the gate re-admits — observed live by the
+two-sided partition drill (the healed minority served markers 1-3
+instead of 1-4, racing the extension's resync), and worse, in a
+silently-blackholed cut the extension's resync never fires at all
+because its clients never observe the disconnect. Every fence recovery
+therefore runs a reconciliation pass BEFORE the gate and /ws/ready
+re-admit: each surviving room's current state is flushed through the
+merge-guarded store (unsaved state is persisted; a stale room cannot
+regress the row) and the room is unloaded, so the next connection loads
+current truth from Postgres. A room whose flush fails is kept — never
+destroyed — and retried on the next recovery transition. The gate
+refuses connections with
+`collaboration gate: refusing a new connection — fence recovery: reconciling rooms`
+while a pass is in flight.
 
 Drill (staging): the chaos mode routes the instances through a
 blackholing proxy — PING and SUBSCRIBE still flow, PUBLISH is swallowed
