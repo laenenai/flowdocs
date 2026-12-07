@@ -426,11 +426,16 @@ steady window — see
   pub/sub-only; there are no keyspace or admin commands.
 - **`@sesamecare-oss/redlock`** ships as a transitive dependency of
   `@hocuspocus/extension-redis` and declares `UNLICENSED` license metadata in
-  its published package. **Flagged for legal review.** It is not used at
-  runtime: the extension is configured with `lockTimeout: 0`, which disables
-  the Redis Redlock entirely — Postgres advisory locks are the only write
-  authority. Do not re-enable the Redlock without a proof that it cannot
-  skip stores during failover.
+  its published package. **Flagged for legal review — it is a release
+  gate:** publishing `@lexical-collab/server` or shipping a release
+  image is blocked until legal records a disposition (the tarball does
+  carry an MIT `LICENSE.md`, but only counsel can rule that it grants
+  what the metadata denies) or the dependency is replaced/removed; see
+  the blocker entry in `docs/runbooks/release-packages.md`. It is not
+  used at runtime: the extension is configured with `lockTimeout: 0`,
+  which disables the Redis Redlock entirely — Postgres advisory locks
+  are the only write authority. Do not re-enable the Redlock without a
+  proof that it cannot skip stores during failover.
 - `/metrics` is unauthenticated by design and must never be public; the
   shipped ingress denies it (verified live, including normalization-bypass
   variants) and the firewall restricts port 3000 to ingress + monitoring.
