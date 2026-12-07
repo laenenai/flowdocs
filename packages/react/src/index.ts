@@ -31,6 +31,11 @@ export type {
 } from './sections/SectionNode';
 export {$walkDocumentBlocks} from './sections/walk';
 export type {DocumentBlock} from './sections/walk';
+export {BlockStatusChip} from './sections/BlockStatusChip';
+export type {
+  BlockStatusChipProps,
+  BlockStatusNote,
+} from './sections/BlockStatusChip';
 export {InfoPopover} from './sections/InfoPopover';
 export type {InfoPopoverProps} from './sections/InfoPopover';
 export {
