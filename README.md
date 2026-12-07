@@ -507,11 +507,18 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 
 ## Current limitations
 
-- Single region, one live copy per document: WebSocket rooms need
-  document-affinity routing at the ingress, and Yjs persistence, history
-  recording, and the per-document agent lock remain in-process single-writer
-  concerns
-  ([ADR 0020](docs/adr/0020-single-region-document-affinity.md)).
+- Deployment is now single-region **multi-instance**: any instance may host
+  any document — live rooms are shared through Redis pub/sub fan-out with no
+  affinity routing, and Postgres advisory locks are the write authority for
+  snapshots, history, and agent writes, with readiness/drain and failure
+  fencing shipped
+  ([design](docs/superpowers/specs/2026-12-06-multi-instance-deployment-design.md),
+  [operations runbook](docs/runbooks/multi-instance-operations.md);
+  [ADR 0020](docs/adr/0020-single-region-document-affinity.md) is retained as
+  the fallback model). Remaining limits: the first cutover was stop-the-world
+  (mixed v1/v2 windows are refused), multi-region active-active is out of
+  scope, and the initial three-VM phase is capacity-degraded for a full DC
+  failure until each DC is sized for the whole load.
 - Comments are not live-synced through Yjs; the panel refreshes on mount, after
   mutations, and on an optional poll interval. Thread bodies live in the
   injected adapter/store.

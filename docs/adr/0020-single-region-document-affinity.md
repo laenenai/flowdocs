@@ -1,8 +1,24 @@
 # ADR 0020: Single-region deployment with document affinity
 
-- **Status:** Accepted
+- **Status:** Accepted; retained as the fallback model — the shipped
+  multi-instance design (2026-12-06) supersedes it for deployment by choosing
+  shared rooms with Redis fan-out and Postgres-authoritative writes
 - **Date:** 2026-12-05
 - **Related:** ADR 0004, ADR 0013, ADR 0019
+- **Superseded for deployment by:**
+  `docs/superpowers/specs/2026-12-06-multi-instance-deployment-design.md`
+
+> **Status note (2026-12-07):** this ADR is retained as the fallback model.
+> The multi-instance implementation chose approach A — any instance may host
+> any document, with the Hocuspocus Redis extension fanning Yjs and awareness
+> updates out per document and Postgres advisory locks as the single write
+> authority for snapshots, history, and agent writes. Redis is transport, not
+> the source of truth. Document affinity (the decision below) remains the
+> documented fallback if Redis fan-out proves unsuitable, and its
+> single-writer simplicity is the reason it was not discarded outright.
+> The fallback would be a deployment-time switch (ingress routing table plus
+> one-writer semantics), not a code rewrite: the persistence seam
+> (`storeDocumentRevision`, `DocumentLocks`) is shared by both models.
 
 ## Context
 

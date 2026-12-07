@@ -494,3 +494,117 @@ Re-review left two findings open; both fixed and both reproduced first.
 | kill-instance | 04:28:08Z 3310896d | **PASS** — reconnect 7 ms; 16 peer-observed markers survived; room not split; cold load 16 markers |
 | redis-failover | 04:28:36Z 0da3f5a3 | **PASS** — Sentinel queries ran through the fixed RESP client; replica promoted 4 663 ms; history [Rima, Sven, Rima, created] |
 | load (500 clients) | 04:30:51Z 65141847 | **PASS** — all 8 gates green: 8/8 workers, 500/500 clients, 0 connection errors, p95 3 ms / p99 4 ms, API p95 12 ms / p99 16 ms, memory growth <= 29 MiB; 57 266 edits |
+
+## Task 17 (2026-12-07): security matrix and restore drill
+
+### Security matrix — `node scripts/security-multi-instance.mjs`
+
+Run: 2026-12-07T04:51:11Z `a20af4b4`, **exit 0, all 47 checks passed**.
+Environment: the three-instance compose stack in **production auth mode**
+(`AUTH_MODE=jwt`, the harness holding the Ed25519 private key, the public
+key mounted via `AUTH_PUBLIC_KEY_FILE`) plus the **shipped** ingress
+(`deploy/haproxy/haproxy.cfg`, derived with only the VM-address and
+certificate-path substitutions) running as `haproxy:3.5-alpine` on the
+stack network.
+
+Coverage (every denial asserted IDENTICAL on server-1 + server-2):
+
+- **Token validity:** no token (401), expired (401), forged signature
+  (401), wrong audience (401), wrong issuer (401) — REST and WebSocket.
+- **Scope:** wrong document (404 `NoSuchKey` by design — containment never
+  confirms existence), wrong bucket (404 + 403 on bucket-widening via the
+  path), wrong prefix (404), document tokens cannot list collections (403).
+- **Roles:** viewer markdown-import DELETE and viewer-delete (403), editor
+  on owner-only actions (403), denied writes/leaves had no side effect, and
+  a live **read-only viewer's edit was discarded server-side** (never
+  reached the owner peer or a cold load).
+- **Cross-bucket moves:** scoped-owner move to another bucket (403
+  `AccessDenied`), editor move (403), document left in place; the
+  service-token control proves moves work and the old scope gets 404 after
+  a real move.
+- **Replay:** re-presenting the denied expired token (REST + WS) yields the
+  same denial; a still-validly-signed token replayed after its document was
+  **deleted** is denied on every instance, and the delete evicted the live
+  rooms on both instances (`document_lifecycle`).
+- **Positive controls** (no vacuous passes): valid tokens sync and serve
+  cold from Postgres; prefix-scoped reads work; viewer connections sync
+  read-only.
+- **Public ingress:** `haproxy -c` passes inside `haproxy:3.5-alpine`;
+  normal API traffic proxies (200); **`/metrics` answers 403** at the
+  public edge together with every dot-segment / percent-encoded variant
+  (`/x/../metrics`, `/./metrics`, `/a/b/../../metrics`, `//%2e%2e/metrics`,
+  `/%2e/metrics`, `/%6detrics` — raw paths via `curl --path-as-is`);
+  plain-HTTP `/metrics` is a 308 TLS redirect; `/metrics` stays reachable on
+  the private instance port (the monitoring path); the authorization matrix
+  holds through the ingress; a WebSocket upgrades through the shipped WSS
+  listener (:444, TCP mode) and syncs.
+- **Leak sweep:** none of the 37 denied response bodies contains any
+  document's content fragment; no denied WebSocket connection received any
+  document state.
+
+Replay semantics recorded honestly: access JWTs are stateless (no jti
+cache); the property under test is that re-presenting a denied or withdrawn
+credential never yields a different, weaker outcome.
+
+### Restore drill (staging, 2026-12-07) — full procedure in `docs/runbooks/disaster-recovery.md`
+
+**Postgres PITR** (compose stack, Postgres 16):
+
+- Document + asset created through the real API; 2 contiguous versions
+  (`version_seq` 1..2); asset sha256 `ed1ea1fcb5c8a40ac3965a83ae1657bf4dbe6c4a5f54d8b52fb6cc36fbbe4849`.
+- `pg_basebackup -Fp -Xs` → 31 835 kB; target time recorded
+  (`2026-12-07 04:53:31.225858+00`); wave-2 content committed after it
+  (3 versions pre-disaster).
+- Restore with `recovery.signal` + `recovery_target_time` +
+  `recovery_target_action='promote'`:
+
+  ```
+  starting point-in-time recovery to 2026-12-07 04:53:31.225858+00
+  consistent recovery state reached at 0/20155E8
+  recovery stopping before commit of transaction 775, time 2026-12-07 04:53:35.172169+00
+  archive recovery complete
+  ```
+
+- Restored cluster: 2 versions, `version_seq` 1..2 all set, encrypted state
+  + wrapped DEK + asset row present. An application instance against the
+  restored cluster (`AUTO_MIGRATE=false`, `/api/ready` green) exported the
+  Markdown: **wave-1 decrypts and is present; post-target wave-2 is absent**
+  (point-in-time honored). The asset answers byte-identically (sha256
+  match). **RTO 47 s** (stop 04:53:42Z → verified export 04:54:29Z) on a
+  31 MB cluster; the 4-hour SLO budget covers production-sized data.
+
+**OpenBao snapshot** (`quay.io/openbao/openbao:2.2.1`, single-node raft):
+
+- Live node: transit `lexical-documents` created, a 32-byte DEK wrapped
+  (`vault:v1:…`), key rotated 1→2 with the pre-rotation ciphertext still
+  decrypting, `bao operator raft snapshot save` (13 971 bytes).
+- Fresh node: init (temporary keys) → unseal →
+  `bao operator raft snapshot restore -force` (required: the target's
+  unseal keys differ from the snapshot's — always the case restoring into
+  new infrastructure) → restart → **unseal with the original key** →
+  original root token valid.
+- **DEK unwrap through the restored node: identical 32 bytes**; the
+  restored key state matches the snapshot (version 1, pre-rotation, as
+  captured).
+
+Not covered by the drill (recorded in the runbook): a real S3 endpoint for
+the asset objects (the local storage provider's directory stood in for the
+object store), multi-node Patroni/Raft platform steps, and the DC-failover
+RTO (platform-level DNS/GSLB drill).
+
+### Fresh re-runs for the Task 17 documentation close-out (2026-12-07)
+
+Re-run subset (runs `2026-12-07T04:56:18Z f84d6963` chaos, exit 0, and
+`npm run test:load`, exit 0 — the modes and gates whose procedures and
+baselines the new runbooks document):
+
+| Mode | Result |
+| --- | --- |
+| kill-instance | **PASS** — reconnect to server-3 in 7 ms (SLO p95 ≤ 10 s); all 16 peer-observed markers survived; cold load serves 16 |
+| drain | **PASS** — readiness flipped 31 ms after SIGTERM; 1012 ("service restart — reconnecting") at +30 032 ms, 30 001 ms after the flip; exit code 0; all 11 markers (incl. the late in-window edit) served |
+| redis-blackhole | **PASS** — all three `/ws/ready` failed with "redis heartbeat missed" within 4 705 ms (window 8 s); raw 1013 on every socket; `/api/ready` stayed true; readiness re-admitted after the unpause and fan-out resumed |
+| load (500 clients) | **PASS** — all 8 gates green: 8/8 workers, 500/500 clients, 0 connection errors (incl. auth/max-attempts/close frames), propagation p95 3 ms / p99 4 ms (cross-instance p95 3 ms), API p95 11 ms / p99 15 ms, memory growth ≤ 25.7 MiB; 57 317 edits at 316.7/s |
+
+The other five modes (redis-failover, postgres-failover, partition,
+openbao-down, s3-down) stand from their recorded Task 16 runs above; no
+claim is made of a fresh re-run for them in this close-out.

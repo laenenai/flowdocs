@@ -1,0 +1,402 @@
+# Multi-instance operations runbook
+
+Operate the multi-instance FlowDoc deployment: three (or more) application
+instances with **no affinity**, Redis pub/sub fan-out for live collaboration,
+and **Postgres as the source of truth and the lock authority**. Any instance
+may host any document; a reconnect may land on a different instance.
+
+Related documents:
+
+- Design: `docs/superpowers/specs/2026-12-06-multi-instance-deployment-design.md`
+- Deployment artifacts and first-boot bootstrap: `deploy/vm/README.md`
+- Restore from backups: [`disaster-recovery.md`](disaster-recovery.md)
+- Key rotation and DEK invalidation: [`key-rotation.md`](key-rotation.md)
+
+## Instance surfaces
+
+Every instance listens on three fixed in-container ports:
+
+| Port | Listener | Readiness | What it proves |
+| --- | --- | --- | --- |
+| `3000` | REST API (`/api/...`) | `GET /api/ready` | Postgres + migrations applied + not draining (Redis **not** required) |
+| `1234` | collaboration WebSocket | — | data plane; never HTTP-probed |
+| `1235` | WS health listener | `GET /ws/ready` | Postgres + migrations + **Redis heartbeat fence** + not draining |
+
+The two readiness surfaces are deliberately separate: an instance can drop out
+of the WebSocket pool (drain, Redis outage) while its API pool keeps serving
+read-only traffic. The ingress probes each pool independently
+(`deploy/haproxy/haproxy.cfg`).
+
+`GET /api/health` is liveness only — it checks nothing, so a crash-looping or
+wedged process is never masked.
+
+## First cutover: stop-the-world (v1 → v2, migration 0007)
+
+**Rule: v1 and v2 instances never serve together.** The v1 image has no Redis
+subscription, no state vector, and no Postgres document lock. A mixed window
+lets a v1 blind `UPDATE` land after a v2 vector-aware write — `state` and
+`state_vector` diverge — and rooms split because v1 cannot subscribe to v2's
+Redis channel. The first cutover is the only stop-the-world deploy; every
+later release rolls one instance at a time.
+
+1. **Announce the maintenance window.**
+2. **Drain every v1 instance**: `SIGTERM` each process — `docker stop -t 90`,
+   or `systemctl stop flowdoc` with `TimeoutStopSec=95`. Readiness flips off
+   first, the ingress stops routing, pending stores flush, and remaining
+   sockets close with **1012** (`service restart — reconnecting`).
+3. **Verify the fleet is dark**: `curl` every instance's `/api/ready` — each
+   must answer 503 or refuse the connection; the HAProxy backends must show
+   zero UP servers.
+4. **Back up Postgres** (`pg_basebackup` or a snapshot) — this is the rollback
+   point.
+5. **Run the migration once, as the migration role** (`flowdoc_migrate`):
+
+   ```bash
+   docker run --rm \
+     -e DATABASE_URL='postgres://flowdoc_migrate:<password>@postgres-primary:5432/flowdoc?uselibpqcompat=true&sslmode=require' \
+     registry.example.com/flowdoc/server:<v2-tag> \
+     node packages/server/dist/migrate-cli.js up
+   ```
+
+   The runner holds a Postgres advisory lock, so a double invocation never
+   interleaves. Instances never migrate themselves in production
+   (`AUTO_MIGRATE=false`, `ALLOW_PENDING_MIGRATIONS=false`); an instance
+   started against a not-yet-migrated database fails readiness.
+6. **Verify**: `node packages/server/dist/migrate-cli.js status` reports no
+   pending migrations (`0007_multi_instance.sql` applied).
+7. **Start v2 everywhere** and wait for `/api/ready` and `/ws/ready` on every
+   instance before admitting traffic at the ingress.
+8. **Rollback** (only if step 7 fails before traffic): stop v2, restore the
+   backup, restart v1 — v1 remains the last version that served.
+
+Migration `0007` is expand-only (nullable columns + partial indexes, a
+backfill, then constraints), so it is safe to run while v1 is drained but not
+required to be online afterwards; the down migration must never run while v2
+instances are serving.
+
+## Rolling deploys (second release onwards)
+
+On `SIGTERM` an instance runs the graceful-shutdown sequence
+(`packages/server/src/shutdown.ts`):
+
+1. `draining = true` — `/api/ready` **and** `/ws/ready` answer 503
+   immediately. The ingress health checks remove the instance from both
+   pools within their check interval.
+2. Wait `DRAIN_DELAY_MS` (default **30 000 ms**) so the ingress really has
+   stopped routing to it.
+3. Flush pending snapshot stores and close the API and WS-health listeners.
+4. Close remaining collaboration sockets with close code **1012** and reason
+   `service restart — reconnecting` — a clean "try again" signal, not a
+   transport error.
+5. Flush history, destroy Hocuspocus and the Redis clients, end the pool,
+   `exit(0)`.
+
+The whole envelope is bounded by `SHUTDOWN_TIMEOUT_MS` (default **80 000 ms**,
+a hard watchdog that exits 1 if teardown hangs) and must fit inside the
+platform's stop timeout: Nomad `kill_timeout = "90s"` with
+`kill_signal = "SIGTERM"`, VMs `docker stop -t 90` / `TimeoutStopSec=95`.
+
+Procedure:
+
+```bash
+docker pull registry.example.com/flowdoc/server:<new-tag>
+# one VM at a time:
+docker stop -t 90 flowdoc-server          # drains: 503 -> ingress removes -> 1012 -> exit 0
+docker run -d ... registry.example.com/flowdoc/server:<new-tag>
+curl -fsS http://vm-1:3000/api/ready && curl -fsS http://vm-1:1235/ws/ready
+```
+
+- Never drain two instances at once (`update.max_parallel = 1` in the Nomad
+  job; one VM at a time on the VM layout).
+- Wait for both readiness endpoints on the new instance before moving on.
+- Clients reconnect through the same ingress and land on **any** healthy
+  instance (no affinity), resync from the new instance and Postgres, and
+  resubmit any edit that was in flight when the 1012 arrived. Proof:
+  `npm run test:chaos -- drain` (readiness flips within ~30 ms of SIGTERM,
+  the 1012 arrives at +30 s, a late in-window edit is flushed before the
+  close, and every acknowledged edit survives).
+
+## Instance loss (crash, kill -9, host death)
+
+**No operator action is required.**
+
+- The ingress health checks fail and stop routing new connections to the dead
+  instance (check interval 2 s, `fall 3`).
+- Its clients disconnect and reconnect through the ingress; they land on any
+  surviving instance and resync (measured reconnect: p95 ≤ 10 s is the SLO;
+  the chaos proof observed ~6–7 ms on a local stack).
+- A surviving instance that already has the room serves it; otherwise it
+  loads the last Postgres snapshot. Any unpersisted edit is recovered from a
+  peer that had it via the Redis initial sync, or by a surviving client.
+- Accepted loss bound (the RPO contract): at most the current debounce
+  window of **history** (≤ 5 s, best effort) and, when **no client survives**,
+  at most a few seconds of content (≤ 5 s). A surviving client recovers the
+  content.
+- Rooms are not split: the document has one live history again as soon as
+  the reconnect completes. Proof: `npm run test:chaos -- kill-instance`.
+
+Verify after an instance loss: `/api/ready` and `/ws/ready` on the
+survivors, `flowdoc_ws_connections` rebalanced across the fleet, and store
+outcomes back to `written`/`skipped` only (duplicate history cannot occur —
+the `(document_id, state_sha256)` unique index makes it a no-op, and there
+is deliberately no duplicate-attempt counter; see the alert table).
+
+## Redis failover and blackhole
+
+Redis is the cross-instance transport — never the source of truth. Two
+distinct failures:
+
+### Blackhole (PING succeeds, subscription dead)
+
+Each instance publishes a heartbeat on `hocuspocus:health:<instance>` every
+2 s and subscribes to its own channel. After 3 missed heartbeats (~6 s — the
+cadence is fixed in `packages/server/src/index.ts`, not an env knob) the
+instance **fences itself**:
+
+- `/ws/ready` flips to not-ready with the `redis` check failed — the ingress
+  removes it from the collaboration pool. `/api/ready` stays true: API
+  traffic does not use Redis.
+- Every live collaboration socket is closed with **1013**
+  (`redis heartbeat missed`) — the "try again later" code. The instance
+  stops accepting edits that no peer would see instead of silently serving
+  a split room.
+
+Recovery is automatic: when delivery resumes (unpause, network heal), the
+next received heartbeat re-admits the instance (log line: *"Redis heartbeat:
+subscription recovered — readiness re-admits the instance"*), the extension
+resynchronizes every open document, and cross-instance fan-out resumes.
+
+Drill (staging): the chaos mode pauses the Redis container (delivery stops,
+process alive):
+
+```bash
+npm run test:chaos -- redis-blackhole
+```
+
+For a true blackhole with PINGs still succeeding, drop packets inside the
+Redis container instead:
+
+```bash
+docker exec <redis-container> iptables -A INPUT -p tcp --dport 6379 -j DROP
+```
+
+Expected: the fence trips within ~6 s (8 s window asserted), every socket
+sees the raw 1013, `/api/ready` stays true, and everything recovers on heal.
+
+### Failover (primary death, Sentinel promotion)
+
+- Sentinel (quorum 2 of 3, 3 s `down-after-milliseconds`) promotes the
+  replica; the promotion window is 30 s-scale.
+- During the window the heartbeat fence fires on every instance exactly as
+  in the blackhole case: 1013 closes, `/ws/ready` false, `/api/ready` true.
+- The instances follow the new master through the Sentinels **without a
+  restart**, resync their open documents, and re-admit readiness.
+- Postgres's merge guard repairs any concurrent state persisted during the
+  outage; history stays deduplicated (one row per coalesced burst — the
+  origin instance records it; Redis-origin updates never do).
+
+Proof: `npm run test:chaos -- redis-failover` (measured promotion 4.5 s on
+the local HA stack; history exactly one row per burst, no duplicates).
+
+Operational notes:
+
+- Redis is deployed primary + replica + three Sentinels across the two
+  data centres and the witness, with TLS and the application ACL
+  (`deploy/redis/acl.txt`): the app authenticates with `REDIS_PASSWORD`
+  (a bare-password `AUTH` — the grants live on the ACL's `default` user; no
+  named user exists) and can only `ping`, `quit`, `subscribe`, `psubscribe`,
+  `publish`, `pubsub` on the `hocuspocus:*` / `hocuspocus#*` namespaces.
+  `REDIS_SENTINEL_PASSWORD` authenticates the Sentinels themselves when
+  they require it.
+- Expect a reconnect wave at fence time (all collaboration clients retry);
+  this is the designed failure mode, and the load should be treated as a
+  burst, not an incident.
+- Redis carries no durable state (`--save "" --appendonly no` in the local
+  stacks; production must not rely on Redis persistence either).
+
+## Postgres failover
+
+Postgres is the source of truth, the history authority, and the lock
+authority (document advisory locks; the migration advisory lock; the
+`LISTEN` bridge for lifecycle events). Patroni (or the platform equivalent)
+keeps a synchronous standby and promotes it automatically.
+
+Shipped behaviour during a primary loss (proven by
+`npm run test:chaos -- postgres-failover`):
+
+- `/api/ready` and `/ws/ready` flip to not-ready (the `postgres` check
+  fails) — the ingress stops routing. Probes against dead pooled
+  connections hang first; a bounded ingress probe removes the instance
+  during that window.
+- **Writes fail closed**: API writes answer 500, and the debounced snapshot
+  store logs *"Caught error during storeDocumentHooks. Document stays in
+  memory to avoid data loss"* and keeps the room in memory. Nothing is
+  silently dropped or faked as durable.
+- **Existing collaboration sockets stay open**: live rooms keep serving from
+  memory (they cannot regress Postgres — every store goes through the
+  document lock and the state-vector comparison after recovery).
+- After the standby is promoted (measured 25 s after a hard primary kill,
+  DCS-lock-TTL dependent) the pool reconnects through the primary endpoint
+  (pg-lb/Patroni DSN) with no client-side rewiring, writes recover, and the
+  during-outage edits ride the live room into the next store — one merged
+  history row, no duplicates, no state regression.
+
+Operator actions:
+
+1. Confirm the promotion: `GET /primary` on the Patroni API (8008) shows the
+   promoted member; `patronictl list` if available.
+2. Confirm every instance re-admits: `/api/ready` and `/ws/ready` green on
+   all instances.
+3. Watch `flowdoc_document_store_seconds{outcome="error"}` — it must fall
+   back to zero rate after recovery.
+4. The old primary must not be allowed back as an unplanned second primary:
+   Patroni fences it (DCS lock); with vendor HA, follow the vendor's
+   rejoin procedure before restarting the old host.
+
+A graceful Patroni switchover (maintenance) is near-seamless — the demote
+happens before the socket closes, and clients may only see one in-flight
+request fail. Plan switchovers in a quiet window; expect nothing else.
+
+## Data-centre failure and witness partitions
+
+Topology (Phase 2): Nomad/Consul/etcd, Patroni, and OpenBao quorums span
+DC1, DC2, and a **witness** DC that runs quorum services and no application
+traffic. The witness breaks ties — both application DCs can never claim
+primary at once.
+
+- **DC loss**: the surviving DC's instances continue (its ingress admits
+  clients via GSLB/DNS failover). The failed DC's instances become unready
+  and are replaced when the DC returns. RTO ≤ 15 minutes is the SLO — it is
+  dominated by DNS/GSLB propagation and instance replacement, not by the
+  application.
+- **Partition with the witness on the minority side**: the minority's
+  instances lose Postgres and/or Redis; their readiness checks fail and the
+  Redis heartbeat fence closes their sockets with 1013. A minority must
+  never serve: no readiness → no ingress routing → no writes. Verified by
+  `npm run test:chaos -- partition` (the minority is unready on both probes,
+  its own fence log fires, a client cannot sync through its cut ingress
+  path, the majority keeps serving, and after the heal the minority serves
+  the complete majority state — no dual-primary divergence).
+- **Capacity**: each DC must be sized to carry the full 500-editor load for
+  the DC-failure SLO. The initial three-VM phase is capacity-degraded for a
+  DC failure — that is a documented, measured limitation, not an HA claim;
+  size each DC for the full load before claiming DC-failure HA.
+
+Drill regularly (staging): `npm run test:chaos -- partition` on the compose
+stack models the minority cut; the Nomad/Consul/Patroni witness behavior
+must be drilled at the platform level on staging clusters.
+
+## Dependency checklist
+
+Check all four before declaring an incident healthy — and before every
+deploy:
+
+| Dependency | Probe (per instance) | When it is down (shipped behaviour) | Recovery |
+| --- | --- | --- | --- |
+| **Postgres** | `/api/ready` and `/ws/ready` (`postgres` check); `SELECT 1` via psql | Readiness false everywhere; writes fail closed (500); stores keep the room in memory; API metadata reads fail | Patroni promotion; the pool reconnects; automatic |
+| **Redis** | `/ws/ready` (`redis` check); `redis-cli -h <host> ping` through the ACL | `/ws/ready` false in ≤ ~6 s (heartbeat fence); sockets closed 1013; `/api/ready` stays true; read-only API traffic continues | Sentinel promotion or network heal; automatic resync |
+| **OpenBao** | `bao status` on each host; a document create as a canary | Cached DEKs serve ≤ 60 s, then stores and new wraps fail closed (500); document creation and asset uploads fail; a **cold instance refuses to serve** decrypted documents — no plaintext fallback | Automatic once reachable; rooms re-encrypt on next store |
+| **S3 / object storage** | `GET /api/health` stays green; asset read probe; bucket listing from a bastion | Text editing continues; asset writes fail 500; asset reads fail **closed as 404** (never partial plaintext); no impact on document text | Automatic; served bytes must match the stored object |
+
+Platform-level checks (owned by infra, not the app): Patroni cluster health
+(`GET /cluster`), Sentinel quorum (`SENTINEL masters`), OpenBao Raft health
+(`bao operator raft list-peers`), object-store replication lag.
+
+## Metrics and alerts
+
+`GET /metrics` on **instance port 3000** is intentionally unauthenticated and
+must only be reachable from the monitoring network: the shipped ingress
+answers **403** for `/metrics` (and every dot-segment or percent-encoded
+variant, after URI normalization) — verified live. Scrape each instance
+separately; every series carries an `instance` label.
+
+Shipped metric families (`packages/server/src/metrics.ts`):
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `flowdoc_ws_connections` | gauge | Collaboration connections currently hosted |
+| `flowdoc_rooms_loaded` | gauge | Documents loaded in memory |
+| `flowdoc_redis_publish_seconds` | histogram | Redis publish duration |
+| `flowdoc_redis_publishes_total{outcome=delivered\|error}` | counter | Fan-out publishes by outcome |
+| `flowdoc_redis_reconnects_total{client=heartbeat-publisher\|heartbeat-subscriber}` | counter | Heartbeat client reconnect attempts |
+| `flowdoc_document_store_seconds{outcome=written\|skipped\|error}` | histogram | Transactional revision stores; `skipped` = stale/equal state correctly not written |
+| `flowdoc_document_store_lock_wait_seconds` | histogram | Time to acquire the document advisory lock |
+| `flowdoc_history_flush_seconds` | histogram | Coalesced history flush duration |
+| `flowdoc_http_request_seconds{method,route,status}` | histogram | API latency by declared route pattern |
+| `process_*`, `nodejs_*` | — | prom-client defaults (CPU, memory, event loop) |
+
+Alert list (from the design's observability section, mapped to the shipped
+signals):
+
+| Alert | Signal | Threshold |
+| --- | --- | --- |
+| Redis failover | `flowdoc_redis_reconnects_total` rate + `/ws/ready` redis check | any sustained reconnect burst > 1 min |
+| Postgres failover | `/api/ready` postgres check false; `flowdoc_document_store_seconds{outcome="error"}` rate > 0 | readiness false > 1 min, or any store-error burst |
+| OpenBao unavailable | store errors + document-create canary failures | any create failure beyond the 60 s DEK cache window |
+| Readiness flapping | per-instance probes of `/api/ready` and `/ws/ready` | any instance not ready > 1 minute |
+| Store lock contention | `histogram_quantile(0.99, flowdoc_document_store_lock_wait_seconds)` | > 2 s |
+| History flush failure | log-based: `History flush` errors (the shipped histogram has no outcome label — adding one is a documented follow-up) | any occurrence |
+| Duplicate-history attempt | not observable in metrics today: the `(document_id, state_sha256)` unique index makes duplicates a no-op in SQL; an explicit counter is a follow-up | — (rely on the invariant + tests) |
+| Reconnect spike | `flowdoc_ws_connections` step-down across instances + close-frame waves in logs | > 20 % of connections within 1 min |
+| Pool saturation | store lock wait + connection errors in logs (no pool-wait metric shipped) | lock wait gate above |
+| Lifecycle listener down | log line `document events: listener reconnected — it may have missed lifecycle notifications; cleared the whole document key cache` (`document-events.ts`) | any occurrence — page: live-room eviction is NOT covered by the DEK TTL |
+
+Dashboards: one panel per instance and per DC — active rooms
+(`flowdoc_rooms_loaded`), connection distribution (`flowdoc_ws_connections`),
+store outcomes, lock waits, API latency heat map. Run the synthetic editor
+probe (two clients on different instances edit one document and assert
+propagation every minute) as the collaboration availability signal.
+
+## Service-level objectives
+
+| SLO | Target |
+| --- | --- |
+| Collaboration availability | 99.9% monthly |
+| API availability | 99.9% monthly |
+| Update propagation, same DC, p95 | ≤250ms |
+| Update propagation, cross-DC, p95 | ≤500ms |
+| Reconnect after instance failure, p95 / p99 | ≤10s / ≤30s |
+| API latency, p95 / p99 | ≤300ms / ≤1s |
+| Document content RPO (no surviving client) | ≤5s |
+| Metadata RPO | 0 (synchronous Postgres commit) |
+| History RPO | ≤5s, best effort |
+| Instance failure RTO | 0 (remaining capacity) |
+| DC failure RTO | ≤15 minutes |
+| Restore RTO | ≤4 hours |
+| Duplicate history / split brain | 0 |
+
+Measured baselines (local 3-instance proof, 500 clients; Task 16 run and
+the Task 17 fresh re-run agree): propagation p95 3–4 ms / p99 4–11 ms
+(cross-instance p95 3–5 ms), API p95 11–44 ms / p99 15–120 ms, reconnect
+after instance kill 6–7 ms, memory growth ≤ 34 MiB per instance over the
+steady window — see
+`docs/superpowers/reviews/2026-12-06-multi-instance-proof.md`.
+
+## Production TLS and credentials posture
+
+- **Postgres TLS is currently encrypt-without-verify**: every production URL
+  uses `?uselibpqcompat=true&sslmode=require`. Under the pinned driver
+  (pg 8.23.1) a bare `sslmode=require` would mean verify-full and cannot
+  reach a private-CA cluster without the CA mounted, so the interim form
+  restores libpq's `require` semantics (encrypted, server certificate not
+  verified). **Documented follow-up**: distribute the cluster CA (e.g. an
+  OpenBao secret rendered by a Nomad template) and switch to
+  `?sslmode=verify-full&sslrootcert=/etc/flowdoc/postgres-ca.pem`.
+- **Redis ACL**: the application authenticates with a bare-password `AUTH`
+  (`REDIS_PASSWORD`, grants on the ACL's `default` user — no named user is
+  defined) and `REDIS_SENTINEL_PASSWORD` for the Sentinels. The grants are
+  pub/sub-only; there are no keyspace or admin commands.
+- **`@sesamecare-oss/redlock`** ships as a transitive dependency of
+  `@hocuspocus/extension-redis` and declares `UNLICENSED` license metadata in
+  its published package. **Flagged for legal review.** It is not used at
+  runtime: the extension is configured with `lockTimeout: 0`, which disables
+  the Redis Redlock entirely — Postgres advisory locks are the only write
+  authority. Do not re-enable the Redlock without a proof that it cannot
+  skip stores during failover.
+- `/metrics` is unauthenticated by design and must never be public; the
+  shipped ingress denies it (verified live, including normalization-bypass
+  variants) and the firewall restricts port 3000 to ingress + monitoring.
+- Rate limiting is two-layer: the ingress is the primary distributed
+  limiter; each instance additionally runs an in-memory per-client token
+  bucket (600 tokens, 100/s refill, a 401 costs 24 extra) plus a stricter
+  budget on expensive endpoints (live-room opens, translation).
