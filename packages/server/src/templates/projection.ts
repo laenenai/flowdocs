@@ -397,7 +397,7 @@ function $collectEmbedded(
   }
 }
 
-function $projectBlock(
+export function $projectBlock(
   node: LexicalNode,
   lookup: AssetHashLookup,
 ): BlockProjection | null {

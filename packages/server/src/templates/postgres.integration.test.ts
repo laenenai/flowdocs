@@ -2582,6 +2582,138 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(stored.rows[0]!.digest_version).toBe(2);
     });
 
+    it('refuses a history restore that would change a locked block', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const financeToken = await tokenForRoles('commenter', 'Amina', {
+        [SCHEMA2_TEMPLATE_ID]: ['finance-reviewer'],
+      });
+      const documentId = await createSectionedDocument('Locked restore');
+      const created = await requirements(documentId, authorToken);
+      const budget = blockByKey(created, 'budget');
+      const history = await request(`/api/documents/${documentId}/history`, {
+        token: authorToken,
+      });
+      expect(history.status).toBe(200);
+      const creationVersion = (
+        history.body.versions as Array<{id: number; summary: string}>
+      ).find((version) => version.summary === 'Document created');
+      expect(creationVersion).toBeDefined();
+
+      const lockPath = `/api/documents/${documentId}/blocks/${budget.blockId}/lock`;
+      expect(
+        (
+          await request(lockPath, {
+            body: {locked: false},
+            method: 'POST',
+            token: financeToken,
+          })
+        ).status,
+      ).toBe(200);
+      const changed = await request(
+        `/api/documents/${documentId}/blocks/${budget.blockId}/markdown`,
+        {
+          body: {
+            markdown:
+              '| Cost centre | Amount |\n| --- | --- |\n| Platform | 999999 |',
+          },
+          method: 'PUT',
+          token: financeToken,
+        },
+      );
+      expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+      expect(
+        (
+          await request(lockPath, {
+            body: {locked: true},
+            method: 'POST',
+            token: financeToken,
+          })
+        ).status,
+      ).toBe(200);
+
+      const before = await requirements(documentId, authorToken);
+      const restore = await request(
+        `/api/documents/${documentId}/history/${creationVersion!.id}/restore`,
+        {method: 'POST', token: authorToken},
+      );
+      expect(restore.status, JSON.stringify(restore.body)).toBe(409);
+      expect(restore.body.code).toBe('LockedBlockRestore');
+      expect(String(restore.body.error)).toContain(budget.blockId);
+
+      const after = await requirements(documentId, authorToken);
+      expect(after.manifestDigest).toBe(before.manifestDigest);
+    });
+
+    it('refuses restoring a flat state into a sectioned document', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createSectionedDocument('Flat restore');
+      await insertVersion(
+        documentId,
+        AUTHOR_ACTOR,
+        [AUTHOR_ACTOR],
+        'Flat snapshot',
+        createYStateFromMarkdown('# Flat\n\nReplacement content'),
+      );
+      const history = await request(`/api/documents/${documentId}/history`, {
+        token: authorToken,
+      });
+      const flatVersion = (
+        history.body.versions as Array<{id: number; summary: string}>
+      ).find((version) => version.summary === 'Flat snapshot');
+      expect(flatVersion).toBeDefined();
+
+      const before = await requirements(documentId, authorToken);
+      const restore = await request(
+        `/api/documents/${documentId}/history/${flatVersion!.id}/restore`,
+        {method: 'POST', token: authorToken},
+      );
+      expect(restore.status, JSON.stringify(restore.body)).toBe(409);
+      expect(restore.body.code).toBe('SectionStructureMismatch');
+
+      const after = await requirements(documentId, authorToken);
+      expect(after.manifestDigest).toBe(before.manifestDigest);
+    });
+
+    it('restores unlocked content when no locked block changes', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createSectionedDocument('Unlocked restore');
+      const created = await requirements(documentId, authorToken);
+      const assumptions = blockByKey(created, 'assumptions');
+      const history = await request(`/api/documents/${documentId}/history`, {
+        token: authorToken,
+      });
+      const creationVersion = (
+        history.body.versions as Array<{id: number; summary: string}>
+      ).find((version) => version.summary === 'Document created');
+      expect(creationVersion).toBeDefined();
+
+      const edited = await request(
+        `/api/documents/${documentId}/blocks/${assumptions.blockId}/markdown`,
+        {
+          body: {markdown: 'Changed modelling notes'},
+          method: 'PUT',
+          token: authorToken,
+        },
+      );
+      expect(edited.status, JSON.stringify(edited.body)).toBe(200);
+      expect(
+        (await requirements(documentId, authorToken)).manifestDigest,
+      ).not.toBe(created.manifestDigest);
+
+      const restore = await request(
+        `/api/documents/${documentId}/history/${creationVersion!.id}/restore`,
+        {method: 'POST', token: authorToken},
+      );
+      expect(restore.status, JSON.stringify(restore.body)).toBe(200);
+
+      const restored = await requirements(documentId, authorToken);
+      expect(restored.manifestDigest).toBe(created.manifestDigest);
+      expect(
+        restored.blocks.find((block) => block.blockId === assumptions.blockId)
+          ?.digest,
+      ).toBe(assumptions.digest);
+    });
+
     it('refuses a section editor on another section and on whole-document restore', async () => {
       const template = await publishYamlFixture();
       const documentId = await createFromTemplate(template, {

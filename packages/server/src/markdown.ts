@@ -26,6 +26,8 @@ import {withDocumentLock} from './locks.js';
 import {$isSectionNode} from './section-node.js';
 import {$walkDocumentBlocks} from './section-walk.js';
 import type {TranslationSegment} from './translation-types.js';
+import {blockDigest} from './templates/digest.js';
+import {$projectBlock} from './templates/projection.js';
 import {BlockNotFoundError, HttpError, type BlockSummary} from './types.js';
 
 function $blockById(blockId: string): ElementNode {
@@ -349,24 +351,168 @@ export async function deleteBlock(
   );
 }
 
+type RestoreGuard = {
+  digestVersion: number;
+  lockedBlockIds: string[];
+};
+
+async function loadRestoreGuard(documentId: string): Promise<RestoreGuard> {
+  const [versions, locks] = await Promise.all([
+    pool.query<{digest_version: number}>(
+      `SELECT digest_version FROM documents WHERE id = $1`,
+      [documentId],
+    ),
+    pool.query<{block_id: string}>(
+      `SELECT block_id FROM document_blocks
+        WHERE document_id = $1 AND locked = true`,
+      [documentId],
+    ),
+  ]);
+  return {
+    digestVersion: Number(versions.rows[0]?.digest_version ?? 1),
+    lockedBlockIds: locks.rows.map((row) => row.block_id),
+  };
+}
+
+/** Serialized block ids live in the `$` NodeState object, when present. */
+function serializedBlockId(node: unknown): string | null {
+  const state = (node as {$?: {blockId?: unknown}} | null)?.$;
+  return typeof state?.blockId === 'string' ? state.blockId : null;
+}
+
+function sectionKeysOf(json: SerializedEditorState): string[] {
+  return json.root.children
+    .filter((child) => child.type === 'section')
+    .map((child) => (child as {sectionKey?: unknown}).sectionKey)
+    .filter((key): key is string => typeof key === 'string');
+}
+
+function sameSectionKeys(left: string[], right: string[]): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+  const rightSet = new Set(right);
+  return left.every((key) => rightSet.has(key));
+}
+
+/**
+ * Apply a validated history snapshot. A restore is a structural change, not a
+ * block edit, so it must not bypass the two policies the block routes enforce:
+ * section membership stays intact, and a locked block cannot change without an
+ * audited unlock.
+ */
 export async function restoreDocumentFromJSON(
   hocuspocus: Hocuspocus,
   documentId: string,
   json: SerializedEditorState,
   actor: Actor = getDevUser(),
 ): Promise<Uint8Array> {
-  return withDocumentLock(documentId, () =>
-    withLiveDocument(
+  return withDocumentLock(documentId, async () => {
+    const guard = await loadRestoreGuard(documentId);
+    return withLiveDocument(
       hocuspocus,
       documentId,
       async ({document, editor, transact}) => {
         await transact(() => {
           editor.update(
             () => {
+              // The live tree is authoritative for current membership.
+              const currentSectionKeys = $getRoot()
+                .getChildren()
+                .filter((child) => $isSectionNode(child))
+                .map((child) => child.getSectionKey());
+              const targetSectionKeys = sectionKeysOf(json);
+              if (
+                (currentSectionKeys.length > 0 ||
+                  targetSectionKeys.length > 0) &&
+                !sameSectionKeys(currentSectionKeys, targetSectionKeys)
+              ) {
+                throw new HttpError(
+                  409,
+                  'This version has a different section structure. Restoring it would replace the live sections.',
+                  'SectionStructureMismatch',
+                );
+              }
+
+              const lookup = (assetId: string): string => assetId;
+              const currentDigestByBlockId = new Map<string, string>();
+              for (const {sectionKey, node} of $walkDocumentBlocks()) {
+                const blockId = $getBlockId(node);
+                if (!blockId) {
+                  continue;
+                }
+                const projection = $projectBlock(node, lookup);
+                if (projection !== null) {
+                  currentDigestByBlockId.set(
+                    blockId,
+                    blockDigest(
+                      projection,
+                      guard.digestVersion === 2 ? sectionKey : null,
+                    ),
+                  );
+                }
+              }
+
+              const targetDigestByBlockId = new Map<string, string>();
+              const targetNodes: LexicalNode[] = [];
+              for (const child of json.root.children) {
+                const node = $parseSerializedNode(child);
+                targetNodes.push(node);
+                if ($isSectionNode(node)) {
+                  const sectionKey = node.getSectionKey();
+                  for (const blockNode of node.getChildren()) {
+                    const blockId =
+                      $getBlockId(blockNode) ?? serializedBlockId(blockNode);
+                    if (!blockId) {
+                      continue;
+                    }
+                    const projection = $projectBlock(blockNode, lookup);
+                    if (projection !== null) {
+                      targetDigestByBlockId.set(
+                        blockId,
+                        blockDigest(
+                          projection,
+                          guard.digestVersion === 2 ? sectionKey : null,
+                        ),
+                      );
+                    }
+                  }
+                } else {
+                  const blockId =
+                    $getBlockId(node) ?? serializedBlockId(child);
+                  if (!blockId) {
+                    continue;
+                  }
+                  const projection = $projectBlock(node, lookup);
+                  if (projection !== null) {
+                    targetDigestByBlockId.set(
+                      blockId,
+                      blockDigest(projection, null),
+                    );
+                  }
+                }
+              }
+
+              const changedLocked = guard.lockedBlockIds.filter(
+                (blockId) =>
+                  currentDigestByBlockId.get(blockId) !==
+                  targetDigestByBlockId.get(blockId),
+              );
+              if (changedLocked.length > 0) {
+                throw new HttpError(
+                  409,
+                  `Restoring this version would change locked block${
+                    changedLocked.length === 1 ? '' : 's'
+                  }: ${changedLocked.join(', ')}. Unlock them first; the unlock is audited.`,
+                  'LockedBlockRestore',
+                  {blockIds: changedLocked},
+                );
+              }
+
               const root = $getRoot();
               root.clear();
-              for (const child of json.root.children) {
-                root.append($parseSerializedNode(child));
+              for (const node of targetNodes) {
+                root.append(node);
               }
               if (root.getChildrenSize() === 0) {
                 root.append($createParagraphNode());
@@ -381,8 +527,8 @@ export async function restoreDocumentFromJSON(
       },
       actor,
       true,
-    ),
-  );
+    );
+  });
 }
 
 // Exported for unit tests and for a future import/seed pipeline.
