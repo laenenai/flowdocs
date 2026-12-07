@@ -15,6 +15,7 @@ import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 import type {Actor} from '../auth-types.js';
 import {pool} from '../db.js';
 import {createTree, insertNode} from './tree-db.js';
+import {deleteTreeFixtures} from './test-fixtures.js';
 import {MemoryTreeEventBus} from './event-bus.js';
 import {moveNode} from './move.js';
 
@@ -266,9 +267,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree move', () => {
 
       await bus.stop();
     } finally {
-      await pool.query('DELETE FROM documents WHERE id = ANY($1::text[])', [
-        documentIds,
-      ]);
+      await deleteTreeFixtures(documentIds);
     }
   });
 
@@ -375,9 +374,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree move', () => {
 
       await bus.stop();
     } finally {
-      await pool.query('DELETE FROM documents WHERE id = ANY($1::text[])', [
-        documentIds,
-      ]);
+      await deleteTreeFixtures(documentIds);
     }
   });
 });
