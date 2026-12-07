@@ -249,28 +249,28 @@ Vitest, React 19, existing dev auth.
 - Modify: `docker-compose.multi.yml` only if the tree migration is not already
   applied by the harness.
 
-- [ ] Start the existing three-instance stack (or two instances) with dev auth.
-- [ ] Create two trees on instance 1; each has:
+- [x] Start the existing three-instance stack (or two instances) with dev auth.
+- [x] Create two trees on instance 1; each has:
   - a visible root;
   - a visible child;
   - a hidden child with a hidden grandchild.
-- [ ] Connect **one** SSE reader to instance 2 with
+- [x] Connect **one** SSE reader to instance 2 with
   `?documents=tree-a,tree-b` for a limited token.
-- [ ] Move a visible child in tree A on instance 1; assert the same stream
+- [x] Move a visible child in tree A on instance 1; assert the same stream
   receives a `tree.node.moved` event whose payload carries `documentId: tree-a`
   and whose SSE `id` is an `event_seq`.
-- [ ] Move a visible child in tree B on instance 1; assert the same stream
+- [x] Move a visible child in tree B on instance 1; assert the same stream
   receives the tree-B event. This proves one connection per tab multiplexes
   documents.
-- [ ] Move the hidden child in tree A; assert the stream receives only
+- [x] Move the hidden child in tree A; assert the stream receives only
   `tree.changed` and no hidden ID/title/position.
-- [ ] Disconnect/reconnect the SSE reader with `Last-Event-ID`; assert replay
+- [x] Disconnect/reconnect the SSE reader with `Last-Event-ID`; assert replay
   from the event table for both documents.
-- [ ] Stop instance 1 mid-stream (or drop its LISTEN connection); assert the
+- [x] Stop instance 1 mid-stream (or drop its LISTEN connection); assert the
   reader reconnects to instance 2/3 and the catch-up repairs the gap.
-- [ ] Assert the filtered snapshot from instance 2 has contiguous positions
+- [x] Assert the filtered snapshot from instance 2 has contiguous positions
   and no hidden fields.
-- [ ] Commit.
+- [x] Commit.
 
 ### Task 6: Shared-socket and filtered-tree client spike
 
