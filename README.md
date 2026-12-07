@@ -7,8 +7,10 @@ FlowDoc now includes signed bucket/prefix access with per-document roles,
 schema-2 templates with sections and named section roles, a requirements and
 review workflow with audited soft-locked blocks, OpenBao-backed encryption at
 rest, encrypted image assets, host-rendered anchors, image annotations,
-read-only translation, versioned SQL migrations, and S3-style document
-addresses. The decisions behind the platform are recorded
+read-only translation, versioned SQL migrations, S3-style document addresses,
+and single-region multi-instance deployment (any instance hosts any room;
+Redis fans out, Postgres owns locking, readiness/drain/fencing gate ingress).
+The decisions behind the platform are recorded
 as [ADRs](docs/adr/README.md); the original MVP narrative remains in
 [`docs/DECISION_LOG.md`](docs/DECISION_LOG.md).
 
@@ -56,6 +58,11 @@ Swagger at `/docs` · discovery at `/api` · generated
 [template research](docs/research/2026-12-01-flowdoc-template-samples.yaml) ·
 [embedding guide (HTML)](docs/embedding-guide.html).
 
+The single-page guide is generated from the Markdown in `docs/`:
+`npm run docs:html` rebuilds `docs/guide.html`, and `npm run docs:html:check`
+verifies it is current in CI. The MCP manifest/docs are generated with
+`npm run docs:mcp` (checked by `npm run docs:mcp:check`).
+
 ## What is in the box
 
 | Package | Purpose |
@@ -93,7 +100,10 @@ Core choices:
 - Side-by-side translation with cached block projections, Arabic RTL, and a
   host-injected `TranslationAdapter`
 - Append-only history with actor attribution, Markdown preview, and restore
-- Hocuspocus `4.9.0` + Yjs 13 for the real-time transport
+- Hocuspocus `4.9.0` + Yjs `13.6` for the real-time transport
+- Single-region multi-instance: any instance hosts any room, Redis pub/sub
+  fans out, Postgres advisory locks authorize writes, and `/api/ready` +
+  `/ws/ready` gate new rooms while an instance is fenced or draining
 - `@lexical/mdast` CommonMark + GFM for document/block import and export
 - Buckets and keys: S3-style `bucket/key` addresses, prefix listing, and
   path-scoped JWTs enforced in REST and Hocuspocus
@@ -164,8 +174,34 @@ npm run smoke:history # actor attribution, preview, restore, append-only log
 npm run smoke:crypto  # ciphertext at rest + authenticated reads
 npm run smoke:flowdoc # two profiles, round-trip restore, tamper rejection
 npm run smoke:mcp     # all 28 MCP tools over stdio
+npm run smoke:translation # translation adapter round-trip
 npm run e2e           # Playwright + real OpenBao + real SeaweedFS S3
+
+npm run docs:html        # rebuild docs/guide.html from docs/
+npm run docs:html:check  # verify the single-page guide is current
+npm run docs:mcp         # regenerate the MCP manifest/docs
+npm run docs:mcp:check   # verify the MCP docs are current
+npm run mcp              # start the stdio MCP server
+
+npm run templates:validate -- <manifest>
+npm run templates:publish -- <manifest> --scope bucket --bucket <name>
+npm run migrate:encryption # backfill document encryption
+npm run db:migrate:ci      # migration check against a disposable DB
+
+npm run test:multi         # 3-instance Compose e2e (cross-instance sync)
+npm run test:chaos -- <mode> # kill-instance, drain, redis-blackhole,
+                             # partition, redis-failover, postgres-failover
+npm run test:load          # 500-client load/soak (LOAD_* env)
+npm run test:ingress       # ingress rate-limit harness
+npm run restore:s3         # S3 restore drill
+npm run pack:react         # dry-run the React package tarball
 ```
+
+`test:multi`, `test:chaos`, and `test:load` manage their own Compose stacks.
+The load harness accepts `LOAD_CLIENTS`, `LOAD_RAMP_SECONDS`,
+`LOAD_STEADY_SECONDS`, `LOAD_SKIP_INSTANCES` (N-1), and `LOAD_BASE_URLS`
+(staging); see the
+[multi-instance operations runbook](docs/runbooks/multi-instance-operations.md).
 
 `npm run e2e` is self-contained. It starts an isolated Docker Compose project
 (`lexical-e2e`) with Postgres on `5435`, OpenBao on `8201`, and SeaweedFS S3 on
@@ -587,7 +623,11 @@ discovery document. The short version:
   covering both source and destination; crossing buckets additionally
   requires `AUTH_SERVICE_TOKEN`, which also administers buckets but is never
   a document-content or Hocuspocus credential.
-- `GET /api/health`
+- Health and readiness: `GET /api/health` (liveness), `GET /api/ready`
+  (Postgres, migrations, Redis heartbeat, and drain state), and the
+  Hocuspocus `GET /ws/ready` probe. A fenced or draining instance reports
+  not-ready and refuses new rooms; existing collaboration sockets are closed
+  with `1013` when Postgres or the Redis transport is lost.
 
 ### Backups and templates
 
@@ -638,6 +678,14 @@ stale schema. Current tables:
 - `flowdoc_imports` / `flowdoc_transfers` — import and cross-bucket move jobs
 - `flowdoc_concurrency_leases` — per-document single-writer leases
 
+The multi-instance migration adds `documents.state_vector`,
+`state_revision`, and `history_seq`, plus `document_versions.version_seq`,
+`state_sha256`, and `instance_id`. Versions are ordered by
+`(document_id, version_seq)`, and `(document_id, state_sha256)` is unique so
+a coalesced remote state is recorded at most once. Every snapshot, history,
+and agent write serializes on a Postgres advisory lock; Redis only carries
+fan-out and never authorizes a write.
+
 A plain document is seeded server-side with one empty paragraph. A document
 created from a template is seeded from its pinned manifest instead: sections,
 blocks, initial text, and table rows. Hocuspocus stores the encoded Yjs state
@@ -658,13 +706,21 @@ This starts Postgres and the server. The web app still runs with
 `migrations/`; run `docker compose exec server node packages/server/dist/migrate-cli.js up`
 before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 
+Multi-instance and high-availability stacks live in
+[`docker-compose.multi.yml`](docker-compose.multi.yml) (three API instances,
+Redis, Postgres, and HAProxy) and [`docker-compose.ha.yml`](docker-compose.ha.yml)
+(Patroni/etcd plus Redis Sentinel). `bash deploy/validate.sh` renders and
+lints the VM/Nomad artifacts. See the
+[multi-instance operations](docs/runbooks/multi-instance-operations.md) and
+[disaster recovery](docs/runbooks/disaster-recovery.md) runbooks.
+
 ## Verification performed
 
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
-- `npm test` — 1278 server tests with a disposable `TEST_DATABASE_URL`
-  (1205 pass / 63 skip without one), 192 React, 104 web, and 37 MCP tests, with
-  no skipped suites once Postgres is available
+- `npm test` — 1,519 server tests (1,445 pass / 74 skipped without a live
+  `TEST_DATABASE_URL`), 192 React, 37 MCP, and 104 web tests; the skipped
+  server suites run when a disposable Postgres is available
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
 - `npm run smoke:flowdoc` — real PNG + host-anchor setup, archive/content
   exports, new-id archive and comment-free content imports, byte-identical image
@@ -689,6 +745,25 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
 - History API smoke test — Alice creates, Bob edits, the version list attributes
   the change to Bob, preview returns Markdown, and restore appends a new version
   and reverts the document
+- `npm run test:multi` — three-instance Compose e2e: cross-instance sync and
+  awareness fan-out, reconnect + persistence, peer sync, lifecycle eviction,
+  and history coalescing/ordering; all checks passed
+- `npm run test:load` — 500/500 clients, 0 connection errors, 57,340 edits,
+  propagation p95 4 ms / p99 6 ms (cross-instance p95 4 ms), API p95 13 ms /
+  p99 19 ms, memory growth max 20 MiB
+- `npm run test:chaos -- partition` — 12/12; the healed minority serves the
+  complete majority state (markers 1–4) with no dual-primary divergence
+- `npm run test:chaos -- postgres-failover` — 3/3 with Patroni
+  `synchronous_mode: true`: synchronous standby, writes fail closed, `1013`
+  fence, promotion, RPO 0 by primary key, and distinct history state
+  fingerprints
+- `bash deploy/validate.sh` — the production image, Nomad jobs, and Compose
+  artifacts render and validate
+- The 2-hour local soak completed with 500/500 clients but did **not** pass
+  the SLO gate: a host-wide `1013` fence event closed 484 sockets (all
+  clients reconnected). The Linux staging rerun is tracked in Open TODOs;
+  cross-DC remains a staging proof. Full evidence:
+  [`docs/superpowers/reviews/2026-12-06-multi-instance-proof.md`](docs/superpowers/reviews/2026-12-06-multi-instance-proof.md).
 
 ## Current limitations
 
@@ -703,15 +778,17 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
   the fallback model). Remaining limits: the first cutover was stop-the-world
   (mixed v1/v2 windows are refused), multi-region active-active is out of
   scope, and the initial three-VM phase is capacity-degraded for a full DC
-  failure until each DC is sized for the whole load.
+  failure until each DC is sized for the whole load. The 2-hour soak and the
+  cross-DC proof remain staging gates (see Open TODOs).
 - Comments are not live-synced through Yjs; the panel refreshes on mount, after
   mutations, and on an optional poll interval. Thread bodies live in the
   injected adapter/store.
 - History stores a full Yjs snapshot per coalesced version. It is simple and
   restorable, but needs retention/compaction before very long-lived documents.
 - The gutter reorders blocks within their section and across sections the
-  caller may write; it does not reorder sections themselves. The table action
-  bar supports add/delete row and column, not sorting, merging, or column drag.
+  caller may write; it does not reorder sections themselves. Table editing
+  supports add/delete, merge/unmerge, freeze, fill/alignment, and column
+  resizing, but not sorting or dragging columns to reorder them.
 - The inline comment composer is anchored at selection time; it does not follow
   the text if the page scrolls while it is open.
 - RTL support covers text direction and logical text alignment. The gutter and
