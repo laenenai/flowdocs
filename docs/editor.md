@@ -40,6 +40,22 @@ If your bundler needs an explicit entry, import `flowdoc/styles.css`.
 | `sections` | `SectionPolicyMap` | no | — | Editor-facing section policy from the requirements projection. Omit for flat schema-1 documents. |
 | `blocks` | `BlockPolicyMap` | no | — | Editor-facing block lock/instruction state. Only meaningful with `sections`. |
 
+### Token lifetime
+
+`accessToken` is verified when the collaboration connection is established. It
+is not re-checked on a timer, so an open editor keeps the role and section
+grants it connected with until the socket closes. REST calls made by the host
+are verified separately and start returning `401` when the JWT expires.
+
+The editor does not refresh tokens. Mint a new token before expiry, pass it as
+a new `accessToken`, and update the bearer token used by any REST adapter. A
+changed value creates a new provider and Y.Doc and reconnects; it is not an
+in-place token swap. A reconnect reuses the token it was given, so a reconnect
+after expiry fails until the host supplies a fresh one.
+
+Seamless in-place refresh through Hocuspocus token sync is not implemented. See
+[Security — Token lifetime and refresh](SECURITY.md#token-lifetime-and-refresh).
+
 ### Optional integrations
 
 | Prop | Type | Default when omitted | What it enables |

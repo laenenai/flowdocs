@@ -91,6 +91,36 @@ option. `viewer` and `commenter` connections set `connection.readOnly = true`;
 Hocuspocus drops document writes from those sockets. Moving a document closes
 all live connections so clients re-authenticate against the new address.
 
+### Token lifetime and refresh
+
+The access token is verified when a collaboration connection is established.
+Hocuspocus does not re-verify an established socket on a timer, so an open
+connection keeps the claims it authenticated with until it closes. Three
+consequences follow:
+
+- A live collaboration session can outlast the JWT's `exp`; the socket stays
+  authorized while it remains connected.
+- Role, scope, and `templateRoles` changes take effect only on a new
+  connection. Revoking access is not an immediate mid-session action; close the
+  connection to force re-authentication (moving a document does this
+  automatically).
+- REST calls are verified per request, so after `exp` they return `401` even
+  while the collaboration socket still works.
+
+There is no built-in token-refresh timer. When a connection closes after
+`exp`, the provider reconnects with the token it was given; if that token has
+expired, the server rejects it and the client reports an authentication
+failure. The host must mint a fresh token before expiry and pass it as a new
+`accessToken`. The editor treats a changed token as a new session: it destroys
+and recreates the provider and local Y.Doc, reconnects, and resyncs content
+from the server. Update the host's REST bearer token at the same time.
+
+Hocuspocus 4.9 supports server-initiated token sync
+(`connection.requestToken()`), which could refresh a connection in place
+without recreating the provider. FlowDoc does not call it and resolves
+`accessToken` to a static string, so seamless mid-session refresh is not
+implemented at this revision.
+
 Schema changes are versioned SQL migrations. `AUTO_MIGRATE` defaults true outside
 production; production deploys run `npm run db:migrate` first. Migration
 checksums, an advisory lock, and a startup pending-schema check prevent an

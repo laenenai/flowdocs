@@ -815,6 +815,11 @@ lints the VM/Nomad artifacts. See the
   edits, but editing the target language requires the Phase 3 conflict policy.
 - Self-asserted identity exists only in `AUTH_MODE=dev`; JWT mode takes the
   actor and role from verified claims.
+- Access tokens are verified when a collaboration connection is established,
+  not continuously. A live socket can outlast the JWT, while REST calls start
+  returning `401` at `exp`; reconnecting after expiry fails until the host
+  supplies a fresh `accessToken`. Seamless mid-session token refresh is not
+  implemented.
 - Block locks are audited soft controls, not a confidentiality boundary. Yjs
   is client-authoritative and every reader receives the whole document; the
   server enforces lock state on content routes, and unlocks are append-only

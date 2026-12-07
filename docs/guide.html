@@ -2863,6 +2863,18 @@ If your bundler needs an explicit entry, import <code>flowdoc/styles.css</code>.
 <td>Editor-facing block lock/instruction state. Only meaningful with <code>sections</code>.</td>
 </tr>
 </tbody></table></div>
+<h3 id="editor-token-lifetime">Token lifetime<a class="anchor" href="#editor-token-lifetime" aria-label="Link to this section">#</a></h3>
+<p><code>accessToken</code> is verified when the collaboration connection is established. It
+is not re-checked on a timer, so an open editor keeps the role and section
+grants it connected with until the socket closes. REST calls made by the host
+are verified separately and start returning <code>401</code> when the JWT expires.</p>
+<p>The editor does not refresh tokens. Mint a new token before expiry, pass it as
+a new <code>accessToken</code>, and update the bearer token used by any REST adapter. A
+changed value creates a new provider and Y.Doc and reconnects; it is not an
+in-place token swap. A reconnect reuses the token it was given, so a reconnect
+after expiry fails until the host supplies a fresh one.</p>
+<p>Seamless in-place refresh through Hocuspocus token sync is not implemented. See
+<a href="#security-token-lifetime-and-refresh">Security — Token lifetime and refresh</a>.</p>
 <h3 id="editor-optional-integrations">Optional integrations<a class="anchor" href="#editor-optional-integrations" aria-label="Link to this section">#</a></h3>
 <div class="table-wrap"><table>
 <thead>
@@ -3471,6 +3483,11 @@ A token for one document cannot open another.</p>
 <p>Base roles: <code>viewer</code>, <code>commenter</code>, <code>editor</code>, <code>reviewer</code>, <code>owner</code>. Template
 <code>acl</code> roles are carried in <code>templateRoles</code> and can only add section grants. See
 <a href="#concepts-roles-and-capabilities">Concepts — Roles and capabilities</a>.</p>
+<p>Tokens are verified per REST request and once per Hocuspocus connection. An
+open WebSocket is not re-verified when the JWT expires, so a host running long
+sessions must refresh the token before expiry and replace the editor&#39;s
+<code>accessToken</code>. See
+<a href="#security-token-lifetime-and-refresh">Security — Token lifetime and refresh</a>.</p>
 <p>JWT configuration:</p>
 <div class="code-block"><pre><code class="language-dotenv">AUTH_MODE=jwt
 AUTH_ISSUER=https://app.example.com
@@ -3490,8 +3507,8 @@ or Hocuspocus.</p>
 <div class="code-block"><pre><code class="language-dotenv">AUTH_MODE=dev
 </code></pre></div>
 <p><code>POST /api/dev/token</code> signs a real short-lived Ed25519 JWT with an in-memory
-keypair. The keypair is never persisted; restarting the server invalidates all
-dev tokens.</p>
+keypair. Tokens expire after one hour. The keypair is never persisted;
+restarting the server invalidates all dev tokens.</p>
 <p>Request either a document token or a bucket/prefix token — never both:</p>
 <div class="code-block"><pre><code class="language-json">{&quot;documentId&quot;: &quot;2e9fd023-7bee-4270-a2b2-18d630b7b041&quot;, &quot;role&quot;: &quot;editor&quot;, &quot;name&quot;: &quot;Ada&quot;}
 </code></pre></div>
@@ -6420,6 +6437,33 @@ also accept it and use <code>default</code> unless <code>?bucket=</code> is supp
 option. <code>viewer</code> and <code>commenter</code> connections set <code>connection.readOnly = true</code>;
 Hocuspocus drops document writes from those sockets. Moving a document closes
 all live connections so clients re-authenticate against the new address.</p>
+<h3 id="security-token-lifetime-and-refresh">Token lifetime and refresh<a class="anchor" href="#security-token-lifetime-and-refresh" aria-label="Link to this section">#</a></h3>
+<p>The access token is verified when a collaboration connection is established.
+Hocuspocus does not re-verify an established socket on a timer, so an open
+connection keeps the claims it authenticated with until it closes. Three
+consequences follow:</p>
+<ul>
+<li>A live collaboration session can outlast the JWT&#39;s <code>exp</code>; the socket stays
+authorized while it remains connected.</li>
+<li>Role, scope, and <code>templateRoles</code> changes take effect only on a new
+connection. Revoking access is not an immediate mid-session action; close the
+connection to force re-authentication (moving a document does this
+automatically).</li>
+<li>REST calls are verified per request, so after <code>exp</code> they return <code>401</code> even
+while the collaboration socket still works.</li>
+</ul>
+<p>There is no built-in token-refresh timer. When a connection closes after
+<code>exp</code>, the provider reconnects with the token it was given; if that token has
+expired, the server rejects it and the client reports an authentication
+failure. The host must mint a fresh token before expiry and pass it as a new
+<code>accessToken</code>. The editor treats a changed token as a new session: it destroys
+and recreates the provider and local Y.Doc, reconnects, and resyncs content
+from the server. Update the host&#39;s REST bearer token at the same time.</p>
+<p>Hocuspocus 4.9 supports server-initiated token sync
+(<code>connection.requestToken()</code>), which could refresh a connection in place
+without recreating the provider. FlowDoc does not call it and resolves
+<code>accessToken</code> to a static string, so seamless mid-session refresh is not
+implemented at this revision.</p>
 <p>Schema changes are versioned SQL migrations. <code>AUTO_MIGRATE</code> defaults true outside
 production; production deploys run <code>npm run db:migrate</code> first. Migration
 checksums, an advisory lock, and a startup pending-schema check prevent an
