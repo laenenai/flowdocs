@@ -23,6 +23,8 @@
     "db:migrate:down": "tsx packages/server/src/migrate-cli.ts down",
     "db:migrate:ci": "node scripts/migrate-ci.mjs",
     "mcp": "npm run start -w @lexical-collab/mcp",
+    "docs:html": "node scripts/build-docs-html.mjs",
+    "docs:html:check": "node scripts/build-docs-html.mjs --check",
     "docs:mcp": "tsx scripts/generate-mcp-docs.ts",
     "docs:mcp:check": "tsx scripts/generate-mcp-docs.ts --check",
     "smoke:collab": "tsx scripts/collab-smoke.ts",
@@ -48,6 +50,7 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "concurrently": "^10.1.0",
+    "marked": "^18.4.0",
     "playwright": "^1.65.2",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3",

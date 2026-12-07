@@ -37,7 +37,7 @@ export function DocumentScreen({documentId, token}: Props) {
     <CollaborativeEditor
       documentId={documentId}
       collabUrl="wss://collab.example.com"
-      token={token}
+      accessToken={token}
       user={{name: 'Alice', color: '#2563eb'}}
       placeholder="Start writing…"
       onStatusChange={(status) => console.log(status)}
@@ -82,7 +82,7 @@ const comments = {
   pollIntervalMs: 15000,
 };
 
-<CollaborativeEditor documentId={documentId} collabUrl={collabUrl} token={token}
+<CollaborativeEditor documentId={documentId} collabUrl={collabUrl} accessToken={token}
   user={{name: 'Alice', color: '#2563eb'}} comments={comments} />;
 ```
 
