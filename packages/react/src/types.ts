@@ -1,6 +1,10 @@
 import type {CommentsConfig} from './comments/types';
 import type {AssetsConfig} from './assets/types';
 import type {HostAnchorConfig} from './anchors/types';
+import type {
+  BlockPolicyMap,
+  SectionPolicyMap,
+} from './sections/policy';
 
 /**
  * A person editing the document. `color` is used for their presence chip and
@@ -74,4 +78,17 @@ export type CollaborativeEditorProps = {
    * reorder, and open-comment counts. Defaults to `true`.
    */
   showBlockGutter?: boolean;
+  /**
+   * Section policy from the requirements projection. When present, the editor
+   * refuses edits that touch a section without `write`, renders section chrome
+   * (progress, lock/read-only summaries), and makes the gutter section-aware.
+   * Omit for flat schema-1 documents, where the base `readOnly` flag applies.
+   */
+  sections?: SectionPolicyMap;
+  /**
+   * Live block lock and instruction state from the requirements projection.
+   * Only meaningful with `sections`; it lets the editor refuse edits inside a
+   * locked block and show block instructions in the gutter.
+   */
+  blocks?: BlockPolicyMap;
 };

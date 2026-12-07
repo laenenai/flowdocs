@@ -34,15 +34,18 @@ import {
   createHttpTranslationAdapter,
   SideBySideTranslation,
   type AssetsConfig,
+  type BlockPolicyMap,
   type EditorStatus,
   type HostAnchorConfig,
   type HostAnchorPayload,
+  type SectionPolicyMap,
 } from 'flowdoc';
 import {AnchorPicker} from '../AnchorPicker';
 import {RequirementsPanel} from '../components/RequirementsPanel';
 import {ANCHOR_TYPE_IDS} from '../demoAnchors';
 import {DemoAnchor} from '../DemoAnchor';
 import {flowdocExportDeniedMessage} from '../flowdoc';
+import {localizedText} from '../templates';
 
 const DEFAULT_COLLAB_URL = 'ws://localhost:1234';
 const collabUrl = import.meta.env.VITE_COLLAB_URL?.trim() || DEFAULT_COLLAB_URL;
@@ -135,6 +138,47 @@ export function DocumentPage() {
   const requirements = useRequirements(activeDocumentId, {
     enabled: loadState === 'ready',
   });
+
+  // The editor and the checklist share one projection; the editor only needs
+  // the policy slice it enforces, mapped to the shape its public props expose.
+  const sectionPolicies = useMemo<SectionPolicyMap | undefined>(() => {
+    const sections = requirements.projection?.sections;
+    if (sections === undefined || sections.length === 0) {
+      return undefined;
+    }
+    return Object.fromEntries(
+      sections.map((section) => [
+        section.key,
+        {
+          capabilities: section.capabilities,
+          canUnlock: section.canUnlock,
+          instructions: localizedText(section.instructions) || null,
+          key: section.key,
+          label: localizedText(section.label) || section.key,
+          requiredMet: section.requiredMet,
+          requiredTotal: section.requiredTotal,
+        },
+      ]),
+    );
+  }, [requirements.projection]);
+
+  const blockPolicies = useMemo<BlockPolicyMap | undefined>(() => {
+    const blocks = requirements.projection?.blocks;
+    if (blocks === undefined || blocks.length === 0) {
+      return undefined;
+    }
+    return Object.fromEntries(
+      blocks.map((block) => [
+        block.blockId,
+        {
+          blockId: block.blockId,
+          instructions: localizedText(block.instructions) || null,
+          label: localizedText(block.label) || 'Untitled block',
+          locked: block.locked,
+        },
+      ]),
+    );
+  }, [requirements.projection]);
 
   /**
    * The picker is page-owned. A create call parks its resolver here while the
@@ -892,7 +936,9 @@ export function DocumentPage() {
                   accessToken={accessToken ?? undefined}
                   assets={assets}
                   anchors={anchors}
+                  blocks={blockPolicies}
                   comments={comments}
+                  sections={sectionPolicies}
                   user={user}
                   placeholder="Start writing…"
                   className="collab-editor"
@@ -910,7 +956,9 @@ export function DocumentPage() {
                   accessToken={accessToken ?? undefined}
                   assets={assets}
                   anchors={anchors}
+                  blocks={blockPolicies}
                   comments={comments}
+                  sections={sectionPolicies}
                   user={user}
                   placeholder="Start writing…"
                   className="collab-editor"

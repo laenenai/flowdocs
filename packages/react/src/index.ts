@@ -33,6 +33,22 @@ export {$walkDocumentBlocks} from './sections/walk';
 export type {DocumentBlock} from './sections/walk';
 export {InfoPopover} from './sections/InfoPopover';
 export type {InfoPopoverProps} from './sections/InfoPopover';
+export {
+  canEditSection,
+  canMutateRange,
+  isBlockLocked,
+  sectionForNode,
+} from './sections/policy';
+export type {
+  BlockPolicy,
+  BlockPolicyMap,
+  MutationRange,
+  SectionCapabilities,
+  SectionPolicy,
+  SectionPolicyMap,
+} from './sections/policy';
+export {SectionPolicyPlugin} from './sections/SectionPolicyPlugin';
+export type {SectionPolicyPluginProps} from './sections/SectionPolicyPlugin';
 export {ImageLightbox} from './assets/ImageLightbox';
 export type {
   ImageLightboxAsset,

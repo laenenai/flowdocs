@@ -28,6 +28,7 @@ import {HostAnchorProvider} from './anchors/HostAnchorContext';
 import {HostAnchorPlugin} from './anchors/HostAnchorPlugin';
 import {collaborativeEditorExtension} from './extensions';
 import {PresenceBar} from './PresenceBar';
+import {SectionPolicyPlugin} from './sections/SectionPolicyPlugin';
 import {TableActionBar} from './TableActionBar';
 import {Toolbar} from './Toolbar';
 import {CommentsPanel} from './comments/CommentsPanel';
@@ -83,6 +84,7 @@ type EditorWorkspaceProps = Pick<
   CollaborativeEditorProps,
   | 'anchors'
   | 'assets'
+  | 'blocks'
   | 'collabUrl'
   | 'comments'
   | 'documentId'
@@ -91,6 +93,7 @@ type EditorWorkspaceProps = Pick<
   | 'onStatusChange'
   | 'placeholder'
   | 'readOnly'
+  | 'sections'
   | 'showBlockGutter'
   | 'user'
 > & {
@@ -156,6 +159,7 @@ function captureSelectionAnchor(
 function EditorWorkspace({
   anchors,
   assets,
+  blocks,
   collabUrl,
   comments,
   documentId,
@@ -165,6 +169,7 @@ function EditorWorkspace({
   onStatusChange,
   placeholder = 'Start writing…',
   readOnly = false,
+  sections,
   session,
   showBlockGutter = true,
   user,
@@ -476,6 +481,9 @@ function EditorWorkspace({
 
         <ImageUploadPlugin assets={assets} />
         <HostAnchorPlugin config={anchors} readOnly={readOnly} />
+        {sections !== undefined ? (
+          <SectionPolicyPlugin blocks={blocks} sections={sections} />
+        ) : null}
 
         {pendingComment === null ? (
           <FloatingToolbar
@@ -522,8 +530,10 @@ function EditorWorkspace({
 
             {showBlockGutter ? (
               <BlockGutter
+                blocks={blocks}
                 onHoverThread={setActiveCommentId}
                 onOpenThread={comments ? openCommentThread : undefined}
+                sections={sections}
                 threads={commentState.threads}
               />
             ) : null}
@@ -582,6 +592,7 @@ function CollaborativeEditorInstance(
     accessToken,
     anchors,
     assets,
+    blocks,
     collabUrl,
     comments,
     documentId,
@@ -590,6 +601,7 @@ function CollaborativeEditorInstance(
     onStatusChange,
     placeholder,
     readOnly,
+    sections,
     showBlockGutter,
     user,
   } = props;
@@ -638,6 +650,7 @@ function CollaborativeEditorInstance(
               <EditorWorkspace
                 anchors={anchors}
                 assets={assets}
+                blocks={blocks}
                 collabUrl={collabUrl}
                 comments={comments}
                 documentId={documentId}
@@ -647,6 +660,7 @@ function CollaborativeEditorInstance(
                 onStatusChange={onStatusChange}
                 placeholder={placeholder}
                 readOnly={readOnly}
+                sections={sections}
                 session={session}
                 showBlockGutter={showBlockGutter}
                 user={user}
