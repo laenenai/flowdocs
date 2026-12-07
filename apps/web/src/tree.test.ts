@@ -1,0 +1,67 @@
+// @vitest-environment node
+import {describe, expect, it} from 'vitest';
+import type {DocumentTreeNode, TreeDiff} from './api.js';
+import {outlineRows, versionMarks} from './tree.js';
+
+function node(
+  id: string,
+  parentId: string | null,
+  position: number,
+): DocumentTreeNode {
+  return {
+    id,
+    parentId,
+    position,
+    kind: 'section',
+    label: id,
+    contentDocumentId: `content-${id}`,
+  };
+}
+
+describe('outlineRows', () => {
+  it('returns a pre-order outline with sorted siblings and preserved depth', () => {
+    const nodes = [
+      node('root-last', null, 2),
+      node('child-last', 'root-first', 2),
+      node('grandchild', 'child-first', 0),
+      node('root-first', null, 0),
+      node('child-first', 'root-first', 1),
+    ];
+
+    const rows = outlineRows(nodes);
+
+    expect(rows.map(({node: item}) => item.id)).toEqual([
+      'root-first',
+      'child-first',
+      'grandchild',
+      'child-last',
+      'root-last',
+    ]);
+    expect(rows.map(({depth}) => depth)).toEqual([0, 1, 2, 1, 0]);
+    expect(nodes.map(({id}) => id)).toEqual([
+      'root-last',
+      'child-last',
+      'grandchild',
+      'root-first',
+      'child-first',
+    ]);
+  });
+});
+
+describe('versionMarks', () => {
+  it('turns each diff id list into a set', () => {
+    const diff: TreeDiff = {
+      added: ['added-a', 'added-b'],
+      moved: ['moved'],
+      renamed: ['renamed'],
+      removed: ['removed-a', 'removed-b'],
+    };
+
+    expect(versionMarks(diff)).toEqual({
+      added: new Set(['added-a', 'added-b']),
+      moved: new Set(['moved']),
+      renamed: new Set(['renamed']),
+      removed: new Set(['removed-a', 'removed-b']),
+    });
+  });
+});

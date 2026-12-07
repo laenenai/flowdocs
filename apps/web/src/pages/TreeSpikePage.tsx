@@ -14,36 +14,13 @@ import {
   type DocumentTreeNode,
   type DocumentTreeSnapshot,
 } from '../api';
+import {outlineRows} from '../tree';
 
 const DEFAULT_COLLAB_URL = 'ws://localhost:1234';
 const collabUrl =
   import.meta.env.VITE_COLLAB_URL?.trim() || DEFAULT_COLLAB_URL;
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'error';
-
-type OutlineRow = {node: DocumentTreeNode; depth: number};
-
-function outlineRows(nodes: DocumentTreeNode[]): OutlineRow[] {
-  const byParent = new Map<string | null, DocumentTreeNode[]>();
-  for (const node of nodes) {
-    const siblings = byParent.get(node.parentId) ?? [];
-    siblings.push(node);
-    byParent.set(node.parentId, siblings);
-  }
-  for (const siblings of byParent.values()) {
-    siblings.sort((left, right) => left.position - right.position);
-  }
-
-  const rows: OutlineRow[] = [];
-  const visit = (parentId: string | null, depth: number): void => {
-    for (const node of byParent.get(parentId) ?? []) {
-      rows.push({node, depth});
-      visit(node.id, depth + 1);
-    }
-  };
-  visit(null, 0);
-  return rows;
-}
 
 function visibleSections(snapshot: DocumentTreeSnapshot): DocumentTreeNode[] {
   const children = snapshot.nodes.filter(

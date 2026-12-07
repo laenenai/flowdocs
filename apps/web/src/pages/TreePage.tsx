@@ -1,0 +1,344 @@
+import {useCallback, useEffect, useRef, useState} from 'react';
+import {Link, useParams} from 'react-router-dom';
+import {
+  CollaborativeEditor,
+  useCollaborationSocket,
+  type EditorStatus,
+} from 'flowdoc';
+import {
+  createDevToken,
+  getAuthConfig,
+  getDocumentAccess,
+  getDocumentTree,
+  getErrorMessage,
+  setApiAccessToken,
+  type AuthMode,
+  type DocumentRole,
+  type DocumentTreeSnapshot,
+} from '../api';
+import {outlineRows} from '../tree';
+import {subscribeTreeEvents} from '../tree-events';
+import {useLocalUser} from '../useLocalUser';
+import {TreeHistoryPanel} from './TreeHistoryPanel';
+
+const DEFAULT_COLLAB_URL = 'ws://localhost:1234';
+const collabUrl =
+  import.meta.env.VITE_COLLAB_URL?.trim() || DEFAULT_COLLAB_URL;
+
+type LoadState = 'loading' | 'ready' | 'error';
+
+export function TreePage() {
+  const {id} = useParams<{id: string}>();
+  const treeId = id ?? '';
+  const {user} = useLocalUser();
+  const [snapshot, setSnapshot] = useState<DocumentTreeSnapshot | null>(null);
+  const [role, setRole] = useState<DocumentRole>('viewer');
+  const [authMode, setAuthMode] = useState<AuthMode | null>(null);
+  const [tokens, setTokens] = useState<Record<string, string>>({});
+  const [loadState, setLoadState] = useState<LoadState>('loading');
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<EditorStatus>('connecting');
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const generationRef = useRef(0);
+  const refreshRequestRef = useRef(0);
+  const historyButtonRef = useRef<HTMLButtonElement>(null);
+  const socket = useCollaborationSocket(collabUrl);
+
+  const refreshTree = useCallback(async () => {
+    if (treeId === '') {
+      return;
+    }
+    const generation = generationRef.current;
+    const request = ++refreshRequestRef.current;
+    try {
+      const next = await getDocumentTree(treeId);
+      if (
+        generationRef.current === generation &&
+        refreshRequestRef.current === request
+      ) {
+        setSnapshot(next);
+        setError(null);
+      }
+    } catch (cause) {
+      if (
+        generationRef.current === generation &&
+        refreshRequestRef.current === request
+      ) {
+        setError(`Could not refresh the tree. ${getErrorMessage(cause)}`);
+      }
+    }
+  }, [treeId]);
+
+  useEffect(() => {
+    const generation = ++generationRef.current;
+    ++refreshRequestRef.current;
+    const streamController = new AbortController();
+
+    setSnapshot(null);
+    setTokens({});
+    setRole('viewer');
+    setAuthMode(null);
+    setHistoryOpen(false);
+    setStatus('connecting');
+    setError(null);
+    setLoadState('loading');
+
+    const active = () => generationRef.current === generation;
+
+    void (async () => {
+      if (treeId === '') {
+        if (active()) {
+          setError('The tree id is missing.');
+          setLoadState('error');
+        }
+        return;
+      }
+
+      try {
+        const config = await getAuthConfig();
+        if (config.mode === 'dev') {
+          const token = (
+            await createDevToken(treeId, 'owner', user.name)
+          ).token;
+          if (!active()) {
+            return;
+          }
+          setApiAccessToken(token);
+        }
+        if (!active()) {
+          return;
+        }
+
+        const [access, tree] = await Promise.all([
+          getDocumentAccess(treeId),
+          getDocumentTree(treeId),
+        ]);
+        if (!active()) {
+          return;
+        }
+
+        setAuthMode(config.mode);
+        setRole(access.role);
+        setSnapshot(tree);
+        setLoadState('ready');
+
+        void subscribeTreeEvents({
+          documentIds: [treeId],
+          signal: streamController.signal,
+          onMessage(message) {
+            if (!active()) {
+              return;
+            }
+            if (message.kind === 'reset') {
+              ++refreshRequestRef.current;
+              setSnapshot(message.snapshot);
+              setError(null);
+            } else {
+              void refreshTree();
+            }
+          },
+        });
+      } catch (cause) {
+        if (active()) {
+          setSnapshot(null);
+          setTokens({});
+          setError(getErrorMessage(cause));
+          setLoadState('error');
+        }
+      }
+    })();
+
+    return () => {
+      if (active()) {
+        ++generationRef.current;
+      }
+      ++refreshRequestRef.current;
+      streamController.abort();
+      setApiAccessToken(null);
+    };
+  }, [refreshTree, treeId, user.name]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (authMode !== 'dev' || snapshot === null) {
+      setTokens({});
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setTokens({});
+    void (async () => {
+      try {
+        const entries = await Promise.all(
+          snapshot.nodes.map(async (section) => [
+            section.contentDocumentId,
+            (
+              await createDevToken(
+                section.contentDocumentId,
+                role,
+                user.name,
+              )
+            ).token,
+          ] as const),
+        );
+        if (!cancelled) {
+          setTokens(Object.fromEntries(entries));
+        }
+      } catch (cause) {
+        if (!cancelled) {
+          setTokens({});
+          setError(`Could not authorize section editors. ${getErrorMessage(cause)}`);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authMode, role, snapshot, user.name]);
+
+  const closeHistory = useCallback(() => {
+    setHistoryOpen(false);
+    historyButtonRef.current?.focus();
+  }, []);
+
+  const rows = snapshot === null ? [] : outlineRows(snapshot.nodes);
+  const sections = snapshot?.nodes ?? [];
+  const tokensReady =
+    authMode !== 'dev' ||
+    (snapshot !== null &&
+      sections.every(
+        (section) => tokens[section.contentDocumentId] !== undefined,
+      ));
+
+  return (
+    <main className="page tree-spike-page">
+      <Link className="tree-spike-back" to="/">
+        ← Documents
+      </Link>
+
+      <header className="tree-spike-header">
+        <div>
+          <h1>Document tree</h1>
+          <p className="tree-spike-subtitle">
+            One shared, live outline with an editor for every visible section.
+          </p>
+        </div>
+        <div className="tree-spike-controls">
+          {role === 'owner' && loadState === 'ready' ? (
+            <button
+              ref={historyButtonRef}
+              type="button"
+              className="button button-small"
+              onClick={() => setHistoryOpen(true)}
+              aria-expanded={historyOpen}
+              aria-controls="tree-history-panel"
+            >
+              History
+            </button>
+          ) : null}
+          {snapshot !== null ? (
+            <span className="tree-spike-version">
+              tree v{snapshot.treeVersion} · {role}
+            </span>
+          ) : null}
+        </div>
+      </header>
+
+      {loadState === 'loading' ? (
+        <p className="tree-spike-message" role="status">
+          Loading the filtered tree…
+        </p>
+      ) : null}
+      {loadState === 'error' ? (
+        <p className="tree-spike-message tree-spike-error" role="alert">
+          {error ?? 'Could not open this tree.'}
+        </p>
+      ) : null}
+      {loadState === 'ready' && error !== null ? (
+        <p className="tree-spike-message tree-spike-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      {loadState === 'ready' && snapshot !== null ? (
+        <div className="tree-spike-layout">
+          <aside className="tree-spike-outline" aria-label="Filtered outline">
+            <h2>Filtered outline</h2>
+            <p className="tree-spike-hint">
+              {rows.length} visible node{rows.length === 1 ? '' : 's'}
+            </p>
+            <ul>
+              {rows.map(({node, depth}) => (
+                <li
+                  key={node.id}
+                  className="tree-spike-node"
+                  style={{paddingLeft: `${depth * 16}px`}}
+                >
+                  <span className="tree-spike-node-label">{node.label}</span>
+                  <span className="tree-spike-node-position">
+                    #{node.position}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </aside>
+
+          <div className="tree-spike-sections">
+            {sections.length === 0 ? (
+              <p className="tree-spike-message">
+                This tree has no visible section content.
+              </p>
+            ) : null}
+            {socket !== null && tokensReady
+              ? sections.map((section) => (
+                  <section key={section.id} className="tree-spike-section">
+                    <header>
+                      <div>
+                        <h2>{section.label}</h2>
+                        <p className="tree-spike-hint">
+                          section <code>{section.id}</code>
+                        </p>
+                      </div>
+                      <span className="tree-spike-status" aria-live="polite">
+                        {status}
+                      </span>
+                    </header>
+                    <div className="editor-card">
+                      <CollaborativeEditor
+                        documentId={section.contentDocumentId}
+                        collabUrl={collabUrl}
+                        collaborationSocket={socket}
+                        accessToken={tokens[section.contentDocumentId]}
+                        readOnly={role === 'viewer'}
+                        user={user}
+                        placeholder={`Write ${section.label.toLowerCase()}…`}
+                        className="collab-editor"
+                        onStatusChange={setStatus}
+                      />
+                    </div>
+                  </section>
+                ))
+              : sections.length > 0 ? (
+                  <p className="tree-spike-message" role="status">
+                    Connecting section editors…
+                  </p>
+                ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {role === 'owner' && snapshot !== null ? (
+        <TreeHistoryPanel
+          treeId={treeId}
+          currentVersion={snapshot.treeVersion}
+          currentSnapshot={snapshot}
+          open={historyOpen}
+          onClose={closeHistory}
+          onRestored={() => void refreshTree()}
+        />
+      ) : null}
+    </main>
+  );
+}
