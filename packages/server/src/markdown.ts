@@ -85,27 +85,45 @@ async function withLiveDocument<T>(
 ): Promise<T> {
   // The Postgres agent lock serializes this path against agent writes on
   // every other instance; the old in-process chain could only serialize
-  // calls within one process. The lock is held while the direct connection
-  // is open so no other instance's write can interleave with this one. A
-  // lock timeout is busy, not failed: surface it as a retryable 503 so the
-  // API never reports an internal error for plain contention.
+  // calls within one process. A lock timeout is busy, not failed: surface
+  // it as a retryable 503 so the API never reports an internal error for
+  // plain contention.
+  //
+  // ORDERING (pool-deadlock fix): the room is opened — and, for a
+  // non-resident document, LOADED — before the lock checks out its pool
+  // client. The Hocuspocus database fetch performs its own pool checkout;
+  // with the load inside the lock, DB_POOL_MAX cold agent sessions wedge
+  // the whole pool permanently: every lock holder waits for a second
+  // checkout that only another lock holder's release can satisfy.
+  //
+  // Loading before the lock does not weaken the serialization guarantee.
+  // The lock exists to protect the read-check-write window, and that
+  // window is unchanged: the base check reads the stored state on the
+  // lock-held client and the mutation runs inside the same lock hold, so
+  // no second agent write can interleave between them (a peer that opens
+  // its connection while we wait still cannot transact until it holds
+  // the lock itself). A room can only gain content while it is open —
+  // concurrent room updates are CRDT merges — so a room loaded before the
+  // lock is at least as current as one loaded under it, and a room that
+  // cannot cover the lock-time stored state is still rejected by the
+  // base check with the same retryable 503.
+  const connection = await hocuspocus.openDirectConnection(documentId, {
+    skipHistory,
+    user: actor,
+  });
+  const document = connection.document;
+  if (!document) {
+    // A failed load must not leak the direct connection.
+    await connection.disconnect({unloadImmediately: false});
+    throw new Error(`Document not loaded: ${documentId}`);
+  }
+
+  const editor = createHeadlessEditor();
+  const bound = bindHeadlessDocument(editor, document, documentId);
+
   try {
-    return await withAgentDocumentLock(documentId, async (client) => {
-      const connection = await hocuspocus.openDirectConnection(documentId, {
-        skipHistory,
-        user: actor,
-      });
-      const document = connection.document;
-      if (!document) {
-        // A failed load must not leak the direct connection.
-        await connection.disconnect({unloadImmediately: false});
-        throw new Error(`Document not loaded: ${documentId}`);
-      }
-
-      const editor = createHeadlessEditor();
-      const bound = bindHeadlessDocument(editor, document, documentId);
-
-      try {
+    try {
+      return await withAgentDocumentLock(documentId, async (client) => {
         await assertDocumentBaseCurrent({documentId, document, client});
         return await fn({
           document,
@@ -115,20 +133,20 @@ async function withLiveDocument<T>(
               write();
             }),
         });
-      } finally {
-        bound.dispose();
-        await connection.disconnect({unloadImmediately: false});
+      });
+    } catch (error) {
+      if (error instanceof DocumentLockTimeoutError) {
+        throw new HttpError(
+          503,
+          'Document is busy; retry',
+          'DocumentLockTimeout',
+        );
       }
-    });
-  } catch (error) {
-    if (error instanceof DocumentLockTimeoutError) {
-      throw new HttpError(
-        503,
-        'Document is busy; retry',
-        'DocumentLockTimeout',
-      );
+      throw error;
     }
-    throw error;
+  } finally {
+    bound.dispose();
+    await connection.disconnect({unloadImmediately: false});
   }
 }
 

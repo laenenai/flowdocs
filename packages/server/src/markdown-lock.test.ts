@@ -193,8 +193,12 @@ describe('agent document writes', () => {
       message: 'Document is busy; retry',
     });
 
-    // The lock was never acquired, so no direct connection was opened.
-    expect(hocuspocus.connections).toHaveLength(0);
+    // The room opens BEFORE the lock is acquired (pool-deadlock fix), so a
+    // lock timeout leaves a connection open at the moment it fires — the
+    // finally must still disconnect it, and nothing may have been written.
+    expect(hocuspocus.connections).toHaveLength(1);
+    expect(hocuspocus.connections[0].disconnected).toBe(true);
+    expect(hocuspocus.connections[0].transacts).toBe(0);
   });
 
   it('runs the base check on the client held by the agent lock', async () => {
@@ -205,6 +209,39 @@ describe('agent document writes', () => {
     // No second pool checkout: the stored-state read must reuse the
     // lock-held client, not ask the shared pool for another connection.
     expect(readStoredState).toHaveBeenCalledWith('doc-1', mocks.lockClient);
+  });
+
+  it('opens the room before acquiring the agent lock', async () => {
+    // The pool-deadlock fix: a non-resident room load performs its own
+    // pool checkout (the Hocuspocus database fetch), so it must run while
+    // this path holds no pool client — i.e. before the lock is acquired.
+    const order: string[] = [];
+    vi.mocked(withAgentDocumentLock).mockImplementationOnce(
+      async (_documentId: string, fn: (client: unknown) => Promise<unknown>) => {
+        order.push('lock-acquired');
+        return fn(mocks.lockClient);
+      },
+    );
+    const hocuspocus = {
+      connections: [] as unknown[],
+      openDirectConnection: async () => {
+        order.push('room-opened');
+        const connection = {
+          document: new Y.Doc(),
+          transact: async (fn: () => void) => {
+            fn();
+          },
+          disconnect: async () => undefined,
+          disconnected: false,
+        };
+        hocuspocus.connections.push(connection);
+        return connection;
+      },
+    } as unknown as Hocuspocus & {connections: unknown[]};
+
+    await listBlocks(hocuspocus, 'doc-1');
+
+    expect(order).toEqual(['room-opened', 'lock-acquired']);
   });
 
   it('disconnects the direct connection when the room fails to load', async () => {
