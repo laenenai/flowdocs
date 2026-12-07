@@ -19,13 +19,14 @@ import {
 import * as Y from 'yjs';
 
 import {getDevUser, type Actor} from './auth.js';
+import {pool} from './db-pool.js';
 import {bindHeadlessDocument, createHeadlessEditor} from './editor.js';
 import {withLiveDocument} from './live-document.js';
 import {withDocumentLock} from './locks.js';
 import {$isSectionNode} from './section-node.js';
 import {$walkDocumentBlocks} from './section-walk.js';
 import type {TranslationSegment} from './translation-types.js';
-import {BlockNotFoundError, type BlockSummary} from './types.js';
+import {BlockNotFoundError, HttpError, type BlockSummary} from './types.js';
 
 function $blockById(blockId: string): ElementNode {
   const node = $getBlockById(blockId);
@@ -172,25 +173,56 @@ export async function exportDocumentMarkdown(
   );
 }
 
+function sectionedImportError(): HttpError {
+  return new HttpError(
+    409,
+    'Markdown import is not supported for sectioned documents. Edit individual blocks instead.',
+    'SectionedDocumentImport',
+  );
+}
+
+/**
+ * Whole-document Markdown import is a flat-document feature. A sectioned
+ * document's root children are structural section wrappers, so a root import
+ * would delete every section and leave a digest-v2 document permanently
+ * unreadable. Reject before touching the live tree.
+ */
 export async function importDocumentMarkdown(
   hocuspocus: Hocuspocus,
   documentId: string,
   markdown: string,
   actor: Actor = getDevUser(),
 ): Promise<void> {
+  const versions = await pool.query<{digest_version: number}>(
+    `SELECT digest_version FROM documents WHERE id = $1`,
+    [documentId],
+  );
+  if (Number(versions.rows[0]?.digest_version ?? 1) === 2) {
+    throw sectionedImportError();
+  }
+
   await withDocumentLock(documentId, () =>
     withLiveDocument(
       hocuspocus,
       documentId,
-      ({editor, transact}) =>
-        transact(() => {
+      ({editor, transact}) => {
+        const sectioned = editor.read('latest', () =>
+          $getRoot()
+            .getChildren()
+            .some((child) => $isSectionNode(child)),
+        );
+        if (sectioned) {
+          throw sectionedImportError();
+        }
+        return transact(() => {
           editor.update(
             () => {
               $convertFromMarkdownString(markdown);
             },
             {discrete: true},
           );
-        }),
+        });
+      },
       actor,
     ),
   );

@@ -33,6 +33,7 @@ import {
   hasAction,
   lockLabel,
   localizedText,
+  markdownImportAvailability,
   policyReasonLabel,
   primaryAction,
   reasonRequired,
@@ -983,6 +984,58 @@ describe('requirement presentation helpers', () => {
     expect(canUnlock({readonly: true, canUnlock: true})).toBe(true);
     expect(canUnlock({readonly: true, canUnlock: false})).toBe(false);
     expect(canUnlock({readonly: false, canUnlock: true})).toBe(false);
+  });
+
+  it('gates whole-document Markdown import on a flat document', () => {
+    expect(markdownImportAvailability(undefined)).toEqual({
+      allowed: true,
+      reason: null,
+    });
+    expect(markdownImportAvailability({digestVersion: 1})).toEqual({
+      allowed: true,
+      reason: null,
+    });
+    const sectioned = markdownImportAvailability({digestVersion: 2});
+    expect(sectioned.allowed).toBe(false);
+    expect(sectioned.reason).toContain('sectioned documents');
+  });
+
+  it('labels ungrouped blocks outside sections instead of dropping them', () => {
+    const groups = sectionBlockGroups(
+      {
+        sections: [
+          {
+            key: 'finance',
+            label: {en: 'Finance'},
+            instructions: null,
+            ordinal: 0,
+            status: 'draft',
+            capabilities: {
+              read: true,
+              comment: true,
+              write: false,
+              review: false,
+            },
+            canUnlock: false,
+            requiredTotal: 0,
+            requiredMet: 0,
+          },
+        ],
+        blocks: PROJECTION.blocks,
+      },
+      'en',
+    );
+
+    const outside = groups.find((group) => group.label === 'Outside sections');
+    expect(outside).toBeDefined();
+    expect(outside!.blocks).toEqual(
+      expect.arrayContaining(
+        PROJECTION.blocks.filter(
+          (block) =>
+            block.sectionKey !== 'finance' && block.sectionKey !== null,
+        ),
+      ),
+    );
   });
 
   it('adds the remediation to a policy denial in place', () => {

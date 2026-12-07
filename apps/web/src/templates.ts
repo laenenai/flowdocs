@@ -637,7 +637,10 @@ export function sectionBlockGroups(
   if (ungrouped.length > 0) {
     groups.push({
       key: '',
-      label: '',
+      // A flat document has no sections at all, so its trailing group stays
+      // unlabelled. A sectioned document with a block whose membership is not
+      // in the projection names the group instead of hiding the block.
+      label: projection.sections.length > 0 ? 'Outside sections' : '',
       instructions: null,
       ordinal: Number.MAX_SAFE_INTEGER,
       status: 'draft',
@@ -661,6 +664,29 @@ export function lockLabel(
     return null;
   }
   return block.locked ? 'Locked' : 'Unlocked';
+}
+
+export type MarkdownImportAvailability = {
+  allowed: boolean;
+  reason: string | null;
+};
+
+/**
+ * Whole-document Markdown import replaces the root, so it is only offered for
+ * flat documents. A sectioned projection (digest version 2) keeps its section
+ * wrappers and must edit blocks individually instead.
+ */
+export function markdownImportAvailability(
+  projection: Pick<RequirementsProjection, 'digestVersion'> | null | undefined,
+): MarkdownImportAvailability {
+  if (projection !== null && projection !== undefined && projection.digestVersion >= 2) {
+    return {
+      allowed: false,
+      reason:
+        'Markdown import is not available for sectioned documents. Edit individual blocks instead.',
+    };
+  }
+  return {allowed: true, reason: null};
 }
 
 /** Whether the caller may unlock this protected block under section policy. */

@@ -45,7 +45,7 @@ import {RequirementsPanel} from '../components/RequirementsPanel';
 import {ANCHOR_TYPE_IDS} from '../demoAnchors';
 import {DemoAnchor} from '../DemoAnchor';
 import {flowdocExportDeniedMessage} from '../flowdoc';
-import {localizedText} from '../templates';
+import {localizedText, markdownImportAvailability} from '../templates';
 
 const DEFAULT_COLLAB_URL = 'ws://localhost:1234';
 const collabUrl = import.meta.env.VITE_COLLAB_URL?.trim() || DEFAULT_COLLAB_URL;
@@ -138,6 +138,9 @@ export function DocumentPage() {
   const requirements = useRequirements(activeDocumentId, {
     enabled: loadState === 'ready',
   });
+  const importAvailability = markdownImportAvailability(
+    requirements.projection,
+  );
 
   // The editor and the checklist share one projection; the editor only needs
   // the policy slice it enforces, mapped to the shape its public props expose.
@@ -632,7 +635,15 @@ export function DocumentPage() {
           type="button"
           className="button button-small"
           onClick={() => fileInputRef.current?.click()}
-          disabled={loadState !== 'ready' || importing}
+          disabled={
+            loadState !== 'ready' || importing || !importAvailability.allowed
+          }
+          title={importAvailability.reason ?? undefined}
+          aria-label={
+            importAvailability.reason === null
+              ? 'Import Markdown'
+              : `Import Markdown unavailable: ${importAvailability.reason}`
+          }
         >
           {importing ? 'Importing…' : 'Import Markdown'}
         </button>

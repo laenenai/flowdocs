@@ -822,7 +822,7 @@ export function RequirementsPanel({
             className="requirements-section-group"
             key={group.key === '' ? '__ungrouped' : group.key}
           >
-            {group.key !== '' ? (
+            {group.label !== '' ? (
               <div
                 className={`requirements-group-head requirements-group-${sectionStatusTone(
                   group.status,

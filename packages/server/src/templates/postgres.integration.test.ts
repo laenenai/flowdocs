@@ -2547,6 +2547,41 @@ describe.skipIf(!TEST_DATABASE_URL)(
       }
     });
 
+    it('refuses whole-document Markdown import into a sectioned document', async () => {
+      const authorToken = await tokenFor(AUTHOR.role, AUTHOR.name);
+      const documentId = await createSectionedDocument('Sectioned import');
+      const before = await requirements(documentId, authorToken);
+      const beforeBlocks = (
+        await request(`/api/documents/${documentId}/blocks`, {
+          token: authorToken,
+        })
+      ).body.blocks;
+
+      const imported = await request(`/api/documents/${documentId}/markdown`, {
+        body: {markdown: '# Replaced\n\nFlat content'},
+        method: 'PUT',
+        token: authorToken,
+      });
+      expect(imported.status, JSON.stringify(imported.body)).toBe(409);
+      expect(imported.body.code).toBe('SectionedDocumentImport');
+
+      // Rejection happens before any mutation: digest, blocks, and version hold.
+      const after = await requirements(documentId, authorToken);
+      expect(after.manifestDigest).toBe(before.manifestDigest);
+      expect(
+        (
+          await request(`/api/documents/${documentId}/blocks`, {
+            token: authorToken,
+          })
+        ).body.blocks,
+      ).toEqual(beforeBlocks);
+      const stored = await admin!.query<{digest_version: number}>(
+        'SELECT digest_version FROM documents WHERE id = $1',
+        [documentId],
+      );
+      expect(stored.rows[0]!.digest_version).toBe(2);
+    });
+
     it('refuses a section editor on another section and on whole-document restore', async () => {
       const template = await publishYamlFixture();
       const documentId = await createFromTemplate(template, {
