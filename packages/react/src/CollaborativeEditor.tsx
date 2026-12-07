@@ -537,16 +537,14 @@ function EditorWorkspace({
 
             <TableActionBar />
 
-            {commands !== undefined ? (
-              <SlashCommandPlugin
-                anchorsAvailable={anchors !== undefined}
-                assetsAvailable={assets !== undefined}
-                blocks={blocks}
-                commands={commands}
-                readOnly={readOnly}
-                sections={sections}
-              />
-            ) : null}
+            <SlashCommandPlugin
+              anchorsAvailable={anchors !== undefined}
+              assetsAvailable={assets !== undefined}
+              blocks={blocks}
+              commands={commands}
+              readOnly={readOnly}
+              sections={sections}
+            />
 
             {mentions !== undefined ? (
               <MentionPlugin

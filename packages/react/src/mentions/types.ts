@@ -20,7 +20,9 @@ export type MentionsConfig = {
   /**
    * Return candidates for a query. Called with an empty query when the menu
    * opens, so the host can suggest recent or relevant people. The signal is
-   * aborted when the query changes or the menu closes.
+   * aborted when the query changes or the menu closes. Hoist this config
+   * object (module level or `useMemo`) so its identity stays stable; a new
+   * object restarts the search.
    */
   search: (
     query: string,

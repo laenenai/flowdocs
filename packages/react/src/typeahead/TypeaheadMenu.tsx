@@ -1,5 +1,5 @@
 import type {JSX} from 'react';
-import {useEffect, useRef} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 
 import './typeahead.css';
 
@@ -47,6 +47,22 @@ export function TypeaheadMenu({
   itemRef,
 }: TypeaheadMenuProps): JSX.Element {
   const listRef = useRef<HTMLDivElement>(null);
+  const [shift, setShift] = useState(0);
+
+  useLayoutEffect(() => {
+    const element = listRef.current;
+    if (element === null) {
+      return;
+    }
+    const rect = element.getBoundingClientRect();
+    if (rect.width === 0) {
+      return;
+    }
+    const right = rect.right - (window.innerWidth - 12);
+    const left = 12 - rect.left;
+    const next = right > 0 ? -right : left > 0 ? left : 0;
+    setShift((current) => (current === next ? current : next));
+  }, [items, selectedIndex]);
 
   useEffect(() => {
     if (selectedIndex === null) {
@@ -66,6 +82,7 @@ export function TypeaheadMenu({
       className="lce-typeahead"
       ref={listRef}
       role="listbox"
+      style={shift === 0 ? undefined : {transform: `translateX(${shift}px)`}}
     >
       {loading && items.length === 0 ? (
         <div className="lce-typeahead-status" role="status">
