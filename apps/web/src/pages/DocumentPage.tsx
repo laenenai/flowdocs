@@ -35,9 +35,11 @@ import {
   SideBySideTranslation,
   type AssetsConfig,
   type BlockPolicyMap,
+  type CommandsConfig,
   type EditorStatus,
   type HostAnchorConfig,
   type HostAnchorPayload,
+  type MentionsConfig,
   type SectionPolicyMap,
 } from 'flowdoc';
 import {AnchorPicker} from '../AnchorPicker';
@@ -52,6 +54,45 @@ const collabUrl = import.meta.env.VITE_COLLAB_URL?.trim() || DEFAULT_COLLAB_URL;
 
 /** Client-side image cap; the server enforces the authoritative limit. */
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Demo people directory. A real host resolves this from its own user service;
+ * FlowDoc only ever receives the opaque id and the label shown in the chip.
+ */
+const DEMO_PEOPLE = [
+  {detail: 'Finance', id: 'demo-finance', label: 'Finance Reviewer'},
+  {detail: 'Legal', id: 'demo-legal', label: 'Legal Counsel'},
+  {detail: 'Security', id: 'demo-security', label: 'Security Lead'},
+  {detail: 'Product', id: 'demo-owner', label: 'Document Owner'},
+] as const;
+
+const demoMentions: MentionsConfig = {
+  search(query) {
+    const needle = query.trim().toLowerCase();
+    return DEMO_PEOPLE.filter(
+      (person) =>
+        needle === '' ||
+        person.label.toLowerCase().includes(needle) ||
+        person.detail.toLowerCase().includes(needle),
+    );
+  },
+};
+
+/**
+ * One host-defined slash command. FlowDoc strips the typed `/query` and hands
+ * the host a plain-text insertion helper, so the host needs no Lexical import.
+ */
+const demoCommands: CommandsConfig = {
+  items: [
+    {
+      id: 'date',
+      keywords: ['today', 'calendar'],
+      label: 'Insert date',
+      hint: 'Today',
+      run: ({insertText}) => insertText(new Date().toLocaleDateString()),
+    },
+  ],
+};
 
 type LoadState = 'loading' | 'ready' | 'not-found' | 'error';
 
@@ -948,7 +989,9 @@ export function DocumentPage() {
                   assets={assets}
                   anchors={anchors}
                   blocks={blockPolicies}
+                  commands={demoCommands}
                   comments={comments}
+                  mentions={demoMentions}
                   sections={sectionPolicies}
                   user={user}
                   placeholder="Start writing…"
@@ -968,7 +1011,9 @@ export function DocumentPage() {
                   assets={assets}
                   anchors={anchors}
                   blocks={blockPolicies}
+                  commands={demoCommands}
                   comments={comments}
+                  mentions={demoMentions}
                   sections={sectionPolicies}
                   user={user}
                   placeholder="Start writing…"
