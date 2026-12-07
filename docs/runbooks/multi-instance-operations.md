@@ -396,7 +396,14 @@ steady window — see
 - `/metrics` is unauthenticated by design and must never be public; the
   shipped ingress denies it (verified live, including normalization-bypass
   variants) and the firewall restricts port 3000 to ingress + monitoring.
-- Rate limiting is two-layer: the ingress is the primary distributed
-  limiter; each instance additionally runs an in-memory per-client token
-  bucket (600 tokens, 100/s refill, a 401 costs 24 extra) plus a stricter
-  budget on expensive endpoints (live-room opens, translation).
+- Rate limiting today is the **per-instance, in-memory layer only**: a
+  per-client token bucket (600 tokens, 100/s refill, a 401 costs 24 extra)
+  plus a stricter budget on expensive endpoints (live-room opens,
+  translation), and `MAX_WS_CONNECTIONS` as the per-instance connection
+  cap. **Distributed edge rate limiting is delegated to the production
+  ingress and is NOT configured in the shipped example config**
+  (`deploy/haproxy/haproxy.cfg` contains no stick-table or 429 rules).
+  Because the per-instance buckets do not aggregate across clients, a
+  many-client flood is absorbed by neither layer until the edge is
+  configured: enable and size ingress-side rate limiting (or an equivalent
+  edge control) before exposing the fleet publicly.

@@ -149,10 +149,14 @@ The application currently ships **no REST endpoint that triggers per-document
 key rotation** — the `key-rotated` event kind, the cache invalidation, and
 the live-room eviction are implemented and unit-tested
 (`packages/server/src/document-events.test.ts`), and the identical bridge is
-exercised end-to-end by document **deletion** (proven across instances by
-`npm run test:multi`: delete on one instance closes live rooms on the
-others and every later connection is denied). Until a rotation endpoint
-ships, run §2 as a maintenance job and treat §1 as the routine operation.
+exercised end-to-end twice: by document **deletion** (proven across
+instances by `npm run test:multi`) and by a **synthetic `key-rotated`
+notification** issued through Postgres (`pg_notify`) in the security harness
+(`node scripts/security-multi-instance.mjs`: live rooms evicted on both
+instances, and the document immediately readable again on reconnect). Until
+a rotation endpoint ships, run §2 as a maintenance job and treat §1 as the
+routine operation; when it ships, it must publish the notification after
+commit exactly like the delete path does.
 
 ## 3. Rotating service credentials
 
@@ -179,9 +183,12 @@ credentials, not data keys):
 
 ## 4. Drills
 
-- The eviction path is proven live by `npm run test:multi` (delete
-  eviction) and `npm run test:chaos -- openbao-down` (DEK cache + fail
-  closed). The `key-rotated` kind is covered by unit tests.
+- The eviction path is proven live end-to-end twice: by `npm run test:multi`
+  (delete eviction) and `npm run test:chaos -- openbao-down` (DEK cache +
+  fail closed), plus the security harness's **synthetic `key-rotated`
+  drill** (`node scripts/security-multi-instance.mjs`), which publishes the
+  real notification through Postgres and asserts the eviction on two
+  instances — with the unit tests covering the kind's handler matrix.
 - Quarterly (staging): run §1 end-to-end, then §2 on one document with live
   editors on two instances, and record: time-to-eviction (expected: the
   LISTEN round-trip, well under a second), time-to-reconnect, and that no

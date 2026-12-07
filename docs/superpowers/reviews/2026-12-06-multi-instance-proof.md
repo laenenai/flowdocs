@@ -499,7 +499,9 @@ Re-review left two findings open; both fixed and both reproduced first.
 
 ### Security matrix — `node scripts/security-multi-instance.mjs`
 
-Run: 2026-12-07T04:51:11Z `a20af4b4`, **exit 0, all 47 checks passed**.
+Run: 2026-12-07T05:06:39Z `bfed1b3f`, **exit 0, all 49 checks passed**
+(post-review run; the pre-review run `a20af4b4` covered the same matrix
+minus the key-rotated drill, with 47 checks).
 Environment: the three-instance compose stack in **production auth mode**
 (`AUTH_MODE=jwt`, the harness holding the Ed25519 private key, the public
 key mounted via `AUTH_PUBLIC_KEY_FILE`) plus the **shipped** ingress
@@ -526,6 +528,12 @@ Coverage (every denial asserted IDENTICAL on server-1 + server-2):
   same denial; a still-validly-signed token replayed after its document was
   **deleted** is denied on every instance, and the delete evicted the live
   rooms on both instances (`document_lifecycle`).
+- **Rotation:** a synthetic `key-rotated` notification (the real
+  `pg_notify` through the stack's Postgres — no shipped endpoint emits the
+  kind yet; see `docs/runbooks/key-rotation.md`) **evicted the live rooms
+  on both instances** through the same LISTEN bridge, and the document
+  served again on reconnect with the still-valid token (fresh rooms, same
+  key material in the drill).
 - **Positive controls** (no vacuous passes): valid tokens sync and serve
   cold from Postgres; prefix-scoped reads work; viewer connections sync
   read-only.

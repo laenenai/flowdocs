@@ -40,7 +40,15 @@
  *   - deleted document — a still-validly-signed token replayed after the
  *                       document is deleted must be denied on EVERY
  *                       instance, live rooms on both instances must be
- *                       evicted, and reads must 404.
+ *                       evicted, and reads must 404;
+ *   - rotated document — a synthetic `key-rotated` lifecycle notification
+ *                       (pg_notify through the compose Postgres) must evict
+ *                       the live rooms on both instances and leave the
+ *                       document readable again on reconnect. The shipped
+ *                       product has no endpoint that emits `key-rotated`
+ *                       yet (see docs/runbooks/key-rotation.md); the drill
+ *                       exercises the REAL LISTEN bridge, DEK-cache clear,
+ *                       and room eviction a rotation job must trigger.
  *
  * Replay interpretation (recorded honestly): access JWTs are stateless and
  * the server keeps no jti/nonce replay cache, so "replay" cannot mean
@@ -541,6 +549,23 @@ async function dumpLogs() {
   } catch {
     // Best effort.
   }
+}
+
+/**
+ * Publishes a `document_lifecycle` notification through the stack's
+ * Postgres — the same `pg_notify` the product's publish helper uses — so
+ * the drill can drive the `key-rotated` kind, which no shipped endpoint
+ * emits yet (see the key-rotation runbook). Delivered to every instance's
+ * LISTEN bridge like any application event.
+ */
+async function pgNotifyLifecycle(payloadJson) {
+  await compose(
+    [
+      'exec', '-T', 'db', 'psql', '-U', 'lexical', '-d', 'lexical',
+      '-c', `SELECT pg_notify('document_lifecycle', '${payloadJson}');`,
+    ],
+    {stdio: 'ignore'},
+  );
 }
 
 async function teardown() {
@@ -1129,6 +1154,46 @@ async function main() {
     jsonRequest('GET', ownerDocD),
     {status: 404, code: 'NoSuchKey', error: 'Document not found'},
   );
+
+  // -- Rotated document: synthetic key-rotated lifecycle event ------------
+  log('# --- Rotated document (synthetic key-rotated lifecycle event) ---');
+  const docR = await createDoc(alpha, 'security/doc-r', 'Security matrix R (rotated)');
+  const ownerDocR = await mintToken({bucket: alpha, documentId: docR.id, role: 'owner', name: 'Owner R'});
+  const liveR1 = connect(SERVER_1, docR.id, ownerDocR);
+  const liveR2 = connect(SERVER_2, docR.id, ownerDocR);
+  await waitForSync(liveR1.provider);
+  await waitForSync(liveR2.provider);
+  const rotationCloses = Promise.all([
+    waitForClose(liveR1.provider, 'docR room on server-1').catch(() => null),
+    waitForClose(liveR2.provider, 'docR room on server-2').catch(() => null),
+  ]);
+  // The same pg_notify the product's publish helper issues (see
+  // document-events.ts) — no shipped endpoint emits `key-rotated` today;
+  // this is exactly what a rotation job must publish after commit.
+  await pgNotifyLifecycle(`{"documentId":"${docR.id}","kind":"key-rotated"}`);
+  const rotatedClosed = await rotationCloses;
+  rotatedClosed.forEach((event, index) => {
+    if (event?.reason !== 'Reset Connection') {
+      fail(`key-rotated eviction on ${closeNames[index]} closed with ${JSON.stringify(event?.reason)} (expected the eviction close)`);
+    }
+  });
+  try {
+    disconnect(liveR1);
+    disconnect(liveR2);
+  } catch {
+    // Already closed by the eviction.
+  }
+  ok('a key-rotated notification evicted the live rooms on BOTH instances (same bridge as delete)');
+  // Rotation, unlike deletion, keeps the document: the same still-valid
+  // token must open the room again on both instances (fresh room, same
+  // key material in this drill).
+  for (const instance of MATRIX_INSTANCES) {
+    const reopen = await attemptConnect(instance, docR.id, ownerDocR, SYNC_TIMEOUT_MS);
+    if (reopen.outcome !== 'synced') {
+      fail(`after the key-rotated eviction, the document must remain readable — ${instance.name} gave "${reopen.outcome}"`);
+    }
+  }
+  ok('after the rotation eviction the document is served again on both instances (fresh rooms, valid token)');
 
   // -- The public ingress: /metrics must not be reachable ------------------
   log('# --- Public ingress (shipped deploy/haproxy/haproxy.cfg) ---');
