@@ -1,5 +1,3 @@
-import {randomUUID} from 'node:crypto';
-
 import type {PoolClient} from 'pg';
 
 import type {Actor} from '../auth-types.js';
@@ -7,6 +5,11 @@ import {pool} from '../db-pool.js';
 import {HttpError} from '../types.js';
 import type {TreeEventBus} from './event-bus.js';
 import type {TreeClaims, TreeEvent, VisibleTreeNode} from './types.js';
+import {
+  buildCurrentTreeSnapshot,
+  ensureTreeSnapshot,
+  writeTreeVersion,
+} from './version-writer.js';
 
 const MAX_TREE_DEPTH = 16;
 const POSITION_OFFSET = 1_000_000;
@@ -41,10 +44,6 @@ type NodeRow = {
   label: string;
   content_document_id: string;
 };
-
-function toIsoString(value: Date | string): string {
-  return new Date(value).toISOString();
-}
 
 function assertOwner(claims: TreeClaims): void {
   if (claims.role !== 'owner') {
@@ -206,9 +205,9 @@ function toVisibleNode(row: NodeRow, parentId: string, position: number): Visibl
 }
 
 /**
- * Moves one section node. The tree row lock serializes writers; the event
- * insert and `pg_notify` happen in the same transaction, so a rolled-back
- * move never notifies a subscriber.
+ * Moves one section node. The tree row lock serializes writers; the version
+ * bump, the audit event, and the version's snapshot commit atomically, so
+ * a rolled-back move leaves no half-moved tree and no history behind.
  */
 export async function moveNode(input: MoveNodeInput): Promise<MoveNodeResult> {
   assertOwner(input.claims);
@@ -233,6 +232,13 @@ export async function moveNode(input: MoveNodeInput): Promise<MoveNodeResult> {
         {currentVersion},
       );
     }
+
+    // History must serve the version this move starts from: backfill the
+    // baseline snapshot if the version predates the snapshot writer.
+    await ensureTreeSnapshot(client, {
+      documentId: input.documentId,
+      treeVersion: currentVersion,
+    });
 
     const node = await loadNode(client, input.documentId, input.nodeId);
     if (node.parent_id === null) {
@@ -355,30 +361,16 @@ export async function moveNode(input: MoveNodeInput): Promise<MoveNodeResult> {
       position: targetPosition,
       at: new Date().toISOString(),
     };
-    const inserted = await client.query<{
-      event_seq: string | number;
-      created_at: Date | string;
-    }>(
-      `INSERT INTO document_tree_events
-         (id, document_id, tree_version, type, node_id, parent_id, position,
-          payload, actor_id, actor_name)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)
-       RETURNING event_seq, created_at`,
-      [
-        randomUUID(),
-        input.documentId,
-        treeVersion,
-        event.type,
-        input.nodeId,
-        input.parentId,
-        targetPosition,
-        JSON.stringify(event),
-        input.actor.id,
-        input.actor.name,
-      ],
-    );
-    event.at = toIsoString(inserted.rows[0]!.created_at);
-    const eventSeq = Number(inserted.rows[0]!.event_seq);
+    const snapshot = await buildCurrentTreeSnapshot(client, input.documentId);
+    const {eventSeq, createdAt} = await writeTreeVersion(client, {
+      documentId: input.documentId,
+      treeVersion,
+      source: 'mutation',
+      actor: input.actor,
+      event,
+      snapshot,
+    });
+    event.at = createdAt;
 
     await client.query('COMMIT');
 

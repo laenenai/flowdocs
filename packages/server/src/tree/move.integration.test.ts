@@ -20,6 +20,7 @@ import {MemoryTreeEventBus} from './event-bus.js';
 import {moveNode} from './move.js';
 
 import type {NodeAcl} from './types.js';
+import type {TreeSnapshotState} from './snapshot.js';
 
 const actor: Actor = {id: 'tree-move-actor', name: 'Tree Move Tester'};
 const OWNER = {role: 'owner'} as const;
@@ -203,6 +204,38 @@ describe.skipIf(!TEST_DATABASE_URL)('tree move', () => {
       });
       expect(Number(events.rows[0]!.tree_version)).toBe(2);
 
+      // Every version has a snapshot: the backfilled baseline and the
+      // frozen post-move structure.
+      const snapshots = await pool.query<{
+        tree_version: string;
+        source: string;
+        created_at: Date;
+        snapshot: TreeSnapshotState;
+      }>(
+        `SELECT tree_version, source, created_at, snapshot
+           FROM document_tree_snapshots
+          WHERE document_id = $1
+          ORDER BY tree_version ASC`,
+        [documentId],
+      );
+      expect(snapshots.rows).toHaveLength(2);
+      expect(snapshots.rows[0]).toMatchObject({
+        tree_version: '1',
+        source: 'backfill',
+      });
+      expect(snapshots.rows[1]).toMatchObject({
+        tree_version: '2',
+        source: 'mutation',
+      });
+      const positionsAt = (snapshot: TreeSnapshotState): Map<string, number> =>
+        new Map(snapshot.nodes.map((node) => [node.id, node.position]));
+      // The baseline froze the pre-move order; the mutation snapshot the
+      // moved position and the reindexed siblings.
+      expect(positionsAt(snapshots.rows[0]!.snapshot).get(cId)).toBe(2);
+      expect(positionsAt(snapshots.rows[1]!.snapshot).get(cId)).toBe(0);
+      expect(positionsAt(snapshots.rows[1]!.snapshot).get(aId)).toBe(1);
+      expect(positionsAt(snapshots.rows[1]!.snapshot).get(bId)).toBe(2);
+
       // A no-op move returns the current version and publishes no event.
       wake.mockClear();
       const noop = await moveNode({
@@ -218,6 +251,42 @@ describe.skipIf(!TEST_DATABASE_URL)('tree move', () => {
       expect(noop.treeVersion).toBe(2);
       expect(noop.event).toBeUndefined();
       expect(wake).not.toHaveBeenCalled();
+
+      // The no-op move wrote no new version, event, or snapshot; the
+      // pre-existing v2 snapshot is untouched.
+      const treeRow = await pool.query<{tree_version: string}>(
+        `SELECT tree_version
+           FROM document_trees
+          WHERE document_id = $1`,
+        [documentId],
+      );
+      expect(Number(treeRow.rows[0]!.tree_version)).toBe(2);
+      const eventCount = await pool.query<{count: string}>(
+        `SELECT count(*)::text AS count
+           FROM document_tree_events
+          WHERE document_id = $1`,
+        [documentId],
+      );
+      expect(Number(eventCount.rows[0]!.count)).toBe(1);
+      const afterNoop = await pool.query<{
+        tree_version: string;
+        source: string;
+        created_at: Date;
+      }>(
+        `SELECT tree_version, source, created_at
+           FROM document_tree_snapshots
+          WHERE document_id = $1
+          ORDER BY tree_version ASC`,
+        [documentId],
+      );
+      expect(afterNoop.rows).toHaveLength(2);
+      expect(afterNoop.rows[1]).toMatchObject({
+        tree_version: '2',
+        source: 'mutation',
+      });
+      expect(afterNoop.rows[1]!.created_at).toEqual(
+        snapshots.rows[1]!.created_at,
+      );
 
       // A stale base version is rejected before any mutation.
       await expect(
@@ -371,6 +440,90 @@ describe.skipIf(!TEST_DATABASE_URL)('tree move', () => {
         bus,
       });
       expect(moved.treeVersion).toBe(2);
+
+      await bus.stop();
+    } finally {
+      await deleteTreeFixtures(documentIds);
+    }
+  });
+
+  it('backfills the missing baseline snapshot on a no-op move', async () => {
+    const documentId = randomUUID();
+    const contentRoot = randomUUID();
+    const contentA = randomUUID();
+    const rootId = randomUUID();
+    const aId = randomUUID();
+    const documentIds = [documentId, contentRoot, contentA];
+
+    try {
+      await insertDocument(documentId, 'No-op baseline');
+      await insertDocument(contentRoot, 'Root content');
+      await insertDocument(contentA, 'A content');
+
+      await createTree({
+        documentId,
+        root: {
+          id: rootId,
+          label: 'Agreement',
+          contentDocumentId: contentRoot,
+          acl: {owner: ['read', 'edit', 'manage_tree']},
+        },
+      });
+      await insertNode({
+        id: aId,
+        documentId,
+        parentId: rootId,
+        position: 0,
+        label: 'A',
+        contentDocumentId: contentA,
+        acl: {owner: ['read', 'edit']},
+      });
+
+      const bus = new MemoryTreeEventBus();
+      await bus.start();
+      const wake = vi.fn();
+      bus.subscribe(wake);
+
+      // Same parent, same position: the move is a no-op.
+      const noop = await moveNode({
+        documentId,
+        nodeId: aId,
+        parentId: rootId,
+        position: 0,
+        baseVersion: 1,
+        actor,
+        claims: OWNER,
+        bus,
+      });
+      expect(noop.treeVersion).toBe(1);
+      expect(noop.event).toBeUndefined();
+      expect(wake).not.toHaveBeenCalled();
+
+      const treeRow = await pool.query<{tree_version: string}>(
+        `SELECT tree_version
+           FROM document_trees
+          WHERE document_id = $1`,
+        [documentId],
+      );
+      expect(Number(treeRow.rows[0]!.tree_version)).toBe(1);
+      const eventCount = await pool.query<{count: string}>(
+        `SELECT count(*)::text AS count
+           FROM document_tree_events
+          WHERE document_id = $1`,
+        [documentId],
+      );
+      expect(Number(eventCount.rows[0]!.count)).toBe(0);
+      // The only snapshot at the current version is the one written by
+      // ensureTreeSnapshot: the missing baseline, backfilled.
+      const snapshots = await pool.query<{tree_version: string; source: string}>(
+        `SELECT tree_version, source
+           FROM document_tree_snapshots
+          WHERE document_id = $1`,
+        [documentId],
+      );
+      expect(snapshots.rows).toEqual([
+        {tree_version: '1', source: 'backfill'},
+      ]);
 
       await bus.stop();
     } finally {
