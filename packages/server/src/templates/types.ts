@@ -65,10 +65,16 @@ export type TemplateApproval = {
 };
 
 /**
- * A capability as a template manifest declares it. `edit` is the manifest
- * spelling of the internal `write` capability.
+ * A capability as a template manifest declares it. Manifest authors spell the
+ * write capability `edit`; `write` is canonical in a stored manifest. Both are
+ * accepted and normalize to the same grants.
  */
-export type TemplateCapability = 'read' | 'comment' | 'edit' | 'review';
+export type TemplateCapability =
+  | 'read'
+  | 'comment'
+  | 'edit'
+  | 'write'
+  | 'review';
 
 /**
  * A capability after validation normalizes the declared set: implied

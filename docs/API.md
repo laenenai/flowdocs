@@ -20,9 +20,11 @@ All responses are JSON unless noted. Errors are `{ "error": "message", "code"?: 
 with a 4xx/5xx status. Document routes require `Authorization: Bearer <jwt>` in
 JWT mode. A token is scoped to one `bucket`, one folder-boundary `prefix`, and
 one role (`viewer`, `commenter`, `editor`, `reviewer`, `owner`); it may additionally carry
-an optional `doc` claim narrowing it to one document. Capabilities are enforced
-by the server and by Hocuspocus, not just the UI. In `AUTH_MODE=dev` the sandbox
-mints a short-lived token from `POST /api/dev/token` and uses the same paths.
+an optional `doc` claim narrowing it to one document and an optional
+`templateRoles` claim granting named schema-2 template roles. Capabilities are
+enforced by the server and by Hocuspocus, not just the UI. In `AUTH_MODE=dev` the
+sandbox mints a short-lived token from `POST /api/dev/token` and uses the same
+paths.
 
 Actor headers (`X-Actor-*`) are ignored when a verified JWT is present; the
 actor always comes from the token claims. `AUTH_SERVICE_TOKEN` administers
@@ -133,7 +135,7 @@ a missing or out-of-scope key.
 | POST | `/api/documents/:id/move` | `{ bucket?: string, key?: string }` | `DocumentSummary` |
 | DELETE | `/api/documents/:id` | – | `204` |
 | GET | `/api/documents/:id/markdown` | – | `{ markdown: string }` |
-| PUT | `/api/documents/:id/markdown` | `{ markdown: string }` | `{ ok: true }` |
+| PUT | `/api/documents/:id/markdown` | `{ markdown: string }` | `{ ok: true }` (`409 SectionedDocumentImport` for a sectioned document) |
 | GET | `/api/documents/:id/history?limit=100` | – | `{ versions: HistoryVersionSummary[] }` |
 | GET | `/api/documents/:id/history/:versionId` | – | `{ version: HistoryVersionDetail }` |
 | POST | `/api/documents/:id/history/:versionId/restore` | – | `{ ok: true }` |
@@ -192,7 +194,9 @@ type TemplateBlock = {
   instructions?: LocalizedText;
   initialText?: LocalizedText;
   initialItems?: string[]; // list blocks
-  table?: {columns: string[]};
+  table?: {columns: string[]; initialRows?: string[][]}; // initialRows is schema 2
+  section?: string; // schema 2: key of the owning section
+  readonly?: boolean; // schema 2: starts locked; needs an explicit unlock
 };
 
 type TemplateCheck = {
@@ -210,14 +214,36 @@ type TemplateCheck = {
   severity?: 'blocking' | 'advisory'; // default blocking
 };
 
+type TemplateSection = {
+  key: string; // slug, ^[a-z][a-z0-9-]{0,63}$
+  label: LocalizedText;
+  instructions?: LocalizedText;
+  lockOverrideRoles?: string[]; // named roles that may unlock readonly blocks
+};
+
+type TemplateAclRole = {
+  label: LocalizedText;
+  // Schema-2 grants per section. `edit` and `write` are accepted spellings;
+  // the normalized manifest stores `read`, `comment`, `write`, `review`.
+  sections: Record<string, Array<'read' | 'comment' | 'edit' | 'write' | 'review'>>;
+};
+
+type TemplateWorkflowRef = {id: string; version: number};
+
 type TemplateManifest = {
-  schema: 1;
+  schema: 1 | 2;
   id: string;
   version: string;
   defaultLocale: string;
   label: LocalizedText;
   instructions?: LocalizedText;
-  approval: {mode: 'single'; role: 'reviewer'};
+  // Schema 1 only.
+  approval?: {mode: 'single'; role: 'reviewer'};
+  // Schema 2 only: replaces `approval` with an explicit workflow, ordered
+  // sections, and optional named ACL roles.
+  workflow?: TemplateWorkflowRef;
+  sections?: TemplateSection[];
+  acl?: Record<string, TemplateAclRole>;
   blocks: TemplateBlock[];
   checks: TemplateCheck[];
 };
@@ -230,6 +256,39 @@ type TemplateDetail = {
   manifest: TemplateManifest;
 };
 ```
+
+Schema 1 is flat: blocks live at the document root and `approval` names the
+single reviewer role. Schema 2 (`schema: 2`) adds ordered `sections`, an
+optional `acl` of named roles, an explicit `workflow`, per-block `section` and
+`readonly`, and `table.initialRows`. A block's membership is structural: moving
+a block between sections changes the approval digest even when its text is
+unchanged. Section labels and instructions are template chrome and never
+blocks.
+
+### Template roles claim
+
+A host that needs section-scoped people mints named roles into the token:
+
+```json
+{
+  "templateRoles": {
+    "vendor-policy": ["finance-reviewer", "legal-person"]
+  }
+}
+```
+
+- At most 20 template ids per token and 32 roles per template id.
+- Template ids are matched verbatim against the document's pinned
+  `templateId`; they are not bucket-relative.
+- Role keys must be slugs (`^[a-z][a-z0-9-]{0,63}$`) and must exist in the
+  pinned manifest's `acl`.
+- The claim is host-signed: the document server trusts it exactly as it trusts
+  the base `role`. A malformed claim fails the token closed with `401`.
+
+Base roles are a floor, not a ceiling. Giving someone `editor` grants edit on
+every section regardless of `templateRoles`. To scope an editor to one section,
+mint a lower base role (`viewer` or `commenter`) plus the named role; named
+roles can only add grants, never subtract them.
 
 Create from a template on the canonical bucket route
 (`POST /api/buckets/:bucket/documents`) with `templateId`, optional
@@ -296,6 +355,16 @@ type RequirementsProjection = {
     readonly: boolean; // copied from the template
     locked: boolean; // server-owned latest lock state
     canUnlock: boolean; // the caller may unlock under the section policy
+    // Most recent lock/unlock audit event for this block, or null.
+    lastLockEvent: {
+      action: 'lock' | 'unlock';
+      actorName: string;
+      reason: string | null;
+      at: string;
+    } | null;
+    // True only when the document is accepted and a lock event is newer than
+    // the latest acceptance; lock state is outside the content digest.
+    changedSinceAcceptance: boolean;
   }>;
   checks: Array<{
     id: string;
@@ -665,13 +734,18 @@ is simple and restorable but grows with document size. `GET .../history/:id`
 returns the snapshot rendered as Markdown for preview. Restoring writes the
 version's content back through the live Hocuspocus room and appends a new
 `Restored version from …` entry; the current content is never deleted from the
-log.
+log. A restore refuses to replace a sectioned document with a flat state
+(`409 SectionStructureMismatch`) and refuses to change a currently locked block
+(`409 LockedBlockRestore`, naming the blocks to unlock first). Unlocking is
+audited, so the restore path never bypasses it.
 
 ## Blocks
 
-Blocks are top-level root children. They have stable ids from Lexical's
-`BlockIdExtension`. All block operations run against the live Hocuspocus room,
-so connected editors see changes immediately.
+Blocks are the addressable root children of a flat document and the addressable
+children of each `SectionNode` wrapper in a sectioned document. They have stable
+ids from Lexical's `BlockIdExtension`. Section wrappers are structural and are
+never returned as blocks. All block operations run against the live Hocuspocus
+room, so connected editors see changes immediately.
 
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
@@ -692,9 +766,16 @@ type BlockSummary = {
 ```
 
 If `afterBlockId` is omitted on `POST /blocks`, the new blocks are appended to
-the end. Replacing a block with Markdown that produces multiple blocks replaces
-the old block with all of them. Deleting the last block leaves an empty
-paragraph.
+the end. On a sectioned document "the end" is the end of its last section, so a
+root-level block is never created; on a flat document it is the document root.
+Replacing a block with Markdown that produces multiple blocks replaces the old
+block with all of them. Deleting the last block leaves an empty paragraph.
+
+Whole-document Markdown import (`PUT /api/documents/:id/markdown`) is a flat
+feature. A sectioned document keeps its section wrappers and rejects the route
+with `409 SectionedDocumentImport`; edit individual blocks instead. Export on a
+sectioned document renders each section label as a Markdown heading (`##`), while
+a flat export is unchanged.
 
 Markdown is CommonMark + GFM (tables, task lists, strikethrough) through
 `@lexical/mdast` 0.54.0. Markdown import is lossy for editor-only features such
@@ -702,8 +783,8 @@ as underline, colors, merged table cells, and column widths.
 
 ## Translations
 
-Translations are a cached, read-only projection of the document's top-level
-blocks. They are not stored in the source Yjs document. A snapshot is keyed by
+Translations are a cached, read-only projection of the document's addressable
+blocks (inside sections too). They are not stored in the source Yjs document. A snapshot is keyed by
 stable `blockId`, so moving or editing a block keeps the rest of the
 translation aligned. Requesting a translation with no cached rows returns
 `404`; translating creates or refreshes the snapshot and returns it.

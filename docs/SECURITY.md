@@ -51,6 +51,16 @@ The collab server verifies:
 - optional `doc`; when present it must equal the requested document/room
 - the document's current `bucket`/`key` against the token scope
 
+An optional `templateRoles` claim carries host-assigned named roles for
+schema-2 templates: `{"template": ["role-key", ...]}`. It is trusted exactly
+like `role` because the host signs the whole token; the server never accepts a
+role assignment from a request body. The claim is bounded to 20 template ids,
+32 roles per template, verbatim template ids, and slug role keys matching
+`^[a-z][a-z0-9-]{0,63}$`; a malformed value fails the token closed with `401`.
+A named role can only add section grants. The base role is a floor, so a host
+that wants a section-scoped editor must mint a lower base role (`viewer` or
+`commenter`) plus the named role; minting `editor` grants edit everywhere.
+
 Tokens without `bucket`/`prefix` fail closed; there is no global fallback.
 Out-of-scope document ids return 404 rather than 403 so a token cannot probe
 another bucket. `key` accepts arbitrary UTF-8 (NFC, ≤1024 bytes, no control

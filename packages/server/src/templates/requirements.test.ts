@@ -610,6 +610,9 @@ function installQueries(): void {
     if (sql.includes('FROM document_status_events')) {
       return {rowCount: state.events.length, rows: state.events};
     }
+    if (sql.includes('FROM document_block_lock_events')) {
+      return {rowCount: 0, rows: []};
+    }
     if (sql.includes('FROM comment_threads')) {
       return {rowCount: state.comments.length, rows: state.comments};
     }

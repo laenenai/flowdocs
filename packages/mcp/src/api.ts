@@ -145,6 +145,30 @@ export type TemplateBlockType =
   | 'numbered-list'
   | 'table';
 
+export type TemplateCapability =
+  | 'read'
+  | 'comment'
+  | 'edit'
+  | 'write'
+  | 'review';
+
+/** One ordered section in a schema-2 manifest. */
+export type TemplateSection = {
+  key: string;
+  label: LocalizedText;
+  instructions?: LocalizedText;
+  lockOverrideRoles?: string[];
+};
+
+/** One named schema-2 role and its normalized section grants. */
+export type TemplateAclRole = {
+  label: LocalizedText;
+  sections: Record<string, TemplateCapability[]>;
+};
+
+/** A pinned reference to a versioned workflow definition. */
+export type TemplateWorkflowRef = {id: string; version: number};
+
 export type TemplateBlock = {
   key: string;
   type: TemplateBlockType;
@@ -154,7 +178,11 @@ export type TemplateBlock = {
   instructions?: LocalizedText;
   initialText?: LocalizedText;
   initialItems?: string[];
-  table?: {columns: string[]};
+  table?: {columns: string[]; initialRows?: string[][]};
+  /** Schema 2 only: key of the section this block belongs to. */
+  section?: string;
+  /** Schema 2 only: starts locked and needs an explicit unlock. */
+  readonly?: boolean;
 };
 
 export type TemplateCheck = {
@@ -168,13 +196,20 @@ export type TemplateCheck = {
 };
 
 export type TemplateManifest = {
-  schema: number;
+  schema: 1 | 2;
   id: string;
   version: string;
   defaultLocale: string;
   label: LocalizedText;
   instructions?: LocalizedText;
-  approval: {mode: 'single'; role: 'reviewer'};
+  /** Schema 1 only. */
+  approval?: {mode: 'single'; role: 'reviewer'};
+  /** Schema 2 only. */
+  workflow?: TemplateWorkflowRef;
+  /** Schema 2 only. */
+  sections?: TemplateSection[];
+  /** Schema 2 only. */
+  acl?: Record<string, TemplateAclRole>;
   blocks: TemplateBlock[];
   checks: TemplateCheck[];
 };
@@ -348,7 +383,7 @@ export type RequirementsProjection = {
   /** The pinned workflow and its projected state; null when untemplated. */
   workflow: {id: string; version: number; state: DocumentStatus} | null;
   /** The digest canonical form in force (`1` flat, `2` section-aware). */
-  digestVersion: number;
+  digestVersion: 1 | 2;
   /** Document-level policy hints and remediations. */
   reasons: PolicyReason[];
   latestSignoff: ReviewerSignoff | null;

@@ -767,7 +767,7 @@ export function createMcpServer(): McpServer {
   server.registerTool(
     'get_template',
     {
-      description: `Fetch one published template version, including its manifest of blocks and checks. Use list_templates to discover ids and versions. ${GUIDANCE}`,
+      description: `Fetch one published template version, including its schema (1 flat or 2 sectioned), manifest blocks and checks, ordered sections with ACL roles, the pinned workflow, read-only block flags, and digest-relevant defaults. Use list_templates to discover ids and versions. ${GUIDANCE}`,
       inputSchema: {
         templateId: templateIdSchema,
         version: templateVersionSchema,
@@ -842,7 +842,7 @@ export function createMcpServer(): McpServer {
   server.registerTool(
     'get_requirements',
     {
-      description: `Read the checklist projection for a templated document: status, manifest digest, per-block digests and statuses, checks, blocking comments, and the actions this token may take. Use the block digests with approve_block and the manifest digest with submit_document, accept_document, and return_document. ${GUIDANCE}`,
+      description: `Read the checklist projection for a templated document: status, manifest digest and digest version (1 flat, 2 section-aware), ordered sections and their capabilities, per-block digests/statuses/readonly/locked/canUnlock with the latest lock event and changed-since-acceptance flag, the pinned workflow, checks, blocking comments, review reasons, and the actions this token may take. Use the block digests with approve_block and the manifest digest with submit_document, accept_document, and return_document. ${GUIDANCE}`,
       inputSchema: {
         documentId: documentIdSchema,
       },

@@ -738,6 +738,7 @@ describe('parseTemplateManifest schema 2', () => {
   > = [
     ['review', ['read', 'comment', 'review']],
     ['edit', ['read', 'comment', 'write']],
+    ['write', ['read', 'comment', 'write']],
     ['comment', ['read', 'comment']],
   ];
 

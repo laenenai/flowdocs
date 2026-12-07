@@ -31,17 +31,46 @@ export type TemplateBlock = {
   instructions?: LocalizedText;
   initialText?: LocalizedText;
   initialItems?: string[];
-  table?: {columns: string[]};
+  table?: {columns: string[]; initialRows?: string[][]};
+  /** Schema 2 only: key of the section this block belongs to. */
+  section?: string;
+  /** Schema 2 only: the block starts locked and needs an explicit unlock. */
+  readonly?: boolean;
 };
 
+/** One ordered section in a schema-2 manifest. */
+export type TemplateSection = {
+  key: string;
+  label: LocalizedText;
+  instructions?: LocalizedText;
+  /** Named ACL roles allowed to unlock a readonly block in this section. */
+  lockOverrideRoles?: string[];
+};
+
+/** One named schema-2 role and its normalized section grants. */
+export type TemplateAclRole = {
+  label: LocalizedText;
+  sections: Record<string, TemplateCapability[]>;
+};
+
+/** A pinned reference to a versioned workflow definition. */
+export type TemplateWorkflowRef = {id: string; version: number};
+
 export type TemplateManifest = {
-  schema: number;
+  schema: 1 | 2;
   id: string;
   version: string;
   defaultLocale: string;
   label: LocalizedText;
   instructions?: LocalizedText;
-  approval: {mode: string; role: string};
+  /** Schema 1 only. */
+  approval?: {mode: string; role: string};
+  /** Schema 2 only. */
+  workflow?: TemplateWorkflowRef;
+  /** Schema 2 only. */
+  sections?: TemplateSection[];
+  /** Schema 2 only. */
+  acl?: Record<string, TemplateAclRole>;
   blocks: TemplateBlock[];
   checks: unknown[];
 };
@@ -111,8 +140,14 @@ export type SectionStatus =
   | 'approved'
   | 'changes_requested';
 
-/** A capability a template can grant a role on a section. */
-export type TemplateCapability = 'read' | 'comment' | 'edit' | 'review';
+/** A capability a template can grant a role on a section. `edit` and `write`
+ * are both accepted and normalize to the same grants; `write` is canonical. */
+export type TemplateCapability =
+  | 'read'
+  | 'comment'
+  | 'edit'
+  | 'write'
+  | 'review';
 
 /** The capabilities the caller holds on one section; hints only. */
 export type SectionCapabilities = {
@@ -248,7 +283,7 @@ export type RequirementsProjection = {
   /** The pinned workflow and its projected state; `null` when untemplated. */
   workflow: {id: string; version: number; state: DocumentStatus} | null;
   /** The digest canonical form in force (`1` flat, `2` section-aware). */
-  digestVersion: number;
+  digestVersion: 1 | 2;
   /** Document-level denial hints and their remediation. */
   reasons: PolicyReason[];
   latestSignoff: ReviewerSignoff | null;

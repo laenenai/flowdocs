@@ -3004,13 +3004,15 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(restore.status).toBe(403);
 
       // A named section reviewer cannot accept the whole document; acceptance
-      // requires the base review role.
+      // requires the base review role. Re-read the projection after the edit so
+      // the refusal proves authorization, not a stale expected digest.
+      const currentProjection = await requirements(documentId, authorToken);
       const unacceptable = await accept(
         documentId,
         financeToken,
-        projection.manifestDigest,
+        currentProjection.manifestDigest,
       );
-      expect(unacceptable.status).toBe(403);
+      expect(unacceptable.status, JSON.stringify(unacceptable.body)).toBe(403);
     });
   },
 );

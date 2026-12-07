@@ -190,6 +190,8 @@ const PROJECTION: RequirementsProjection = {
       readonly: false,
       locked: false,
       canUnlock: false,
+      lastLockEvent: null,
+      changedSinceAcceptance: false,
     },
   ],
   checks: [

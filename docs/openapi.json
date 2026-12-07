@@ -2741,7 +2741,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT",
-        "description": "Bucket/prefix-scoped JWT with claims iss, aud, sub, name, color, bucket, prefix, optional doc, role (viewer, commenter, editor, reviewer, owner), exp. Reviewer adds the review capability; owner also administers the bucket/prefix."
+        "description": "Bucket/prefix-scoped JWT with claims iss, aud, sub, name, color, bucket, prefix, optional doc, optional templateRoles, role (viewer, commenter, editor, reviewer, owner), exp. Reviewer adds the review capability; owner also administers the bucket/prefix. templateRoles maps a pinned template id to named schema-2 role keys; it can only add section grants, and the base role remains a floor."
       },
       "serviceToken": {
         "type": "http",
@@ -4332,8 +4332,26 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "initialRows": {
+                "type": "array",
+                "description": "Schema 2 only: seeded body rows, each with one cell per column.",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
               }
             }
+          },
+          "section": {
+            "type": "string",
+            "description": "Schema 2 only: key of the section this block belongs to."
+          },
+          "readonly": {
+            "type": "boolean",
+            "description": "Schema 2 only: the block starts locked and needs an explicit unlock."
           }
         }
       },
@@ -4407,7 +4425,78 @@
           }
         }
       },
-      "TemplateManifest": {
+      "TemplateSection": {
+        "type": "object",
+        "required": [
+          "key",
+          "label"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,63}$",
+            "description": "Stable section key used by blocks and ACL grants."
+          },
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "instructions": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "lockOverrideRoles": {
+            "type": "array",
+            "description": "Named ACL roles allowed to unlock a readonly block in this section.",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "TemplateAclRole": {
+        "type": "object",
+        "required": [
+          "label",
+          "sections"
+        ],
+        "properties": {
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "sections": {
+            "type": "object",
+            "description": "Section key to normalized grants. `edit` and `write` are accepted on input; the stored manifest uses read/comment/write/review.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "read",
+                  "comment",
+                  "write",
+                  "review"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "TemplateWorkflowRef": {
+        "type": "object",
+        "required": [
+          "id",
+          "version"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "TemplateManifestSchema1": {
         "type": "object",
         "required": [
           "schema",
@@ -4456,6 +4545,81 @@
           }
         }
       },
+      "TemplateManifestSchema2": {
+        "type": "object",
+        "required": [
+          "schema",
+          "id",
+          "version",
+          "defaultLocale",
+          "label",
+          "workflow",
+          "sections",
+          "blocks",
+          "checks"
+        ],
+        "properties": {
+          "schema": {
+            "type": "integer",
+            "const": 2
+          },
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "defaultLocale": {
+            "type": "string"
+          },
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "instructions": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/TemplateWorkflowRef"
+          },
+          "sections": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "$ref": "#/components/schemas/TemplateSection"
+            }
+          },
+          "acl": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/TemplateAclRole"
+            }
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TemplateBlock"
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TemplateCheck"
+            }
+          }
+        }
+      },
+      "TemplateManifest": {
+        "description": "Schema 1 is flat; schema 2 adds ordered sections, named ACL roles, a pinned workflow, and block section/readonly fields.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/TemplateManifestSchema1"
+          },
+          {
+            "$ref": "#/components/schemas/TemplateManifestSchema2"
+          }
+        ]
+      },
       "TemplateDetail": {
         "type": "object",
         "required": [
@@ -4483,6 +4647,37 @@
           }
         }
       },
+      "RequirementLockEvent": {
+        "type": "object",
+        "required": [
+          "action",
+          "actorName",
+          "reason",
+          "at"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "lock",
+              "unlock"
+            ]
+          },
+          "actorName": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "RequirementBlock": {
         "type": "object",
         "required": [
@@ -4502,7 +4697,9 @@
           "sectionKey",
           "readonly",
           "locked",
-          "canUnlock"
+          "canUnlock",
+          "lastLockEvent",
+          "changedSinceAcceptance"
         ],
         "properties": {
           "blockId": {
@@ -4577,6 +4774,21 @@
           "canUnlock": {
             "type": "boolean",
             "description": "Whether the caller may unlock this block under the section policy."
+          },
+          "lastLockEvent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RequirementLockEvent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The most recent lock/unlock audit event for this block."
+          },
+          "changedSinceAcceptance": {
+            "type": "boolean",
+            "description": "True only when the document is accepted and a lock event is newer than the latest acceptance; lock state is outside the content digest."
           }
         }
       },

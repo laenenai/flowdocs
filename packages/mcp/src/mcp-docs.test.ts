@@ -815,6 +815,8 @@ const REQUIREMENTS = {
       readonly: true,
       locked: true,
       canUnlock: true,
+      lastLockEvent: null,
+      changedSinceAcceptance: false,
     },
   ],
   checks: [

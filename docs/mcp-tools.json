@@ -248,7 +248,7 @@
     },
     {
       "name": "get_requirements",
-      "description": "Read the checklist projection for a templated document: status, manifest digest, per-block digests and statuses, checks, blocking comments, and the actions this token may take. Use the block digests with approve_block and the manifest digest with submit_document, accept_document, and return_document. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "description": "Read the checklist projection for a templated document: status, manifest digest and digest version (1 flat, 2 section-aware), ordered sections and their capabilities, per-block digests/statuses/readonly/locked/canUnlock with the latest lock event and changed-since-acceptance flag, the pinned workflow, checks, blocking comments, review reasons, and the actions this token may take. Use the block digests with approve_block and the manifest digest with submit_document, accept_document, and return_document. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -266,7 +266,7 @@
     },
     {
       "name": "get_template",
-      "description": "Fetch one published template version, including its manifest of blocks and checks. Use list_templates to discover ids and versions. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "description": "Fetch one published template version, including its schema (1 flat or 2 sectioned), manifest blocks and checks, ordered sections with ACL roles, the pinned workflow, read-only block flags, and digest-relevant defaults. Use list_templates to discover ids and versions. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {
         "type": "object",
         "properties": {

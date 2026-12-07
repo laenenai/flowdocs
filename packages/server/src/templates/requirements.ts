@@ -927,7 +927,7 @@ export async function getRequirements({
       status === 'accepted' &&
       acceptedAt !== null &&
       event !== undefined &&
-      Date.parse(row.lastLockEvent.at) > acceptedAt;
+      Date.parse(toIsoString(event.created_at)) > acceptedAt;
   }
 
   for (const row of rows) {
