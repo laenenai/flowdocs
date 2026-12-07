@@ -125,7 +125,7 @@ npm run smoke:collab  # two Hocuspocus clients, persistence, room auth
 npm run smoke:history # actor attribution, preview, restore, append-only log
 npm run smoke:crypto  # ciphertext at rest + authenticated reads
 npm run smoke:flowdoc # two profiles, round-trip restore, tamper rejection
-npm run smoke:mcp     # all 27 MCP tools over stdio
+npm run smoke:mcp     # all 28 MCP tools over stdio
 npm run e2e           # Playwright + real OpenBao + real SeaweedFS S3
 ```
 
@@ -366,7 +366,7 @@ Example MCP host configuration:
 }
 ```
 
-All 27 tools:
+All 28 tools:
 
 - `list_buckets` — the buckets this token can see
 - `list_documents` — bucket-aware listing with `prefix`, `delimiter`,
@@ -378,7 +378,8 @@ All 27 tools:
 - `list_translations`, `get_translation`, `translate_document`
 - `list_templates`, `get_template`, `create_document_from_template`
 - `get_requirements`, `approve_block`, `submit_document`, `accept_document`,
-  `return_document`, `reopen_document`, `set_comment_blocking`
+  `return_document`, `reopen_document`, `set_comment_blocking`,
+  `set_block_lock`
 - `export_flowdoc`, `import_flowdoc`
 
 Bucket-scoped tools default to `COLLAB_BUCKET`; when it is unset they use the
@@ -389,10 +390,12 @@ Agents should prefer block-level edits. Block ids are stable through edits and
 moves; array positions are not. Translations are cached read-only projections;
 `translate_document` refreshes only changed blocks. `get_translation` reports a
 missing snapshot without raising an error. Review tools mirror the HTTP routes
-with their own capabilities: `get_requirements` returns the digests that
-`approve_block`, `submit_document`, `accept_document`, and `return_document`
-require, and the server rejects stale digests and author self-approval. The MCP
-server talks only to the HTTP API, never to Postgres or the Yjs room directly.
+with their own capabilities: `get_requirements` returns sections, per-section
+capabilities, lock state, and the digests that `approve_block`, `submit_document`,
+`accept_document`, and `return_document` require, while `set_block_lock` unlocks
+or re-locks a protected template block under the section edit/override policy.
+The server rejects stale digests and author self-approval. The MCP server talks
+only to the HTTP API, never to Postgres or the Yjs room directly.
 
 ## API
 
@@ -494,7 +497,7 @@ before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
   exports, new-id archive and comment-free content imports, byte-identical image
   restore, preserved block ids, and checksum-tamper rejection without a created
   destination; finally cleanup passed against API 3199 and disposable Postgres
-- `npm run smoke:mcp` — all 27 tools over stdio: list buckets and
+- `npm run smoke:mcp` — all 28 tools over stdio: list buckets and
   bucket-scoped documents, create/insert/read/replace/delete by block ID,
   translate/list/get translations
 - `npm run e2e` — two users, bidirectional sync, presence, Markdown export and

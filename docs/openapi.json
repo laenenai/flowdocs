@@ -4498,7 +4498,11 @@
           "stale",
           "tracked",
           "submissionMet",
-          "allowedActions"
+          "allowedActions",
+          "sectionKey",
+          "readonly",
+          "locked",
+          "canUnlock"
         ],
         "properties": {
           "blockId": {
@@ -4554,6 +4558,142 @@
             "items": {
               "$ref": "#/components/schemas/RequirementAction"
             }
+          },
+          "sectionKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The block's live section membership; null for a flat document or a block outside a section."
+          },
+          "readonly": {
+            "type": "boolean",
+            "description": "Copied from the template; a protected block needs an explicit unlock."
+          },
+          "locked": {
+            "type": "boolean",
+            "description": "The server-owned latest lock state; the event history is the audit."
+          },
+          "canUnlock": {
+            "type": "boolean",
+            "description": "Whether the caller may unlock this block under the section policy."
+          }
+        }
+      },
+      "RequirementSectionStatus": {
+        "type": "string",
+        "description": "Derived from the section's blocks; never stored as a second truth.",
+        "enum": [
+          "draft",
+          "in_review",
+          "approved",
+          "changes_requested"
+        ]
+      },
+      "SectionCapabilities": {
+        "type": "object",
+        "description": "The capabilities the caller holds on one section; hints only.",
+        "required": [
+          "read",
+          "comment",
+          "write",
+          "review"
+        ],
+        "properties": {
+          "read": {
+            "type": "boolean"
+          },
+          "comment": {
+            "type": "boolean"
+          },
+          "write": {
+            "type": "boolean"
+          },
+          "review": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RequirementSection": {
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "instructions",
+          "ordinal",
+          "status",
+          "capabilities",
+          "canUnlock",
+          "requiredTotal",
+          "requiredMet"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "instructions": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LocalizedText"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ordinal": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "status": {
+            "$ref": "#/components/schemas/RequirementSectionStatus"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/SectionCapabilities"
+          },
+          "canUnlock": {
+            "type": "boolean",
+            "description": "True when any protected block in the section is unlockable by the caller."
+          },
+          "requiredTotal": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "requiredMet": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "PolicyReason": {
+        "type": "object",
+        "description": "A document-level policy hint explaining a denied action.",
+        "required": [
+          "code",
+          "message",
+          "target"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "document",
+              "section",
+              "block",
+              "comment"
+            ]
+          },
+          "remediation": {
+            "type": "string"
           }
         }
       },
@@ -4629,7 +4769,8 @@
           "threadId",
           "blockId",
           "blocking",
-          "resolved"
+          "resolved",
+          "canManageBlocking"
         ],
         "properties": {
           "threadId": {
@@ -4649,6 +4790,10 @@
           },
           "quote": {
             "type": "string"
+          },
+          "canManageBlocking": {
+            "type": "boolean",
+            "description": "The caller may mark or clear this thread's blocker."
           }
         }
       },
@@ -4662,6 +4807,10 @@
           "blocks",
           "checks",
           "comments",
+          "sections",
+          "workflow",
+          "digestVersion",
+          "reasons",
           "allowedActions",
           "canManageBlockingComments"
         ],
@@ -4720,6 +4869,56 @@
               "$ref": "#/components/schemas/RequirementComment"
             }
           },
+          "sections": {
+            "type": "array",
+            "description": "Ordered document sections; empty for a flat schema-1 document.",
+            "items": {
+              "$ref": "#/components/schemas/RequirementSection"
+            }
+          },
+          "workflow": {
+            "description": "The pinned workflow and its projected state; null when untemplated.",
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "id",
+                  "version",
+                  "state"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "state": {
+                    "$ref": "#/components/schemas/DocumentWorkflowStatus"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "digestVersion": {
+            "type": "integer",
+            "description": "The digest canonical form in force: 1 flat, 2 section-aware.",
+            "enum": [
+              1,
+              2
+            ]
+          },
+          "reasons": {
+            "type": "array",
+            "description": "Document-level policy hints and remediations; per-block denials appear as absent actions plus lock flags.",
+            "items": {
+              "$ref": "#/components/schemas/PolicyReason"
+            }
+          },
           "allowedActions": {
             "type": "array",
             "items": {
@@ -4769,6 +4968,8 @@
           "approve",
           "request_changes",
           "mark_blocking",
+          "unlock",
+          "lock",
           "submit",
           "accept",
           "return",

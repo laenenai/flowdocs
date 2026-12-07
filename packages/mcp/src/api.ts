@@ -217,6 +217,8 @@ export type RequirementAction =
   | 'approve'
   | 'request_changes'
   | 'mark_blocking'
+  | 'unlock'
+  | 'lock'
   | 'submit'
   | 'accept'
   | 'return'
@@ -237,6 +239,49 @@ export type RequirementBlock = {
   submissionMet: boolean;
   latestSignoff: ReviewerSignoff | null;
   allowedActions: RequirementAction[];
+  /** The block's live section membership; null for a flat document. */
+  sectionKey: string | null;
+  /** Seeded from the template; a protected block needs an explicit unlock. */
+  readonly: boolean;
+  /** The server-owned latest lock state. */
+  locked: boolean;
+  /** Whether the caller may unlock this block under the section policy. */
+  canUnlock: boolean;
+};
+
+export type SectionStatus =
+  | 'draft'
+  | 'in_review'
+  | 'approved'
+  | 'changes_requested';
+
+/** The capabilities the caller holds on one section; hints only. */
+export type SectionCapabilities = {
+  read: boolean;
+  comment: boolean;
+  write: boolean;
+  review: boolean;
+};
+
+/** One ordered document section in the requirements projection. */
+export type RequirementSection = {
+  key: string;
+  label: LocalizedText;
+  instructions: LocalizedText | null;
+  ordinal: number;
+  status: SectionStatus;
+  capabilities: SectionCapabilities;
+  canUnlock: boolean;
+  requiredTotal: number;
+  requiredMet: number;
+};
+
+/** A document-level policy hint explaining a denied action. */
+export type PolicyReason = {
+  code: string;
+  message: string;
+  target: 'document' | 'section' | 'block' | 'comment';
+  remediation?: string;
 };
 
 export type RequirementSummary = {
@@ -253,6 +298,8 @@ export type RequirementComment = {
   blocking: boolean;
   resolved: boolean;
   quote?: string;
+  /** The caller may mark or clear this thread's blocker. */
+  canManageBlocking: boolean;
 };
 
 export type ReviewerSignoff = {
@@ -287,10 +334,35 @@ export type RequirementsProjection = {
   blocks: RequirementBlock[];
   checks: CheckResult[];
   comments: RequirementComment[];
+  /** Ordered document sections; empty for a flat schema-1 document. */
+  sections: RequirementSection[];
+  /** The pinned workflow and its projected state; null when untemplated. */
+  workflow: {id: string; version: number; state: DocumentStatus} | null;
+  /** The digest canonical form in force (`1` flat, `2` section-aware). */
+  digestVersion: number;
+  /** Document-level policy hints and remediations. */
+  reasons: PolicyReason[];
   latestSignoff: ReviewerSignoff | null;
   latestStatusEvent: ReviewerStatusEvent | null;
   allowedActions: RequirementAction[];
   canManageBlockingComments: boolean;
+};
+
+export type BlockLockAction = 'unlock' | 'lock';
+
+export type BlockLockEvent = {
+  action: BlockLockAction;
+  actorId: string;
+  actorName: string;
+  reason: string | null;
+  createdAt: string;
+};
+
+export type BlockLockResponse = {
+  blockId: string;
+  locked: boolean;
+  /** Absent when the requested state already held (a no-op). */
+  event?: BlockLockEvent;
 };
 
 export type SignoffDecision = 'approved' | 'changes_requested';
@@ -646,6 +718,26 @@ export class CollabApiClient {
         decision: options.decision,
         expectedDigest: options.expectedDigest,
         ...(options.reason === undefined ? {} : {reason: options.reason}),
+      },
+    );
+  }
+
+  /**
+   * Unlock or re-lock a read-only template block. The route returns the new
+   * state and, on a real change, the audit event; a no-op omits the event.
+   */
+  async setBlockLock(
+    documentId: string,
+    blockId: string,
+    locked: boolean,
+    reason?: string,
+  ): Promise<BlockLockResponse> {
+    return this.request<BlockLockResponse>(
+      'POST',
+      `${documentPath(documentId)}/blocks/${encodeURIComponent(blockId)}/lock`,
+      {
+        locked,
+        ...(reason === undefined ? {} : {reason}),
       },
     );
   }

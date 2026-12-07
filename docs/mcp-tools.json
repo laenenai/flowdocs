@@ -654,6 +654,40 @@
       }
     },
     {
+      "name": "set_block_lock",
+      "description": "Unlock a read-only template block or re-lock it. Requires document read plus effective edit on the block's live section; unlocking a block protected by a section override list also requires the base owner or a role named in lockOverrideRoles. Check readonly, locked, and canUnlock on get_requirements first. A request that matches the current state is a no-op with no audit event. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Document id, as returned by list_documents or create_document."
+          },
+          "blockId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Stable block id, as returned by list_blocks or insert_blocks."
+          },
+          "locked": {
+            "type": "boolean",
+            "description": "False unlocks the block; true re-locks it."
+          },
+          "reason": {
+            "description": "Optional audit note recorded when the lock state actually changes.",
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "documentId",
+          "blockId",
+          "locked"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
       "name": "set_comment_blocking",
       "description": "Mark or clear a comment thread as blocking. Requires review authority; marking a blocker after acceptance reopens the document, and resolving or clearing it does not restore acceptance. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {

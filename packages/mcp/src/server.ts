@@ -22,6 +22,7 @@ import {
   type DocumentSummary,
   type FlowdocManifestSummary,
   type LocalizedText,
+  type RequirementBlock,
   type RequirementsProjection,
   type Signoff,
   type StatusEvent,
@@ -142,11 +143,45 @@ export function createMcpServer(): McpServer {
     ].join('\n');
   }
 
+  function formatRequirementBlock(
+    block: RequirementBlock,
+    includeLock: boolean,
+  ): string {
+    const key = block.key === null ? '' : ` key=${block.key}`;
+    const stale = block.stale ? ' stale' : '';
+    const reason =
+      block.latestSignoff?.reason === null ||
+      block.latestSignoff?.reason === undefined
+        ? ''
+        : ` reason=${JSON.stringify(block.latestSignoff.reason)}`;
+    const lock = includeLock
+      ? ` readonly=${block.readonly} locked=${block.locked}${
+          block.canUnlock ? ' unlock available' : ''
+        }`
+      : '';
+    return `- ${block.blockId}${key} [${block.blockType}] ${block.status}${stale} required=${block.required} present=${block.present} digest=${block.digest}${reason}${lock}`;
+  }
+
+  function formatSectionCapabilities(
+    capabilities: RequirementsProjection['sections'][number]['capabilities'],
+  ): string {
+    const granted = (
+      ['read', 'comment', 'write', 'review'] as const
+    ).filter((capability) => capabilities[capability]);
+    return granted.length === 0 ? 'none' : granted.join(',');
+  }
+
   function formatRequirements(projection: RequirementsProjection): string {
     const summary = projection.summary;
     const lines = [
       `status: ${projection.status}`,
       `manifest digest: ${projection.manifestDigest}`,
+      `digest version: ${projection.digestVersion}`,
+      `workflow: ${
+        projection.workflow === null
+          ? '(none)'
+          : `${projection.workflow.id}@${projection.workflow.version} (${projection.workflow.state})`
+      }`,
       `template: ${
         projection.template === null
           ? 'none'
@@ -175,18 +210,53 @@ export function createMcpServer(): McpServer {
                 : `: ${projection.latestStatusEvent.reason}`
             }`
       }`,
-      'blocks:',
-      ...projection.blocks.map((block) => {
-        const key = block.key === null ? '' : ` key=${block.key}`;
-        const stale = block.stale ? ' stale' : '';
-        const reason =
-          block.latestSignoff?.reason === null ||
-          block.latestSignoff?.reason === undefined
-            ? ''
-            : ` reason=${JSON.stringify(block.latestSignoff.reason)}`;
-        return `- ${block.blockId}${key} [${block.blockType}] ${block.status}${stale} required=${block.required} present=${block.present} digest=${block.digest}${reason}`;
-      }),
     ];
+    if (projection.reasons.length > 0) {
+      lines.push('reasons:');
+      for (const reason of projection.reasons) {
+        const remediation =
+          reason.remediation === undefined
+            ? ''
+            : ` remediation=${JSON.stringify(reason.remediation)}`;
+        lines.push(
+          `- ${reason.code} (${reason.target}): ${reason.message}${remediation}`,
+        );
+      }
+    }
+    if (projection.sections.length > 0) {
+      lines.push('sections:');
+      for (const section of projection.sections) {
+        lines.push(
+          `- ${labelText(section.label)} (section ${section.key}) ordinal=${section.ordinal} status=${section.status} progress=${section.requiredMet}/${section.requiredTotal} required capabilities=${formatSectionCapabilities(section.capabilities)} canUnlock=${section.canUnlock ? 'yes' : 'no'}`,
+        );
+        if (section.instructions !== null) {
+          lines.push(`  instructions: ${labelText(section.instructions)}`);
+        }
+        const sectionBlocks = projection.blocks.filter(
+          (block) => block.sectionKey === section.key,
+        );
+        if (sectionBlocks.length === 0) {
+          lines.push('  (no blocks)');
+        }
+        for (const block of sectionBlocks) {
+          lines.push(`  ${formatRequirementBlock(block, true)}`);
+        }
+      }
+      const unsectioned = projection.blocks.filter(
+        (block) => block.sectionKey === null,
+      );
+      if (unsectioned.length > 0) {
+        lines.push('blocks outside sections:');
+        for (const block of unsectioned) {
+          lines.push(formatRequirementBlock(block, true));
+        }
+      }
+    } else {
+      lines.push('blocks:');
+      for (const block of projection.blocks) {
+        lines.push(formatRequirementBlock(block, false));
+      }
+    }
     if (projection.checks.length > 0) {
       lines.push('checks:');
       for (const check of projection.checks) {
@@ -199,7 +269,7 @@ export function createMcpServer(): McpServer {
       lines.push('comments:');
       for (const comment of projection.comments) {
         lines.push(
-          `- ${comment.threadId} blocking=${comment.blocking} resolved=${comment.resolved} block=${comment.blockId ?? '(none)'}`,
+          `- ${comment.threadId} blocking=${comment.blocking} resolved=${comment.resolved} block=${comment.blockId ?? '(none)'} canManageBlocking=${comment.canManageBlocking}`,
         );
       }
     }
@@ -910,6 +980,51 @@ export function createMcpServer(): McpServer {
           `JSON:\n${JSON.stringify(thread, null, 2)}`,
         ].join('\n'),
       );
+    },
+  );
+
+  server.registerTool(
+    'set_block_lock',
+    {
+      description: `Unlock a read-only template block or re-lock it. Requires document read plus effective edit on the block's live section; unlocking a block protected by a section override list also requires the base owner or a role named in lockOverrideRoles. Check readonly, locked, and canUnlock on get_requirements first. A request that matches the current state is a no-op with no audit event. ${GUIDANCE}`,
+      inputSchema: {
+        documentId: documentIdSchema,
+        blockId: blockIdSchema,
+        locked: z
+          .boolean()
+          .describe('False unlocks the block; true re-locks it.'),
+        reason: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            'Optional audit note recorded when the lock state actually changes.',
+          ),
+      },
+    },
+    async ({ documentId, blockId, locked, reason }) => {
+      const result = await api.setBlockLock(
+        documentId,
+        blockId,
+        locked,
+        reason,
+      );
+      const lines = [
+        `Block ${result.blockId} in document ${documentId} is now ${result.locked ? 'locked' : 'unlocked'}.`,
+      ];
+      if (result.event === undefined) {
+        lines.push(
+          'No audit event was written: the block was already in the requested state.',
+        );
+      } else {
+        lines.push(
+          `event: ${result.event.action} by ${result.event.actorName} (${result.event.actorId}) at ${result.event.createdAt}${
+            result.event.reason === null ? '' : `: ${result.event.reason}`
+          }`,
+        );
+      }
+      lines.push(`JSON:\n${JSON.stringify(result, null, 2)}`);
+      return text(lines.join('\n'));
     },
   );
 

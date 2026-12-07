@@ -70,6 +70,26 @@ describe('MCP tool reference', () => {
     }
   });
 
+  it('publishes set_block_lock with the exact lock inputs', async () => {
+    const manifest = await collectToolManifest();
+    const tool = manifest.tools.find(
+      (candidate) => candidate.name === 'set_block_lock',
+    );
+    expect(tool, 'missing tool set_block_lock').toBeDefined();
+    expect(tool!.description?.trim().length ?? 0).toBeGreaterThan(0);
+    expect(tool!.inputSchema).toMatchObject({
+      type: 'object',
+      required: ['documentId', 'blockId', 'locked'],
+      properties: {
+        documentId: { type: 'string' },
+        blockId: { type: 'string' },
+        locked: { type: 'boolean' },
+        reason: { type: 'string' },
+      },
+    });
+    expect(tool!.inputSchema.required as string[]).not.toContain('reason');
+  });
+
   it('publishes the FlowDoc tools with their required inputs', async () => {
     const manifest = await collectToolManifest();
     const names = manifest.tools.map((tool) => tool.name);
@@ -756,6 +776,8 @@ const TEMPLATE_MANIFEST = {
   checks: [],
 };
 
+const FLAT_DOCUMENT_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
 const REQUIREMENTS = {
   status: 'submitted',
   manifestDigest: 'manifest-digest-1',
@@ -789,6 +811,10 @@ const REQUIREMENTS = {
         createdAt: '2026-12-06T10:00:00.000Z',
       },
       allowedActions: ['approve', 'request_changes'],
+      sectionKey: 'finance',
+      readonly: true,
+      locked: true,
+      canUnlock: true,
     },
   ],
   checks: [
@@ -808,6 +834,30 @@ const REQUIREMENTS = {
       blocking: true,
       resolved: false,
       quote: 'Purpose',
+      canManageBlocking: true,
+    },
+  ],
+  sections: [
+    {
+      key: 'finance',
+      label: { en: 'Finance' },
+      instructions: { en: 'Numbers must reconcile to the ledger.' },
+      ordinal: 0,
+      status: 'in_review',
+      capabilities: { read: true, comment: true, write: true, review: false },
+      canUnlock: true,
+      requiredTotal: 2,
+      requiredMet: 2,
+    },
+  ],
+  workflow: { id: 'flowdoc/single-review', version: 1, state: 'submitted' },
+  digestVersion: 2,
+  reasons: [
+    {
+      code: 'ReviewerRequired',
+      message: 'Only a reviewer can accept this document.',
+      target: 'document',
+      remediation: 'Ask a reviewer or an owner.',
     },
   ],
   latestSignoff: {
@@ -825,6 +875,38 @@ const REQUIREMENTS = {
   },
   allowedActions: ['accept', 'return'],
   canManageBlockingComments: true,
+};
+
+const FLAT_REQUIREMENTS = {
+  ...REQUIREMENTS,
+  status: 'draft',
+  summary: {
+    requiredTotal: 1,
+    requiredMet: 1,
+    requiredApproved: 0,
+    blockingComments: 0,
+    submissionMet: true,
+  },
+  blocks: [
+    {
+      ...REQUIREMENTS.blocks[0],
+      status: 'draft',
+      latestSignoff: null,
+      allowedActions: ['open'],
+      sectionKey: null,
+      readonly: false,
+      locked: false,
+      canUnlock: false,
+    },
+  ],
+  comments: [],
+  sections: [],
+  workflow: null,
+  digestVersion: 1,
+  reasons: [],
+  latestSignoff: null,
+  latestStatusEvent: null,
+  allowedActions: ['submit'],
 };
 
 const SIGNOFF = {
@@ -932,9 +1014,37 @@ async function startTemplateApiStub(): Promise<TemplateApiStub> {
         return;
       }
 
+      const flatBase = `/api/documents/${FLAT_DOCUMENT_ID}`;
+      if (method === 'GET' && url === `${flatBase}/requirements`) {
+        json(response, 200, FLAT_REQUIREMENTS);
+        return;
+      }
+
       const documentBase = `/api/documents/${TEMPLATE_DOCUMENT_ID}`;
       if (method === 'GET' && url === `${documentBase}/requirements`) {
         json(response, 200, REQUIREMENTS);
+        return;
+      }
+
+      if (
+        method === 'POST' &&
+        url === `${documentBase}/blocks/${BLOCK_ID}/lock`
+      ) {
+        const body = JSON.parse(rawBody) as {
+          locked: boolean;
+          reason?: string;
+        };
+        json(response, 200, {
+          blockId: BLOCK_ID,
+          locked: body.locked,
+          event: {
+            action: body.locked ? 'lock' : 'unlock',
+            actorId: 'mcp-agent',
+            actorName: 'MCP Agent',
+            reason: body.reason ?? null,
+            createdAt: '2026-12-06T10:00:00.000Z',
+          },
+        });
         return;
       }
 
@@ -1046,6 +1156,7 @@ describe('Template and review tools', () => {
       ],
       reopen_document: ['documentId', 'reason'],
       set_comment_blocking: ['documentId', 'threadId', 'blocking'],
+      set_block_lock: ['documentId', 'blockId', 'locked'],
     };
 
     for (const [name, required] of Object.entries(expected)) {
@@ -1140,6 +1251,114 @@ describe('Template and review tools', () => {
     expect(lastRequest().url).toBe(
       `/api/documents/${TEMPLATE_DOCUMENT_ID}/requirements`,
     );
+  });
+
+  it('renders sections, locked blocks, and unlock hints', async () => {
+    const result = await callTool('get_requirements', {
+      documentId: TEMPLATE_DOCUMENT_ID,
+    });
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain('digest version: 2');
+    expect(result.text).toContain(
+      'workflow: flowdoc/single-review@1 (submitted)',
+    );
+    expect(result.text).toContain('Finance');
+    expect(result.text).toContain('section finance');
+    expect(result.text).toContain('status=in_review');
+    expect(result.text).toContain('progress=2/2 required');
+    expect(result.text).toContain('Numbers must reconcile to the ledger.');
+    expect(result.text).toContain('readonly=true');
+    expect(result.text).toContain('locked=true');
+    expect(result.text).toContain('unlock available');
+    expect(result.text).toContain('ReviewerRequired');
+    expect(result.text).toContain('Ask a reviewer or an owner.');
+  });
+
+  it('keeps the flat block list for a document with no sections', async () => {
+    const result = await callTool('get_requirements', {
+      documentId: FLAT_DOCUMENT_ID,
+    });
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain('digest version: 1');
+    expect(result.text).toContain('workflow: (none)');
+    expect(result.text).toContain(`blocks:\n- ${BLOCK_ID}`);
+    expect(result.text).not.toContain('sections:');
+    expect(result.text).not.toContain('section finance');
+  });
+
+  it('sets a block lock with an optional reason', async () => {
+    const locked = await callTool('set_block_lock', {
+      documentId: TEMPLATE_DOCUMENT_ID,
+      blockId: BLOCK_ID,
+      locked: false,
+      reason: 'Finance approved the clause',
+    });
+    expect(locked.isError).toBe(false);
+    expect(locked.text).toContain(`Block ${BLOCK_ID}`);
+    expect(locked.text).toContain('unlocked');
+    expect(locked.text).toContain('Finance approved the clause');
+    let request = lastRequest();
+    expect(request.method).toBe('POST');
+    expect(request.url).toBe(
+      `/api/documents/${TEMPLATE_DOCUMENT_ID}/blocks/${BLOCK_ID}/lock`,
+    );
+    expect(request.body).toEqual({
+      locked: false,
+      reason: 'Finance approved the clause',
+    });
+    expect(request.authorization).toBe('Bearer stub-bearer-token');
+
+    const relocked = await callTool('set_block_lock', {
+      documentId: TEMPLATE_DOCUMENT_ID,
+      blockId: BLOCK_ID,
+      locked: true,
+    });
+    expect(relocked.isError).toBe(false);
+    expect(relocked.text).toContain('locked');
+    request = lastRequest();
+    expect(request.url).toBe(
+      `/api/documents/${TEMPLATE_DOCUMENT_ID}/blocks/${BLOCK_ID}/lock`,
+    );
+    expect(request.body).toEqual({ locked: true });
+  });
+
+  it('posts block lock changes through the client with and without a reason', async () => {
+    const client = new CollabApiClient({
+      baseUrl: stub.baseUrl,
+      token: 'stub-bearer-token',
+    });
+
+    const unlocked = await client.setBlockLock(
+      TEMPLATE_DOCUMENT_ID,
+      BLOCK_ID,
+      false,
+      'Finance approved the clause',
+    );
+    expect(unlocked).toMatchObject({
+      blockId: BLOCK_ID,
+      locked: false,
+      event: { action: 'unlock', reason: 'Finance approved the clause' },
+    });
+    let request = lastRequest();
+    expect(request.method).toBe('POST');
+    expect(request.url).toBe(
+      `/api/documents/${TEMPLATE_DOCUMENT_ID}/blocks/${BLOCK_ID}/lock`,
+    );
+    expect(request.body).toEqual({
+      locked: false,
+      reason: 'Finance approved the clause',
+    });
+    expect(request.authorization).toBe('Bearer stub-bearer-token');
+    expect(request.actorId).toBe('mcp-agent');
+
+    const relocked = await client.setBlockLock(
+      TEMPLATE_DOCUMENT_ID,
+      BLOCK_ID,
+      true,
+    );
+    expect(relocked.locked).toBe(true);
+    request = lastRequest();
+    expect(request.body).toEqual({ locked: true });
   });
 
   it('approves a block with the expected digest', async () => {

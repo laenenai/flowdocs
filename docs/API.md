@@ -257,6 +257,7 @@ approve or accept their own document (`403`).
 | POST | `/api/documents/:id/return` | `{ expectedManifestDigest: string, reason: string }` | `StatusEvent` |
 | POST | `/api/documents/:id/reopen` | `{ reason: string }` | `StatusEvent` |
 | POST | `/api/documents/:id/comments/:threadId/blocking` | `{ blocking: boolean, reason?: string }` | `{ thread }` |
+| POST | `/api/documents/:id/blocks/:blockId/lock` | `{ locked: boolean, reason?: string }` | `{ blockId, locked, event? }` |
 
 ```ts
 type RequirementsProjection = {
@@ -291,6 +292,10 @@ type RequirementsProjection = {
       createdAt: string;
     } | null;
     allowedActions: RequirementAction[];
+    sectionKey: string | null; // live section; null for a flat document
+    readonly: boolean; // copied from the template
+    locked: boolean; // server-owned latest lock state
+    canUnlock: boolean; // the caller may unlock under the section policy
   }>;
   checks: Array<{
     id: string;
@@ -306,6 +311,31 @@ type RequirementsProjection = {
     blocking: boolean;
     resolved: boolean;
     quote?: string;
+    canManageBlocking: boolean;
+  }>;
+  sections: Array<{
+    key: string;
+    label: LocalizedText;
+    instructions: LocalizedText | null;
+    ordinal: number;
+    status: 'draft' | 'in_review' | 'approved' | 'changes_requested';
+    capabilities: {
+      read: boolean;
+      comment: boolean;
+      write: boolean;
+      review: boolean;
+    };
+    canUnlock: boolean;
+    requiredTotal: number;
+    requiredMet: number;
+  }>;
+  workflow: {id: string; version: number; state: string} | null;
+  digestVersion: 1 | 2;
+  reasons: Array<{
+    code: string;
+    message: string;
+    target: 'document' | 'section' | 'block' | 'comment';
+    remediation?: string;
   }>;
   latestSignoff: {
     blockId: string;
@@ -329,10 +359,26 @@ type RequirementAction =
   | 'restore'
   | 'approve'
   | 'request_changes'
+  | 'mark_blocking'
+  | 'unlock'
+  | 'lock'
   | 'submit'
   | 'accept'
   | 'return'
   | 'reopen';
+
+type BlockLockResult = {
+  blockId: string;
+  locked: boolean;
+  // Absent when the requested state already held (a no-op with no event).
+  event?: {
+    action: 'unlock' | 'lock';
+    actorId: string;
+    actorName: string;
+    reason: string | null;
+    createdAt: string;
+  };
+};
 
 type Signoff = {
   id: string;
@@ -387,6 +433,35 @@ templates returns `409 BucketNotEmpty` rather than deleting them.
 
 `changes_requested` requires a reason. Return and reopen take a required
 reason; accept's reason is optional.
+
+### Sections, capabilities, and lock state
+
+A schema-2 document groups its template blocks into ordered sections. The
+projection returns one `RequirementSection` per section with its derived review
+`status` (`draft`, `in_review`, `approved`, or `changes_requested`), the caller's
+section `capabilities`, `canUnlock`, and required-block progress. Section status
+is derived from its blocks and is never a separate gate: submission still
+requires every required block in every section.
+
+Each block reports its live `sectionKey` and `readonly`/`locked`/`canUnlock`.
+A `readonly` block is seeded locked; its text, formatting, and removal are
+protected until an actor with effective `edit` on the block's section unlocks
+it. Unlocking also requires the base `owner` or a role named in the section's
+`lockOverrideRoles` when the section declares an override list. `POST
+/api/documents/:id/blocks/:blockId/lock` with `{ locked: false, reason? }`
+unlocks; `{ locked: true }` re-locks. The route requires document `read` plus
+the section edit/override check, returns `404` for an unknown document or block,
+`409 NotReadonly` when the block is not `readonly`, and `422 InvalidLock` for a
+non-boolean `locked`. A request matching the current state is a no-op and
+returns no `event`. Real changes append an audited `document_block_lock_events`
+row, returned as `event`; the history survives re-locking.
+
+`digestVersion` is `1` for a flat schema-1 document and `2` when the manifest
+digest binds section keys, order, and block membership. `workflow` names the
+pinned workflow id/version and its projected state. `reasons` carries
+document-level policy hints (`code`, `message`, `target`, optional
+`remediation`) so a denied action can explain who can help; per-block denials
+are represented by absent `allowedActions` plus `locked`/`canUnlock`.
 
 ## FlowDoc export and import
 
