@@ -11,10 +11,11 @@ and multi-instance SSE replays correctly.
 
 **Architecture:** A content-free `document_trees`/`document_nodes` control
 plane in Postgres, a filtered tree snapshot per caller, versioned
-`document_tree_events`, a transactional `pg_notify` wake-up, and one SSE hub
-per instance. The spike uses one level of section nodes. Content documents are
-ordinary FlowDoc documents; the spike does not wire the Lexical composite
-editor yet.
+`document_tree_events` with a global `event_seq`, a `TreeEventBus` wake-up
+(Postgres default, memory test adapter, NATS seam), and one SSE hub per
+instance serving one stream per tab. The spike uses one level of section nodes.
+Content documents are ordinary FlowDoc documents; the spike does not wire the
+Lexical composite editor yet.
 
 **Tech Stack:** TypeScript, Express 5, Postgres (`pg`), Hocuspocus 4.9, Yjs 13,
 Vitest, React 19, existing dev auth.
@@ -32,10 +33,14 @@ Vitest, React 19, existing dev auth.
 - Effective visibility is `parent access ∩ node grant`; the owner bypasses both.
 - Tree moves are owner-only in this spike. `manage_tree` is not granted by
   templates yet.
-- `pg_notify` is called inside the move transaction; Postgres delivers it only
-  on commit.
-- SSE uses Postgres `document_tree_events` as the durable log; the notification
-  is only a wake-up. No Redis dependency for tree events.
+- The move transaction inserts the event row and commits; the `TreeEventBus`
+  publishes afterwards. A missed publish is repaired by catch-up from the
+  event table. The Postgres bus uses `pg_notify`; NATS is an optional adapter
+  seam and is not added as a dependency in this spike.
+- One SSE stream per tab multiplexes the open documents. `Last-Event-ID` is the
+  global `document_tree_events.event_seq`; `tree_version` remains per document.
+- SSE uses Postgres `document_tree_events` as the durable log; the bus is only
+  a wake-up. No Redis dependency for tree events.
 - Server tests that need Postgres are gated by `TEST_DATABASE_URL`, following
   the existing integration-test pattern.
 - Every task ends with the relevant tests passing and a commit.
@@ -44,7 +49,7 @@ Vitest, React 19, existing dev auth.
 
 - A hidden node must not leak through `parentId`, positions, `hasChildren`,
   counts, progress, SSE payloads, errors, or logs.
-- A missed `pg_notify` must be repaired by catch-up; a replay/live race must
+- A missed bus publish must be repaired by catch-up; a replay/live race must
   not drop an event.
 - Concurrent moves must not lose updates; a stale `If-Match` returns `409`.
 - Moving a section must not move content or reconnect its editor when
@@ -106,44 +111,59 @@ Vitest, React 19, existing dev auth.
 - [ ] Run `TEST_DATABASE_URL=... npm test -w @lexical-collab/server -- tree`.
 - [ ] Commit.
 
-### Task 2: Move command, event log, and transactional notify
+### Task 2: Move command, event log, and event bus
 
 **Files:**
+- Create: `migrations/0014_document_tree_event_seq.sql`
+- Create: `migrations/0014_document_tree_event_seq.down.sql`
 - Create: `packages/server/src/tree/move.ts`
 - Create: `packages/server/src/tree/move.integration.test.ts`
 - Create: `packages/server/src/tree/events.ts`
 - Create: `packages/server/src/tree/events.test.ts`
+- Create: `packages/server/src/tree/event-bus.ts`
+- Create: `packages/server/src/tree/event-bus.test.ts`
 - Modify: `packages/server/src/tree/tree-db.ts`
 
 **Interfaces:**
+- `TreeNotification = {documentId, eventSeq, treeVersion}`
+- `TreeEventBus = {start, stop, publish, subscribe}`
+- `MemoryTreeEventBus` for tests; `PostgresTreeEventBus` default
+  (`pg_notify` + one dedicated `LISTEN`); NATS is an adapter seam.
 - `MoveNodeInput = {documentId, nodeId, parentId, position, baseVersion,
-  actor, claims}`
-- `MoveNodeResult = {treeVersion, node: VisibleTreeNode, event: TreeEvent}`
+  actor, claims, bus}`
+- `MoveNodeResult = {treeVersion, node: VisibleTreeNode, event?: TreeEvent,
+  eventSeq?: number}`
 - Errors: `TreeVersionConflict` (409), `TreeCycle` (422), `TreeDepth` (422),
   `TreeNotFound` (404), `TreeForbidden` (403).
 - `TreeEvent = {type, treeVersion, nodeId?, parentId?, position?, at}`
 - `filterTreeEvent(event, visibleNodeIds)` returns `tree.changed` for any
   event naming a node outside the visible set.
 
+- [ ] Add `event_seq bigint GENERATED ALWAYS AS IDENTITY` to
+  `document_tree_events`, with a unique index.
 - [ ] Write failing event tests: a visible `node.moved` passes through; a
   hidden node's moved event becomes `tree.changed`; hidden IDs never appear in
   the serialized payload.
+- [ ] Write failing bus tests: memory publish/subscribe/unsubscribe, malformed
+  notification rejection.
 - [ ] Write failing move tests:
-  - owner moves a node and increments `tree_version` once;
+  - owner moves a node, increments `tree_version` once, and gets an
+    `eventSeq`;
+  - the bus receives `{documentId, eventSeq, treeVersion}`;
   - a stale `baseVersion` returns `TreeVersionConflict`;
   - moving a node under its own descendant returns `TreeCycle`;
   - a non-owner returns `TreeForbidden`;
-  - a hidden node move writes one event but no hidden metadata to callers.
+  - a no-op move writes no event and publishes nothing.
 - [ ] Implement `moveNode`:
   - `BEGIN`; `SELECT tree_version FROM document_trees WHERE document_id = $1
     FOR UPDATE`;
   - validate parent, cycle, depth, and owner;
   - update `parent_id`/`position`; reindex siblings;
   - increment `tree_version`;
-  - insert the event row;
-  - call `SELECT pg_notify('document_tree', $1)` with the document id inside
-    the same transaction;
-  - `COMMIT`; return the new version and filtered node.
+  - insert the event row and read back `event_seq`;
+  - `COMMIT`;
+  - `bus.publish({documentId, eventSeq, treeVersion})` after commit; a
+    publish failure is logged and left to catch-up.
 - [ ] Run the integration tests and commit.
 
 ### Task 3: Tree HTTP API and filtered snapshot
@@ -174,43 +194,51 @@ Vitest, React 19, existing dev auth.
   not start a listener here.
 - [ ] Run tests and commit.
 
-### Task 4: SSE endpoint and per-instance event hub
+### Task 4: One tab-scoped SSE stream and event hub
 
 **Files:**
 - Create: `packages/server/src/tree/event-hub.ts`
 - Create: `packages/server/src/tree/event-hub.test.ts`
-- Create: `packages/server/src/tree/event-bridge.ts`
-- Create: `packages/server/src/tree/event-bridge.test.ts`
+- Create: `packages/server/src/tree/event-stream.ts`
+- Create: `packages/server/src/tree/event-stream.test.ts`
 - Modify: `packages/server/src/tree/routes.ts`
+- Modify: `packages/server/src/api.ts`
 - Modify: `packages/server/src/index.ts`
 
 **Interfaces:**
-- `createTreeEventHub({loadEvents, loadTreeVersion, loadVisibleNodeIds})`
-  returns `{subscribe, unsubscribe, handleNotify, catchUp, stop}`.
-- `startTreeEventBridge({connectionString, hub})` uses one dedicated `pg`
-  client, `LISTEN document_tree`, reconnect/backoff, and the existing
-  `document-events.ts` pattern.
-- `GET /api/documents/:id/tree/events`:
-  - authenticates with `requireDocumentAccess(..., 'read')`;
-  - reads `Last-Event-ID` or `?afterVersion=`;
-  - replays filtered events from `document_tree_events`;
-  - sends `id: <treeVersion>` and `data: <TreeEvent>`;
+- `createTreeEventHub({loadEvents, loadTreeSnapshot})` returns
+  `{subscribe, unsubscribe, handleNotification, catchUp, stop}`.
+- `subscribe({documents, claims, lastEventSeq, send})`:
+  - validates each document through `requireDocumentAccess(..., 'read')` at
+    the route, then loads its filtered snapshot for visibility filtering;
+  - replays `event_seq > lastEventSeq` for the document set;
+  - attaches live notifications;
+  - sends a `tree.reset` event when the cursor is too old or visibility
+    changed.
+- `GET /api/events?documents=:id,:id`:
+  - one stream per tab;
+  - reads `Last-Event-ID` or `?afterEventSeq=`;
+  - sends `id: <event_seq>` and `data: {documentId, treeVersion, event}`;
   - sends a heartbeat comment every 15 s;
   - closes a slow client instead of buffering without bound.
+- The hub consumes `TreeEventBus.subscribe`; `PostgresTreeEventBus` is wired in
+  `index.ts` and stopped during shutdown.
 
 - [ ] Write failing hub tests:
-  - replay from a version returns only later events;
+  - replay from an `event_seq` returns only later events for the subscribed
+    documents;
+  - an event for an unsubscribed document is not sent;
   - a hidden event is delivered as `tree.changed`;
-  - a version gap triggers a refetch signal, not a guessed event;
+  - a cursor older than retention triggers `tree.reset`;
   - a subscribe/replay/live race does not drop an event.
-- [ ] Write failing bridge tests with a fake `pg` client: notify routes to the
-  hub; malformed payloads are skipped; reconnect does not duplicate delivery.
-- [ ] Implement the hub and bridge. Use `pg_notify` only as a wake-up; read
-  events from the table.
-- [ ] Add the SSE route with heartbeat, `Last-Event-ID`, and no-buffering
-  headers (`Cache-Control: no-cache, no-transform`,
-  `X-Accel-Buffering: no`).
-- [ ] Wire the bridge in `index.ts` and stop it during shutdown.
+- [ ] Write failing stream tests with a fake response:
+  - multiple documents share one stream;
+  - `Last-Event-ID` is the global `event_seq`;
+  - heartbeat is emitted;
+  - no hidden ID/title/position appears.
+- [ ] Implement the hub and the `/api/events` route.
+- [ ] Wire the `PostgresTreeEventBus` in `index.ts` and stop it during
+  shutdown.
 - [ ] Run tests and commit.
 
 ### Task 5: Multi-instance SSE proof
@@ -222,17 +250,22 @@ Vitest, React 19, existing dev auth.
   applied by the harness.
 
 - [ ] Start the existing three-instance stack (or two instances) with dev auth.
-- [ ] Create a tree on instance 1 with:
+- [ ] Create two trees on instance 1; each has:
   - a visible root;
   - a visible child;
   - a hidden child with a hidden grandchild.
-- [ ] Connect an SSE reader to instance 2 for a limited token.
-- [ ] Move the visible child on instance 1; assert instance 2 receives
-  `tree.node.moved` with the new position.
-- [ ] Move the hidden child on instance 1; assert instance 2 receives only
+- [ ] Connect **one** SSE reader to instance 2 with
+  `?documents=tree-a,tree-b` for a limited token.
+- [ ] Move a visible child in tree A on instance 1; assert the same stream
+  receives a `tree.node.moved` event whose payload carries `documentId: tree-a`
+  and whose SSE `id` is an `event_seq`.
+- [ ] Move a visible child in tree B on instance 1; assert the same stream
+  receives the tree-B event. This proves one connection per tab multiplexes
+  documents.
+- [ ] Move the hidden child in tree A; assert the stream receives only
   `tree.changed` and no hidden ID/title/position.
 - [ ] Disconnect/reconnect the SSE reader with `Last-Event-ID`; assert replay
-  from the event table.
+  from the event table for both documents.
 - [ ] Stop instance 1 mid-stream (or drop its LISTEN connection); assert the
   reader reconnects to instance 2/3 and the catch-up repairs the gap.
 - [ ] Assert the filtered snapshot from instance 2 has contiguous positions

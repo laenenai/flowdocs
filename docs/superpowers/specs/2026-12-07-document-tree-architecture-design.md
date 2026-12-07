@@ -259,7 +259,7 @@ hidden nodes:
 | --- | --- |
 | Tree structure, order, nesting | Postgres (`document_trees`, `document_nodes`) |
 | Node ACL | Postgres, derived from template roles + host token claims |
-| Tree changes in real time | Authenticated SSE event stream, versioned |
+| Tree changes in real time | One authenticated SSE stream per tab, multiplexed by document, global `event_seq` |
 | Section content | Yjs/Hocuspocus per content document |
 | Section history/comments | Postgres per content document |
 | Acceptance snapshot | Postgres, referencing `tree_version` + node revisions |
@@ -273,14 +273,30 @@ is a WebSocket transport for Yjs content; SSE is a separate HTTP stream.
 ```text
 Browser tab
 ├─ Hocuspocus WebSocket  ── section content rooms (one shared socket)
-└─ Document event SSE    ── tree moves, visibility changes, comment events,
-                           requirement invalidation
+└─ Document event SSE    ── one stream for every open document in the tab:
+                            tree moves, visibility changes, comment events,
+                            requirement invalidation
 ```
 
 - One shared Hocuspocus WebSocket serves every visible section provider.
-- One authenticated SSE stream serves server-authoritative document events.
-  The same stream can carry tree events and the proposed comment events from
-  ADR 0008.
+- **One authenticated SSE stream per tab**, not per document. It multiplexes
+  the tab's open documents and can also carry comment events from ADR 0008.
+- The stream is opened with the current document set:
+
+  ```http
+  GET /api/events?documents=doc-1,doc-2
+  Last-Event-ID: <global event_seq>
+  ```
+
+- A document open/close reconnects with a new `documents=` list. `Last-Event-ID`
+  replays the gap. The client debounces the reconnect.
+- Each SSE event carries its document identity, so the tab routes it to the
+  right tree/editor:
+
+  ```json
+  {"documentId":"doc-2","treeVersion":43,"event":{"type":"tree.node.moved","nodeId":"node-legal","position":2}}
+  ```
+
 - A move command is a REST `POST`; the resulting event arrives on the SSE
   stream. The client does not need a second WebSocket for structure.
 
@@ -292,94 +308,107 @@ Why not multiplex tree events over Hocuspocus:
   authorization path.
 - Attaching tree events to a content room couples structure to the lifecycle of
   one section. Closing or reconnecting that section would drop tree events.
-- SSE has a natural replay/resume model (`Last-Event-ID` plus the tree version)
-  and keeps server-authoritative events separate from CRDT content.
+- SSE has a natural replay/resume model (`Last-Event-ID`) and keeps
+  server-authoritative events separate from CRDT content.
 - A single-connection design is possible later through a document event
   multiplexer, but it is not worth coupling the two transports in the first
   slice.
 
-The cost is two connections per open document tab. That is acceptable for an
-editor: HTTP/2 multiplexes them, the SSE stream is idle most of the time, and a
-background tab can pause it and resync from the tree snapshot on resume.
+The cost is two connections per tab. That is acceptable for an editor: HTTP/2
+multiplexes them, the SSE stream is idle most of the time, and a background tab
+can pause it and resync from the tree snapshots on resume.
+
+#### Event bus interface
+
+The durable source of truth is the `document_tree_events` table. The bus is
+only a wake-up, so the transport can change without changing delivery
+semantics:
+
+```ts
+export type TreeNotification = {
+  documentId: string;
+  eventSeq: number;
+  treeVersion: number;
+};
+
+export interface TreeEventBus {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  publish(notification: TreeNotification): Promise<void>;
+  subscribe(handler: (notification: TreeNotification) => void): () => void;
+}
+```
+
+- **PostgresTreeEventBus** is the default: `pg_notify` on publish and one
+  dedicated `LISTEN` connection per instance.
+- **MemoryTreeEventBus** is the unit-test adapter.
+- **NATS** can implement the same interface by publishing to a
+  `flowdoc.tree.*` subject and subscribing to the wildcard. Core NATS is
+  at-most-once, so the Postgres event table still owns replay. A JetStream
+  implementation may be added later, but it must not become a second source of
+  truth.
+- The writer publishes after the move transaction commits. If the publish is
+  lost, the hub's catch-up reads the committed event row. The bus is never
+  allowed to make a committed move invisible.
 
 #### Multi-instance SSE fan-out
 
 An SSE connection is pinned to one API instance. A move can be committed on any
 instance, so every instance needs a way to deliver it to its local streams.
 
-The design uses **Postgres as the durable event log** and the notification only
-as a wake-up:
-
-1. The move transaction inserts a `document_tree_events` row and calls
-   `pg_notify('document_tree', '<documentId>')` inside the same transaction.
-   Postgres queues the notification and delivers it only if the transaction
-   commits, so there is no “committed but never notified” window.
-2. The payload carries only the document id, not the event. It stays under the
-   8 KB limit and cannot leak hidden structure.
-3. Every instance keeps one dedicated `LISTEN document_tree` connection — the
-   same pattern as `document-events.ts`. On notification, the local
-   `TreeEventHub` reads rows newer than its last delivered version for that
-   document and pushes them to local SSE subscribers.
+1. The move transaction inserts a `document_tree_events` row (global
+   `event_seq` plus per-document `tree_version`) and commits.
+2. The writer calls `TreeEventBus.publish({documentId, eventSeq, treeVersion})`.
+   The Postgres implementation uses `pg_notify`; NATS would publish to its
+   subject. The payload is ids and versions only — never a node title or
+   content.
+3. Every instance keeps one bus subscription. On a notification, the local
+   `TreeEventHub` finds subscribers for that document and reads event rows
+   newer than each subscriber's cursor.
 4. The hub also runs a periodic catch-up (for example every 5 seconds) for
-   documents with local subscribers. It compares
-   `document_trees.tree_version` with its last delivered version and reads any
-   missing rows. This covers a missed notification, a `LISTEN` reconnect, or a
-   short database blip.
-5. A client that reconnects sends `Last-Event-ID` (the last `tree_version` it
-   applied). The hub replays rows after that version, filtered for that client,
-   then attaches the live stream. If the requested version is older than the
-   retention window, or the client’s visibility changed, the hub sends
-   `tree.reset` with a fresh filtered snapshot instead of replaying.
+   documents with local subscribers. It compares the subscriber cursor with
+   the newest `document_tree_events.event_seq` and reads any missing rows. This
+   covers a missed publish, a bus reconnect, or a short database blip.
+5. A client that reconnects sends `Last-Event-ID` (its global `event_seq`). The
+   hub replays rows after that cursor for the current document set, filtered
+   for that client, then attaches the live stream. If the cursor is older than
+   the retention window, or the client's visibility changed, the hub sends
+   `tree.reset` with fresh filtered snapshots instead of replaying.
 6. To avoid a replay/live race, the hub registers the subscriber and buffers
    new notifications before reading the backlog, or reads a watermark and
    replays up to it before attaching. It never drops an event between the
    snapshot and the live stream.
-7. Replay uses the caller’s **current** visibility. If a node became hidden
-   since the client’s last version, the hub sends `tree.reset` rather than
-   replaying an event that names it.
-
-Why Postgres rather than Redis pub/sub as the source of truth:
-
-- The tree is already Postgres-owned and versioned; the event table is the
-  audit and replay log.
-- Redis pub/sub is at-most-once. A missed publish would leave a client silently
-  stale; with the Postgres log, the next catch-up or reconnect repairs it.
-- Tree events are low-volume; the table and periodic catch-up are cheap.
-- Redis remains the content fan-out. If Redis is down, content is fenced but
-  tree reads and SSE replay can still work from Postgres.
-- Redis pub/sub can be added later as a wake-up accelerator if notify volume
-  grows; it would not replace the table.
+7. Replay uses the caller's **current** visibility. If a node became hidden
+   since the client's cursor, the hub sends `tree.reset` rather than replaying
+   an event that names it.
 
 Delivery filtering and ordering:
 
-- `tree_version` is the SSE event ID. Clients apply only contiguous versions; a
-  gap triggers a `GET /tree` refetch.
-- The hub filters each event against the subscriber’s current visibility. A
-  node-specific event for a hidden node becomes `tree.changed`; a hidden node’s
+- `event_seq` is the SSE event ID and the single stream cursor. `tree_version`
+  remains the per-document snapshot version; a per-document gap triggers a
+  `GET /tree` refetch.
+- The hub filters each event against the subscriber's current visibility. A
+  node-specific event for a hidden node becomes `tree.changed`; a hidden node's
   ID, label, or position is never placed on the wire.
-- Events are delivered in `tree_version` order per document. A slow client is
-  disconnected rather than buffered without bound; it resumes from
-  `Last-Event-ID`.
+- Events are delivered in `event_seq` order. A slow client is disconnected
+  rather than buffered without bound; it resumes from `Last-Event-ID`.
 
 #### Why there is no advisory lease
 
 There is no “notifier leader” per document, and none is needed:
 
 - The `document_trees` row lock serializes writers. One transaction commits one
-  `tree_version`; there is no second writer to elect.
-- `pg_notify` is transactional. The transaction that writes the event is the
-  only notifier, and Postgres delivers exactly its committed notification.
-- The notification is a wake-up, not the event. Every instance receives it and
-  each local hub filters to its own subscribers, then reads the durable event
-  table.
-- Catch-up repairs a missed notification, a listener reconnect, or a short
-  database blip. A lease would not close that window; it would only add leader
-  election, renewal, and failover delay.
-- SSE delivery is at-least-once. Clients dedupe by `tree_version`, so a
-  duplicate wake-up is harmless.
-- If Redis is added later as a wake-up accelerator, the writer publishes once
-  after commit. A crash before publish is repaired by catch-up. A lease would
-  not make the Redis publish transactional.
+  `tree_version` and one event row; there is no second writer to elect.
+- The event table is authoritative. A notification is a wake-up, not the event;
+  every instance reads the table for ordering and replay.
+- Catch-up repairs a missed wake-up, a bus reconnect, or a short database blip.
+  A lease would not close that window; it would only add leader election,
+  renewal, and failover delay.
+- SSE delivery is at-least-once. Clients dedupe by `event_seq`, so a duplicate
+  wake-up is harmless.
+- If NATS or Redis is used, the writer publishes once after commit. A crash
+  before publish is repaired by catch-up. A lease would not make the publish
+  transactional.
 - An advisory lock or `FOR UPDATE SKIP LOCKED` is appropriate for a dedicated
   outbox worker only when the notification has external side effects that must
   not run twice — email, push, webhooks. Tree SSE wake-ups do not.
@@ -389,13 +418,15 @@ Failure behaviour:
 - **Instance crash or drain:** the SSE stream closes; the client reconnects to
   another instance and resumes from `Last-Event-ID`. The drain sequence should
   close SSE streams with a retry hint.
-- **Missed `pg_notify`:** periodic catch-up reads the missing rows. A client
-  never depends on a notification surviving.
+- **Missed bus publish:** periodic catch-up reads the missing rows. A client
+  never depends on a wake-up surviving.
 - **Postgres unavailable:** readiness fails; the stream closes or stops
   delivering. The client reconnects and replays when Postgres recovers. Serving
   stale tree events is not allowed.
 - **Redis unavailable:** tree SSE still works; content collaboration is fenced
   as it is today.
+- **NATS unavailable:** the Postgres adapter remains the default; if a
+  deployment switches to NATS, catch-up still repairs the gap.
 
 Ingress and lifecycle:
 
@@ -404,8 +435,8 @@ Ingress and lifecycle:
   15–30 seconds.
 - The ingress read timeout must exceed the heartbeat interval, and HTTP/2
   multiplexing should be enabled.
-- Cap SSE connections per instance and per user. One stream per open document
-  tab is the target.
+- Cap SSE connections per instance and per user. One stream per open tab is the
+  target.
 - A token that expires closes the stream; the client refreshes the token and
   reconnects with `Last-Event-ID`. This is the same host-driven refresh contract
   as the collaboration token.
@@ -688,7 +719,7 @@ Tree API:
 
 ```text
 GET    /api/documents/:id/tree
-GET    /api/documents/:id/tree/events        (SSE)
+GET    /api/events?documents=:id,:id         (SSE, one stream per tab)
 POST   /api/documents/:id/tree/nodes
 POST   /api/documents/:id/tree/move
 PATCH  /api/documents/:id/tree/nodes/:nodeId
@@ -806,9 +837,12 @@ must close affected node providers.
 - **Move propagation:** one client, two clients, and two instances; optimistic
   move, stale version, version gap, hidden sibling, visibility change, and
   section deleted while open.
+- **One SSE stream per tab:** two open documents share one SSE connection;
+  `Last-Event-ID` is the global `event_seq`; a document open/close reconnects
+  with the new document set and replays the gap.
 - **Multi-instance SSE:** a move committed on instance A reaches an SSE stream
   on instance B; instance crash/reconnect replays from `Last-Event-ID`; a missed
-  `pg_notify` is repaired by catch-up; Redis down still delivers tree events;
+  bus publish is repaired by catch-up; Redis down still delivers tree events;
   Postgres down fails closed.
 - **Composition:** cursor/selection around an omitted node, undo per section,
   copy/paste across sections, find/replace in a visible section.
@@ -846,9 +880,10 @@ must close affected node providers.
    that templates can grant?
 3. **Template-fixed sections:** are template-defined sections immutable in
    position, or can an owner move them?
-4. **Multi-instance SSE:** Postgres event log plus `pg_notify` wake-up
-   (recommended), or Redis pub/sub with periodic catch-up? The event table is
-   required for replay either way.
+4. **Event bus:** Postgres `LISTEN/NOTIFY` default, with NATS as an optional
+   `TreeEventBus` implementation. NATS core is a wake-up only; the Postgres
+   event table remains the replay source. Should NATS be a production
+   dependency now, or is the default enough for the first release?
 5. **Content transport:** separate top-level section documents over a shared
    WebSocket, or Yjs subdocuments inside a container?
 6. **Cross-section block moves:** disabled in v1, or a server-side move command
