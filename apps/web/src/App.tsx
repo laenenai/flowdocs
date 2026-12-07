@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { DocumentsPage } from './pages/DocumentsPage';
 import { DocumentPage } from './pages/DocumentPage';
 import { TemplatesPage } from './pages/TemplatesPage';
+import { TreeSpikePage } from './pages/TreeSpikePage';
 
 export default function App() {
   return (
@@ -9,6 +10,7 @@ export default function App() {
       <Routes>
         <Route path="/" element={<DocumentsPage />} />
         <Route path="/templates" element={<TemplatesPage />} />
+        <Route path="/dev/tree-spike" element={<TreeSpikePage />} />
         <Route path="/doc/:id" element={<DocumentPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

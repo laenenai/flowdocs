@@ -280,19 +280,19 @@ Vitest, React 19, existing dev auth.
 - Modify: `apps/web/src/App.tsx` (dev-only route)
 - Modify: `apps/web/src/styles.css` (spike styles only)
 
-- [ ] Write the script:
+- [x] Write the script:
   - create one `HocuspocusProviderWebsocket`;
   - create two `HocuspocusProvider`s with different document names;
   - wrap `globalThis.WebSocket` with a counter before connecting;
   - assert one WebSocket for both providers;
   - edit doc A, assert doc B is unchanged;
   - assert both providers sync after reconnect.
-- [ ] Add a manual spike page with:
+- [x] Add a manual spike page with:
   - a filtered tree outline (no hidden nodes);
   - two `CollaborativeEditor` instances for two visible sections;
   - a note that the shared-socket editor wrapper is a Phase 1 change.
-- [ ] Run the script and record the socket count.
-- [ ] Commit.
+- [x] Run the script and record the socket count.
+- [x] Commit.
 
 ### Task 7: Spike report and decision
 
