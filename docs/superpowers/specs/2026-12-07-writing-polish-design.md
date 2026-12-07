@@ -13,16 +13,19 @@ not its content widgets.
 ## Scope
 
 1. **Markdown shortcuts and auto-linking.** Typing `# `, `- `, `1. `, `> `
-   and checklist markers becomes the matching block; typing or pasting a URL
-   links itself.
+   and checklist markers becomes the matching block; typing a URL links it
+   once the writer reaches a separator. Auto-linking is deliberately gated to
+   the text being typed, so opening an approved document never rewrites an
+   existing URL and changes its digest.
 2. **Floating link editor.** Replace both `window.prompt('Link URL')` calls
    with an inline popover that can create, edit, open, and remove a link.
 3. **Divider.** A horizontal rule in the `/` menu and the block menu. The
    server already allows `horizontalrule`; no schema change.
 4. **Table maturity.** A 1–6 × 1–6 size picker for `/table` and the block
-   menu, plus header row/column toggles, merge/unmerge, insert row/column on
-   either side, and delete table. The server already validates
-   `headerState`, `colSpan`, `rowSpan`, and the table node; no migration.
+   menu, plus header row/column toggles, merge/unmerge, and delete table. The
+   existing add/delete row and column quick actions stay. The server already
+   validates `headerState`, `colSpan`, `rowSpan`, and the table node; no
+   migration.
 
 ## Non-goals
 

@@ -59,7 +59,14 @@ export function registerTypedAutoLink(editor: LexicalEditor): () => void {
       const before = text.slice(0, match.index);
       const after = text.slice(match.index + match.length);
       const matchEnd = match.index + match.length;
-      if (!LEADING_SEPARATOR.test(before) || !TRAILING_SEPARATOR.test(after)) {
+      // Wait for a separator after the URL: linking on every keystroke would
+      // capture a partial address like `https://example.c` while it is still
+      // being typed.
+      if (
+        after === '' ||
+        !LEADING_SEPARATOR.test(before) ||
+        !TRAILING_SEPARATOR.test(after)
+      ) {
         continue;
       }
       if (caret < matchEnd || caret > matchEnd + after.length) {

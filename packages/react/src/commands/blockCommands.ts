@@ -67,7 +67,10 @@ export function applyBlockKind(
  * Insert a 3×3 table at the selection. Inside a list the table moves to a
  * paragraph after the list so it does not become a list child.
  */
-export function insertTableAtSelection(editor: LexicalEditor): void {
+export function insertTableAtSelection(
+  editor: LexicalEditor,
+  dimensions: {rows: number; columns: number} = {rows: 3, columns: 3},
+): void {
   editor.update(
     () => {
       const selection = $getSelection();
@@ -79,7 +82,10 @@ export function insertTableAtSelection(editor: LexicalEditor): void {
           paragraph.select();
         }
       }
-      editor.dispatchCommand(INSERT_TABLE_COMMAND, {columns: '3', rows: '3'});
+      editor.dispatchCommand(INSERT_TABLE_COMMAND, {
+        columns: String(dimensions.columns),
+        rows: String(dimensions.rows),
+      });
     },
     {discrete: true},
   );

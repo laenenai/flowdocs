@@ -13,7 +13,9 @@
   border-radius: 8px;
   box-shadow: 0 6px 16px rgb(15 23 42 / 14%);
   display: flex;
+  flex-wrap: wrap;
   gap: 2px;
+  max-width: min(460px, calc(100vw - 16px));
   padding: 3px;
   position: fixed;
   white-space: nowrap;
@@ -39,6 +41,16 @@
     background-color 120ms ease,
     border-color 120ms ease,
     color 120ms ease;
+}
+
+.lce-table-actions-button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.lce-table-actions-button:disabled:hover {
+  background: transparent;
+  border-color: transparent;
 }
 
 .lce-table-actions-button:hover {

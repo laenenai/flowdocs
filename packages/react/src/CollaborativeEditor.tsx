@@ -32,6 +32,7 @@ import {PresenceBar} from './PresenceBar';
 import {MentionPlugin} from './mentions/MentionPlugin';
 import {MentionsProvider} from './mentions/MentionsContext';
 import {SlashCommandPlugin} from './commands/SlashCommandPlugin';
+import {FloatingLinkEditor} from './writing/LinkEditor';
 import {MARKDOWN_TRANSFORMERS} from './writing/markdown';
 import {SectionPolicyPlugin} from './sections/SectionPolicyPlugin';
 import {TableActionBar} from './TableActionBar';
@@ -540,7 +541,10 @@ function EditorWorkspace({
             <TableActionBar />
 
             {readOnly ? null : (
-              <MarkdownShortcutPlugin transformers={MARKDOWN_TRANSFORMERS} />
+              <>
+                <MarkdownShortcutPlugin transformers={MARKDOWN_TRANSFORMERS} />
+                <FloatingLinkEditor />
+              </>
             )}
 
             <SlashCommandPlugin

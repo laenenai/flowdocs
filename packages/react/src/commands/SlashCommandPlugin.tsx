@@ -13,9 +13,14 @@ import {
   type BlockPolicyMap,
   type SectionPolicyMap,
 } from '../sections/policy';
+import {TableSizePicker} from '../table/TableSizePicker';
 import {TypeaheadMenu} from '../typeahead/TypeaheadMenu';
 import {queryTextParts} from '../typeahead/queryText';
-import {applyBlockMenuKind, insertTextAtSelection} from './blockCommands';
+import {
+  applyBlockMenuKind,
+  insertTableAtSelection,
+  insertTextAtSelection,
+} from './blockCommands';
 import {buildCommandOptions, type CommandOption} from './commandOptions';
 import type {CommandsConfig} from './types';
 
@@ -52,6 +57,9 @@ export function SlashCommandPlugin({
 }: SlashCommandPluginProps): JSX.Element | null {
   const [editor] = useLexicalComposerContext();
   const [query, setQuery] = useState<string | null>(null);
+  const [tableAnchor, setTableAnchor] = useState<{left: number; top: number} | null>(
+    null,
+  );
   const triggerFn = useBasicTypeaheadTriggerMatch('/', {
     maxLength: 24,
     minLength: 0,
@@ -107,6 +115,23 @@ export function SlashCommandPlugin({
       }
 
       const {command} = option;
+      if (command.builtin === 'table') {
+        const anchorKey = editor.getEditorState().read(() => {
+          const selection = $getSelection();
+          return $isRangeSelection(selection)
+            ? selection.anchor.getNode().getKey()
+            : null;
+        });
+        const rect =
+          (anchorKey === null
+            ? null
+            : editor.getElementByKey(anchorKey)?.getBoundingClientRect()) ??
+          editor.getRootElement()?.getBoundingClientRect();
+        if (rect !== undefined) {
+          setTableAnchor({left: rect.left, top: rect.bottom + 6});
+        }
+        return;
+      }
       if (command.host !== undefined) {
         command.host.run({
           insertText: (text) => insertTextAtSelection(editor, text),
@@ -123,7 +148,26 @@ export function SlashCommandPlugin({
     return null;
   }
 
+  const insertTable = (rows: number, columns: number) => {
+    const allowed = editor
+      .getEditorState()
+      .read(() => $canMutateSelection(sections ?? {}, blocks ?? {}));
+    if (allowed) {
+      insertTableAtSelection(editor, {columns, rows});
+      editor.focus();
+    }
+    setTableAnchor(null);
+  };
+
   return (
+    <>
+    {tableAnchor !== null ? (
+      <TableSizePicker
+        anchor={tableAnchor}
+        onClose={() => setTableAnchor(null)}
+        onSelect={insertTable}
+      />
+    ) : null}
     <LexicalTypeaheadMenuPlugin<CommandMenuOption>
       menuRenderFn={(anchorElementRef, itemProps) => {
         if (anchorElementRef.current === null) {
@@ -159,5 +203,6 @@ export function SlashCommandPlugin({
       preselectFirstItem
       triggerFn={triggerFn}
     />
+    </>
   );
 }

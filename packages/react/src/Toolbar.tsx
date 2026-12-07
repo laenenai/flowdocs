@@ -10,7 +10,7 @@ import {
   ListNode,
   REMOVE_LIST_COMMAND,
 } from '@lexical/list';
-import {formatUrl, LinkNode, TOGGLE_LINK_COMMAND} from '@lexical/link';
+import {LinkNode, TOGGLE_LINK_COMMAND} from '@lexical/link';
 import {$getNearestNodeOfType} from '@lexical/utils';
 import {useLexicalComposerContext} from '@lexical/react/LexicalComposerContext';
 import {
@@ -31,6 +31,8 @@ import {
 import {useEffect, useRef, useState, type JSX, type ReactNode} from 'react';
 import {BlockMenu, type BlockMenuKind} from './BlockMenu';
 import {applyBlockKind, insertTableAtSelection} from './commands/blockCommands';
+import {TableSizePicker} from './table/TableSizePicker';
+import {OPEN_LINK_EDITOR_COMMAND} from './writing/LinkEditor';
 import {useAssets} from './assets/AssetsContext';
 import {INSERT_IMAGE_COMMAND} from './assets/ImageUploadPlugin';
 import {useHostAnchorConfig} from './anchors/HostAnchorContext';
@@ -211,6 +213,10 @@ export function Toolbar({
     left: number;
     top: number;
   } | null>(null);
+  const [tablePickerAnchor, setTablePickerAnchor] = useState<{
+    left: number;
+    top: number;
+  } | null>(null);
 
   /**
    * The toolbar's own preflight. Command guards catch dispatched mutations, but
@@ -272,7 +278,7 @@ export function Toolbar({
     }
 
     if (kind === 'table') {
-      insertTable();
+      setTablePickerAnchor(blockMenuAnchor);
       return;
     }
 
@@ -316,22 +322,14 @@ export function Toolbar({
     if (!canMutateNow()) {
       return;
     }
-    const input = window.prompt('Link URL');
-    if (input === null) {
-      return;
-    }
-    const trimmed = input.trim();
-    if (trimmed.length === 0) {
-      return;
-    }
-    editor.dispatchCommand(TOGGLE_LINK_COMMAND, formatUrl(trimmed));
+    editor.dispatchCommand(OPEN_LINK_EDITOR_COMMAND, undefined);
   };
 
-  const insertTable = () => {
+  const insertTable = (rows = 3, columns = 3) => {
     if (!canMutateNow()) {
       return;
     }
-    insertTableAtSelection(editor);
+    insertTableAtSelection(editor, {columns, rows});
   };
 
   return (
@@ -445,7 +443,7 @@ export function Toolbar({
         >
           <span aria-hidden="true">⊘</span>
         </ToolbarButton>
-        <ToolbarButton label="Insert 3 by 3 table" onClick={insertTable}>
+        <ToolbarButton label="Insert 3 by 3 table" onClick={() => insertTable()}>
           <span aria-hidden="true">▦</span>
         </ToolbarButton>
         {assets && !readOnly ? (
@@ -512,6 +510,17 @@ export function Toolbar({
             editor.focus();
           }}
           triggerRef={blockTypeButtonRef}
+        />
+      ) : null}
+      {tablePickerAnchor !== null ? (
+        <TableSizePicker
+          anchor={tablePickerAnchor}
+          onClose={() => setTablePickerAnchor(null)}
+          onSelect={(rows, columns) => {
+            insertTable(rows, columns);
+            setTablePickerAnchor(null);
+            editor.focus();
+          }}
         />
       ) : null}
     </div>
