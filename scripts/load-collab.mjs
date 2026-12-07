@@ -576,6 +576,12 @@ async function runWorker() {
       stats.maxAttemptsFailed += 1;
     });
     provider.on('close', ({event}) => {
+      // Intentional teardown closes every client after the steady window.
+      // Those are not connection errors; only count closes while the load
+      // window is still active.
+      if (stopped || (steadyEnd !== 0 && Date.now() >= steadyEnd)) {
+        return;
+      }
       const code = event?.code ?? 'none';
       stats.closeCodes[code] = (stats.closeCodes[code] ?? 0) + 1;
     });
