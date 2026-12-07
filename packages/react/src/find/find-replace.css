@@ -1,22 +1,21 @@
 /*
- * Find and replace bar. It floats over the editor rather than taking layout
- * space, so the comments sidebar, outline, and table chrome keep their
- * existing geometry. All classes stay `lce-` namespaced.
+ * Find and replace bar. It sits in the editor flow so it never covers the
+ * first lines of the document; the comments sidebar, outline, and table chrome
+ * keep their existing geometry. All classes stay `lce-` namespaced.
  */
 
 .lce-find {
   background: var(--lce-bg);
   border: 1px solid var(--lce-border);
   border-radius: 12px;
-  box-shadow: 0 18px 40px rgb(15 23 42 / 18%);
+  box-shadow: 0 8px 20px rgb(15 23 42 / 10%);
   display: flex;
   flex-direction: column;
   gap: 6px;
-  left: 12px;
-  max-width: min(460px, calc(100% - 24px));
+  margin: 8px 12px 2px;
+  max-width: min(520px, calc(100% - 24px));
   padding: 8px 10px;
-  position: absolute;
-  top: 10px;
+  position: relative;
   width: max-content;
   z-index: 35;
 }
@@ -151,10 +150,9 @@
 
 @media (max-width: 600px) {
   .lce-find {
-    left: 8px;
+    margin-left: 8px;
+    margin-right: 8px;
     max-width: none;
-    right: 8px;
-    top: 6px;
     width: auto;
   }
 }

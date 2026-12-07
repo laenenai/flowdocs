@@ -480,7 +480,14 @@ function EditorWorkspace({
               className={`lce-find-toggle${
                 findOpen ? ' lce-find-toggle--active' : ''
               }`}
-              onClick={() => setFindOpen((open) => !open)}
+              onClick={() =>
+                setFindOpen((open) => {
+                  if (!open) {
+                    setOutlineOpen(false);
+                  }
+                  return !open;
+                })
+              }
               type="button"
             >
               Find
@@ -502,7 +509,14 @@ function EditorWorkspace({
                 className={`lce-outline-toggle${
                   outlineOpen ? ' lce-outline-toggle--active' : ''
                 }`}
-                onClick={() => setOutlineOpen((open) => !open)}
+                onClick={() =>
+                  setOutlineOpen((open) => {
+                    if (!open) {
+                      setFindOpen(false);
+                    }
+                    return !open;
+                  })
+                }
                 type="button"
               >
                 Outline
@@ -579,6 +593,18 @@ function EditorWorkspace({
 
         <div className="lce-editor-body">
           <div className="lce-editor-main">
+            <FindReplacePlugin
+              blocks={blocks}
+              onClose={() => setFindOpen(false)}
+              onOpen={() => {
+                setOutlineOpen(false);
+                setFindOpen(true);
+              }}
+              open={findOpen}
+              readOnly={readOnly}
+              sections={sections}
+            />
+
             <ContentEditable
               aria-placeholder={placeholder}
               className="lce-content"
@@ -649,15 +675,6 @@ function EditorWorkspace({
                 sections={sections}
               />
             ) : null}
-
-            <FindReplacePlugin
-              blocks={blocks}
-              onClose={() => setFindOpen(false)}
-              onOpen={() => setFindOpen(true)}
-              open={findOpen}
-              readOnly={readOnly}
-              sections={sections}
-            />
           </div>
 
           {comments && commentsOpen ? (

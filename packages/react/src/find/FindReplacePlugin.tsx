@@ -295,6 +295,13 @@ export function FindReplacePlugin({
   const wasOpenRef = useRef(open);
 
   const refresh = useCallback(() => {
+    // Closed bars should not scan the document on every keystroke.
+    if (!open) {
+      previousMatchRef.current = null;
+      setMatches([]);
+      setCurrentIndex(-1);
+      return;
+    }
     const segments = editor.getEditorState().read(() => $collectSegments());
     const next = findMatches(segments, query, {
       blocks,
@@ -306,7 +313,7 @@ export function FindReplacePlugin({
     previousMatchRef.current = index === -1 ? null : next[index] ?? null;
     setMatches(next);
     setCurrentIndex(index);
-  }, [blocks, editor, matchCase, query, readOnly, sections]);
+  }, [blocks, editor, matchCase, open, query, readOnly, sections]);
 
   useEffect(() => {
     refresh();
