@@ -22,6 +22,51 @@ install them from npm.
    `bugs` for the one that will be public.
 3. **Keep the license current.** The package is MIT; keep the root `LICENSE`
    and `packages/react/LICENSE` in sync if the copyright holder changes.
+4. **Settle the `@sesamecare-oss/redlock` license before publishing
+   `@lexical-collab/server` or shipping its container image (review I10 —
+   RELEASE GATE).** The server tree pulls in
+   `@sesamecare-oss/redlock@1.4.0` transitively through
+   `@hocuspocus/extension-redis@4.9.0`, and that package's metadata
+   declares `"license": "UNLICENSED"` — no rights to copy, modify, or
+   redistribute — even though the published tarball also carries an MIT
+   `LICENSE.md` (copyright 2015 Mike Marcacci; it is a fork of
+   `node-redlock`). Publishing a package whose dependency graph contains
+   an UNLICENSED dependency, or shipping a container image that bundles
+   it, needs a counsel decision that the shipped MIT text actually grants
+   the redistribution rights the metadata denies. **Until that
+   disposition is recorded, or the dependency is replaced/removed**
+   (an npm `override` to a properly licensed fork, an upstream fix, or
+   patching the extension), publishing `@lexical-collab/server` and
+   building release images is **blocked**. The React package (`flowdoc`)
+   does not depend on it and is unaffected.
+
+   Runtime posture (why this is a shipping question, not a correctness
+   one): the extension is configured with `lockTimeout: 0`, which
+   disables the Redlock path entirely — Postgres owns all locking — so
+   the code is dead weight at runtime; only bundling/distribution needs
+   the grant.
+
+   **Hard gate — and what it does NOT block.** This is a
+   **release/publication** gate, not a development gate. It blocks, with
+   no workaround short of the two named exits (a recorded legal
+   disposition, or replacing/removing the dependency):
+
+   - `npm publish` of `@lexical-collab/server`;
+   - building, exporting, or distributing any release/container image
+     whose filesystem contains `node_modules/@sesamecare-oss/redlock`;
+   - handing either to any party outside the organization.
+
+   It does **not** block, and must not be used to hold up: merging this
+   branch, running CI, or building and running internal/dev images on
+   internal infrastructure — the license question is about
+   *distribution*, which internal execution is not. (Only counsel can
+   rule whether a specific internal artifact crosses that line — e.g.
+   an image handed to a contractor or installed in a customer lab; route
+   such cases through the same gate.) The merge can proceed while the
+   gate stays open on the release path; the pre-release gate below
+   enforces it mechanically at publish time (`npm ls
+   @sesamecare-oss/redlock` must come back empty or carry the recorded
+   disposition).
 
 ## One-time setup
 
@@ -63,6 +108,12 @@ npm run build
 npm run smoke:collab
 npm run smoke:flowdoc
 ```
+
+For `@lexical-collab/server` (and any image containing it), the gate
+also includes the license blocker above: verify the dependency graph
+still contains no package whose metadata denies redistribution —
+`npm ls @sesamecare-oss/redlock` must come back empty (removed/replaced)
+or carry a recorded legal disposition before the publish step.
 
 Then inspect exactly what would be published:
 

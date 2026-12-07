@@ -1,3 +1,4 @@
+import {hostname} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -190,13 +191,97 @@ if (AUTH_MODE === 'jwt') {
   }
 }
 
+const API_PORT = readInt('API_PORT', 3000);
+const COLLAB_PORT = readInt('COLLAB_PORT', 1234);
+// The collaboration listener's health endpoint lives on its own port so the
+// ingress can probe WebSocket readiness without going through the API.
+const WS_HEALTH_PORT = readInt('WS_HEALTH_PORT', COLLAB_PORT + 1);
+// Identity defaults come from the deployment contract: the hostname when
+// INSTANCE_ID is unset, and an empty DC label when INSTANCE_DC is unset.
+const INSTANCE_ID = process.env.INSTANCE_ID?.trim() || hostname();
+const INSTANCE_DC = process.env.INSTANCE_DC?.trim() ?? '';
+// Graceful-shutdown envelope: readiness flips first, the ingress has
+// DRAIN_DELAY_MS to remove the instance, and the hard stop is bounded by
+// SHUTDOWN_TIMEOUT_MS (below the orchestrator's kill timeout).
+const DRAIN_DELAY_MS = readInt('DRAIN_DELAY_MS', 30000);
+const SHUTDOWN_TIMEOUT_MS = readInt('SHUTDOWN_TIMEOUT_MS', 80000);
+// The drain window must leave the teardown time inside the watchdog-bounded
+// envelope: a delay at or beyond the timeout means the watchdog fires the
+// instant the delay ends, so the process is killed unflushed. Refuse the
+// configuration at startup instead of failing at the first deploy.
+if (DRAIN_DELAY_MS >= SHUTDOWN_TIMEOUT_MS) {
+  throw new Error(
+    'DRAIN_DELAY_MS must be lower than SHUTDOWN_TIMEOUT_MS — the drain ' +
+      'window has to leave the teardown time inside the shutdown envelope',
+  );
+}
+
+// Upper bound on connections per instance. Cross-instance advisory locks hold
+// a client while they wait, so the pool must be sized against the database's
+// max_connections divided by the expected instance count.
+const DB_POOL_MAX = readInt('DB_POOL_MAX', 20);
+
+// Upper bound on simultaneous collaboration connections this instance will
+// host. Once reached, Hocuspocus rejects further connections so a single
+// instance cannot exhaust the fleet's memory or database pool.
+const MAX_WS_CONNECTIONS = readInt('MAX_WS_CONNECTIONS', 2000);
+
+// Redis is the cross-instance transport for live collaboration — never the
+// source of truth. Postgres keeps that role, including write coordination.
+const REDIS_URL = process.env.REDIS_URL?.trim() ?? '';
+const REDIS_SENTINELS = process.env.REDIS_SENTINELS?.trim() ?? '';
+const REDIS_NAME = process.env.REDIS_NAME?.trim() ?? '';
+// ACL credentials, preferred over any password embedded in REDIS_URL
+// because OpenBao rotates them. REDIS_PASSWORD authenticates the data
+// nodes in both connection modes (direct and Sentinel) with a bare-
+// password AUTH — the deployed ACL keeps the application grants on the
+// `default` user — so a username embedded in REDIS_URL is dropped when
+// it is set. REDIS_SENTINEL_PASSWORD authenticates the Sentinel
+// processes themselves when they require it.
+const REDIS_PASSWORD = process.env.REDIS_PASSWORD?.trim() ?? '';
+const REDIS_SENTINEL_PASSWORD =
+  process.env.REDIS_SENTINEL_PASSWORD?.trim() ?? '';
+const REDIS_PREFIX = process.env.REDIS_PREFIX?.trim() || 'hocuspocus';
+const REDIS_TLS_CA_FILE = process.env.REDIS_TLS_CA_FILE?.trim() ?? '';
+const REDIS_TLS_CERT_FILE = process.env.REDIS_TLS_CERT_FILE?.trim() ?? '';
+const REDIS_TLS_KEY_FILE = process.env.REDIS_TLS_KEY_FILE?.trim() ?? '';
+// How long afterLoadDocument waits for a peer instance to send its state when
+// the document is already open elsewhere. A lone load is never delayed.
+const REDIS_AWAIT_INITIAL_SYNC_MS = readInt('REDIS_AWAIT_INITIAL_SYNC_MS', 2000);
+
+if (REDIS_SENTINELS !== '' && REDIS_NAME === '') {
+  throw new Error('REDIS_NAME is required when REDIS_SENTINELS is set');
+}
+if (NODE_ENV === 'production' && REDIS_URL === '' && REDIS_SENTINELS === '') {
+  throw new Error(
+    'REDIS_URL or REDIS_SENTINELS is required when NODE_ENV=production',
+  );
+}
+
 export const env = {
   NODE_ENV,
   DATABASE_URL:
     process.env.DATABASE_URL ??
     'postgres://lexical:lexical@localhost:5434/lexical',
-  API_PORT: readInt('API_PORT', 3000),
-  COLLAB_PORT: readInt('COLLAB_PORT', 1234),
+  API_PORT,
+  COLLAB_PORT,
+  WS_HEALTH_PORT,
+  INSTANCE_ID,
+  INSTANCE_DC,
+  DRAIN_DELAY_MS,
+  SHUTDOWN_TIMEOUT_MS,
+  DB_POOL_MAX,
+  MAX_WS_CONNECTIONS,
+  REDIS_URL: REDIS_URL || 'redis://localhost:6379',
+  REDIS_SENTINELS,
+  REDIS_NAME,
+  REDIS_PASSWORD,
+  REDIS_SENTINEL_PASSWORD,
+  REDIS_PREFIX,
+  REDIS_AWAIT_INITIAL_SYNC_MS,
+  REDIS_TLS_CA_FILE,
+  REDIS_TLS_CERT_FILE,
+  REDIS_TLS_KEY_FILE,
   CORS_ORIGIN: process.env.CORS_ORIGIN ?? 'http://localhost:5173',
   TRANSLATION_PROVIDER: process.env.TRANSLATION_PROVIDER ?? '',
   TRANSLATION_API_URL: process.env.TRANSLATION_API_URL ?? '',

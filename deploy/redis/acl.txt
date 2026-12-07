@@ -1,0 +1,52 @@
+# Redis/Valkey ACL for the FlowDoc application (Redis/Valkey 7+).
+#
+# Load with:  aclfile /etc/redis/users.acl   (point it at this file)
+#
+# FlowDoc uses Redis ONLY as the cross-instance pub/sub transport for
+# collaboration fan-out (plus the instance heartbeat fence). The channel
+# names, all under the deployment's REDIS_PREFIX (default `hocuspocus`):
+#
+#   hocuspocus:<documentId>        document updates + awareness fan-out
+#   hocuspocus:<documentId>:lock   the extension's lock channel
+#   hocuspocus:health:<instance>   instance heartbeat (fence) control channel
+#   hocuspocus#reply:<instance>    per-instance reply channel (the extension
+#                                  separates it with `#` so a document
+#                                  named `reply:x` can never collide)
+#
+# The application gets exactly: ping, quit, subscribe, psubscribe, publish,
+# pubsub — restricted to those two namespaces on both the key and
+# (Redis 7+) channel pattern space. `reset -@all` strips everything else,
+# so there are no keyspace commands (no GET/SET/DEL, no config, no admin,
+# no scripting). Redis is never the source of truth for FlowDoc data.
+#
+# The grants live on the `default` user on purpose: the application
+# authenticates with a bare password (REDIS_PASSWORD — AUTH <password>
+# resolves against `default`), which is the only form that works in BOTH
+# connection modes: direct (redis://…:6379) and REDIS_SENTINELS
+# deployments, where the client asks the Sentinels for the current
+# primary. Connections without the correct password are rejected
+# (NOAUTH / WRONGPASS — verified against a live Redis); with it, the
+# connection gets exactly the restricted grant set above, nothing more.
+#
+# Channel-pattern note: exact-channel SUBSCRIBE (all the application's
+# usage — document channels, the heartbeat control channel, and the
+# per-instance reply channel) matches the patterns above directly. Pattern
+# subscriptions (PSUBSCRIBE) must use a listed pattern verbatim
+# (`hocuspocus:*` / `hocuspocus#*`); Redis does not imply a narrower
+# pattern like `hocuspocus#reply:*` from a broader one — verified
+# against a live Redis 8 with this file.
+#
+# The password below is a placeholder: provision the real value from
+# OpenBao (`bao kv put kv/flowdoc/redis password=...`) and mount this file
+# read-only. Deployments configure:
+#
+#   REDIS_PASSWORD           data nodes (both modes; overrides any password
+#                            embedded in REDIS_URL because OpenBao rotates it)
+#   REDIS_SENTINEL_PASSWORD the Sentinel processes themselves, when they
+#                            require authentication (provisioned separately
+#                            from the data-node password)
+#
+# Replication and Sentinel reconfiguration credentials are provisioned on
+# the cluster and are intentionally not part of this file.
+
+user default reset on >REPLACE_WITH_OPENBAO_ISSUED_PASSWORD ~hocuspocus:* ~hocuspocus#* &hocuspocus:* &hocuspocus#* -@all +ping +quit +subscribe +psubscribe +publish +pubsub

@@ -66,16 +66,17 @@ describeDb('migration runner', () => {
         '0009_comment_blocking_events.sql',
         '0010_lifecycle_sequences.sql',
         '0011_template_sections.sql',
+        '0012_multi_instance.sql',
       ]);
 
       const status = await getMigrationStatus(options(harness));
       expect(status.pending).toEqual([]);
       expect(status.drifted).toEqual([]);
-      expect(status.applied).toHaveLength(11);
+      expect(status.applied).toHaveLength(12);
 
       const second = await runMigrations(options(harness));
       expect(second.applied).toEqual([]);
-      expect(second.alreadyApplied).toHaveLength(11);
+      expect(second.alreadyApplied).toHaveLength(12);
     } finally {
       await dropSchema(harness);
     }
@@ -121,9 +122,10 @@ describeDb('migration runner', () => {
         '0009_comment_blocking_events.sql',
         '0010_lifecycle_sequences.sql',
         '0011_template_sections.sql',
+        '0012_multi_instance.sql',
       ]);
       const status = await getMigrationStatus(options(harness));
-      expect(status.applied).toHaveLength(11);
+      expect(status.applied).toHaveLength(12);
     } finally {
       await dropSchema(harness);
     }
@@ -181,6 +183,7 @@ describeDb('migration runner', () => {
       await runMigrations(options(harness));
       const result = await rollbackMigration(2, options(harness));
       expect(result.reverted).toEqual([
+        '0012_multi_instance.sql',
         '0011_template_sections.sql',
         '0010_lifecycle_sequences.sql',
         '0009_comment_blocking_events.sql',
@@ -204,6 +207,7 @@ describeDb('migration runner', () => {
         '0009_comment_blocking_events.sql',
         '0010_lifecycle_sequences.sql',
         '0011_template_sections.sql',
+        '0012_multi_instance.sql',
       ]);
     } finally {
       await dropSchema(harness);

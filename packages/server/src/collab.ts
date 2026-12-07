@@ -1,5 +1,9 @@
 import {Database} from '@hocuspocus/extension-database';
-import {Server, type Hocuspocus} from '@hocuspocus/server';
+import {
+  Server,
+  type Hocuspocus,
+  type ServerConfiguration,
+} from '@hocuspocus/server';
 
 import {
   authenticateConnection,
@@ -8,10 +12,18 @@ import {
   type Actor,
   type DocumentRole,
 } from './auth.js';
-import {getDocumentLocation, getDocumentState, updateDocumentState} from './db.js';
+import {getDocumentLocation, getDocumentState} from './db.js';
 import {pool} from './db-pool.js';
+import {storeDocumentRevision} from './document-persistence.js';
 import {env} from './env.js';
 import type {HistoryRecorder} from './history.js';
+import {getInstanceState} from './instance.js';
+import {setMetricsServerCounts} from './metrics.js';
+import {
+  buildRedisConfig,
+  createRedisExtension,
+  shouldRecordHistory,
+} from './redis-extension.js';
 import {inScope} from './scope.js';
 import {effectiveCapabilities} from './templates/policy.js';
 import type {TemplateManifest} from './templates/types.js';
@@ -26,6 +38,19 @@ export type CollaborationServer = {
 export type CollaborationContext = {
   user: Actor;
   role: DocumentRole;
+};
+
+/**
+ * Admission gate for NEW collaboration connections. While any fence is
+ * tripped — the Postgres health monitor, the Redis heartbeat (including
+ * its fail-closed startup, before the first echo), or the drain state —
+ * the instance must not host new rooms: a connection admitted while the
+ * instance cannot persist or fan out would fork document state. Readiness
+ * stops the INGRESS from routing here; the gate stops everything else
+ * (a misconfigured ingress, a direct dial) at the WebSocket itself.
+ */
+export type CollaborationGate = {
+  admit(): {ok: true} | {ok: false; reason: string};
 };
 
 export type ConnectionReadOnlyConfig = {
@@ -171,14 +196,68 @@ export async function authorizeCollaborationConnection(
   return {user: claims.actor, role: claims.role};
 }
 
-export async function startCollaborationServer(
+/**
+ * Builds the Hocuspocus server configuration: the multi-instance wiring of
+ * Redis fan-out, Postgres persistence, and history. Exported so tests can
+ * verify the wiring — the instance name, the extension order, and the
+ * origin filter — without opening a socket.
+ */
+export function buildCollaborationServerConfiguration(
   history: HistoryRecorder,
-): Promise<CollaborationServer> {
-  const server = new Server({
+  options: {gate?: CollaborationGate} = {},
+): Partial<ServerConfiguration> {
+  return {
     port: env.COLLAB_PORT,
+    // The instance id names the server and the Redis extension identifier,
+    // so a fan-out message is never mistaken for the instance's own edit.
+    name: getInstanceState().id,
     quiet: true,
     debounce: 1000,
     maxDebounce: 5000,
+    // Hocuspocus's built-in signal handler destroys the server and exits 0
+    // immediately, which would pre-empt the drain delay. The graceful
+    // shutdown sequence in index.ts owns SIGINT/SIGTERM exclusively.
+    stopOnSignals: false,
+    // Connection cap: at the limit the instance sheds new connections
+    // instead of degrading the ones it already hosts (throwing from
+    // onConnect is Hocuspocus's contract for rejecting a connection).
+    async onConnect({instance}) {
+      if (instance.getConnectionsCount() >= env.MAX_WS_CONNECTIONS) {
+        throw new Error(
+          `connection limit reached (${env.MAX_WS_CONNECTIONS})`,
+        );
+      }
+    },
+    // The fence gate: no new connection while Postgres is fenced, the
+    // Redis subscription is unproven/tripped, or the instance drains.
+    // The gate also covers the fail-closed startup window, so a socket
+    // can never be admitted before the heartbeat's first echo and the
+    // Postgres monitor's first successful probe — even though the
+    // listener itself opens first.
+    //
+    // It refuses at the raw HTTP upgrade, NOT in onConnect: a thrown
+    // onConnect hook surfaces to the client as permission-denied, which
+    // the client treats as a permanent authentication failure and never
+    // retries — the opposite of the fence contract. Answering the
+    // upgrade with a plain 503 and destroying the socket keeps the
+    // client in its own reconnect backoff until the gate re-admits.
+    //
+    // Never throw from this hook either: a rejected onUpgrade escapes
+    // Hocuspocus's async `upgrade` listener as an unhandled rejection
+    // (process crash). Returning is safe — the destroyed socket makes
+    // the subsequent crossws/ws handshake short-circuit on its
+    // readable/writable check, so nothing is written to it.
+    async onUpgrade({socket}) {
+      const admission = options.gate?.admit();
+      if (admission !== undefined && !admission.ok) {
+        console.error(
+          `collaboration gate: refusing a new connection — ${admission.reason}`,
+        );
+        socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+    },
     async onAuthenticate({documentName, token, connectionConfig}) {
       return authorizeCollaborationConnection(
         documentName,
@@ -187,17 +266,45 @@ export async function startCollaborationServer(
       );
     },
     async onChange(payload) {
+      // A redis-origin update was applied from a peer instance's publish.
+      // The originating instance records the history entry; recording it
+      // again here would duplicate the version row.
+      if (!shouldRecordHistory(payload.transactionOrigin)) return;
       history.record(payload);
     },
     extensions: [
+      // Before the Database extension: the Redis hook chain must wrap the
+      // store, publishing local edits to every other instance. Its Redis
+      // Redlock is disabled (lockTimeout: 0) — Postgres decides what stores.
+      createRedisExtension(buildRedisConfig(env)),
       new Database({
         fetch: ({documentName}) => getDocumentState(documentName),
+        // The debounced store delegates to the transactional revision
+        // store: it takes the Postgres document lock, skips a stale state,
+        // and merges a concurrent remote edit instead of overwriting it.
         store: ({documentName, state}) =>
-          updateDocumentState(documentName, state),
+          storeDocumentRevision({
+            documentId: documentName,
+            state,
+            instanceId: getInstanceState().id,
+          }).then(() => undefined),
       }),
     ],
-  });
+  };
+}
+
+export async function startCollaborationServer(
+  history: HistoryRecorder,
+  options: {gate?: CollaborationGate} = {},
+): Promise<CollaborationServer> {
+  const server = new Server(
+    buildCollaborationServerConfiguration(history, options),
+  );
 
   const hocuspocus = await server.listen(env.COLLAB_PORT);
+  // The metrics gauges read the live connection/room counts straight from
+  // the server at scrape time, so they can never drift from its own
+  // bookkeeping.
+  setMetricsServerCounts(hocuspocus);
   return {server, hocuspocus};
 }

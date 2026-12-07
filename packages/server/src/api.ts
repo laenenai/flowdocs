@@ -58,7 +58,6 @@ import {
   getDocument,
   getDocumentLocation,
   moveDocumentRecord,
-  pool,
   renameDocument,
 } from './db.js';
 import {
@@ -73,6 +72,13 @@ import {env} from './env.js';
 import {mountFlowdocRoutes} from './flowdoc-routes.js';
 import {getVersion, listVersions} from './history-db.js';
 import type {HistoryRecorder} from './history.js';
+import type {InstanceState} from './instance.js';
+import {getInstanceState} from './instance.js';
+import {metrics, metricsHandler} from './metrics.js';
+import {
+  createRateLimitMiddleware,
+  createTokenBucket,
+} from './rate-limit.js';
 import {
   deleteBlock,
   exportDocumentMarkdown,
@@ -84,6 +90,7 @@ import {
   replaceBlockMarkdown,
   restoreDocumentFromJSON,
 } from './markdown.js';
+import type {Readiness, ReadinessResult} from './readiness.js';
 import {createInitialState, readStateAsJSON} from './seed.js';
 import {
   requireBlockAccess,
@@ -115,6 +122,107 @@ function asyncRoute(
 ): RequestHandler {
   return (req, res, next) => {
     handler(req, res, next).catch(next);
+  };
+}
+
+const REQUEST_ID_HEADER = 'x-request-id';
+// A request id is echoed into responses and written into logs, so only a
+// bounded, injection-safe shape is trusted from the client. Anything else
+// is replaced with a generated id.
+const REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+/** A request carrying its resolved identity, for handlers and logs. */
+export type RequestWithId = Request & {requestId: string};
+
+/**
+ * Request identity: echoes a well-formed incoming `X-Request-Id` or
+ * generates one, and always stamps it on the response so a client can
+ * quote the id when reporting a failure.
+ */
+export function requestIdHandler(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  const incoming = req.header(REQUEST_ID_HEADER);
+  const id =
+    typeof incoming === 'string' && REQUEST_ID_RE.test(incoming)
+      ? incoming
+      : randomUUID();
+  res.setHeader('X-Request-Id', id);
+  (req as RequestWithId).requestId = id;
+  next();
+}
+
+/** The matched route pattern, or `unmatched` — never a raw path. */
+function routePattern(req: Request): string {
+  const path = (req as {route?: {path?: unknown}}).route?.path;
+  if (path === undefined) {
+    return 'unmatched';
+  }
+  // Route patterns are fixed by the code, so the label set is bounded;
+  // a raw path would carry document ids and grow without limit.
+  return `${req.baseUrl}${String(path)}`;
+}
+
+/**
+ * Records the request duration on `flowdoc_http_request_seconds` when the
+ * response finishes, labeled by method, matched route pattern, and status.
+ */
+export function httpRequestMetrics(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  const done = metrics.httpRequestSeconds.startTimer();
+  res.on('finish', () => {
+    done({
+      method: req.method,
+      route: routePattern(req),
+      status: String(res.statusCode),
+    });
+  });
+  next();
+}
+
+/**
+ * Fails closed for routes that host a live Hocuspocus room (Markdown
+ * export/import, block access, restore, translation). They share the
+ * WebSocket readiness contract: while Redis is down or the heartbeat fence
+ * has tripped, an instance must not open rooms or it would fork document
+ * state, so these routes answer with a retryable 503 instead. Read-only
+ * routes backed by Postgres (metadata, comments, history list, archived
+ * snapshots) stay available.
+ *
+ * Without an injected readiness object (legacy callers and tests) requests
+ * pass through, the same default as `/api/ready`.
+ */
+export function requireCollaborationReady(
+  readiness: Readiness | undefined,
+): RequestHandler {
+  return (_req, _res, next) => {
+    if (!readiness) {
+      next();
+      return;
+    }
+    readiness
+      .websocket()
+      // A probe that itself breaks counts as not ready, mirroring the
+      // `probe()` semantics in readiness.ts: the gate fails closed.
+      .catch(() => ({checks: {}, ready: false} satisfies ReadinessResult))
+      .then((result) => {
+        if (result.ready) {
+          next();
+          return;
+        }
+        next(
+          new HttpError(
+            503,
+            'Collaboration is temporarily unavailable',
+            'CollaborationUnavailable',
+          ),
+        );
+      });
   };
 }
 
@@ -442,10 +550,12 @@ function readServiceAuthor(value: unknown): {id: string; name: string} {
   }
   return {id, name};
 }
+export type ApiOptions = {readiness?: Readiness; instance?: InstanceState};
 
 export function createApi(
   hocuspocus: Hocuspocus,
   history: HistoryRecorder,
+  options: ApiOptions = {},
 ): express.Express {
   const app = express();
   app.use(
@@ -454,8 +564,47 @@ export function createApi(
       credentials: false,
     }),
   );
+  // Request identity first, before anything can fail: every response —
+  // including body-parse errors — carries the id the client can quote.
+  app.use(requestIdHandler);
+  // Duration tracking runs before the body parser too, so parse time is
+  // included and parse errors are recorded (as `unmatched` routes).
+  app.use(httpRequestMetrics);
   app.use(express.json({limit: '1mb'}));
+
+  // Operational metrics. Intentionally unauthenticated: the endpoint is
+  // private-network only, and the deployment's ingress must never expose
+  // /metrics publicly (plan ruling R5). Mounted before the API limiter so
+  // a scrape of a busy instance can never be refused.
+  app.get('/metrics', metricsHandler);
+
+  // In-memory per-instance rate limits. The ingress remains the primary
+  // distributed limiter; these buckets are the instance's own backstop.
+  // Every /api request costs its client one token, and an authentication
+  // failure (401) costs 24 more, so a brute-forcing client locks itself
+  // out after ~20 failures while a legitimate client never notices.
+  app.use(
+    '/api',
+    createRateLimitMiddleware({
+      bucket: createTokenBucket({capacity: 600, refillPerSecond: 100}),
+      penaltyStatuses: [401],
+      penaltyCount: 24,
+    }),
+  );
+
+  // Expensive endpoints — they open a live Hocuspocus room or call the
+  // external translation API. A stricter per-client budget here protects
+  // the instance even when the ingress is permissive.
+  const expensiveEndpointLimiter = createRateLimitMiddleware({
+    bucket: createTokenBucket({capacity: 10, refillPerSecond: 1}),
+  });
+
   mountApiDocs(app);
+
+  // Every route that opens a live Hocuspocus room mounts this first: while
+  // collaboration readiness is false the room cannot be hosted safely, so
+  // the request fails closed with a retryable 503.
+  const collaborationReady = requireCollaborationReady(options.readiness);
 
   function requireScopeCapability(
     scope: RequestScope,
@@ -589,8 +738,21 @@ export function createApi(
   app.get(
     '/api/health',
     asyncRoute(async (_req, res) => {
-      await pool.query('SELECT 1');
+      // Liveness only: no dependency checks, so a restart is not masked by
+      // an otherwise healthy process. Readiness is reported by /api/ready.
       res.json({ok: true});
+    }),
+  );
+
+  app.get(
+    '/api/ready',
+    asyncRoute(async (_req, res) => {
+      // Without a readiness object (legacy callers and tests) the API
+      // reports ready so the route keeps a usable default.
+      const result: ReadinessResult = options.readiness
+        ? await options.readiness.api()
+        : {ready: true, checks: {}};
+      res.status(result.ready ? 200 : 503).json(result);
     }),
   );
 
@@ -943,6 +1105,8 @@ export function createApi(
 
   app.get(
     '/api/documents/:id/markdown',
+    expensiveEndpointLimiter,
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       await requireDocumentAccess(req, id, 'read');
@@ -952,6 +1116,8 @@ export function createApi(
 
   app.put(
     '/api/documents/:id/markdown',
+    expensiveEndpointLimiter,
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const claims = await requireDocumentAccess(req, id, 'write');
@@ -967,6 +1133,7 @@ export function createApi(
 
   app.get(
     '/api/documents/:id/blocks',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       await requireDocumentAccess(req, id, 'read');
@@ -976,6 +1143,7 @@ export function createApi(
 
   app.get(
     '/api/documents/:id/blocks/:blockId',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       await requireDocumentAccess(req, id, 'read');
@@ -990,6 +1158,7 @@ export function createApi(
 
   app.get(
     '/api/documents/:id/blocks/:blockId/markdown',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       await requireDocumentAccess(req, id, 'read');
@@ -1002,6 +1171,7 @@ export function createApi(
 
   app.put(
     '/api/documents/:id/blocks/:blockId/markdown',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const blockId = pathParam(req, 'blockId');
@@ -1025,6 +1195,7 @@ export function createApi(
 
   app.post(
     '/api/documents/:id/blocks',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const afterBlockId = readOptionalBlockId(req.body?.afterBlockId);
@@ -1055,6 +1226,7 @@ export function createApi(
 
   app.delete(
     '/api/documents/:id/blocks/:blockId',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const access = await requireBlockAccess(
@@ -1099,6 +1271,8 @@ export function createApi(
 
   app.post(
     '/api/documents/:id/translations/:language',
+    expensiveEndpointLimiter,
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const language = requireLanguage(pathParam(req, 'language'));
@@ -1341,6 +1515,7 @@ export function createApi(
 
   app.post(
     '/api/documents/:id/history/:versionId/restore',
+    collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const claims = await requireDocumentAccess(req, id, 'write');
@@ -1368,13 +1543,20 @@ export function createApi(
     }),
   );
 
-  mountFlowdocRoutes(app, {history});
+  // FlowDoc transfers move whole archives, so they share the same
+  // per-client expensive budget: the limiter is passed into the router
+  // and applied to the export and import routes themselves — no separate
+  // mount path that could drift from the real route patterns.
+  mountFlowdocRoutes(app, {
+    history,
+    expensiveRateLimit: expensiveEndpointLimiter,
+  });
   mountTemplateRoutes(app, hocuspocus);
 
   app.use(
     (
       error: unknown,
-      _req: Request,
+      req: Request,
       res: Response,
       _next: NextFunction,
     ) => {
@@ -1402,7 +1584,14 @@ export function createApi(
         res.status(404).json({error: 'Asset not found'});
         return;
       }
-      console.error(error);
+      // The request id (stamped on the response) and the instance id tie
+      // the log line to what the client saw and which instance served it.
+      console.error(
+        `[instance=${getInstanceState().id} request=${
+          (req as RequestWithId).requestId ?? 'unassigned'
+        }] ${req.method} ${req.originalUrl} failed`,
+        error,
+      );
       res.status(500).json({error: 'Internal server error'});
     },
   );

@@ -83,7 +83,7 @@
           "Health"
         ],
         "summary": "Health check",
-        "description": "Verifies that the API can reach Postgres.",
+        "description": "Liveness only: verifies that the process can serve requests and does not check dependencies. Readiness is reported by /api/ready.",
         "operationId": "getHealth",
         "responses": {
           "200": {
@@ -98,6 +98,38 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/ready": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Readiness check",
+        "description": "Reports whether the instance can serve API traffic: not draining, Postgres reachable, and migrations applied. Redis is not required for API readiness.",
+        "operationId": "getReady",
+        "responses": {
+          "200": {
+            "description": "Ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessResult"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessResult"
+                }
+              }
+            }
           }
         }
       }
@@ -3136,6 +3168,36 @@
           "ok": {
             "type": "boolean",
             "const": true
+          }
+        }
+      },
+      "ReadinessResult": {
+        "type": "object",
+        "required": [
+          "ready",
+          "checks"
+        ],
+        "properties": {
+          "ready": {
+            "type": "boolean"
+          },
+          "checks": {
+            "type": "object",
+            "description": "Named dependency checks such as draining, postgres, migrations, and redis.",
+            "additionalProperties": {
+              "type": "object",
+              "required": [
+                "ok"
+              ],
+              "properties": {
+                "ok": {
+                  "type": "boolean"
+                },
+                "error": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       },

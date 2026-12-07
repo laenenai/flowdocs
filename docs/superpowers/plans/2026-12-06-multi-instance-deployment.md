@@ -901,7 +901,6 @@ export async function startDocumentEventBridge(input: {
 }): Promise<{stop(): Promise<void>}>;
 ```
 - `deleteDocumentRecord(id: string, client?: PoolClient)` keeps its existing one-argument behaviour and publishes after commit when it owns the transaction.
-```
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -989,7 +988,6 @@ it('still serves read-only document metadata while redis is down', async () => {
 ```
 
 `createTestApp` is a test-local helper that calls `createApi` with the fake Hocuspocus/history seam already used by `api-auth-http.test.ts` and injects the readiness object.
-```
 
 - [ ] **Step 2: Run test to verify it fails**
 

@@ -2,11 +2,23 @@ import type {onChangePayload} from '@hocuspocus/server';
 import * as Y from 'yjs';
 
 import {getDevUser, type Actor} from './auth.js';
-import {getLatestVersionState, insertVersion} from './history-db.js';
+import type {StoreRevisionInput, StoredRevision} from './document-persistence.js';
+import {insertVersion} from './history-db.js';
+import {getInstanceState} from './instance.js';
+import {metrics} from './metrics.js';
 import {blocksFromYState} from './markdown.js';
 
 const FLUSH_DELAY_MS = 1500;
 const MAX_WINDOW_MS = 5000;
+
+export type HistoryRecorderDeps = {
+  /**
+   * The transactional revision store (Task 5): it persists a state under
+   * the document lock, merges a concurrent remote edit, and appends the
+   * deduped version row.
+   */
+  storeRevision: (input: StoreRevisionInput) => Promise<StoredRevision>;
+};
 
 type PendingVersion = {
   /**
@@ -106,12 +118,33 @@ function shouldSkip(payload: onChangePayload): boolean {
 }
 
 /**
+ * Redis replayed a remote instance's update onto this instance's
+ * in-memory document. The originating instance records the history entry;
+ * recording it again here would duplicate the row.
+ */
+function isRedisOrigin(payload: onChangePayload): boolean {
+  const origin = payload.transactionOrigin as {source?: unknown} | null | undefined;
+  return (
+    typeof origin === 'object' && origin !== null && origin.source === 'redis'
+  );
+}
+
+/**
  * Coalesces rapid Yjs updates into readable versions. A burst of typing
- * becomes one history entry after 1.5s of quiet, capped at 5s.
+ * becomes one history entry after 1.5s of quiet, capped at 5s. Each
+ * entry is recorded against the post-merge persisted state the revision
+ * store returns, never against a stale local snapshot.
  */
 export class HistoryRecorder {
   private pending = new Map<string, PendingVersion>();
   private inFlight = new Set<Promise<void>>();
+
+  constructor(private readonly deps: HistoryRecorderDeps) {}
+
+  /** Exposes the pending-entry count so tests can observe coalescing. */
+  pendingCountForTests(): number {
+    return this.pending.size;
+  }
 
   async recordCreated(
     documentId: string,
@@ -137,7 +170,11 @@ export class HistoryRecorder {
   }
 
   record(payload: onChangePayload): void {
-    if (shouldSkip(payload) || payload.document.isDestroyed) {
+    if (
+      shouldSkip(payload) ||
+      payload.document.isDestroyed ||
+      isRedisOrigin(payload)
+    ) {
       return;
     }
 
@@ -185,7 +222,12 @@ export class HistoryRecorder {
     this.pending.delete(documentName);
     clearTimeout(pending.timer);
 
-    const task = this.writeVersion(documentName, pending);
+    // The flush observation covers the whole coalesced write (persist,
+    // summarize, record), on the task actually awaited below.
+    const observeFlush = metrics.historyFlushSeconds.startTimer();
+    const task = this.writeVersion(documentName, pending).finally(
+      () => observeFlush(),
+    );
     this.inFlight.add(task);
     try {
       await task;
@@ -199,21 +241,32 @@ export class HistoryRecorder {
     pending: PendingVersion,
   ): Promise<void> {
     try {
-      const previous = await getLatestVersionState(documentName);
-      const summary =
-        previous === null
-          ? 'History started'
-          : summarizeStates(previous, pending.state);
-      await insertVersion(
-        documentName,
-        pending.lastActor,
-        [...pending.actors.values()],
-        summary,
-        pending.state,
-      );
+      // ONE lock-held store operation (review I2): merge, latest-version
+      // comparison, summary, and the deduped append all run inside the
+      // revision store's document transaction. The old two-call flow —
+      // persist, then a second store carrying history — had a normal
+      // concurrency window: another instance's snapshot could advance the
+      // stored state between the calls, the second store then resolved as
+      // `stored-dominates`, and the requested version was silently dropped
+      // without appending anything. Computing the summary inside the lock
+      // (the store reads the latest recorded version on the same client)
+      // also makes the summary describe the state the row actually holds.
+      await this.deps.storeRevision({
+        documentId: documentName,
+        state: pending.state,
+        instanceId: getInstanceState().id,
+        history: {
+          actor: pending.lastActor,
+          actors: [...pending.actors.values()],
+          summarize: (previous, next) =>
+            previous === null
+              ? 'History started'
+              : summarizeStates(previous, next),
+        },
+      });
     } catch (error) {
-      // The document can be deleted between the pending update and this
-      // insert. That is a normal race, not a history failure.
+      // The document can be deleted between the pending update and the
+      // store. That is a normal race, not a history failure.
       if ((error as {code?: string}).code === '23503') {
         return;
       }

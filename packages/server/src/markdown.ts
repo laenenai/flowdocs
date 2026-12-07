@@ -16,12 +16,16 @@ import {
   type LexicalNode,
   type SerializedEditorState,
 } from 'lexical';
+import type {PoolClient} from 'pg';
 import * as Y from 'yjs';
 
 import {getDevUser, type Actor} from './auth.js';
 import {pool} from './db-pool.js';
 import {bindHeadlessDocument, createHeadlessEditor} from './editor.js';
-import {withLiveDocument} from './live-document.js';
+import {
+  assertDocumentBaseCurrent,
+  withLiveDocument,
+} from './live-document.js';
 import {withDocumentLock} from './locks.js';
 import {$isSectionNode} from './section-node.js';
 import {$walkDocumentBlocks} from './section-walk.js';
@@ -30,6 +34,10 @@ import {blockDigest} from './templates/digest.js';
 import {$projectBlock} from './templates/projection.js';
 import {recordBlockSection} from './templates/registry.js';
 import {BlockNotFoundError, HttpError, type BlockSummary} from './types.js';
+
+// Re-exported for the markdown tests; the implementation lives with the
+// shared live-document helper so template callers get the same guard.
+export {assertDocumentBaseCurrent};
 
 function $blockById(blockId: string): ElementNode {
   const node = $getBlockById(blockId);
@@ -369,13 +377,16 @@ type RestoreGuard = {
   lockedBlockIds: string[];
 };
 
-async function loadRestoreGuard(documentId: string): Promise<RestoreGuard> {
+async function loadRestoreGuard(
+  documentId: string,
+  client: Pick<PoolClient, 'query'>,
+): Promise<RestoreGuard> {
   const [versions, locks] = await Promise.all([
-    pool.query<{digest_version: number}>(
+    client.query<{digest_version: number}>(
       `SELECT digest_version FROM documents WHERE id = $1`,
       [documentId],
     ),
-    pool.query<{block_id: string}>(
+    client.query<{block_id: string}>(
       `SELECT block_id FROM document_blocks
         WHERE document_id = $1 AND locked = true`,
       [documentId],
@@ -421,11 +432,14 @@ export async function restoreDocumentFromJSON(
   actor: Actor = getDevUser(),
 ): Promise<Uint8Array> {
   return withDocumentLock(documentId, async () => {
-    const guard = await loadRestoreGuard(documentId);
     return withLiveDocument(
       hocuspocus,
       documentId,
-      async ({document, editor, transact}) => {
+      async ({document, editor, transact, client}) => {
+        // Read the guard on the client held by the document agent lock, so a
+        // concurrent unlock/create on another instance cannot slip between
+        // the policy check and the restore.
+        const guard = await loadRestoreGuard(documentId, client);
         await transact(() => {
           editor.update(
             () => {

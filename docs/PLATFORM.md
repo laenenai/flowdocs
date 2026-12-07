@@ -89,11 +89,16 @@ Not all are in Phase 1, but the platform must leave room for them:
 - signed document access and per-document roles (shipped)
 - encryption at rest with OpenBao (shipped)
 - encrypted image assets and annotations (shipped)
-- rate limiting and request size limits
-- structured logs and request ids
-- DB migrations instead of `CREATE TABLE IF NOT EXISTS`
-- backup/restore runbook
-- horizontal scale (Redis fan-out, shared document lock)
+- rate limiting and request size limits (shipped at the instance layer:
+  per-client token buckets plus connection caps; distributed edge rate
+  limiting is delegated to the production ingress and is not configured in
+  the shipped example ingress config)
+- structured logs and request ids (shipped)
+- DB migrations instead of `CREATE TABLE IF NOT EXISTS` (shipped)
+- backup/restore runbook (shipped:
+  [`docs/runbooks/disaster-recovery.md`](runbooks/disaster-recovery.md))
+- horizontal scale (shipped: shared rooms with Redis fan-out, no affinity
+  routing, Postgres-authoritative writes under per-document advisory locks)
 - translation provider cost controls and caching
 
 ## Translation roadmap

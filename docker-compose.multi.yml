@@ -1,0 +1,136 @@
+# Three-instance FlowDoc stack for the multi-instance proof harness
+# (Tasks 15-16: scripts/multi-instance-e2e.mjs and the chaos/load scripts).
+#
+# Layout:
+#   - one Postgres (source of truth),
+#   - one Redis (cross-instance fan-out transport),
+#   - three FlowDoc instances (server-1..3) on one shared network.
+#
+# Port model: every instance listens on the same fixed in-container ports
+# (API 3000, collaboration WebSocket 1234, WS health 1235 — the same ports
+# the Dockerfile EXPOSEs and healthchecks). The distinct per-instance port
+# triples are the published HOST ports the harness targets:
+#
+#   server-1:  API 3001 | WS 1234 | WS health 1235
+#   server-2:  API 3002 | WS 1236 | WS health 1237
+#   server-3:  API 3003 | WS 1238 | WS health 1239
+#
+# There is deliberately no ingress in this stack: the e2e harness hits the
+# instances directly, so the no-affinity routing claims (client B on
+# server-2 receives client A's edit from server-1, reconnects land anywhere)
+# are asserted against the instances, not against a load balancer. The
+# production ingress lives in deploy/haproxy/haproxy.cfg.
+#
+# This is a local development/proof stack: AUTH_MODE=dev, a local dev
+# encryption key, and local asset storage. Production deployments (see
+# deploy/vm/README.md) run AUTH_MODE=jwt, ENCRYPTION_PROVIDER=openbao,
+# STORAGE_PROVIDER=s3, AUTO_MIGRATE=false.
+#
+# Usage:
+#   docker compose -f docker-compose.multi.yml up -d --wait
+#   docker compose -f docker-compose.multi.yml down -v
+
+# Fixed project + network names so the harness and the chaos scripts can
+# address containers (flowdoc-multi-server-2) and the network
+# deterministically, independent of the checkout directory.
+name: flowdoc-multi
+
+networks:
+  default:
+    name: flowdoc-multi
+
+x-server-env: &server-env
+  # The image sets NODE_ENV=production, which refuses AUTH_MODE=dev; this
+  # is a local test stack, so pin the development environment explicitly.
+  NODE_ENV: development
+  DATABASE_URL: postgres://lexical:lexical@db:5432/lexical
+  # Same Redis for every instance — the cross-instance transport.
+  REDIS_URL: redis://redis:6379
+  # Local stack only; production requires AUTH_MODE=jwt.
+  AUTH_MODE: dev
+  # Local stack convenience: races between the three instances are
+  # serialized by the migration runner's Postgres advisory lock.
+  AUTO_MIGRATE: "true"
+  # Dev-only key material (32-byte base64), refused under NODE_ENV=production.
+  ENCRYPTION_PROVIDER: local
+  ENCRYPTION_DEV_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+  # Dev-only asset storage under /app/.data (writable via the image's
+  # non-root chown); production uses STORAGE_PROVIDER=s3.
+  STORAGE_PROVIDER: local
+  ASSET_LOCAL_DIR: .data/assets
+  CORS_ORIGIN: http://localhost:5173
+  # Fixed in-container listener ports (see the port model note above).
+  API_PORT: "3000"
+  COLLAB_PORT: "1234"
+  WS_HEALTH_PORT: "1235"
+  INSTANCE_DC: local
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: lexical
+      POSTGRES_PASSWORD: lexical
+      POSTGRES_DB: lexical
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lexical -d lexical"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    # No persistence: Redis is the transport, never the source of truth.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  server-1:
+    build: .
+    environment:
+      <<: *server-env
+      INSTANCE_ID: server-1
+    ports:
+      - "3001:3000"
+      - "1234:1234"
+      - "1235:1235"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  server-2:
+    build: .
+    environment:
+      <<: *server-env
+      INSTANCE_ID: server-2
+    ports:
+      - "3002:3000"
+      - "1236:1234"
+      - "1237:1235"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  server-3:
+    build: .
+    environment:
+      <<: *server-env
+      INSTANCE_ID: server-3
+    ports:
+      - "3003:3000"
+      - "1238:1234"
+      - "1239:1235"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy

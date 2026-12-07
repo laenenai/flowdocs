@@ -11,9 +11,32 @@ import {
   getDocumentKey,
   type WrappedKey,
 } from './crypto.js';
-import {pool} from './db.js';
+import {createDocumentLocks} from './document-locks.js';
+import {hashState} from './document-state.js';
+import {resolveDocumentKey} from './document-store.js';
+import {pool} from './db-pool.js';
 import {env} from './env.js';
 import type {HistoryVersionSummary} from './history-types.js';
+
+/**
+ * Multi-instance identity of a version row: the per-document sequence
+ * number, the content fingerprint used to dedupe coalesced remote edits,
+ * and the writer instance.
+ */
+export type VersionMetadata = {
+  versionSeq: number;
+  stateSha256: string;
+  instanceId: string;
+};
+
+/**
+ * History writes serialize on the same per-document advisory lock as the
+ * revision store, so a standalone version insert can never race the
+ * store's dedupe. The pool comes from db-pool.ts — never db.ts — so the
+ * revision store (document-persistence.ts) can import this shared history
+ * API without creating the db.ts module cycle.
+ */
+const versionLocks = createDocumentLocks(pool);
 
 export type VersionRow = {
   id: string;
@@ -56,10 +79,6 @@ function toSummary(row: VersionRow): HistoryVersionSummary {
     summary: row.summary,
     createdAt: new Date(row.created_at).toISOString(),
   };
-}
-
-function isForeignKeyViolation(error: unknown): boolean {
-  return (error as {code?: string}).code === '23503';
 }
 
 function wrappedKeyOf(row: VersionStateRow): WrappedKey {
@@ -110,44 +129,83 @@ async function decryptState(
   }
 }
 
-export async function insertVersionAt(
-  documentId: string,
-  actor: Actor,
-  actors: Actor[],
-  summary: string,
-  state: Uint8Array,
-  createdAt: Date,
-): Promise<void> {
-  if (!(createdAt instanceof Date) || Number.isNaN(createdAt.getTime())) {
-    throw new Error('createdAt must be a valid Date');
-  }
-  let dek: Buffer;
-  try {
-    ({dek} = await getDocumentKey(documentId));
-  } catch (error) {
-    // A pending history flush can race a document delete. The WHERE EXISTS
-    // below also covers the final insert window.
-    if (isForeignKeyViolation(error)) {
-      return;
-    }
-    throw error;
+/**
+ * Appends at most one deduped version row on the caller's transaction
+ * client — the one SQL path behind every history writer.
+ *
+ * Plan ruling R2: the revision store injects this as
+ * `PersistenceDeps.appendHistory`, and `insertVersionAt` reaches it under
+ * the document lock. A duplicate (document_id, state_sha256) resolves to
+ * null instead of a second row: the pre-check keeps a duplicate from
+ * burning a sequence number, and the ON CONFLICT clause backstops it
+ * against any writer that does not take the lock.
+ */
+export async function insertVersionRow(args: {
+  documentId: string;
+  actor: Actor;
+  actors: Actor[];
+  summary: string;
+  state: Uint8Array;
+  createdAt: Date;
+  versionSeq?: number;
+  stateSha256?: string;
+  instanceId?: string;
+  client: PoolClient;
+}): Promise<number | null> {
+  const {documentId, actor, actors, summary, state, createdAt, client} = args;
+  const stateSha256 = args.stateSha256 ?? hashState(state);
+
+  const existing = await client.query(
+    `SELECT 1 FROM document_versions
+      WHERE document_id = $1 AND state_sha256 = $2
+      LIMIT 1`,
+    [documentId, stateSha256],
+  );
+  if (existing.rows[0] !== undefined) {
+    return null;
   }
 
+  // Claim the next per-document sequence number. A missing row means the
+  // document is gone and history must not record it; the row lock this
+  // UPDATE takes also pins the parent row for the insert below.
+  let versionSeq = args.versionSeq;
+  if (versionSeq === undefined) {
+    const claimed = await client.query<{history_seq: string}>(
+      `UPDATE documents
+          SET history_seq = history_seq + 1
+        WHERE id = $1
+        RETURNING history_seq`,
+      [documentId],
+    );
+    const claim = claimed.rows[0];
+    if (claim === undefined) {
+      return null;
+    }
+    versionSeq = Number(claim.history_seq);
+  }
+
+  const dek = await resolveDocumentKey(documentId, client);
+  if (dek === null) {
+    return null;
+  }
   const blob = encryptWithKey(
     dek,
     Buffer.from(state),
     encryptionContext(documentId, 'history'),
   );
 
-  // A pending history flush can race a document delete. The WHERE EXISTS
-  // makes that write a no-op instead of a foreign-key error. The explicit
-  // created_at keeps imported history anchored to its original time.
-  await pool.query(
+  // A racing duplicate state becomes a no-op (null) instead of a
+  // unique-index error aborting the caller's transaction. The partial
+  // unique index needs its WHERE predicate for conflict inference.
+  const inserted = await client.query<{id: string}>(
     `INSERT INTO document_versions
        (document_id, actor_id, actor_name, actor_color, actors, summary,
-        state, encryption, state_nonce, state_tag, created_at)
-     SELECT $1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11
-      WHERE EXISTS (SELECT 1 FROM documents WHERE id = $1)`,
+        state, encryption, state_nonce, state_tag, created_at,
+        version_seq, state_sha256, instance_id)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+     ON CONFLICT (document_id, state_sha256) WHERE state_sha256 IS NOT NULL
+     DO NOTHING
+     RETURNING id`,
     [
       documentId,
       actor.id,
@@ -160,8 +218,50 @@ export async function insertVersionAt(
       blob.nonce,
       blob.tag,
       createdAt,
+      versionSeq,
+      stateSha256,
+      args.instanceId ?? null,
     ],
   );
+  const row = inserted.rows[0];
+  return row === undefined ? null : Number(row.id);
+}
+
+export async function insertVersionAt(
+  documentId: string,
+  actor: Actor,
+  actors: Actor[],
+  summary: string,
+  state: Uint8Array,
+  createdAt: Date,
+  metadata?: Partial<VersionMetadata>,
+  client?: PoolClient,
+): Promise<number | null> {
+  if (!(createdAt instanceof Date) || Number.isNaN(createdAt.getTime())) {
+    throw new Error('createdAt must be a valid Date');
+  }
+
+  const write = (writer: PoolClient) =>
+    insertVersionRow({
+      documentId,
+      actor,
+      actors,
+      summary,
+      state,
+      createdAt,
+      versionSeq: metadata?.versionSeq,
+      stateSha256: metadata?.stateSha256,
+      instanceId: metadata?.instanceId,
+      client: writer,
+    });
+
+  // A caller-supplied client owns its transaction (and any locking), so
+  // the insert must not open one of its own. Without a client the write
+  // serializes on the document lock, exactly like the revision store.
+  if (client !== undefined) {
+    return write(client);
+  }
+  return versionLocks.withTransaction(documentId, write);
 }
 
 export async function insertVersion(
@@ -170,8 +270,8 @@ export async function insertVersion(
   actors: Actor[],
   summary: string,
   state: Uint8Array,
-): Promise<void> {
-  await insertVersionAt(documentId, actor, actors, summary, state, new Date());
+): Promise<number | null> {
+  return insertVersionAt(documentId, actor, actors, summary, state, new Date());
 }
 
 export async function listVersions(
@@ -183,7 +283,7 @@ export async function listVersions(
             actors, summary, created_at
        FROM document_versions
       WHERE document_id = $1
-      ORDER BY created_at DESC, id DESC
+      ORDER BY version_seq DESC, id DESC
       LIMIT $2`,
     [documentId, Math.min(Math.max(limit, 1), 200)],
   );
@@ -250,7 +350,7 @@ export async function getLatestVersionMeta(
     `SELECT v.id, octet_length(v.state) AS encrypted_bytes
        FROM document_versions v
       WHERE v.document_id = $1
-      ORDER BY v.created_at DESC, v.id DESC
+      ORDER BY v.version_seq DESC, v.id DESC
       LIMIT 1`,
     [documentId],
   );
@@ -277,10 +377,10 @@ export async function listVersionStateMetas(
          SELECT candidate.*
            FROM document_versions candidate
           WHERE candidate.document_id = $1
-          ORDER BY candidate.created_at DESC, candidate.id DESC
+          ORDER BY candidate.version_seq DESC, candidate.id DESC
           LIMIT $2
        ) v
-       ORDER BY v.created_at ASC, v.id ASC`,
+       ORDER BY v.version_seq ASC, v.id ASC`,
     [documentId, limit],
   );
   return result.rows.map(toVersionStateMeta);
@@ -308,11 +408,11 @@ export async function listVersionStates(
          SELECT candidate.*
            FROM document_versions candidate
           WHERE candidate.document_id = $1
-          ORDER BY candidate.created_at DESC, candidate.id DESC
+          ORDER BY candidate.version_seq DESC, candidate.id DESC
           LIMIT $2
        ) v
        LEFT JOIN document_keys k ON k.document_id = v.document_id
-       ORDER BY v.created_at ASC, v.id ASC`,
+       ORDER BY v.version_seq ASC, v.id ASC`,
     [documentId, limit],
   );
   const versions: VersionStateEntry[] = [];
@@ -342,7 +442,7 @@ export async function getLatestVersion(
        FROM document_versions v
        LEFT JOIN document_keys k ON k.document_id = v.document_id
       WHERE v.document_id = $1
-      ORDER BY v.created_at DESC, v.id DESC
+      ORDER BY v.version_seq DESC, v.id DESC
       LIMIT 1`,
     [documentId],
   );
@@ -354,7 +454,8 @@ export async function getLatestVersion(
 
 export async function getLatestVersionState(
   documentId: string,
+  client?: PoolClient,
 ): Promise<Buffer | null> {
-  const latest = await getLatestVersion(documentId);
+  const latest = await getLatestVersion(documentId, client);
   return latest?.state ?? null;
 }

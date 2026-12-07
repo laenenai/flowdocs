@@ -37,6 +37,10 @@ const STAGING_PREFIX_LENGTH = FLOWDOC_STAGING_KEY_PREFIX.length;
 const STAGING_FILTER = `left(key, ${STAGING_PREFIX_LENGTH}) <> '${FLOWDOC_STAGING_KEY_PREFIX}'`;
 const D_STAGING_FILTER = `left(d.key, ${STAGING_PREFIX_LENGTH}) <> '${FLOWDOC_STAGING_KEY_PREFIX}'`;
 
+// deleteDocumentRecord runs its delete inside a transaction on a pooled
+// client, so the mock pool has to hand out a recording client.
+const clientCalls: Array<{sql: string; params?: unknown[]}> = [];
+
 function issuedSql(): string[] {
   return mocks.query.mock.calls.map((call) => String(call[0]));
 }
@@ -45,6 +49,14 @@ beforeEach(() => {
   mocks.query.mockReset();
   mocks.connect.mockReset();
   mocks.query.mockResolvedValue({rows: [], rowCount: 0});
+  clientCalls.length = 0;
+  mocks.connect.mockImplementation(async () => ({
+    query: async (sql: string, params?: unknown[]) => {
+      clientCalls.push({sql, params});
+      return {rows: [], rowCount: 0};
+    },
+    release: () => undefined,
+  }));
 });
 
 describe('document read surfaces hide staging rows', () => {
@@ -118,10 +130,15 @@ describe('bucket listings hide staging rows', () => {
 describe('cleanup paths stay unfiltered', () => {
   it('does not filter deleteDocumentRecord (the import rollback needs it)', async () => {
     await deleteDocumentRecord('11111111-1111-4111-8111-111111111111');
-    const [statement, params] = mocks.query.mock.calls[0]!;
-    expect(statement).toContain('DELETE FROM documents WHERE id = $1');
-    expect(statement).not.toContain(FLOWDOC_STAGING_KEY_PREFIX);
-    expect(params).toEqual(['11111111-1111-4111-8111-111111111111']);
+    const deleteCall = clientCalls.find(({sql}) =>
+      sql.includes('DELETE FROM documents'),
+    );
+    expect(deleteCall).toBeDefined();
+    expect(deleteCall!.sql).toContain('DELETE FROM documents WHERE id = $1');
+    expect(deleteCall!.sql).not.toContain(FLOWDOC_STAGING_KEY_PREFIX);
+    expect(deleteCall!.params).toEqual([
+      '11111111-1111-4111-8111-111111111111',
+    ]);
   });
 
   it('keeps the bucket-delete emptiness check unfiltered', async () => {

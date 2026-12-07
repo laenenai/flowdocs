@@ -1,19 +1,19 @@
 import type {PoolClient} from 'pg';
 
 import {
-  assertStoredStatePolicy,
   clearDocumentKeyCache,
   createDocumentKey,
-  decryptWithKey,
   ENCRYPTION_SCHEME,
   encryptWithKey,
   encryptionContext,
-  getDocumentKey,
 } from './crypto.js';
-import type {WrappedKey} from './crypto.js';
 import {pool} from './db-pool.js';
-import {env} from './env.js';
 import type {Actor} from './auth-types.js';
+import {storeDocumentRevision} from './document-persistence.js';
+import {readStoredState} from './document-store.js';
+import {publishDocumentLifecycleEvent} from './document-events.js';
+import {getInstanceState} from './instance.js';
+import {lifecycleNotifyFailures} from './metrics.js';
 import {FLOWDOC_STAGING_KEY_PREFIX} from './flowdoc/types.js';
 import type {
   TemplateBlockInstance,
@@ -45,16 +45,6 @@ function stagingKeyFilter(column: string): string {
   return `left(${column}, ${FLOWDOC_STAGING_KEY_PREFIX.length}) <> '${FLOWDOC_STAGING_KEY_PREFIX}'`;
 }
 
-type StoredStateRow = {
-  state: Buffer | null;
-  encryption: string | null;
-  state_nonce: Buffer | null;
-  state_tag: Buffer | null;
-  wrapped_dek: string | null;
-  key_version: number | null;
-  provider: string | null;
-};
-
 export function toSummary(
   row: Pick<
     DocumentRow,
@@ -72,10 +62,6 @@ export function toSummary(
   };
 }
 
-function isForeignKeyViolation(error: unknown): boolean {
-  return (error as {code?: string}).code === '23503';
-}
-
 function isUniqueViolation(error: unknown): boolean {
   return (error as {code?: string}).code === '23505';
 }
@@ -87,19 +73,8 @@ function isBucketKeyConflict(error: unknown): boolean {
   );
 }
 
-function wrappedKeyOf(row: StoredStateRow): WrappedKey {
-  if (
-    row.wrapped_dek === null ||
-    row.key_version === null ||
-    row.provider === null
-  ) {
-    throw new Error('Encrypted document is missing its wrapped key');
-  }
-  return {
-    wrapped: row.wrapped_dek,
-    keyVersion: row.key_version,
-    provider: row.provider,
-  };
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export async function listDocuments(): Promise<DocumentSummary[]> {
@@ -439,96 +414,97 @@ export async function moveDocumentRecord(
   }
 }
 
-export async function deleteDocumentRecord(id: string): Promise<boolean> {
-  const result = await pool.query('DELETE FROM documents WHERE id = $1', [id]);
-  const deleted = result.rowCount === 1;
-  if (deleted) {
-    // A later recreated document with the same id must not reuse the old DEK.
+/**
+ * Delete a document in one transaction under the same per-document
+ * advisory lock the revision store takes, so an in-flight store either
+ * commits before this delete or finds no row and no-ops. The wrapped DEK
+ * (and the versions) go with the row via cascade. Only after COMMIT is the
+ * `document_lifecycle` event published — a subscriber must never be told
+ * about a delete that rolled back — and the local DEK cache is cleared
+ * with it; other instances learn through their LISTEN connection.
+ *
+ * The optional client is the connection the transaction runs on (tests and
+ * future callers); it is used, never released, and must not already be
+ * inside a caller-owned transaction because this function issues its own
+ * BEGIN/COMMIT. The one-argument form keeps its existing behaviour for the
+ * API delete route and the FlowDoc import rollback, which own neither a
+ * transaction nor a client when they call it.
+ */
+export async function deleteDocumentRecord(
+  id: string,
+  client?: PoolClient,
+): Promise<boolean> {
+  const ownsClient = client === undefined;
+  const active = client ?? (await pool.connect());
+  try {
+    await active.query('BEGIN');
+    await active.query(
+      'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+      [`document:${id}`],
+    );
+    const result = await active.query(
+      'DELETE FROM documents WHERE id = $1',
+      [id],
+    );
+    const deleted = result.rowCount === 1;
+    if (!deleted) {
+      // Nothing changed: release the transaction (and its lock) quietly.
+      await active.query('ROLLBACK');
+      return false;
+    }
+    await active.query('COMMIT');
+    // The delete is durable. Drop the local DEK first, then tell every
+    // instance to do the same and evict the room. The publish is
+    // best-effort — it must not fail a delete that committed — but a
+    // failure is NOT silent: it counts against the notify-failure metric
+    // (an alert signal) and logs at error level, because the rooms that
+    // missed the notification serve a deleted document until the
+    // reconciliation sweep evicts them.
     clearDocumentKeyCache(id);
+    await publishDocumentLifecycleEvent(active, {
+      documentId: id,
+      kind: 'deleted',
+    }).catch((error: unknown) => {
+      lifecycleNotifyFailures.inc();
+      console.error(
+        `Could not publish the document lifecycle event for ${id} — ` +
+          `other instances' live rooms will be evicted by the reconciliation sweep:`,
+        errorMessage(error),
+      );
+    });
+    return true;
+  } catch (error) {
+    await active.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    if (ownsClient) {
+      active.release();
+    }
   }
-  return deleted;
 }
 
 export async function getDocumentState(
   id: string,
   client?: PoolClient,
 ): Promise<Buffer | null> {
-  const result = await (client ?? pool).query<StoredStateRow>(
-    `SELECT d.state, d.encryption, d.state_nonce, d.state_tag,
-            k.wrapped_dek, k.key_version, k.provider
-       FROM documents d
-       LEFT JOIN document_keys k ON k.document_id = d.id
-      WHERE d.id = $1 AND ${stagingKeyFilter('d.key')}`,
-    [id],
-  );
-  const row = result.rows[0];
-  if (row === undefined || row.state === null) {
-    return null;
-  }
-  // Strict mode rejects pre-encryption rows; explicit non-production legacy
-  // mode keeps them readable only during the migration window.
-  const mode = assertStoredStatePolicy(
-    row.encryption,
-    env.ENCRYPTION_ALLOW_LEGACY_PLAINTEXT,
-    `Document ${id} state`,
-  );
-  if (mode === 'legacy') {
-    return row.state;
-  }
-  if (row.state_nonce === null || row.state_tag === null) {
-    throw new Error('Encrypted document is missing its nonce or tag');
-  }
-
-  try {
-    const {dek} = await getDocumentKey(id, wrappedKeyOf(row));
-    return decryptWithKey(
-      dek,
-      {
-        ciphertext: row.state,
-        nonce: row.state_nonce,
-        tag: row.state_tag,
-      },
-      encryptionContext(id, 'state'),
-    );
-  } catch (error) {
-    // Never reuse a DEK after an authentication failure.
-    clearDocumentKeyCache(id);
-    throw error;
-  }
+  const state = await readStoredState(id, client ?? pool);
+  // readStoredState's declared type is the wider Uint8Array, but every
+  // value it returns is a pg Buffer (bytea columns and decryptWithKey both
+  // produce one), so the existing Buffer signature stays truthful.
+  return state === null ? null : (state as Buffer);
 }
 
 export async function updateDocumentState(
   id: string,
   state: Uint8Array,
 ): Promise<void> {
-  let dek: Buffer;
-  try {
-    ({dek} = await getDocumentKey(id));
-  } catch (error) {
-    // A document can be deleted between the debounced store and this call.
-    // That is still a no-op, not a plaintext fallback.
-    if (isForeignKeyViolation(error)) {
-      return;
-    }
-    throw error;
-  }
-
-  const blob = encryptWithKey(
-    dek,
-    Buffer.from(state),
-    encryptionContext(id, 'state'),
-  );
-
-  // Deliberately UPDATE, never INSERT. A late debounced store must not
-  // resurrect a document deleted through the API.
-  await pool.query(
-    `UPDATE documents
-        SET state = $2,
-            encryption = $3,
-            state_nonce = $4,
-            state_tag = $5,
-            updated_at = now()
-      WHERE id = $1`,
-    [id, blob.ciphertext, ENCRYPTION_SCHEME, blob.nonce, blob.tag],
-  );
+  // One lock-protected transaction: compare against the stored state,
+  // skip a stale debounced store, merge a concurrent remote edit, and bump
+  // the state revision. The result is ignored — the debounce contract only
+  // needs the write to happen, and a deleted row stays a no-op.
+  await storeDocumentRevision({
+    documentId: id,
+    state,
+    instanceId: getInstanceState().id,
+  });
 }

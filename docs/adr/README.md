@@ -25,7 +25,7 @@ consequences, and source.
 | [0017](0017-flowdoc-import-export.md) | FlowDoc import/export container | Accepted; review gated |
 | [0018](0018-locked-blocks-are-sealed.md) | Locked blocks are server-owned sealed content | Accepted; not implemented |
 | [0019](0019-versioned-migrations.md) | Versioned SQL migrations with AUTO_MIGRATE and a CLI | Accepted |
-| [0020](0020-single-region-document-affinity.md) | Single-region deployment with document affinity | Accepted |
+| [0020](0020-single-region-document-affinity.md) | Single-region deployment with document affinity | Accepted; fallback model (superseded for deployment by the Redis fan-out design) |
 | [0021](0021-ci-and-executable-verification.md) | CI and executable verification | Accepted |
 | [0022](0022-defer-yjs-14-migration.md) | Defer the Yjs 14 migration | Accepted |
 

@@ -361,6 +361,48 @@ ceiling cannot be backed up until streaming export lands. Operational restore,
 retention, quota, and recovery procedures live in
 [`docs/runbooks/flowdoc-import-export.md`](runbooks/flowdoc-import-export.md).
 
+## D21. Multi-instance: shared rooms with Redis fan-out, Postgres as the write authority
+
+**Decision:** Run several FlowDoc instances with no affinity: any instance
+may host any document, reconnects land anywhere, and the ingress sets no
+cookie or routing table. The Hocuspocus Redis extension fans Yjs updates and
+awareness out per document; Postgres advisory locks are the single authority
+for snapshot stores, history appends, and agent writes; Redis is transport,
+never the source of truth. Snapshot stores compare Yjs state vectors under
+the document lock (skip stale, merge concurrent), history is deduplicated by
+state hash and ordered by a per-document `version_seq`, and a Redis
+heartbeat fence closes collaboration sockets with 1013 when the subscription
+stops delivering. The extension's Redis Redlock is disabled
+(`lockTimeout: 0`).
+
+**Why:** Document affinity (ADR 0020) conflicts with "any instance,
+reconnect anywhere" and pins hot documents to one instance. Redis fan-out
+plus Postgres locks keeps the single-writer safety the persistence layer
+already needed while removing routing state entirely. The first cutover was
+stop-the-world (drain all v1, migration `0007`, start v2) because a mixed
+v1/v2 window can regress document state and split rooms.
+
+**Operations:** Readiness is split (`/api/ready` without Redis, `/ws/ready`
+with the heartbeat fence); deploys drain (readiness 503 → 30 s window →
+sockets close 1012); deletes and key rotations publish a
+`document_lifecycle` Postgres notification that clears DEK caches and evicts
+live rooms on every instance. Runbooks:
+[`multi-instance-operations`](runbooks/multi-instance-operations.md),
+[`disaster-recovery`](runbooks/disaster-recovery.md),
+[`key-rotation`](runbooks/key-rotation.md). Failure injection, 500-client
+load, and the security matrix are automated
+(`scripts/chaos-multi-instance.mjs`, `scripts/load-collab.mjs`,
+`scripts/security-multi-instance.mjs`; proof:
+[`2026-12-06-multi-instance-proof.md`](superpowers/reviews/2026-12-06-multi-instance-proof.md)).
+
+**Trade-off:** Redis becomes a correctness dependency for live
+cross-instance collaboration (instances fail closed without it), a hot
+document costs a copy of each update on every instance that has it open,
+and hard crashes accept ≤5 s of history/content loss without a surviving
+client. ADR 0020's affinity remains the documented fallback; approach C
+(per-document owner lease) is a future seam at the
+`storeDocumentRevision`/`DocumentLocks` interface, not a rewrite.
+
 ## Rejected options
 
 - **Stable v1 collaboration path:** faster to ship, but block IDs and
