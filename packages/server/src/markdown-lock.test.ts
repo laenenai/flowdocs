@@ -1,5 +1,6 @@
 import type {Hocuspocus} from '@hocuspocus/server';
 import type {SerializedEditorState} from 'lexical';
+import type {PoolClient} from 'pg';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import * as Y from 'yjs';
 
@@ -217,9 +218,13 @@ describe('agent document writes', () => {
     // this path holds no pool client — i.e. before the lock is acquired.
     const order: string[] = [];
     vi.mocked(withAgentDocumentLock).mockImplementationOnce(
-      async (_documentId: string, fn: (client: unknown) => Promise<unknown>) => {
+      async (
+        _documentId: string,
+        fn: (client: PoolClient) => Promise<unknown>,
+        _options?: {timeoutMs?: number},
+      ) => {
         order.push('lock-acquired');
-        return fn(mocks.lockClient);
+        return fn(mocks.lockClient as unknown as PoolClient);
       },
     );
     const hocuspocus = {

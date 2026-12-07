@@ -8,6 +8,28 @@
  * to echo it back. Any message on the channel means delivery works;
  * `misses` consecutive silent intervals mean it does not, and the fence
  * trips.
+ *
+ * The fence is fail-closed at both edges:
+ *
+ *   - it starts UNREADY: until the first echo is observed, `isHealthy()`
+ *     is false, so readiness must not admit the instance and the
+ *     collaboration gate rejects new connections — a boot-time Redis
+ *     outage can never be masked by an optimistic default;
+ *   - once tripped, it re-fires `onUnhealthy` on EVERY further silent
+ *     tick, so a connection that slipped in during the unhealthy window
+ *     (an ingress race, a direct dial) is re-fenced instead of
+ *     persisting until recovery.
+ *
+ * Recovery reconciliation (documented bounded equivalent of per-room
+ * SyncStep1 re-negotiation): the fence closes every collaboration
+ * connection at trip time — protocol-level plus the raw 1013 frame per
+ * distinct socket — keeps rejecting and re-fencing while unhealthy, and
+ * re-admits only after a fresh echo proves delivery again. Because every
+ * room's connections died at trip time, rooms unload and reopen after
+ * recovery through the normal load path (Postgres state plus the Redis
+ * extension's initial peer sync) — the path the multi-instance e2e and
+ * the redis-blackhole / redis-failover chaos modes assert end to end
+ * (documents resync, fan-out resumes, history stays deduplicated).
  */
 export type RedisHealth = {
   start(): void;
@@ -87,12 +109,14 @@ export function createRedisHeartbeat(input: {
   intervalMs: number;
   misses: number;
   onUnhealthy(): void;
+  /** Fires once on the unhealthy → healthy transition (a fresh echo). */
+  onRecovered?(): void;
 }): RedisHealth {
   const channel = heartbeatChannel(input.instanceId);
-  // Healthy until proven otherwise: the fence exists to catch a subscription
-  // that goes silent, and a trip is what demotes it. Recovery is always
-  // observed through a message, never through the absence of one.
-  let healthy = true;
+  // Fail-closed start: healthy only once an echo has been observed.
+  // Recovery is always observed through a message, never through the
+  // absence of one.
+  let healthy = false;
   let missed = 0;
   let stopped = false;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -105,7 +129,14 @@ export function createRedisHeartbeat(input: {
     }
     // Any message proves the round trip; the payload is not inspected.
     missed = 0;
-    healthy = true;
+    if (!healthy) {
+      healthy = true;
+      try {
+        input.onRecovered?.();
+      } catch (error) {
+        console.error('redis heartbeat: onRecovered callback failed', error);
+      }
+    }
   }
 
   function tick(): void {
@@ -117,7 +148,11 @@ export function createRedisHeartbeat(input: {
       // anyway. The transport reports its own connection faults.
     });
     missed += 1;
-    if (healthy && missed >= input.misses) {
+    if (missed >= input.misses) {
+      // Trips on the first window of `misses` silent intervals and
+      // RE-FIRES on every further silent tick while unhealthy: a client
+      // that connected during the unhealthy window is fenced on the next
+      // tick instead of surviving until recovery.
       healthy = false;
       try {
         input.onUnhealthy();

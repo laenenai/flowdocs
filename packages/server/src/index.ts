@@ -6,7 +6,10 @@ import {Redis as RedisClient} from 'ioredis';
 
 import {createApi} from './api.js';
 import {assertStorageConfigured} from './assets.js';
-import {startCollaborationServer} from './collab.js';
+import {
+  startCollaborationServer,
+  type CollaborationGate,
+} from './collab.js';
 import {
   assertEncryptionConfigured,
   clearDocumentKeyCache,
@@ -18,9 +21,15 @@ import {env} from './env.js';
 import {startFlowdocImportJanitor} from './flowdoc/import-service.js';
 import {HistoryRecorder} from './history.js';
 import {createInstanceState} from './instance.js';
-import {metrics, redisPublishes, redisReconnects} from './metrics.js';
+import {metrics, dependencyUp, redisPublishes, redisReconnects} from './metrics.js';
 import {getMigrationStatus} from './migrations.js';
 import {prepareDatabase} from './migrations-startup.js';
+import {
+  POSTGRES_FENCE_CLOSE_CODE,
+  POSTGRES_FENCE_CLOSE_REASON,
+  createPostgresHealthMonitor,
+  type PostgresHealth,
+} from './postgres-health.js';
 import {createReadiness} from './readiness.js';
 import {buildRedisConfig} from './redis-extension.js';
 import {
@@ -39,6 +48,14 @@ import {startWsHealthServer} from './ws-health.js';
 const REDIS_HEARTBEAT_INTERVAL_MS = 2000;
 const REDIS_HEARTBEAT_MISSES = 3;
 const REDIS_HEARTBEAT_ERROR = 'redis heartbeat missed';
+// The Postgres health monitor probes on its own bounded client (never the
+// shared pool — a pooled probe hangs on dead-but-open connections) every
+// 2s, fences collaboration after 2 consecutive failures (~4-6s detection
+// bound), and re-admits after 1 success.
+const POSTGRES_PROBE_INTERVAL_MS = 2000;
+const POSTGRES_PROBE_MISSES = 2;
+const POSTGRES_PROBE_RECOVERIES = 1;
+const POSTGRES_PROBE_TIMEOUT_MS = 2000;
 // 1013 (Try Again Later): the client reconnects — on another instance, or
 // back here once the subscription has recovered and readiness re-admits it.
 const REDIS_FENCE_CLOSE_CODE = 1013;
@@ -56,17 +73,57 @@ export async function main(): Promise<void> {
   });
 
   const history = new HistoryRecorder({storeRevision: storeDocumentRevision});
-  const collab = await startCollaborationServer(history);
+
   const instance = createInstanceState({
     id: env.INSTANCE_ID,
     dc: env.INSTANCE_DC,
   });
 
+  // The collaboration server handle is assigned by the startup order
+  // below; the fence callbacks reach it through this holder so a fence
+  // that fires before `listen()` resolves can never touch a TDZ binding.
+  const collabRef: {current: Awaited<ReturnType<typeof startCollaborationServer>> | null} = {
+    current: null,
+  };
+
+  /** Fences every live collaboration socket; a no-op before listen(). */
+  const fenceCollaboration = (reason: string): number => {
+    const hocuspocus = collabRef.current?.hocuspocus;
+    if (hocuspocus === undefined) {
+      return 0;
+    }
+    return fenceCollaborationConnections(
+      hocuspocus,
+      REDIS_FENCE_CLOSE_CODE,
+      reason,
+    );
+  };
+
+  const markRedisDependency = (ok: boolean): void => {
+    instance.dependencies.redis = {
+      ok,
+      checkedAt: Date.now(),
+      ...(ok ? {} : {error: REDIS_HEARTBEAT_ERROR}),
+    };
+    dependencyUp.set({dependency: 'redis'}, ok ? 1 : 0);
+  };
+
+  const markPostgresDependency = (ok: boolean, error?: string): void => {
+    instance.dependencies.postgres = {
+      ok,
+      checkedAt: Date.now(),
+      ...(ok || error === undefined ? {} : {error}),
+    };
+    dependencyUp.set({dependency: 'postgres'}, ok ? 1 : 0);
+  };
+
   // Application-level Redis heartbeat fence. A socket that answers PING can
   // still blackhole the document subscription, so the instance proves
   // delivery by echoing its own heartbeat through a dedicated pub/sub pair
   // (never the extension's private clients) and fences collaboration once
-  // the echo stops arriving.
+  // the echo stops arriving. The heartbeat starts UNHEALTHY: until the
+  // first echo, the gate below rejects every new connection and readiness
+  // stays false.
   const heartbeatRedisConfig = buildRedisConfig(env);
   const connectHeartbeatClient = () =>
     heartbeatRedisConfig.redis
@@ -108,15 +165,10 @@ export async function main(): Promise<void> {
     );
   };
 
-  let redisReportedHealthy = true;
-  const markRedisDependency = (ok: boolean): void => {
-    instance.dependencies.redis = {
-      ok,
-      checkedAt: Date.now(),
-      ...(ok ? {} : {error: REDIS_HEARTBEAT_ERROR}),
-    };
-  };
-
+  // Transition flag for the fence log lines: onUnhealthy re-fires on every
+  // silent tick while unhealthy (so stragglers are re-fenced), but the
+  // operator-facing log fires once per transition.
+  let redisReportedHealthy = false;
   const heartbeat = createRedisHeartbeat({
     instanceId: instance.id,
     publish: publishHeartbeat,
@@ -131,23 +183,86 @@ export async function main(): Promise<void> {
     intervalMs: REDIS_HEARTBEAT_INTERVAL_MS,
     misses: REDIS_HEARTBEAT_MISSES,
     onUnhealthy: () => {
-      redisReportedHealthy = false;
       markRedisDependency(false);
       // The subscription cannot fan updates out, so open rooms would serve
       // stale state. The fence closes every connection (library cleanup
       // hooks plus the raw 1013 close frame on each distinct socket, so
-      // clients genuinely reconnect instead of lingering).
-      const closed = fenceCollaborationConnections(
-        collab.hocuspocus,
-        REDIS_FENCE_CLOSE_CODE,
-        REDIS_HEARTBEAT_ERROR,
-      );
-      console.error(
-        `Redis heartbeat: ${REDIS_HEARTBEAT_MISSES} missed — redis unhealthy, readiness off, closed ${closed} collaboration socket(s) with 1013`,
-      );
+      // clients genuinely reconnect instead of lingering) and re-fires on
+      // every silent tick, so a connection that slipped in during the
+      // window is fenced on the next tick.
+      const closed = fenceCollaboration(REDIS_HEARTBEAT_ERROR);
+      if (redisReportedHealthy) {
+        redisReportedHealthy = false;
+        console.error(
+          `Redis heartbeat: ${REDIS_HEARTBEAT_MISSES} missed — redis unhealthy, readiness off, closed ${closed} collaboration socket(s) with 1013`,
+        );
+      }
+    },
+    onRecovered: () => {
+      markRedisDependency(true);
+      if (!redisReportedHealthy) {
+        redisReportedHealthy = true;
+        console.log(
+          'Redis heartbeat: subscription recovered — readiness re-admits the instance',
+        );
+      }
     },
   });
+
+  // Background Postgres health monitor: readiness polling alone leaves
+  // existing sockets editing state no snapshot can commit, so the monitor
+  // fences collaboration the moment Postgres stops answering. It probes on
+  // its own bounded client — never the shared pool — so an outage is
+  // detected in ~4-6s instead of hanging on dead pooled connections, and
+  // it starts UNHEALTHY until the first successful probe.
+  const postgresMonitor: PostgresHealth = createPostgresHealthMonitor({
+    connectionString: env.DATABASE_URL,
+    intervalMs: POSTGRES_PROBE_INTERVAL_MS,
+    misses: POSTGRES_PROBE_MISSES,
+    recoveries: POSTGRES_PROBE_RECOVERIES,
+    probeTimeoutMs: POSTGRES_PROBE_TIMEOUT_MS,
+    onUnhealthy: () => {
+      markPostgresDependency(false, POSTGRES_FENCE_CLOSE_REASON);
+      const closed = fenceCollaboration(POSTGRES_FENCE_CLOSE_REASON);
+      console.error(
+        `postgres health: fencing collaboration — closed ${closed} ` +
+          `collaboration socket(s) with ${POSTGRES_FENCE_CLOSE_CODE} (${POSTGRES_FENCE_CLOSE_REASON})`,
+      );
+    },
+    onRecovered: () => {
+      markPostgresDependency(true);
+    },
+  });
+  markRedisDependency(heartbeat.isHealthy());
+  markPostgresDependency(postgresMonitor.isHealthy());
+
+  // No new collaboration connection may be admitted while any fence is
+  // down or the instance drains. Readiness pulls the instance out of the
+  // ingress pools; the gate rejects whatever still dials the listener.
+  const gate: CollaborationGate = {
+    admit() {
+      if (instance.draining) {
+        return {ok: false, reason: 'instance is draining'};
+      }
+      if (!postgresMonitor.isHealthy()) {
+        return {ok: false, reason: POSTGRES_FENCE_CLOSE_REASON};
+      }
+      if (!heartbeat.isHealthy()) {
+        return {ok: false, reason: REDIS_HEARTBEAT_ERROR};
+      }
+      return {ok: true};
+    },
+  };
+
+  // The fences are armed BEFORE the collaboration listener opens: the
+  // heartbeat has not proven delivery and Postgres has not answered a
+  // probe yet, so the gate rejects every connection until both have —
+  // no socket can be admitted ahead of the fences even though the
+  // listener itself opens first.
   heartbeat.start();
+  postgresMonitor.start();
+  const collab = await startCollaborationServer(history, {gate});
+  collabRef.current = collab;
 
   // Document lifecycle fan-out over Postgres LISTEN/NOTIFY: a delete or
   // key rotation committed on ANY instance must invalidate the DEK cache
@@ -165,10 +280,10 @@ export async function main(): Promise<void> {
 
   const readiness = createReadiness({
     instance,
-    postgres: async () => {
-      await pool.query('SELECT 1');
-      return true;
-    },
+    // The monitor IS the live probe (a bounded dedicated client); readiness
+    // reads its state so an outage answers immediately instead of hanging
+    // on dead pooled connections.
+    postgres: async () => postgresMonitor.isHealthy(),
     migrations: async () => {
       const status = await getMigrationStatus({
         connectionString: env.DATABASE_URL,
@@ -176,17 +291,11 @@ export async function main(): Promise<void> {
       return status.pending.length === 0 && status.drifted.length === 0;
     },
     // The heartbeat is the real Redis subscription probe: readiness follows
-    // the fence, and the dependency record is kept in sync — recovery sets
-    // it back to true here.
+    // the fence, and the dependency record is kept in sync (the transition
+    // log lives in onRecovered, so a never-polled instance still logs it).
     redis: async () => {
       const healthy = heartbeat.isHealthy();
       markRedisDependency(healthy);
-      if (healthy && !redisReportedHealthy) {
-        console.log(
-          'Redis heartbeat: subscription recovered — readiness re-admits the instance',
-        );
-      }
-      redisReportedHealthy = healthy;
       return healthy;
     },
   });
@@ -241,12 +350,15 @@ export async function main(): Promise<void> {
       closeConnections: () => {
         closeRemainingConnections(collab.hocuspocus);
       },
-      // Stop the fence before the collaboration server dies, so a trip
+      // Stop the fences before the collaboration server dies, so a trip
       // during teardown cannot re-close the sockets the sequence just
-      // closed. disconnect() force-closes the pub/sub pair: a blackholed
-      // Redis would make a graceful QUIT hang the shutdown.
+      // closed. The heartbeat's pub/sub pair is force-disconnected: a
+      // blackholed Redis would make a graceful QUIT hang the shutdown.
+      // The Postgres monitor stops its probe loop and ends its dedicated
+      // client the same way.
       destroy: async () => {
         await heartbeat.stop();
+        await postgresMonitor.stop();
         redisPublisher.disconnect();
         redisSubscriber.disconnect();
         await collab.server.destroy();

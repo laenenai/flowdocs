@@ -30,6 +30,33 @@ afterEach(() => {
 });
 
 describe('redis heartbeat fence', () => {
+  it('starts unready until the first echo and fires onRecovered once', async () => {
+    vi.useFakeTimers();
+    const {subscribe, deliver} = capturingSubscribe();
+    const onRecovered = vi.fn();
+    const health = createRedisHeartbeat({
+      instanceId: 'i-1',
+      publish: vi.fn(async () => undefined),
+      subscribe,
+      intervalMs: 2000,
+      misses: 3,
+      onUnhealthy: vi.fn(),
+      onRecovered,
+    });
+    // Fail-closed start: no echo has ever been observed, so readiness
+    // must not admit the instance yet — even before any tick fires.
+    expect(health.isHealthy()).toBe(false);
+    health.start();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(health.isHealthy()).toBe(false);
+    deliver('i-1');
+    expect(health.isHealthy()).toBe(true);
+    expect(onRecovered).toHaveBeenCalledTimes(1);
+    // A second echo is not another transition.
+    deliver('i-1');
+    expect(onRecovered).toHaveBeenCalledTimes(1);
+  });
+
   it('trips unhealthy after the configured number of missed heartbeats', async () => {
     vi.useFakeTimers();
     let handler: ((payload: string) => void) | undefined;
@@ -43,6 +70,10 @@ describe('redis heartbeat fence', () => {
       onUnhealthy,
     });
     health.start();
+    // Prove delivery first: only then can a silent streak be a trip.
+    await vi.advanceTimersByTimeAsync(2000);
+    handler?.('i-1');
+    expect(health.isHealthy()).toBe(true);
     await vi.advanceTimersByTimeAsync(6000);
     expect(health.isHealthy()).toBe(false);
     expect(onUnhealthy).toHaveBeenCalledTimes(1);
@@ -73,7 +104,7 @@ describe('redis heartbeat fence', () => {
     expect(publish).toHaveBeenNthCalledWith(2, 'hocuspocus:health:i-1', 'i-1');
   });
 
-  it('calls onUnhealthy once per transition and keeps publishing while unhealthy', async () => {
+  it('re-fences on every silent tick while unhealthy and keeps publishing', async () => {
     vi.useFakeTimers();
     const publish = vi.fn(async () => undefined);
     const {subscribe, deliver} = capturingSubscribe();
@@ -87,20 +118,25 @@ describe('redis heartbeat fence', () => {
       onUnhealthy,
     });
     health.start();
+    // Prove delivery, then go silent for the full window.
+    await vi.advanceTimersByTimeAsync(2000);
+    deliver('i-1');
+    expect(health.isHealthy()).toBe(true);
     await vi.advanceTimersByTimeAsync(6000);
     expect(health.isHealthy()).toBe(false);
     expect(onUnhealthy).toHaveBeenCalledTimes(1);
-    // Two more silent ticks while already unhealthy: no repeat callback, and
-    // publishing must continue or recovery could never be detected.
+    // Two more silent ticks while unhealthy: onUnhealthy RE-FIRES each
+    // time (a connection that slipped in during the window is re-fenced),
+    // and publishing must continue or recovery could never be detected.
     await vi.advanceTimersByTimeAsync(4000);
-    expect(onUnhealthy).toHaveBeenCalledTimes(1);
-    expect(publish).toHaveBeenCalledTimes(5);
+    expect(onUnhealthy).toHaveBeenCalledTimes(3);
+    expect(publish).toHaveBeenCalledTimes(6);
     expect(health.isHealthy()).toBe(false);
     // Recovery, then a second silent streak: a fresh transition.
     deliver('i-1');
     expect(health.isHealthy()).toBe(true);
     await vi.advanceTimersByTimeAsync(6000);
-    expect(onUnhealthy).toHaveBeenCalledTimes(2);
+    expect(onUnhealthy).toHaveBeenCalledTimes(4);
     expect(health.isHealthy()).toBe(false);
   });
 
@@ -146,7 +182,8 @@ describe('redis heartbeat fence', () => {
     await health.stop();
     await vi.advanceTimersByTimeAsync(6000);
     expect(publish).not.toHaveBeenCalled();
-    expect(health.isHealthy()).toBe(true);
+    // Never proven: the fail-closed start is the last known state.
+    expect(health.isHealthy()).toBe(false);
   });
 
   it('stops publishing after stop and ignores messages afterwards', async () => {
@@ -191,7 +228,9 @@ describe('redis heartbeat fence', () => {
     });
     health.start();
     await vi.advanceTimersByTimeAsync(4000);
-    expect(health.isHealthy()).toBe(true);
+    // Two failed publishes: still unproven (fail-closed), not yet tripped.
+    expect(health.isHealthy()).toBe(false);
+    expect(onUnhealthy).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(2000);
     expect(health.isHealthy()).toBe(false);
     expect(onUnhealthy).toHaveBeenCalledTimes(1);

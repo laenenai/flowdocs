@@ -35,6 +35,19 @@ export type CollaborationContext = {
   role: DocumentRole;
 };
 
+/**
+ * Admission gate for NEW collaboration connections. While any fence is
+ * tripped — the Postgres health monitor, the Redis heartbeat (including
+ * its fail-closed startup, before the first echo), or the drain state —
+ * the instance must not host new rooms: a connection admitted while the
+ * instance cannot persist or fan out would fork document state. Readiness
+ * stops the INGRESS from routing here; the gate stops everything else
+ * (a misconfigured ingress, a direct dial) at the WebSocket itself.
+ */
+export type CollaborationGate = {
+  admit(): {ok: true} | {ok: false; reason: string};
+};
+
 export type ConnectionReadOnlyConfig = {
   readOnly: boolean;
 };
@@ -86,6 +99,7 @@ export async function authorizeCollaborationConnection(
  */
 export function buildCollaborationServerConfiguration(
   history: HistoryRecorder,
+  options: {gate?: CollaborationGate} = {},
 ): Partial<ServerConfiguration> {
   return {
     port: env.COLLAB_PORT,
@@ -107,6 +121,19 @@ export function buildCollaborationServerConfiguration(
         throw new Error(
           `connection limit reached (${env.MAX_WS_CONNECTIONS})`,
         );
+      }
+      // The fence gate: no new connection while Postgres is fenced, the
+      // Redis subscription is unproven/tripped, or the instance drains.
+      // The gate also covers the fail-closed startup window, so a socket
+      // can never be admitted before the heartbeat's first echo and the
+      // Postgres monitor's first successful probe — even though the
+      // listener itself opens first.
+      const admission = options.gate?.admit();
+      if (admission !== undefined && !admission.ok) {
+        console.error(
+          `collaboration gate: refusing a new connection — ${admission.reason}`,
+        );
+        throw new Error(`collaboration unavailable: ${admission.reason}`);
       }
     },
     async onAuthenticate({documentName, token, connectionConfig}) {
@@ -146,8 +173,11 @@ export function buildCollaborationServerConfiguration(
 
 export async function startCollaborationServer(
   history: HistoryRecorder,
+  options: {gate?: CollaborationGate} = {},
 ): Promise<CollaborationServer> {
-  const server = new Server(buildCollaborationServerConfiguration(history));
+  const server = new Server(
+    buildCollaborationServerConfiguration(history, options),
+  );
 
   const hocuspocus = await server.listen(env.COLLAB_PORT);
   // The metrics gauges read the live connection/room counts straight from

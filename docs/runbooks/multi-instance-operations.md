@@ -18,9 +18,9 @@ Every instance listens on three fixed in-container ports:
 
 | Port | Listener | Readiness | What it proves |
 | --- | --- | --- | --- |
-| `3000` | REST API (`/api/...`) | `GET /api/ready` | Postgres + migrations applied + not draining (Redis **not** required) |
-| `1234` | collaboration WebSocket | — | data plane; never HTTP-probed |
-| `1235` | WS health listener | `GET /ws/ready` | Postgres + migrations + **Redis heartbeat fence** + not draining |
+| `3000` | REST API (`/api/...`) | `GET /api/ready` | Postgres health monitor + migrations applied + not draining (Redis **not** required) |
+| `1234` | collaboration WebSocket | — | data plane; never HTTP-probed; new connections are refused by the admission gate while any fence is down |
+| `1235` | WS health listener | `GET /ws/ready` | Postgres health monitor + migrations + **Redis heartbeat fence** + not draining |
 
 The two readiness surfaces are deliberately separate: an instance can drop out
 of the WebSocket pool (drain, Redis outage) while its API pool keeps serving
@@ -149,9 +149,11 @@ distinct failures:
 ### Blackhole (PING succeeds, subscription dead)
 
 Each instance publishes a heartbeat on `hocuspocus:health:<instance>` every
-2 s and subscribes to its own channel. After 3 missed heartbeats (~6 s — the
-cadence is fixed in `packages/server/src/index.ts`, not an env knob) the
-instance **fences itself**:
+2 s and subscribes to its own channel. The fence is **fail-closed at both
+edges**: an instance is unready until the *first* echo is observed (a
+boot-time Redis outage can never be masked), and after 3 missed heartbeats
+(~6 s — the cadence is fixed in `packages/server/src/index.ts`, not an env
+knob) it **fences itself**:
 
 - `/ws/ready` flips to not-ready with the `redis` check failed — the ingress
   removes it from the collaboration pool. `/api/ready` stays true: API
@@ -160,28 +162,34 @@ instance **fences itself**:
   (`redis heartbeat missed`) — the "try again later" code. The instance
   stops accepting edits that no peer would see instead of silently serving
   a split room.
+- While unhealthy, the admission gate in Hocuspocus `onConnect` **refuses
+  new connections**, and the fence **re-fires on every silent tick** — a
+  client that slipped in during the window (an ingress race, a direct
+  dial) is fenced on the next tick instead of surviving until recovery.
 
-Recovery is automatic: when delivery resumes (unpause, network heal), the
-next received heartbeat re-admits the instance (log line: *"Redis heartbeat:
-subscription recovered — readiness re-admits the instance"*), the extension
-resynchronizes every open document, and cross-instance fan-out resumes.
+Recovery is automatic and requires a fresh echo: when delivery resumes
+(unpause, network heal), the next received heartbeat re-admits the
+instance (log line: *"Redis heartbeat: subscription recovered — readiness
+re-admits the instance"*).
 
-Drill (staging): the chaos mode pauses the Redis container (delivery stops,
-process alive):
+**Recovery reconciliation (documented bounded equivalent of per-room
+SyncStep1 re-negotiation):** the fence closes every collaboration
+connection at trip time, keeps rejecting and re-fencing while unhealthy,
+and re-admits only after a fresh echo. Because every room's connections
+died at trip time, rooms unload and reopen through the normal load path —
+Postgres state plus the Redis extension's initial peer sync — the exact
+path the multi-instance e2e and the chaos modes assert end to end
+(documents resync, cross-instance fan-out resumes, history stays
+deduplicated).
+
+Drill (staging): the chaos mode routes the instances through a
+blackholing proxy — PING and SUBSCRIBE still flow, PUBLISH is swallowed
+and pub/sub pushes are dropped, so `PING` genuinely succeeds while
+delivery is dead:
 
 ```bash
 npm run test:chaos -- redis-blackhole
 ```
-
-For a true blackhole with PINGs still succeeding, drop packets inside the
-Redis container instead:
-
-```bash
-docker exec <redis-container> iptables -A INPUT -p tcp --dport 6379 -j DROP
-```
-
-Expected: the fence trips within ~6 s (8 s window asserted), every socket
-sees the raw 1013, `/api/ready` stays true, and everything recovers on heal.
 
 ### Failover (primary death, Sentinel promotion)
 
@@ -221,25 +229,38 @@ authority (document advisory locks; the migration advisory lock; the
 `LISTEN` bridge for lifecycle events). Patroni (or the platform equivalent)
 keeps a synchronous standby and promotes it automatically.
 
-Shipped behaviour during a primary loss (proven by
-`npm run test:chaos -- postgres-failover`):
+**Shipped behaviour during a primary loss (proven by
+`npm run test:chaos -- postgres-failover`):**
 
-- `/api/ready` and `/ws/ready` flip to not-ready (the `postgres` check
-  fails) — the ingress stops routing. Probes against dead pooled
-  connections hang first; a bounded ingress probe removes the instance
-  during that window.
+- A **background Postgres health monitor** probes on a dedicated,
+  timeout-bounded client (never the shared pool — a pooled probe hangs on
+  dead-but-open connections) every 2 s. Readiness reads the monitor's
+  state, so `/api/ready` and `/ws/ready` answer — false — within the
+  monitor's detection bound (~4–6 s) instead of hanging. The monitor, like
+  the Redis fence, is fail-closed at startup: the instance is unready until
+  the first successful probe.
+- After 2 consecutive failed probes the monitor **fences collaboration**:
+  every live collaboration socket is closed with **1013**
+  (`postgres unavailable`) — the design's contract: existing sockets must
+  not keep editing state that no snapshot can commit. Hocuspocus must not
+  pretend the document is durable. The admission gate refuses new
+  connections while the fence is down, and every further failed probe
+  re-fences anything that slipped in.
 - **Writes fail closed**: API writes answer 500, and the debounced snapshot
   store logs *"Caught error during storeDocumentHooks. Document stays in
-  memory to avoid data loss"* and keeps the room in memory. Nothing is
-  silently dropped or faked as durable.
-- **Existing collaboration sockets stay open**: live rooms keep serving from
-  memory (they cannot regress Postgres — every store goes through the
-  document lock and the state-vector comparison after recovery).
+  memory to avoid data loss"*. Nothing is silently dropped or faked as
+  durable.
+- **Content recovery is client-driven** (the RPO contract): the 1013 close
+  tells every client to reconnect; a client's unsent edits live on in its
+  own Y.Doc and re-sync when it reconnects — on any instance, once
+  readiness re-admits — so an unacknowledged edit is lost only when no
+  client survives.
 - After the standby is promoted (measured 25 s after a hard primary kill,
-  DCS-lock-TTL dependent) the pool reconnects through the primary endpoint
-  (pg-lb/Patroni DSN) with no client-side rewiring, writes recover, and the
-  during-outage edits ride the live room into the next store — one merged
-  history row, no duplicates, no state regression.
+  DCS-lock-TTL dependent) the monitor's next successful probe re-admits
+  the instance, the pool reconnects through the primary endpoint
+  (pg-lb/Patroni DSN) with no client-side rewiring, and the reconnecting
+  clients' state merges into the next store — no duplicate history, no
+  state regression.
 
 Operator actions:
 
@@ -247,8 +268,9 @@ Operator actions:
    promoted member; `patronictl list` if available.
 2. Confirm every instance re-admits: `/api/ready` and `/ws/ready` green on
    all instances.
-3. Watch `flowdoc_document_store_seconds{outcome="error"}` — it must fall
-   back to zero rate after recovery.
+3. Watch `flowdoc_document_store_seconds{outcome="error"}` and
+   `flowdoc_postgres_probe_failures_total` — both must fall back to zero
+   rate after recovery.
 4. The old primary must not be allowed back as an unplanned second primary:
    Patroni fences it (DCS lock); with vendor HA, follow the vendor's
    rejoin procedure before restarting the old host.
@@ -293,8 +315,8 @@ deploy:
 
 | Dependency | Probe (per instance) | When it is down (shipped behaviour) | Recovery |
 | --- | --- | --- | --- |
-| **Postgres** | `/api/ready` and `/ws/ready` (`postgres` check); `SELECT 1` via psql | Readiness false everywhere; writes fail closed (500); stores keep the room in memory; API metadata reads fail | Patroni promotion; the pool reconnects; automatic |
-| **Redis** | `/ws/ready` (`redis` check); `redis-cli -h <host> ping` through the ACL | `/ws/ready` false in ≤ ~6 s (heartbeat fence); sockets closed 1013; `/api/ready` stays true; read-only API traffic continues | Sentinel promotion or network heal; automatic resync |
+| **Postgres** | `/api/ready` and `/ws/ready` (`postgres` check, fed by the background health monitor); `SELECT 1` via psql | Readiness false within ~4–6 s (monitor detection bound); **collaboration sockets closed 1013, new connections refused**; writes fail closed (500); stores keep the room in memory; API metadata reads fail | Patroni promotion; the monitor's next successful probe re-admits; automatic |
+| **Redis** | `/ws/ready` (`redis` check); `redis-cli -h <host> ping` through the ACL | `/ws/ready` false in ≤ ~6 s (heartbeat fence; also fail-closed at boot until the first echo); sockets closed 1013 and re-fenced every silent tick; new connections refused; `/api/ready` stays true; read-only API traffic continues | Sentinel promotion or network heal; automatic resync after a fresh echo |
 | **OpenBao** | `bao status` on each host; a document create as a canary | Cached DEKs serve ≤ 60 s, then stores and new wraps fail closed (500); document creation and asset uploads fail; a **cold instance refuses to serve** decrypted documents — no plaintext fallback | Automatic once reachable; rooms re-encrypt on next store |
 | **S3 / object storage** | `GET /api/health` stays green; asset read probe; bucket listing from a bastion | Text editing continues; asset writes fail 500; asset reads fail **closed as 404** (never partial plaintext); no impact on document text | Automatic; served bytes must match the stored object |
 
@@ -316,6 +338,8 @@ Shipped metric families (`packages/server/src/metrics.ts`):
 | --- | --- | --- |
 | `flowdoc_ws_connections` | gauge | Collaboration connections currently hosted |
 | `flowdoc_rooms_loaded` | gauge | Documents loaded in memory |
+| `flowdoc_dependency_up{dependency=postgres\|redis}` | gauge | The background fences' view of each dependency (1 = healthy; 0 also during the fail-closed startup window before the first proof) |
+| `flowdoc_postgres_probe_failures_total` | counter | Postgres monitor probe failures at/after the fence threshold |
 | `flowdoc_redis_publish_seconds` | histogram | Redis publish duration |
 | `flowdoc_redis_publishes_total{outcome=delivered\|error}` | counter | Fan-out publishes by outcome |
 | `flowdoc_redis_reconnects_total{client=heartbeat-publisher\|heartbeat-subscriber}` | counter | Heartbeat client reconnect attempts |
@@ -330,8 +354,8 @@ signals):
 
 | Alert | Signal | Threshold |
 | --- | --- | --- |
-| Redis failover | `flowdoc_redis_reconnects_total` rate + `/ws/ready` redis check | any sustained reconnect burst > 1 min |
-| Postgres failover | `/api/ready` postgres check false; `flowdoc_document_store_seconds{outcome="error"}` rate > 0 | readiness false > 1 min, or any store-error burst |
+| Redis failover | `flowdoc_redis_reconnects_total` rate + `flowdoc_dependency_up{dependency="redis"}` | any sustained reconnect burst > 1 min |
+| Postgres failover | `flowdoc_dependency_up{dependency="postgres"}` + `flowdoc_postgres_probe_failures_total` rate + `flowdoc_document_store_seconds{outcome="error"}` rate > 0 | dependency 0 for > 1 min, or any probe-failure/store-error burst |
 | OpenBao unavailable | store errors + document-create canary failures | any create failure beyond the 60 s DEK cache window |
 | Readiness flapping | per-instance probes of `/api/ready` and `/ws/ready` | any instance not ready > 1 minute |
 | Store lock contention | `histogram_quantile(0.99, flowdoc_document_store_lock_wait_seconds)` | > 2 s |

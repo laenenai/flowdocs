@@ -5,7 +5,7 @@ import {createDocumentLocks, DocumentLockTimeoutError} from './document-locks.js
 import {metrics} from './metrics.js';
 
 type FakePoolOptions = {
-  calls: string[];
+  calls?: string[];
   parameters?: unknown[][];
   releases?: string[];
   locked?: (attempt: number) => boolean;

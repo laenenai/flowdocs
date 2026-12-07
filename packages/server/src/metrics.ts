@@ -159,6 +159,27 @@ export const redisReconnects = new Counter({
 });
 
 /**
+ * The design's `dependency_up{dependency=...}` signal, fed by the
+ * background fences: the Postgres health monitor and the Redis heartbeat.
+ * 0 means the instance has fenced (or never proven) that dependency —
+ * alert on any transition that persists past the fence windows.
+ */
+export const dependencyUp = new Gauge({
+  name: 'flowdoc_dependency_up',
+  help: 'Whether a dependency is currently healthy from this instance (1 = healthy).',
+  labelNames: ['dependency'],
+  registers: [registry],
+});
+
+/** Consecutive-failure fence trips by the Postgres health monitor. */
+export const postgresProbeFailures = new Counter({
+  name: 'flowdoc_postgres_probe_failures_total',
+  help:
+    'Probe failures counted by the Postgres health monitor (one per failed probe at and after the fence threshold).',
+  registers: [registry],
+});
+
+/**
  * Express handler that serves the registry in the Prometheus text format.
  *
  * No auth on purpose (private network only) and no caching: scrapes are

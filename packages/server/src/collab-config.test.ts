@@ -122,6 +122,45 @@ describe('collaboration server configuration', () => {
     ).resolves.toBeUndefined();
   });
 
+  it('rejects new connections while the admission gate is down', async () => {
+    // No gate configured = the legacy default (tests, old callers):
+    // admission depends only on the connection cap.
+    const server = new Server(
+      buildCollaborationServerConfiguration(stubHistory(), {
+        gate: {
+          admit: () => ({
+            ok: false,
+            reason: 'postgres unavailable',
+          }),
+        },
+      }),
+    );
+    const onConnect = server.configuration.onConnect!;
+
+    // Throwing from onConnect is Hocuspocus's rejection contract: the
+    // fence reason rides the error so logs name the dependency.
+    await expect(
+      onConnect({
+        instance: {getConnectionsCount: () => 0},
+      } as never),
+    ).rejects.toThrow('collaboration unavailable: postgres unavailable');
+  });
+
+  it('admits connections when the gate is up', async () => {
+    const server = new Server(
+      buildCollaborationServerConfiguration(stubHistory(), {
+        gate: {admit: () => ({ok: true})},
+      }),
+    );
+    const onConnect = server.configuration.onConnect!;
+
+    await expect(
+      onConnect({
+        instance: {getConnectionsCount: () => 0},
+      } as never),
+    ).resolves.toBeUndefined();
+  });
+
   it('ignores redis-origin updates when recording history', async () => {
     const history = stubHistory();
     const server = buildServer(history);
