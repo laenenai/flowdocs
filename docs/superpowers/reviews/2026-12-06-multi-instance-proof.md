@@ -754,3 +754,41 @@ baselines the new runbooks document):
 The other five modes (redis-failover, postgres-failover, partition,
 openbao-down, s3-down) stand from their recorded Task 16 runs above; no
 claim is made of a fresh re-run for them in this close-out.
+
+## Post-remediation soak and synchronous failover (2026-12-07)
+
+### 2-hour soak — ran, SLO gate failed on a host-induced fence event
+
+Command: `LOAD_STEADY_SECONDS=7200 npm run test:load` (local Docker Desktop,
+500 clients, 120 s ramp, 7200 s steady; 7,279 s total).
+
+| Measurement | Result |
+| --- | --- |
+| Clients | 500 / 500, 0 drops, 0 auth failures, 0 max-attempts failures |
+| Edits | 57,000+ over the edit window |
+| Propagation | p95 5 ms, p99 11 ms (cross-instance p95 6 ms) |
+| API latency | p95 13 ms, p99 17 ms |
+| Memory growth | negative on two instances, max under 256 MiB |
+| Close frames | 655 x 1000, 171 x 1005, **484 x 1013** |
+| SLO gate | **FAILED** — abnormal close frames = 484 (1013) |
+
+The 1013 frames are the Redis/Postgres fence closing clients; every client
+reconnected (drops and max-attempts are zero). All instances logged the same
+host-wide event, which is consistent with a Docker Desktop VM pause rather
+than a single application process failure. The local macOS Docker VM is not a
+valid two-hour SLO environment; this run is recorded as **failed evidence**,
+not a pass. Rerun the same command on Linux staging before claiming the soak
+row.
+
+### Synchronous Postgres failover — PASS
+
+`npm run test:chaos -- postgres-failover` with Patroni
+`synchronous_mode: true`:
+
+- standby streaming synchronously before the kill (`sync_state = sync`);
+- API writes failed closed at +12.0 s; existing sockets closed with 1013
+  `postgres unavailable`;
+- standby promoted at +29.8 s; readiness recovered;
+- pre-failover history version served from the promoted primary (RPO 0);
+- exactly two history rows (one per distinct state), no duplicates;
+- cold client on server-3 served the complete state (markers 1-6).
