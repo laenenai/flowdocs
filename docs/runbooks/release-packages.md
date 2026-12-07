@@ -46,6 +46,28 @@ install them from npm.
    the code is dead weight at runtime; only bundling/distribution needs
    the grant.
 
+   **Hard gate — and what it does NOT block.** This is a
+   **release/publication** gate, not a development gate. It blocks, with
+   no workaround short of the two named exits (a recorded legal
+   disposition, or replacing/removing the dependency):
+
+   - `npm publish` of `@lexical-collab/server`;
+   - building, exporting, or distributing any release/container image
+     whose filesystem contains `node_modules/@sesamecare-oss/redlock`;
+   - handing either to any party outside the organization.
+
+   It does **not** block, and must not be used to hold up: merging this
+   branch, running CI, or building and running internal/dev images on
+   internal infrastructure — the license question is about
+   *distribution*, which internal execution is not. (Only counsel can
+   rule whether a specific internal artifact crosses that line — e.g.
+   an image handed to a contractor or installed in a customer lab; route
+   such cases through the same gate.) The merge can proceed while the
+   gate stays open on the release path; the pre-release gate below
+   enforces it mechanically at publish time (`npm ls
+   @sesamecare-oss/redlock` must come back empty or carry the recorded
+   disposition).
+
 ## One-time setup
 
 ```bash
