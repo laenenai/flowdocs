@@ -966,31 +966,77 @@ activates its reserved owner bypass.
 
 ```json
 {
-  "doc": "doc-overview",
-  "role": "owner",
+  "bucket": "contracts",
+  "prefix": ".flowdoc-tree/tree-container-uuid/",
+  "role": "editor",
   "treeGrants": [
     {
       "treeId": "tree-container-uuid",
       "bucket": "contracts",
       "prefix": "projects/acme/",
+      "role": "editor",
+      "nodeId": "node-overview",
+      "documentId": "doc-overview",
+      "nodeRoles": {"node-overview": ["contributor"]}
+    },
+    {
+      "treeId": "tree-container-uuid",
+      "bucket": "contracts",
+      "prefix": "projects/acme/",
       "role": "viewer",
-      "nodeRoles": {
-        "node-overview": ["contributor"],
-        "node-tasks": ["reviewer"]
-      }
+      "nodeId": "node-appendix",
+      "documentId": "doc-appendix",
+      "nodeRoles": {}
     }
   ]
 }
 ```
 
-Each grant is meaningful only when the requested tree container has the exact
+**Canonical schema (the only supported representation):**
+
+```ts
+type TreeGrant = {
+  treeId: string;
+  bucket: string;
+  prefix: string;
+  role: DocumentRole;
+  nodeRoles?: Record<string, string[]>;
+  /** Both absent = tree-wide. At least one present = section-scoped. */
+  nodeId?: string;
+  documentId?: string;
+};
+```
+
+The example above mints one N-section token with two section entries in the one
+`treeGrants` array. This is also the canonical contract for tree-section feature
+work; alternate singular `treeGrant`, `scope`, `treeRole`, or
+`contentDocumentIds` forms and second parsers are forbidden and rejected as
+unknown fields/claims. A scoped entry with `role: owner` is invalid. Only a
+tree-wide entry (both bindings absent) with that independently signed role can
+activate the reserved tree-owner guard and structural/history administration.
+No scoped or node-role assignment manufactures `manage_tree`.
+
+Each grant is meaningful only when the requested tree container has exact
 `treeId` and bucket and its current key is within that folder-boundary prefix.
 There is no implicit tree role inherited from `claims.role`, a content-document
-ID, a different grant, or a wildcard bucket role. `toTreeClaims(claims, treeId)`
-selects exactly one matching grant and returns only its role and nested roles.
-Multiple conflicting grants for one tree/bucket are a token-verification error,
-not an opportunity to union grants. Missing matches deny; known IDs are not
-accepted as substitutes.
+ID, a different grant, or a wildcard bucket role. `toTreeClaims(claims, treeId,
+{nodeId, documentId})` selects exactly one entry for that exact resource and
+returns only its role and nested roles. Missing matches deny; known IDs never
+substitute for grants. A section-scoped entry is ineligible for a tree-wide
+projection, structural operation, sibling, descendant, another node, or a
+different content document. When both bindings are present, the current
+attachment must join exactly that node, document, tree, bucket, and prefix; a
+mismatch, missing attachment, detachment, or tombstone denies rather than
+falling back to either binding alone.
+
+For a single `treeId`, a token uses exactly one form: either one tree-wide grant
+or 1–8 distinct section grants. Mixed forms, repeated tree-wide grants, repeated
+`treeId+nodeId` or `treeId+documentId` bindings, and different
+role/bucket/prefix/twin representation of the same binding are duplicate or
+conflict errors. A `documentId`-only entry and a `nodeId` entry resolving to the
+same attachment are rejected before use. Different roles never create capability
+union or first-match-wins behavior. Different section entries are independent
+resources, never additive grants on parent, sibling, or descendant nodes.
 
 `AccessClaims.treeGrants` accepts only verified, strictly parsed values using
 own-property iteration, canonical tree role keys, UUID tree IDs, existing bucket
@@ -1004,6 +1050,12 @@ tree-owner guard. A base viewer plus nested `owner` therefore remains viewer or
 fails token parsing, never a full owner, and no node assignment can manufacture
 tree-wide `manage_tree`. The dev parser runs the identical rejection path.
 
+Scoped `nodeRoles` may name only the bound node (resolved from `documentId` when
+needed); another node ID is an invalid foreign assignment and grants nothing.
+Unknown non-owner role names remain inert only when the selected current
+manifest does not declare them; malformed or foreign assignments are never a
+fallback to base-owner/tree-wide behavior.
+
 Per-grant `nodeRoles` limits are 64 node IDs,
 32 role keys per node, 200 UTF-16 code units per node ID, and 16 KiB canonical
 JSON. A token has at most 8 tree grants and 64 KiB of canonical `treeGrants`.
@@ -1011,12 +1063,45 @@ Top-level legacy `nodeRoles` remains meaningful only to the pre-migration legacy
 resolver; schema-3 resolvers never read it. Roles in another tree's entry are
 foreign and inert. Unknown names in the selected tree grant nothing.
 
-A scope token reused across N content documents needs a matching grant for every
-owning tree it accesses, even when the document role is consistently owner.
-Within one tree, that single grant intentionally covers all its nodes but still
-yields only the exact mapped capabilities and ancestor bounds. Cross-tree,
-cross-bucket, cross-prefix, renamed-prefix, and foreign-role bindings fail
-closed with the same safe denial used for an unknown resource.
+A scoped grant authorizes exactly its bound resource after the central parent
+check, not its subtree. For each ancestor, the signed base role is evaluated only
+as a **predicates-only admission requirement** against that ancestor's current
+ACL, so a `read`/action denial at any parent blocks the target and foreign
+`nodeRoles` cannot repair it. This path check never authorizes returning or
+mounting an ancestor, sibling, or descendant. A scoped tree response returns only
+the bound visible node/descriptor with `rootId: null`, no parent/descendant rows,
+sibling positions, global version, or hidden-count errors. Document REST,
+comments, assets, search, host calls, and Hocuspocus likewise resolve only the
+bound node/document.
+
+For N-section providers, top-level `doc` narrowing is omitted because it would
+permit only one content document. The issuer instead signs each distinct
+node/document entry and also a compatible **document-authorization** bucket/
+prefix or explicit per-document scope. A reserved internal-document prefix such
+as the example's `.flowdoc-tree/<tree>/` can supply that document scope without
+turning it into tree scope. If a caller presents a top-level `doc` that differs
+from a section entry's `documentId`, selection fails. Independent schema-1/2
+content policy still sees the original document `role` (for example content
+owner versus tree viewer), not the tree-grant role. Up to eight distinct
+sections can therefore share one array while every request resolves exactly one
+entry; larger provider sets require separately issued bounded tokens. Cross-tree,
+cross-bucket, cross-prefix, renamed-prefix, and foreign-role bindings fail closed.
+
+The same parser and this negative matrix are normative for both design
+workstreams:
+
+| Case | Required result |
+| --- | --- |
+| Tree-wide plus section entry for the same tree | Reject token; no union or preferred scope. |
+| Duplicate section binding with differing role/bucket/prefix | Reject token as duplicate/conflict. |
+| `nodeId`-only and `documentId`-only entries resolving to one attachment | Reject at attachment resolution before use. |
+| `role: owner` on a section entry, or viewer with nested `owner` | Reject token; no full owner or `manage_tree`. |
+| Both bindings present but node/document not currently bonded | Deny resource; never select by only one binding. |
+| Entry names another tree, bucket, prefix, foreign node role, sibling, or descendant | No match/assignment; generic denial with no resource oracle. |
+| Section grant plus separate document-owner role | Keep document ownership plus exact section capability; no tree-owner bypass. |
+| Visible target beneath a `read`-denying parent | Deny target content and projection despite exact binding. |
+| Nine entries, ninth repeated binding, >64 KiB array, >16 KiB roles, 65 role-bearing IDs, or 33 roles on one node | Reject at the applicable limit; no truncate-then-grant behavior. |
+| Expired/>15-minute token, or open socket reaches admission+15 minutes | Verification fails or socket closes; reconnect reruns exact attachment and grant selection. |
 
 Production verification requires the configured issuer and audience, accepted
 algorithm, valid `nbf`/`iat` when present, and an `exp` represented by
@@ -2629,6 +2714,12 @@ depth after all server assertions pass.
     full owner or `manage_tree`. Only an explicit signed tree-grant base owner
     role activates the lockout guard, and migration ID changes happen only via
     the non-widening migration/fresh-diff owner grant-review path.
+20. `AccessClaims.treeGrants` is the sole canonical signed-grant schema for tree
+    and section credentials, using optional `nodeId`/`documentId` bindings in
+    the same array. One parser enforces exact matching, mutually exclusive
+    scope forms, attachment-conflict and duplicate/bin-size rejection, exact
+    section selection, and non-owner scoped roles; N-section providers and all
+    negative tests use that same contract.
 
 ## Risks
 
