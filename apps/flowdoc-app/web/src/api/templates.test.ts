@@ -145,11 +145,7 @@ describe('template error mapping', () => {
   });
 
   it('passes 422 through as an ApiError and includes the server detail', () => {
-    const error = new ApiError(
-      422,
-      { error: 'locale must be a language tag' },
-      'locale must be a language tag',
-    );
+    const error = new ApiError(422, { error: 'locale must be a language tag' });
 
     expect(error).toBeInstanceOf(ApiError);
     expect(error.status).toBe(422);
