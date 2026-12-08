@@ -58,11 +58,23 @@ REDIS_URL=redis://127.0.0.1:6379
 
 Do not start the Compose `db`/`redis` services for this setup; `app:dev` checks
 these existing listeners and fails with a startup hint if either is unavailable.
-It does start Dex with:
+The scripts derive their listeners and all API/BFF/collaboration/callback URLs
+from `APP_API_PORT` (3000), `APP_COLLAB_PORT` (1234), `APP_WS_HEALTH_PORT`
+(1235), `APP_BFF_PORT` (8088), and `APP_WEB_PORT` (5173). These values override
+the fixed URLs inherited from `.env.app`; e2e-only settings such as its token
+TTL and signing-key file are preserved. `app:e2e` instead defaults to the
+isolated set 3100, 1334, 1335, 8188, and 5273. Caller-provided `APP_*` values
+win, although a custom web callback must also be registered in Dex.
+
+It starts Dex with:
 
 ```bash
 docker compose --profile app up -d dex   # alias: mise run app:dex-up
 ```
+
+The managed app startup adds `--force-recreate` so Dex reloads its mounted OIDC
+client configuration. The checked-in client accepts callbacks on 5173, 5273,
+and 8088.
 
 The Node API uses `AUTH_MODE=jwt`, `AUTH_ISSUER=http://localhost:8088`,
 `AUTH_AUDIENCE=flowdoc`, and
@@ -402,9 +414,10 @@ mise run app:test   # Go BFF + @flowdoc/app-web tests
 mise run app:e2e    # starts and always stops Node/BFF/Vite children
 ```
 
-`app:e2e` requires ports 3000, 1234, 1235, 8088, and 5173 to be free and fails
-instead of stopping an unrelated process. It uses a dedicated temporary signing
-key and a 90-second FlowDoc token TTL. The Playwright proof covers Dex login,
+`app:e2e` defaults to isolated ports 3100, 1334, 1335, 8188, and 5273, and
+fails instead of stopping an unrelated process if one is busy.
+It uses a dedicated temporary signing key and a 90-second FlowDoc token TTL.
+The Playwright proof covers Dex login,
 document creation, two-tab live sync, a scheduled in-place token refresh, and a
 second edit. It then stops the BFF, deletes only its e2e key, restarts with a
 new key, performs a fresh login in the same browser context, reopens the same

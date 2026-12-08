@@ -12,7 +12,13 @@ import {parse} from 'dotenv';
 
 export const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const APP_DIR = path.join(ROOT, 'apps/flowdoc-app');
-const REQUIRED_PORTS = [3000, 1234, 1235, 8088, 5173];
+const DEFAULT_APP_PORTS = {
+  APP_API_PORT: 3000,
+  APP_COLLAB_PORT: 1234,
+  APP_WS_HEALTH_PORT: 1235,
+  APP_BFF_PORT: 8088,
+  APP_WEB_PORT: 5173,
+};
 const children = new Set();
 let stopping = false;
 let stoppingPromise = null;
@@ -101,6 +107,56 @@ export function loadAppEnvironment(overrides = {}) {
   };
 }
 
+function readPort(env, name) {
+  const value = Number(env[name] ?? DEFAULT_APP_PORTS[name]);
+  if (!Number.isInteger(value) || value < 1 || value > 65_535) {
+    throw new Error(`${name} must be an integer between 1 and 65535; received ${env[name]}`);
+  }
+  return value;
+}
+
+function deriveAppEnvironment(overrides) {
+  const configured = loadAppEnvironment(overrides);
+  const ports = Object.fromEntries(
+    Object.keys(DEFAULT_APP_PORTS).map((name) => [name, readPort(configured, name)]),
+  );
+  const apiPort = ports.APP_API_PORT;
+  const collabPort = ports.APP_COLLAB_PORT;
+  const wsHealthPort = ports.APP_WS_HEALTH_PORT;
+  const bffPort = ports.APP_BFF_PORT;
+  const webPort = ports.APP_WEB_PORT;
+  const bffOrigin = `http://localhost:${bffPort}`;
+  const appUrl = `http://localhost:${webPort}`;
+  const derived = {
+    ...Object.fromEntries(Object.entries(ports).map(([name, value]) => [name, String(value)])),
+    API_UPSTREAM: `http://localhost:${apiPort}`,
+    COLLAB_URL: `ws://localhost:${collabPort}`,
+    BFF_ADDR: `:${bffPort}`,
+    BFF_PUBLIC_URL: bffOrigin,
+    FLOWDOC_ISSUER: bffOrigin,
+    AUTH_ISSUER: bffOrigin,
+    AUTH_JWKS_URL: `${bffOrigin}/.well-known/jwks.json`,
+    OIDC_REDIRECT_URL: `${appUrl}/bff/callback`,
+    CORS_ORIGIN: appUrl,
+    BFF_ORIGIN: bffOrigin,
+    WEB_PORT: String(webPort),
+    API_PORT: String(apiPort),
+    COLLAB_PORT: String(collabPort),
+    WS_HEALTH_PORT: String(wsHealthPort),
+  };
+  return {
+    env: {...configured, ...derived, ...overrides},
+    ports,
+    apiPort,
+    collabPort,
+    wsHealthPort,
+    bffPort,
+    webPort,
+    appUrl,
+    bffOrigin,
+  };
+}
+
 async function portIsInUse(port) {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection({host: 'localhost', port});
@@ -121,9 +177,9 @@ async function portIsInUse(port) {
   });
 }
 
-export async function assertAppPortsFree() {
+export async function assertAppPortsFree(ports) {
   const occupied = [];
-  for (const port of REQUIRED_PORTS) {
+  for (const port of ports) {
     if (await portIsInUse(port)) occupied.push(port);
   }
   if (occupied.length > 0) {
@@ -256,7 +312,13 @@ async function waitForHttp(url, label, {timeoutMs = 30_000, child} = {}) {
 
 export async function startAppStack(overrides = {}, {onUnexpectedExit} = {}) {
   installProcessCleanup();
-  const env = loadAppEnvironment(overrides);
+  const {
+    env,
+    ports,
+    collabPort,
+    bffOrigin,
+    appUrl,
+  } = deriveAppEnvironment(overrides);
   const running = new Map();
   let ready = false;
   const fail = (error) => {
@@ -264,9 +326,9 @@ export async function startAppStack(overrides = {}, {onUnexpectedExit} = {}) {
   };
 
   try {
-    await assertAppPortsFree();
+    await assertAppPortsFree(Object.values(ports));
     await checkDependencies(env);
-    await run('docker', ['compose', '--profile', 'app', 'up', '-d', 'dex'], {env});
+    await run('docker', ['compose', '--profile', 'app', 'up', '-d', '--force-recreate', 'dex'], {env});
     await waitForHttp(
       'http://localhost:5556/dex/.well-known/openid-configuration',
       'Dex discovery',
@@ -275,11 +337,11 @@ export async function startAppStack(overrides = {}, {onUnexpectedExit} = {}) {
 
     const server = start('server', 'npm', ['run', 'dev:server'], {env, onExit: fail});
     running.set('server', server);
-    await waitForHttp('http://localhost:3000/api/health', 'Node API', {
+    await waitForHttp(`http://localhost:${ports.APP_API_PORT}/api/health`, 'Node API', {
       timeoutMs: 60_000,
       child: server,
     });
-    await waitForHttp('http://localhost:1235/ws/ready', 'Collaboration readiness', {
+    await waitForHttp(`http://localhost:${ports.APP_WS_HEALTH_PORT}/ws/ready`, 'Collaboration readiness', {
       child: server,
     });
 
@@ -290,7 +352,7 @@ export async function startAppStack(overrides = {}, {onUnexpectedExit} = {}) {
         onExit: fail,
       });
       running.set('bff', bff);
-      await waitForHttp('http://localhost:8088/healthz', 'Go BFF', {child: bff});
+      await waitForHttp(`${bffOrigin}/healthz`, 'Go BFF', {child: bff});
       return bff;
     };
     await startBff();
@@ -300,7 +362,7 @@ export async function startAppStack(overrides = {}, {onUnexpectedExit} = {}) {
       onExit: fail,
     });
     running.set('web', vite);
-    await waitForHttp('http://localhost:5173', 'Vite app', {child: vite});
+    await waitForHttp(appUrl, 'Vite app', {child: vite});
 
     const stopBff = async () => {
       const bff = running.get('bff');
@@ -312,7 +374,7 @@ export async function startAppStack(overrides = {}, {onUnexpectedExit} = {}) {
     };
 
     ready = true;
-    return {env, startBff, stopBff, running, stopAll};
+    return {appUrl, collabPort, bffOrigin, env, startBff, stopBff, running, stopAll};
   } catch (error) {
     await stopAll();
     throw error;

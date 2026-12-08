@@ -12,9 +12,9 @@ try {
   // also prevents an early process warning.
   failed.catch(() => {});
 
-  await startAppStack({}, {onUnexpectedExit: unexpectedExit});
+  const stack = await startAppStack({}, {onUnexpectedExit: unexpectedExit});
   console.log('\nFlowDoc real app is running.');
-  console.log('App:   http://localhost:5173');
+  console.log(`App:   ${stack.appUrl}`);
   console.log('Dex:   http://localhost:5556/dex');
   console.log('Login: demo@flowdoc.local / flowdoc-demo');
   console.log('Press Ctrl+C to stop the Node API, Go BFF, and Vite (Dex stays up).');

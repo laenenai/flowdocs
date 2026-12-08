@@ -108,6 +108,7 @@ async function jwksKeyId(appUrl) {
 
 export async function runAppTwoTabSync({
   appUrl = process.env.APP_URL ?? 'http://localhost:5173',
+  collabPort = process.env.APP_COLLAB_PORT ?? 1234,
   proveRefresh = false,
   restartBff,
 } = {}) {
@@ -132,7 +133,7 @@ export async function runAppTwoTabSync({
       }
     });
     page1.on('websocket', (socket) => {
-      if (new URL(socket.url()).port === '1234') collabSockets.push(socket);
+      if (new URL(socket.url()).port === String(collabPort)) collabSockets.push(socket);
     });
     page1.on('framenavigated', (frame) => {
       if (frame === page1.mainFrame()) navigations += 1;

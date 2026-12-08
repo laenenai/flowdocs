@@ -18,13 +18,19 @@ fs.rmSync(signingKeyFile, {force: true});
 let stack;
 try {
   stack = await startAppStack({
+    APP_API_PORT: process.env.APP_API_PORT ?? '3100',
+    APP_COLLAB_PORT: process.env.APP_COLLAB_PORT ?? '1334',
+    APP_WS_HEALTH_PORT: process.env.APP_WS_HEALTH_PORT ?? '1335',
+    APP_BFF_PORT: process.env.APP_BFF_PORT ?? '8188',
+    APP_WEB_PORT: process.env.APP_WEB_PORT ?? '5273',
     FLOWDOC_TOKEN_TTL: '90s',
     BFF_SIGNING_KEY_FILE: signingKeyFile,
     BFF_ALLOW_EPHEMERAL_KEY: 'true',
   });
 
   await runAppTwoTabSync({
-    appUrl: 'http://localhost:5173',
+    appUrl: stack.appUrl,
+    collabPort: stack.collabPort,
     proveRefresh: true,
     restartBff: async () => {
       await stack.stopBff();

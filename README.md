@@ -141,8 +141,12 @@ mise run app:dev
 
 Without `mise`, use `npm run app:dev`. Startup checks dependencies, waits for
 Dex discovery on `localhost:5556`, runs migrations, and starts the Node API,
-Go BFF, and app Vite server. Required ports `3000`, `1234`, `1235`, `8088`, and
-`5173` must be free; the scripts refuse to take over another process.
+Go BFF, and app Vite server. Development defaults to ports `3000`, `1234`,
+`1235`, `8088`, and `5173`; the `APP_API_PORT`, `APP_COLLAB_PORT`,
+`APP_WS_HEALTH_PORT`, `APP_BFF_PORT`, and `APP_WEB_PORT` environment variables
+derive a different set when needed. The scripts refuse to take over another
+process. `app:e2e` defaults to isolated ports `3100`, `1334`, `1335`, `8188`,
+and `5273`, so an ordinary development stack can remain running.
 
 Open **http://localhost:5173**, choose **Sign in with Dex**, and use
 **demo@flowdoc.local / flowdoc-demo**. The BFF listens on `8088` and publishes

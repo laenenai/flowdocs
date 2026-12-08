@@ -11,6 +11,7 @@ staticClients:
     name: FlowDoc
     redirectURIs:
       - http://localhost:5173/bff/callback
+      - http://localhost:5273/bff/callback
       - http://localhost:8088/bff/callback
 enablePasswordDB: true
 staticPasswords:

@@ -6037,9 +6037,19 @@ REDIS_URL=redis://127.0.0.1:6379
 </code></pre></div>
 <p>Do not start the Compose <code>db</code>/<code>redis</code> services for this setup; <code>app:dev</code> checks
 these existing listeners and fails with a startup hint if either is unavailable.
-It does start Dex with:</p>
+The scripts derive their listeners and all API/BFF/collaboration/callback URLs
+from <code>APP_API_PORT</code> (3000), <code>APP_COLLAB_PORT</code> (1234), <code>APP_WS_HEALTH_PORT</code>
+(1235), <code>APP_BFF_PORT</code> (8088), and <code>APP_WEB_PORT</code> (5173). These values override
+the fixed URLs inherited from <code>.env.app</code>; e2e-only settings such as its token
+TTL and signing-key file are preserved. <code>app:e2e</code> instead defaults to the
+isolated set 3100, 1334, 1335, 8188, and 5273. Caller-provided <code>APP_*</code> values
+win, although a custom web callback must also be registered in Dex.</p>
+<p>It starts Dex with:</p>
 <div class="code-block"><pre><code class="language-bash">docker compose --profile app up -d dex   # alias: mise run app:dex-up
 </code></pre></div>
+<p>The managed app startup adds <code>--force-recreate</code> so Dex reloads its mounted OIDC
+client configuration. The checked-in client accepts callbacks on 5173, 5273,
+and 8088.</p>
 <p>The Node API uses <code>AUTH_MODE=jwt</code>, <code>AUTH_ISSUER=http://localhost:8088</code>,
 <code>AUTH_AUDIENCE=flowdoc</code>, and
 <code>AUTH_JWKS_URL=http://localhost:8088/.well-known/jwks.json</code>. It lazily resolves
@@ -6550,9 +6560,10 @@ npm run smoke:translation
 <div class="code-block"><pre><code class="language-bash">mise run app:test   # Go BFF + @flowdoc/app-web tests
 mise run app:e2e    # starts and always stops Node/BFF/Vite children
 </code></pre></div>
-<p><code>app:e2e</code> requires ports 3000, 1234, 1235, 8088, and 5173 to be free and fails
-instead of stopping an unrelated process. It uses a dedicated temporary signing
-key and a 90-second FlowDoc token TTL. The Playwright proof covers Dex login,
+<p><code>app:e2e</code> defaults to isolated ports 3100, 1334, 1335, 8188, and 5273, and
+fails instead of stopping an unrelated process if one is busy.
+It uses a dedicated temporary signing key and a 90-second FlowDoc token TTL.
+The Playwright proof covers Dex login,
 document creation, two-tab live sync, a scheduled in-place token refresh, and a
 second edit. It then stops the BFF, deletes only its e2e key, restarts with a
 new key, performs a fresh login in the same browser context, reopens the same
