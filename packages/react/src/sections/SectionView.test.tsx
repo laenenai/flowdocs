@@ -18,6 +18,7 @@ import {
   $createTextNode,
   $getRoot,
   $getSelection,
+  $isElementNode,
   $isRangeSelection,
   $setSelection,
   type LexicalEditor,
@@ -98,8 +99,14 @@ function SectionEditor({
           $getRoot().clear();
           appendSection('finance', 'Finance', ['Budget', 'Assumptions']);
           appendSection('legal', 'Legal', ['Legal body']);
-          const first = $getRoot().getFirstChild()?.getFirstChild();
-          const text = first?.getFirstDescendant();
+          const firstRootChild = $getRoot().getFirstChild();
+          const first = $isElementNode(firstRootChild)
+            ? firstRootChild.getFirstChild()
+            : null;
+          const text =
+            first !== null && $isElementNode(first)
+              ? first.getFirstDescendant()
+              : null;
           if (text !== null && text !== undefined) {
             const selection = $createRangeSelection();
             selection.anchor.set(text.getKey(), 0, 'text');
