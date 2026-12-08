@@ -1003,8 +1003,10 @@ mise run app:dev             # fallback: npm run app:dev
 </code></pre></div>
 <p>The command checks Postgres/Redis, starts Dex with the Compose <code>app</code> profile,
 waits up to 30 seconds for discovery, migrates the database, and starts the API,
-BFF, and Vite. Open <a href="http://localhost:5173" target="_blank" rel="noopener noreferrer">http://localhost:5173</a> and sign in as
-<code>demo@flowdoc.local</code> / <code>flowdoc-demo</code>. Dex is at
+BFF, and Vite. Open <a href="http://localhost:5173" target="_blank" rel="noopener noreferrer">http://localhost:5173</a> and sign in with either dev-only
+account: <code>demo@flowdoc.local</code> / <code>flowdoc-demo</code> or <code>ada@flowdoc.local</code> /
+<code>flowdoc-ada</code>. Both get the same demo bucket and role. Use a separate browser
+profile or incognito window to hold two sessions at once. Dex is at
 <a href="http://localhost:5556/dex" target="_blank" rel="noopener noreferrer">http://localhost:5556/dex</a> and the BFF at <a href="http://localhost:8088" target="_blank" rel="noopener noreferrer">http://localhost:8088</a>. Ctrl+C stops
 the three app process trees but leaves the shared Dex container running.</p>
 <p>The BFF intentionally uses an in-memory session store. Restarting it invalidates
@@ -6657,12 +6659,12 @@ Node API and Hocuspocus verify the signature through the BFF&#39;s public
 and document claims. Only the public JWKS leaves the BFF. Its private signing
 key file must be protected; deleting or rotating it invalidates tokens signed
 with the old key and makes the Node verifier resolve the new JWKS key.</p>
-<p>The showcase&#39;s authorizer grants the configured demo bucket/role to Dex&#39;s
-single static user (<code>demo@flowdoc.local</code>). That user, its password, the demo
-role mapping, <code>BFF_ALLOW_EPHEMERAL_KEY=true</code>, and
+<p>The showcase&#39;s authorizer grants the configured demo bucket/role to Dex&#39;s two
+static users (<code>demo@flowdoc.local</code> and <code>ada@flowdoc.local</code>). Those users, their
+passwords, the shared demo role mapping, <code>BFF_ALLOW_EPHEMERAL_KEY=true</code>, and
 <code>AUTH_SERVICE_TOKEN=dev-service-token</code> are development-only conveniences, not a
 production identity or authorization system. Replace them with a real IdP,
-persistent protected signing material, host-owned authorization, and strong
+per-user authorization, persistent protected signing material, and strong
 service credentials.</p>
 <p>BFF sessions and in-flight login transactions are intentionally memory-only.
 A restart drops every session, even if its browser cookie has not expired;

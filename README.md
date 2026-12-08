@@ -163,11 +163,17 @@ registered as a Dex redirect URI (`http://localhost:<port>/bff/callback`);
 the isolated `5273` callback is already in `docker/dex/config.yaml`.
 
 Open the app URL (`http://localhost:5173` by default, or the `APP_WEB_PORT`
-you configured), choose **Sign in with Dex**, and use
-**demo@flowdoc.local / flowdoc-demo**. The BFF listens on `8088` by default and
-publishes its public signing key at `http://localhost:8088/.well-known/jwks.json`.
-Ctrl+C stops the Node, BFF, and Vite children; the shared Dex container remains
-running.
+you configured), choose **Sign in with Dex**, and use either dev-only account:
+
+- `demo@flowdoc.local` / `flowdoc-demo`
+- `ada@flowdoc.local` / `flowdoc-ada`
+
+Both accounts get the same demo bucket and role. To hold two sessions at once,
+use a separate browser profile or an incognito window for the second account;
+two tabs in the same profile share the session cookie. The BFF listens on
+`8088` by default and publishes its public signing key at
+`http://localhost:8088/.well-known/jwks.json`. Ctrl+C stops the Node, BFF, and
+Vite children; the shared Dex container remains running.
 
 BFF sessions and in-flight logins are in memory. A BFF restart therefore
 requires a fresh login; it is not a seamless session recovery. Keep

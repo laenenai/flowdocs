@@ -44,12 +44,12 @@ and document claims. Only the public JWKS leaves the BFF. Its private signing
 key file must be protected; deleting or rotating it invalidates tokens signed
 with the old key and makes the Node verifier resolve the new JWKS key.
 
-The showcase's authorizer grants the configured demo bucket/role to Dex's
-single static user (`demo@flowdoc.local`). That user, its password, the demo
-role mapping, `BFF_ALLOW_EPHEMERAL_KEY=true`, and
+The showcase's authorizer grants the configured demo bucket/role to Dex's two
+static users (`demo@flowdoc.local` and `ada@flowdoc.local`). Those users, their
+passwords, the shared demo role mapping, `BFF_ALLOW_EPHEMERAL_KEY=true`, and
 `AUTH_SERVICE_TOKEN=dev-service-token` are development-only conveniences, not a
 production identity or authorization system. Replace them with a real IdP,
-persistent protected signing material, host-owned authorization, and strong
+per-user authorization, persistent protected signing material, and strong
 service credentials.
 
 BFF sessions and in-flight login transactions are intentionally memory-only.

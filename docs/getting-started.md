@@ -188,8 +188,10 @@ mise run app:dev             # fallback: npm run app:dev
 
 The command checks Postgres/Redis, starts Dex with the Compose `app` profile,
 waits up to 30 seconds for discovery, migrates the database, and starts the API,
-BFF, and Vite. Open <http://localhost:5173> and sign in as
-`demo@flowdoc.local` / `flowdoc-demo`. Dex is at
+BFF, and Vite. Open <http://localhost:5173> and sign in with either dev-only
+account: `demo@flowdoc.local` / `flowdoc-demo` or `ada@flowdoc.local` /
+`flowdoc-ada`. Both get the same demo bucket and role. Use a separate browser
+profile or incognito window to hold two sessions at once. Dex is at
 <http://localhost:5556/dex> and the BFF at <http://localhost:8088>. Ctrl+C stops
 the three app process trees but leaves the shared Dex container running.
 
