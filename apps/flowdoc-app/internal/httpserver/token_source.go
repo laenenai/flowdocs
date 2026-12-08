@@ -44,13 +44,15 @@ const apiTokenReuseWindow = 60 * time.Second
 // calls for many documents, and the document-narrowed tokens belong
 // to the collaboration endpoint, not to the API proxy.
 func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, cookieName, bucket, role string, now func() time.Time) proxy.TokenSource {
+	// The same default the configuration and the collaboration
+	// endpoint own: an empty name must not silently disable session
+	// lookup. Resolved here, exactly once, before the closure exists:
+	// the closure serves concurrent requests, so it must never write
+	// a captured variable — normalizing per request is a data race.
+	if cookieName == "" {
+		cookieName = defaultSessionCookieName
+	}
 	return func(_ context.Context, r *http.Request) (string, error) {
-		// The same default the configuration and the collaboration
-		// endpoint own: an empty name must not silently disable
-		// session lookup.
-		if cookieName == "" {
-			cookieName = defaultSessionCookieName
-		}
 		cookie, err := r.Cookie(cookieName)
 		if err != nil {
 			return "", proxy.ErrUnauthenticated

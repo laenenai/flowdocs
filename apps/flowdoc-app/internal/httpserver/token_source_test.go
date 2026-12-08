@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -383,6 +384,37 @@ func TestTokenSourceSigningFailureIsNotUnauthenticated(t *testing.T) {
 	if got != "" {
 		t.Errorf("token = %q, want empty", got)
 	}
+}
+
+// TestTokenSourceConcurrentFirstRequestsAreRaceFree pins the review
+// finding: the source built with an empty cookie name — the supported
+// default-cookie configuration — must resolve the default once, before
+// the closure exists, because a per-request write to a captured
+// variable is a data race the moment two first requests run at once.
+// The requests are anonymous, the cheapest path that reaches the
+// captured name from every goroutine, and every one must answer the
+// unauthenticated sentinel. Meaningful under go test -race.
+func TestTokenSourceConcurrentFirstRequestsAreRaceFree(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	source := NewSessionTokenSource(f.sessions, f.issuer, "", "default", token.RoleOwner, nil)
+
+	const callers = 32
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := httptest.NewRequest(http.MethodGet, "/api/documents", nil)
+			got, err := source(context.Background(), r)
+			if !errors.Is(err, proxy.ErrUnauthenticated) {
+				t.Errorf("error = %v, want proxy.ErrUnauthenticated", err)
+			}
+			if got != "" {
+				t.Errorf("token = %q, want empty", got)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // TestTokenSourceReadsTheConfiguredCookieName pins that the cookie
