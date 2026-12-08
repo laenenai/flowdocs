@@ -91,6 +91,13 @@ ALTER TABLE tree_retention_receipts ADD CONSTRAINT tree_retention_receipts_class
 -- Registered external/hot/derived copies carry identifiers only. Their bytes
 -- remain in the owning encrypted artifact store; erasure destroys key material
 -- and availability before any storage reclamation is attempted.
+--
+-- `blocks_content` is meaningful only for external copies (export, support,
+-- backup): those outlive the content transaction and must be retired first.
+-- Internal copies (versions, snapshots, comments, replies, assets, renditions,
+-- translations, descriptors, anchors, staging, search/cache) are shredded by
+-- tree_shred_document in the same transaction and must never block their own
+-- content from reaching retention.
 CREATE TABLE IF NOT EXISTS tree_artifact_copies (
   id text PRIMARY KEY,
   copy_kind text NOT NULL CHECK (copy_kind IN
@@ -126,10 +133,15 @@ BEGIN
   END IF;
   INSERT INTO tree_artifact_copies(id,copy_kind,target_document_id,tree_document_id,owner_artifact_id,
     retention_class,blocks_content,available,created_at,removed_at)
-  VALUES(p_id,p_copy_kind,p_target_document_id,v_tree,p_owner_artifact_id,p_retention_class,p_blocks_content,true,p_created_at,NULL)
+  VALUES(p_id,p_copy_kind,p_target_document_id,v_tree,p_owner_artifact_id,p_retention_class,
+    -- External copies are blocking by definition; internal copies retain the
+    -- caller's flag because they are shredded with their content regardless.
+    CASE WHEN p_copy_kind IN ('export','support','backup') THEN true ELSE p_blocks_content END,
+    true,p_created_at,NULL)
   ON CONFLICT(id) DO UPDATE SET target_document_id=excluded.target_document_id,
     tree_document_id=excluded.tree_document_id,owner_artifact_id=excluded.owner_artifact_id,
-    retention_class=excluded.retention_class,blocks_content=excluded.blocks_content;
+    retention_class=excluded.retention_class,
+    blocks_content=CASE WHEN excluded.copy_kind IN ('export','support','backup') THEN true ELSE excluded.blocks_content END;
 END
 $fn$;
 
@@ -436,6 +448,11 @@ SELECT tree_register_artifact('snapshot:'||s.document_id||':'||s.tree_version||'
   FROM document_tree_snapshots s CROSS JOIN LATERAL jsonb_array_elements(coalesce(s.snapshot->'nodes','[]'::jsonb)) n(value)
   WHERE n.value->>'contentDocumentId' IS NOT NULL;
 
+-- External copies always block detached-content destruction until their own
+-- retention class retires them, including rows registered before this fix.
+UPDATE tree_artifact_copies SET blocks_content=true
+  WHERE copy_kind IN ('export','support','backup') AND NOT blocks_content;
+
 CREATE OR REPLACE FUNCTION tree_shred_document(p_document_id text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
 BEGIN
@@ -602,6 +619,8 @@ BEGIN
   PERFORM 1 FROM documents WHERE id IN (p_content_document_id,v_tree) ORDER BY id FOR UPDATE;
   IF EXISTS(SELECT 1 FROM document_nodes WHERE content_document_id=p_content_document_id)
      OR EXISTS(SELECT 1 FROM document_trees WHERE document_id=v_tree AND migration_state IN ('pending','running'))
+     OR EXISTS(SELECT 1 FROM tree_artifact_copies WHERE target_document_id=p_content_document_id
+       AND available AND blocks_content AND copy_kind IN ('export','support','backup'))
      OR EXISTS(SELECT 1 FROM tree_legal_holds WHERE released_at IS NULL AND true AND
        ((scope_kind='document' AND scope_id=p_content_document_id) OR (scope_kind='tree' AND scope_id=v_tree)
         OR (scope_kind='backup' AND scope_id=v_tree) OR (scope_kind='log' AND scope_id=v_tree))) THEN

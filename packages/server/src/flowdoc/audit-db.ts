@@ -65,7 +65,7 @@ export async function recordFlowdocTransfer(
   if (input.direction === 'export' && input.status === 'success' && input.documentId !== null && input.archiveSha256 !== null) {
     await registerTreeArtifactCopy({
       id: `export-${input.archiveSha256}`,copyKind: 'export',targetDocumentId: input.documentId,
-      retentionClass: 'backups',ownerArtifactId: input.documentId,blocksContent: false,
+      retentionClass: 'backups',ownerArtifactId: input.documentId,blocksContent: true,
     });
   }
 }

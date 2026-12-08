@@ -141,16 +141,33 @@ export async function isTreeContentErased(
   return (result.rowCount ?? 0) > 0;
 }
 
-/** The current verified chain must be admitted before any backup key/media is considered. */
-export async function assertBackupReturnAllowed(input: {
+export type BackupReturnResource = {
   resourceKind: 'tree-content' | 'comment' | 'asset' | 'export' | 'support-bundle';
   resourceLocator: string;
-}, db: Queryable = pool): Promise<void> {
+};
+
+/**
+ * Admit every resource a backup would make live again. The ledger is verified
+ * once, then all exact (kind, locator) pairs are checked in one indexed
+ * lookup, so a valid archive with thousands of comment threads cannot turn
+ * admission into thousands of full-ledger scans.
+ */
+export async function assertBackupReturnAllowedBatch(inputs: readonly BackupReturnResource[], db: Queryable = pool): Promise<void> {
   await assertCurrentTombstoneLedger(db);
-  const locatorHash = privacyHmac(`locator\0${input.resourceKind}\0${input.resourceLocator}`);
+  if (inputs.length === 0) return;
+  const kinds = inputs.map((input) => input.resourceKind);
+  const hashes = inputs.map((input) => privacyHmac(`locator\0${input.resourceKind}\0${input.resourceLocator}`));
   const result = await db.query(
-    'SELECT 1 FROM tree_tombstones WHERE resource_kind=$1 AND locator_hash=$2 LIMIT 1',
-    [input.resourceKind,locatorHash],
+    `SELECT 1 FROM tree_tombstones t
+       JOIN unnest($1::text[],$2::text[]) AS candidate(resource_kind,locator_hash)
+         ON candidate.resource_kind=t.resource_kind AND candidate.locator_hash=t.locator_hash
+      LIMIT 1`,
+    [kinds,hashes],
   );
   if ((result.rowCount ?? 0) > 0) throw new Error('BackupReturnTombstonedResource');
+}
+
+/** The current verified chain must be admitted before any backup key/media is considered. */
+export async function assertBackupReturnAllowed(input: BackupReturnResource, db: Queryable = pool): Promise<void> {
+  await assertBackupReturnAllowedBatch([input], db);
 }

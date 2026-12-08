@@ -47,7 +47,7 @@ vi.mock('./audit-db.js', async () => {
 });
 vi.mock('../tree/activity-store.js', async () => {
   const {importMocks} = await import('./import-service.test-helpers.js');
-  return {assertBackupReturnAllowed: importMocks.assertBackupReturnAllowed};
+  return {assertBackupReturnAllowedBatch: importMocks.assertBackupReturnAllowedBatch};
 });
 
 import {readStateAsJSON} from '../seed.js';
@@ -109,16 +109,33 @@ it('creates a new document with remapped ids and preserved block ids', async () 
   expect(deps.insertVersionAt).toHaveBeenCalledTimes(3); // 2 archived + 1 current
 });
 
-it.each(['tree-content','export','asset'] as const)('rejects a tombstoned %s before any staging or media write',async (kind) => {
+it.each(['tree-content','export','asset','comment'] as const)('rejects a tombstoned %s before any staging or media write',async (kind) => {
   const deps = mockImportDeps();
-  deps.mocks.assertBackupReturnAllowed.mockImplementation(async (input: {resourceKind: string}) => {
-    if (input.resourceKind === kind) throw new Error('BackupReturnTombstonedResource');
+  deps.mocks.assertBackupReturnAllowedBatch.mockImplementation(async (inputs: Array<{resourceKind: string}>) => {
+    if (inputs.some((input) => input.resourceKind === kind)) throw new Error('BackupReturnTombstonedResource');
   });
   await expect(importFlowdoc(await makeImportBytes({profile: 'archive'}),importOptions(deps),ACTOR))
     .rejects.toMatchObject({code: 'BackupReturnTombstonedResource'});
   expect(deps.createDocumentRecord).not.toHaveBeenCalled();
   expect(deps.storeProcessedAsset).not.toHaveBeenCalled();
   expect(sql(deps.mocks.query.mock.calls).some((statement) => statement.includes('INSERT INTO flowdoc_imports'))).toBe(false);
+});
+
+it('checks the source comment thread locator, not the remapped destination id', async () => {
+  const deps = mockImportDeps();
+  await importFlowdoc(
+    await makeImportBytes({profile: 'archive'}),
+    importOptions(deps),
+    ACTOR,
+  );
+  expect(deps.mocks.assertBackupReturnAllowedBatch).toHaveBeenCalledTimes(1);
+  const admissions = deps.mocks.assertBackupReturnAllowedBatch.mock.calls[0]![0] as Array<{resourceKind: string;resourceLocator: string}>;
+  expect(admissions.filter((input) => input.resourceKind === 'comment')).toEqual([
+    {
+      resourceKind: 'comment',
+      resourceLocator: '11111111-1111-4111-8111-111111111111/c-1',
+    },
+  ]);
 });
 
 it('rolls back assets and the document when a later asset fails', async () => {

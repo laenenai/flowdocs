@@ -35,6 +35,25 @@ async function detached(contentId: string, detachedAt: Date): Promise<void> {
   await pool.query('INSERT INTO document_tree_content(content_document_id,tree_document_id,detached_at) VALUES($1,$2,$3)', [contentId, treeId, detachedAt]);
 }
 
+/** A real version row; its trigger registers the blocking activity artifact. */
+async function version(contentId: string, createdAt: Date): Promise<string> {
+  const result = await pool.query<{id: string}>(
+    `INSERT INTO document_versions(document_id,actor_id,actor_name,summary,state,created_at,version_seq)
+     VALUES($1,'author','Author','authored version',decode('00','hex'),$2,1)
+     RETURNING id::text`,
+    [contentId, createdAt],
+  );
+  return result.rows[0]!.id;
+}
+
+async function attached(contentId: string): Promise<void> {
+  const treeId = randomUUID();
+  await document(treeId);
+  await document(contentId);
+  await pool.query('INSERT INTO document_trees(document_id) VALUES($1)', [treeId]);
+  await pool.query('INSERT INTO document_tree_content(content_document_id,tree_document_id) VALUES($1,$2)', [contentId, treeId]);
+}
+
 beforeEach(() => {
   delete process.env.TREE_RETENTION_PURGE_ENABLED;
   delete process.env.TREE_RETENTION_SIGNOFF;
@@ -84,6 +103,113 @@ describe.skipIf(!TEST_DATABASE_URL)('reference-aware finite retention', () => {
     expect(contentReceipt.rows[0]?.receipt_hash).toBe(tombstone.rows[0]?.receipt_hash);
     expect(erasedLedger.rows[0]?.receipt_hash).toBe(tombstone.rows[0]?.receipt_hash);
     expect(tombstone.rows[0]?.receipt_hash).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('destroys a detached authored document with real version history once content retention expires', async () => {
+    const id = randomUUID();
+    const now = new Date();
+    await detached(id, new Date(now.getTime() - 100 * days));
+    const versionId = await version(id, new Date(now.getTime() - 100 * days));
+    process.env.TREE_RETENTION_PURGE_ENABLED = 'true';
+    process.env.TREE_RETENTION_SIGNOFF = 'tree-v1:90:365:30:90:35:7';
+    const purge = await runTreeRetention({now, dryRun: false});
+
+    // The version artifact is younger than activity retention, so activity
+    // cannot retire it. It must not block its own content: the content
+    // destruction transaction shreds the version history with the document.
+    expect((await pool.query('SELECT 1 FROM documents WHERE id=$1', [id])).rowCount).toBe(0);
+    expect((await pool.query('SELECT 1 FROM document_versions WHERE document_id=$1', [id])).rowCount).toBe(0);
+    const artifact = await pool.query('SELECT available,removed_at FROM tree_artifact_copies WHERE id=$1', [`version:${versionId}`]);
+    expect(artifact.rows[0]?.available).toBe(false);
+    expect(artifact.rows[0]?.removed_at).not.toBeNull();
+
+    // Receipt, tombstone, and ledger remain linked to the same hash.
+    const contentReceipt = await pool.query(
+      'SELECT receipt_hash FROM tree_retention_receipts WHERE receipt_hash=ANY($1) AND retention_class=$2',
+      [purge.receipts, 'content'],
+    );
+    const tombstone = await pool.query('SELECT resource_kind,receipt_hash FROM tree_tombstones WHERE document_id=$1', [id]);
+    expect(tombstone.rows[0]?.resource_kind).toBe('tree-content');
+    expect(tombstone.rows[0]?.receipt_hash).toBe(contentReceipt.rows[0]?.receipt_hash);
+    const erasedLedger = await pool.query(
+      "SELECT payload->>'receiptHash' AS receipt_hash FROM tree_security_ledger WHERE event_type='retention.erased' AND document_id=$1",
+      [id],
+    );
+    expect(erasedLedger.rows[0]?.receipt_hash).toBe(tombstone.rows[0]?.receipt_hash);
+  });
+
+  it('retires internal version artifacts by age while their content is still attached', async () => {
+    const id = randomUUID();
+    const now = new Date();
+    await attached(id);
+    const versionId = await version(id, new Date(now.getTime() - 400 * days));
+    process.env.TREE_RETENTION_PURGE_ENABLED = 'true';
+    process.env.TREE_RETENTION_SIGNOFF = 'tree-v1:90:365:30:90:35:7';
+    await runTreeRetention({now, dryRun: false});
+
+    // Activity retention may retire the internal version copy independently of
+    // the content marker; the live content document itself is untouched.
+    expect((await pool.query('SELECT 1 FROM document_versions WHERE id=$1', [versionId])).rowCount).toBe(0);
+    expect((await pool.query('SELECT 1 FROM documents WHERE id=$1', [id])).rowCount).toBe(1);
+    expect((await pool.query('SELECT available FROM tree_artifact_copies WHERE id=$1', [`version:${versionId}`])).rows[0]?.available).toBe(false);
+    expect((await pool.query('SELECT 1 FROM tree_tombstones WHERE document_id=$1', [id])).rowCount).toBe(0);
+  });
+
+  it.each(['export','support'] as const)('keeps a detached document alive until its external %s copy is retired', async (kind) => {
+    const id = randomUUID();
+    const now = new Date();
+    await detached(id, new Date(now.getTime() - 400 * days));
+    const versionId = await version(id, new Date(now.getTime() - 100 * days));
+    const copyId = `${kind}:${randomUUID()}`;
+    const retentionClass = kind === 'support' ? 'support' : 'backups';
+    try {
+      await pool.query('SELECT tree_register_artifact($1,$2,$3,$4,$5,$6,$7)',
+        [copyId, kind, id, retentionClass, id, true, now]);
+      process.env.TREE_RETENTION_PURGE_ENABLED = 'true';
+      process.env.TREE_RETENTION_SIGNOFF = 'tree-v1:90:365:30:90:35:7';
+      await runTreeRetention({now, dryRun: false});
+
+      // A fresh external copy (not yet expired) blocks content destruction.
+      expect((await pool.query('SELECT 1 FROM documents WHERE id=$1', [id])).rowCount).toBe(1);
+      expect((await pool.query('SELECT 1 FROM document_versions WHERE id=$1', [versionId])).rowCount).toBe(1);
+      expect((await pool.query('SELECT available FROM tree_artifact_copies WHERE id=$1', [copyId])).rows[0]?.available).toBe(true);
+      expect((await pool.query('SELECT 1 FROM tree_tombstones WHERE document_id=$1', [id])).rowCount).toBe(0);
+
+      // Once the external copy itself expires, the same run retires it and
+      // then destroys the content and its internal version history.
+      await pool.query('UPDATE tree_artifact_copies SET created_at=$2 WHERE id=$1',
+        [copyId, new Date(now.getTime() - 400 * days)]);
+      await runTreeRetention({now, dryRun: false});
+      expect((await pool.query('SELECT 1 FROM documents WHERE id=$1', [id])).rowCount).toBe(0);
+      expect((await pool.query('SELECT 1 FROM document_versions WHERE id=$1', [versionId])).rowCount).toBe(0);
+      expect((await pool.query('SELECT available FROM tree_artifact_copies WHERE id=$1', [copyId])).rows[0]?.available).toBe(false);
+      expect((await pool.query('SELECT 1 FROM tree_tombstones WHERE document_id=$1', [id])).rowCount).toBe(1);
+    } finally {
+      await pool.query('DELETE FROM tree_artifact_copies WHERE id=$1', [copyId]).catch(() => undefined);
+    }
+  });
+
+  it('keeps a legal hold blocking content with real versions until it is released', async () => {
+    const id = randomUUID();
+    const now = new Date();
+    await detached(id, new Date(now.getTime() - 100 * days));
+    const versionId = await version(id, new Date(now.getTime() - 100 * days));
+    const hold = await createLegalHold({
+      scopeKind: 'document', scopeId: id, reasonCode: 'litigation', authority: 'privacy-service',
+      creator: {id: 'service-account', name: 'Service'}, reviewAfter: new Date(now.getTime() + 10 * days),
+    });
+    process.env.TREE_RETENTION_PURGE_ENABLED = 'true';
+    process.env.TREE_RETENTION_SIGNOFF = 'tree-v1:90:365:30:90:35:7';
+    await runTreeRetention({now, dryRun: false});
+    expect((await pool.query('SELECT 1 FROM documents WHERE id=$1', [id])).rowCount).toBe(1);
+    expect((await pool.query('SELECT 1 FROM document_versions WHERE id=$1', [versionId])).rowCount).toBe(1);
+    expect((await pool.query('SELECT 1 FROM tree_tombstones WHERE document_id=$1', [id])).rowCount).toBe(0);
+
+    await releaseLegalHold({holdId: hold.holdId, administrator: {id: 'service-account', name: 'Service'}});
+    await runTreeRetention({now, dryRun: false});
+    expect((await pool.query('SELECT 1 FROM documents WHERE id=$1', [id])).rowCount).toBe(0);
+    expect((await pool.query('SELECT 1 FROM document_versions WHERE id=$1', [versionId])).rowCount).toBe(0);
+    expect((await pool.query('SELECT available FROM tree_artifact_copies WHERE id=$1', [`version:${versionId}`])).rows[0]?.available).toBe(false);
   });
 
   it('serializes a concurrent legal hold and destruction with exactly one safe winner', async () => {

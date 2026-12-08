@@ -22,7 +22,7 @@ import {FlowdocError} from './errors.js';
 import type {FlowdocLimits} from './limits.js';
 import {parseFlowdoc} from './parse.js';
 import {planImport} from './plan.js';
-import {assertBackupReturnAllowed} from '../tree/activity-store.js';
+import {assertBackupReturnAllowedBatch} from '../tree/activity-store.js';
 import {operationalError} from '../observability.js';
 import {
   FLOWDOC_FORMAT_VERSION,
@@ -225,14 +225,26 @@ export async function importFlowdoc(
     audit.documentId = plan.documentId;
 
     // Backup return admission precedes every staging/content write. Fresh IDs
-    // must never make an erased source key, registered archive, or source
-    // media object live again. Admission also verifies the entire ledger.
+    // must never make an erased source key, registered archive, source media
+    // object, or erased comment thread live again. One batch verifies the
+    // entire ledger and checks every exact tombstone locator.
     try {
-      await assertBackupReturnAllowed({resourceKind: 'tree-content',resourceLocator: parsed.manifest.source.documentId});
-      await assertBackupReturnAllowed({resourceKind: 'export',resourceLocator: `export-${archiveSha256}`});
-      for (const asset of parsed.manifest.assets) {
-        await assertBackupReturnAllowed({resourceKind: 'asset',resourceLocator: `${parsed.manifest.source.documentId}/${asset.id}`});
-      }
+      const sourceDocumentId = parsed.manifest.source.documentId;
+      const admissions = [
+        {resourceKind: 'tree-content' as const,resourceLocator: sourceDocumentId},
+        {resourceKind: 'export' as const,resourceLocator: `export-${archiveSha256}`},
+        ...parsed.manifest.assets.map((asset) => ({
+          resourceKind: 'asset' as const,resourceLocator: `${sourceDocumentId}/${asset.id}`,
+        })),
+        // Comments are erased by their original source thread id, before the
+        // import remaps destination ids. Replies are not independently
+        // erasable: the comment workflow tombstones the owning thread, so
+        // admitting the thread keeps the whole erased conversation dead.
+        ...(parsed.comments?.threads ?? []).map((thread) => ({
+          resourceKind: 'comment' as const,resourceLocator: `${sourceDocumentId}/${thread.id}`,
+        })),
+      ];
+      await assertBackupReturnAllowedBatch(admissions);
     } catch (error) {
       if (error instanceof Error && error.message === 'BackupReturnTombstonedResource') {
         throw new FlowdocError(409,'BackupReturnTombstonedResource','A tombstoned backup resource cannot be restored');

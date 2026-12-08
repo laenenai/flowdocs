@@ -86,7 +86,9 @@ describe('recordFlowdocTransfer', () => {
     const [registrationSql,registrationParams] = mocks.query.mock.calls[1]!;
     expect(registrationSql).toContain('tree_register_artifact');
     expect(registrationParams).toEqual([
-      'export-abc123','export','doc-1','backups','doc-1',false,expect.any(Date),
+      // External exports block content destruction until backups retention
+      // retires them; internal version/comment copies never do.
+      'export-abc123','export','doc-1','backups','doc-1',true,expect.any(Date),
     ]);
   });
 

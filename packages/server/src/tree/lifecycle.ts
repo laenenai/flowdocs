@@ -46,6 +46,18 @@ type Candidate = {content_document_id: string;tree_document_id: string};
 type ClassName = keyof LifecycleDays;
 const CLASS_ORDER: readonly ClassName[] = ['activity','logs','metrics','backups','support','content'];
 
+/**
+ * Copy kinds that live outside the content transaction and therefore block
+ * content destruction until they are retired. Every other registered copy
+ * (versions, snapshots, comments, replies, assets, renditions, translations,
+ * descriptors, anchors, staging, search/cache) is internal: it is shredded in
+ * the same transaction as the content and must never block its own erasure.
+ */
+const EXTERNAL_BLOCKING_COPY_KINDS = ['export', 'support', 'backup'] as const;
+const EXTERNAL_BLOCKING_COPY_SQL = EXTERNAL_BLOCKING_COPY_KINDS
+  .map((kind) => `'${kind}'`)
+  .join(',');
+
 export async function runTreeRetention(input: {
   now: Date; dryRun: boolean; batchSize?: number;
 }): Promise<{candidates: number; batches: number; receipts: string[]}> {
@@ -71,7 +83,8 @@ export async function runTreeRetention(input: {
         `SELECT a.id FROM tree_artifact_copies a
           WHERE a.available AND a.retention_class=$1
             AND a.created_at <= $2::timestamptz-($3||' days')::interval
-            AND ($1 <> 'activity' OR NOT EXISTS(SELECT 1 FROM document_tree_content c
+            AND ($1 <> 'activity' OR a.copy_kind='version'
+              OR NOT EXISTS(SELECT 1 FROM document_tree_content c
                    WHERE c.content_document_id=a.target_document_id)
               OR EXISTS(SELECT 1 FROM document_tree_content c JOIN document_trees t ON t.document_id=c.tree_document_id
                    WHERE c.content_document_id=a.target_document_id AND t.closed_at IS NOT NULL
@@ -110,7 +123,8 @@ export async function runTreeRetention(input: {
             WHERE c.detached_at IS NOT NULL AND c.detached_at <= $1::timestamptz-($2||' days')::interval
               AND NOT EXISTS(SELECT 1 FROM document_nodes n WHERE n.content_document_id=c.content_document_id)
               AND NOT EXISTS(SELECT 1 FROM tree_artifact_copies a WHERE a.target_document_id=c.content_document_id
-                AND a.available AND a.blocks_content AND a.retention_class IN ('content','activity'))
+                AND a.available AND a.blocks_content
+                AND a.copy_kind IN (${EXTERNAL_BLOCKING_COPY_SQL}))
               AND coalesce(t.migration_state,'complete') NOT IN ('pending','running')
               AND NOT EXISTS(SELECT 1 FROM tree_legal_holds h WHERE h.released_at IS NULL
                 AND ((h.scope_kind='document' AND h.scope_id=c.content_document_id)

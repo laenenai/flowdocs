@@ -59,13 +59,21 @@ import {
   listDocuments,
   pool,
 } from '../db.js';
+import {retentionPool} from '../db-pool.js';
 import {insertVersionAt, listVersionStates} from '../history-db.js';
+import {
+  approveErasure,
+  loadErasureRequestHash,
+  requestErasure,
+} from '../tree/privacy.js';
+import {deleteTreeFixtures} from '../tree/test-fixtures.js';
 import {
   recordFlowdocTransfer,
   type FlowdocTransferAuditInput,
 } from './audit-db.js';
 import {buildFlowdoc} from './build.js';
 import {BUILD_ASSET_ID,makeBuildDocument,makeBuildInput} from './build.test-helpers.js';
+import {makeThread} from './comments.test-helpers.js';
 import {privacyHmac} from '../tree/activity-store.js';
 import {
   importFlowdoc,
@@ -111,11 +119,13 @@ async function makeFixture(): Promise<Fixture> {
 async function cleanup(fixture: Fixture): Promise<void> {
   // Order matters: documents reference buckets; the flowdoc tables have no
   // foreign keys, so their rows are removed by id/actor explicitly.
-  if (fixture.documentIds.length > 0) {
-    await pool.query('DELETE FROM documents WHERE id = ANY($1::text[])', [
-      fixture.documentIds,
-    ]);
-  }
+  // Delete by id and by the fixture's unique bucket: a regression may leave
+  // an unexpected document behind, and cleanup must still reveal the original
+  // assertion instead of failing on the bucket foreign key.
+  await pool.query(
+    'DELETE FROM documents WHERE id = ANY($1::text[]) OR bucket = $2',
+    [fixture.documentIds, fixture.bucket],
+  );
   await pool.query('DELETE FROM buckets WHERE name = $1', [fixture.bucket]);
   if (fixture.importIds.length > 0) {
     await pool.query('DELETE FROM flowdoc_imports WHERE id = ANY($1::text[])', [
@@ -226,9 +236,10 @@ describe.skipIf(!TEST_DATABASE_URL)(
     });
 
     afterAll(async () => {
-      // The pool is process-local (vitest isolates test files); close it so
-      // a completed run never hangs on idle connections.
-      await pool.end();
+      // The pools are process-local (vitest isolates test files); close them
+      // so a completed run never hangs on idle connections. Erasure approval
+      // uses the retention pool, which this file now exercises.
+      await Promise.all([pool.end(), retentionPool.end()]);
     });
 
     // ------------------------------------------------------------------
@@ -968,7 +979,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
         }
       });
 
-      it.each(['tree-content','export','asset'] as const)('denies a real %s tombstone before staging or document/media writes',async (resourceKind) => {
+      it.each(['tree-content','export','asset','comment'] as const)('denies a real %s tombstone before staging or document/media writes',async (resourceKind) => {
         const fixture = await makeFixture();
         const sourceDocumentId = randomUUID();
         const archiveSha256 = {value: ''};
@@ -984,7 +995,9 @@ describe.skipIf(!TEST_DATABASE_URL)(
             ? sourceDocumentId
             : resourceKind === 'export'
               ? `export-${archiveSha256.value}`
-              : `${sourceDocumentId}/${BUILD_ASSET_ID}`;
+              : resourceKind === 'comment'
+                ? `${sourceDocumentId}/c-1`
+                : `${sourceDocumentId}/${BUILD_ASSET_ID}`;
           const locatorHash = privacyHmac(`locator\0${resourceKind}\0${locator}`);
           await pool.query(`INSERT INTO tree_tombstones(resource_kind,locator_hash,document_id,reason_code,
               requested_by,approved_by,requested_at,receipt_hash)
@@ -999,6 +1012,186 @@ describe.skipIf(!TEST_DATABASE_URL)(
         } finally {
           const locatorHash = locator === '' ? '' : privacyHmac(`locator\0${resourceKind}\0${locator}`);
           if (locatorHash !== '') await pool.query('DELETE FROM tree_tombstones WHERE resource_kind=$1 AND locator_hash=$2',[resourceKind,locatorHash]);
+          await cleanup(fixture);
+        }
+      });
+
+      it('refuses a backup containing a comment thread erased through the privacy workflow and writes nothing', async () => {
+        const fixture = await makeFixture();
+        const suffix = randomUUID().replaceAll('-', '');
+        const treeId = randomUUID();
+        const contentId = randomUUID();
+        const threadId = 'c-1';
+        const replyId = 'r-1';
+        const threadBody = `erased-thread-${suffix}`;
+        const replyBody = `erased-reply-${suffix}`;
+        const documents = [treeId, contentId];
+        let erasureId: string | undefined;
+        try {
+          await createDocumentRecord(
+            treeId,
+            fixture.bucket,
+            `trees/${suffix}`,
+            'Privacy tree',
+            stateFor(treeId),
+          );
+          await createDocumentRecord(
+            contentId,
+            fixture.bucket,
+            `content/${suffix}`,
+            'Privacy content',
+            stateFor(contentId),
+          );
+          fixture.documentIds.push(treeId, contentId);
+          await pool.query('INSERT INTO document_trees(document_id) VALUES($1)', [treeId]);
+          await pool.query(
+            'INSERT INTO document_tree_content(content_document_id,tree_document_id) VALUES($1,$2)',
+            [contentId, treeId],
+          );
+          await pool.query(
+            `INSERT INTO comment_threads(id,document_id,quote,body,author_id,author_name)
+             VALUES($1,$2,'quote',$3,'author','Author')`,
+            [threadId, contentId, threadBody],
+          );
+          await pool.query(
+            `INSERT INTO comment_replies(id,thread_id,body,author_id,author_name)
+             VALUES($1,$2,$3,'author','Author')`,
+            [replyId, threadId, replyBody],
+          );
+
+          const claims = {
+            actor: {id: `fdpg-owner-${suffix}`, name: 'Owner'},
+            bucket: fixture.bucket,
+            prefix: '',
+            role: 'owner' as const,
+            treeGrants: [
+              {treeId, bucket: fixture.bucket, prefix: '', role: 'owner' as const},
+            ],
+          };
+          const requested = await requestErasure({
+            resourceKind: 'comment',
+            resourceLocator: `${contentId}/${threadId}`,
+            idempotencyKey: `fdpg-erasure-${suffix}`,
+            reasonCode: 'owner-request',
+            claims,
+          });
+          erasureId = requested.erasureId;
+          await approveErasure({
+            erasureId,
+            administrator: {id: `fdpg-privacy-${suffix}`, name: 'Privacy'},
+            expectedRequestHash: await loadErasureRequestHash(erasureId),
+          });
+          // The thread and its replies are really gone before the backup is
+          // imported, so a successful import would prove resurrection.
+          expect(
+            (
+              await pool.query('SELECT 1 FROM comment_threads WHERE body=$1', [
+                threadBody,
+              ])
+            ).rowCount,
+          ).toBe(0);
+          expect(
+            (
+              await pool.query('SELECT 1 FROM comment_replies WHERE body=$1', [
+                replyBody,
+              ])
+            ).rowCount,
+          ).toBe(0);
+
+          const base = makeThread();
+          const reply = base.replies[0]!;
+          const input = makeBuildInput({
+            profile: 'archive',
+            assets: 1,
+            document: makeBuildDocument({assetId: BUILD_ASSET_ID}),
+            comments: {
+              threads: [
+                {
+                  ...base,
+                  id: threadId,
+                  body: threadBody,
+                  replies: [{...reply, id: replyId, body: replyBody}],
+                },
+              ],
+            },
+          });
+          input.source = {...input.source, documentId: contentId};
+          const {bytes} = await buildFlowdoc(input);
+
+          await expect(
+            importFlowdoc(
+              bytes,
+              {
+                bucket: fixture.bucket,
+                key: `imports/erased-comment-${suffix}`,
+                mode: 'new',
+                includeHistory: false,
+                limits: LIMITS,
+                requestId: uniqueId('fdpg-req'),
+              },
+              fixture.actor,
+            ),
+          ).rejects.toMatchObject({
+            status: 409,
+            code: 'BackupReturnTombstonedResource',
+          });
+
+          // No staging row, hidden/final document, media row, thread, or reply
+          // was written: admission ran before every import side effect.
+          expect(
+            (
+              await pool.query('SELECT 1 FROM flowdoc_imports WHERE actor_id=$1', [
+                fixture.actor.id,
+              ])
+            ).rows,
+          ).toEqual([]);
+          expect(
+            (
+              await pool.query('SELECT id FROM documents WHERE bucket=$1 ORDER BY id', [
+                fixture.bucket,
+              ])
+            ).rows.map((row: {id: string}) => row.id),
+          ).toEqual([...documents].sort());
+          expect(
+            (
+              await pool.query('SELECT 1 FROM comment_threads WHERE body=$1', [
+                threadBody,
+              ])
+            ).rowCount,
+          ).toBe(0);
+          expect(
+            (
+              await pool.query('SELECT 1 FROM comment_replies WHERE body=$1', [
+                replyBody,
+              ])
+            ).rowCount,
+          ).toBe(0);
+          expect(
+            (
+              await pool.query(
+                `SELECT 1 FROM document_assets a JOIN documents d ON d.id=a.document_id
+                  WHERE d.bucket=$1`,
+                [fixture.bucket],
+              )
+            ).rowCount,
+          ).toBe(0);
+        } finally {
+          if (erasureId !== undefined) {
+            await pool.query(
+              'DELETE FROM tree_tombstones WHERE locator_hash=(SELECT locator_hash FROM tree_erasure_requests WHERE id=$1)',
+              [erasureId],
+            );
+            await pool.query('DELETE FROM tree_erasure_requests WHERE id=$1', [
+              erasureId,
+            ]);
+          }
+          await pool
+            .query(
+              'DELETE FROM tree_artifact_copies WHERE target_document_id=ANY($1::text[]) OR tree_document_id=ANY($1::text[])',
+              [documents],
+            )
+            .catch(() => undefined);
+          await deleteTreeFixtures(documents).catch(() => undefined);
           await cleanup(fixture);
         }
       });
