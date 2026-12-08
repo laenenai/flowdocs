@@ -65,7 +65,7 @@ func Load() (Config, error) {
 	cfg.DemoBucket = optional("FLOWDOC_DEMO_BUCKET", "default")
 	cfg.OIDCClientSecret = optional("OIDC_CLIENT_SECRET", "")
 	cfg.SigningKeyFile = optional("BFF_SIGNING_KEY_FILE", "")
-	cfg.WebDir = optional("BFF_WEB_DIR", "")
+	cfg.WebDir = optional("FLOWDOC_WEB_DIR", "")
 
 	// Required strings: the app cannot form OIDC requests, sign tokens,
 	// proxy the API, or point clients at the collab server without them.

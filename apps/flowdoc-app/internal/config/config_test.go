@@ -33,7 +33,7 @@ var allKeys = []string{
 	"BFF_SECURE_COOKIES",
 	"FLOWDOC_DEMO_BUCKET",
 	"FLOWDOC_DEMO_ROLE",
-	"BFF_WEB_DIR",
+	"FLOWDOC_WEB_DIR",
 }
 
 // minimalEnv is the smallest environment Load accepts: every required
@@ -146,5 +146,23 @@ func TestLoadRejectsInvalidDuration(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "FLOWDOC_TOKEN_TTL") {
 		t.Errorf("Load() error = %q, want it to name FLOWDOC_TOKEN_TTL", err)
+	}
+}
+
+func TestLoadReadsWebDir(t *testing.T) {
+	env := maps.Clone(minimalEnv)
+	env["FLOWDOC_WEB_DIR"] = "/srv/flowdoc-web"
+	// The SPA directory is configured with FLOWDOC_WEB_DIR; a BFF_WEB_DIR
+	// value (the key this test once caught Load reading by mistake) must
+	// have no effect.
+	env["BFF_WEB_DIR"] = "/srv/ignored-bff-web"
+	setEnv(t, env)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v, want nil", err)
+	}
+	if cfg.WebDir != "/srv/flowdoc-web" {
+		t.Errorf("WebDir = %q, want %q", cfg.WebDir, "/srv/flowdoc-web")
 	}
 }
