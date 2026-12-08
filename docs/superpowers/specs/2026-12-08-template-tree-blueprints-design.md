@@ -3,307 +3,518 @@
 **Status:** draft for review
 **Date:** 2026-12-08
 **Related:** [`2026-12-07-document-tree-architecture-design.md`](2026-12-07-document-tree-architecture-design.md), [`2026-12-08-tree-history-time-travel-design.md`](2026-12-08-tree-history-time-travel-design.md), [`2026-12-04-host-anchors-images-annotations-design.md`](2026-12-04-host-anchors-images-annotations-design.md)
-**Decision in one line:** schema-3 templates with `kind: "tree"` compile recursive,
-template-local section definitions into the existing flat, versioned node model;
-a node points either to a FlowDoc content document or to an opaque host-section
-descriptor, and FlowDoc section access never grants access to host data.
+**Decision in one line:** a versioned built-in default schema-3 tree template,
+optionally extended by custom templates, supplies every structural and ACL
+default; each tree pins a fully resolved template whose version is the sole
+authority, while content survives removal and restore never replays policy or
+ACLs.
 
 ## Intent
 
-A template should be able to describe a complete work artifact: its narrative
-sections, its required and optional structure, and host-owned surfaces such as
-tasks, inbox, insights, and events. Instantiating the template must produce an
-ordinary FlowDoc tree with stable node IDs, ordinary document sections where
-requested, exact structure history, and server-enforced visibility.
+A template should describe a complete work artifact: its initial hierarchy,
+repeatable section types, required and optional structure, who may read or edit
+each section, what an owner may add/rename/move/remove, and host-owned surfaces
+such as tasks and events. Instantiating the template produces an ordinary
+FlowDoc tree with stable node IDs and exact structure history. It does not
+produce a second, hand-maintained policy or ACL system alongside the template.
 
-The tree is the composition boundary. FlowDoc owns the hierarchy, node labels,
-content-document pointers, section ACLs, template provenance, history, and
-restore. A host owns its component's renderer, records, and record-level
-authorization. The two permission systems meet at a visible section, but neither
-can silently expand the other.
+The tree is the composition boundary. FlowDoc owns hierarchy, labels,
+content-document pointers, template provenance, derived section access,
+structural policy, history, and restore. A host owns its renderer, records, and
+record-level authorization. A FlowDoc section grant never grants host data.
 
 This supersedes the earlier schema-3 sketch in the tree architecture document
 that put recursively nested `sections` and blocks in the same manifest. A tree
-blueprint is a distinct template kind; existing schema-1 and schema-2 document
-templates retain their current meaning.
+blueprint is a distinct template kind; schema-1 and schema-2 document templates
+retain their current meaning.
 
 ## Current state and constraints
 
-- `TemplateManifest` currently supports schemas 1 and 2. Published registry rows
-  are immutable by `(template_id, version)`, carry a manifest hash, and documents
-  pin their creating template ID and version.
-- A tree is a content-free container with one real root. Every current
-  `document_nodes` row has `parentId`, integer `position`, `kind: "section"`, a
-  label, a `contentDocumentId`, and a materialized node ACL.
+- `TemplateManifest` is currently a schema-1/2 superset type with required
+  `blocks` and `checks`. Published registry rows are immutable by
+  `(template_id, version)`, carry a manifest hash, and documents pin their
+  creating template ID and version.
+- A tree has one real root. Every current `document_nodes` row has `parentId`,
+  integer `position`, `kind: "section"`, a label, a non-null
+  `contentDocumentId`, and a materialized node ACL.
 - The filtered tree projection is the security boundary. Parent access bounds
   child access, hidden subtrees are omitted, and visible positions are
-  reindexed. The owner bypass exists so the owner can administer every node.
+  reindexed. The owner bypass lets the owner administer every node.
 - Tree moves use `If-Match: "tree-N"`. Every mutation appends one durable event
   and one immutable full-tree snapshot in the same transaction.
-- History, version detail, and restore are owner-only. Restore preserves current
-  ACLs on surviving nodes, gives re-added nodes a non-owner-empty ACL, and never
-  restores section content.
-- The web tree page assumes every visible node has a content document and mounts
-  a collaborative editor. Host sections therefore need an explicit content
+- Phase 1a history and restore are owner-only. Restore never restores section
+  content or historical ACLs. This design migrates every legacy tree to the
+  built-in default template and derives all restored-node ACLs from the
+  **current** pin; the legacy non-owner-empty re-add rule is not carried forward.
+- The web tree page assumes every visible node has a content document and
+  mounts a collaborative editor. Host sections need an explicit content
   discriminator, not a fake content document.
-- Existing host anchors already establish the relevant integration boundary:
-  opaque configuration is untrusted, the host renderer uses the host's own
-  session, the editor does not fetch host records, and failures use an error
-  boundary and a label-only fallback. Host sections reuse that posture, but are
-  tree nodes rather than Yjs content nodes.
+- Existing host anchors establish the integration boundary: opaque config is
+  untrusted, the host renderer uses its own session, the editor does not fetch
+  host records, and failures use an error boundary and label-only fallback.
 
 ## Goals
 
-- Define a whole tree, including nesting, order, optional placements, document
-  sections, and host sections, in one immutable published template version.
-- Compile that definition into ordinary flat tree nodes at instantiation.
-- Keep template identity, placement provenance, content descriptors, and ACLs
-  exact in history.
-- Make all later template adoption and structural changes explicit, audited
-  tree mutations.
-- Preserve section confidentiality in tree reads, content routes, events,
-  history, exports, and errors.
-- Give hosts a small registration and rendering contract that cannot turn a
-  FlowDoc section grant into host data access.
-- Keep existing trees, existing document templates, and Phase 1a history and
-  restore behavior readable and valid.
+- Ship a working, versioned built-in default tree template and let deployments
+  configure which fully resolved default template new trees receive.
+- Define initial structure, repeatable section types, authoring policy, and ACL
+  role mappings in one immutable published tree-template version, using explicit
+  versioned inheritance for custom overrides.
+- Compile initial placements into ordinary flat nodes with stable IDs, then
+  permit only template-authorized structural mutations.
+- Derive every templated node's effective policy and capabilities from the
+  current pin; return action hints with the filtered tree and enforce them again
+  on every mutation and content admission.
+- Make add, rename, reorder, reparent, removal, required/optional presence,
+  allowed child types, and child-count limits template-controlled.
+- Retain section content documents on removal so history can reattach them.
+- Keep structure, policy, and ACL history exact for audit without making
+  historical policy or ACLs live again during restore.
+- Give hosts a narrow rendering contract that cannot turn a FlowDoc grant into
+  host data access.
+- Migrate every existing tree to the built-in default with stable node/content
+  IDs and new audit history; old snapshots remain readable, but legacy trees
+  need no ongoing backwards-compatible policy or ACL path.
 
 ## Non-goals
 
-- **Host data storage.** FlowDoc does not persist tasks, messages, insights,
-  events, host completion state, or snapshots of host query results.
-- **Host UI rendering.** FlowDoc supplies the section frame and registry seam;
-  the host supplies the component and its data loading.
-- **A general section marketplace.** Host types and document section types are
-  deployment- or template-defined allowlists, not third-party packages
-  discovered or installed from a manifest.
-- A versioned shared section-type library in this phase. Template-local types
-  are sufficient now; a later promotion path is noted below.
-- Real-time transport for host records over FlowDoc's tree SSE stream.
-- Tree-wide acceptance, host completion aggregation, or a cross-system atomic
-  transaction.
-- Recursive tree-in-tree document instantiation. A document content descriptor
-  may reference only a schema-1 or schema-2 document template.
+- Host data storage or rendering by FlowDoc.
+- A third-party section marketplace or executable manifest renderer.
+- A versioned shared section-type library in this phase.
+- Host-record events over FlowDoc tree SSE.
+- Tree-wide acceptance, host completion aggregation, or cross-system atomic
+  transactions.
+- Recursive tree-in-tree instantiation. A document content descriptor may
+  reference only a schema-1 or schema-2 document template.
+- Per-node ACL editing in v1. Standalone custom tree templates without a base
+  are also deferred; custom templates explicitly extend a versioned base.
+- Content-document GC before history retention rules exist.
 - Replacing per-document content history with tree history.
 
 ## Anti-goals
 
-- Re-rendering a live tree from the newest published template on every read.
-- Treating `kind: "tree"` as a schema-2 document with a different block layout.
-- Creating a fake Yjs document for a host section merely to satisfy the current
-  editor loop.
-- Putting host API responses, access tokens, signed URLs, or secrets in
-  `hostConfig`, tree events, or snapshots.
-- Returning a restricted placeholder for a node hidden by the section ACL.
-- Assuming that FlowDoc `owner`, section `edit`, or host-supplied client hints
-  prove host record ownership or write access.
-- Replaying historical ACLs or changing host permissions during restore.
+- Re-rendering live structure from the newest template on every read.
+- Treating `kind: "tree"` as a schema-2 block document.
+- Creating fake Yjs documents for host sections.
+- Treating manifest `edit` as document-policy `write` inside a tree node ACL.
+- Mutating a templated node's ACL independently of its pinned template.
+- Hardcoded legacy/ACL/policy fallbacks outside template composition, including
+  silently substituting the default when an existing pin is unavailable.
+- Returning restricted placeholders for hidden nodes.
+- Putting host credentials, API responses, or signed URLs in `hostConfig`,
+  events, or snapshots.
+- Replaying historical ACLs, authoring policy, or template pins during restore.
+- Deleting a content document as a side effect of removing its tree node.
 
 ## Approaches considered
 
 ### A. Extend document templates with recursive sections
 
-Reuse schema 2, allow sections to contain sections, and give special block types
-to tasks, inbox, insights, and events.
+Reuse schema 2, allow sections to contain sections, and represent host surfaces
+as special blocks.
 
 - **Pros:** one manifest family and one instantiation pipeline.
-- **Cons:** conflates blocks inside one Yjs document with ACL-bound tree nodes;
-  weakens the separation between document workflow and tree control; makes host
-  components look like content blocks; complicates schema-2 compatibility.
-- **Verdict:** rejected. A distinct `schema: 3, kind: "tree"` keeps document and
-  tree lifecycle rules explicit.
+- **Cons:** conflates Yjs blocks with ACL-bound tree nodes and weakens the
+  document/tree lifecycle boundary.
+- **Verdict:** rejected. A distinct `schema: 3, kind: "tree"` keeps both models
+  explicit.
 
-### B. Keep a live template projection
+### B. Keep a fully live template projection
 
-Store only the template reference and derive the current node hierarchy on every
-read.
+Store only a template reference and derive hierarchy and ACLs from the newest
+version on every read.
 
-- **Pros:** template updates immediately reach every instance; little instance
-  metadata.
-- **Cons:** publishing a template silently mutates every tree; stable node
-  identity and exact history become difficult; structure edits cannot be
-  reconciled safely; restore would re-render rather than reproduce a version.
-- **Verdict:** rejected. Compile once, then mutate explicitly.
+- **Pros:** little instance metadata and automatic propagation.
+- **Cons:** publication silently changes every instance; stable identity,
+  intentional upgrades, and exact structure history become unsafe.
+- **Verdict:** rejected. Only policy resolution is live against the **pinned**
+  version; structure is compiled once and changed explicitly.
 
-### C. Compile a pinned blueprint into flat nodes (chosen)
+### C. Materialize policy and ACLs on nodes, then edit them independently
 
-Validate and publish a tree manifest, allocate stable node and content-document
-IDs at instantiation, materialize ACLs and content descriptors, and record the
-result as tree version 1. Later changes are tree commands.
+Copy all policy and grants at instantiation and expose per-node policy/ACL
+writes.
 
-- **Pros:** preserves the current tree, filtering, event, snapshot, and restore
-  model; IDs remain stable; history is exact; runtime reads do not depend on
-  template re-evaluation.
-- **Cons:** instances can drift from newer templates and need an explicit
-  upgrade operation; compilation is a larger creation transaction.
-- **Verdict:** chosen. Predictable history and authorization outweigh automatic
-  propagation.
+- **Pros:** reads need no manifest and arbitrary exceptions are easy.
+- **Cons:** creates competing authorities, stale template rules, silent access
+  divergence, and difficult upgrade/restore semantics.
+- **Verdict:** rejected for template-pinned trees. Snapshot copies are audit
+  evidence, not authority. The cost of loading a small pinned manifest on reads
+  is preferable to two writable sources of truth.
+
+### D. Compile structure; derive policy and ACLs from the current pin (chosen)
+
+Allocate stable node/content-document IDs at instantiation. Persist structure,
+content bonds, and provenance. Resolve global role defaults, section-type
+rules, and placement overrides on every read or mutation. Template upgrades
+are explicit preview/apply transactions.
+
+- **Pros:** one policy authority, deterministic pinning, stable identity, exact
+  history, and no manual ACL drift.
+- **Cons:** reads need the pinned manifest; policy changes require careful
+  preview and connection revocation.
+- **Verdict:** chosen. Small tree/manifest budgets make the lookup and
+  resolution cost acceptable.
 
 ## Domain model
 
-### 1. Tree manifest identity and shape
+### 1. Manifest identity and a real discriminated union
 
-Schemas 1 and 2 remain document manifests and do not gain a `kind` field.
-Schema 3 requires `kind: "tree"`; schema 3 without that kind, or `kind: "tree"`
-on schema 1 or 2, is invalid. The registry's existing immutable version,
-SemVer, scope, status, and manifest-hash rules apply unchanged.
+Schemas 1 and 2 remain document manifests and do not gain `kind`. Schema 3
+requires `kind: "tree"`; schema 3 without it, or `kind: "tree"` on schema 1/2,
+is invalid. Registry identity, SemVer, scope, immutable versions, and manifest
+hashes are unchanged.
 
-A conceptual manifest is:
+The TypeScript domain must reflect that distinction rather than making blocks
+optional:
+
+```ts
+type DocumentTemplateManifest =
+  | Schema1DocumentTemplateManifest
+  | Schema2DocumentTemplateManifest;
+
+type TreeTemplateManifest = {
+  schema: 3;
+  kind: "tree";
+  id: string;
+  version: string;
+  defaultLocale: string;
+  label: LocalizedText;
+  instructions?: LocalizedText;
+  /** Present on an authored custom template; exact version, never "latest". */
+  extends?: {id: string; version: string};
+  /** Set by composition and bound into the resolved pin/hash. */
+  base?: {id: string; version: string; manifestHash: string};
+  acl: Record<string, TreeTemplateRole>;
+  /** Fully resolved template-level policy baseline after composition. */
+  authoring: TreeAuthoringPolicy;
+  sectionTypes: Record<string, TreeSectionType>;
+  /** Required on the built-in; inherited as provenance, never a live fallback. */
+  legacyMigration?: {rootPlacement: string; sectionType: string};
+  tree: {root: TreePlacement};
+};
+
+type TemplateManifest = DocumentTemplateManifest | TreeTemplateManifest;
+```
+
+`schema` is the primary discriminator; `kind` is required and checked for
+schema 3. `parseTemplateManifest` branches before reading any document-only or
+tree-only field and preserves schema-1/2 normalization byte-for-byte.
+
+This is a deliberate consumer refactor, not only a parser addition:
+
+- registry `summarize()` branches: document manifests retain block counts;
+  tree manifests report required/optional **placement** counts plus
+  `kind: "tree"`;
+- the document-create route branches and sends only document manifests to
+  `buildTemplateState`; schema 3 goes to tree compilation;
+- `buildTemplateState`, requirements, checks, reviews, locks, document restore,
+  and document policy APIs accept `DocumentTemplateManifest`, preventing a tree
+  manifest from entering block/workflow code;
+- tree policy/ACL resolution accepts `TreeTemplateManifest`;
+- manifest hashing accepts the union without changing canonical JSON rules.
+
+### 2. Built-in default template and no hidden fallbacks
+
+**Design principle: all defaults live in the template layer.** Runtime code
+reads a fully resolved pinned manifest. It does not contain a second default
+ACL, a legacy policy, an implicit owner grant, or a special fallback section
+type. Creation-time selection of the configured default and the one-time legacy
+migration are explicit ways of choosing a template, not read-time fallbacks.
+An unavailable or invalid pin never causes substitution of the default.
+
+The deployment registry ships an immutable deployment-scoped template
+`flowdoc/default-tree@1.0.0`. Its complete conceptual baseline is:
+
+```yaml
+schema: 3
+kind: tree
+id: flowdoc/default-tree
+version: "1.0.0"
+defaultLocale: en
+label: {en: Default tree}
+acl:
+  owner:
+    label: {en: Owner}
+    capabilities: [read, comment, edit, review, manage_tree]
+  editor:
+    label: {en: Editor}
+    capabilities: [read, comment, edit]
+  viewer:
+    label: {en: Viewer}
+    capabilities: [read]
+  commenter:
+    label: {en: Commenter}
+    capabilities: [read, comment]
+  reviewer:
+    label: {en: Reviewer}
+    capabilities: [read, comment, review]
+authoring:
+  presence: optional
+  removal: subtree
+  addChildren: any
+  minChildren: 0
+  maxChildren: null
+  renamable: true
+  movable: {reorder: true, reparent: true}
+sectionTypes:
+  document:
+    label: {en: Section}
+    content: {kind: document}
+    acl: {}
+legacyMigration:
+  rootPlacement: root
+  sectionType: document
+tree:
+  root:
+    key: root
+    type: document
+    label: {en: Tree}
+    authoring:
+      presence: required
+      removal: forbid
+      addChildren: any
+      minChildren: 0
+      maxChildren: null
+      renamable: true
+      movable: {reorder: false, reparent: false}
+    children: []
+```
+
+This works out of the box: an owner can add ordinary document sections anywhere,
+rename/reorder/reparent them, and remove them with retained-content `subtree`
+semantics; the root is required and immovable; all listed role mappings are in
+the manifest. `legacyMigration` explicitly identifies the root placement and
+section type used by the one-time backfill; it is not a live legacy policy.
+There is no separate baseline in server code.
+
+A deployment may set `defaultTreeTemplate: {id, version}` to another immutable
+published tree-template version. The exact version is mandatory; configuration
+is **template identity**, not inline policy or a floating latest alias. When
+unset, new tree-creation flows select the built-in exact version. Existing
+ordinary non-tree documents created without a template are unchanged. A
+configured custom default inherits the built-in baseline as below.
+
+Custom tree templates use a required exact-version base reference in v1:
+
+```yaml
+extends: {id: flowdoc/default-tree, version: "1.0.0"}
+```
+
+The built-in is the one standalone base. Composition is one-level and acyclic
+in v1. At publish, the composer loads the exact base (including its hash),
+performs a deterministic merge, validates the complete result, and stores both
+base provenance and the fully resolved canonical manifest. The pin and manifest
+hash cover the resolved manifest and `{baseId, baseVersion, baseManifestHash}`;
+deprecating or later publishing a base changes nothing already pinned.
+
+Merge rules are manifest rules, not runtime branches:
+
+- top-level `authoring` merges per field;
+- global `acl` merges per role, with the supplied role definition/capability
+  list replacing that role and unspecified roles inherited;
+- `sectionTypes` merges per type; `authoring` merges per field, `acl` per role,
+  and `content` is replaced as one descriptor;
+- root fields merge by name, while a supplied `children` array replaces the
+  entire ordered array—there is no positional array merge;
+- an explicit empty capability list denies a role, and `addChildren: none`
+  disables additions. Base roles/types cannot be deleted in v1; disabling is
+  explicit. Standalone templates are the deferred alternative for fundamentally
+  different vocabularies.
+
+Every resolved type receives the resolved template-level authoring baseline and
+global ACL before its own overrides. Every optional static placement declares
+`initial`, and every resolved host type declares `hostTypes` (`[]` means no
+host types). `hostConfig` normalization to `{}` when omitted is part of publish
+composition and is stored explicitly. Thus runtime resolution never adds a
+missing field.
+
+### 3. Conceptual custom manifest
 
 ```yaml
 schema: 3
 kind: tree
 id: acme/project-brief
 version: "1.0.0"
+extends: {id: flowdoc/default-tree, version: "1.0.0"}
 defaultLocale: en
 label: {en: Project brief}
+
+# Role definitions replace/inherit the base global mapping per role.
+acl:
+  contributor:
+    label: {en: Contributor}
+    capabilities: [read, comment]
+
 sectionTypes:
   narrative:
     label: {en: Narrative}
-    contentKind: document
+    content: {kind: document}
+    authoring:
+      presence: optional
+      removal: subtree
+      addChildren: [narrative]
+      renamable: true
+      movable: {reorder: true, reparent: true}
+    acl:
+      contributor: [read, comment, edit]
   work:
     label: {en: Work}
-    contentKind: host
-    hostTypes: [tasks, inbox, insights, events]
-acl:
-  viewer:
-    label: {en: Reader}
-    sections:
-      brief: [read]
-      overview: [read]
-      tasks: [read]
-  contributor:
-    label: {en: Contributor}
-    sections:
-      brief: [read, comment, edit]
-      overview: [read, comment, edit]
-      tasks: [read, edit]
+    content:
+      kind: host
+      hostType: tasks
+      hostConfig: {view: project}
+      hostRoleExpectations: {read: [project-member], edit: [project-editor]}
+    hostTypes: [tasks]
+    authoring:
+      addChildren: none
+      renamable: false
+      movable: {reorder: false, reparent: false}
+    acl:
+      contributor: [read, edit]
+
 tree:
   root:
     key: brief
     type: narrative
     label: {en: Project brief}
-    presence: required
-    content: {kind: document}
+    authoring:
+      presence: required
+      removal: forbid
+      addChildren: [narrative, work]
+      renamable: true
+      movable: {reorder: false, reparent: false}
     children:
       - key: overview
         type: narrative
-        presence: required
         content:
           kind: document
           template: {id: acme/narrative, version: "2.1.0"}
+        authoring: {presence: required, initial: included}
       - key: tasks
         type: work
-        label: {en: Tasks}
-        presence: optional
-        initial: omitted
-        content:
-          kind: host
-          hostType: tasks
-          hostConfig: {view: project}
+        authoring:
+          presence: optional
+          initial: omitted
+          removal: promote
 ```
 
-`tree.root` is one placement, not a list. `children` is ordered; compilation
-uses array order as sibling position. Placement keys are unique across the
-whole manifest, not merely among siblings, so ACL entries, upgrade diffs, and
-provenance never need path-dependent identity.
+`tree.root` is one placement. `children` is ordered and compilation uses array
+order as contiguous sibling positions. Placement keys are unique across the
+whole manifest, so provenance, ACL overrides, and upgrade diffs never need
+path-dependent identity.
 
-### 2. Template-local section types
+### 4. Section types and content defaults
 
-`sectionTypes` is a record keyed by a slug. A section type supplies:
+A template-local section type supplies:
 
-- a default localized label and optional localized instructions;
-- `contentKind: "document" | "host"`, which must match every placement using
-  the type;
-- for host types, an optional `hostTypes` allowlist within that section type.
+- a default localized label and optional instructions;
+- a default `content` descriptor used by type-driven additions;
+- structural `authoring` overrides on the fully resolved template baseline;
+- optional per-role `acl` replacements;
+- for host-backed types, a `hostTypes` allowlist required by the resolved schema.
 
-A placement may override the label and instructions. It must still declare its
-own content descriptor. The section type classifies and constrains a placement;
-it is not a second place from which content can be inherited implicitly.
+A placement may override label, instructions, policy, ACL, and content within
+the same content kind. A static placement content override is necessary for a
+specific nested document template or host config; a type-driven addition uses
+the type's default descriptor and never accepts one from the request body.
 
-Types are local to this manifest version. The compiler copies the type key and
-resolved placement metadata onto the node; runtime behavior does not consult a
-global type registry for document sections.
+`hostTypes` is default-deny inside the manifest: the resolved host type must
+declare the list, `[]` permits no host type, and every host descriptor must name
+a member. Publish composition explicitly stores `hostConfig: {}` when an author
+omits it. A host type eligible for additions must therefore have a complete,
+valid default descriptor; clients cannot invent host types, configs, or nested
+content-template pins.
 
-### 3. Placements and structural policy
+Types are local to this manifest version. Nodes retain `sectionTypeKey` and,
+when based on a static placement, `placementKey`. There is no runtime global
+section-type registry.
 
-Each placement declares:
+### 5. Authoring policy fields and defaults
 
-| Field | Meaning |
-| --- | --- |
-| `key` | Stable, template-local identity used by provenance and upgrades. |
-| `type` | Key in this manifest's `sectionTypes`. |
-| `label` / `instructions` | Optional overrides; labels resolve at instantiation using the existing locale fallback. |
-| `presence` | `required` or `optional`; structural presence only, defined below. |
-| `initial` | Required on optional placements: `included` or `omitted`. Forbidden on required placements. |
-| `movable` | Optional boolean, default `false`; whether an owner may move the node after instantiation. |
-| `renamable` | Optional boolean, default `false`; whether an owner may rename the node after instantiation. |
-| `content` | The document or host content descriptor. |
-| `children` | Ordered child placements; omitted means no children. |
+An authored custom template receives the base template's top-level `authoring`
+baseline, then applies section-type overrides, then placement replacements on
+individual fields. Publish composition writes the fully resolved baseline and
+type/placement rules. The server does not supply defaults at read or mutation
+time. The built-in baseline values below satisfy the required default behavior;
+restrictive custom values must be stated in the template.
 
-The root is required, is initially included, and cannot be movable, renamable,
-or detachable in v1. Making these defaults restrictive prevents a template from
-accidentally becoming an unstructured folder. Ordinary owner commands may move
-or rename only placements that opt in; a template upgrade is itself an explicit
-owner command and may change these constraints for subsequent edits.
+| Field | Values | Built-in default baseline | Meaning |
+| --- | --- | --- | --- |
+| `presence` | `required` / `optional` | `optional` | Required static placements exist exactly once; optional ones may be absent or removed. |
+| `initial` | `included` / `omitted` | explicit on each optional static placement; the built-in has none and its required root omits it | Initial selection only, not lifetime presence. Forbidden on required placements. |
+| `removal` | `subtree` / `promote` / `forbid` | `subtree` | Remove the selected node/subtree, promote its direct children, or never remove it. |
+| `addChildren` | `any` / ordered section-type IDs / `none` | `any` | Which optional section types may be added or reparented directly beneath this node. |
+| `minChildren` | non-negative integer | `0` | Minimum direct-child count after every ordinary mutation, apply, or restore. |
+| `maxChildren` | positive integer or `null` | `null` | Template-specific direct-child ceiling; global tree budget still applies. |
+| `renamable` | boolean | `true` | Whether an owner may change the label, including at creation. |
+| `movable.reorder` | boolean | `true` | Whether an owner may change order within the current parent. |
+| `movable.reparent` | boolean | `true` | Whether an owner may insert the subtree under another parent. |
 
-A required placement cannot descend from an optional placement. Otherwise
-omitting or detaching the optional ancestor would also remove something the
-manifest calls required. Publish validation rejects that ambiguity rather than
-inventing “required only while its parent exists” semantics.
+`addChildren: any` means every section type in the pinned manifest that is
+eligible for new type-driven instances, not arbitrary client-defined content.
+A type whose effective default `presence` is `required` is not eligible for an
+unbounded type-driven addition; required identity belongs to a unique static
+placement. A static omitted placement can be added by `placementKey` even when
+its type is not generally addable, provided the parent admits its type.
 
-The blueprint is closed in v1: owners cannot add arbitrary nodes that have no
-placement in the pinned manifest. They can include an omitted optional placement
-or detach an optional subtree. A later freeform-tree feature can define a
-separate provenance state; it should not be smuggled into template provenance.
+Required nodes cannot be removed by ordinary commands. They **can** reorder or
+reparent when their effective `movable` flags allow it and all parent/count
+checks pass. Root is always required and is never removable, reorderable, or
+reparentable, regardless of manifest flags. Root may be renamable only by an
+explicit template opt-in.
 
-### 4. Content descriptors
+`removal: forbid` differs from required presence: an optional static placement
+may start omitted, but once present it cannot be removed. A `subtree` removal
+is rejected atomically if any descendant is required or has `removal: forbid`;
+otherwise descendants could bypass their own protection. `promote` removes only
+the selected node, so descendant removal policies are not invoked.
 
-A document placement declares:
+For `promote`, direct children move to the removed node's parent at its former
+position, retaining their order, IDs, content bonds, and descendants. The
+target parent must admit each promoted child, and resulting depth/count limits
+must pass. The children's own `movable` flags do not block promotion because
+the selected node's declared removal behavior authorizes that consequence.
 
-```json
-{
-  "kind": "document",
-  "template": {"id": "acme/narrative", "version": "2.1.0"}
-}
-```
+The publish validator requires `0 <= minChildren <= maxChildren` when a maximum
+is set and proves every allowed initial include selection satisfies the direct
+child bounds. Initial static children are legal at their declared blueprint
+parent even when `addChildren: none`; that field controls later additions and
+non-blueprint reparenting. A required static placement cannot descend from an
+optional static placement, avoiding an initially omittable required subtree.
 
-`template` is optional. Without it, instantiation creates an empty ordinary
-FlowDoc document. With it, the referenced template must be a visible published
-schema-1 or schema-2 document template; instantiation uses the existing document
-seeding and pins that template on the content document.
+### 6. Effective policy and provenance
 
-A host placement declares:
+The resolver inputs are the current tree pin, the node's `sectionTypeKey`, its
+optional `placementKey`, its parent/current siblings when computing actions,
+and the immutable root-security invariants. Precedence is:
 
-```json
-{
-  "kind": "host",
-  "hostType": "tasks",
-  "hostConfig": {"view": "project"}
-}
-```
+1. the fully composed manifest's top-level `authoring` baseline;
+2. `sectionTypes[type].authoring`;
+3. `tree` placement `authoring` when `placementKey` is present;
+4. immutable root protections and current graph checks for action availability.
 
-`hostType` names a trusted registered integration. `hostConfig` is bounded JSON
-whose schema is defined by that integration. It is opaque to FlowDoc after
-validation. It may contain non-secret routing inputs such as a view name or
-opaque reference; it must never contain credentials, signed URLs, host response
-payloads, or arbitrary fetch URLs.
+Root protections reject an invalid manifest at publish and reject unsafe runtime
+commands even if stored data is corrupted; they are invariants, not missing-
+field defaults.
 
-The content bond of a live node is stable. Its content kind and, for document
-nodes, `contentDocumentId` never change in place. Switching document to host,
-host to document, or one `hostType` to another requires a new placement/node in
-an explicit upgrade plan. Changing only host `hostConfig` is allowed in an
-explicit plan and does not migrate any host record. Changing the nested
-document-template reference does not reseed an existing content document; the
-upgrade uses a new placement/node for that change.
+Type-driven nodes have `placementKey: null`; static nodes retain their key when
+moved. Moving a static node does not make its original blueprint parent a
+structural requirement, but a non-blueprint destination must admit its section
+type through `addChildren`.
 
-### 5. Compiled node shape
+No effective policy blob on `document_nodes` is authoritative. Snapshots may
+record one for audit, and responses may return one as a hint, but mutations
+re-resolve under the row lock from the current pin. If a pin is missing, has
+the wrong hash/kind, or cannot resolve a node's type/placement, there is no
+fallback to a stored snapshot or the newest template.
+
+### 7. Compiled node shape and content bond
 
 The existing structural fields stay authoritative: `id`, `parentId`,
-`position`, `kind: "section"`, `label`, `contentDocumentId`, and `acl`. The
-compiled model adds provenance, policy, and the content descriptor.
-
-A document node conceptually contains:
+`position`, `kind: "section"`, and `label`. New persisted fields are the
+nullable content-document pointer, content descriptor, and provenance. Policy
+and ACLs are derived rather than independently editable node state.
 
 ```json
 {
@@ -318,425 +529,680 @@ A document node conceptually contains:
     "template": {"id": "acme/narrative", "version": "2.1.0"}
   },
   "placementKey": "overview",
-  "sectionTypeKey": "narrative",
-  "presence": "required",
-  "movable": false,
-  "renamable": false,
-  "acl": {"viewer": ["read"], "contributor": ["read", "comment", "edit"]}
+  "sectionTypeKey": "narrative"
 }
 ```
 
-A host node has the same tree identity and ACL shape, but:
+A host node has `contentDocumentId: null` and a host descriptor. At rest,
+`content_document_id` becomes nullable under the invariant
+`document content <=> non-null document ID` and `host content <=> null ID`.
+Document content IDs remain unique across tree nodes. Host nodes never receive
+fake document IDs.
 
-```json
-{
-  "contentDocumentId": null,
-  "content": {
-    "kind": "host",
-    "hostType": "tasks",
-    "hostConfig": {"view": "project"}
-  },
-  "placementKey": "tasks",
-  "sectionTypeKey": "work",
-  "presence": "optional"
-}
-```
+Compilation allocates random collision-checked IDs; placement keys are not
+addresses. The owner-facing creation response includes a placement-key-to-node
+ID map so the host can issue node-scoped grants. Non-owner responses expose
+provenance only for visible nodes.
 
-`kind: "section"` describes the structural role in both cases; `content.kind`
-selects the section body. This avoids overloading node kind with rendering and
-keeps tree traversal uniform. At rest, `contentDocumentId` is nullable only for
-host content. Document nodes retain the existing unique content-document
-ownership rule.
+The content bond is stable for a live node ID. Switching document/host kind,
+changing host type, or rebinding a document requires a new node in an explicit
+upgrade plan. A nested document-template reference describes creation only;
+renaming/moving a node never reseeds or rekeys its content document.
 
-Compilation allocates random, collision-checked IDs; it does not derive node or
-document IDs from placement keys. Placement keys are provenance, not addresses.
-The owner-facing creation result includes a placement-key-to-node-ID map so the
-host can issue node-scoped grants. Non-owner tree responses include provenance
-only when the node itself is visible.
-
-### 6. Document and host sections at rest and in the API
+### 8. Document and host sections
 
 | Concern | Document section | Host section |
 | --- | --- | --- |
 | Body source | Ordinary FlowDoc Yjs document | Host application |
 | `contentDocumentId` | Stable document ID | `null` |
-| Body transport | Existing Hocuspocus/REST content path | Host renderer's own authorized calls |
-| Content history | Existing `document_versions` | Host-owned; outside FlowDoc |
-| Tree snapshot stores | Pointer and nested template provenance | `hostType` and validated `hostConfig` |
-| Web body | `CollaborativeEditor` | Registered host component inside a section frame |
-| Delete/detach | Node detaches; content document survives | Node detaches; FlowDoc performs no host action |
-| Restore | Reattaches the same document ID | Restores descriptor only; never calls the host |
-
-Visible API nodes add effective section capabilities so the web client no
-longer infers editability solely from the container's base role. These are
-hints; the server remains authoritative. Hidden-node ACLs, provenance,
-`hostConfig`, and descriptors are omitted with the hidden node.
+| Body transport | Existing Hocuspocus/REST content path | Host renderer's authorized calls |
+| Content history | Existing `document_versions` | Host-owned |
+| Tree snapshot | Pointer and nested-template provenance | `hostType`, validated config, optional role expectations |
+| Web body | `CollaborativeEditor` | Registered component in a section frame |
+| Node removal | Document retained | No host action |
+| Restore | Existing document reattached | Descriptor reattached; no host call |
 
 ## Template lifecycle
 
-### 1. Authoring and publish validation
+### 1. Publish validation
 
-Tree templates use the existing YAML/JSON authoring path, portable-YAML rules,
-SemVer versions, bucket/deployment scopes, and service/ops publish path. The
-read-only template HTTP registry remains read-only.
+Tree templates use the existing YAML/JSON authoring path, portable YAML, SemVer,
+scopes, and service/ops publication. The registry remains read-only over HTTP.
+The built-in default is versioned and validated by this same path. Custom
+publish first resolves the exact `extends` base and records its hash; an absent,
+non-tree, cyclic, multi-level, or unpinned-latest base is invalid. Validation
+therefore runs on a complete composed manifest, not a set of runtime optional
+branches. In addition to exact schema/kind and unknown-field checks, publish
+validates:
 
-Publish validation adds:
+- a fully resolved top-level authoring baseline and an explicit full global
+  `owner` capability list, with no undeclared defaults;
+- one root, unique placement/type keys, valid type references, bounded labels
+  and config, maximum depth, a small node/type budget, and a `legacyMigration`
+  mapping (when present) that names that manifest's root placement and a valid
+  document section type;
+- content descriptors and nested schema-1/2 template references without cycles;
+- default-deny host type allowlists and current trusted host config validators;
+- policy fields, root invariants, optional `initial`, required/optional static
+  ancestry, add eligibility, and all feasible initial child-count selections;
+- ACL role references, capability implications, and parent reachability;
+- rejection of `manage_tree` for every non-owner role, rejection of any
+  `manage_tree` or `owner` entry at section-type/placement ACL level;
+- an `acl.owner` mapping exactly equal to
+  `[read, comment, edit, review, manage_tree]` in v1; omission or weakening is
+  invalid, while inheritance from the built-in supplies it to custom templates.
 
-- exact schema/kind compatibility and rejection of unknown fields;
-- one real root, unique placement and section-type keys, valid type references,
-  bounded labels/configuration, and the existing maximum tree depth;
-- a node/section-type budget compatible with small trees and bounded tokens;
-- content-descriptor validity and host type/config allowlist checks;
-- document-template references that cannot create a document-tree cycle;
-- required/optional ancestry and root policy;
-- ACL capability implication and parent reachability;
-- no template grant for owner-only `manage_tree`.
+An optional placement beneath an omitted ancestor is also omitted.
+Instantiation include/exclude lists are normalized before validation: naming a
+required or unknown key or the same key in both lists is an error; including an
+already `initial: included` optional or excluding an already omitted optional is
+an accepted idempotent selection, not a second node.
 
-An optional placement omitted by an ancestor's `initial: omitted` is also
-omitted initially. An explicit instantiation include-list cannot name it unless
-its ancestors are included.
+Publishing never invokes a host backend. Published versions are immutable.
+Deprecation excludes a version from new-instance selection but not from an
+existing pin. A dedicated pinned-tree loader resolves exact ID, version, scope,
+and manifest hash with status `published` **or** `deprecated`; public “latest
+published” lookup is never a pinned loader. Registry versions referenced by
+pins must be retained.
 
-Publish sees only deployment-trusted host validators; it never executes a
-renderer or calls a host backend. A template version, once published, is
-immutable. Publishing a newer version has no effect on existing trees.
-Deprecation removes a version from new-instance selection but must not make a
-version unavailable to an existing pin or restore. Pinned internal loads resolve
-the exact ID, version, and manifest hash rather than the public “latest
-published” query.
+### 2. Instantiation transaction
 
-### 2. Instantiation
+The existing bucket document-create route recognizes schema 3 and selects tree
+compilation. A create body with `kind: "tree"` also requests tree compilation;
+its `templateId`/`templateVersion` may be omitted. (An explicit schema-3 pin
+implies the same kind, and a schema-1/2 pin with `kind: "tree"` is a mismatch.)
+A default-constructed tree therefore needs no template fields. Omitting both
+`kind` and template still creates an ordinary non-tree document as today.
 
-The existing bucket document-create route recognizes the template kind and
-selects tree compilation instead of `buildTemplateState` for the container.
-The request may name which initially included optional placements to keep; any
-required placement or required ancestor cannot be omitted. `initial: included`
-is the default selection, and `initial: omitted` requires an explicit include.
+A tree-creation request without an explicit template resolves the configured
+`defaultTreeTemplate` (or the built-in exact identity when unset) before this
+transaction. That selection is recorded as the pin; it is not a runtime
+fallback. One database transaction:
 
-Conceptually, one server transaction:
+1. Resolve the selected published **fully composed** tree template, verify its
+   base identity/hash when present, resolve all nested document templates in
+   bucket scope, and validate the normalized include selection.
+2. Revalidate host descriptors against the current trusted registry. Unknown
+   types or newly invalid configs reject before any write.
+3. Create the tree container and one content document per included document
+   placement, with tree-owner ownership and nested-template seeding.
+4. Write root-first nodes with resolved labels, contiguous positions, stable
+   IDs, content descriptors, and provenance.
+5. Pin `{templateId, templateVersion, manifestHash}` plus exact
+   `{baseId, baseVersion, baseManifestHash}` when inherited on the tree. Nested
+   document pins remain on their own document rows.
+6. Append `tree.instantiated` and the exact version-1 schema-2 snapshot with
+   `source: "instantiate"`.
+7. Commit before publishing a wake-up or returning IDs.
 
-1. Resolves the published tree template and every referenced document template
-   within the caller's bucket scope.
-2. Revalidates host types and configs against the current trusted registry.
-3. Creates the tree container and one content document for every included
-   document placement, seeding each from its optional nested document template.
-4. Writes flat root-first nodes with resolved labels, contiguous sibling
-   positions, stable IDs, descriptors, provenance, and materialized ACLs.
-5. Pins `{templateId, templateVersion, manifestHash}` on the tree itself. Child
-   document template pins remain on their own document records.
-6. Appends a `tree.instantiated` event and the exact version-1 snapshot.
-7. Commits before publishing the normal tree wake-up or returning any IDs.
+`instantiate` is a deliberate additive snapshot-source value, not a misuse of
+`mutation`; the DB constraint and TypeScript source union must include it.
+Document/content-history helpers must accept the transaction client. Failure
+rolls back the container, documents, nodes, document-history rows, event, and
+snapshot. No host rollback is needed because instantiation makes no host call.
 
-Failure leaves no partial container, content documents, host side effects, or
-history. There are no host calls to roll back because instantiation never calls
-the host. The creation response identifies a tree, its root/version, and the
-owner-only placement map; ordinary document-create responses are unchanged.
+Child document key/title policy is fixed:
 
-Tree-container template identity belongs with the tree control plane, not with
-the schema-1/2 block workflow fields. A tree container does not acquire the
-nested content document's blocks, requirements, or workflow.
+- every content document belongs to the tree owner's identity and the tree's
+  bucket;
+- keys use a server-only reserved namespace containing tree ID and node ID, for
+  example `.flowdoc-tree/<tree-id>/<node-id>`, so parallel sections cannot
+  collide and no title-based retry loop is needed;
+- the content document title is the resolved node label **at creation**; later
+  tree rename does not rewrite key or title, and the tree label is the displayed
+  authority;
+- internal section documents are excluded from ordinary bucket listings and
+  user key allocation. Renaming/moving a tree container does not silently rekey
+  them;
+- the content document's creation history records the actual caller as actor,
+  while ownership/`createdBy` is the tree owner. The tree event records the same
+  creator as its history actor.
 
-### 3. Materialized ACLs and pinning
+### 3. Ordinary structural mutations
 
-The manifest's ACL roles map placement keys to section capabilities. At
-instantiation, each included placement copies its resolved grants into its node
-ACL. Base role keys (`viewer`, `commenter`, `editor`, `reviewer`) and named role
-keys use the same materialized representation already accepted by the tree
-projection. `owner` and `manage_tree` are not authorable grants; the owner
-bypass supplies administration. The signed base role is not an implicit
-node-wide floor: omitting it from a placement grants that role nothing on the
-node, even though the same role may have broader meaning inside an ordinary
-schema-2 content document.
-
-Named assignments travel in verified host-signed `nodeRoles` claims keyed by
-stable node ID, using the existing `TreeClaims.nodeRoles` seam. They are never
-accepted from an instantiation or mutation request body. `templateRoles`
-continues to serve schema-2 content documents; it is not repurposed as a host
-data grant. Node-role claim count and size must be bounded just as template-role
-claims are; a server-side grant reference is a later scaling option, not a silent
-fallback in v1.
-
-The pinned manifest remains the source for future optional additions and upgrade
-previews. It is not evaluated to recalculate a live node's current ACL. ACL
-changes are separate owner mutations and append their own tree version.
-
-### 4. Ordinary mutations against a pinned blueprint
-
-| Operation | Required condition | Effect |
+| Operation | Authorization and policy | Effect |
 | --- | --- | --- |
-| Include optional placement | Owner; placement omitted; all ancestors present | Compile that subtree from the pin, create any content documents, materialize its current pinned ACL. |
-| Detach optional subtree | Owner; no required descendant | Remove nodes only; retain content documents and all host records. |
-| Move | Owner; node is `movable`; graph/depth/parent checks pass | Preserve node ID, descriptor, and content-document ID. |
-| Rename | Owner; node is `renamable` | Append the existing rename event/snapshot. |
-| Change section ACL | Owner; full replacement under current ACL route | Append ACL event/snapshot; never calls the host. |
-| Change host data | Not a FlowDoc tree operation | Host authorizes and persists it independently. |
+| Add omitted static placement | Owner with `manage_tree`; optional and absent; parent admits type; counts/depth pass | Compile that placement and initially included descendants; allocate new node/document IDs. |
+| Add type-driven section | Owner; parent `addChildren` permits optional type; counts/depth/budget pass | Create one node from type defaults and, for document content, one owner-owned content document. |
+| Rename | Owner; node `renamable` | Change only label and append `tree.node.renamed`. |
+| Reorder | Owner; node `movable.reorder`; valid same-parent index | Preserve IDs/content and append `tree.node.moved`. |
+| Reparent | Owner; node `movable.reparent`; target admits type; graph/source/target/count/depth checks pass | Move whole subtree and append `tree.node.moved`. |
+| Remove | Owner; non-root optional node; effective removal behavior and descendant protections pass | Apply `subtree` or `promote`; retain every content document; append `tree.node.deleted`. |
+| Change ACL/policy | No independent node operation | Change the template version through preview/apply. |
+| Change host data | Not a FlowDoc tree operation | Host authorizes and persists independently. |
 
-All commands use the current tree row lock, `If-Match`, shared version writer,
-and ordinary filtered SSE delivery. Required placements cannot be detached.
-Root identity is stable for the tree's lifetime.
+Re-adding a previously removed placement allocates a new node and new content;
+it does not silently select an orphaned document. Restoring the historical
+version that contains the old node is the way to reattach that old content.
 
-### 5. Template versions and explicit upgrades
+All writers lock the tree row, recheck `If-Match`, derive current policy under
+that lock, and use one version/event/snapshot helper. Sibling positions are
+zero-based and contiguous after every mutation. Add `position` is an insertion
+index in current siblings; move `position` is evaluated after excluding the
+moving node, matching the existing move semantics. Out-of-range high indexes
+clamp to the available end; negative, fractional, wrong-parent, self/descendant,
+and depth-violating requests are rejected. Manifest order controls initial
+compilation, not later additions.
 
-Upgrades use a two-step owner flow:
+A same-label rename or exact same-parent/same-index move is a no-op returning
+the current version without an event/snapshot. A no-op is never used to bypass
+policy: the requested operation must still be permitted.
 
-1. **Preview:** resolve a target published tree-template version and compile a
-   deterministic reconciliation plan against current placement provenance. The
-   plan lists added, detached, moved, renamed, retyped, host-config, and
-   constraint changes, plus conflicts and content-document consequences.
-2. **Apply:** submit the target identity and opaque plan hash with the current
-   `If-Match`. Recompute and compare the plan under the row lock, reject drift,
-   then apply the mutation and pin in one transaction.
+### 4. Explicit template upgrades
+
+Upgrades use owner-only preview/apply for the same template ID. A target may
+change its exact base version only when the preview includes the resulting fully
+composed diff. Changing template ID outside the one-time built-in legacy
+migration requires a later migration design.
+
+1. **Preview:** resolve a target published version and deterministically
+   reconcile current provenance. Return added/removed/moved/renamed/retyped
+   nodes, content consequences, policy changes, **global/type/placement ACL
+   diffs and effective per-node capability changes**, plus conflicts and a plan
+   hash.
+2. **Apply:** submit target identity and plan hash with current `If-Match`;
+   recompute under the row lock, reject drift, validate the final graph and all
+   node policy resolution, change the pin, and append history atomically.
 
 Rules:
 
-- Matching is by placement key within the same tree-template ID. Changing the
-  template ID requires a later explicit migration design and is rejected in v1.
-- Existing matching nodes retain node IDs and content-document IDs. Additions
-  allocate new IDs; removed optional/inactive placements detach, never erase
-  content or host records.
-- Content-kind and content-document rebinding conflicts are not auto-merged.
-- Surviving-node ACLs are preserved even if the target manifest changed its
-  grants. New nodes materialize target ACLs. ACL convergence is a separate,
-  visible owner action; template apply must not silently reopen or revoke access.
-- The new snapshot records the target template identity and the actual applied
-  nodes/ACLs. A `tree.template.applied` event records old and new identity but no
-  host payload or full manifest.
-- Non-owners receive `tree.changed` for an apply because the complete operation
-  may touch hidden structure. No template diff is exposed through their history
-  or events.
+- Matching is by placement key; type-driven nodes match by stable node ID and
+  section type. Existing nodes retain IDs/content bonds. New IDs/documents are
+  allocated only for additions. Removal retains content.
+- Required constraints are relative to the target pin. An explicit plan may
+  retire an old required placement only when the target removes or demotes that
+  exact placement and preview calls it out. Current `removal: forbid` still
+  blocks automatic removal; an intermediate version must make it removable.
+  Other removals use the current pin's declared `subtree`/`promote` behavior.
+- Surviving-node ACLs are **not preserved as exceptions**. At commit the target
+  mapping becomes authoritative for every surviving and new node. This can
+  reopen or revoke access only through the reviewed policy diff, never as an
+  invisible side effect of publishing.
+- Every existing and added node must resolve its placement/type in the target
+  manifest. Unknown-type “grandfathering” is rejected. The target graph must
+  satisfy required presence, content bonds, parent admission, counts, depth,
+  and budgets.
+- `tree.template.applied` records old/new identities and plan hash but no secret
+  config. The new snapshot records the target pin and newly derived effective
+  policy/ACLs for audit. Non-owners receive `tree.changed`.
+- After commit, close affected content-document collaboration connections and
+  refresh visible trees so revocations and read-only changes take effect on
+  re-admission. REST checks need no delayed propagation.
 
-**Rejected alternative:** recompile and replace every node from the target
-manifest. It is simpler but destroys stable IDs, local structure, and current
-ACL decisions. The trade-off of preview/apply is more reconciliation code, but
-it is the only option compatible with pinning and exact history.
+**Rejected alternative:** recompile and replace all nodes, or merge stored node
+ACLs with the target. The first destroys stable identity; the second recreates
+manual override drift. Preview/apply costs more reconciliation code but keeps a
+single explicit authority.
 
 ## ACL model
 
-### 1. Two independent authorities
+### 1. Template-only role mapping and precedence
 
-**Section ACL** answers: may this caller receive this node and use this section
-inside FlowDoc? It is enforced by FlowDoc using container scope, ancestor
-visibility, materialized node grants, and the caller's base/named roles.
+For a template-pinned tree, the current manifest is the sole role-to-capability
+authority. The canonical tree vocabulary is:
 
-**Host component ACL** answers: may this person read or mutate the underlying
-tasks, inbox entries, insights, or events? It is enforced by the host backend
-against the host's authenticated identity and resource policy on every call.
+```text
+read, comment, edit, review, manage_tree
+```
 
-The rule is absolute: **a section grant never grants host data access.** The
-converse is also intentionally independent: host data access does not make a
-hidden FlowDoc node visible, although that person may still use the host's own
-application outside FlowDoc.
+A tree manifest accepts `write` only as an alias for `edit` and normalizes it to
+`edit`; examples and stored tree ACL audit data use `edit`. Implications match
+the tree projection: `comment`, `edit`, and `review` imply `read`; `edit` also
+implies `comment`; `manage_tree` implies `read`. This is a separate tree ACL
+parser. It must **not** reuse schema-2 `parseCapabilities`, whose `edit ->
+write` normalization is correct only for document-template policy. Consequently
+`parseNodeAcl` never receives a normalized `write` tree grant and silently drop
+it. Schema-1/2 document parsing remains unchanged.
 
-### 2. Capability matrix
+Role definitions and global defaults live at manifest `acl.<role>`. Type and
+placement ACL objects replace the capability list **per named role**; they are
+not patches to global lists. Unmentioned roles inherit. An explicit empty list
+clears that role at the more specific level. Precedence is:
+
+1. the fully composed `acl.<role>.capabilities` global template default,
+   including the explicit built-in/inherited owner mapping;
+2. `sectionTypes[type].acl[role]`;
+3. static placement `acl[role]` when the node has a placement;
+4. parent-capability intersection during filtered projection.
+
+For example, a global contributor `[read, comment]`, narrative override
+`[read, comment, edit]`, and placement override `[]` respectively produce edit
+on ordinary narrative nodes and no contributor grant on that placement.
+Capabilities declared on a child cannot make it visible through a parent that
+did not grant the corresponding capability.
+
+`owner` is a reserved role key whose fully resolved global mapping must contain
+every tree capability, including `manage_tree`. The built-in declares that
+mapping and custom templates inherit or repeat it; publish rejects omission,
+weakening, or any `manage_tree` grant to another base/named role. The owner
+projection therefore evaluates the template mapping rather than adding an
+undocumented fallback grant. Structural policy may further restrict what the
+owner may do. `manage_tree` is tree-wide, and reserved `owner`/`manage_tree`
+entries are forbidden at section-type or placement level, so an override cannot
+weaken or delegate owner administration. Base roles have no implicit non-owner
+floor: only the manifest
+mapping grants them access.
+
+A templated node's persisted `document_nodes.acl`, if retained for storage
+compatibility, is neither read nor mutated as an authority. There is no
+`PUT /acl` or per-node visibility override in this design. Per-node template
+ACL overrides are **placement overrides declared in the manifest**, not ad hoc
+instance exceptions.
+
+### 2. `nodeRoles` signed claim contract
+
+Base role keys and named template role keys resolve through the existing
+`TreeClaims.nodeRoles` seam, but the JWT surface must be completed explicitly.
+The host-signed claim is:
+
+```json
+{
+  "nodeRoles": {
+    "node-overview": ["contributor"],
+    "node-tasks": ["project-reviewer"]
+  }
+}
+```
+
+`AccessClaims.nodeRoles?: Record<string, string[]>` receives only verified,
+strictly parsed values. The parser uses own-property iteration, rejects
+non-object/non-array/wrong-type values, control characters, invalid role slugs,
+and excessive sizes, and throws a dedicated claim error so verification fails
+closed rather than dropping grants. Limits are:
+
+- at most 64 node IDs per token;
+- at most 32 role keys per node;
+- node IDs 1–200 UTF-16 code units with no C0/C1/DEL controls;
+- role keys matching `^[a-z][a-z0-9-]{0,63}$`;
+- at most 16 KiB for the canonical `nodeRoles` claim value.
+
+`toTreeClaims` returns `{role: claims.role, nodeRoles: claims.nodeRoles}` for
+tree reads, events, and content intersection. Unknown node IDs and roles are
+inert after token verification; roles count only when the current template
+declares them and the resolved node mapping grants them. Request bodies never
+supply role assignments. The dev-token path uses the same strict parser and
+limits for local/browser proofs. Hosts learn initial IDs through the owner-only
+placement map and later IDs after authorized additions.
+
+### 3. Two independent authorities
+
+**FlowDoc section ACL** answers whether the caller may receive and use this
+node in FlowDoc. It uses container scope, ancestor visibility, current template
+role mappings, and verified base/`nodeRoles` assignments.
+
+**Host component ACL** answers whether the person may read or mutate underlying
+host records. The host enforces it on every call. Optional
+`hostRoleExpectations` in a host descriptor are integration metadata passed to
+the registered renderer; they are not credentials, evidence, or a FlowDoc
+grant. A template may say which host roles a view expects, but only the host's
+current backend policy grants them.
 
 | Operation | FlowDoc requirement | Host requirement |
 | --- | --- | --- |
-| See a node, label, and outline anchor | Container read plus section `read` through every ancestor | None; host is not consulted |
-| Read a document section | Section `read` plus content-document read | None |
-| Comment/edit/review document content | Corresponding section capability plus the content document's own policy; locks and self-approval still apply | None |
-| Mount a host section frame | Section `read` and a registered client renderer | None until the renderer requests data |
-| Read host data inside that frame | Section `read` | Host backend grants read on each requested record/view |
-| Mutate host data inside that frame | Section `edit` enables the affordance | Host backend independently grants the mutation |
-| Change tree structure, template pin, or section ACL | Tree owner / `manage_tree` policy; owner-only in v1 | None |
-| Read history or restore | Tree owner | None; restore never calls the host |
-| Use the host application directly | None imposed by FlowDoc | Host policy alone |
+| See outline node/label/anchor | Container scope plus section `read` through every ancestor | None |
+| Read document section | Base/document read plus effective section `read` | None |
+| Comment/edit/review content | Existing document policy plus corresponding section `comment`/`edit`/`review` | None |
+| Mount host frame | Section `read` and registered renderer | None until data is requested |
+| Read host data | Visible host section | Host grants each requested record/view |
+| Mutate host data | Section `edit` may enable UI | Host independently authorizes every write |
+| Change structure or template pin | Owner with `manage_tree`, then operation-specific policy | None |
+| History/restore | Tree owner | None; restore never calls host |
 
-For document sections, section access and content-document access are an
-intersection; knowing a child document ID is not a bypass. For host sections,
-section `edit` is only permission to present editing affordances in this tree.
-The host must also apply its own read-only state and must enforce writes on its
-backend. FlowDoc `comment` and `review` do not acquire special meanings for host
-records in v1.
+### 4. Tree-aware content REST enforcement
 
-### 3. Enforcement points
+Knowing a section content-document ID is not a bypass. A shared tree-aware
+content authorizer wraps the existing `requireDocumentAccess` scope/base check
+and all `requireBlockAccess`/comment/template access helpers; there must be no
+raw “document exists” content route around it.
 
-**Server**
+For a content document with a current owning node it:
 
-- `GET /tree` resolves node capabilities and performs current whole-subtree
-  filtering before any descriptor, config, pointer, or capability is returned.
-- Document content REST and Hocuspocus admission resolve the content document's
-  owning node and enforce both sides of the document intersection. Direct child
-  document URLs are not an alternate unguarded path.
-- Optional add/detach, move, rename, ACL, upgrade, history, and restore enforce
-  their owner rules on the server. UI-hidden buttons are not enforcement.
-- Tree snapshots/history remain owner-only and unfiltered. Current filtered
-  responses continue to reindex visible positions and compute visible-only
-  descendants.
-- FlowDoc makes no outbound host data request, so there is no server-side host
-  cache to poison and no host payload in logs, SSE, export, or MCP output.
+1. Authenticates claims and verifies the content document's current bucket/key
+   or `documentId` narrowing exactly as today.
+2. Loads the owning node, ancestors, tree pin, and tree location. All section
+   documents must remain in the tree's bucket. For a scope token, the tree
+   container must also be in token scope. For a token narrowed to the content
+   document, do **not** call `requireDocumentAccess` again on the container—the
+   deliberate document binding would fail; reuse its verified base role and
+   `nodeRoles` for the owning tree instead.
+3. Resolves section capabilities from the current template mapping with parent
+   bounds. It intersects them with the requested document capability using
+   `read -> read`, `comment -> comment`, `write -> edit`, `review -> review`,
+   and `owner -> manage_tree`.
+4. Runs existing schema-1/2 block/section/action policy afterward where that
+   route already does so. Both sides must allow.
 
-**Web**
+This guard covers direct document metadata/access/rename/delete, assets,
+Markdown import/export, block reads/writes/insert/delete, translations,
+comments/replies/resolution/deletion, content history/detail/restore, template
+requirements/review/workflow routes, and FlowDoc content export/import/staging.
+Tree-container control routes still use their own owner/read checks. A node
+removal, visibility loss, or template apply takes effect on the next REST call.
 
-- Render only nodes present in the filtered response.
-- Use per-node capabilities for document and host read-only hints.
-- Branch on `content.kind`; never create a provider or token for
-  `contentDocumentId: null`.
-- Resolve host components only from a host-supplied registry, wrap each in an
-  error boundary, and do not turn renderer failures into tree-wide failures.
-- On a visibility reset, unmount vanished sections and evict their local state.
-  Host renderers remain responsible for disposing their own subscriptions.
+Detached content has no current owning node, so ordinary content URLs and
+collaboration admission deny it even though the document is retained. A future
+owner orphan-inspection UI needs an explicit owner-only route; it must not
+reopen the normal direct-document path.
 
-**Host**
+Migrated legacy trees use the same intersection against the built-in default's
+current template mapping. Their old per-node ACL rows are not consulted after
+migration. Direct content routes become tree-aware for every tree, closing the
+old container-unaware bypass without creating an ACL editing feature.
 
-- Authenticate the person using the host's normal session or separately issued
-  host credential; do not treat a FlowDoc token or `hostConfig` as proof.
-- Map `hostType` to fixed server-side handlers. Never fetch an arbitrary URL
-  supplied by config.
-- Authorize every query and mutation, including list membership and counts.
-- Return only a safe denial to the renderer. FlowDoc does not proxy or translate
-  host permission errors.
+### 5. Hocuspocus enforcement and revocation
 
-### 4. Visibility filtering
+`authorizeCollaborationConnection` performs the same lookup after token and
+room/scope verification:
 
-Section visibility is determined before host mounting and is not changed by a
-later host denial. A user who can read a host node sees its outline entry and
-label even if the host denies the underlying view; the body shows the host's
-safe no-access state. A user without section `read` receives no node ID, label,
-position gap, host type, config, count, error, or anchor.
+- no current visible owning node or no section `read`: reject admission;
+- no section `edit`: force `connectionConfig.readOnly = true`, regardless of
+  base document write capability;
+- `canEditAnySection` grants write only when both the existing nested document
+  policy and tree section `edit` allow it;
+- loader/database/policy failures fail closed for read admission; an edit-only
+  resolution failure is read-only;
+- `contentDocumentId: null` never creates a provider/token.
 
-This separation deliberately avoids a server-side host visibility join, which
-would leak host authorization state through tree shape, make reads dependent on
-host availability, and violate the ownership boundary.
+After node removal, built-in legacy migration, or template apply, the mutation
+publisher closes affected content-document connections after
+commit. Reconnection repeats current admission. Tree SSE simultaneously resets
+visible UI. Existing sockets are therefore not left with stale write access
+until their token expires.
+
+### 6. Visibility filtering
+
+Section visibility is resolved before descriptors, policy hints, host config,
+or counts are returned. Hidden nodes and their whole subtrees are omitted;
+visible positions are reindexed. Non-owners receive effective section
+capabilities, not role maps, policy provenance beyond the visible node, or
+hidden add/remove reasons. A host denial does not remove a visible FlowDoc node;
+the body shows the host's safe no-access state.
+
+## Outline authoring UX
+
+Structural authoring lives in the **outline**, not in each section body. Only a
+caller with `manage_tree` gets authoring affordances. In v1 that caller is the
+owner, but the server still enforces each operation's policy.
+
+### Server-driven row state
+
+For every visible node, `GET /tree` returns capabilities and, for an owner, the
+effective authoring policy plus server-computed action state:
+
+```json
+{
+  "capabilities": {"read": true, "comment": true, "edit": true, "review": false, "manage_tree": true},
+  "authoring": {
+    "presence": "optional",
+    "removal": "subtree",
+    "renamable": true,
+    "movable": {"reorder": true, "reparent": true},
+    "minChildren": 0,
+    "maxChildren": 8,
+    "addOptions": [
+      {"sectionTypeKey": "narrative", "placementKey": null, "label": "Narrative"},
+      {"sectionTypeKey": "work", "placementKey": "tasks", "label": "Tasks"}
+    ],
+    "actions": {
+      "addChild": true,
+      "rename": true,
+      "reorder": true,
+      "reparent": true,
+      "remove": false,
+      "removeReason": "required-descendant"
+    }
+  }
+}
+```
+
+The UI does not infer permissions from container role, duplicate manifests in
+JavaScript, or guess whether required descendants/counts make an action valid.
+It renders the returned policy and action state; the server remains the final
+authority. Non-owners receive only their content capabilities and no authoring
+menu.
+
+### Add child/sibling
+
+Each authored row has an add-child affordance and a `…` menu with add above /
+add below when the relevant parent exposes `addOptions`. Add child inserts at
+the end by default; add sibling inserts immediately before/after that row.
+Choosing an option sends only its parent, placement/type identity, and position.
+The server applies the default descriptor and label; an initial inline custom
+label is offered only when `renamable` is true. Optional static placements and
+repeatable types appear only when the current policy allows them.
+
+### Rename and move
+
+- **Inline rename:** Enter commits one PATCH, Escape cancels, and the input is
+  absent/read-only when `actions.rename` is false. Root rename follows the same
+  returned policy.
+- **Drag:** a visible handle is enabled only when reorder or reparent is
+  possible. Same-parent drops reorder; cross-parent drops reparent. Drop targets
+  use the exact source `movable` and target admission policy from the snapshot.
+- **Keyboard/menu:** the `…` menu provides Move up, Move down, Indent, Outdent,
+  and a parent picker when applicable. These issue the same move command as
+  drag. Indent/outdent targets are disabled when graph, type, count, or depth
+  rules reject them. Root never shows move controls.
+
+### Remove confirmation
+
+Delete is always confirmed and uses the returned `removal` behavior—never a
+client-selected mode:
+
+- `subtree`: “Remove this section and its N descendants? Their content documents
+  will be retained for history.” N comes from the owner's complete current
+  snapshot; hidden-descendant ambiguity does not exist for owners.
+- `promote`: names the number of direct children that will move to the selected
+  node's parent and confirms content retention.
+- required, root, `forbid`, or protected-descendant cases have no enabled delete
+  action and show the server-provided reason where appropriate.
+
+After success, removed document editors/providers are unmounted; no host delete
+is called. Failures leave selection and labels unchanged.
+
+### Live updates and conflicts
+
+The existing `tree.node.created`, `renamed`, `moved`, `deleted`,
+`tree.template.applied`/`tree.changed`, and restore wake-ups trigger filtered
+tree reset/refetch. Durable events and catch-up remain authoritative; SSE is
+not permission to apply an unfiltered payload locally. A mutation response
+returns the new `treeVersion`; `409 TreeVersionConflict` refreshes before retry
+instead of replaying blindly. Policy changes replace affordances and close or
+read-only affected content providers as described above.
+
+## Content-document lifecycle
+
+1. **Create in the node transaction.** Static-subtree and type-driven document
+   sections create their content documents, nested seeds, initial document
+   history, nodes, tree event, and tree snapshot atomically. Failure creates no
+   retrievable orphan and requires no best-effort cleanup.
+2. **Ownership.** Every section document is owned by the tree owner, including
+   service-assisted instantiation. The actual creator is the document/tree
+   history actor. Adding a section does not make the creator a separate content
+   owner with authority beyond the tree.
+3. **Move/rename.** Preserve document ID, pointer, key, title, content, and
+   nested document history.
+4. **Remove.** Never delete content or call the host. A durable tree-content
+   retention marker survives detachment, so ordinary document deletion is
+   rejected for both currently attached and retained tree content. Content REST
+   and collaboration deny detached content through the normal path.
+5. **Restore.** Reattach the exact historical document ID for a re-added node;
+   do not restore its body. Missing documents cause
+   `409 TreeRestoreMissingContent` before any tree write. A descriptor/content
+   mismatch for a surviving node is also an atomic conflict.
+6. **Unavailable/corrupt descriptors.** Unknown stored content kinds fail closed:
+   no editor/provider or host call, only a label-only unavailable body. Mutations
+   depending on that descriptor and restore of an invalid descriptor are
+   rejected rather than guessed.
+7. **GC later.** GC is considered only after a history-retention design proves
+   no retained snapshot can reference the document, with an explicit owner
+   action and audit record. No garbage collector ships with this phase.
 
 ## History and restore
 
-### 1. Version-2 tree snapshots
+### 1. Schema-2 snapshots are audit records, not a second authority
 
-Existing schema-1 history rows remain valid. New snapshots use an additive
-schema 2 envelope:
+New snapshots use an additive schema-2 envelope. Existing schema-1 rows are
+unchanged and dual-read.
 
 ```json
 {
   "schema": 2,
+  "source": "mutation",
   "template": {
     "id": "acme/project-brief",
-    "version": "1.0.0",
-    "manifestHash": "sha256:..."
+    "version": "1.1.0",
+    "manifestHash": "sha256:...",
+    "base": {
+      "id": "flowdoc/default-tree",
+      "version": "1.0.0",
+      "manifestHash": "sha256:..."
+    }
   },
+  "policySource": "pinned-template",
   "rootId": "node-brief",
   "nodes": [
     {
-      "id": "node-brief",
-      "parentId": null,
+      "id": "node-overview",
+      "parentId": "node-brief",
       "position": 0,
       "kind": "section",
-      "label": "Project brief",
-      "contentDocumentId": "doc-brief",
+      "label": "Overview",
+      "contentDocumentId": "doc-overview",
       "content": {"kind": "document", "template": null},
-      "placementKey": "brief",
+      "placementKey": "overview",
       "sectionTypeKey": "narrative",
-      "presence": "required",
-      "movable": false,
-      "renamable": false,
-      "acl": {"viewer": ["read"]}
-    },
-    {
-      "id": "node-tasks",
-      "parentId": "node-brief",
-      "position": 1,
-      "kind": "section",
-      "label": "Tasks",
-      "contentDocumentId": null,
-      "content": {
-        "kind": "host",
-        "hostType": "tasks",
-        "hostConfig": {"view": "project"}
+      "authoring": {
+        "presence": "required",
+        "removal": "subtree",
+        "addChildren": ["narrative"],
+        "minChildren": 0,
+        "maxChildren": null,
+        "renamable": true,
+        "movable": {"reorder": true, "reparent": true}
       },
-      "placementKey": "tasks",
-      "sectionTypeKey": "work",
-      "presence": "optional",
-      "movable": false,
-      "renamable": false,
-      "acl": {"viewer": ["read"]}
+      "acl": {
+        "viewer": ["read"],
+        "contributor": ["read", "comment", "edit"],
+        "owner": ["read", "comment", "edit", "review", "manage_tree"]
+      }
     }
   ]
 }
 ```
 
-Untemplated and legacy trees record `template: null`, document descriptors, and
-`placementKey`/`sectionTypeKey` as null in new snapshots. Old snapshots are not
-rewritten. Parser and restore code must accept both snapshot schemas; a schema-1
-snapshot means document-only nodes with no template provenance.
+`template`, `authoring`, and `acl` record what was effective **when this version
+was written**, for audit and diffs. They are not consulted as current policy or
+current grants. The parser/validator accepts schema 1 and 2, nullable document
+IDs only for host nodes, descriptor/provenance invariants, and null-skipping
+content-document uniqueness checks. Web version detail accepts both schemas.
 
-A tree version records template identity and every included node's exact
-provenance, content descriptor, structure, label, and ACL. It does **not** record
-host query results, host object versions, host ACLs, viewer-specific host state,
-or section content. Tree history therefore answers “how was the composition
-configured?” not “what did tasks look like at that time?”
+A snapshot records no host query results, host ACL decisions, or section body.
+History/version routes remain owner-only and unfiltered. Historical host
+sections render descriptor metadata without mounting a renderer or fetching
+host data. Diffs keep added/removed/moved/renamed categories and add
+content-descriptor, template identity, policy, and capability-change indicators;
+a policy diff is never delivered to non-owners.
 
-History/version routes and the preview panel remain owner-only. Historical host
-sections render as structural entries with descriptor metadata, not live host
-components, and preview performs no host fetch. Diffs retain the existing
-added/removed/moved/renamed categories and add explicit content-descriptor and
-template-identity change indicators when those differ.
+### 2. Version and diff appearance of authoring operations
 
-### 2. Restore behavior
+- Add yields one `tree.node.created` version and `added` IDs for the entire
+  static subtree when applicable. The actor is the owner who created it.
+- Rename yields `tree.node.renamed` with old/new labels and one `renamed` ID.
+- Move yields `tree.node.moved` with old/new parent/index and one `moved` ID;
+  descendants are not spuriously listed as moved when their parent ID did not
+  change.
+- Remove yields one `tree.node.deleted`, removal mode, removed IDs, promoted
+  IDs where applicable, and retained document IDs in the owner-only audit
+  payload. The snapshot contains only the resulting live nodes.
+- Template apply yields `tree.template.applied` and the full resulting snapshot;
+  ACL/policy diffs describe the explicit pin change.
+- Restore yields `tree.restored` and a new `source: "restore"` snapshot. It is
+  append-only and never rewrites the target version.
 
-Restore keeps the Phase 1a transaction, owner check, stale-version rejection,
-graph validation, immutable append, and no-op-at-current-version behavior. It
-adds these rules:
+Non-owners receive safe `tree.changed` wake-ups where detailed events could
+reveal hidden structure. Ordinary visible add/rename/move/remove events can use
+existing filtering; clients still refetch rather than trust hidden payloads.
 
-1. Validate document and host content invariants for every target node: one
-   root, unique IDs and document ownership, a matching stable content bond for
-   surviving nodes, existing content documents, and known/allowed host types
-   with valid configs.
-2. Require the target pinned template version to be available and supported when
-   `template` is non-null, with a manifest hash matching the snapshot. A missing
-   or mismatched definition fails before any write; restore does not approximate
-   it from the newest version.
-3. Restore the snapshot's template identity and placement policy along with its
-   structure. The snapshot is still the authority; restore does not recompile or
-   seed from that manifest. Restoring an older pin is an intentional rollback of
-   the blueprint rules so the restored nodes and their constraints agree.
-4. Restore host descriptors only. Do not create, delete, update, authorize, or
-   even query host records. A host's current denial does not block structural
-   restore; it appears only when the restored visible section is mounted later.
-   An unknown/disallowed host type does block restore atomically because it
-   would reintroduce an integration the deployment no longer permits.
-5. Restore no document content and perform no nested document-template
-   instantiation. Existing content-document IDs are simply reattached.
-6. Preserve the **current** ACL of every surviving node ID. A re-added node gets
-   a non-owner-empty ACL, including when it has a historical template grant.
-   The new snapshot records those actual ACLs, not the target ACLs.
-7. Append `tree.restored`, a new tree version, and a schema-2 `source:
-   "restore"` snapshot. The event may record old/new template identity for the
-   owner; non-owners still receive only `tree.changed`.
+### 3. Restore keeps the current pin and current policy
 
-ACL replay is rejected for the same reason as Phase 1a, with one additional
-boundary: historical section grants are not evidence of current host rights.
-Replaying either could silently expose information or revoke legitimate access.
-Restore changes composition, not current permissions and not host state.
+Restore retains Phase 1a's owner check, tree row lock, stale-version rejection,
+graph validation, content existence checks, immutable append, and no-op at the
+current version. Its template rules are deliberately different from restoring
+an old pin:
+
+1. **Current pin stays current.** Restore never changes `template`, authoring
+   policy, or ACL authority to the target snapshot's values. It restores node
+   IDs, hierarchy, positions, labels, and content bonds only. It never restores
+   section content or host state.
+2. **Load the current, not historical, template.** The current pinned loader
+   must resolve the exact current ID/version/resolved-hash and recorded base
+   identity, including deprecated status. An unavailable current pin fails
+   `TreeRestoreTemplateUnavailable`; an old snapshot's unavailable historical
+   pin does not cause a default-template fallback or policy rollback.
+3. **Resolve every target node under current policy.** A static placement must
+   still exist with the same section type; a type-driven node must reference an
+   existing current section type. If a restored node's type or placement no
+   longer exists, restore fails `409 TreeRestorePolicyConflict` naming safe
+   owner-only details. Historical policy is never used as a substitute.
+4. **Validate the final graph.** Root identity and content bond remain stable;
+   current required placements occur exactly once; optional uniqueness,
+   document ownership, parent admission, min/max children, depth/budget, and
+   content kind/nested descriptor compatibility pass. `addChildren` admission
+   is required for type-driven or non-blueprint parent relationships. Current
+   `removal: forbid` nodes cannot be omitted. Restore is one explicit history
+   operation, so `movable` and `renamable` govern later commands rather than
+   blocking reconstruction of an otherwise valid final graph.
+5. **Derive ACLs anew.** Every restored node receives capabilities from the
+   current pinned global/type/placement mapping. Surviving-node ACLs are not
+   preserved as per-node exceptions, and re-added nodes do not receive either
+   their historical ACL or a hand-authored empty override. The new snapshot
+   records the ACLs actually derived now for audit.
+6. **Migrated history has no legacy policy branch.** Every live tree has a pin.
+   Old schema-1 snapshots remain owner-readable audit records, but restoring one
+   after migration returns `409 TreeRestoreProvenanceRequired` because restoring
+   it would require inventing template provenance or reviving old ACL rules.
+   The migration writes a new schema-2 baseline from which normal restores work;
+   no compatibility exception is required.
+7. **No host calls.** Host descriptors are restored structurally only. A
+   currently unknown/disallowed host type blocks restore; a host authorization
+   denial does not. Current content-document collaboration admissions follow
+   the newly current visibility.
+
+The UI confirmation must say: “Structure, order, and labels will change.
+Section content and the current template's permissions are not replaced with
+historical values. Re-added sections receive access from the current template.”
+There is no separate legacy confirmation or ACL behavior after migration.
+
+**Rejected alternative:** restore the target pin and stored node ACLs so the
+whole historical composition looks self-consistent. That silently replays old
+policy and permissions, violating Phase 1a's security boundary and the
+single-current-template rule. The trade-off is that some historical graphs are
+not restorable after their type/placement leaves the current manifest; the
+owner gets an explicit conflict rather than a silently weakened policy.
 
 ## Host integration contract
 
 ### 1. Trusted registration and config validation
 
-A deployment registers each host type in two places:
+A deployment registers each host type twice:
 
-- a **server definition** containing the type key and trusted configuration
-  validator/limits, used at publish, instantiate, optional-add, upgrade, and
-  restore validation;
-- a **web renderer** supplied by the embedding application, used only for nodes
-  the filtered API returned.
+- a server definition `{hostType, validateConfig(config, context), limits}`
+  returning path-qualified safe errors; it is used at publish, instantiate,
+  type/static add, apply, and restore;
+- a web renderer registry keyed by `hostType`, supplied by the embedding
+  application at the tree-page composition root and used only for filtered
+  visible nodes.
 
-The registries are code/configuration owned by the deployment, not executable
-manifest content. `tasks`, `inbox`, `insights`, and `events` are expected initial
-families, not globally reserved FlowDoc implementations. Both registries must
-contain a type for live rendering; server allowlisting alone is not UI.
+Registries are trusted deployment code, not executable manifest content.
+Unknown fields default-deny, config depth/size/string/control characters are
+bounded, and credential-like fields are rejected. `hostConfig` and role
+expectations are readable by section readers and history owners, so neither may
+contain secrets. Changed validators that make a descriptor invalid reject new
+writes before mutation; a type removed later leaves existing outline/label
+readable with an unavailable body.
 
-Config validation rejects unknown fields unless the host definition explicitly
-allows them, constrains depth/size/string lengths and control characters, and
-rejects credential-like fields by schema. Opaque refs stay opaque. Host config
-is readable by anyone who can read that section and by owners reading history,
-so it must be non-secret by construction.
-
-A later versioned shared section-type library may promote a useful local type to
-a namespaced, immutable definition. Instantiation would still pin and copy the
-resolved rules into the tree snapshot. Dynamic “latest type” resolution is not a
-promotion path.
-
-### 2. Renderer context and authorization
-
-Conceptually, the renderer receives only:
+### 2. Renderer context
 
 ```json
 {
@@ -744,57 +1210,40 @@ Conceptually, the renderer receives only:
   "nodeId": "node-tasks",
   "hostType": "tasks",
   "hostConfig": {"view": "project"},
-  "capabilities": {"read": true, "comment": true, "edit": true, "review": false},
+  "hostRoleExpectations": {"read": ["project-member"], "edit": ["project-editor"]},
+  "capabilities": {"read": true, "comment": true, "edit": true, "review": false, "manage_tree": false},
   "readOnly": false,
   "locale": "en"
 }
 ```
 
-`treeId`, `nodeId`, and config are correlation inputs, not authorization claims.
-The host may map them to its own project or object using server-side state. The
-component uses host credentials to call fixed host endpoints. It intersects the
-FlowDoc `edit` hint with the host's own decision when choosing read-only UI, and
-its backend repeats the host check for every mutation.
+`readOnly` is `!capabilities.edit || hostOwnReadOnlyDecision`. Tree/node IDs,
+config, and role expectations are correlation inputs, not authorization claims.
+The renderer uses host credentials and fixed host endpoints; the host backend
+authorizes every list, count, read, and mutation. FlowDoc issues no host token,
+proxies no host traffic, and puts no host payload in tree history or SSE.
 
-FlowDoc does not issue host API tokens, proxy host traffic, or define endpoints
-for tasks/inbox/insights/events. Host data changes may use host-owned polling or
-subscriptions; they do not increment `treeVersion` unless FlowDoc structure or
-`hostConfig` itself changes.
+### 3. Outline, anchors, and failure modes
 
-### 3. Outline and anchors
-
-Host nodes are real nodes, so they appear in the same ordered outline and
-reading flow as document nodes. The web section wrapper owns a stable DOM/deep-link
-anchor derived from `nodeId`; selecting either kind of outline entry scrolls to
-that wrapper. Document editors continue to use their content-document provider;
-host wrappers do not have one.
-
-Hidden nodes produce no outline entry or anchor. A host denial can disable
-host-data links inside the visible body but does not remove the FlowDoc outline
-anchor. Historical previews never mount the renderer or follow host-data links.
-
-Host-rendered sections are distinct from existing inline/block **host anchors**.
-The two may coexist, and both keep host data outside FlowDoc, but a host section
-is addressed by tree node ID and is not serialized into Yjs or Markdown content.
-
-### 4. Failure modes
+Both content kinds use the same ordered outline and stable `nodeId` anchors.
+Hidden nodes produce no entry or anchor. Historical previews mount no renderer.
+Host-rendered sections remain distinct from inline host anchors serialized in
+Yjs content.
 
 | Failure | Required behavior |
 | --- | --- |
-| Unknown type at publish/add/apply | Reject validation before mutation; identify the manifest path to the owner/publisher. |
-| Type removed after instantiation | Current tree read still succeeds; the outline/label remains and the body shows “This section type is unavailable.” No fallback fetches. |
-| Renderer absent | Same label-only unavailable body; no editor/provider is mounted. |
-| Renderer throws or host is offline | Catch at the section error boundary; retain the outline and other sections; offer host-safe retry/unavailable UI. |
-| Host denies read | Keep the visible FlowDoc frame and label; renderer shows a generic no-access state with no records, counts, or IDs returned by the denied request. |
-| Host denies write | Host backend rejects the mutation; FlowDoc structure and version remain unchanged. Section `edit` must not bypass it. |
-| Section ACL denies read | Node and entire subtree are absent; no renderer, host request, anchor, or restricted placeholder. |
-| Host type unknown in a restore target | Restore fails before writing; history remains viewable to the owner. |
-| Host denies during/after restore | Restore still succeeds because it never asks the host; the mounted section handles denial normally. |
+| Unknown type/invalid config at publish/instantiate/add/apply/restore | Reject atomically with a safe manifest/owner path. |
+| Type removed after instantiation | Keep tree/outline/label; body says unavailable; no fallback fetch. |
+| Renderer missing/throws or host offline | Isolate to an error boundary and label-only/retry body. |
+| Host denies read/write | Keep FlowDoc frame when section-visible; host returns no records/counts/secrets; tree version unchanged. |
+| Section ACL denies read | Omit whole subtree, renderer request, anchor, position gap, and policy hints. |
+| Host denies restore | Not consulted and does not block. Unknown FlowDoc host type does block atomically. |
 
 ## API and route sketch
 
-These are conceptual contracts; existing route names and optimistic concurrency
-remain the baseline.
+These are conceptual contracts. Existing route names, safe error envelope, and
+optimistic concurrency remain the baseline; create/rename/delete are the Phase
+1b commands now defined against template policy.
 
 ### Registry and creation
 
@@ -804,281 +1253,442 @@ GET  /api/templates/:id/versions/:version
 POST /api/buckets/:bucket/documents
 ```
 
-- Template summaries add `kind` and schema. Document summaries keep block
-  required/optional counts; tree summaries report required/optional placement
-  counts instead of pretending placements are blocks.
-- The existing create body gains optional tree-only `includePlacements` and
-  `excludePlacements` lists for optional keys. Supplying either for a document
-  template, naming an unknown/required key, naming the same key in both lists,
-  or omitting a required ancestor is a validation error.
-- The create response remains a document summary plus, for a tree,
-  `treeVersion`, `rootId`, and owner-only placement map. Clients then use the
-  normal tree route.
+Template summaries branch by manifest kind. A create body with `kind: "tree"`
+and no explicit template selects the deployment-configured default identity
+(the built-in exact version when unconfigured); omitting `kind` and template
+retains ordinary non-tree document creation. Tree creation accepts optional
+`includePlacements`/`excludePlacements` using the selection rules above and
+returns the ordinary summary plus `treeVersion`, `rootId`, selected
+`template`/`base` identity, and owner-only placement map. Tree-only lists on a
+document template are validation errors.
 
-### Current tree and ordinary mutations
+### Current tree and authoring mutations
 
 ```text
 GET    /api/documents/:id/tree
 POST   /api/documents/:id/tree/nodes
 PATCH  /api/documents/:id/tree/nodes/:nodeId
 DELETE /api/documents/:id/tree/nodes/:nodeId
-PUT    /api/documents/:id/tree/nodes/:nodeId/acl
 POST   /api/documents/:id/tree/move
 ```
 
-- `GET` returns `treeVersion`, `rootId`, and visible nodes with content
-  descriptors, nullable `contentDocumentId`, provenance, and effective section
-  capabilities. It never returns node ACL maps to non-owners.
-- `POST /nodes` takes `{placementKey}` and creates an omitted optional subtree.
-- `PATCH` takes the explicitly mutable fields only (label in v1), never an
-  arbitrary `contentDocumentId`, ACL, or `hostConfig` patch.
-- `DELETE` detaches an optional subtree. It returns no content deletion and no
-  host deletion result because neither occurs.
-- `PUT /acl` takes an owner-supplied full section ACL replacement, validated for
-  implications and reachability. It changes no host grant.
-- Every mutation requires `If-Match: "tree-N"` and returns the new version and
-  affected visible node data where safe. All use the normal event/snapshot
-  helper and SSE reset/refetch behavior.
+There is deliberately **no** `PUT /:nodeId/acl`, per-node policy route, or
+client-selected removal mode.
 
-### Template upgrade
+`GET` returns `treeVersion`, `rootId`, visible nodes with content descriptors,
+nullable content IDs, visible provenance, effective section capabilities, and
+owner-only effective authoring/action state. It never returns full role maps or
+hidden policy to non-owners.
+
+**Add**:
+
+```http
+POST /api/documents/:id/tree/nodes
+If-Match: "tree-12"
+
+{
+  "parentId": "node-brief",
+  "sectionTypeKey": "narrative",
+  "placementKey": null,
+  "position": 2,
+  "label": "Optional custom label"
+}
+```
+
+- `placementKey: null` selects a repeatable type; a non-null key selects one
+  omitted static placement and its type must match. Exactly the manifest's
+  descriptor/policy/ACL applies; the body cannot supply content, config, ACL,
+  policy, or role claims.
+- `label` is optional and allowed only when effective `renamable` is true;
+  otherwise the resolved default label is mandatory behavior.
+- Success `201` returns `{treeVersion, node, nodes, placementMap?}` where
+  `nodes` includes all newly created descendants for a static subtree and
+  `node` is its root. All positions in the response are actual normalized ones.
+
+**Rename**:
+
+```http
+PATCH /api/documents/:id/tree/nodes/:nodeId
+If-Match: "tree-13"
+
+{"label": "Legal review"}
+```
+
+Only `label` is patchable in v1. Success returns `{treeVersion, node}`.
+
+**Move** keeps `{nodeId, parentId, position}`. Success returns
+`{treeVersion, node, from, to}` with normalized positions. The server chooses
+reorder versus reparent from old/new parent; clients do not supply a mode.
+
+**Remove** has an empty body and only `If-Match`. The server resolves `subtree`,
+`promote`, or `forbid`. Success returns
+`{treeVersion, removal, removedNodeIds, promotedNodeIds,
+retainedContentDocumentIds}` and performs no content/host deletion.
+
+Every non-no-op mutation increments exactly once and emits its existing event
+type plus one snapshot. Every write requires owner/`manage_tree` before parsing
+sensitive placement details, a valid `If-Match: "tree-N"`, and row-locked
+policy/graph rechecks. Missing/malformed validators return
+`428 TreeVersionRequired`; staleness returns `409 TreeVersionConflict` with
+`currentVersion`. Non-owners receive `403 TreeForbidden`.
+
+Representative deterministic errors are:
+
+| Condition | Status/code |
+| --- | --- |
+| Root removal/move | `409 TreeRootMutation` |
+| Required removal or required final-state absence | `409 TreeRequiredPlacementViolation` |
+| Rename/reorder/reparent/remove forbidden by policy | `409 TreeRenameDenied`, `TreeMoveDenied`, or `TreeRemoveDenied` |
+| Parent does not admit type | `409 TreeChildTypeDenied` |
+| Add not enabled on parent/type | `409 TreeAddDenied` |
+| Source/target child bounds | `409 TreeChildBoundsViolation` |
+| Static placement present, required, unknown, or type mismatch | `409 TreePlacementConflict` or `422 TreeTemplateReferenceInvalid` |
+| Unknown parent/node | `404 TreeNotFound` (after owner check) |
+| Cycle, depth, malformed position | `422 TreeCycle`, `TreeDepth`, `TreeInvalidPosition` |
+| Missing current pin/hash mismatch | `409 TreeTemplateUnavailable` |
+| Policy-invalid restore | `409 TreeRestorePolicyConflict` |
+| Pre-migration snapshot lacks current provenance | `409 TreeRestoreProvenanceRequired` |
+| Missing retained content on restore | `409 TreeRestoreMissingContent` |
+
+Policy errors may include owner-safe `policyPath` and machine-readable reason;
+no route returns hidden details before authorization.
+
+### Template upgrade and history
 
 ```text
 POST /api/documents/:id/tree/template/preview
 POST /api/documents/:id/tree/template/apply
-```
-
-Preview takes `{templateVersion}` for the same pinned template ID and returns
-`targetTemplate`, `operations`, `conflicts`, and `planHash`. Apply takes the
-same target plus `planHash` and the current `If-Match`; it returns the new tree
-version and pin. Both are owner-only because the plan can name hidden nodes.
-An empty/conflicting plan cannot be applied; a preview is never authority to
-skip recomputation.
-
-Representative errors are `TreeTemplateKindMismatch`,
-`TreePlacementNotOptional`, `TreeRequiredPlacementViolation`,
-`TreeTemplatePlanConflict`, `UnknownHostType`, `InvalidHostConfig`,
-`TreeTemplateUnavailable`, and existing `TreeVersionConflict`. Non-owner or
-out-of-scope responses do not become a probing channel for hidden placement
-names.
-
-### History
-
-```text
 GET  /api/documents/:id/tree/history
 GET  /api/documents/:id/tree/versions/:version
 POST /api/documents/:id/tree/restore
 ```
 
-Routes and owner checks are unchanged. Version detail can contain schema-1 or
-schema-2 snapshots. Restore takes `{version}` and the existing `If-Match`, and
-returns the new version, `restoredFrom`, and no-op flag. Representative new
-conflicts are `TreeRestoreTemplateUnavailable` and
-`TreeRestoreUnsupportedHostType`; their details are safe because the route is
-owner-only.
+Upgrade preview takes `{templateVersion}` for the same ID and returns target,
+operations, policy/ACL diffs, conflicts, and `planHash`. Apply takes the same
+target plus hash/current `If-Match`. Empty or conflicting plans cannot apply;
+preview never skips recomputation.
+
+Restore takes `{version}` and the existing `If-Match`; it returns new version,
+`restoredFrom`, and no-op flag. Its target snapshot is not authority to alter
+the current pin, policy, or ACLs.
 
 ## Migration and compatibility
 
-- Schema-1/2 document manifests parse exactly as before. Only schema 3 carries
-  `kind: "tree"`; clients must branch on kind rather than attempting to render a
-  tree manifest as a block checklist.
-- Existing document creation and document-template pinning remain unchanged.
-  A schema-3 reference in a nested document descriptor is rejected; it does not
-  recursively create another tree.
-- Existing trees have no template pin. They continue to compile/read as ordinary
-  document nodes and receive schema-2 snapshots only on their next new version;
-  old schema-1 snapshots remain readable without a backfill rewrite.
-- Current document nodes retain their existing fields. The API's added
-  descriptor/capabilities are additive for document-only trees. Host trees are
-  enabled only after clients understand `content.kind` and nullable
-  `contentDocumentId`; older web builds must not be used to open them.
-- Existing tree history endpoints dual-read snapshots. Restore of a schema-1
-  version preserves its current Phase 1a semantics and leaves the current pin
-  unchanged when both current and target are untemplated.
-- A restore/upgrade that changes between null and non-null template identity is
-  valid only when all affected provenance and content invariants are explicit in
-  the schema-2 snapshot/plan. Legacy snapshot restore never invents placement
-  keys or a tree-template pin.
-- No existing content document is migrated into a host section. Host and
-  document content bonds change only by new placements in an explicit plan.
-- Rollout can gate creation of schema-3 templates while keeping all legacy read
-  paths active. Host registry changes require backward-compatibility review;
-  removing a type degrades rendering but must not make the whole tree unreadable.
+### 1. Registry, storage, and document templates
+
+- Schema-1/2 document manifests retain their current normalized representation;
+  only the TypeScript union and consumer branches change. Schema 3 is rejected
+  as a nested document-template reference. Ordinary non-tree documents created
+  without a template remain ordinary documents.
+- Ship and publish `flowdoc/default-tree@1.0.0` before enabling new tree reads or
+  writes. Deployment `defaultTreeTemplate` configuration changes only creation-
+  time template selection; the mandatory legacy migration below always uses the
+  built-in identity so its node mapping is deterministic.
+- `content_document_id` becomes nullable under the document/host invariant.
+  Conceptual additive storage includes content descriptor, placement/type
+  provenance on nodes and resolved/base pin identity/hash on containers.
+  Effective policy/ACL columns are not a second authority.
+- After migration, existing `document_nodes.acl` values are not read or updated
+  by the tree projection or content guards. They may be dropped after rollout;
+  old snapshots retain their historical ACLs for owner audit only.
+- Snapshot `source` adds both `instantiate` and `migration` alongside the
+  existing values. `TreeEventType` and history summaries add
+  `tree.instantiated` and `tree.template.applied`; the migration uses the latter
+  with its explicit migration marker.
+
+### 2. One-time legacy-tree migration
+
+Every existing/seeded tree is migrated to the built-in default in an explicit,
+resumable backfill before the new application paths open. There is no permanent
+untemplated-tree read mode and no backwards-compatibility requirement for old
+node ACLs. Each tree migration is one row-locked transaction:
+
+1. Preserve every current node ID, parent, position, label, content-document ID,
+   document body, and document history.
+2. Stamp the root as `{placementKey: "root", sectionTypeKey: "document"}` and
+   every non-root as `{placementKey: null, sectionTypeKey: "document"}`. These
+   values are read from the built-in's explicit `legacyMigration` mapping. Build
+   ordinary document descriptors from the existing pointers; no server-side
+   legacy policy supplies the mapping.
+3. Pin exact `flowdoc/default-tree@1.0.0` and its resolved manifest hash.
+4. Stop consulting old node ACL rows. The built-in global role mapping governs
+   all current nodes; this deliberate migration can change prior per-node
+   visibility and must be called out in rollout/audit rather than silently
+   preserving exceptions.
+5. Increment `treeVersion`, append `tree.template.applied` with migration marker
+   `default-v1`, and append a complete schema-2 `source: "migration"` snapshot
+   containing the new pin/provenance and effective built-in policy/ACLs.
+
+After commit, close that tree's content collaboration connections and emit safe
+tree resets so REST/Hocuspocus re-admission and web reads use the new mapping.
+The built-in permits owner add/rename/reorder/reparent/subtree removal, so Phase
+1a owner moves do not regress. Failed trees remain in maintenance/read-only
+cutover and are retried; readers never substitute an implicit default for a
+partly migrated tree.
+
+Old schema-1 snapshots remain owner-readable historical evidence and are never
+rewritten. They are not restore targets after migration because their nodes have
+no template provenance; restore returns `TreeRestoreProvenanceRequired` instead
+of inventing one or replaying legacy ACLs. The new migration snapshot is the
+first normal restore point. This is the accepted no-backwards-compatibility
+trade-off of mandatory migration.
+
+### 3. Remaining compatibility rules
+
+- Existing document deletion protections extend from current nodes to retained
+  tree-content markers so detach cannot make a document deletable out from
+  under history.
+- Older web builds that cannot handle `content.kind` and nullable content IDs
+  must not open host-containing trees.
+- Deprecated pins use the exact pinned loader; no read/restore falls back to
+  latest or the configured default. Missing pinned rows are a fail-closed
+  availability error, not a reason to trust snapshot policy or ACLs.
 
 ## Required/optional semantics
 
-**Chosen:** `presence` is structural only. A required placement must exist after
-instantiation and after every successful template apply/restore; it cannot be
-omitted or detached by an ordinary owner mutation. An optional placement may be
-initially omitted, added, and detached according to its placement policy.
+**Chosen:** `presence` is structural only. Required means the unique static
+placement must be present after instantiation and in every valid final graph;
+it cannot be removed by an ordinary command. Optional means the placement may
+be omitted/added/removed subject to its other policies. Required does not mean
+complete, non-empty, approved, or populated with host records.
 
-“Required” does **not** mean complete, non-empty, approved, or populated with
-host records. The field is deliberately named `presence`, not `required`, to
-prevent that conflation.
+Document completion remains nested document-template policy. Host completion
+remains host-owned. `initial` is separate because “may be absent over the
+lifetime” and “is absent at creation” are different decisions.
 
-- Document completion remains the concern of the nested schema-1/2 content
-  template and its existing required blocks/checks/workflow.
-- Host completion remains host-owned. A host may show its own incomplete state,
-  but FlowDoc neither stores nor infers it.
-- Requiring both a section and completed document content means a required
-  placement plus an appropriate nested document template, not a second meaning
-  hidden in `presence`.
-- Optional placement `initial` is separate because “may be absent over the
-  lifetime” and “is absent at creation” are different decisions.
-
-**Rejected alternative:** one `required: boolean` controlling both structure and
-completion. It would require a generic host completion protocol and would make
-delete/restore semantics depend on live host state. The cost of the chosen model
-is that tree-wide readiness is not inferred from presence; that aggregation is
-explicitly deferred.
+**Rejected alternative:** one `required` flag controlling both structure and
+completion. It would require a generic host completion protocol and make delete
+or restore depend on live host state.
 
 ## Root strategy
 
-**Chosen:** one real root placement and one real compiled root node.
+**Chosen:** one real root placement and one real compiled root node. It uses
+the same content descriptor, label, ACL, history, and anchor machinery as other
+nodes but has immutable identity/content bond and is never removable/movable.
+It may point to an empty document when only a titled grouping section is
+needed. Root rename is template-opt-in.
 
-The root uses the same content descriptor, label, ACL, visibility, history, and
-anchor machinery as every other node. It may point to an empty content document
-when the desired root is only a titled grouping section. Its ID and content bond
-are immutable; its children carry the blueprint.
-
-**Rejected alternative:** a synthetic template root outside `document_nodes`,
-with real placements as virtual top-level children.
-
-- **Advantages:** no artificial root editor and slightly fewer nodes.
-- **Disadvantages:** a second parent/ACL floor, special history `rootId` and
-  restore rules, different outline/anchor behavior, and conversion logic for
-  every existing one-root tree. It would also postpone, rather than solve, the
-  decision about ordering and owning top-level sections.
-- **Trade-off accepted:** a real root can introduce one extra visible section.
-  An empty ordinary content document is a small, explicit cost for preserving
-  current invariants and keeping template and non-template trees uniform.
+**Rejected alternative:** a synthetic template root outside `document_nodes`.
+That adds a second ACL/parent floor and special history, outline, and restore
+rules. The trade-off accepted is one explicit visible root section in exchange
+for current one-root invariants.
 
 ## Testing strategy
 
-### Manifest and compiler unit tests
+### Manifest, policy, and ACL unit tests
 
-- Schema/kind matrix, unknown fields, recursive placements, duplicate keys,
-  depth/budget limits, and section-type/content-kind mismatch.
-- Required under optional, invalid root flags, optional initial inclusion, and
-  ordered parent/position compilation.
-- Document descriptor resolution and rejection of schema-3 nested templates.
-- Host allowlist/config validation, bound enforcement, and no URL/credential
-  acceptance.
-- ACL implication, owner/`manage_tree` rejection, parent reachability, and exact
-  materialization.
-- Stable-ID/content-document invariants and deterministic placement diff plans.
+- Discriminated-union schema/kind matrix; every document consumer rejects or
+  cannot receive schema 3; tree summaries and document summaries use their own
+  counts.
+- The built-in exact version contains the full owner/editor/viewer/commenter/
+  reviewer mapping, permissive non-root add/rename/move and subtree removal,
+  a required immovable root, and document type/placement; no resolved field is
+  left for a server fallback.
+- `extends` composition tests cover exact base/hash binding, every merge level,
+  inherited owner mapping, disabled inherited grants, whole-children-array
+  replacement, cycle/multi-level/latest rejection, and deterministic resolved
+  canonical hashes. Standalone custom templates are rejected in v1.
+- Unconfigured tree creation selects the built-in; configured creation selects
+  exactly the configured custom default; neither changes an existing pin.
+- Unknown fields, duplicate keys, depth/budgets, content/type mismatch, nested
+  schema-3 rejection, host default-deny/config bounds, and optional config.
+- Default/section-type/placement policy precedence for every field; root
+  invariants, required/optional ancestry, initial inclusion combinations, and
+  min/max validation.
+- `addChildren: any`/IDs/`none`, required-type add exclusion, static omitted
+  placement eligibility, and all movable/renamable combinations.
+- Removal default `subtree`, explicit `promote`/`forbid`, required and
+  forbidden descendants, promotion ordering and destination constraints.
+- ACL global -> type -> placement replacement, unmentioned-role inheritance,
+  explicit empty-list denial, implication expansion, parent bounds, and owner
+  reserved behavior.
+- Tree manifest `write` accepted only as an alias normalized to `edit`; document
+  manifests still normalize to `write`; no tree grant is dropped by ACL parsing.
+  Reject every non-owner `manage_tree` grant.
+- Strict `nodeRoles` parsing at every limit/type/control-character boundary,
+  prototype-safety, fail-closed verification, and `toTreeClaims` propagation.
+- Deterministic upgrade plans including policy and ACL diffs.
 
-### Authorization and visibility tests
+### Policy-matrix and server integration tests
 
-- Full capability matrix across owner, base roles, named node roles, visible
-  ancestors, hidden ancestors, document sections, and host sections.
-- A user denied one sibling causes no host renderer call or request for that
-  sibling; no ID/label/config/count/position gap appears in API/SSE/log fixtures.
-- A section-granted but host-denied user sees only the FlowDoc label/frame and
-  safe denial; a section edit grant cannot make a host write succeed.
-- Direct content-document REST/WebSocket attempts cannot bypass node ACL.
-- Per-node capabilities, not only container role, drive read-only hints while
-  server tests prove those hints are not the enforcement boundary.
+Use a table over static/type-driven nodes, required/optional presence, all three
+removal modes, add modes, count limits, rename/move flags, root/non-root, and
+owner/non-owner:
 
-### Real-Postgres integration tests
+- each allowed add/rename/reorder/reparent/remove succeeds with exact positions
+  and one version/event/snapshot; each denied cell returns the specified code
+  and changes nothing;
+- same-parent reorder needs only reorder, cross-parent move needs reparent and
+  target admission, and required nodes can move only under those flags;
+- subtree protection cannot be bypassed through an ancestor; promote preserves
+  children and content while enforcing final parent/depth/count limits;
+- all mutations require owner/`manage_tree` and current `If-Match`, recheck
+  policy under lock, and handle no-ops/stale versions correctly;
+- add of a static subtree and nested document seeding are atomic; induced
+  document/history/event failures create no partial nodes/documents/orphans;
+  new documents have tree-owner ownership, reserved unique keys, creator actor,
+  and no ordinary bucket listing;
+- removal and upgrade retain document rows/history and perform zero host calls;
+  detached content is denied on direct REST/WebSocket and protected from normal
+  deletion;
+- template-only ACL has no per-node mutation route, GET role-map data stays
+  owner-safe, and policy/action hints match independent server enforcement;
+- preview/apply detects drift, validates existing nodes against target policy,
+  never leaves unknown-type survivors, applies reviewed ACL changes without
+  preserving stored exceptions, and closes affected collaboration connections;
+- deprecated exact pins load, missing/hash-mismatched/latest-only/default
+  replacement lookups fail closed;
+- legacy migration preserves all IDs/content/history, stamps built-in
+  provenance/pin, appends exactly one version/event/`migration` snapshot per
+  tree, resumes idempotently after induced failure, closes providers, and
+  applies default rather than old node ACLs;
+- migrated owners retain add/rename/reorder/reparent/subtree behavior, old
+  schema-1 history remains readable, and its restore fails explicitly for
+  missing provenance while the new migration snapshot restores normally.
 
-- Mixed document/host instantiation is atomic, creates only the intended content
-  documents, materializes ACL/provenance/pin, and writes exactly one event and
-  schema-2 snapshot.
-- Failed nested document creation or host validation leaves no partial rows and
-  performs no host side effects.
-- Optional add/detach, move, rename, ACL change, and template apply obey policy,
-  stale `If-Match`, stable content bonds, and one-version/one-event/one-snapshot.
-- Detach and upgrade removals retain document content; every host case completes
-  with zero host calls.
-- History is owner-only and exact, including template identity, host config, and
-  ACL; schema-1 snapshots still read and restore.
-- Restore reproduces structure/labels/descriptors/template pin, preserves
-  surviving current ACLs, gives re-added nodes a non-owner-empty ACL, appends
-  new history, and never replays ACLs or content.
-- Restore with missing content, unavailable template, invalid host config, or
-  disallowed host type fails before writing. Host denial itself does not block.
-- Cross-instance event delivery/refetch does not expose hidden template diffs,
-  host config, or host data.
+### Content authorization tests
 
-### Web and host-contract tests
+- Full role/capability matrix across global/type/placement grants, named node
+  roles, visible/hidden ancestors, direct document URLs, block/thread helpers,
+  FlowDoc transfer, and host sections.
+- Scope and content-document-narrowed tokens both enforce the owning tree;
+  document narrowing does not accidentally produce a container-scope 404 before
+  section evaluation or bypass section checks.
+- Hocuspocus rejects no-read nodes, forces read-only without tree `edit`, and
+  re-authenticates after detachment/template ACL apply; database/policy failures
+  fail closed.
+- Migrated legacy direct content routes intersect the built-in current mapping,
+  never their pre-migration node ACL rows.
+- A FlowDoc grant or host-role expectation never makes a denied host read/write
+  succeed; hidden host nodes make no renderer or backend request.
 
-- A mixed filtered outline renders editors only for document nodes and host
-  components only for host nodes; no token/provider is allocated for host nodes.
-- Outline ordering and deep anchors work for both content kinds.
-- Unknown type, missing renderer, thrown component, offline host, and host
-  read/write denial remain isolated to one section.
-- History preview mounts no editors or host renderers and issues no host calls.
-- Optional-add, detach, upgrade preview/apply, and restore confirmations explain
-  content retention and that permissions/host data are unchanged by restore.
+### History and restore tests
+
+- Add/rename/move/subtree-remove/promote-remove versions and diffs have exact
+  actor, IDs, old/new values, retained documents, and schema-2 audit policy/ACL.
+- Restore keeps the **current** pin, derives current ACLs for surviving and
+  re-added nodes, never replays snapshot ACL/policy, preserves content bodies,
+  and writes a new restore snapshot containing actual current audit values.
+- Restore rejects unknown restored section types/placements, missing content,
+  invalid current parent admission/required presence/child bounds/forbid,
+  unavailable current pin, and invalid host descriptors atomically.
+- A deprecated current pin restores; an unavailable old historical pin does not
+  trigger policy replay; host denial does not block restore.
+- Schema-1 pre-migration restore returns `TreeRestoreProvenanceRequired` without
+  writes or ACL replay; the schema-2 migration baseline and later versions use
+  the current built-in/custom pin normally.
+- Owner receives detailed restore event; non-owners receive only safe wake-ups.
+
+### Web interaction and browser proof
+
+- Unit/component tests verify owner/non-owner affordances, every
+  `actions.*: false` state, no client policy recomputation, add option rendering,
+  inline rename keyboard behavior, drag and keyboard move parity, and
+  subtree/promote confirmation counts/copy.
+- SSE create/rename/move/delete/template/restore refreshes preserve selection
+  where valid, unmount vanished providers/renderers, and update read-only state.
+- **Browser proof:** as owner, add a document section and a host section, rename,
+  reorder, reparent, remove with subtree and promote variants, and confirm
+  retained content can be reattached by history; verify two tabs update over
+  SSE and stale writes get a version conflict.
+- Repeat under a restrictive pinned policy: add disabled, rename disabled,
+  drag/keyboard move disabled, removal forbidden, and required rows locked.
+  Attempts to forge each request are denied by the server, not merely hidden in
+  the browser.
+- Repeat as a non-owner with section edit rights: document editing may work,
+  but no authoring controls appear and structural requests return 403.
+- History preview mounts no editors/host renderers; host denial and unknown
+  renderer remain node-local with no host data leakage.
 
 ## Acceptance criteria
 
-1. Publishing and instantiating a schema-3 tree template yields the declared
-   mixed hierarchy as ordinary flat nodes with stable IDs and exact provenance.
-2. Document sections behave as ordinary FlowDoc documents; host sections require
-   no content document and cause no FlowDoc-to-host data fetch.
-3. The server denies hidden structure and content independently of the web UI.
-4. For every capability-matrix cell, a section grant has no authority beyond its
-   FlowDoc section and cannot substitute for host authorization.
-5. Publishing a new template version changes no existing tree until an owner
-   previews and applies a plan.
-6. Every structural, ACL, and template-pin mutation appends exact history and
-   respects `If-Match`.
-7. Owner-only restore preserves Phase 1a ACL/content guarantees, restores host
-   descriptors only, and never replays ACLs or calls the host.
-8. Existing schema-1/2 document templates, existing trees, and schema-1 history
-   remain usable without regeneration.
-9. Unknown/unavailable/denied host components degrade locally without exposing
-   host data or making the whole tree unavailable.
-10. A synthetic root, live template projection, fake host content document, and
-    combined structure/completion `required` flag are absent from the design
-    implementation.
+1. The versioned built-in default works without configuration and contains the
+   full baseline role map, add-any/rename/move/subtree policy, default document
+   type, and required immovable root. A deployment can select another exact
+   default for new trees without changing existing pins.
+2. Custom templates explicitly extend a versioned base and publish a complete
+   resolved manifest/hash. Runtime has no hidden policy, ACL, or legacy fallback.
+3. A schema-3 template compiles its initial mixed hierarchy into ordinary flat
+   nodes with stable IDs, correct positions, content bonds, and provenance.
+4. Every structural action is controlled by effective pinned-template policy;
+   the built-in default removal is `subtree`, and no hardcoded API removal mode
+   exists.
+5. Every node's ACL derives only from current global/type/placement role
+   mappings. No manual per-node ACL authority or `edit`/`write` mismatch remains.
+6. Structural authoring is owner-only through `manage_tree`; templates can
+   restrict operations further but cannot grant `manage_tree` to another role.
+7. Add and nested content creation are atomic, owner-owned, audited, and never
+   partially persisted; removal never deletes content or host data.
+8. The outline uses server effective policy/actions for add, inline rename,
+   drag/keyboard move, and accurate removal confirmations; restricted policies
+   are both disabled in UI and enforced by the server.
+9. Template publication changes no existing tree. Explicit apply previews
+   policy/ACL diffs, validates all current nodes, and revokes/refreshes live
+   access safely.
+10. Direct content REST and Hocuspocus paths intersect tree section and document
+    authorization, including document-narrowed tokens and migrated trees.
+11. History is exact for audit. Restore keeps the current pin, restores structure
+    and labels only, derives current template ACLs, and never replays historical
+    ACLs, policy, content, or host state.
+12. Every legacy tree migrates to the built-in with stable content/node IDs and
+    a new migration history point; owner moves continue, old snapshots remain
+    readable, and no legacy per-node ACL or policy authority survives.
+13. Host-role expectations and FlowDoc capabilities never substitute for host
+    authorization; host failures degrade locally without hidden data leaks.
 
 ## Risks
 
-- **Creation transaction size.** A blueprint can create many documents at once.
-  Keep strict placement budgets and seed only included nodes; do not call hosts.
-- **Token size.** Stable node-role claims can outgrow JWT limits on large trees.
-  Keep small trees and bounded claims; consider a host-signed grant reference
-  later rather than silently disabling ACLs.
-- **Upgrade complexity.** Placement drift can produce confusing conflicts.
-  Deterministic previews, stable content bonds, and no automatic ACL convergence
-  are mandatory safety mechanisms.
-- **Config sensitivity.** A readable opaque ref can still be sensitive. Host
-  schemas must treat config as public to section readers/history owners, forbid
-  secrets, and minimize identifiers just as host anchors do.
-- **Registry skew.** Server and web registries can be deployed at different
-  times. Fail publishing for unknown types but make existing trees degrade to a
-  label-only body; never fail the whole tree read.
-- **Restored pin availability.** Deleting an old registry version can block
-  restore. Published versions referenced by trees must be retained and pinned
-  reads must not depend on “latest published” lookup semantics.
-- **False completeness expectations.** Required presence does not mean tasks or
-  documents are complete. UI copy must say “required section” rather than
-  “completed requirement”; any tree readiness feature needs a separate design.
-- **Orphaned content.** Optional detach and upgrades retain content documents by
-  design, increasing the need for the already-deferred owner orphan-cleanup UI.
+- **Pinned manifest on read/admission.** Small manifests and bounded trees keep
+  resolution cheap; registry pins need reliable indexed loading. Never trade
+  correctness for latest-version or snapshot fallback.
+- **Token size.** Node-role claims can outgrow JWTs. Limits are mandatory; a
+  later signed grant-reference design must not become an unbounded fallback.
+- **Upgrade policy drift.** Existing types and final graph constraints can make
+  upgrades/restores conflict. Detailed owner-only plans and atomic rejection
+  are preferable to silent grandfathering.
+- **Live ACL revocation.** A template apply that only changes the pin is not
+  enough; connection close/re-admission and visible-tree reset are required.
+- **Content retention growth.** Detached documents are intentionally retained
+  and excluded from direct access/listings. GC waits for history retention and
+  an explicit owner workflow.
+- **Internal document addressing.** Reserved keys and listing exclusions must be
+  consistent across bucket APIs so internal section documents neither collide
+  with user keys nor become a direct authorization bypass.
+- **Migration changes access.** Built-in migration deliberately replaces old
+  node ACLs and retires pre-migration restore targets. Maintenance cutover,
+  resumable transactions, audit markers, and explicit release notes are required;
+  a permanent frozen legacy ACL path is not an acceptable shortcut.
+- **Base-template drift.** Custom resolved manifests can diverge when rebased.
+  Exact base hashes and fully composed preview diffs are mandatory; never resolve
+  `extends` through latest at runtime.
+- **Config sensitivity.** Host config and role expectations are visible to
+  section readers/history owners and must contain no secrets.
+- **False completeness expectations.** Required presence is not content or host
+  completion; readiness remains separate.
 
 ## Open questions
 
-1. **What are the exact config schemas and backend mappings for the initial
-   `tasks`, `inbox`, `insights`, and `events` integrations?** Recommended
-   default: each embedding deployment supplies a narrow server validator and
-   renderer per type; ship no generic URL-driven component and no invented
-   config fields in FlowDoc.
-2. **Must a future tree-level acceptance/readiness result include host
-   completion, and how is that completion attested?** Recommended default: not
-   in this phase. Keep presence separate and require a later signed, versioned
-   host-evidence design rather than storing live host state in tree history.
-3. **What freshness do hosts need for data changed outside FlowDoc?** Recommended
-   default: host-owned polling/subscriptions with disposal on unmount. Tree SSE
-   carries composition changes only; adding host-record events would require a
-   separate authorization and retention design.
-4. **Which deployments need tenant-specific host renderers versus only
-   tenant-specific data/config?** Recommended default: deployment-trusted code
-   plus bucket-scoped data policy. Do not let bucket templates install arbitrary
-   renderer code.
-5. **When repeated section types justify a shared library, who owns namespacing,
-   review, and deprecation?** Recommended default: keep them template-local
-   until that governance exists, then pin immutable resolved definitions rather
-   than resolving “latest” at read time.
+1. **Should instance-specific ACL exceptions ever be allowed?** Default and
+   chosen v1 answer: no. All grants come from global/type/placement template
+   mappings. The deferred alternative—template defaults with owner-authored
+   per-node overrides—would require a second authority, explicit precedence,
+   upgrade conflict rules, audit UI, and a new human decision; nothing in this
+   design implements around that possibility.
+2. **Should custom tree templates support standalone definitions too?** Default
+   and chosen v1 answer: no; use exact-version `extends` from the built-in or
+   another approved standalone base and publish the resolved result, so custom
+   authors specify only overrides. Standalone templates are the deferred
+   alternative and would need to make every baseline field explicit; this design
+   does not prebuild a second resolution path for them.
+3. **What are the exact config schemas and backend mappings for initial host
+   types?** Each deployment supplies narrow validators/renderers; no generic
+   URL-driven component or invented host fields.
+4. **Must future tree-level readiness include host completion, and how is it
+   attested?** Not in this phase; require a later signed/versioned host evidence
+   design rather than storing live host state in tree history.
+5. **What freshness do hosts need for external data changes?** Default to
+   host-owned polling/subscriptions with disposal on unmount; tree SSE remains
+   composition-only.
+6. **When should repeated section types become a shared library?** Keep them
+   template-local until namespacing/review/deprecation governance exists, then
+   pin immutable resolved definitions rather than resolving latest at runtime.
