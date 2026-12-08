@@ -1,18 +1,9 @@
-import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './auth/AuthProvider';
 import { AppShell } from './components/AppShell';
+import { DocumentPage } from './pages/DocumentPage';
 import { DocumentsPage } from './pages/DocumentsPage';
 import { LoginPage } from './pages/LoginPage';
-
-/** Placeholder until Task 11 wires the collaborative editor. */
-function DocumentPage() {
-  return (
-    <main className="page">
-      <p>Document placeholder — the editor arrives in a later task.</p>
-      <Link to="/">Back to documents</Link>
-    </main>
-  );
-}
 
 function Shell() {
   const { loading, user } = useAuth();

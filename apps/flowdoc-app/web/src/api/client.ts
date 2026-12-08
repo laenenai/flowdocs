@@ -86,7 +86,7 @@ export async function apiRequest<T>(
 }
 
 /** Unwraps a required JSON body: 2xx with no body is a broken contract. */
-function requireBody<T>(body: T | undefined): T {
+export function requireBody<T>(body: T | undefined): T {
   if (body === undefined) {
     throw new ApiError(0, undefined, 'expected a JSON body in the response');
   }

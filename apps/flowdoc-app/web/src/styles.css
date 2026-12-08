@@ -381,6 +381,144 @@ code {
   color: var(--muted);
 }
 
+/* Collaborative document page */
+
+.document-page {
+  max-width: 1040px;
+  padding-top: 24px;
+}
+
+.document-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 22px;
+}
+
+.document-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 550;
+}
+
+.document-back-link:hover {
+  color: var(--accent);
+}
+
+.document-heading {
+  margin-bottom: 20px;
+}
+
+.document-heading h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 30px;
+  line-height: 1.2;
+  letter-spacing: -0.03em;
+}
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.status-connecting {
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.status-connected {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+  color: #15803d;
+}
+
+.status-disconnected,
+.status-unauthorized {
+  border-color: #fecaca;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.document-editor {
+  min-height: 560px;
+}
+
+.app-collaborative-editor {
+  min-height: 560px;
+}
+
+.document-token-loading {
+  display: grid;
+  min-height: 240px;
+  place-items: center;
+}
+
+.editor-unavailable {
+  display: grid;
+  min-height: 240px;
+  place-items: center;
+  padding: 28px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--muted);
+  text-align: center;
+}
+
+.document-load-error {
+  align-items: flex-start;
+  flex-direction: column;
+  margin-top: 24px;
+  padding: 28px;
+}
+
+.document-load-error h1,
+.document-load-error p {
+  margin: 0;
+}
+
+.document-load-error h1 {
+  font-size: 22px;
+}
+
+.document-empty-state {
+  margin-top: 24px;
+}
+
+.document-empty-state h1 {
+  margin: 0;
+}
+
+.error-action-link {
+  color: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* Loading and empty states */
 
 .loading-panel {
