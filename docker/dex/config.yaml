@@ -1,0 +1,20 @@
+issuer: http://localhost:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+staticClients:
+  - id: flowdoc-web
+    public: true
+    name: FlowDoc
+    redirectURIs:
+      - http://localhost:5173/bff/callback
+      - http://localhost:8088/bff/callback
+enablePasswordDB: true
+staticPasswords:
+  - email: demo@flowdoc.local
+    hash: $2a$10$FoXuf1BCoD5i2133BCTl7.HBeYnCh.VltjM.YHtCD5bWHjn4AnhTu
+    username: demo
+    userID: 6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f
