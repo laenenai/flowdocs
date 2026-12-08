@@ -11,11 +11,17 @@ import {
   resolveScopeAccess,
 } from '../auth.js';
 import {setCommentBlocking} from '../comments-db.js';
+import {createRateLimitMiddleware, createTokenBucket} from '../rate-limit.js';
 import {brandTreeRouteHandler} from '../tree/route-coverage.js';
 import {requireTreeContentCapability} from '../tree/content-access.js';
 import {validateBucketName} from '../scope.js';
 import {HttpError} from '../types.js';
 import {requireBlockAccess, requireThreadAccess} from './access.js';
+import {
+  parseTemplateSource,
+  readSourceRequest,
+  templateSourceError,
+} from './authoring-http.js';
 import {getTemplate, listTemplates} from './db.js';
 import {setBlockLock, setLockHocuspocus} from './lock.js';
 import {getRequirements} from './requirements.js';
@@ -28,6 +34,7 @@ import {
   setReviewHocuspocus,
   submitDocument,
 } from './reviews.js';
+import {templateManifestHash} from './validate.js';
 import type {
   LocalizedText,
   SignoffDecision,
@@ -165,9 +172,17 @@ function blockDecision(req: Request): SignoffDecision {
 export function mountTemplateRoutes(
   app: express.Express,
   hocuspocus: Hocuspocus,
+  options: {templateAuthoringRateLimit?: RequestHandler} = {},
 ): void {
   setReviewHocuspocus(hocuspocus);
   setLockHocuspocus(hocuspocus);
+  // A dedicated bucket per mount: authoring traffic cannot drain any other
+  // limiter, and tests inject a no-op so the suite can never hit 429.
+  const templateAuthoringLimiter =
+    options.templateAuthoringRateLimit ??
+    createRateLimitMiddleware({
+      bucket: createTokenBucket({capacity: 20, refillPerSecond: 2}),
+    });
   app.get(
     '/api/documents/:id/requirements',
     asyncRoute(async (req, res) => {
@@ -366,6 +381,24 @@ export function mountTemplateRoutes(
         throw new HttpError(404, 'Comment thread not found');
       }
       res.json({thread});
+    }),
+  );
+
+  app.post(
+    '/api/templates/validate',
+    templateAuthoringLimiter,
+    asyncRoute(async (req, res) => {
+      await resolveScopeAccess(req);
+      const {source, format} = readSourceRequest(req);
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const manifest = parseTemplateSource(source, format);
+        res.json({valid: true, manifest, manifestHash: templateManifestHash(manifest)});
+      } catch (error) {
+        const detail = templateSourceError(error);
+        if (detail === null) throw error;
+        res.json({valid: false, errors: [detail]});
+      }
     }),
   );
 

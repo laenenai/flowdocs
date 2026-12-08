@@ -2275,6 +2275,59 @@
         }
       }
     },
+    "/api/templates/validate": {
+      "post": {
+        "tags": [
+          "Templates"
+        ],
+        "summary": "Validate template source",
+        "description": "Parses and lints author-supplied template source without touching the database. A completed lint always answers 200; invalid source yields valid=false with path-qualified errors, and 422 is reserved for a malformed request body.",
+        "operationId": "validateTemplateSource",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TemplateSourceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Validation result: valid true with the normalized manifest and hash, or valid false with path-qualified errors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateValidationResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "description": "SourceRequired, InvalidSourceFormat, SourceTooLarge, or InvalidBody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/templates/{id}/versions/{version}": {
       "parameters": [
         {
@@ -4710,6 +4763,65 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/TemplateSummary"
+            }
+          }
+        }
+      },
+      "TemplateSourceFormat": {
+        "type": "string",
+        "enum": [
+          "yaml",
+          "json"
+        ]
+      },
+      "TemplateSourceRequest": {
+        "type": "object",
+        "required": [
+          "source",
+          "format"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "maxLength": 262144
+          },
+          "format": {
+            "$ref": "#/components/schemas/TemplateSourceFormat"
+          }
+        }
+      },
+      "TemplateSourceError": {
+        "type": "object",
+        "required": [
+          "path",
+          "message"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "TemplateValidationResponse": {
+        "type": "object",
+        "required": [
+          "valid"
+        ],
+        "properties": {
+          "valid": {
+            "type": "boolean"
+          },
+          "manifest": {},
+          "manifestHash": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TemplateSourceError"
             }
           }
         }

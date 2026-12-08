@@ -288,7 +288,9 @@ type TestServer = {baseUrl: string; server: Server};
 async function startServer(): Promise<TestServer> {
   const app = express();
   app.use(express.json());
-  mountTemplateRoutes(app, HOCUSPOCUS);
+  mountTemplateRoutes(app, HOCUSPOCUS, {
+    templateAuthoringRateLimit: (_req, _res, next) => next(),
+  });
   app.use(
     (
       error: unknown,
@@ -300,6 +302,7 @@ async function startServer(): Promise<TestServer> {
         res.status(error.status).json({
           error: error.message,
           ...(error.code === undefined ? {} : {code: error.code}),
+          ...(error.details === undefined ? {} : {details: error.details}),
         });
         return;
       }
@@ -539,6 +542,49 @@ describe('GET /api/templates/:id/versions/:version', () => {
 
     expect(response.status).toBe(401);
     expect(mocks.getTemplate).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/templates/validate', () => {
+  it('returns the normalized manifest and hash for valid source', async () => {
+    const response = await post('/api/templates/validate', {
+      source: JSON.stringify(MANIFEST),
+      format: 'json',
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body).toMatchObject({
+      valid: true,
+      manifest: {id: MANIFEST.id, version: MANIFEST.version, schema: MANIFEST.schema},
+    });
+    expect(body.manifestHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(mocks.resolveScopeAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns 200 with a path-qualified error for invalid source', async () => {
+    const response = await post('/api/templates/validate', {
+      source: '{"schema":1,"id":"x"}',
+      format: 'json',
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.valid).toBe(false);
+    expect(body.errors).toHaveLength(1);
+    expect(body.errors[0].path).toBe('$.version');
+  });
+
+  it('rejects a malformed request body with 422', async () => {
+    const response = await post('/api/templates/validate', {format: 'yaml'});
+    expect(response.status).toBe(422);
+  });
+
+  it('requires an authenticated collection scope', async () => {
+    mocks.resolveScopeAccess.mockRejectedValueOnce(new HttpError(401, 'Authentication required'));
+    const response = await post('/api/templates/validate', {
+      source: JSON.stringify(MANIFEST),
+      format: 'json',
+    });
+    expect(response.status).toBe(401);
   });
 });
 
