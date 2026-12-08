@@ -1,3 +1,5 @@
+import type {PoolClient} from 'pg';
+
 import {pool} from '../db-pool.js';
 import type {
   LocalizedText,
@@ -7,6 +9,9 @@ import type {
   TemplateStatus,
 } from './types.js';
 import {templateManifestHash} from './validate.js';
+
+/** Anything that can run a query: the shared pool or a transaction client. */
+export type Queryable = Pick<PoolClient, 'query'>;
 
 /** A publish tried to replace an existing `(template_id, version)` row. */
 export class TemplateVersionExists extends Error {
@@ -200,6 +205,53 @@ export async function getTemplate(
         AND status = 'published'
         AND ${visibilityPredicate(3)}`,
     [templateId, version, bucket],
+  );
+  const row = result.rows[0];
+  return row === undefined ? null : toRecord(row);
+}
+
+/**
+ * Read one exact version in the requested lifecycle states.
+ *
+ * This is the pinned loader's lookup: it resolves the exact `template_id` and
+ * `version` only — never `latest`, a range, or a substitute manifest. Without
+ * a `bucket`, only deployment-scoped rows are visible (a bucket-less reader
+ * has no bucket rows); with one, the usual deployment-or-own-bucket predicate
+ * applies. Callers choose the allowed states: `new-instance` selections may
+ * use only `published`, while existing pins may also read `deprecated`.
+ */
+export async function getExactTemplate(
+  templateId: string,
+  version: string,
+  {
+    bucket,
+    statuses,
+    db = pool,
+  }: {
+    bucket?: string;
+    statuses: readonly TemplateStatus[];
+    db?: Queryable;
+  },
+): Promise<TemplateRecord | null> {
+  if (statuses.length === 0) {
+    throw new Error('getExactTemplate requires at least one lifecycle status');
+  }
+  const params: unknown[] = [templateId, version, [...statuses]];
+  let visibility: string;
+  if (bucket === undefined) {
+    visibility = `scope = 'deployment'`;
+  } else {
+    visibility = visibilityPredicate(4);
+    params.push(bucket);
+  }
+  const result = await db.query<TemplateRow>(
+    `SELECT ${TEMPLATE_COLUMNS}
+       FROM templates
+      WHERE template_id = $1
+        AND version = $2
+        AND status = ANY($3)
+        AND ${visibility}`,
+    params,
   );
   const row = result.rows[0];
   return row === undefined ? null : toRecord(row);

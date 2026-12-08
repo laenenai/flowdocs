@@ -48,4 +48,57 @@ describe('readiness', () => {
     expect(result.checks.migrations).toEqual({ok: true});
     expect(result.checks.redis).toEqual({ok: true});
   });
+
+  it('includes the default tree template check in both readiness results', async () => {
+    const readiness = createReadiness({
+      instance: createInstanceState({id: 'i-1', dc: 'dc1'}),
+      postgres: async () => true,
+      redis: async () => true,
+      migrations: async () => true,
+      defaultTreeTemplate: async () => true,
+    });
+    const api = await readiness.api();
+    expect(api.ready).toBe(true);
+    expect(api.checks.defaultTreeTemplate).toEqual({ok: true});
+    const websocket = await readiness.websocket();
+    expect(websocket.ready).toBe(true);
+    expect(websocket.checks.defaultTreeTemplate).toEqual({ok: true});
+  });
+
+  it('fails closed when the configured default tree template is unavailable', async () => {
+    const readiness = createReadiness({
+      instance: createInstanceState({id: 'i-1', dc: 'dc1'}),
+      postgres: async () => true,
+      redis: async () => true,
+      migrations: async () => true,
+      defaultTreeTemplate: async () => false,
+    });
+    const api = await readiness.api();
+    expect(api.ready).toBe(false);
+    expect(api.checks.defaultTreeTemplate).toEqual({ok: false});
+    const websocket = await readiness.websocket();
+    expect(websocket.ready).toBe(false);
+    expect(websocket.checks.defaultTreeTemplate).toEqual({ok: false});
+  });
+
+  it('reports a throwing default tree template probe as a failed check', async () => {
+    const readiness = createReadiness({
+      instance: createInstanceState({id: 'i-1', dc: 'dc1'}),
+      postgres: async () => true,
+      redis: async () => true,
+      migrations: async () => true,
+      defaultTreeTemplate: async () => {
+        throw new Error(
+          'Default tree template acme/custom-tree@1.2.3 is unavailable: no published deployment-scoped row',
+        );
+      },
+    });
+    const result = await readiness.api();
+    expect(result.ready).toBe(false);
+    expect(result.checks.defaultTreeTemplate).toEqual({
+      ok: false,
+      error:
+        'Default tree template acme/custom-tree@1.2.3 is unavailable: no published deployment-scoped row',
+    });
+  });
 });

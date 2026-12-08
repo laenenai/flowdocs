@@ -61,6 +61,10 @@ import {
   createShutdown,
 } from './shutdown.js';
 import {startWsHealthServer} from './ws-health.js';
+import {
+  ensureBuiltInTreeTemplates,
+  verifyDefaultTreeTemplate,
+} from './templates/default-tree.js';
 
 // The heartbeat fence cadence. The instance echoes its own heartbeat every
 // 2s and trips after 3 silent intervals (6s) — inside the 8s window the HA
@@ -98,6 +102,14 @@ export async function main(): Promise<void> {
     connectionString: env.DATABASE_URL,
     logger: (message) => console.log(message),
   });
+
+  // Publish the built-in schema-3 tree templates (the configured-default
+  // fallback and the owner-only legacy-migration target) deployment-scoped,
+  // idempotently, after migrations and before any creation or migration
+  // traffic can name them. An existing row whose hash differs from the
+  // built-in fails startup instead of being silently replaced.
+  await ensureBuiltInTreeTemplates();
+  console.log('Tree templates: built-in defaults published');
 
   const history = new HistoryRecorder({storeRevision: storeDocumentRevision});
 
@@ -471,6 +483,13 @@ export async function main(): Promise<void> {
         heartbeat.isHealthy() && roomReconciliationPasses === 0;
       markRedisDependency(heartbeat.isHealthy());
       return healthy;
+    },
+    // Fail closed: a missing, deprecated, wrong-kind, or hash-mismatched
+    // configured default keeps the instance out of the ingress pools
+    // instead of falling back to latest or the built-in.
+    defaultTreeTemplate: async () => {
+      await verifyDefaultTreeTemplate({ref: env.defaultTreeTemplate});
+      return true;
     },
   });
   const app = createApi(collab.hocuspocus, history, {

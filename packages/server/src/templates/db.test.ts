@@ -7,6 +7,7 @@ vi.mock('../db-pool.js', () => ({pool: {query: mocks.query}}));
 import {
   TemplateVersionConflict,
   TemplateVersionExists,
+  getExactTemplate,
   getTemplate,
   latestPublishedVersion,
   listTemplates,
@@ -351,5 +352,87 @@ describe('latestPublishedVersion', () => {
     await expect(
       latestPublishedVersion('controlled-policy', {bucket: 'acme'}),
     ).resolves.toBeNull();
+  });
+});
+
+describe('getExactTemplate', () => {
+  it('reads an exact version in the requested lifecycle states', async () => {
+    mocks.query.mockResolvedValueOnce({rows: [row()]});
+
+    const record = await getExactTemplate('controlled-policy', '1.0.0', {
+      statuses: ['published', 'deprecated'],
+    });
+
+    expect(record?.templateId).toBe('controlled-policy');
+    expect(record?.version).toBe('1.0.0');
+    const [sql, params] = mocks.query.mock.calls[0] as [string, unknown[]];
+    expect(sql).toContain('status = ANY($3)');
+    expect(sql).toContain("scope = 'deployment'");
+    expect(sql).not.toContain('bucket = $4');
+    expect(params).toEqual([
+      'controlled-policy',
+      '1.0.0',
+      ['published', 'deprecated'],
+    ]);
+  });
+
+  it('never resolves latest and requires the exact id and version', async () => {
+    mocks.query.mockResolvedValueOnce({rows: []});
+
+    await expect(
+      getExactTemplate('controlled-policy', '2.0.0', {statuses: ['published']}),
+    ).resolves.toBeNull();
+
+    const [sql] = mocks.query.mock.calls[0] as [string];
+    expect(sql).toContain('template_id = $1');
+    expect(sql).toContain('version = $2');
+    expect(sql).not.toMatch(/order by|sort/i);
+  });
+
+  it('scopes bucket lookups to deployment or the caller bucket', async () => {
+    mocks.query.mockResolvedValueOnce({rows: [row()]});
+
+    await getExactTemplate('controlled-policy', '1.0.0', {
+      bucket: 'acme',
+      statuses: ['published'],
+    });
+
+    const [sql, params] = mocks.query.mock.calls[0] as [string, unknown[]];
+    expect(sql).toMatch(
+      /scope = 'deployment' OR \(scope = 'bucket' AND bucket = \$4\)/,
+    );
+    expect(params).toEqual([
+      'controlled-policy',
+      '1.0.0',
+      ['published'],
+      'acme',
+    ]);
+  });
+
+  it('returns null when no row matches', async () => {
+    mocks.query.mockResolvedValueOnce({rows: []});
+
+    await expect(
+      getExactTemplate('controlled-policy', '9.9.9', {statuses: ['published']}),
+    ).resolves.toBeNull();
+  });
+
+  it('requires at least one lifecycle state', async () => {
+    await expect(
+      getExactTemplate('controlled-policy', '1.0.0', {statuses: []}),
+    ).rejects.toThrow(/status/i);
+    expect(mocks.query).not.toHaveBeenCalled();
+  });
+
+  it('uses the injected client instead of the shared pool', async () => {
+    const db = {query: vi.fn().mockResolvedValue({rows: [row()]})};
+
+    await getExactTemplate('controlled-policy', '1.0.0', {
+      statuses: ['published'],
+      db,
+    });
+
+    expect(db.query).toHaveBeenCalledTimes(1);
+    expect(mocks.query).not.toHaveBeenCalled();
   });
 });

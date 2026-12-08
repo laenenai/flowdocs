@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {config as loadEnv} from 'dotenv';
 
 import {readFlowdocLimits} from './flowdoc/limits.js';
+import {readDefaultTreeTemplate} from './templates/default-tree.js';
 
 // Workspace scripts run with cwd=packages/server, while the repository's
 // documented config file lives at the repo root. Load a package-local .env
@@ -258,6 +259,16 @@ if (NODE_ENV === 'production' && REDIS_URL === '' && REDIS_SENTINELS === '') {
   );
 }
 
+// Exact identity of the default schema-3 tree template used for new trees.
+// Unset (or blank) is exactly the built-in flowdoc/default-tree@1.0.0; a
+// set-but-invalid value fails startup here — there is no secondary fallback
+// and never a `latest` resolution. Readiness independently verifies the
+// configured default resolves to a published deployment-scoped standalone
+// schema-3 row with an intact canonical hash.
+const DEFAULT_TREE_TEMPLATE = readDefaultTreeTemplate(
+  process.env.FLOWDOC_DEFAULT_TREE_TEMPLATE,
+);
+
 export const env = {
   NODE_ENV,
   DATABASE_URL:
@@ -325,4 +336,5 @@ export const env = {
   S3_FORCE_PATH_STYLE,
   S3_AUTO_CREATE_BUCKET,
   FLOWDOC_LIMITS: readFlowdocLimits(),
+  defaultTreeTemplate: DEFAULT_TREE_TEMPLATE,
 };

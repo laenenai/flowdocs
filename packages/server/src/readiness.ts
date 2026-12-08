@@ -42,12 +42,20 @@ function probe(name: string, check: () => Promise<boolean>): NamedCheck {
  * API readiness does not require Redis because read-only API traffic does
  * not use it. WebSocket readiness does: without Redis fan-out an instance
  * cannot host live documents.
+ *
+ * `defaultTreeTemplate` fails both readiness results when the configured
+ * default tree template is missing, deprecated, wrong-kind, or
+ * hash-mismatched, so an instance whose default is unusable never re-enters
+ * the ingress pools. It is optional only so embedders that never serve tree
+ * creation (existing tests) can construct readiness; the production wiring
+ * in `index.ts` always supplies it.
  */
 export function createReadiness(input: {
   instance: InstanceState;
   postgres: () => Promise<boolean>;
   redis: () => Promise<boolean>;
   migrations: () => Promise<boolean>;
+  defaultTreeTemplate?: () => Promise<boolean>;
 }): Readiness {
   const draining: NamedCheck = {
     name: 'draining',
@@ -59,6 +67,10 @@ export function createReadiness(input: {
   const postgres = probe('postgres', input.postgres);
   const migrations = probe('migrations', input.migrations);
   const redis = probe('redis', input.redis);
+  const defaultTreeTemplate =
+    input.defaultTreeTemplate === undefined
+      ? null
+      : probe('defaultTreeTemplate', input.defaultTreeTemplate);
 
   async function evaluate(checks: NamedCheck[]): Promise<ReadinessResult> {
     const entries = await Promise.all(
@@ -74,8 +86,15 @@ export function createReadiness(input: {
     };
   }
 
+  const apiChecks = [draining, postgres, migrations];
+  const websocketChecks = [draining, postgres, migrations, redis];
+  if (defaultTreeTemplate !== null) {
+    apiChecks.push(defaultTreeTemplate);
+    websocketChecks.push(defaultTreeTemplate);
+  }
+
   return {
-    api: () => evaluate([draining, postgres, migrations]),
-    websocket: () => evaluate([draining, postgres, migrations, redis]),
+    api: () => evaluate(apiChecks),
+    websocket: () => evaluate(websocketChecks),
   };
 }
