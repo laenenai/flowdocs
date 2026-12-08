@@ -2240,6 +2240,77 @@
       }
     },
     "/api/templates": {
+      "post": {
+        "tags": [
+          "Templates"
+        ],
+        "summary": "Publish template source",
+        "description": "Revalidates raw YAML or JSON source and publishes the normalized manifest. Deployment scope requires an administrator; bucket scope additionally permits a bucket-wide owner of the same bucket.",
+        "operationId": "publishTemplate",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TemplatePublishRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Published template",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishedTemplate"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "TemplateVersionExists or TemplateVersionConflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Malformed publish request or TemplateInvalid with details.errors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "TooManyRequests: authoring rate limit exhausted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
       "get": {
         "tags": [
           "Templates"
@@ -2317,6 +2388,16 @@
           },
           "422": {
             "description": "SourceRequired, InvalidSourceFormat, SourceTooLarge, or InvalidBody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "TooManyRequests: authoring rate limit exhausted",
             "content": {
               "application/json": {
                 "schema": {
@@ -4783,12 +4864,38 @@
         "properties": {
           "source": {
             "type": "string",
+            "description": "maxLength is measured in JSON Schema code units; the server enforces a separate 256 KiB limit in UTF-8 bytes.",
             "maxLength": 262144
           },
           "format": {
             "$ref": "#/components/schemas/TemplateSourceFormat"
           }
         }
+      },
+      "TemplatePublishRequest": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TemplateSourceRequest"
+          },
+          {
+            "type": "object",
+            "required": [
+              "scope"
+            ],
+            "properties": {
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "bucket",
+                  "deployment"
+                ]
+              },
+              "bucket": {
+                "type": "string"
+              }
+            }
+          }
+        ]
       },
       "TemplateSourceError": {
         "type": "object",
@@ -4823,6 +4930,50 @@
             "items": {
               "$ref": "#/components/schemas/TemplateSourceError"
             }
+          }
+        }
+      },
+      "PublishedTemplate": {
+        "type": "object",
+        "required": [
+          "templateId",
+          "version",
+          "scope",
+          "bucket",
+          "status",
+          "label",
+          "manifestHash",
+          "schemaVersion"
+        ],
+        "properties": {
+          "templateId": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "bucket",
+              "deployment"
+            ]
+          },
+          "bucket": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "label": {},
+          "manifestHash": {
+            "type": "string"
+          },
+          "schemaVersion": {
+            "type": "integer"
           }
         }
       },

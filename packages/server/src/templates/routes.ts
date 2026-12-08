@@ -18,11 +18,19 @@ import {validateBucketName} from '../scope.js';
 import {HttpError} from '../types.js';
 import {requireBlockAccess, requireThreadAccess} from './access.js';
 import {
+  canPublishTemplates,
   parseTemplateSource,
+  readPublishRequest,
   readSourceRequest,
   templateSourceError,
 } from './authoring-http.js';
-import {getTemplate, listTemplates} from './db.js';
+import {
+  TemplateVersionConflict,
+  TemplateVersionExists,
+  getTemplate,
+  listTemplates,
+  publishTemplate,
+} from './db.js';
 import {setBlockLock, setLockHocuspocus} from './lock.js';
 import {getRequirements} from './requirements.js';
 import {restoreDocumentBlock} from './restore.js';
@@ -165,9 +173,9 @@ function blockDecision(req: Request): SignoffDecision {
 }
 
 /**
- * Read-only template registry plus the document review lifecycle. Publishing
- * stays on the service/ops path; the HTTP surface can only list and inspect
- * templates visible to the caller and act on documents the caller can access.
+ * Template registry and authoring routes plus the document review lifecycle.
+ * Publishing is limited to administrators and bucket-wide owners; document
+ * actions continue to enforce their own access checks.
  */
 export function mountTemplateRoutes(
   app: express.Express,
@@ -178,11 +186,16 @@ export function mountTemplateRoutes(
   setLockHocuspocus(hocuspocus);
   // A dedicated bucket per mount: authoring traffic cannot drain any other
   // limiter, and tests inject a no-op so the suite can never hit 429.
-  const templateAuthoringLimiter =
+  const templateAuthoringRateLimit =
     options.templateAuthoringRateLimit ??
     createRateLimitMiddleware({
       bucket: createTokenBucket({capacity: 20, refillPerSecond: 2}),
     });
+  const templateAuthoringLimiter: RequestHandler = (req, res, next) => {
+    // Set this before the limiter so 429s are non-cacheable too.
+    res.setHeader('Cache-Control', 'no-store');
+    templateAuthoringRateLimit(req, res, next);
+  };
   app.get(
     '/api/documents/:id/requirements',
     asyncRoute(async (req, res) => {
@@ -385,12 +398,66 @@ export function mountTemplateRoutes(
   );
 
   app.post(
+    '/api/templates',
+    templateAuthoringLimiter,
+    asyncRoute(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const request = readPublishRequest(req);
+      const scope = await resolveScopeAccess(
+        req,
+        request.scope === 'bucket' ? request.bucket ?? undefined : undefined,
+      );
+      if (!canPublishTemplates(scope, {scope: request.scope, bucket: request.bucket})) {
+        throw new HttpError(
+          403,
+          'Publishing templates requires the service token or a bucket-wide owner grant',
+          'TemplatePublishForbidden',
+        );
+      }
+      let manifest: TemplateManifest;
+      try {
+        manifest = parseTemplateSource(request.source, request.format);
+      } catch (error) {
+        const detail = templateSourceError(error);
+        if (detail === null) throw error;
+        throw new HttpError(422, detail.message, 'TemplateInvalid', {errors: [detail]});
+      }
+      try {
+        const record = await publishTemplate({
+          manifest,
+          scope: request.scope,
+          bucket: request.bucket,
+          createdBy: scope.actor.id,
+        });
+        res.status(201).json({
+          templateId: record.templateId,
+          version: record.version,
+          scope: record.scope,
+          bucket: record.bucket,
+          status: record.status,
+          label: record.label,
+          manifestHash: record.manifestHash,
+          schemaVersion: record.schemaVersion,
+        });
+      } catch (error) {
+        if (error instanceof TemplateVersionExists) {
+          throw new HttpError(409, error.message, 'TemplateVersionExists');
+        }
+        if (error instanceof TemplateVersionConflict) {
+          throw new HttpError(409, error.message, 'TemplateVersionConflict');
+        }
+        throw error;
+      }
+    }),
+  );
+
+  app.post(
     '/api/templates/validate',
     templateAuthoringLimiter,
     asyncRoute(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
       await resolveScopeAccess(req);
       const {source, format} = readSourceRequest(req);
-      res.setHeader('Cache-Control', 'no-store');
       try {
         const manifest = parseTemplateSource(source, format);
         res.json({valid: true, manifest, manifestHash: templateManifestHash(manifest)});

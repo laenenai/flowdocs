@@ -224,6 +224,7 @@ const ALWAYS_COLLECTION_ROUTES: TreeRouteCoverageEntry[] = [
   collection('DELETE', '/api/buckets/:bucket'),
   collection('POST', '/api/buckets/:bucket/documents/import'),
   collection('GET', '/api/templates'),
+  collection('POST', '/api/templates'),
   collection('GET', '/api/templates/:id/versions/:version'),
   collection('POST', '/api/templates/validate'),
   publicRoute('GET', '/metrics'),

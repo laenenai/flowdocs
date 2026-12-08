@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   getRequirements: vi.fn(),
   getTemplate: vi.fn(),
   listTemplates: vi.fn(),
+  publishTemplate: vi.fn(),
   recordBlockDecision: vi.fn(),
   reopenDocument: vi.fn(),
   requireBlockAccess: vi.fn(),
@@ -41,8 +42,31 @@ vi.mock('./access.js', () => ({
   requireThreadAccess: mocks.requireThreadAccess,
 }));
 vi.mock('./db.js', () => ({
+  TemplateVersionConflict: class TemplateVersionConflict extends Error {
+    readonly templateId: string;
+    readonly version: string;
+
+    constructor(templateId: string, version: string, detail: string) {
+      super(`Template ${templateId}@${version} cannot be published: ${detail}`);
+      this.name = 'TemplateVersionConflict';
+      this.templateId = templateId;
+      this.version = version;
+    }
+  },
+  TemplateVersionExists: class TemplateVersionExists extends Error {
+    readonly templateId: string;
+    readonly version: string;
+
+    constructor(templateId: string, version: string) {
+      super(`Template ${templateId}@${version} already exists with a different manifest`);
+      this.name = 'TemplateVersionExists';
+      this.templateId = templateId;
+      this.version = version;
+    }
+  },
   getTemplate: mocks.getTemplate,
   listTemplates: mocks.listTemplates,
+  publishTemplate: mocks.publishTemplate,
 }));
 vi.mock('./requirements.js', () => ({
   getRequirements: mocks.getRequirements,
@@ -66,6 +90,7 @@ vi.mock('./reviews.js', () => ({
   submitDocument: mocks.submitDocument,
 }));
 
+import {TemplateVersionConflict, TemplateVersionExists} from './db.js';
 import {mountTemplateRoutes} from './routes.js';
 import type {
   RequirementsProjection,
@@ -545,6 +570,77 @@ describe('GET /api/templates/:id/versions/:version', () => {
   });
 });
 
+describe('POST /api/templates', () => {
+  const source = JSON.stringify(MANIFEST);
+
+  it('publishes a bucket template with the verified actor as createdBy', async () => {
+    mocks.publishTemplate.mockResolvedValueOnce(record());
+    const response = await post('/api/templates', {source, format: 'json', scope: 'bucket', bucket: 'acme'});
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({
+      templateId: 'controlled-policy', version: '1.0.0', scope: 'bucket', bucket: 'acme',
+      status: 'published', manifestHash: 'hash', schemaVersion: 1,
+    });
+    expect(mocks.publishTemplate).toHaveBeenCalledWith(expect.objectContaining({
+      manifest: expect.objectContaining({id: 'controlled-policy'}),
+      scope: 'bucket', bucket: 'acme', createdBy: 'u1',
+    }));
+  });
+
+  it('allows a bucket-wide owner JWT for its own bucket', async () => {
+    mocks.publishTemplate.mockResolvedValueOnce(record());
+    const response = await post('/api/templates', {source, format: 'json', scope: 'bucket', bucket: 'acme'});
+    expect(response.status).toBe(201);
+    expect(mocks.publishTemplate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['prefix-scoped owner', {prefix: 'projects/'}],
+    ['document owner', {documentId: 'doc-1'}],
+    ['editor', {role: 'editor'}],
+  ])('denies a %s', async (_label, overrides) => {
+    mocks.resolveScopeAccess.mockResolvedValueOnce({...bucketScope(), ...overrides});
+    const response = await post('/api/templates', {source, format: 'json', scope: 'bucket', bucket: 'acme'});
+    expect(response.status).toBe(403);
+    expect(mocks.publishTemplate).not.toHaveBeenCalled();
+  });
+
+  it('denies a deployment publish for a non-admin owner', async () => {
+    const response = await post('/api/templates', {source, format: 'json', scope: 'deployment'});
+    expect(response.status).toBe(403);
+    expect(mocks.publishTemplate).not.toHaveBeenCalled();
+  });
+
+  it('allows an admin to publish deployment-wide', async () => {
+    mocks.resolveScopeAccess.mockResolvedValueOnce({...bucketScope(), admin: true, service: true});
+    mocks.publishTemplate.mockResolvedValueOnce(record({bucket: null, scope: 'deployment'}));
+    const response = await post('/api/templates', {source, format: 'json', scope: 'deployment'});
+    expect(response.status).toBe(201);
+  });
+
+  it('maps both conflict classes to distinct 409 codes', async () => {
+    mocks.publishTemplate.mockRejectedValueOnce(new TemplateVersionExists('controlled-policy', '1.0.0'));
+    let response = await post('/api/templates', {source, format: 'json', scope: 'bucket', bucket: 'acme'});
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({code: 'TemplateVersionExists'});
+
+    mocks.publishTemplate.mockRejectedValueOnce(new TemplateVersionConflict('controlled-policy', '1.0.0', 'different scope'));
+    response = await post('/api/templates', {source, format: 'json', scope: 'bucket', bucket: 'acme'});
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({code: 'TemplateVersionConflict'});
+  });
+
+  it('returns 422 with details.errors for invalid source and never publishes', async () => {
+    const response = await post('/api/templates', {source: '{"schema":1,"id":"x"}', format: 'json', scope: 'bucket', bucket: 'acme'});
+    expect(response.status).toBe(422);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const body = await response.json();
+    expect(body.code).toBe('TemplateInvalid');
+    expect(body.details.errors).toHaveLength(1);
+    expect(mocks.publishTemplate).not.toHaveBeenCalled();
+  });
+});
+
 describe('POST /api/templates/validate', () => {
   it('returns the normalized manifest and hash for valid source', async () => {
     const response = await post('/api/templates/validate', {
@@ -573,18 +669,20 @@ describe('POST /api/templates/validate', () => {
     expect(body.errors[0].path).toBe('$.version');
   });
 
-  it('rejects a malformed request body with 422', async () => {
+  it('rejects a malformed request body with 422 and disables caching', async () => {
     const response = await post('/api/templates/validate', {format: 'yaml'});
     expect(response.status).toBe(422);
+    expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
-  it('requires an authenticated collection scope', async () => {
+  it('requires an authenticated collection scope and disables caching', async () => {
     mocks.resolveScopeAccess.mockRejectedValueOnce(new HttpError(401, 'Authentication required'));
     const response = await post('/api/templates/validate', {
       source: JSON.stringify(MANIFEST),
       format: 'json',
     });
     expect(response.status).toBe(401);
+    expect(response.headers.get('cache-control')).toBe('no-store');
   });
 });
 

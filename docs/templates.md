@@ -37,8 +37,8 @@ accepted document (or reopened after a digest change)
 ```
 
 - **Validate** never touches the database.
-- **Publish** is an operations/CLI action. The HTTP API only lists and inspects
-  templates.
+- **Publish** is available through the operations CLI and the authorized HTTP
+  authoring route.
 - **Create** copies the manifest positions into `document_blocks` with fresh
   stable block ids and seeds the initial Yjs state.
 - **Edit** never changes the template. The document is pinned to its version.
@@ -350,6 +350,54 @@ limitation: the current lock is enforced by REST/agent paths and the editor, not
 by removing sealed content from Yjs (ADR 0018 is accepted but not implemented).
 
 ## Publishing and authoring
+
+### HTTP authoring
+
+`POST /api/templates/validate` accepts raw source and returns a validation
+result without touching the database:
+
+```ts
+type TemplateSourceRequest = {
+  source: string; // at most 256 KiB in UTF-8
+  format: 'yaml' | 'json';
+};
+
+type TemplateValidationResponse =
+  | {valid: true; manifest: TemplateManifest; manifestHash: string}
+  | {valid: false; errors: Array<{path: string; message: string}>};
+```
+
+`POST /api/templates` accepts the same source fields plus a scope. `bucket` is
+required for bucket scope and must be absent for deployment scope:
+
+```ts
+type TemplatePublishRequest = TemplateSourceRequest & {
+  scope: 'bucket' | 'deployment';
+  bucket?: string;
+};
+
+type PublishedTemplate = {
+  templateId: string;
+  version: string;
+  scope: 'bucket' | 'deployment';
+  bucket: string | null;
+  status: string;
+  label: LocalizedText;
+  manifestHash: string;
+  schemaVersion: number;
+};
+```
+
+A successful publish returns `201 PublishedTemplate`; invalid source returns
+`422 TemplateInvalid` with `details.errors`. Reusing an id/version with
+different content returns `409 TemplateVersionExists`, while a scope, bucket,
+or lifecycle conflict returns `409 TemplateVersionConflict`.
+
+Deployment-wide publishing requires an administrator. Bucket publishing
+requires either an administrator or an owner whose grant covers the entire
+same-named bucket: its prefix must be empty and it must not be narrowed to a
+document. Editors cannot publish. The server derives `createdBy` from the verified
+actor and never accepts it from the request body.
 
 ### Commands
 

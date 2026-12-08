@@ -1,9 +1,11 @@
 import type {Request} from 'express';
 
+import type {RequestScope} from '../auth.js';
+import {validateBucketName} from '../scope.js';
 import {HttpError} from '../types.js';
 import {loadTemplateSource} from './authoring.js';
 import {TemplateValidationError} from './types.js';
-import type {TemplateManifest} from './types.js';
+import type {TemplateManifest, TemplateScope} from './types.js';
 import {parseTemplateManifest} from './validate.js';
 
 /** Raw authored source is capped so one request cannot buffer unbounded input. */
@@ -14,6 +16,11 @@ export type TemplateSourceFormat = 'yaml' | 'json';
 export type TemplateSourceRequest = {
   source: string;
   format: TemplateSourceFormat;
+};
+
+export type TemplatePublishRequest = TemplateSourceRequest & {
+  scope: TemplateScope;
+  bucket: string | null;
 };
 
 export type TemplateSourceError = {path: string; message: string};
@@ -47,6 +54,44 @@ export function readSourceRequest(req: Request): TemplateSourceRequest {
     );
   }
   return {source, format};
+}
+
+export function readPublishRequest(req: Request): TemplatePublishRequest {
+  const source = readSourceRequest(req);
+  const record = req.body as Record<string, unknown>;
+  const scope = record.scope;
+  if (scope !== 'bucket' && scope !== 'deployment') {
+    throw new HttpError(
+      422,
+      'scope must be "bucket" or "deployment"',
+      'InvalidTemplateScope',
+    );
+  }
+  if (scope === 'bucket') {
+    return {...source, scope, bucket: validateBucketName(record.bucket)};
+  }
+  if (record.bucket !== undefined) {
+    throw new HttpError(
+      422,
+      'bucket must be absent for deployment scope',
+      'InvalidTemplateBucket',
+    );
+  }
+  return {...source, scope, bucket: null};
+}
+
+export function canPublishTemplates(
+  scope: RequestScope,
+  target: {scope: TemplateScope; bucket: string | null},
+): boolean {
+  return (
+    scope.admin ||
+    (target.scope === 'bucket' &&
+      scope.role === 'owner' &&
+      scope.prefix === '' &&
+      scope.documentId === undefined &&
+      target.bucket === scope.bucket)
+  );
 }
 
 /**
