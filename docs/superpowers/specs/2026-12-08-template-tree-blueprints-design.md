@@ -4,9 +4,10 @@
 **Date:** 2026-12-08
 **Related:** [`2026-12-07-document-tree-architecture-design.md`](2026-12-07-document-tree-architecture-design.md), [`2026-12-08-tree-history-time-travel-design.md`](2026-12-08-tree-history-time-travel-design.md), [`2026-12-04-host-anchors-images-annotations-design.md`](2026-12-04-host-anchors-images-annotations-design.md)
 **Decision in one line:** every schema-3 tree template is a complete standalone
-manifest with an explicit ACL matrix and structural policy; cloning the built-in
-default is only a one-time authoring copy, each tree pins an exact immutable
-version, and restore never replays policy or ACLs.
+manifest with explicit ACL/policy; independently signed tree claims and
+non-widening migration govern access, every content path is centrally
+authorized, live sessions expire and revoke across instances, and restore never
+replays policy or ACLs.
 
 ## Intent
 
@@ -42,9 +43,10 @@ retain their current meaning.
 - Tree moves use `If-Match: "tree-N"`. Every mutation appends one durable event
   and one immutable full-tree snapshot in the same transaction.
 - Phase 1a history and restore are owner-only. Restore never restores section
-  content or historical ACLs. This design migrates every legacy tree to the
-  built-in default template and derives all restored-node ACLs from the
-  **current** pin; the legacy non-owner-empty re-add rule is not carried forward.
+  content or historical ACLs. Legacy migration must first prove a non-widening
+  old-versus-new effective-principal diff. Restricted trees use an owner-only
+  migration template pending explicit grant review; unrepresentable trees stay
+  unavailable. Restored-node ACLs always come from the **current** pin.
 - The web tree page assumes every visible node has a content document and
   mounts a collaborative editor. Host sections need an explicit content
   discriminator, not a fake content document.
@@ -71,9 +73,12 @@ retain their current meaning.
   historical policy or ACLs live again during restore.
 - Give hosts a narrow rendering contract that cannot turn a FlowDoc grant into
   host data access.
-- Migrate every existing tree to the built-in default with stable node/content
-  IDs and new audit history; old snapshots remain readable, but legacy trees
-  need no ongoing backwards-compatible policy or ACL path.
+- Migrate with stable node/content IDs and no silent widening: only an exact
+  effective-principal equivalence permits the default; restricted trees become
+  owner-only pending owner approval, and unrepresentable trees remain blocked.
+- Make independent tree grants, centralized content authorization, expiring and
+  revocable live sessions, bounded data retention, erasure tombstones,
+  tamper-resistant storage privileges, and log/metric minimization release gates.
 
 ## Non-goals
 
@@ -87,7 +92,12 @@ retain their current meaning.
   reference only a schema-1 or schema-2 document template.
 - Per-node ACL editing, cross-template composition, and lineage tracking in v1.
   Every custom template is standalone; cloning never creates a persistent link.
-- Content-document GC before history retention rules exist.
+- Unlimited audit/backup retention or unobserved destructive cascades. Finite
+  lifecycle jobs and the reviewed erasure path below are part of v1.
+- Hash-chain/non-repudiation claims. v1 records a transactional activity log,
+  not tamper-evident audit proof; externally anchored evidence is a later choice.
+- New runtime dependencies. Existing dependencies are sufficient; any transitive
+  update requires separate security review and an intentional lockfile-only diff.
 - Replacing per-document content history with tree history.
 
 ## Anti-goals
@@ -105,6 +115,12 @@ retain their current meaning.
   events, or snapshots.
 - Replaying historical ACLs, authoring policy, or template pins during restore.
 - Deleting a content document as a side effect of removing its tree node.
+- Treating content-document ownership, foreign `nodeRoles`, or an opaque ID as a
+  tree grant, or widening legacy access by applying the default automatically.
+- Relying on browser teardown, client filtering, a UX role fallback, or one
+  instance's connection close as an authorization boundary.
+- Embedding tree/node identifiers or target-derived labels in user anchors, or
+  treating comments, labels, manifests, and host responses as trusted markup.
 
 ## Approaches considered
 
@@ -190,7 +206,7 @@ type TreeTemplateManifest = {
   /** Complete template-level policy baseline declared in this manifest. */
   authoring: TreeAuthoringPolicy;
   sectionTypes: Record<string, TreeSectionType>;
-  /** Required on the built-in only; inert after the one-time backfill. */
+  /** Required on registered migration templates; inert after migration. */
   legacyMigration?: {rootPlacement: string; sectionType: string};
   tree: {root: TreePlacement};
 };
@@ -829,7 +845,8 @@ Rules:
   and budgets.
 - `tree.template.applied` records old/new identities and plan hash but no secret
   config. The new snapshot records the target pin and newly derived effective
-  policy/ACLs for audit. Non-owners receive `tree.changed`.
+  policy/ACLs for audit. Non-owners receive only projection-driven
+  `tree.invalidated` under the recipient-projection delivery policy.
 - After commit, close affected content-document collaboration connections and
   refresh visible trees so revocations and read-only changes take effect on
   re-admission. REST checks need no delayed propagation.
@@ -923,7 +940,8 @@ shortcut because it omits required owner administration. Deny every non-owner
 by declaring only the required owner entry. Repeating the full owner entry in
 an override is deliberate explicitness and lockout protection.
 
-`owner` is reserved and **every** top-level or override ACL map must explicitly
+`owner` is reserved and means the exact selected **tree grant** role, never the
+content-document role. **Every** top-level or override ACL map must explicitly
 list `owner: [read, comment, edit, review, manage_tree]`. Publish rejects a map
 where owner is absent, incomplete, or lacks `manage_tree`; it also rejects
 `manage_tree` in any non-owner role. At runtime, the reserved owner always
@@ -937,40 +955,75 @@ compatibility, is neither read nor mutated as an authority. There is no
 `PUT /acl` or ad hoc instance visibility override. Placement overrides are
 complete ACL maps authored inside the standalone manifest.
 
-### 2. `nodeRoles` signed claim contract
+### 2. Independent signed tree grants and `nodeRoles`
 
-Base role keys and named template role keys resolve through the existing
-`TreeClaims.nodeRoles` seam, but the JWT surface must be completed explicitly.
-The host-signed claim is:
+Document authorization and tree authorization are separate inputs. A production
+JWT uses the existing verified `doc`/bucket/prefix and document `role` for
+schema-1/2 content policy, and adds an explicit `treeGrants` array for tree
+policy. A content-document `role: "owner"` never enters the tree resolver or
+activates its reserved owner bypass.
 
 ```json
 {
-  "nodeRoles": {
-    "node-overview": ["contributor"],
-    "node-tasks": ["reviewer"]
-  }
+  "doc": "doc-overview",
+  "role": "owner",
+  "treeGrants": [
+    {
+      "treeId": "tree-container-uuid",
+      "bucket": "contracts",
+      "prefix": "projects/acme/",
+      "role": "viewer",
+      "nodeRoles": {
+        "node-overview": ["contributor"],
+        "node-tasks": ["reviewer"]
+      }
+    }
+  ]
 }
 ```
 
-`AccessClaims.nodeRoles?: Record<string, string[]>` receives only verified,
-strictly parsed values. The parser uses own-property iteration, rejects
-non-object/non-array/wrong-type values, control characters, invalid role slugs,
-and excessive sizes, and throws a dedicated claim error so verification fails
-closed rather than dropping grants. Limits are:
+Each grant is meaningful only when the requested tree container has the exact
+`treeId` and bucket and its current key is within that folder-boundary prefix.
+There is no implicit tree role inherited from `claims.role`, a content-document
+ID, a different grant, or a wildcard bucket role. `toTreeClaims(claims, treeId)`
+selects exactly one matching grant and returns only its role and nested roles.
+Multiple conflicting grants for one tree/bucket are a token-verification error,
+not an opportunity to union grants. Missing matches deny; known IDs are not
+accepted as substitutes.
 
-- at most 64 node IDs per token;
-- at most 32 role keys per node;
-- node IDs 1–200 UTF-16 code units with no C0/C1/DEL controls;
-- role keys matching `^[a-z][a-z0-9-]{0,63}$`;
-- at most 16 KiB for the canonical `nodeRoles` claim value.
+`AccessClaims.treeGrants` accepts only verified, strictly parsed values using
+own-property iteration, canonical tree role keys, UUID tree IDs, existing bucket
+and prefix validation, and the same strict role parser everywhere. Duplicate
+roles, control characters, wrong types, unknown base-role values, and excessive
+sizes fail verification closed. Per-grant `nodeRoles` limits are 64 node IDs,
+32 role keys per node, 200 UTF-16 code units per node ID, and 16 KiB canonical
+JSON. A token has at most 8 tree grants and 64 KiB of canonical `treeGrants`.
+Top-level legacy `nodeRoles` remains meaningful only to the pre-migration legacy
+resolver; schema-3 resolvers never read it. Roles in another tree's entry are
+foreign and inert. Unknown names in the selected tree grant nothing.
 
-`toTreeClaims` returns `{role: claims.role, nodeRoles: claims.nodeRoles}` for
-tree reads, events, and content intersection. Unknown node IDs and roles are
-inert after token verification; roles count only when the current template
-declares them and the resolved node mapping grants them. Request bodies never
-supply role assignments. The dev-token path uses the same strict parser and
-limits for local/browser proofs. Hosts learn initial IDs through the owner-only
-placement map and later IDs after authorized additions.
+A scope token reused across N content documents needs a matching grant for every
+owning tree it accesses, even when the document role is consistently owner.
+Within one tree, that single grant intentionally covers all its nodes but still
+yields only the exact mapped capabilities and ancestor bounds. Cross-tree,
+cross-bucket, cross-prefix, renamed-prefix, and foreign-role bindings fail
+closed with the same safe denial used for an unknown resource.
+
+Production verification requires the configured issuer and audience, accepted
+algorithm, valid `nbf`/`iat` when present, and an `exp` represented by
+`expiresAt`; missing/invalid expiry is not accepted. Tokens have a maximum
+15-minute lifetime. Every REST check and WebSocket admission verifies these
+properties anew; weak production credentials never fall back to dev claims.
+Request bodies never supply grants. The loopback-only dev minting path accepts
+the same shapes and bounds, but cannot create production authority. For local
+compatibility only, the verified dev wildcard may synthesize a resource-local
+owner tree grant after loopback/socket and central-coverage checks; it is never a
+production claim, never crosses a proxy/public bind, and never relaxes the
+independent tree-node mapping tests.
+
+Hosts learn initial IDs through the owner-only placement map and later IDs after
+authorized additions. An ID is only a lookup key inside an explicitly signed
+tree grant, never a capability by itself.
 
 ### 3. Two independent authorities
 
@@ -996,66 +1049,145 @@ current backend policy grants them.
 | Change structure or template pin | Owner with `manage_tree`, then operation-specific policy | None |
 | History/restore | Tree owner | None; restore never calls host |
 
-### 4. Tree-aware content REST enforcement
+### 4. Central content authorizer and release gate
 
-Knowing a section content-document ID is not a bypass. A shared tree-aware
-content authorizer wraps the existing `requireDocumentAccess` scope/base check
-and all `requireBlockAccess`/comment/template access helpers; there must be no
-raw “document exists” content route around it.
+**The centralized tree-aware content authorizer is a hard prerequisite for any
+tree page, history UI, comments, anchors, or search that claims per-node
+confidentiality.** Until the coverage gate passes, those product surfaces and
+per-node hidden semantics remain disabled; the previous container-only route
+behavior is not an acceptable production confidentiality boundary.
 
-For a content document with a current owning node it:
+The only content authorization entry point is a central
+`requireTreeContentAccess` integrated into `requireDocumentAccess` itself, so a
+future route cannot accidentally call the old scope-only helper. Block/comment/
+template helpers must layer on that same result rather than fetch their own
+base authorization. For a content document with a current owning node it:
 
-1. Authenticates claims and verifies the content document's current bucket/key
-   or `documentId` narrowing exactly as today.
-2. Loads the owning node, ancestors, tree pin, and tree location. All section
-   documents must remain in the tree's bucket. For a scope token, the tree
-   container must also be in token scope. For a token narrowed to the content
-   document, do **not** call `requireDocumentAccess` again on the container—the
-   deliberate document binding would fail; reuse its verified base role and
-   `nodeRoles` for the owning tree instead.
-3. Resolves section capabilities from the current template mapping with parent
-   bounds. It intersects them with the requested document capability using
-   `read -> read`, `comment -> comment`, `write -> edit`, `review -> review`,
-   and `owner -> manage_tree`.
-4. Runs existing schema-1/2 block/section/action policy afterward where that
-   route already does so. Both sides must allow.
+1. Verifies JWT signature, issuer/audience/expiry, current document
+   bucket/key/`doc` narrowing, and the requested schema-1/2 content capability.
+2. Loads its owning node, complete ancestor chain, tree location/pin, migration
+   state, attachment/content bond, and required tree grant. The tree ID, bucket,
+   and prefix must match that grant exactly. Document role never substitutes for
+   this grant.
+3. Resolves exact tree/node capabilities with the standalone template resolver
+   and full parent bounds, or the explicit pre-cutover legacy mode where still
+   applicable. Missing matching grants, attachments, registry rows, or migration
+   completion fail closed.
+4. Intersects independently computed document and tree capabilities as
+   `read -> read`, `comment -> comment`, `write -> edit`, `review -> review`, and
+   `owner -> manage_tree`. The document-side schema-1/2 action/lock/self-approval
+   policy then runs unchanged. Both authorities must allow every operation.
+5. Repeats this check against current state on every request/message, and uses
+   safe generic denial without node IDs, ancestor IDs, hidden labels, counts, or
+   differentiated skip reasons.
 
-This guard covers direct document metadata/access/rename/delete, assets,
-Markdown import/export, block reads/writes/insert/delete, translations,
-comments/replies/resolution/deletion, content history/detail/restore, template
-requirements/review/workflow routes, and FlowDoc content export/import/staging.
-Tree-container control routes still use their own owner/read checks. A node
-removal, visibility loss, or template apply takes effect on the next REST call.
+A versioned **route-coverage inventory** enumerates actual Express routes and
+Hocuspocus hooks, each with its required central wrapper/action. Deployment
+readiness fails with `TreeAuthorizerCoverageIncomplete` for an unregistered or
+incorrectly wrapped route; an unlisted runtime route defaults to deny. The
+required inventory includes:
 
-Detached content has no current owning node, so ordinary content URLs and
-collaboration admission deny it even though the document is retained. A future
-owner orphan-inspection UI needs an explicit owner-only route; it must not
-reopen the normal direct-document path.
+- document metadata/detail/access, rename/delete, and direct-document lookups;
+- every direct Yjs/Hocuspocus authenticate, read/load, update/store, and
+  disconnect/revalidation hook;
+- comments/threads/list/create, replies, resolve, delete, blocking review;
+- assets upload/read/original/all renditions/delete and asset-linked comments;
+- requirements, reviews, sign-offs, locks, workflow/status/submit/accept/return;
+- block lists/detail/markdown/read/insert/replace/delete;
+- Markdown import/export, translations list/read/create/delete;
+- document history/list/detail/content restore/version export;
+- FlowDoc import/export/transfer/staging/finalization/approval paths;
+- search/find/snippets/replace/replace-all and any cached result/index fan-out;
+- debug/development state/Yjs/cache/support-bundle routes and dev-token minting;
+- tree reads/SSE replay, host mounting paths, and live/browser-cache reset paths.
 
-Migrated legacy trees use the same intersection against the built-in default's
-current template mapping. Their old per-node ACL rows are not consulted after
-migration. Direct content routes become tree-aware for every tree, closing the
-old container-unaware bypass without creating an ACL editing feature.
+Development-only routes must still be wrapped or absent from production, not
+omitted because a caller is ostensibly local. One test starts a second server
+with each wrapper intentionally removed and requires either readiness failure or
+a totally failed request. Static source-string checks alone are not coverage.
 
-### 5. Hocuspocus enforcement and revocation
+The transitional role fallback is **UX-only**. It may decide whether an early
+client should show an editor while credentials are being loaded, never which
+identity or capability a server accepts. It expires at the effective capability
+API/feature-flag boundary: enabling tree content, history, comments, or search
+removes the fallback from token issuance and route authorization in the same
+release. All protected projections use recipient-bound validation and
+`Cache-Control: private, no-store`; shared/CDN cache keys never include tree
+content. Visibility resets clear browser projections/providers and cached
+resolved links, which is defense in depth behind server denial.
 
-`authorizeCollaborationConnection` performs the same lookup after token and
-room/scope verification:
+Detached or erased content has no current visible owning node, so normal direct
+URLs and collaboration admission deny it. Orphan inspection uses a separate
+owner-tree-grant route. Migration does not reopen old node ACLs: the current
+standalone migration map applies after the non-widening decision below. Direct
+IDOR tests exercise every inventory row with known IDs and IDs learned from
+comments, anchors, errors, history, FlowDoc exports/staging names, storage/revision
+IDs, and stale browser/server caches.
+
+### 5. Hocuspocus expiry, admission, and cross-instance revocation
+
+`authorizeCollaborationConnection` performs the central check with a selected
+matching tree grant after token/room/scope verification:
 
 - no current visible owning node or no section `read`: reject admission;
 - no section `edit`: force `connectionConfig.readOnly = true`, regardless of
-  base document write capability;
-- `canEditAnySection` grants write only when both the existing nested document
-  policy and tree section `edit` allow it;
-- loader/database/policy failures fail closed for read admission; an edit-only
-  resolution failure is read-only;
+  document write capability;
+- `canEditAnySection` grants write only when both existing nested document policy
+  and exact tree section `edit` allow it;
+- loader/database/policy/grant failures fail closed for read admission, not to
+  an owner or writable fallback;
 - `contentDocumentId: null` never creates a provider/token.
 
-After node removal, built-in legacy migration, or template apply, the mutation
-publisher closes affected content-document connections after
-commit. Reconnection repeats current admission. Tree SSE simultaneously resets
-visible UI. Existing sockets are therefore not left with stale write access
-until their token expires.
+**Token expiry is server-enforced.** For every authenticated Hocuspocus timer,
+not only tree content, the server schedules a hard close at `min(verified exp,
+admission + 15 minutes)`, with no grace period and any long-timer remainder
+rescheduled as needed. Cancellation on disconnect must not cancel the close
+deadline of another connection sharing a token. Admission and every update hook
+also verify `Date.now() < expiresAt` and a still-open authorization generation.
+A client that never refreshes is disconnected no later than expiry. Reconnect
+requires a newly valid token and reruns document/tree grant, attachment,
+ancestor, template, and migration checks; old socket identity does not survive.
+
+After **every successful tree mutation**, the post-commit invalidator closes all
+content rooms for that tree on all collaboration instances. Closing the entire
+tree is the chosen rule for the fixed 128-node bound and avoids error-prone
+partial invalidation. This applies to create, rename, reorder, reparent,
+promote/subtree removal, restore, template apply, explicit grant approval,
+migration, anchor/content-bond changes, and any current/future ACL or attachment
+mutation. A rename is included even though it normally preserves grants, so a
+new mutation cannot accidentally skip the only reliable invalidation path.
+
+The durable `document_tree_events` sequence is the invalidation source. The
+existing Redis event bus provides wake-ups, not the sole guarantee:
+
+1. A post-commit writer closes its local tree rooms and publishes the durable
+   sequence wake-up. Every remote instance tracking that tree closes all its
+   rooms on receipt; no hidden node IDs are needed.
+2. Each instance keeps a durable-event cursor and reconciles every 30 seconds
+   per tree with active rooms, plus immediately after Redis reconnect or a
+   suspected sequence gap. A wake-up is parsed as a hint and verified against
+   the event table.
+3. On any gap, stale floor, missed-notification state, database error, or cursor
+   uncertainty, the instance **closes affected rooms immediately and pauses new
+   admission** until catch-up establishes a current cursor. Closed rooms never
+   remain merely writable/read-only while uncertain. A constant-frequency sweep
+   bounds stale access even if every notification was lost.
+4. Reconnection uses the current DB/event generation and central authorization.
+   Clients must discard their previous Yjs provider, refetch the filtered tree,
+   and reconcile content before presenting edits. Every attached content
+   revision store and remote-origin update application also carries the
+   connection's admitted `treeVersion` and transactional attachment check. An
+   older version is rejected and its room closed instead of being merged after
+   an ACL/graph/content-bond epoch changed. Browser cache/provider teardown is
+   defense in depth only.
+
+Two-instance release tests drive writes and reads on both connections while
+mutating the other instance: reparent beneath a hidden parent, restore that
+removes a node, subtree detach, template/migration grant revocation, content-bond
+change, and token expiry. Dropping the Redis notification and restoring the bus
+later still closes remote rooms by the 30-second reconciliation deadline, pauses
+admission during cursor repair, and never replays an update admitted before the
+revocation epoch.
 
 ### 6. Visibility filtering
 
@@ -1160,10 +1292,12 @@ Delete is always confirmed and uses the returned `removal` behavior—never a
 client-selected mode:
 
 - `subtree`: “Remove this section and its N descendants? Their content documents
-  will be retained for history.” N comes from the owner's complete current
-  snapshot; hidden-descendant ambiguity does not exist for owners.
+  remain restorable for the configured retention window (default 90 days)
+  unless a legal hold or earlier erasure applies.” N comes from the owner's
+  complete current snapshot; hidden-descendant ambiguity does not exist for
+  owners.
 - `promote`: names the number of direct children that will move to the selected
-  node's parent and confirms content retention.
+  node's parent and shows the same finite-retention explanation.
 - required, root, `forbid`, or protected-descendant cases have no enabled delete
   action and show the server-provided reason where appropriate.
 
@@ -1189,9 +1323,9 @@ delete is called. Failures leave selection and labels unchanged.
 
 ### Live updates and conflicts
 
-The existing `tree.node.created`, `renamed`, `moved`, `deleted`,
-`tree.template.applied`/`tree.changed`, and restore wake-ups trigger filtered
-tree reset/refetch. Durable events and catch-up remain authoritative; SSE is
+Detailed owner activity and non-owner projection-driven `tree.invalidated`
+trigger filtered tree reset/refetch. Durable events and recipient-aware catch-up
+remain authoritative; SSE is
 not permission to apply an unfiltered payload locally. A mutation response
 returns the new `treeVersion`; `409 TreeVersionConflict` refreshes before retry
 instead of replaying blindly. Policy changes replace affordances and close or
@@ -1209,21 +1343,24 @@ read-only affected content providers as described above.
    owner with authority beyond the tree.
 3. **Move/rename.** Preserve document ID, pointer, key, title, content, and
    nested document history.
-4. **Remove.** Never delete content or call the host. A durable tree-content
-   retention marker survives detachment, so ordinary document deletion is
-   rejected for both currently attached and retained tree content. Content REST
-   and collaboration deny detached content through the normal path.
-5. **Restore.** Reattach the exact historical document ID for a re-added node;
-   do not restore its body. Missing documents cause
-   `409 TreeRestoreMissingContent` before any tree write. A descriptor/content
-   mismatch for a surviving node is also an atomic conflict.
+4. **Remove.** Never delete content or call the host as a side effect. A durable
+   tree-content retention marker survives detachment, starts the default 90-day
+   content-retention clock, and blocks ordinary unreviewed deletion. Direct
+   content REST and collaboration deny detached content even while retained;
+   only reference-aware retention or the reviewed erasure path may remove it.
+5. **Restore within retention.** Reattach the exact historical document ID for a
+   re-added node; do not restore its body. Missing documents cause
+   `409 TreeRestoreMissingContent`, and erased/tombstoned documents cause
+   `409 TreeRestoreContentErased`, before any write. Expired activity snapshots
+   and descriptor/content mismatches likewise fail closed.
 6. **Unavailable/corrupt descriptors.** Unknown stored content kinds fail closed:
    no editor/provider or host call, only a label-only unavailable body. Mutations
    depending on that descriptor and restore of an invalid descriptor are
    rejected rather than guessed.
-7. **GC later.** GC is considered only after a history-retention design proves
-   no retained snapshot can reference the document, with an explicit owner
-   action and audit record. No garbage collector ships with this phase.
+7. **Finite retention and erasure.** Reference-aware retention, legal holds,
+   tombstoned erasure, backup expiry, and administrative receipts are v1
+   requirements, not deferred cleanup. Restore of expired/erased content fails
+   closed as described in the lifecycle section.
 
 ## History and restore
 
@@ -1316,9 +1453,10 @@ a policy diff is never delivered to non-owners.
 - Restore yields `tree.restored` and a new `source: "restore"` snapshot. It is
   append-only and never rewrites the target version.
 
-Non-owners receive safe `tree.changed` wake-ups where detailed events could
-reveal hidden structure. Ordinary visible add/rename/move/remove events can use
-existing filtering; clients still refetch rather than trust hidden payloads.
+Non-owners receive only projection-driven `tree.invalidated`, including when
+hidden-only details would reveal activity. No invalidation is sent when their
+visible projection is unchanged. Clients refetch rather than trust hidden or
+version-bearing event payloads; owner-only details use separate authorization.
 
 ### 3. Restore keeps the current pin and current policy
 
@@ -1438,7 +1576,48 @@ The renderer uses host credentials and fixed host endpoints; the host backend
 authorizes every list, count, read, and mutation. FlowDoc issues no host token,
 proxies no host traffic, and puts no host payload in tree history or SSE.
 
-### 3. Outline, anchors, and failure modes
+### 3. User-content host refs and untrusted text
+
+User-authored tree/host anchors must not contain structured refs such as
+`tree:<treeId>/section:<nodeId>`, target ancestry, or target-derived persisted
+labels. The host creates a random opaque reference with at least 128 bits of
+entropy, encoded as 1–64 URL-safe base64url characters, and stores the actual
+target mapping only in its own server-side record. That mapping ref is neither an
+IDOR-proof credential nor a URL, filename, host name, or route fragment. Source
+Yjs, comments, exports, history, and caches may contain only the opaque ref and
+an optional explicitly author-written display string, never an automatically
+copied target label.
+
+Before resolution and for every unauthorized/missing/expired result, clients
+render only a generic “Linked section”/“Unavailable link” placeholder. They do
+not fall back to a target-derived stored label because source history survives
+permission changes. Resolved target IDs, titles, route metadata, and host
+responses are discarded on tree generation, ACL/attachment change, token expiry,
+and provider teardown. Disposing these artifacts is defense in depth; the host
+still repeats its own authorization on each lookup.
+
+A ref is never interpolated into an arbitrary URL or fetched directly. A
+trusted host server definition resolves it through a fixed record lookup with
+the caller's host credentials and, when FlowDoc-owned, the current tree/node
+grant. Navigation uses a bounded route ID from that definition, a fixed
+allowlisted HTTPS origin, and server-side record identifiers validated by the
+host. Only local development may allow an explicit loopback HTTP origin. No
+`javascript:`, `data:`, `file:`, unexpected-protocol, protocol-relative,
+credential-bearing, encoded-redirect, or internal/network-metadata URL is
+resolved or followed. A host response cannot supply a successor origin, DNS name,
+IP literal, redirect target, or iframe URL; other non-host records are not
+requested. Renderer links remain within the static route allowlist.
+
+Labels, instructions, comments, quotes, replies, search strings, replacement
+text, snippets, host config/errors, manifest text, and persisted author display
+strings are untrusted data at every sink. React uses text nodes; no
+`dangerouslySetInnerHTML`, raw HTML Markdown rendering, raw SVG/HTML injection,
+or string-built host markup is permitted. Escaping is structural and does not
+need a new sanitizer dependency. Length/byte caps and cache limits are
+centralized below and enforced independently at input, projection, export,
+logging, and response boundaries.
+
+### 4. Outline, anchors, and failure modes
 
 Both content kinds use the same ordered outline and stable `nodeId` anchors.
 Hidden nodes produce no entry or anchor. Historical previews mount no renderer.
@@ -1496,10 +1675,11 @@ POST   /api/documents/:id/tree/move
 There is deliberately **no** `PUT /:nodeId/acl`, per-node policy route, or
 client-selected removal mode.
 
-`GET` returns `treeVersion`, `rootId`, visible nodes with content descriptors,
-nullable content IDs, visible provenance, effective section capabilities, and
-owner-only effective authoring/action state. It never returns full role maps or
-hidden policy to non-owners.
+`GET` returns `rootId`, visible nodes with content descriptors,
+nullable content IDs, visible provenance, and effective section capabilities.
+Only the explicit tree owner additionally receives `treeVersion` and effective
+authoring/action state. Non-owners receive only a recipient-projection ETag and
+no global version, full role map, or hidden policy.
 
 **Add**:
 
@@ -1574,6 +1754,8 @@ Representative deterministic errors are:
 | Pre-migration snapshot lacks current provenance | `409 TreeRestoreProvenanceRequired` |
 | Missing retained content on restore | `409 TreeRestoreMissingContent` |
 | Migration has not successfully committed | `503 TreeMigrationRequired` plus `Retry-After` |
+| Migration evidence cannot produce a safe non-widening target | `503 TreeMigrationUnrepresentable` |
+| Restore target was erased/tombstoned | `409 TreeRestoreContentErased` |
 
 `TreePlacementConflict` means the request identifies a real pinned placement but
 current live state or operation type conflicts: it is already instantiated,
@@ -1607,6 +1789,117 @@ Restore takes `{version}` and the existing `If-Match`; it returns new version,
 `restoredFrom`, and no-op flag. Its target snapshot is not authority to alter
 the current pin, policy, or ACLs.
 
+## Lifecycle retention, erasure, and activity-log integrity
+
+### 1. Data classes and finite schedules
+
+“Indefinite retention” is not a v1 policy. Active/attached content remains while
+it is in active use and while its tree is open; closure, detachment, or last live
+reference starts the retention clock. Defaults below are configurable only to
+finite positive day counts within stated maxima, and every override is validated
+and recorded by deployment without content/tenant identifiers in metrics.
+
+| Data class | Default after detachment/closure/creation | Configuration and hard ceiling |
+| --- | --- | --- |
+| Detached section Yjs state, nested document versions, comments/replies, assets/renditions, translations, retained exports/staging | 90 days after last live reference/detachment | `TREE_CONTENT_RETENTION_DAYS`, 1–365 |
+| Tree snapshots/events, labels, descriptors, actor names, ACL and principal-diff evidence | 365 days | `TREE_ACTIVITY_RETENTION_DAYS`, 1–3650 |
+| Operational structured logs | 30 days | `TREE_LOG_RETENTION_DAYS`, 1–90 |
+| Aggregated low-cardinality operational metrics | 90 days | `TREE_METRICS_RETENTION_DAYS`, 1–365 |
+| Encrypted database/media backups | 35 days, with key/media destruction verified | `TREE_BACKUP_RETENTION_DAYS`, 1–90 |
+| Debug/support bundles | 7 days | `TREE_SUPPORT_RETENTION_DAYS`, 1–30 |
+| Non-content erasure tombstones/receipts | Until the last possibly referencing backup is expired plus 30 days; long enough to prevent revival | Computed, never disabled |
+
+Once attached content is detached, its 90-day content deadline applies even if a
+365-day activity snapshot still references it. The reference graph records that
+fact and renders that older snapshot as a pointer to an erased/expired body, not
+as permission to retain the body secretly. Snapshots older than their activity
+schedule cannot be restore targets. An active tree is not auto-erased merely for
+being old; closing the container starts a definite post-closure clock.
+
+A legal hold is an explicit privileged record with hold ID, reason code, scope,
+requesting authority, creator, start, and `reviewAfter <= now + 90 days`. It
+blocks every content/backup/log deletion for that scope only while authorized.
+Legal/privacy administration must renew after documented review; releasing the
+hold resumes the original deadlines rather than restarting them silently. Holds
+and releases append activity receipts with no section text. There is no default
+hold or indefinite privileged reservation.
+
+### 2. Reference-aware GC and audited erasure
+
+The retention worker builds a reverse-reference graph over current nodes,
+retained/detached tree content, every live snapshot and schema,
+`document_versions`, comments/replies, assets/renditions, translations, content
+and template descriptors, anchors/opaque refs, search indexes/caches, FlowDoc
+transfers/staging, support bundles, backups, and legal holds. Every candidate is
+checked again for active references, migration state, deadlines, and holds in
+the same transaction as its destructive work. There is no unobserved DB cascade:
+the job emits a dry-run count, uses bounded batches and low-cardinality metrics,
+and commits the destructive operation plus a receipt atomically or neither.
+
+An erasure request has two authorities: an owner request identifying the exact
+resource and an independently authenticated privacy/service administrator
+approving it. `POST /api/privacy/erasures` accepts only a bounded resource kind,
+resource locator, idempotency key, and allowlisted reason code. Content cannot be
+modified by a caller-supplied restore patch as a disguised erase. Immediately
+requested erasure need not wait for retention expiry; it still validates scope,
+ownership/privacy roles, references, and legal holds.
+
+Successful erasure first writes a non-content tombstone containing target kind,
+pseudonymous target lookup, timestamp, reason code, request/approver IDs, and a
+receipt hash, then removes/crypto-shreds body/comment/asset/export/cache copies
+through the administrative function. Target text, quote, label, response, token,
+or raw request is never copied into the tombstone. Future direct access and
+normal content authorization return a generic unavailable response; owner-only
+history displays “Content erased.” Any restore touching that target fails before
+writing with `409 TreeRestoreContentErased`; no empty document is fabricated or
+substituted. Actor-PII redaction similarly replaces the authorized payload field
+with a tombstone, never a guessed identity.
+
+Every erasure path covers hot replicas, search/index entries, caches and browser
+reset, generated exports/staging, support bundles, log/analytics redaction, and
+backup expiry. Restoring a backup requires loading the current tombstone ledger
+before any content route opens and refuses keys/material whose tombstone covers
+them. Ledger retention beyond backup expiry prevents erased content from being
+silently revived. Host records remain host-owned; a host erasure notification
+contains only a fixed-resolution request, not authority to delete unrelated host
+records automatically.
+
+### 3. Storage-enforced transactional activity log
+
+Snapshots and events are described as an **append-only transactional activity
+log**, not tamper-evident/non-repudiation audit evidence: v1 has no hash chain or
+external anchor. PostgreSQL privileges enforce the boundary rather than merely
+writer convention:
+
+- the runtime application DB role has `SELECT` and `INSERT` only on tree
+  snapshots/events, tombstones, corrections, and administrative receipts;
+  `UPDATE`, `DELETE`, `TRUNCATE`, ownership, and DDL grants are revoked;
+- `BEFORE UPDATE OR DELETE` triggers reject writes outside the dedicated
+  SECURITY DEFINER retention/redaction procedures, which are callable only by a
+  separate retention DB role. The application role cannot set that role or its
+  trusted function context;
+- retention/redaction can run only with an authenticated service request,
+  expected reference/deadline/hold state, and bounded statement input. Each
+  destructive batch and receipt commits atomically and emits an alarm on an
+  unattended failure;
+- ordinary semantic corrections append a corrective record linked to the old
+  activity ID. They never edit history silently. Physical redaction required by
+  privacy/retention uses only the controlled administrative function and leaves
+  a tombstone/receipt instead of an undetectable raw edit. PostgreSQL
+  superuser/break-glass access is a separately approved and monitored operational
+  event, not an application path;
+- restoring from backup also restores the append-only administrative ledger and
+  replays current retention checks before reopening access. If explicit
+  tamper-evident audit becomes a requirement, externally anchored hash chaining
+  needs a separate human decision and implementation design.
+
+Tests connect as the **actual runtime role** and prove direct `UPDATE`, `DELETE`,
+and `TRUNCATE` fail on every activity/tombstone table; a trigger context cannot
+be forged by application SQL. Retention tests force missing receipt insertion,
+excess batch scope, stale reference recheck, legal-hold changes, backup restore,
+and DB rollback, and demonstrate that no content disappears or survives without
+its matching committed receipt and current tombstone ledger.
+
 ## Migration and compatibility
 
 ### 1. Registry, storage, and document templates
@@ -1615,10 +1908,12 @@ the current pin, policy, or ACLs.
   only the TypeScript union and consumer branches change. Schema 3 is rejected
   as a nested document-template reference. Ordinary non-tree documents created
   without a template remain ordinary documents.
-- Ship and publish `flowdoc/default-tree@1.0.0` before enabling new tree reads or
-  writes. Deployment `defaultTreeTemplate` configuration changes only creation-
-  time template selection; the mandatory legacy migration below always uses the
-  built-in identity so its node mapping is deterministic.
+- Ship and publish standalone `flowdoc/default-tree@1.0.0` and
+  `flowdoc/owner-only-migration-tree@1.0.0` before enabling new tree reads or
+  writes. Deployment `defaultTreeTemplate` configuration changes only new-tree
+  selection. Legacy migration selects equivalent-default or owner-only strictly
+  through the effective-principal proof above; it is never automatic default
+  substitution.
 - `content_document_id` becomes nullable under the document/host invariant.
   Conceptual additive storage includes content descriptor, placement/type
   provenance on nodes and exact standalone template identity/version/hash on
@@ -1629,63 +1924,118 @@ the current pin, policy, or ACLs.
   old snapshots retain their historical ACLs for owner audit only.
 - Snapshot `source` adds both `instantiate` and `migration` alongside the
   existing values. `TreeEventType` and history summaries add
-  `tree.instantiated` and `tree.template.applied`; the migration uses the latter
-  with its explicit migration marker.
+  `tree.instantiated`, `tree.template.applied`, `tree.migration.applied`, and
+  `tree.migration.grants.approved` with explicit owner-only review evidence.
 
-### 2. One-time legacy-tree migration
+### 2. Non-widening legacy migration and grant review
 
-Every existing/seeded tree is migrated to the built-in default in an explicit,
-resumable backfill before the new application paths open. There is no permanent
-untemplated-tree read mode and no backwards-compatibility requirement for old
-node ACLs. Each tree migration is one row-locked transaction:
+**Chosen:** use the broad default only for a proven-equivalent tree; migrate all
+other representable trees to a standalone owner-only migration template pending
+explicit grant review. This deliberately revokes non-owner access temporarily
+rather than manufacturing a per-tree exception. It preserves the single
+standalone-template authority and avoids unbounded per-instance template
+governance. The trade-off is temporary loss of availability for restricted
+non-owners, accepted instead of any confidentiality widening.
 
-1. Preserve every current node ID, parent, position, label, content-document ID,
-   document body, and document history.
-2. Stamp the root as `{placementKey: "root", sectionTypeKey: "document"}` and
-   every non-root as `{placementKey: null, sectionTypeKey: "document"}`. These
-   values are read from the built-in's explicit `legacyMigration` mapping. Build
-   ordinary document descriptors from the existing pointers; no server-side
-   legacy policy supplies the mapping.
-3. Pin exact `flowdoc/default-tree@1.0.0` and that standalone manifest's own
-   canonical hash.
-4. Stop consulting old node ACL rows. The built-in global role mapping governs
-   all current nodes; this deliberate migration can change prior per-node
-   visibility and must be called out in rollout/audit rather than silently
-   preserving exceptions.
-5. Increment `treeVersion`, append `tree.template.applied` with migration marker
-   `default-v1`, and append a complete schema-2 `source: "migration"` snapshot
-   containing the new pin/provenance and effective built-in policy/ACLs.
+**Rejected alternative:** automatically apply the default to every tree, or
+materialize every old ACL as an exact per-node exception. The first silently
+reopens restricted content with release notes only; the second creates an
+unreviewable long-lived second ACL system. There is no legacy fallback.
 
-After commit, close that tree's content collaboration connections and emit safe
-tree resets so REST/Hocuspocus re-admission and web reads use the new mapping.
-The built-in permits owner add/rename/reorder/reparent/subtree removal, so Phase
-1a owner moves do not regress.
+Before any write, a migration planner computes an owner-only
+`effectivePrincipalDiff` for the default and for the owner-only target. For every
+current node ID, it evaluates the old implied legacy resolver through the full
+ancestor chain and the proposed exact schema-3 resolver. The finite principal
+grid contains `owner`, all four non-owner base roles, and every named role key
+appearing in any legacy node ACL. For deployments with actor-specific or other
+externally issued grants, the issuer supplies a signed migration manifest of all
+currently valid principals/claim assignments and the diff expands those grants
+per affected actor. Unknown issuer assignments or incomplete evidence is an
+`unrepresentable` blocker rather than a widening estimate. Each cell records
+old/new capability sets,
+old/new visibility, `gained`, and `lost`. It is old role/principal access, not
+withheld content, and is available only to the migration service and tree-owner
+reviewer, never to non-owners or logs/metrics. The canonical diff and node set
+are hashed into `diffHash` and retained with the migration activity record.
 
-Each tree carries a migration state `pending`, `running`, `complete`, or
-`failed`. Before cutover marks a tree pending, the legacy resolver keeps its
-current behavior. Once pending/running/failed, every new template-aware tree
-read, history/detail/restore, structural mutation, section-content REST request,
-and tree SSE subscribe returns `503 TreeMigrationRequired` with
-`Retry-After: 30` after the normal authentication/scope check. Out-of-scope IDs
-remain indistinguishable 404s; authenticated owner error details may include
-state and retry guidance, while non-owners receive no manifest/provenance data.
-There is no “read-only legacy access” inside this cutover gate.
+Migration proceeds as follows:
 
-At cutover start, close that tree's collaboration connections. New Hocuspocus
-authentication rejects with the same retryable migration reason; clients
-reconnect after successful migration rather than retaining legacy or partially
-migrated ACLs. Internal service-only migration retry/readiness operations are
+1. **Validate and close.** Authenticate the service migration operation, suspend
+   tree/content access as below, and close all tree content rooms on every
+   instance. Malformed/unknown legacy ACLs, duplicate content bonds, cross-tree
+   or cross-bucket attachments, graph cycles/depth/budget violations, unknown
+   content kinds, or incomplete evidence make the tree
+   `failed/unrepresentable`. It receives no pin and remains unavailable; no
+   default or owner-only map is guessed around the evidence failure.
+2. **Compare old and proposed access.** If every node/principal cell is exactly
+   equal to `flowdoc/default-tree@1.0.0`, the tree is `equivalent` and may adopt
+   that exact default. A restrictive/custom difference is expected and sends
+   the tree to `flowdoc/owner-only-migration-tree@1.0.0`. Any remaining
+   `gained` capability in the owner-only diff is itself a blocker.
+3. **Compile the selected standalone pin.** Preserve all node/content IDs,
+   labels, positions, bodies, and document history. Root receives
+   `{placementKey: "root", sectionTypeKey: "document"}` and non-roots receive
+   `{placementKey: null, sectionTypeKey: "document"}` from the registered
+   `legacyMigration` mapping. Both target templates declare compatible mapping,
+   root, document type, and baseline structural policy. The owner-only
+   template's complete default ACL has exactly the reserved full owner entry
+   and no other role; its equivalent baseline allows owner moves/adds/renames.
+4. **Record the actual result.** In one row-locked transaction, stop consulting
+   old node ACL rows, pin the chosen exact standalone manifest/hash, increment
+   `treeVersion`, append `tree.migration.applied` containing only target and
+   `diffHash`, and append a schema-2 `source: "migration"` snapshot containing
+   actual new provenance and derived policy/ACLs. Commit before global room
+   invalidation and reopening. Stable IDs and release notes are not a substitute
+   for the non-widening proof.
+
+An owner-only tree stays non-public indefinitely if the owner does nothing.
+Grant expansion occurs only through an owner-only **migration grant review**:
+
+- Preview selects an explicit target `{id, version}` (default or custom),
+  recomputes the current-versus-target effective-principal diff under the
+  current graph, and returns owner-only `gained`/`lost` cells plus a fresh
+  `diffHash`. Publication alone never changes the owner-only pin.
+- Approval sends `{target, diffHash}` with `If-Match`. Under the row lock the
+  server requires a state-changing affirmative approval, recomputes the diff,
+  rejects any drift, requires intended role/capability additions to be wholly
+  visible in that diff, validates the target graph, and appends
+  `tree.migration.grants.approved` and a new snapshot in the same transaction.
+- Approval is the only migration ID-changing adoption path. An ordinary template
+  upgrade cannot silently move an owner-only migration pin to broader grants.
+  Every affected content room is then invalidated across all instances.
+
+The owner-only artifact does not use or replay old snapshot ACLs, so there is no
+hidden path that restores initial legacy restrictions later. Unrelated old
+history remains owner-readable audit data but cannot be restored into broader
+access without a reviewed current-pin diff.
+
+Each tree carries `pending`, `running`, `complete`, `failed`, or
+`unrepresentable`. Before cutover marks it pending, the legacy resolver keeps
+current behavior. Once pending/running/failed, tree reads,
+history/detail/restore, structural mutation, section-content REST, comments,
+assets, search, and SSE return `503 TreeMigrationRequired` with
+`Retry-After: 30` after authentication/scope checks. Out-of-scope IDs remain
+indistinguishable 404s. An unrepresentable tree instead returns
+`503 TreeMigrationUnrepresentable` without a retry guarantee and requires an
+explicit reviewed repair/migration rerun. Non-owner errors reveal only the
+generic migration state, never hidden-node or principal-diff details.
+
+New Hocuspocus authentication fails with the same retryable reason and rooms
+closed at cutover start. Internal service-only migration retry/readiness work is
 not a public bypass. Ordinary non-tree documents and health endpoints are
-unaffected. A rollback or failed migration never substitutes the built-in,
-old ACL rows, or a partially written descriptor; retry is safe and idempotent.
-Only `complete` reopens normal routes.
+unaffected. Rollback/failure never substitutes the built-in, old ACLs, or a
+partial descriptor, and retry is idempotent. Only `complete` reopens routes with
+the actual selected map.
 
-Old schema-1 snapshots remain owner-readable historical evidence and are never
-rewritten. They are not restore targets after migration because their nodes have
-no template provenance; restore returns `TreeRestoreProvenanceRequired` instead
-of inventing one or replaying legacy ACLs. The new migration snapshot is the
-first normal restore point. This is the accepted no-backwards-compatibility
-trade-off of mandatory migration.
+Adversarial migration tests create a hidden child and nested subtree with
+comments, assets, history, exports, and search hits. After owner-only cutover,
+every non-owner—including a content-document owner and foreign node-role
+holder—gets no tree row/position, content/body, comments/replies,
+assets/renditions, document history/restore, search index/snippet/count/skip
+reason, SSE detail/cache entry, or Hocuspocus room. Direct requests with known
+IDs and replayed events fail the same way. Equivalent migration hashes prove no
+principal gains, all broader migrations require a new owner-approved diff, and
+unrepresentable fixtures never become readable.
 
 ### 3. Remaining compatibility rules
 
@@ -1726,6 +2076,143 @@ needed. Root rename is template-opt-in.
 That adds a second ACL/parent floor and special history, outline, and restore
 rules. The trade-off accepted is one explicit visible root section in exchange
 for current one-root invariants.
+
+## Deployment, observability, and abuse controls
+
+### 1. Dev-auth containment and production credentials
+
+- `AUTH_MODE=dev` is loopback-only by default in both configuration and actual
+  deployment binding. Startup rejects `0.0.0.0`, `::`, public hostnames,
+  forwarded/proxy-exposed binds, and any non-loopback socket unless the second
+  explicit `ALLOW_UNSAFE_PUBLIC_DEV_AUTH=true` override is present. Middleware
+  checks the socket peer too; a spoofable forwarding header cannot establish
+  loopback. `NODE_ENV=production` refuses dev mode even with that override.
+- The production/JWT server does not mount the dev-token route, so
+  `/api/dev/token` and its aliases return a generic 404. Dev minting is capped
+  at 10 requests/minute/peer and 16 KiB body and uses the same bounded tree and
+  node-role parsers as production. Anonymous wildcard minting never listens on
+  a public bind by default. Minted bearer values, request bodies, claim sets,
+  and raw token headers are excluded from logs and error payloads.
+- Production requires validly signed, audience/issuer-validated, accepted-alg,
+  unexpired tokens with explicit document and tree scopes. There is no dev
+  wildcard fallback on verification failure, missing key, or expired credentials.
+- Deployment tests cover public binds, proxy forwarding, JWT-mode dev-route
+  probing, body/rate caps, loopback success, unsafe override visibility, expired
+  tokens, wrong issuer/audience, and a scan proving no minted token appears in
+  application/proxy logs.
+
+### 2. Recipient-projection invalidations and permitted metadata
+
+Non-owner change delivery is version-free. Owner readers of full history may
+receive tree versions, `restoredFrom`, actors, and detailed activity because they
+already hold the explicit tree-owner grant. A non-owner `GET /tree` omits global
+`treeVersion`, source/history versions, upgrade/migration diff IDs, and raw event
+sequence numbers; its ETag is a digest of only that recipient's visible
+projection. Non-owner `tree.invalidated` is also node-free and version-free.
+
+The SSE hub tracks each recipient's last acknowledged filtered projection. After
+a durable event or replay it recomputes that projection before notifying:
+
+- if structure, visibility, policy, descriptors, or capabilities visible to that
+  recipient did not change, it emits nothing;
+- if they changed, it emits only generic invalidation and the client refetches
+  the filtered projection. Detailed owner events never get downgraded into a
+  hidden-label/count diff for non-owners;
+- replay/resume uses an opaque random subscription cursor mapped server-side to
+  durable event state, not the raw global sequence. Authorization is rechecked
+  on every replay. Delivery coalesces per recipient/tree for 250 ms and discards
+  cache/cursor state after token expiry or grant/migration change.
+
+The residual side channel is deliberate and limited: a recipient can observe an
+invalidation within the coalescing window only when its own visible projection
+changed, along with ordinary request latency/failure and the need to refresh.
+Hidden-only activity produces no invalidation, global version gap,
+restored-from, per-node error, count, authorization-pending coverage, or timing
+difference based on hidden subtree size. Tests vary hidden subtree sizes and
+replay orders, compare recipient byte streams and coarse timings, and verify that
+no source IDs, revisions, positions/gaps, detailed errors, or durable hidden
+client projections are emitted.
+
+### 3. Central redaction and metric cardinality
+
+One structured logging boundary uses a per-event allowlist: timestamp,
+deployment region, bounded route ID, status/class, latency bucket, low-
+cardinality error code, and operation result. Recursive deny/redact rules also
+strip `Authorization`, cookies, bearer/dev tokens, JWT claims, API keys, signed
+URLs, arbitrary URLs/query strings, credentials, host configs/responses,
+manifests/policy blobs, section Yjs/text, comments/quotes/replies, search and
+replacement strings, target/user labels, actor identities, raw errors/stacks,
+support payloads, and full request/response bodies. Request headers, failed
+manifests, and DB rows are never serialized wholesale, including nested fields,
+arrays, encoded forms, or error causes. Content/ID hashes are not a workaround
+for high-cardinality log labels.
+
+Metrics accept only bounded route/status/method/result enums and static
+low-cardinality deployment dimensions. Document/tree/node/actor/template/plan/
+principal IDs, token fingerprints, tenant IDs, raw errors, host names/refs, and
+user-controlled labels are forbidden. External API errors are generic; safe
+manifest/policy paths are returned only to an already authorized owner/publisher
+and do not echo rejected values. Support bundles pass the same sanitizer and
+retention/deletion policy. Redaction tests inject nested secrets, Unicode,
+encoded URLs, template and comment text, object prototypes, and raw DB errors,
+then inspect application, proxy, analytics, and support output.
+
+### 4. Byte, result, rate, and concurrency bounds
+
+All checks run before materialization/recursive validation/hashing where
+possible and use UTF-8 byte length after normalization. Fixed v1 bounds are:
+
+| Input/output | Limit and behavior |
+| --- | --- |
+| Raw YAML or normalized manifest JSON | 256 KiB each; aliases disabled; YAML depth 64; existing type/placement/depth limits still apply |
+| Locales | Existing `en`/`ar` pair only; no arbitrary locale map growth |
+| Node/role/placement label | 256 bytes; instructions 4 KiB per locale; no target-derived stored labels |
+| Host descriptor/config | 16 KiB JSON, depth 8, opaque ref 64 base64url characters plus trusted validator limits |
+| Comment/reply body | Existing 5,000 UTF-16 code units and 20 KiB UTF-8; quote 2,000 units and 8 KiB |
+| Search query / replacement / snippet | 512 bytes / 16 KiB / 512 bytes; early stop at 2,000 matches and 1 MiB result projection |
+| External error body / owner-policy detail | 256 bytes generic error / 4 KiB authorized path detail, without rejected values |
+| JSON API response | 4 MiB via streaming precheck; no full projection built before the result cap |
+| Single asset/rendition | 10 MiB each with fixed validated media type and existing asset parsing limits |
+| FlowDoc export / support bundle | 64 MiB / 16 MiB with explicit over-limit failure, never a silent partial dump |
+
+Comment threads paginate at 50 per page and replies at 100 per page; there is no
+unbounded “all comments plus all replies” route. Query pages and response byte
+caps apply simultaneously. Search scans at most 2 MiB of currently visible text
+per section operation, early-stops at 2,000 matches, chunks/cancels stale work,
+and enforces a two-second browser/server work budget. Replacement and Markdown
+admission enforce payload caps again, and every target rechecks current
+registration, attachment, tree/content generation, root editability, expected
+text, and current central authorization. Hidden/disposed targets do no late work.
+
+A tree scheduler coalesces invalidations and staggers initial fan-out with
+0–500 ms jitter, pauses hidden tabs, avoids overlapping polls, permits at most
+one poll per visible section and eight in-flight requests per tree/tab. It does
+not poll hidden nodes or include them in counts. Collaborative/expensive writes
+are limited to 60/minute per principal/document, comments to 30/minute, search to
+60/minute, Replace All to 5/minute, and dev minting to 10/minute; these limits
+are shared through the existing cross-instance rate-limit state, not solely per
+IP. Limit keys are short-lived and never metric labels. Load tests use a
+128-section tree, many tabs/instances, maximum-host fixtures, 100+ page threads,
+repeated-character queries, huge replacements, cancellation, lost requests, and
+malicious large documents. Over-limit work fails with a bounded generic result;
+hidden work cannot change the counts.
+
+### 5. Supply-chain release gate for tree blueprints and section features
+
+This work and the related tree-section feature work add **no new runtime
+dependency**. Search, sanitization, schema validation, JWT parsing, YAML, host
+rendering, and collaboration use the existing repository stack; adding one as a
+convenience is prohibited without a new security review. Any intentional direct
+or transitive package update requires that review and a lockfile-only diff
+explaining it.
+
+CI installs reproducibly from the committed `package-lock.json` with `npm ci`
+(not `npm install`), uses the repository's supported pinned runtime/toolchain
+versions, verifies the lockfile diff, and publishes dependency vulnerability and
+license results. Violations of the repository security/license policy are
+release-blocking. No lockfile/package manifest change is expected or authorized
+by this design. These checks are acceptance gates for both design workstreams,
+in addition to the central authorizer and adversarial security tests below.
 
 ## Testing strategy
 
@@ -1778,8 +2265,9 @@ for current one-root invariants.
   `[read, edit]`, comment-only, review-only, and owner cases alongside legacy
   edit/comment/review implication fixtures, proving no schema-3 caller enters
   `expandCapabilities` and parent modes cannot mix.
-- Strict `nodeRoles` parsing at every limit/type/control-character boundary,
-  prototype-safety, fail-closed verification, and `toTreeClaims` propagation.
+- Strict `treeGrants`/nested `nodeRoles` parsing at every limit/type/duplicate/
+  control-character boundary, prototype-safety, fail-closed issuer/audience/exp
+  verification, and exact tree-ID/bucket/prefix `toTreeClaims` selection.
 - Deterministic upgrade plans including whole-map ACL/policy diffs; publication
   of unrelated/default/clone versions never changes the plan or current pin.
 
@@ -1818,32 +2306,44 @@ owner/non-owner:
   preserving stored exceptions, and closes affected collaboration connections;
 - deprecated exact pins load, missing/hash-mismatched/latest-only/default
   replacement lookups fail closed;
-- legacy migration preserves all IDs/content/history, stamps built-in
-  provenance/pin, appends exactly one version/event/`migration` snapshot per
-  tree, resumes idempotently after induced failure, closes providers, and
-  applies default rather than old node ACLs;
-- pending/running/failed migration trees return authenticated
-  `503 TreeMigrationRequired` with `Retry-After: 30` on tree/history/mutation/
-  section REST/SSE, out-of-scope calls stay 404, Hocuspocus rejects until
-  completion, and no implicit old/default ACL path reopens;
-- migrated owners retain add/rename/reorder/reparent/subtree behavior, old
-  schema-1 history remains readable, and its restore fails explicitly for
-  missing provenance while the new migration snapshot restores normally.
+- migration fixtures prove that exact effective-principal equivalence alone
+  permits the default; custom/restricted root, child, and subtree ACLs always
+  choose owner-only with zero gained capabilities, preserve IDs/content, and
+  produce a deterministic old/new diff/hash plus one migration event/snapshot;
+- unrepresentable ACL/graph/content fixtures stay unavailable without a pin,
+  default substitution, partial descriptor, implicit old/new ACL fallback, or
+  late readable window; failed and retrying operations are atomic/idempotent;
+- broader adoption accepts only owner-approved target plus fresh `diffHash` and
+  `If-Match`; stale/changed diffs, blind config changes, ordinary upgrades, and
+  service/publication actions cannot expand owner-only grants;
+- adversarial owner-only migration keeps restricted children/subtrees wholly
+  unreadable to non-owners through filtered tree, direct metadata/content REST,
+  comments/replies, assets/renditions, requirements/reviews/workflow, history,
+  import/export/staging, snippets/counts/search, replayed SSE/cache, and
+  Hocuspocus on a second instance, including content-owner and foreign-role
+  holders with known IDs;
+- pending/running/failed returns are authenticated
+  `503 TreeMigrationRequired` with `Retry-After: 30`; unrepresentable returns
+  `503 TreeMigrationUnrepresentable`, out-of-scope calls stay 404, Hocuspocus
+  rejects until completion, and no broad fallback path opens.
 
 ### Content authorization tests
 
 - Full role/capability matrix across selected template-default/type/placement
-  maps, omitted-role denial, named node roles, visible/hidden ancestors, direct
-  document URLs, block/thread helpers,
-  FlowDoc transfer, and host sections.
-- Scope and content-document-narrowed tokens both enforce the owning tree;
-  document narrowing does not accidentally produce a container-scope 404 before
-  section evaluation or bypass section checks.
+  maps, omitted-role denial, named node roles of the matching tree, visible and
+  hidden ancestors, direct document URLs, block/thread helpers, FlowDoc transfer,
+  and host sections. Content-owner/tree-viewer receives no tree-management or
+  broader section rights; content-owner beneath a hidden parent remains denied.
+- Content editor plus foreign `nodeRoles`, duplicate mismatched tree grants,
+  N-section tokens with missing owning-tree entries, cross-tree/bucket/prefix
+  IDs, wrong issuer/audience/algorithm/expiry, and scope-versus-document grant
+  mismatches all deny without owner fallback or resource-probing detail.
 - Hocuspocus rejects no-read nodes, forces read-only without tree `edit`, and
-  re-authenticates after detachment/template ACL apply; database/policy failures
-  fail closed.
-- Migrated legacy direct content routes intersect the built-in current mapping,
-  never their pre-migration node ACL rows.
+  reauthenticates after expiry, detachment, reparent, restore, migration, or
+  template apply. Database/policy/grant failures fail closed and never skip the
+  central authorizer.
+- Migrated direct content routes intersect the actual equivalent/owner-only
+  current migration mapping, never pre-migration or foreign document ACLs.
 - A FlowDoc grant or host-role expectation never makes a denied host read/write
   succeed; hidden host nodes make no renderer or backend request.
 
@@ -1870,6 +2370,84 @@ owner/non-owner:
   writes or ACL replay; the schema-2 migration baseline and later versions use
   the current built-in/custom pin normally.
 - Owner receives detailed restore event; non-owners receive only safe wake-ups.
+
+### Shared security release-gate tests
+
+These tests are shared release gates for the tree blueprint/history and section
+comment/anchor/search work, not optional post-rollout hardening:
+
+1. **One authorizer, no IDOR.** The actual router/hook coverage inventory is
+   complete and startup refuses one intentionally unwrapped route from every
+   category. Previously visible IDs and IDs leaked by comments, opaque-ref test
+   doubles, safe/unsafe errors, document/tree history, exports/staging,
+   revisions, cache keys, and browser/storage artifacts all fail direct REST,
+   Yjs, snippet/count, rendition, import/export, debug, and cache lookups after
+   revocation. Hidden nodes create no rows, position gaps, skip reasons,
+   cached projections, host calls, or detailed differential errors.
+2. **Resource-bound credentials.** Expiring audience/issuer-validated document
+   tokens cannot create tree authority. Content owner/tree viewer, content
+   owner/hidden parent, content editor/foreign node roles, N-section reuse with
+   one omitted tree grant, duplicate grant conflicts, cross-tree IDs, and
+   foreign bucket/prefix IDs deny without expensive fallback calls. Wrong
+   signing algorithm and tokens above 15 minutes fail too.
+3. **Live expiry/revocation across instances.** Two real collaboration instances
+   start rooms on both sides, then reparent under hidden ancestry, restore a
+   removal, subtree-detach, change content bonds/template ACLs, and apply
+   owner-only/migration review. Every successful mutation closes all rooms on
+   both. Expiry-tampered client clocks do not delay server closure. Deliberately
+   dropped Redis messages recover by reconciliation within 30 seconds, close
+   affected rooms before reopening, never leave a permanently stale writer, and
+   reject late pre-revocation updates at the persistence-generation check.
+4. **Route coverage is a prerequisite, not a client promise.** Tree/history/
+   comments/search flags are tested both before and after enabling the central
+   gate. Before coverage, those surfaces are disabled/readiness fails. After
+   coverage, replacing the UX role fallback cannot change a single allow/deny
+   answer and direct requests remain independently checked.
+5. **Host separation and injection safety.** Host-issued refs are random opaque
+   bounded values without serialized tree/node paths or target labels. Refs
+   such as `javascript:`, `data:`, URL-shaped strings, redirectors, IP literals,
+   DNS names, internal metadata URLs, and crafted credentials never resolve.
+   Every backend call uses a fixed allowlisted host/origin plus host and tree
+   authorization. Labels/comments/manifests containing markup render only text,
+   caches purge on generation/grant changes, and hidden nodes emit zero backend
+   calls. A stored target label from a malicious fixture never becomes fallback
+   content.
+6. **Lifecycle/privacy.** Retention clocks skip live references and legal holds;
+   reference rechecks cover snapshots, comments/assets, anchors, indexes,
+   staging/support, and backups. Owner request plus independent privacy approval
+   writes a tombstone/receipt, erases every current copy, denies direct/room
+   access, and makes restore fail `TreeRestoreContentErased`. Expired backups
+   and key destruction are verified; restoring older backups cannot revive an
+   erased body once its current tombstone ledger loads.
+7. **Activity-log boundary.** As the runtime DB role, direct snapshot/event
+   update/delete/truncate fails and administrative context cannot be forged.
+   Controlled jobs perform only bounded due work; missing receipt, rollback,
+   changed legal hold, or late active-reference state changes nothing without a
+   receipt. Normal corrections append; privacy redaction uses only the
+   controlled path and leaves a tombstone. No design/test labels the result
+   hash-chained or tamper-evident.
+8. **Dev containment and observability.** Insecure dev auth on public/proxy
+   binds refuses startup absent an explicit unsafe override; JWT-mode dev
+   routes return 404, dev minting/body limits hold, and no logs contain
+   credentials/content/host payloads/high-cardinality IDs. Generic errors,
+   recursive redaction, support bundles, and metrics-label fuzzers verify the
+   centralized allowlist. Manifest/label/comment/query/response byte boundaries
+   fail before unbounded allocation/hash/materialization.
+9. **Abuse limits under maximum load.** At 128 nodes with many tabs/instances,
+   polling is coalesced/staggered/paused with ≤8 in flight and hidden nodes
+   contribute zero requests. Comments paginate at 50/100, scans early-stop,
+   oversized replacements and payloads reject at admission, stale/cancelled
+   jobs do no late writes, and per-principal/document rates hold across
+   instances, not just per IP.
+10. **Reproducible supply chain.** CI performs a clean `npm ci` using the
+    committed lockfile and pinned toolchain, verifies no unexpected package or
+    transitive lockfile changes, and reports vulnerability/license results.
+    A deliberate new dependency or unpinned/unreviewed update is rejected;
+
+Both design workstreams are disabled rather than released when a required
+central authorization, credential, revocation, lifecycle, or supply-chain gate
+fails. Browser teardown and client filtering are exercised only as defense in
+depth after all server assertions pass.
 
 ### Web interaction and browser proof
 
@@ -1911,51 +2489,84 @@ owner/non-owner:
    the built-in default removal is `subtree`, and no hardcoded API removal mode
    exists.
 5. Every node's ACL is one complete current placement/type/template-default map;
-   omission denies, unknown roles/capabilities fail publication, and no manual
-   per-node authority or `edit`/`write` disappearance remains.
-6. Structural authoring is owner-only through `manage_tree`; templates can
-   restrict operations further but cannot grant `manage_tree` to another role.
+   omission denies, unknown roles/capabilities fail publication, no manual
+   authority exists, and schema-3 never enters legacy implication expansion.
+6. Structural authoring is owner-only through `manage_tree`; templates cannot
+   grant it to another role, and a content-document owner role never activates
+   the reserved tree-owner bypass.
 7. Add and nested content creation are atomic, owner-owned, audited, and never
-   partially persisted; removal never deletes content or host data.
-8. The outline uses server effective policy/actions for add, inline rename,
-   drag/keyboard move, and accurate removal confirmations; restricted policies
-   are both disabled in UI and enforced by the server.
+   partially persisted; structural removal alone never deletes content or host
+   data, while reviewed retention/erasure follows the finite lifecycle policy.
+8. The outline uses server effective policy/actions, disabled states,
+   version-free non-owner invalidations, and no client-derived authority.
 9. Template publication changes no existing tree. Explicit apply previews
    policy/ACL diffs, validates all current nodes, and revokes/refreshes live
    access safely.
-10. Direct content REST and Hocuspocus paths intersect tree section and document
-    authorization, including document-narrowed tokens and migrated trees.
-11. History is exact for audit. Restore keeps the current pin, restores structure
-    and labels only, derives current template ACLs, and never replays historical
-    ACLs, policy, content, or host state.
-12. Every legacy tree migrates to the built-in with stable content/node IDs and
-    a new migration history point; owner moves continue, old snapshots remain
-    readable, and no legacy per-node ACL or policy authority survives.
-13. Host-role expectations and FlowDoc capabilities never substitute for host
-    authorization; host failures degrade locally without hidden data leaks.
+10. Every content path—including metadata, direct Yjs, comments/assets,
+    requirements/reviews/workflow, Markdown/translations/history,
+    import/export/staging, search/debug/cache paths, and Hocuspocus—passes the
+    central authorizer using independent document and exact tree grants.
+    Deployment readiness rejects missing route coverage before confidential UI.
+11. History is a transactional activity log within finite retention. Restore
+    keeps the current pin, restores structure/labels only, derives current
+    template ACLs, never replays ACLs/policy/content, and cannot revive erased
+    content or a historical grant.
+12. Migration is non-widening by construction: proven-equivalent trees alone
+    use the default, restricted trees become owner-only pending explicit fresh-
+    diff owner approval, and unrepresentable trees stay unavailable. Restricted
+    subtrees remain inaccessible over every REST, history/search/export/cache,
+    SSE, and Hocuspocus channel after cutover.
+13. Sockets close at verified token expiry and all tree content rooms close on
+    every mutation across all instances, including reparent/restore/migration.
+    Dropped notifications recover through durable reconciliation and cannot
+    leave stale access indefinitely.
+14. User content contains only host-issued random opaque non-URL refs and no
+    target-derived persisted labels. Fixed host handlers/origins enforce host
+    authorization; untrusted text renders as text and never as raw markup.
+15. Finite retention, legal holds, reference-aware erasure, tombstones,
+    backup-revival prevention, and the independent privacy approval path cover
+    all retained classes. Runtime DB roles cannot rewrite activity rows; only
+    audited administrative functions perform retention/redaction.
+16. Dev auth is loopback-contained, JWT mode has no dev-token surface, logs and
+    metrics obey allowlists/cardinality limits, and every protocol/input/result
+    has byte/rate/concurrency bounds. Hidden data cannot leak through counts,
+    reason tokens, logs, metrics, or non-owner version gaps.
+17. No new runtime dependency is added by either tree blueprints or section
+    features. CI uses the committed lockfile through `npm ci`, a pinned
+    toolchain, and vulnerability/license checks; any transitive update requires
+    separate security review and an intentional lockfile-only change.
 
 ## Risks
 
 - **Pinned manifest on read/admission.** Small manifests and bounded trees keep
   resolution cheap; registry pins need reliable indexed loading. Never trade
   correctness for latest-version or snapshot fallback.
-- **Token size.** Node-role claims can outgrow JWTs. Limits are mandatory; a
-  later signed grant-reference design must not become an unbounded fallback.
+- **Token size.** Eight tree grants with bounded nested node roles and 64 KiB
+  total claims can still stress headers. Issuers should minimize grants and token
+  lifetimes; a later grant-reference protocol is a new security design, never a
+  silent unbounded fallback.
 - **Upgrade policy drift.** Existing types and final graph constraints can make
   upgrades/restores conflict. Detailed owner-only plans and atomic rejection
-  are preferable to silent grandfathering.
-- **Live ACL revocation.** A template apply that only changes the pin is not
-  enough; connection close/re-admission and visible-tree reset are required.
-- **Content retention growth.** Detached documents are intentionally retained
-  and excluded from direct access/listings. GC waits for history retention and
-  an explicit owner workflow.
+  are preferable to silent grandfathering or default substitution.
+- **Revocation uncertainty.** Redis loss or cursor failure closes rooms and
+  pauses admission rather than failing open. The 30-second reconciliation sweep
+  bounds missed-notification staleness; operators must monitor lag and current
+  cursor repair, not rely on clients.
+- **Retained-copy privacy.** Detached content remains for its deadline even after
+  direct access stops. Reference-aware expiry, legal-hold review, independent
+  erasure approval, backup expiry, tombstone-led restore checks, and recovery
+  rehearsals are required operational safeguards, not optional cleanup.
 - **Internal document addressing.** Reserved keys and listing exclusions must be
   consistent across bucket APIs so internal section documents neither collide
   with user keys nor become a direct authorization bypass.
-- **Migration changes access.** Built-in migration deliberately replaces old
-  node ACLs and retires pre-migration restore targets. Maintenance cutover,
-  resumable transactions, audit markers, and explicit release notes are required;
-  a permanent frozen legacy ACL path is not an acceptable shortcut.
+- **Migration availability.** Non-widening migration deliberately denies
+  restricted non-owners until a fresh owner grant review. Diff approval UX,
+  administrative migration retries, and explicit communication of this
+  availability trade-off are required; broader default substitution is not an
+  acceptable mitigation.
+- **Activity-log trust.** v1 is not tamper-evident. Runtime DB privilege denial,
+  audited administrative retention, and backup/tombstone recovery reduce
+  mutation/revival risk but do not provide non-repudiation.
 - **Deliberate clone divergence.** Standalone clones duplicate policy and do not
   receive later default fixes. Treat upgrades as new immutable versions with
   explicit whole-tree ACL/policy previews, never as background propagation.
@@ -1972,16 +2583,20 @@ owner/non-owner:
    owner-authored per-node overrides—would require a second authority, explicit
    precedence, upgrade conflict rules, audit UI, and a new human decision;
    nothing in this design implements around that possibility.
-2. **What are the exact config schemas and backend mappings for initial host
+2. **Is externally anchored tamper-evident audit a product/compliance
+   requirement?** Default v1 answer: no; the design explicitly provides a
+   transactional activity log. Requiring non-repudiation needs a separate human
+   decision for hash chaining, external anchoring, key custody, and retention.
+3. **What are the exact config schemas and backend mappings for initial host
    types?** Each deployment supplies narrow validators/renderers; no generic
    URL-driven component or invented host fields.
-3. **Must future tree-level readiness include host completion, and how is it
+4. **Must future tree-level readiness include host completion, and how is it
    attested?** Not in this phase; require a later signed/versioned host evidence
    design rather than storing live host state in tree history.
-4. **What freshness do hosts need for external data changes?** Default to
+5. **What freshness do hosts need for external data changes?** Default to
    host-owned polling/subscriptions with disposal on unmount; tree SSE remains
    composition-only.
-5. **When should repeated section types become a shared library?** Keep them
+6. **When should repeated section types become a shared library?** Keep them
    template-local until namespacing/review/deprecation governance exists, then
    copy immutable definitions into standalone versions rather than resolving a
    shared latest definition at runtime.
