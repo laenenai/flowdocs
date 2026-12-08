@@ -209,7 +209,7 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
       key: 'bound',
       type: 'document',
       label: 'Bound section',
-      authoring: {presence: 'required'},
+      authoring: {presence: 'required', removal: 'forbid', renamable: false},
       acl: {owner: [...OWNER], viewer: ['read', 'edit']},
       children: [],
     }];
@@ -277,6 +277,42 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
         },
       });
       expect(JSON.stringify(treeWide)).not.toContain('"acl"');
+      expect(JSON.stringify(treeWide)).not.toContain('"authoring"');
+      expect(treeWide.nodes.every((node) => !('actions' in node))).toBe(true);
+
+      const owner = expectTreeWide(await loadFilteredTree({
+        documentId,
+        claims: {role: 'owner', scope: 'tree-wide', binding: {}} satisfies ExactTreeClaims,
+      }));
+      expect(owner.nodes.map((node) => node.id)).toEqual([rootId, childId]);
+      expect(owner.nodes[0]?.authoring).toMatchObject({
+        presence: 'required',
+        removal: 'forbid',
+        renamable: true,
+        addChildren: {mode: 'any', sectionTypeKeys: ['document']},
+        addOptions: [{sectionTypeKey: 'document', placementKey: null}],
+        actions: {
+          addChild: true,
+          rename: true,
+          reorder: false,
+          reparent: false,
+          remove: false,
+          removeReason: 'root',
+        },
+      });
+      expect(owner.nodes[0]?.authoring?.addOptions).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({placementKey: 'bound'})]),
+      );
+      expect(owner.nodes[1]?.authoring).toMatchObject({
+        presence: 'required',
+        removal: 'forbid',
+        renamable: false,
+        actions: {
+          rename: false,
+          remove: false,
+          removeReason: 'required',
+        },
+      });
 
       const scoped = await loadFilteredTree({
         documentId,
@@ -308,6 +344,9 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
         }],
       });
       expect(scoped).not.toHaveProperty('treeVersion');
+      expect(JSON.stringify(scoped)).not.toContain('"authoring"');
+      expect(JSON.stringify(scoped)).not.toContain('"actions"');
+      expect(JSON.stringify(scoped)).not.toContain('"addOptions"');
 
       const scopedGrant: NonNullable<AccessClaims['treeGrants']>[number] = {
         treeId: documentId,
@@ -339,7 +378,14 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
           claims: {role: 'owner'},
           accessClaims,
         });
+      const ownerGrant: NonNullable<AccessClaims['treeGrants']>[number] = {
+        treeId: documentId,
+        bucket: 'default',
+        prefix: '',
+        role: 'owner',
+      };
 
+      expect(await throughProductionGrant(verified([ownerGrant]))).toEqual(owner);
       expect(await throughProductionGrant(verified([scopedGrant]))).toEqual(scoped);
       expect(
         await throughProductionGrant(verified([scopedGrant], contentChild)),

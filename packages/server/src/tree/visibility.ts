@@ -1,4 +1,6 @@
 import {resolveExactTemplateNodeCapabilities} from '../templates/exact-acl.js';
+import type {TreeTemplateManifest} from '../templates/tree-manifest.js';
+import {getTreeAuthoringHint, type TreePolicyNode} from '../templates/tree-policy.js';
 import {
   expandCapabilities,
   TREE_CAPABILITIES,
@@ -298,6 +300,41 @@ export function filterTree(input: {
   return claims.scope === 'section'
     ? filterExactScoped({...input, claims})
     : filterExactTreeWide({...input, claims});
+}
+
+/**
+ * Adds owner-only hints after visibility filtering. Every hint is resolved
+ * against the complete current graph, while only already-visible rows receive
+ * a descriptor; scoped/non-owner callers never enter this projection.
+ */
+export function projectOwnerAuthoringHints(input: {
+  snapshot: TreeWideTreeSnapshot;
+  rows: readonly TreeNodeRow[];
+  manifest: TreeTemplateManifest;
+}): TreeWideTreeSnapshot {
+  const graph: TreePolicyNode[] = input.rows.map((row) => {
+    if (
+      row.content === null || row.content === undefined ||
+      row.sectionTypeKey === null || row.sectionTypeKey === undefined
+    ) {
+      throw new Error(`Pinned tree node ${row.id} has incomplete provenance`);
+    }
+    return {
+      id: row.id,
+      parentId: row.parentId,
+      position: row.position,
+      placementKey: row.placementKey ?? null,
+      sectionTypeKey: row.sectionTypeKey,
+      content: row.content,
+    };
+  });
+  return {
+    ...input.snapshot,
+    nodes: input.snapshot.nodes.map((node) => ({
+      ...node,
+      authoring: getTreeAuthoringHint(input.manifest, graph, node.id),
+    })),
+  };
 }
 
 /** IDs the caller can see in a snapshot, for SSE event filtering. */

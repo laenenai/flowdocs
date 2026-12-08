@@ -9,6 +9,7 @@
 import type {DocumentRole} from '../auth-types.js';
 import type {TreeContentBond} from '../templates/tree-compile.js';
 import type {TreeTemplatePin} from '../templates/default-tree.js';
+import type {TreeAuthoringHint} from '../templates/tree-policy.js';
 
 export type {TreeDiff, TreeSnapshotSource, TreeSnapshotState} from './snapshot.js';
 
@@ -67,6 +68,8 @@ export type VisibleTreeNodeDescriptor = {
   placementKey?: string | null;
   sectionTypeKey?: string | null;
   capabilities?: TreeCapabilityDto;
+  /** Present only on visible rows projected for the unbound tree-wide owner. */
+  authoring?: TreeAuthoringHint;
 };
 
 /** Legacy/tree-wide rows always retain their parent and visible position. */

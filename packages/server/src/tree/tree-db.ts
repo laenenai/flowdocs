@@ -7,6 +7,7 @@ import type {TreeTemplatePin} from '../templates/default-tree.js';
 import {selectExactNodeAcl} from '../templates/exact-acl.js';
 import {loadExactTreeTemplate} from '../templates/tree-loader.js';
 import {
+  isReservedTreeOwner,
   toTreeClaims as selectTreeClaims,
   type TreeClaims as CanonicalTreeClaims,
 } from './claims.js';
@@ -20,7 +21,7 @@ import {
   type TreeNodeRow,
   type TreeSnapshot,
 } from './types.js';
-import {filterTree} from './visibility.js';
+import {filterTree, projectOwnerAuthoringHints} from './visibility.js';
 import {assertTreeMigrationReady} from './migration-gate.js';
 
 type Db = Pick<Pool, 'query'>;
@@ -285,13 +286,16 @@ export async function loadFilteredTree(input: {
   });
   const claims = await exactClaims({...input, state, rows});
   if (claims === null) return null;
-  return filterTree({
+  const snapshot = filterTree({
     documentId: input.documentId,
     treeVersion: state.treeVersion,
     rows: selectedRows,
     claims,
     capabilityMode: 'template-exact',
   });
+  return snapshot.scope !== 'section' && isReservedTreeOwner(claims)
+    ? projectOwnerAuthoringHints({snapshot, rows: selectedRows, manifest})
+    : snapshot;
 }
 
 type EventRow = {
