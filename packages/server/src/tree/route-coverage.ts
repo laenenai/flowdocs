@@ -30,6 +30,9 @@ type HookPayload = {
   lastContext?: unknown;
   token?: string;
   connectionConfig?: {readOnly: boolean};
+  connection?: {context?: unknown};
+  update?: Uint8Array;
+  payload?: unknown;
 };
 type HookBrand = {
   kind: 'hook';
@@ -76,6 +79,9 @@ const ALLOWED_HOOK_PAYLOAD: HookPayload = {
   context: internalOperationContext({id: 'coverage', name: 'Coverage'}),
   lastContext: internalOperationContext({id: 'coverage', name: 'Coverage'}),
   connectionConfig: {readOnly: false},
+  // Stateless/token-sync hooks authorize the connection context rather than the
+  // top-level document context; the internal marker keeps the probe claim-free.
+  connection: {context: internalOperationContext({id: 'coverage', name: 'Coverage'})},
 };
 
 /**
@@ -251,6 +257,9 @@ const HOOK_PATHS = [
   ['store', 'write'],
   ['disconnect', 'read'],
   ['read', 'read'],
+  ['stateless', 'write'],
+  ['token-sync', 'read'],
+  ['before-handle-message', 'write'],
 ] as const;
 
 export function hocuspocusTreeCoverage(
@@ -271,6 +280,9 @@ export function hocuspocusTreeCoverage(
       case 'store': return validHookBrand(actual.onStoreDocument, 'hocuspocus:store', 'write');
       case 'disconnect': return validHookBrand(actual.onDisconnect, 'hocuspocus:disconnect', 'read');
       case 'read': return hasDatabaseRead;
+      case 'stateless': return validHookBrand(actual.onStateless, 'hocuspocus:stateless', 'write');
+      case 'token-sync': return validHookBrand(actual.onTokenSync, 'hocuspocus:token-sync', 'read');
+      case 'before-handle-message': return validHookBrand(actual.beforeHandleMessage, 'hocuspocus:before-handle-message', 'write');
     }
   };
   return HOOK_PATHS.filter(([hook]) => present(hook)).map(([hook, capability]) => ({
@@ -295,6 +307,9 @@ export async function assertHocuspocusHookBehavior(
     store: actual.onStoreDocument,
     disconnect: actual.onDisconnect,
     read: databaseRead,
+    stateless: actual.onStateless,
+    'token-sync': actual.onTokenSync,
+    'before-handle-message': actual.beforeHandleMessage,
   };
   for (const [hook, capability] of HOOK_PATHS) {
     const path = `hocuspocus:${hook}`;

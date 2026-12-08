@@ -56,7 +56,17 @@ describe('versioned tree authorizer coverage', () => {
     expect(hocuspocusTreeCoverage().map((entry) => entry.path)).toEqual([
       'hocuspocus:authenticate', 'hocuspocus:load', 'hocuspocus:update',
       'hocuspocus:store', 'hocuspocus:disconnect', 'hocuspocus:read',
+      'hocuspocus:stateless', 'hocuspocus:token-sync', 'hocuspocus:before-handle-message',
     ]);
+    for (const [path, capability] of [
+      ['hocuspocus:stateless', 'write'],
+      ['hocuspocus:token-sync', 'read'],
+      ['hocuspocus:before-handle-message', 'write'],
+    ] as const) {
+      expect(hocuspocusTreeCoverage()).toContainEqual({
+        method: 'HOOK', path, documentIdFrom: 'room', capability,
+      });
+    }
   });
 
   it('detects a wrapper removed from the actual collaboration configuration', () => {

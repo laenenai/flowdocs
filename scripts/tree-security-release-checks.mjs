@@ -25,19 +25,40 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
-const MANIFESTS = ['package.json', 'package-lock.json'];
 const ALLOWLIST_FILE = path.join(ROOT, 'scripts/security-license-allowlist.json');
+/**
+ * Root and workspace dependency manifests plus every conventional lockfile.
+ * Git pathspecs are used so committed branch changes are compared against the
+ * resolved release base, not merely the current working tree.
+ */
+const MANIFEST_PATTERNS = [
+  'package.json',
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  'packages/*/package.json',
+  'packages/*/package-lock.json',
+  'packages/*/npm-shrinkwrap.json',
+  'packages/*/yarn.lock',
+  'packages/*/pnpm-lock.yaml',
+  'apps/*/package.json',
+  'apps/*/package-lock.json',
+  'apps/*/npm-shrinkwrap.json',
+  'apps/*/yarn.lock',
+  'apps/*/pnpm-lock.yaml',
+];
 const AUDIT_TIMEOUT_MS = 120_000;
 const SEVERITY_ORDER = ['critical', 'high', 'moderate', 'low', 'info'];
 const SEVERITY_RANK = new Map(SEVERITY_ORDER.map((severity, index) => [severity, index]));
 
-function readAllowlist() {
+export function readAllowlist(filePath = ALLOWLIST_FILE) {
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync(ALLOWLIST_FILE, 'utf8'));
+    parsed = JSON.parse(readFileSync(filePath, 'utf8'));
   } catch (error) {
     const code = error && typeof error === 'object' ? error.code : undefined;
     throw new Error(
@@ -76,15 +97,43 @@ function readAllowlist() {
     if (typeof entry.license !== 'string' || entry.license.trim() === '') {
       throw new Error(`acceptedExceptions[${index}] must name a license`);
     }
-    if (entry.blocking !== false) {
-      throw new Error(`acceptedExceptions[${index}] must set blocking to false`);
-    }
     if (typeof entry.reason !== 'string' || entry.reason.trim() === '') {
       throw new Error(`acceptedExceptions[${index}] must include a reason`);
     }
-    if (typeof entry.status !== 'string' || entry.status.trim() === '') {
-      throw new Error(`acceptedExceptions[${index}] must include a status`);
+    const status =
+      typeof entry.status === 'string' ? entry.status.trim() : '';
+    // "legal-pending" is deliberately blocking: an unresolved legal question
+    // can never count as clearance. Only an explicit accepted-risk decision
+    // with named approver and date may pass, and it stays visible in output.
+    if (status !== 'accepted-risk' && status !== 'legal-pending') {
+      throw new Error(
+        `acceptedExceptions[${index}] status must be "accepted-risk" or "legal-pending"`,
+      );
     }
+    let approvedBy = null;
+    let approvedAt = null;
+    if (status === 'accepted-risk') {
+      if (typeof entry.approvedBy !== 'string' || entry.approvedBy.trim() === '') {
+        throw new Error(
+          `acceptedExceptions[${index}] accepted-risk requires a non-empty approvedBy`,
+        );
+      }
+      if (
+        typeof entry.approvedAt !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(entry.approvedAt.trim()) ||
+        Number.isNaN(Date.parse(entry.approvedAt.trim()))
+      ) {
+        throw new Error(
+          `acceptedExceptions[${index}] accepted-risk requires approvedAt as YYYY-MM-DD`,
+        );
+      }
+      approvedBy = entry.approvedBy.trim();
+      approvedAt = entry.approvedAt.trim();
+    }
+    const note =
+      typeof entry.note === 'string' && entry.note.trim() !== ''
+        ? entry.note.trim()
+        : null;
 
     const packages = [];
     if (entry.packages !== undefined) {
@@ -119,8 +168,11 @@ function readAllowlist() {
       packages,
       matcher,
       reason: entry.reason.trim(),
-      status: entry.status.trim(),
-      blocking: false,
+      status,
+      blocking: status !== 'accepted-risk',
+      approvedBy,
+      approvedAt,
+      note,
     });
   }
 
@@ -203,17 +255,95 @@ function safePackageName(value) {
   return safeLabel(value, 200).replace(/[^A-Za-z0-9@/._+-]/g, '?');
 }
 
-function checkManifests() {
+function git(root, args) {
+  return spawnSync('git', args, {cwd: root, encoding: 'utf8'});
+}
+
+function verifyRevision(root, ref) {
+  if (typeof ref !== 'string' || ref.trim() === '') return null;
+  const result = git(root, ['rev-parse', '--verify', '--quiet', `${ref.trim()}^{commit}`]);
+  if (result.error || result.status !== 0) return null;
+  const resolved = String(result.stdout ?? '').trim();
+  return resolved === '' ? null : resolved;
+}
+
+/**
+ * Resolves the release base without network access:
+ * 1. explicit RELEASE_BASE_REF (or a caller-supplied override),
+ * 2. the fetched github/main remote-tracking ref,
+ * 3. the merge-base of main and HEAD.
+ * An unresolvable explicit base is an error, never a silent pass.
+ */
+export function resolveBaseRevision(root = ROOT, explicitRef) {
+  const configured = explicitRef ?? process.env.RELEASE_BASE_REF;
+  if (typeof configured === 'string' && configured.trim() !== '') {
+    const ref = verifyRevision(root, configured);
+    if (ref === null) {
+      throw new Error(
+        `release base "${safeLabel(configured, 80)}" cannot be resolved; fetch it or set RELEASE_BASE_REF to an existing revision`,
+      );
+    }
+    return {ref, source: 'RELEASE_BASE_REF'};
+  }
+
+  const githubMain = verifyRevision(root, 'github/main');
+  if (githubMain !== null) return {ref: githubMain, source: 'github/main'};
+
+  const main = verifyRevision(root, 'main');
+  if (main !== null) {
+    const mergeBase = git(root, ['merge-base', main, 'HEAD']);
+    if (!mergeBase.error && mergeBase.status === 0) {
+      const ref = String(mergeBase.stdout ?? '').trim();
+      if (ref !== '') return {ref, source: 'merge-base main'};
+    }
+  }
+
+  throw new Error(
+    'cannot resolve a release base; fetch github/main or main, or set RELEASE_BASE_REF explicitly',
+  );
+}
+
+function changedManifestFiles(root, baseRef) {
+  const result = git(root, [
+    '-c', 'core.pager=cat', 'diff', '--name-only', '--no-ext-diff',
+    `${baseRef}...HEAD`, '--', ...MANIFEST_PATTERNS,
+  ]);
+  if (result.error || result.status !== 0) return null;
+  return String(result.stdout ?? '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Fails when a dependency manifest or lockfile differs from the release base,
+ * whether the change is committed on the branch or still in the working tree.
+ */
+export function checkManifests(options = {}) {
+  const root = options.root ?? ROOT;
   const result = {
     ok: false,
     detail: '',
+    base: null,
+    baseSource: null,
   };
 
-  const diff = spawnSync(
-    'git',
-    ['-c', 'core.pager=cat', 'diff', '--no-ext-diff', '--exit-code', '--', ...MANIFESTS],
-    {cwd: ROOT, encoding: 'utf8'},
-  );
+  let base;
+  try {
+    base = resolveBaseRevision(root, options.baseRef);
+  } catch (error) {
+    result.detail = error instanceof Error ? error.message : String(error);
+    return result;
+  }
+  result.base = base.ref;
+  result.baseSource = base.source;
+
+  // Three-dot compares the merge-base to HEAD: exactly the branch's committed
+  // manifest changes, independent of unrelated commits on the base branch.
+  const diff = git(root, [
+    '-c', 'core.pager=cat', 'diff', '--no-ext-diff', '--exit-code',
+    `${base.ref}...HEAD`, '--', ...MANIFEST_PATTERNS,
+  ]);
   if (diff.error) {
     result.detail = `git diff could not run${diff.error.code ? ` (${diff.error.code})` : ''}`;
     return result;
@@ -223,11 +353,7 @@ function checkManifests() {
     return result;
   }
 
-  const status = spawnSync(
-    'git',
-    ['status', '--porcelain', '--', ...MANIFESTS],
-    {cwd: ROOT, encoding: 'utf8'},
-  );
+  const status = git(root, ['status', '--porcelain', '--', ...MANIFEST_PATTERNS]);
   if (status.error) {
     result.detail = `git status could not run${status.error.code ? ` (${status.error.code})` : ''}`;
     return result;
@@ -243,11 +369,11 @@ function checkManifests() {
     .filter(Boolean);
 
   if (diff.status === 1 || statusLines.length > 0) {
-    const shown = statusLines
-      .map((line) => line.slice(3).replace(/^"|"$/g, ''))
-      .filter((file) => MANIFESTS.includes(file));
-    const names = shown.length > 0 ? shown : MANIFESTS;
-    result.detail = `${names.join(', ')} changed or untracked`;
+    const committed = changedManifestFiles(root, base.ref) ?? [];
+    const working = statusLines
+      .map((line) => line.slice(3).replace(/^"|"$/g, ''));
+    const names = [...new Set([...committed, ...working])];
+    result.detail = `${(names.length > 0 ? names : MANIFEST_PATTERNS).join(', ')} changed relative to ${safeLabel(base.source, 60)}`;
     return result;
   }
 
@@ -785,7 +911,7 @@ function collectInstalledPackages() {
   return {packages, ...state};
 }
 
-function evaluateLicenses(packages, allowlist) {
+export function evaluateLicenses(packages, allowlist) {
   const accepted = [];
   const blocking = [];
   const metadataWarnings = [];
@@ -858,16 +984,21 @@ function evaluateLicenses(packages, allowlist) {
 
     const matched = [];
     const uncovered = [];
+    const pending = [];
     for (const license of disallowed) {
-      const exception = allowlist.acceptedExceptions.find(
+      const scoped = allowlist.acceptedExceptions.find(
         (rule) =>
           rule.license.toLowerCase() === license.toLowerCase() &&
           ruleMatchesPackage(rule, pkg.name),
       );
-      if (exception) {
-        matched.push({license, exception});
-      } else {
+      if (scoped === undefined) {
         uncovered.push(license);
+      } else if (scoped.blocking) {
+        // legal-pending is never clearance; surface it as blocking evidence.
+        pending.push({license, exception: scoped});
+        uncovered.push(license);
+      } else {
+        matched.push({license, exception: scoped});
       }
     }
 
@@ -886,6 +1017,9 @@ function evaluateLicenses(packages, allowlist) {
             license: item.license,
             status: item.exception.status,
             reason: item.exception.reason,
+            approvedBy: item.exception.approvedBy,
+            approvedAt: item.exception.approvedAt,
+            note: item.exception.note,
           });
         }
       }
@@ -899,6 +1033,9 @@ function evaluateLicenses(packages, allowlist) {
         requiredNotices.push({kind: 'license', value: exception.license});
       }
     } else {
+      const pendingReason = pending.length > 0
+        ? `legal review is pending for ${pending.map((item) => item.license).join(', ')}`
+        : null;
       blocking.push({
         name: pkg.name,
         version: pkg.version,
@@ -906,9 +1043,10 @@ function evaluateLicenses(packages, allowlist) {
         disallowed,
         uncovered,
         reason:
-          uncovered.length > 0
+          pendingReason ??
+          (uncovered.length > 0
             ? 'license is not allowlisted or covered by an accepted exception'
-            : 'accepted exception did not cover every disallowed license',
+            : 'accepted exception did not cover every disallowed license'),
       });
     }
   }
@@ -923,7 +1061,7 @@ function evaluateLicenses(packages, allowlist) {
   };
 }
 
-function checkThirdPartyNotices(requiredNotices) {
+export function checkThirdPartyNotices(requiredNotices) {
   const unique = new Map();
   for (const notice of requiredNotices) {
     unique.set(`${notice.kind}:${notice.value}`, notice);
@@ -993,7 +1131,7 @@ function printLicenses(inventory, licenseResult) {
 
   if (licenseResult.accepted.length > 0) {
     console.log(
-      `  accepted exceptions: ${licenseResult.accepted.length} package(s) (non-blocking)`,
+      `  accepted-risk exceptions: ${licenseResult.accepted.length} package(s) (explicitly approved, non-blocking)`,
     );
     for (const entry of licenseResult.accepted) {
       const name = safePackageName(entry.name);
@@ -1004,7 +1142,11 @@ function printLicenses(inventory, licenseResult) {
           const exceptionLicense = safeLabel(exception.license, 80);
           const status = safeLabel(exception.status, 60);
           const reason = safeLabel(exception.reason, 200);
-          return `${exceptionLicense} [${status}: ${reason}]`;
+          const approval = exception.approvedBy
+            ? `; approved by ${safeLabel(exception.approvedBy, 80)} on ${safeLabel(exception.approvedAt, 40)}`
+            : '';
+          const note = exception.note ? `; ${safeLabel(exception.note, 200)}` : '';
+          return `${exceptionLicense} [${status}${approval}${note}: ${reason}]`;
         })
         .join('; ');
       const details = exceptionDetails ? ` - ${exceptionDetails}` : '';
@@ -1077,7 +1219,9 @@ function main() {
   console.log('Manifests');
   const manifests = checkManifests();
   if (manifests.ok) {
-    console.log('  OK: package.json and package-lock.json are unchanged');
+    console.log(
+      `  OK: dependency manifests and lockfiles are unchanged from ${safeLabel(manifests.baseSource, 60)}`,
+    );
   } else {
     console.log(`  FAIL: ${manifests.detail}`);
   }
@@ -1128,7 +1272,7 @@ function main() {
       ? `${audit.counts.high + audit.counts.critical} high/critical vulnerabilities`
       : 'npm audit unavailable',
     `${licenseResult.blocking.length} blocking license violation(s)`,
-    `${licenseResult.accepted.length} accepted exception(s)`,
+    `${licenseResult.accepted.length} accepted-risk exception(s)`,
     `${licenseResult.metadataWarnings.length} license-file resolution(s)`,
   ].join(', ');
 
@@ -1144,4 +1288,7 @@ function main() {
   }
 }
 
-main();
+const invokedDirectly =
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+if (invokedDirectly) main();

@@ -6,6 +6,7 @@ import * as Y from 'yjs';
 import {
   IncomingMessage,
   Server,
+  type beforeHandleMessagePayload,
   type Hocuspocus,
   type onChangePayload,
   type onStatelessPayload,
@@ -496,21 +497,34 @@ function replacementOperation(payload: string): ReplacementOperation | null {
   return {operationId: candidate.operationId, edits};
 }
 
+type StatelessAuthorization = {operation: ReplacementOperation} | null;
+
+async function authorizeStatelessReplacement(
+  payload: onStatelessPayload,
+  options: CollaborationOptions,
+): Promise<StatelessAuthorization> {
+  const context = payload.connection?.context as unknown;
+  // The stateless extension is a shared transport surface. Require an
+  // authenticated connection before using any protocol-specific payload; the
+  // internal-operation marker is the only claim-free exemption.
+  if (context === undefined || context === null) throw new Error('Authentication required');
+  if (!isInternalOperationContext(context)) {
+    await revalidateCollaborationContext(payload.documentName, context, 'write', options.treeRooms);
+  }
+  const operation = replacementOperation(payload.payload as string);
+  return operation === null ? null : {operation};
+}
+
 async function handleStatelessReplacement(
   payload: onStatelessPayload,
+  authorization: StatelessAuthorization,
   options: CollaborationOptions,
 ): Promise<void> {
   let operationId: string | undefined;
   try {
-    const operation = replacementOperation(payload.payload);
-    if (operation === null) return;
+    if (authorization === null) return;
+    const {operation} = authorization;
     operationId = operation.operationId;
-    await revalidateCollaborationContext(
-      payload.documentName,
-      payload.connection.context,
-      'write',
-      options.treeRooms,
-    );
     const context = payload.connection.context as CollaborationContext;
     const allowed = await (options.rateLimiter ?? sharedRateLimiter()).take({
       bucket: 'replace-all',principal: context.user.id,documentId: payload.documentName,limit: 5,
@@ -704,7 +718,12 @@ export function buildCollaborationServerConfiguration(
         return;
       }
     },
-    onStateless: (payload) => handleStatelessReplacement(payload, options),
+    onStateless: brandTreeHook(
+      'hocuspocus:stateless',
+      'write',
+      (payload: onStatelessPayload) => authorizeStatelessReplacement(payload, options),
+      (payload, authorization) => handleStatelessReplacement(payload, authorization, options),
+    ),
     onAuthenticate: brandTreeHook(
       'hocuspocus:authenticate',
       'read',
@@ -733,61 +752,88 @@ export function buildCollaborationServerConfiguration(
         connectionClosers.delete(connectionId);
       });
     },
-    onTokenSync: async ({documentName, token, connectionConfig, socketId, connection}) => {
-      const previous = connection.context as Partial<CollaborationContext>;
-      const admittedAt = previous.admittedAt;
-      if (previous.connectionId !== undefined) options.treeRooms?.releaseConnection(previous.connectionId);
-      return authorizeCollaborationConnection(
-        documentName,
-        token,
-        connectionConfig,
-        getDocumentLocation,
-        loadPinnedTemplate,
-        {
-          connectionId: socketId,
-          treeRooms: options.treeRooms,
-          // Token refresh may shorten the verified exp, but the same socket
-          // never receives another fifteen-minute admission window.
-          ...(admittedAt === undefined ? {} : {now: () => admittedAt}),
-        },
-      );
-    },
-    beforeHandleMessage: async (payload) => {
-      const received = extractYjsUpdateFromMessage(payload.update);
-      if (received === null) return;
-      await revalidateCollaborationContext(
-        payload.documentName,
-        payload.context,
-        received.kind === 'state-vector' ? 'read' : 'write',
-        options.treeRooms,
-      );
-      if (received.kind === 'state-vector') return;
-      const access = payload.context !== null && typeof payload.context === 'object'
-        ? (payload.context as {access?: AccessClaims}).access : undefined;
-      if (access !== undefined) {
-        const allowed = await (options.rateLimiter ?? sharedRateLimiter()).take({
-          bucket: 'write', principal: access.actor.id, documentId: payload.documentName, limit: 60,
-        });
-        if (!allowed) throw new Error('Write rate limit exceeded');
-      }
-      const release = await acquireRoom(payload.documentName);
-      try {
-        const committedState = Y.encodeStateAsUpdate(payload.document);
-        await stageAndMeasureIsolatedUpdate({committedState, update: received.update});
-        // A notification can arrive while staged work awaited. The in-memory
-        // generation check runs again immediately before Hocuspocus can apply,
-        // project, fan out, revise, or schedule a store on the shared document.
-        if (!isInternalOperationContext(payload.context)) {
-          const details = payload.context as Partial<CollaborationContext>;
-          if (details.connectionId === undefined) throw new Error('Collaboration connection admission required');
-          options.treeRooms?.assertUpdateAllowed(details.connectionId);
+    onTokenSync: brandTreeHook(
+      'hocuspocus:token-sync',
+      'read',
+      async ({documentName, token, connectionConfig, socketId, connection}) => {
+        const previous = connection?.context as Partial<CollaborationContext> | null | undefined;
+        if (isInternalOperationContext(previous)) return previous as CollaborationContext;
+        if (previous === undefined || previous === null) throw new Error('Authentication required');
+        const admittedAt = previous.admittedAt;
+        if (previous.connectionId !== undefined) options.treeRooms?.releaseConnection(previous.connectionId);
+        return authorizeCollaborationConnection(
+          documentName,
+          token,
+          connectionConfig,
+          getDocumentLocation,
+          loadPinnedTemplate,
+          {
+            connectionId: socketId,
+            treeRooms: options.treeRooms,
+            // Token refresh may shorten the verified exp, but the same socket
+            // never receives another fifteen-minute admission window.
+            ...(admittedAt === undefined ? {} : {now: () => admittedAt}),
+          },
+        );
+      },
+      (_payload, authorization) => authorization,
+    ),
+    beforeHandleMessage: brandTreeHook(
+      'hocuspocus:before-handle-message',
+      'write',
+      async (payload: beforeHandleMessagePayload) => {
+        if (isInternalOperationContext(payload.context)) {
+          // Readiness/legacy probes have no wire body; a real internal message
+          // is still measured by the same bounded decoder below.
+          return {
+            received: payload.update === undefined
+              ? null
+              : extractYjsUpdateFromMessage(payload.update),
+          };
         }
-        releaseRooms.set(payload.update, release);
-      } catch (error) {
-        release();
-        throw error;
-      }
-    },
+        const received = extractYjsUpdateFromMessage(payload.update);
+        if (received === null) return {received: null};
+        await revalidateCollaborationContext(
+          payload.documentName,
+          payload.context,
+          received.kind === 'state-vector' ? 'read' : 'write',
+          options.treeRooms,
+        );
+        return {received};
+      },
+      async (
+        payload: beforeHandleMessagePayload,
+        {received}: {received: ReturnType<typeof extractYjsUpdateFromMessage>},
+      ) => {
+        if (received === null) return;
+        if (received.kind === 'state-vector') return;
+        const access = payload.context !== null && typeof payload.context === 'object'
+          ? (payload.context as {access?: AccessClaims}).access : undefined;
+        if (access !== undefined) {
+          const allowed = await (options.rateLimiter ?? sharedRateLimiter()).take({
+            bucket: 'write', principal: access.actor.id, documentId: payload.documentName, limit: 60,
+          });
+          if (!allowed) throw new Error('Write rate limit exceeded');
+        }
+        const release = await acquireRoom(payload.documentName);
+        try {
+          const committedState = Y.encodeStateAsUpdate(payload.document);
+          await stageAndMeasureIsolatedUpdate({committedState, update: received.update});
+          // A notification can arrive while staged work awaited. The in-memory
+          // generation check runs again immediately before Hocuspocus can apply,
+          // project, fan out, revise, or schedule a store on the shared document.
+          if (!isInternalOperationContext(payload.context)) {
+            const details = payload.context as Partial<CollaborationContext>;
+            if (details.connectionId === undefined) throw new Error('Collaboration connection admission required');
+            options.treeRooms?.assertUpdateAllowed(details.connectionId);
+          }
+          releaseRooms.set(payload.update, release);
+        } catch (error) {
+          release();
+          throw error;
+        }
+      },
+    ),
     afterHandleMessage: async (payload) => {
       const release = releaseRooms.get(payload.update);
       if (release !== undefined) {

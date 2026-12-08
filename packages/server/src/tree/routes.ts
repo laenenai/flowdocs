@@ -80,6 +80,24 @@ function readString(value: unknown, field: string): string {
   return value;
 }
 
+/**
+ * The OpenAPI schemas declare additionalProperties: false. Reject any field the
+ * contract does not name so an undocumented authority-bearing property can
+ * never ride along with an otherwise valid body.
+ */
+function bodyFields(body: unknown, allowed: readonly string[]): Record<string, unknown> {
+  if (body === undefined || body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw new HttpError(422, 'A JSON object body is required', 'InvalidRequest');
+  }
+  const value = body as Record<string, unknown>;
+  for (const field of Object.keys(value)) {
+    if (!allowed.includes(field)) {
+      throw new HttpError(422, `Unknown or forbidden request field: ${field}`, 'InvalidRequest');
+    }
+  }
+  return value;
+}
+
 async function migrationReviewClaims(
   documentId: string,
   claims: AccessClaims,
@@ -115,7 +133,7 @@ function readTarget(value: unknown): {id: string; version: string} {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new HttpError(422, 'target must contain exact id and version', 'TreeTemplateReferenceInvalid');
   }
-  const target = value as Record<string, unknown>;
+  const target = bodyFields(value, ['id', 'version']);
   return {id: readString(target.id, 'target.id'), version: readString(target.version, 'target.version')};
 }
 
@@ -240,7 +258,7 @@ export function mountTreeRoutes(
       const documentId = requireUuid(pathParam(req, 'id'));
       const access = await requireDocumentAccess(req, documentId, 'owner');
       const claims = await migrationReviewClaims(documentId, access);
-      const body = (req.body ?? {}) as Record<string, unknown>;
+      const body = bodyFields(req.body, ['target']);
       res.json(await previewMigrationGrantChange({
         documentId,
         target: readTarget(body.target),
@@ -259,7 +277,7 @@ export function mountTreeRoutes(
       if (baseVersion === null) {
         throw new HttpError(428, 'If-Match: "tree-<version>" is required', 'TreeVersionRequired');
       }
-      const body = (req.body ?? {}) as Record<string, unknown>;
+      const body = bodyFields(req.body, ['target', 'diffHash', 'approve']);
       if (body.approve !== true) {
         throw new HttpError(422, 'Affirmative migration grant approval is required', 'TreeMigrationApprovalRequired');
       }
@@ -282,7 +300,7 @@ export function mountTreeRoutes(
       const documentId = requireUuid(pathParam(req, 'id'));
       const access = await requireDocumentAccess(req, documentId, 'owner');
       const claims = await upgradeClaims(documentId, access);
-      const body = (req.body ?? {}) as Record<string, unknown>;
+      const body = bodyFields(req.body, ['templateVersion']);
       res.json(await previewTreeTemplate({
         documentId,
         templateVersion: readString(body.templateVersion, 'templateVersion'),
@@ -302,7 +320,7 @@ export function mountTreeRoutes(
       if (baseVersion === null) {
         throw new HttpError(428, 'If-Match: "tree-<version>" is required', 'TreeVersionRequired');
       }
-      const body = (req.body ?? {}) as Record<string, unknown>;
+      const body = bodyFields(req.body, ['templateVersion', 'planHash']);
       res.json(await applyTreeTemplate({
         documentId, baseVersion, actor: access.actor, claims, bus: deps.bus,
         templateVersion: readString(body.templateVersion, 'templateVersion'),

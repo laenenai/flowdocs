@@ -211,6 +211,8 @@ npm run test:ingress       # ingress rate-limit harness
 npm run restore:s3         # S3 restore drill
 npm run pack:react         # dry-run the React package tarball
 node scripts/tree-security-release-checks.mjs # manifests, audit, and license gate
+RELEASE_BASE_REF=origin/main node scripts/tree-security-release-checks.mjs # explicit release base
+node --test scripts/tree-security-release-checks.test.mjs # offline gate self-checks
 ```
 
 `test:multi`, `test:chaos`, and `test:load` manage their own Compose stacks.
@@ -224,9 +226,14 @@ The multi-instance proof stack sets `API_BIND_HOST=0.0.0.0`,
 `ALLOW_UNSAFE_PUBLIC_DEV_AUTH=true`. Without those, dev auth makes each server
 listen only on loopback *inside* its container, so Docker's published-port
 proxy accepts a host connection and resets it even though `/api/ready` works
-in-container. The harnesses publish their ports on `127.0.0.1` only; the
-containment override never applies to production, which uses `AUTH_MODE=jwt`
-and binds `0.0.0.0` by default.
+in-container. The two tree proofs
+(`scripts/tree-collaboration-security-e2e.mjs` and
+`scripts/tree-multi-instance-e2e.mjs`) publish their ports on `127.0.0.1` only,
+and the base `docker-compose.multi.yml` also binds its host port mappings to
+loopback. A remote/multi-host run must supply its own explicit port override
+instead of loosening the checked-in stack. The containment override never
+applies to production, which uses `AUTH_MODE=jwt` and binds `0.0.0.0` by
+default.
 
 `npm run e2e` is self-contained. It starts an isolated Docker Compose project
 (`lexical-e2e`) with Postgres on `5435`, OpenBao on `8201`, and SeaweedFS S3 on
@@ -626,6 +633,8 @@ Migration 0017 adds a hash-chained insert-only security ledger. Grants, migratio
 
 Production requires a stable canonical base64url 32-byte `TREE_PRIVACY_HMAC_KEY`. Dev auth is loopback-only by bind and socket peer checks; production never exposes the dev-token route or fallback. Dev minting is limited to 16 KiB and 10 tokens/minute/peer. Shared write/comment/search/Replace-All limits use expiring Redis HMAC keys per principal/document.
 
+`GET /api/documents/:id/search` enforces the declared budgets: a normalized 512-byte query, a 2 MiB scan, a 1 MiB projected JSON result, and a cooperative two-second deadline that yields between scan chunks. Over-budget query/scan and a lone oversized match return closed `SearchQueryTooLarge`/`SearchScanTooLarge`/`SearchResultTooLarge` errors (413); a deadline overrun returns `SearchTimeout` (503). The response keeps its `{matches}` shape and 100-match cap; a result that would exceed 1 MiB is truncated at the last whole match rather than returning a misleading partial block.
+
 ## API
 
 The full contract is in [`docs/API.md`](docs/API.md); the OpenAPI document is
@@ -883,9 +892,11 @@ Release/distribution follow-ups that are tracked but not yet closed:
       rejection. The exact-size query stayed within two seconds, but neither
       hard cap held. See the template blueprint security evidence linked above.
 - [ ] Obtain legal confirmation for the two installed optional `@img/sharp`
-      packages covered by the scoped, non-blocking `LGPL-3.0-or-later`
-      exceptions in `scripts/security-license-allowlist.json`; the exceptions
-      remain visible in every release-check run.
+      packages covered by the scoped `LGPL-3.0-or-later` exception in
+      `scripts/security-license-allowlist.json`. The gate now blocks
+      `legal-pending`; the current entry is an explicit `accepted-risk` decision
+      by the product owner on 2026-12-09, remains visible in every
+      release-check run, and requires this legal follow-up.
 - [ ] Keep `lockTimeout: 0`; there is no current need for Redis distributed
       locking, and enabling it should go through an architecture review.
 - [ ] Re-run the 2-hour soak on Linux staging. The local Docker Desktop run

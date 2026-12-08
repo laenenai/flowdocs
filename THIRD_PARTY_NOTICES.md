@@ -45,6 +45,11 @@ The optional native image packages `@img/sharp-libvips-*` are licensed under
 `LGPL-3.0-or-later`; `@img/sharp-wasm32` combines
 `Apache-2.0 AND LGPL-3.0-or-later AND MIT`. They are used as dynamically
 loaded native libraries by `sharp`. The LGPL license text and corresponding
-source are available from the libvips and sharp distributions. Legal review of
-this exception is pending; it is non-blocking for the dependency gate and must
-be recorded in the release evidence.
+source are available from the libvips and sharp distributions.
+
+The release owner recorded an explicit accepted-risk decision for these
+packages on 2026-12-09 (`approvedBy: "product owner"`,
+`approvedAt: "2026-12-09"` in `scripts/security-license-allowlist.json`).
+Legal follow-up remains open. An unresolved `legal-pending` exception is
+blocking for the dependency gate; this accepted-risk entry is reported in
+every release-check run and does not claim legal clearance.

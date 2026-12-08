@@ -91,6 +91,7 @@ import type {TreeEventHub} from './tree/event-hub.js';
 import {mountTreeRoutes} from './tree/routes.js';
 import {mountPrivacyRoutes} from './tree/privacy-routes.js';
 import {sharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limit.js';
+import {boundedDocumentSearch, boundedSearchQuery} from './search.js';
 import {operationalLog} from './observability.js';
 import {assertSafeMetricLabels} from './metrics.js';
 import {isTreeContainer, isTreeContentDocument, loadFilteredTree} from './tree/tree-db.js';
@@ -1554,10 +1555,15 @@ export function createApi(
     asyncRoute(async (req,res) => {
       const id = requireUuid(pathParam(req,'id'));
       await requireDocumentAccess(req, id, 'read');
-      const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-      if (query === '' || query.length > 200) throw new HttpError(400,'Search query must contain 1-200 characters','SearchQueryInvalid');
-      const needle = query.toLocaleLowerCase();
-      const matches = (await listBlocks(hocuspocus,id)).filter((block) => block.text.toLocaleLowerCase().includes(needle)).slice(0,100);
+      // Declared budgets: 512 normalized query bytes, 2 MiB scanned, 1 MiB
+      // projected result, and a two-second cooperative deadline. The response
+      // keeps its `{matches}` shape and the 100-match cap; an oversized result
+      // is truncated at a whole-match boundary (a lone oversized match is a
+      // closed error) rather than returning a misleading empty list.
+      const query = boundedSearchQuery(req.query.q);
+      const blocks = await listBlocks(hocuspocus,id);
+      const matches = await abortableRequest(req,res,(signal) =>
+        boundedDocumentSearch(blocks, query, {signal}));
       res.json({matches});
     }),
   );
