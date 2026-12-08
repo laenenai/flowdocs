@@ -7,6 +7,7 @@
  */
 
 import type {DocumentRole} from '../auth-types.js';
+import type {TreeContentBond} from '../templates/tree-compile.js';
 
 export const TREE_CAPABILITIES = [
   'read',
@@ -44,7 +45,11 @@ export type TreeNodeRow = {
   position: number;
   kind: 'section';
   label: string;
-  contentDocumentId: string;
+  contentDocumentId: string | null;
+  /** NULL/undefined only for a pre-cutover legacy row. */
+  content?: TreeContentBond | null;
+  placementKey?: string | null;
+  sectionTypeKey?: string | null;
   acl: NodeAcl;
 };
 
@@ -54,7 +59,7 @@ export type VisibleTreeNode = {
   position: number;
   kind: 'section';
   label: string;
-  contentDocumentId: string;
+  contentDocumentId: string | null;
 };
 
 export type TreeSnapshot = {
@@ -72,6 +77,7 @@ export type TreeEventType =
   | 'tree.node.visibility'
   | 'tree.node.acl'
   | 'tree.restored'
+  | 'tree.instantiated'
   | 'tree.changed';
 
 export type TreeEvent = {

@@ -1,3 +1,10 @@
+export const TREE_CONTENT_KEY_PREFIX = '.flowdoc-tree/';
+
+/** Reserved section documents never participate in ordinary bucket listings. */
+export function isOrdinaryListableKey(key: string): boolean {
+  return !key.startsWith(TREE_CONTENT_KEY_PREFIX);
+}
+
 export type ListableDocument = {
   id: string;
   bucket: string;
@@ -82,7 +89,7 @@ export async function collectKeyListing(
     if (row === undefined) {
       break;
     }
-    if (!options.include(row)) {
+    if (!(isOrdinaryListableKey(row.key) && options.include(row))) {
       shift();
       continue;
     }
@@ -121,7 +128,7 @@ export async function collectKeyListing(
     if (next === undefined) {
       break;
     }
-    if (!options.include(next)) {
+    if (!(isOrdinaryListableKey(next.key) && options.include(next))) {
       shift();
       continue;
     }
@@ -175,7 +182,7 @@ export async function collectUpdatedListing(
     if (row === undefined) {
       break;
     }
-    if (!options.include(row)) {
+    if (!(isOrdinaryListableKey(row.key) && options.include(row))) {
       shift();
       continue;
     }
@@ -188,7 +195,7 @@ export async function collectUpdatedListing(
     if (next === undefined) {
       break;
     }
-    if (!options.include(next)) {
+    if (!(isOrdinaryListableKey(next.key) && options.include(next))) {
       shift();
       continue;
     }

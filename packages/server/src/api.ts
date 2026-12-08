@@ -78,6 +78,7 @@ import {env} from './env.js';
 import {mountFlowdocRoutes} from './flowdoc-routes.js';
 import {assertDocumentDeleteAllowed} from './tree/delete-policy.js';
 import {MemoryTreeEventBus, type TreeEventBus} from './tree/event-bus.js';
+import {instantiateTree} from './tree/instantiate.js';
 import {mountTreeEventStream} from './tree/event-stream.js';
 import type {TreeEventHub} from './tree/event-hub.js';
 import {mountTreeRoutes} from './tree/routes.js';
@@ -109,7 +110,8 @@ import {
   requireThreadAccess,
   threadAllows,
 } from './templates/access.js';
-import {getTemplate, latestPublishedVersion} from './templates/db.js';
+import {getTemplate} from './templates/db.js';
+import {verifyDefaultTreeTemplate} from './templates/default-tree.js';
 import {buildTemplateState} from './templates/instantiate.js';
 import {mountTemplateRoutes} from './templates/routes.js';
 import {assertDocumentTemplateManifest, type TemplateRecord} from './templates/types.js';
@@ -540,6 +542,18 @@ function readOptionalTemplateVersion(value: unknown): string | undefined {
   return version;
 }
 
+function invalidTemplateReference(message: string): never {
+  throw new HttpError(422, message, 'TreeTemplateReferenceInvalid');
+}
+
+function readPlacementSelection(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string' || entry === '')) {
+    invalidTemplateReference('Placement selections must be arrays of non-empty placement keys');
+  }
+  return value as string[];
+}
+
 function readOptionalLocale(value: unknown): string | undefined {
   if (value === undefined || value === null || value === '') {
     return undefined;
@@ -602,6 +616,7 @@ export function createApi(
   options: ApiOptions = {},
 ): express.Express {
   const app = express();
+  const treeBus = options.treeBus ?? new MemoryTreeEventBus();
   app.use(
     cors({
       origin: env.CORS_ORIGIN,
@@ -670,16 +685,10 @@ export function createApi(
 
   async function resolveTemplateForCreate(
     templateId: string,
-    templateVersion: string | undefined,
+    templateVersion: string,
     bucket: string,
   ): Promise<TemplateRecord> {
-    const version =
-      templateVersion ??
-      (await latestPublishedVersion(templateId, {bucket}));
-    if (version === null) {
-      throw new HttpError(404, 'Template not found', 'TemplateNotFound');
-    }
-    const template = await getTemplate(templateId, version, {bucket});
+    const template = await getTemplate(templateId, templateVersion, {bucket});
     if (template === null) {
       throw new HttpError(404, 'Template not found', 'TemplateNotFound');
     }
@@ -698,21 +707,49 @@ export function createApi(
     const templateVersion = readOptionalTemplateVersion(
       req.body?.templateVersion,
     );
+    const kind = req.body?.kind as unknown;
+    if (kind !== undefined && kind !== 'tree') {
+      invalidTemplateReference('kind must be tree when supplied');
+    }
+    if (templateId !== undefined && templateVersion === undefined) {
+      throw new HttpError(
+        422,
+        'templateVersion is required whenever templateId is supplied',
+        'TreeTemplateVersionRequired',
+      );
+    }
+    if (templateId === undefined && templateVersion !== undefined) {
+      invalidTemplateReference('templateVersion requires templateId');
+    }
+    if (
+      templateVersion !== undefined &&
+      !/^\d+\.\d+\.\d+$/.test(templateVersion)
+    ) {
+      invalidTemplateReference('templateVersion must be exact SemVer');
+    }
+    const includePlacements = readPlacementSelection(req.body?.includePlacements);
+    const excludePlacements = readPlacementSelection(req.body?.excludePlacements);
+    let template = templateId === undefined
+      ? null
+      : await resolveTemplateForCreate(templateId, templateVersion!, bucket);
+    const explicitTree = template?.manifest.schema === 3;
+    const treeRequested = kind === 'tree' || explicitTree;
+    if (kind === 'tree' && template !== null && !explicitTree) {
+      invalidTemplateReference('A document template cannot create a tree');
+    }
+    if (!treeRequested && (includePlacements !== undefined || excludePlacements !== undefined)) {
+      invalidTemplateReference('Placement selections are valid only for tree creation');
+    }
+    if (treeRequested && template === null) {
+      template = await verifyDefaultTreeTemplate({ref: env.defaultTreeTemplate});
+    }
+    const author = scope.service && (templateId !== undefined || treeRequested)
+      ? readServiceAuthor(req.body?.author)
+      : {id: scope.actor.id, name: scope.actor.name};
     const locale = readOptionalLocale(req.body?.locale);
-    const author =
-      scope.service && templateId !== undefined
-        ? readServiceAuthor(req.body?.author)
-        : {id: scope.actor.id, name: scope.actor.name};
-    const template =
-      templateId === undefined
-        ? null
-        : await resolveTemplateForCreate(templateId, templateVersion, bucket);
-    const templateManifest =
-      template === null
-        ? null
-        : assertDocumentTemplateManifest(
-            parseTemplateManifest(template.manifest),
-          );
+    const templateManifest = treeRequested || template === null
+      ? null
+      : assertDocumentTemplateManifest(parseTemplateManifest(template.manifest));
 
     const explicitKey =
       req.body?.key === undefined ? undefined : validateKey(req.body.key);
@@ -742,6 +779,21 @@ export function createApi(
       try {
         let state: Uint8Array;
         let document: DocumentSummary;
+        if (treeRequested && template !== null) {
+          return await instantiateTree({
+            id,
+            bucket,
+            key,
+            title,
+            owner: author,
+            actor: scope.actor,
+            template,
+            locale,
+            includePlacements,
+            excludePlacements,
+            bus: treeBus,
+          });
+        }
         if (template !== null && templateManifest !== null) {
           const built = buildTemplateState(templateManifest, locale);
           state = built.state;
@@ -1623,9 +1675,7 @@ export function createApi(
     expensiveRateLimit: expensiveEndpointLimiter,
   });
   mountTemplateRoutes(app, hocuspocus);
-  mountTreeRoutes(app, {
-    bus: options.treeBus ?? new MemoryTreeEventBus(),
-  });
+  mountTreeRoutes(app, {bus: treeBus});
   if (options.treeHub !== undefined) {
     mountTreeEventStream(app, {hub: options.treeHub});
   }

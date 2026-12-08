@@ -18,7 +18,12 @@ import {loadTreeRows} from './tree-db.js';
 import type {TreeEvent} from './types.js';
 
 /** How a snapshot row came to exist. */
-export type TreeSnapshotSource = 'mutation' | 'backfill' | 'restore';
+export type TreeSnapshotSource =
+  | 'mutation'
+  | 'backfill'
+  | 'restore'
+  | 'instantiate'
+  | 'migration';
 
 /** Builds the snapshot of the current rows without writing anything. */
 export async function buildCurrentTreeSnapshot(

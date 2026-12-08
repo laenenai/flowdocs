@@ -1,6 +1,8 @@
 import type {Pool, PoolClient} from 'pg';
 
 import {pool} from '../db-pool.js';
+import type {TreeContentBond} from '../templates/tree-compile.js';
+import type {TreeTemplatePin} from '../templates/default-tree.js';
 import {
   TREE_CAPABILITIES,
   type NodeAcl,
@@ -25,7 +27,10 @@ type NodeRow = {
   position: number;
   kind: string;
   label: string;
-  content_document_id: string;
+  content_document_id: string | null;
+  content?: unknown;
+  placement_key?: string | null;
+  section_type_key?: string | null;
   acl: unknown;
 };
 
@@ -48,9 +53,56 @@ function parseNodeAcl(value: unknown): NodeAcl {
   return acl;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseContentBond(value: unknown): TreeContentBond | null {
+  if (value === null || value === undefined) return null;
+  if (!isRecord(value)) throw new Error('Unsupported document node content bond');
+  if (value.kind === 'document') {
+    let template: TreeTemplatePin | null = null;
+    if (value.template !== null) {
+      if (
+        !isRecord(value.template) ||
+        typeof value.template.id !== 'string' || value.template.id === '' ||
+        typeof value.template.version !== 'string' || value.template.version === '' ||
+        typeof value.template.manifestHash !== 'string' || value.template.manifestHash === ''
+      ) {
+        throw new Error('Invalid nested document-template provenance');
+      }
+      template = {
+        id: value.template.id,
+        version: value.template.version,
+        manifestHash: value.template.manifestHash,
+      };
+    }
+    return {kind: 'document', template};
+  }
+  if (
+    value.kind === 'host' &&
+    typeof value.hostType === 'string' &&
+    isRecord(value.hostConfig)
+  ) {
+    const expectations = value.hostRoleExpectations;
+    if (expectations !== undefined && !isRecord(expectations)) {
+      throw new Error('Invalid host role expectations');
+    }
+    return structuredClone(value) as unknown as TreeContentBond;
+  }
+  throw new Error('Unsupported document node content bond');
+}
+
 function toTreeNodeRow(row: NodeRow): TreeNodeRow {
   if (row.kind !== 'section') {
     throw new Error(`Unsupported document node kind: ${row.kind}`);
+  }
+  const content = parseContentBond(row.content);
+  if (
+    (content?.kind === 'document' && row.content_document_id === null) ||
+    (content?.kind === 'host' && row.content_document_id !== null)
+  ) {
+    throw new Error('Document node content pointer does not match its content bond');
   }
   return {
     id: row.id,
@@ -60,6 +112,9 @@ function toTreeNodeRow(row: NodeRow): TreeNodeRow {
     kind: 'section',
     label: row.label,
     contentDocumentId: row.content_document_id,
+    content,
+    placementKey: row.placement_key ?? null,
+    sectionTypeKey: row.section_type_key ?? null,
     acl: parseNodeAcl(row.acl),
   };
 }
@@ -70,7 +125,7 @@ export async function loadTreeRows(
 ): Promise<TreeNodeRow[]> {
   const result = await db.query<NodeRow>(
     `SELECT id, document_id, parent_id, position, kind, label,
-            content_document_id, acl
+            content_document_id, content, placement_key, section_type_key, acl
        FROM document_nodes
       WHERE document_id = $1
       ORDER BY parent_id NULLS FIRST, position ASC, id ASC`,

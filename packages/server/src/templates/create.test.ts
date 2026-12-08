@@ -179,6 +179,7 @@ function makeClient(
 function callCreate(
   blocksAndState = buildTemplateState(MANIFEST),
   record: TemplateRecord = template(),
+  client?: Parameters<typeof createDocumentFromTemplate>[0]['client'],
 ) {
   return createDocumentFromTemplate({
     id: DOCUMENT_ID,
@@ -191,6 +192,7 @@ function callCreate(
     state: blocksAndState.state,
     createdBy: 'user_123',
     createdByName: 'Ada Lovelace',
+    client,
   });
 }
 
@@ -298,6 +300,18 @@ describe('createDocumentFromTemplate', () => {
       statements.some((statement) => statement.sql === 'ROLLBACK'),
     ).toBe(false);
     expect(client.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('joins a caller-owned transaction without committing or releasing the client', async () => {
+    const {client, statements} = makeClient();
+
+    await callCreate(buildTemplateState(MANIFEST), template(), client as never);
+
+    expect(mocks.connect).not.toHaveBeenCalled();
+    expect(statements.some(({sql}) => sql === 'BEGIN')).toBe(false);
+    expect(statements.some(({sql}) => sql === 'COMMIT')).toBe(false);
+    expect(statements.some(({sql}) => sql.includes('INSERT INTO documents'))).toBe(true);
+    expect(client.release).not.toHaveBeenCalled();
   });
 
   it('persists sections and block lock columns for a schema-2 template', async () => {

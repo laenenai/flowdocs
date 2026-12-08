@@ -1,9 +1,10 @@
 import type {onChangePayload} from '@hocuspocus/server';
+import type {PoolClient} from 'pg';
 import * as Y from 'yjs';
 
 import {getDevUser, type Actor} from './auth.js';
 import type {StoreRevisionInput, StoredRevision} from './document-persistence.js';
-import {insertVersion} from './history-db.js';
+import {insertVersion, insertVersionAt} from './history-db.js';
 import {getInstanceState} from './instance.js';
 import {metrics} from './metrics.js';
 import {blocksFromYState} from './markdown.js';
@@ -150,13 +151,15 @@ export class HistoryRecorder {
     documentId: string,
     state: Uint8Array,
     actor: Actor,
+    client?: PoolClient,
   ): Promise<void> {
-    await insertVersion(
-      documentId,
-      actor,
-      [actor],
-      'Document created',
-      state,
+    if (client === undefined) {
+      await insertVersion(documentId, actor, [actor], 'Document created', state);
+      return;
+    }
+    await insertVersionAt(
+      documentId, actor, [actor], 'Document created', state,
+      new Date(), undefined, client,
     );
   }
 
@@ -165,8 +168,15 @@ export class HistoryRecorder {
     state: Uint8Array,
     actor: Actor,
     summary: string,
+    client?: PoolClient,
   ): Promise<void> {
-    await insertVersion(documentId, actor, [actor], summary, state);
+    if (client === undefined) {
+      await insertVersion(documentId, actor, [actor], summary, state);
+      return;
+    }
+    await insertVersionAt(
+      documentId, actor, [actor], summary, state, new Date(), undefined, client,
+    );
   }
 
   record(payload: onChangePayload): void {

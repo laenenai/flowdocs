@@ -9,6 +9,7 @@ import {
 } from './crypto.js';
 import {pool} from './db-pool.js';
 import type {Actor} from './auth-types.js';
+import {TREE_CONTENT_KEY_PREFIX} from './bucket-listing.js';
 import {storeDocumentRevision} from './document-persistence.js';
 import {readStoredState} from './document-store.js';
 import {publishDocumentLifecycleEvent} from './document-events.js';
@@ -44,6 +45,10 @@ export {pool};
  */
 function stagingKeyFilter(column: string): string {
   return `left(${column}, ${FLOWDOC_STAGING_KEY_PREFIX.length}) <> '${FLOWDOC_STAGING_KEY_PREFIX}'`;
+}
+
+function treeContentKeyFilter(column: string): string {
+  return `left(${column}, ${TREE_CONTENT_KEY_PREFIX.length}) <> '${TREE_CONTENT_KEY_PREFIX}'`;
 }
 
 export function toSummary(
@@ -82,7 +87,7 @@ export async function listDocuments(): Promise<DocumentSummary[]> {
   const result = await pool.query<DocumentRow>(
     `SELECT id, bucket, key, title, created_at, updated_at
        FROM documents
-      WHERE ${stagingKeyFilter('key')}
+      WHERE ${stagingKeyFilter('key')} AND ${treeContentKeyFilter('key')}
       ORDER BY updated_at DESC`,
   );
   return result.rows.map(toSummary);
@@ -126,6 +131,11 @@ export async function createDocumentRecord(
   key: string,
   title: string,
   state: Uint8Array,
+  options: {
+    client?: PoolClient;
+    createdBy?: string;
+    createdByName?: string;
+  } = {},
 ): Promise<DocumentSummary> {
   // A recreated document must never reuse a DEK cached for the previous
   // document with the same id. Clear defensively before and after creation.
@@ -139,24 +149,28 @@ export async function createDocumentRecord(
     encryptionContext(id, 'state'),
   );
 
-  const client = await pool.connect();
+  const ownsClient = options.client === undefined;
+  const client = options.client ?? (await pool.connect());
   try {
-    await client.query('BEGIN');
+    if (ownsClient) await client.query('BEGIN');
+    const params: unknown[] = [
+      id, bucket, key, title, blob.ciphertext, ENCRYPTION_SCHEME,
+      blob.nonce, blob.tag,
+    ];
+    const owned = options.createdBy !== undefined;
+    if (owned) params.push(options.createdBy!, options.createdByName ?? null);
     const result = await client.query<DocumentRow>(
-      `INSERT INTO documents
-         (id, bucket, key, title, state, encryption, state_nonce, state_tag)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       RETURNING id, bucket, key, title, created_at, updated_at`,
-      [
-        id,
-        bucket,
-        key,
-        title,
-        blob.ciphertext,
-        ENCRYPTION_SCHEME,
-        blob.nonce,
-        blob.tag,
-      ],
+      owned
+        ? `INSERT INTO documents
+             (id, bucket, key, title, state, encryption, state_nonce, state_tag,
+              created_by, created_by_name)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           RETURNING id, bucket, key, title, created_at, updated_at`
+        : `INSERT INTO documents
+             (id, bucket, key, title, state, encryption, state_nonce, state_tag)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           RETURNING id, bucket, key, title, created_at, updated_at`,
+      params,
     );
     await client.query(
       `INSERT INTO document_keys
@@ -164,18 +178,18 @@ export async function createDocumentRecord(
        VALUES ($1, $2, $3, $4)`,
       [id, wrapped.wrapped, wrapped.keyVersion, wrapped.provider],
     );
-    await client.query('COMMIT');
+    if (ownsClient) await client.query('COMMIT');
     clearDocumentKeyCache(id);
     return toSummary(result.rows[0]);
   } catch (error) {
-    await client.query('ROLLBACK');
+    if (ownsClient) await client.query('ROLLBACK');
     clearDocumentKeyCache(id);
     if (isBucketKeyConflict(error)) {
       throw new KeyAlreadyExistsError();
     }
     throw error;
   } finally {
-    client.release();
+    if (ownsClient) client.release();
   }
 }
 
@@ -190,6 +204,8 @@ export type CreateDocumentFromTemplateInput = {
   blocks: TemplateBlockInstance[];
   createdBy: string;
   createdByName: string;
+  /** Joins the caller's transaction; the caller commits, rolls back, and releases it. */
+  client?: PoolClient;
 };
 
 /**
@@ -246,6 +262,7 @@ export async function createDocumentFromTemplate({
   blocks,
   createdBy,
   createdByName,
+  client: suppliedClient,
 }: CreateDocumentFromTemplateInput): Promise<DocumentSummary> {
   // Validate the pinned versions before touching the key cache or database.
   const stamp = templateVersionStamp(template);
@@ -257,9 +274,10 @@ export async function createDocumentFromTemplate({
     encryptionContext(id, 'state'),
   );
 
-  const client = await pool.connect();
+  const ownsClient = suppliedClient === undefined;
+  const client = suppliedClient ?? (await pool.connect());
   try {
-    await client.query('BEGIN');
+    if (ownsClient) await client.query('BEGIN');
     const result = await client.query<DocumentRow>(
       `INSERT INTO documents
          (id, bucket, key, title, state, encryption, state_nonce, state_tag,
@@ -339,18 +357,18 @@ export async function createDocumentFromTemplate({
         ],
       );
     }
-    await client.query('COMMIT');
+    if (ownsClient) await client.query('COMMIT');
     clearDocumentKeyCache(id);
     return toSummary(result.rows[0]!);
   } catch (error) {
-    await client.query('ROLLBACK');
+    if (ownsClient) await client.query('ROLLBACK');
     clearDocumentKeyCache(id);
     if (isBucketKeyConflict(error)) {
       throw new KeyAlreadyExistsError();
     }
     throw error;
   } finally {
-    client.release();
+    if (ownsClient) client.release();
   }
 }
 

@@ -506,6 +506,88 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
     });
   });
 
+  it('restores null-content host nodes without missing-content errors or fabricated documents', async () => {
+    await withMovedTree(async (fixture) => {
+      const hostId = randomUUID();
+      const hostBond = {
+        kind: 'host' as const,
+        hostType: 'tasks',
+        hostConfig: {view: 'board'},
+      };
+      await pool.query(
+        `INSERT INTO document_nodes
+          (id, document_id, parent_id, position, kind, label, content_document_id,
+           content, placement_key, section_type_key, acl)
+         VALUES ($1, $2, $3, 1, 'section', 'Work', NULL, $4::jsonb, 'work', 'work', '{}')`,
+        [hostId, fixture.documentId, fixture.aId, JSON.stringify(hostBond)],
+      );
+      const recorded = await pool.query<{snapshot: TreeSnapshotState}>(
+        `SELECT snapshot FROM document_tree_snapshots
+          WHERE document_id = $1 AND tree_version = 1`,
+        [fixture.documentId],
+      );
+      const target = recorded.rows[0]!.snapshot;
+      target.nodes.push({
+        id: hostId,
+        parentId: fixture.rootId,
+        position: 2,
+        kind: 'section',
+        label: 'Work',
+        contentDocumentId: null,
+        content: hostBond,
+        placementKey: 'work',
+        sectionTypeKey: 'work',
+        acl: {},
+      });
+      await pool.query(
+        `UPDATE document_tree_snapshots SET snapshot = $3::jsonb
+          WHERE document_id = $1 AND tree_version = $2`,
+        [fixture.documentId, 1, JSON.stringify(target)],
+      );
+
+      await expect(restore(fixture)).resolves.toEqual({
+        treeVersion: 3, restoredFrom: 1, noop: false,
+      });
+
+      const rows = await loadTreeRows(fixture.documentId);
+      const host = rows.find((row) => row.id === hostId);
+      expect(host).toMatchObject({
+        contentDocumentId: null,
+        content: hostBond,
+        placementKey: 'work',
+        sectionTypeKey: 'work',
+      });
+      expect(rows.filter((row) => row.contentDocumentId !== null).map((row) => row.contentDocumentId).sort()).toEqual([
+        fixture.contentA, fixture.contentB, fixture.contentRoot,
+      ].sort());
+      expect(rows.some((row) => row.contentDocumentId === 'null')).toBe(false);
+      const fabricated = await pool.query(
+        `SELECT id FROM documents
+          WHERE id = $1 OR key LIKE $2`,
+        [hostId, `.flowdoc-tree/${fixture.documentId}/%`],
+      );
+      expect(fabricated.rows).toEqual([]);
+
+      // An unrepresentable null-content target fails at restore validation,
+      // not as a raw DB constraint error and never by inventing a document.
+      const invalidTarget = structuredClone(target);
+      const invalidHost = invalidTarget.nodes.find((node) => node.id === hostId)!;
+      delete invalidHost.content;
+      await pool.query(
+        `UPDATE document_tree_snapshots SET snapshot = $3::jsonb
+          WHERE document_id = $1 AND tree_version = $2`,
+        [fixture.documentId, 1, JSON.stringify(invalidTarget)],
+      );
+      await expect(restore(fixture, {baseVersion: 3})).rejects.toMatchObject({
+        status: 409, code: 'TreeSnapshotInvalid',
+      });
+      expect(await loadTreeVersion(fixture.documentId)).toBe(3);
+      expect((await loadTreeRows(fixture.documentId)).find((row) => row.id === hostId)).toMatchObject({
+        contentDocumentId: null, content: hostBond,
+      });
+    });
+  });
+
   it('rejects non-owners before reading or changing the tree', async () => {
     await withMovedTree(async (fixture) => {
       const before = await captureState(fixture.documentId);

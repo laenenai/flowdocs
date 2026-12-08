@@ -159,6 +159,24 @@ describe('collectKeyListing', () => {
     expect(page.isTruncated).toBe(false);
   });
 
+  it('hides reserved tree content without counting it or exposing common prefixes', async () => {
+    const rows = [
+      doc('.flowdoc-tree/tree-private/node-a'),
+      doc('.flowdoc-tree/tree-private/nested/node-b'),
+      doc('public'),
+    ];
+    const page = await collectKeyListing({
+      delimiter: '/',
+      fetchRows: keyFetcher(rows),
+      include: includeAll,
+      maxKeys: 10,
+      prefix: '',
+    });
+    expect(page.documents.map((entry) => entry.key)).toEqual(['public']);
+    expect(page.commonPrefixes).toEqual([]);
+    expect(page.isTruncated).toBe(false);
+  });
+
   it('skips out-of-scope rows without counting them', async () => {
     const rows = [
       doc('private/a'),
@@ -180,6 +198,29 @@ describe('collectKeyListing', () => {
 });
 
 describe('collectUpdatedListing', () => {
+  it('hides reserved tree content from recent-document listings', async () => {
+    const page = await collectUpdatedListing({
+      fetchRows: updatedForTest([
+        doc('.flowdoc-tree/tree-private/node-a', '2026-12-05T03:00:00.000Z'),
+        doc('public/a', '2026-12-05T02:00:00.000Z'),
+      ]),
+      include: includeAll,
+      maxKeys: 10,
+      prefix: '',
+    });
+    expect(page.documents.map((entry) => entry.key)).toEqual(['public/a']);
+    expect(page.lastUpdated).toEqual({id: 'id-public/a', updatedAt: '2026-12-05T02:00:00.000Z'});
+  });
+
+  function updatedForTest(rows: ListableDocument[]) {
+    return async (after: {updatedAt: string; id: string} | undefined, limit: number) => {
+      const start = after === undefined ? 0 : rows.findIndex(
+        (row) => row.updatedAt < after.updatedAt ||
+          (row.updatedAt === after.updatedAt && row.id < after.id),
+      );
+      return start === -1 ? [] : rows.slice(start, start + limit);
+    };
+  }
   const updatedFetcher = (rows: ListableDocument[]) =>
     async (
       after: {updatedAt: string; id: string} | undefined,

@@ -7,6 +7,7 @@
  * replayed exactly is treated as corrupt rather than silently repaired.
  */
 
+import type {TreeContentBond} from '../templates/tree-compile.js';
 import {HttpError} from '../types.js';
 import type {NodeAcl, TreeNodeRow} from './types.js';
 
@@ -16,7 +17,10 @@ export type SnapshotNode = {
   position: number;
   kind: 'section';
   label: string;
-  contentDocumentId: string;
+  contentDocumentId: string | null;
+  content?: TreeContentBond | null;
+  placementKey?: string | null;
+  sectionTypeKey?: string | null;
   acl: NodeAcl;
 };
 
@@ -60,6 +64,13 @@ export function buildTreeSnapshot(rows: readonly TreeNodeRow[]): TreeSnapshotSta
       kind: row.kind,
       label: row.label,
       contentDocumentId: row.contentDocumentId,
+      ...(row.content === null || row.content === undefined
+        ? {}
+        : {
+            content: row.content,
+            placementKey: row.placementKey ?? null,
+            sectionTypeKey: row.sectionTypeKey ?? null,
+          }),
       acl: row.acl,
     })),
   };
@@ -124,13 +135,21 @@ export function validateTreeSnapshot(snapshot: TreeSnapshotState): void {
     if (typeof node.label !== 'string' || node.label.length === 0) {
       throw invalidSnapshot();
     }
-    if (typeof node.contentDocumentId !== 'string') {
+    if (node.contentDocumentId !== null && typeof node.contentDocumentId !== 'string') {
       throw invalidSnapshot();
     }
-    if (contentDocumentIds.has(node.contentDocumentId)) {
+    if (
+      (node.content !== undefined && node.content !== null &&
+        node.content.kind !== 'document' && node.content.kind !== 'host') ||
+      (node.contentDocumentId === null && node.content?.kind !== 'host') ||
+      (node.content?.kind === 'host' && node.contentDocumentId !== null)
+    ) {
       throw invalidSnapshot();
     }
-    contentDocumentIds.add(node.contentDocumentId);
+    if (node.contentDocumentId !== null) {
+      if (contentDocumentIds.has(node.contentDocumentId)) throw invalidSnapshot();
+      contentDocumentIds.add(node.contentDocumentId);
+    }
 
     if (!isPlainObject(node.acl)) {
       throw invalidSnapshot();

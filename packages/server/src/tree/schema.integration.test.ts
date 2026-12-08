@@ -192,4 +192,199 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history schema', () => {
       await client.end();
     }
   });
+
+  it('adds nullable host content, exact pins, migration states, and unique retained bonds', async () => {
+    const columns = await pool.query<{column_name: string; is_nullable: string}>(
+      `SELECT column_name, is_nullable FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name IN ('document_trees', 'document_nodes')
+          AND column_name IN (
+            'template_id', 'template_version', 'template_manifest_hash',
+            'migration_state', 'content_document_id', 'content',
+            'placement_key', 'section_type_key'
+          )
+        ORDER BY table_name, ordinal_position`,
+    );
+    expect(columns.rows).toEqual(expect.arrayContaining([
+      {column_name: 'template_id', is_nullable: 'YES'},
+      {column_name: 'template_version', is_nullable: 'YES'},
+      {column_name: 'template_manifest_hash', is_nullable: 'YES'},
+      {column_name: 'migration_state', is_nullable: 'YES'},
+      {column_name: 'content_document_id', is_nullable: 'YES'},
+      {column_name: 'content', is_nullable: 'YES'},
+      {column_name: 'placement_key', is_nullable: 'YES'},
+      {column_name: 'section_type_key', is_nullable: 'YES'},
+    ]));
+    const markerColumns = await pool.query<{column_name: string}>(
+      `SELECT column_name FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'document_tree_content'
+        ORDER BY ordinal_position`,
+    );
+    expect(markerColumns.rows.map((row) => row.column_name)).toEqual([
+      'content_document_id', 'tree_document_id', 'created_at',
+    ]);
+
+    const container = randomUUID();
+    const content = randomUUID();
+    const root = randomUUID();
+    const host = randomUUID();
+    const client = await pool.connect();
+    const savepoint = async (name: string, operation: () => Promise<unknown>) => {
+      await client.query(`SAVEPOINT ${name}`);
+      await expect(operation()).rejects.toMatchObject({code: '23514'});
+      await client.query(`ROLLBACK TO SAVEPOINT ${name}`);
+    };
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO documents (id, bucket, key, title) VALUES
+          ($1, 'default', $2, 'Tree'), ($3, 'default', $4, 'Content')`,
+        [container, `blueprint/${container}`, content, `blueprint/${content}`],
+      );
+      await client.query(
+        `INSERT INTO document_trees
+          (document_id, template_id, template_version, template_manifest_hash, migration_state)
+         VALUES ($1, 'acme/tree', '1.0.0', 'sha256:tree', 'complete')`,
+        [container],
+      );
+      await client.query(
+        `INSERT INTO document_nodes
+          (id, document_id, parent_id, position, kind, label, content_document_id,
+           content, placement_key, section_type_key, acl)
+         VALUES ($1, $2, NULL, 0, 'section', 'Root', $3, $4::jsonb, 'root', 'document', '{}')`,
+        [root, container, content, JSON.stringify({kind: 'document', template: null})],
+      );
+      await client.query(
+        `INSERT INTO document_nodes
+          (id, document_id, parent_id, position, kind, label, content_document_id,
+           content, placement_key, section_type_key, acl)
+         VALUES ($1, $2, $3, 0, 'section', 'Host', NULL, $4::jsonb, 'work', 'work', '{}')`,
+        [host, container, root, JSON.stringify({
+          kind: 'host', hostType: 'tasks', hostConfig: {view: 'board'},
+        })],
+      );
+      await client.query(
+        `INSERT INTO document_tree_content (content_document_id, tree_document_id)
+         VALUES ($1, $2)`,
+        [content, container],
+      );
+
+      await savepoint(
+        'document_without_id',
+        () => client.query(
+          `UPDATE document_nodes SET content_document_id = NULL WHERE id = $1`,
+          [root],
+        ),
+      );
+      await savepoint(
+        'host_with_id',
+        () => client.query(
+          `UPDATE document_nodes SET content_document_id = $2 WHERE id = $1`,
+          [host, content],
+        ),
+      );
+      await savepoint(
+        'unknown_content_kind',
+        () => client.query(
+          `UPDATE document_nodes SET content = '{"kind":"future"}'::jsonb WHERE id = $1`,
+          [host],
+        ),
+      );
+      await savepoint(
+        'invalid_migration_state',
+        () => client.query(
+          `UPDATE document_trees SET migration_state = 'migrated' WHERE document_id = $1`,
+          [container],
+        ),
+      );
+      await savepoint(
+        'partial_template_pin',
+        () => client.query(
+          `UPDATE document_trees SET template_manifest_hash = NULL WHERE document_id = $1`,
+          [container],
+        ),
+      );
+      await client.query('SAVEPOINT duplicate_bond');
+      await expect(client.query(
+        `INSERT INTO document_tree_content (content_document_id, tree_document_id)
+         VALUES ($1, $2)`,
+        [content, container],
+      )).rejects.toMatchObject({code: '23505'});
+      await client.query('ROLLBACK TO SAVEPOINT duplicate_bond');
+      await client.query('SAVEPOINT duplicate_root');
+      await expect(client.query(
+        `INSERT INTO document_nodes
+          (id, document_id, parent_id, position, label, content)
+         VALUES ($1, $2, NULL, 0, 'Another root', '{"kind":"host","hostType":"x","hostConfig":{}}')`,
+        [randomUUID(), container],
+      )).rejects.toMatchObject({code: '23505'});
+      await client.query('ROLLBACK TO SAVEPOINT duplicate_root');
+      await client.query('SAVEPOINT duplicate_position');
+      await expect(client.query(
+        `INSERT INTO document_nodes
+          (id, document_id, parent_id, position, label, content)
+         VALUES ($1, $2, $3, 0, 'Another host', '{"kind":"host","hostType":"x","hostConfig":{}}')`,
+        [randomUUID(), container, root],
+      )).rejects.toMatchObject({code: '23505'});
+      await client.query('ROLLBACK TO SAVEPOINT duplicate_position');
+
+      const nullable = await client.query<{migration_state: string | null}>(
+        `SELECT migration_state FROM document_trees WHERE document_id = $1`,
+        [container],
+      );
+      expect(nullable.rows[0]?.migration_state).toBe('complete');
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
+  it('accepts each deliberate snapshot source and keeps pre-cutover NULL legacy state', async () => {
+    for (const state of ['pending', 'running', 'complete', 'failed', 'unrepresentable']) {
+      const result = await pool.query(
+        `SELECT $1::text AS state
+         WHERE $1 IN ('pending', 'running', 'complete', 'failed', 'unrepresentable')`,
+        [state],
+      );
+      expect(result.rows[0]?.state).toBe(state);
+    }
+    const container = randomUUID();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO documents (id, bucket, key, title) VALUES ($1, 'default', $2, 'Legacy')`,
+        [container, `blueprint/${container}`],
+      );
+      await client.query('INSERT INTO document_trees (document_id) VALUES ($1)', [container]);
+      await client.query(
+        `INSERT INTO document_tree_snapshots
+          (document_id, tree_version, source, snapshot)
+         VALUES ($1, 1, 'instantiate', '{}'), ($1, 2, 'migration', '{}')`,
+        [container],
+      );
+      const stored = await client.query<{
+        migration_state: string | null;
+        template_id: string | null;
+        sources: string[];
+      }>(
+        `SELECT t.migration_state, t.template_id,
+                array_agg(s.source ORDER BY s.tree_version) AS sources
+           FROM document_trees t
+           JOIN document_tree_snapshots s ON s.document_id = t.document_id
+          WHERE t.document_id = $1
+          GROUP BY t.document_id, t.migration_state, t.template_id`,
+        [container],
+      );
+      expect(stored.rows[0]).toMatchObject({
+        migration_state: null,
+        template_id: null,
+        sources: ['instantiate', 'migration'],
+      });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
 });

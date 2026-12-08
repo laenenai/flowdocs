@@ -131,9 +131,11 @@ export async function restoreTreeVersion(
     }
 
     const targetIds = target.nodes.map((node) => node.id);
-    const contentDocumentIds = target.nodes.map(
-      (node) => node.contentDocumentId,
-    );
+    // Host nodes have no document to validate. Never put their null pointers in
+    // pg array parameters or report them as missing content.
+    const contentDocumentIds = target.nodes
+      .map((node) => node.contentDocumentId)
+      .filter((id): id is string => id !== null);
     const crossTreeRows = await client.query<{id: string}>(
       `SELECT id
          FROM document_nodes
@@ -146,13 +148,14 @@ export async function restoreTreeVersion(
       throw invalidSnapshot();
     }
 
-    const existingDocuments = await client.query<{id: string}>(
-      `SELECT id FROM documents WHERE id = ANY($1::text[])`,
-      [contentDocumentIds],
-    );
-    const existingDocumentIds = new Set(
-      existingDocuments.rows.map((row) => row.id),
-    );
+    const existingDocumentIds = new Set<string>();
+    if (contentDocumentIds.length > 0) {
+      const existingDocuments = await client.query<{id: string}>(
+        `SELECT id FROM documents WHERE id = ANY($1::text[])`,
+        [contentDocumentIds],
+      );
+      for (const row of existingDocuments.rows) existingDocumentIds.add(row.id);
+    }
     const missingContentDocumentIds = contentDocumentIds
       .filter((id) => !existingDocumentIds.has(id))
       .sort();
@@ -175,8 +178,8 @@ export async function restoreTreeVersion(
       await client.query(
         `INSERT INTO document_nodes
            (id, document_id, parent_id, position, kind, label,
-            content_document_id, acl)
-         VALUES ($1, $2, $3, $4, 'section', $5, $6, $7::jsonb)`,
+            content_document_id, content, placement_key, section_type_key, acl)
+         VALUES ($1, $2, $3, $4, 'section', $5, $6, $7::jsonb, $8, $9, $10::jsonb)`,
         [
           node.id,
           input.documentId,
@@ -184,6 +187,9 @@ export async function restoreTreeVersion(
           node.position,
           node.label,
           node.contentDocumentId,
+          node.content === undefined ? null : JSON.stringify(node.content),
+          node.placementKey ?? null,
+          node.sectionTypeKey ?? null,
           JSON.stringify(acl),
         ],
       );
