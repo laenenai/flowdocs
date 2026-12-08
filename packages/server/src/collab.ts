@@ -818,10 +818,17 @@ export function buildCollaborationServerConfiguration(
         }
         const received = extractYjsUpdateFromMessage(payload.update);
         if (received === null) return {received: null};
+        // A read-only viewer still answers the sync handshake with its own
+        // state, and Hocuspocus never applies any of it. Authorize the message
+        // as a read (which still enforces expiry and the tree generation)
+        // instead of closing viewers who only completed the handshake; a
+        // connection that becomes writable is re-authorized by onTokenSync
+        // first, so its updates still require write.
+        const readOnlyConnection = payload.connection?.readOnly === true;
         await revalidateCollaborationContext(
           payload.documentName,
           payload.context,
-          received.kind === 'state-vector' ? 'read' : 'write',
+          received.kind === 'state-vector' || readOnlyConnection ? 'read' : 'write',
           options.treeRooms,
         );
         return {received};
@@ -832,6 +839,10 @@ export function buildCollaborationServerConfiguration(
       ) => {
         if (received === null) return;
         if (received.kind === 'state-vector') return;
+        // A read-only connection never has its handshake state applied, so
+        // there is no mutation to measure or rate-limit. Leaving it here also
+        // avoids charging a viewer the write budget for merely connecting.
+        if (payload.connection?.readOnly === true) return;
         const access = payload.context !== null && typeof payload.context === 'object'
           ? (payload.context as {access?: AccessClaims}).access : undefined;
         if (access !== undefined) {
@@ -929,11 +940,13 @@ export function buildCollaborationServerConfiguration(
           assertCurrentDocumentSize(payload.document);
           return true;
         } catch (error) {
-          const details = payload.context as {access?: AccessClaims} | undefined;
-          if (options.treeRooms === undefined || (shouldRecordHistory(payload.transactionOrigin) && details?.access === undefined)) throw error;
-          // Hocuspocus invokes onChange without awaiting it. A late revoked
-          // update or oversized remote merge must close, never reject into an
-          // unhandled promise that takes down every otherwise valid room.
+          // Legacy configurations without a tree invalidator keep the
+          // rejecting contract their probes assert. A production server must
+          // never reject: Hocuspocus invokes onChange without awaiting it, so
+          // an escaping error (for example a server-origin change arriving
+          // after an expired connection) is an unhandled rejection that kills
+          // the process and every room it hosts.
+          if (options.treeRooms === undefined || payload.instance === undefined) throw error;
           if (payload.instance !== undefined) closeCollaborationRoom(payload.instance, payload.documentName);
           payload.instance?.documents.delete(payload.documentName);
           return false;

@@ -83,7 +83,14 @@ export function GrantReviewDialog({
               type="button"
               className="button button-primary"
               disabled={!reviewed || busy || error != null}
-              onClick={() => onApprove({target: preview.target, diffHash: preview.diffHash, approve: true})}
+              onClick={() => onApprove({
+                // The request contract is the exact template reference; the
+                // preview's pin also carries a manifest hash that the approve
+                // body must not echo (the server recomputes it under the lock).
+                target: {id: preview.target.id, version: preview.target.version},
+                diffHash: preview.diffHash,
+                approve: true,
+              })}
             >
               {busy ? 'Approving…' : 'Approve migration grants'}
             </button>

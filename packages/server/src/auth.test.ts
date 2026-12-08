@@ -638,4 +638,18 @@ describe('internal operation marker', () => {
       JSON.parse(JSON.stringify(internal)) as unknown,
     )).toBe(false);
   });
+
+  it('keeps server-owned extras on the same identity-marked context', () => {
+    const internal = internalOperationContext(
+      {id: 'server', name: 'Server'},
+      {skipHistory: true},
+    );
+    expect(internal.skipHistory).toBe(true);
+    expect(internal.user).toMatchObject({id: 'server'});
+    expect(isInternalOperationContext(internal)).toBe(true);
+    expect(isInternalOperationActor(internal.user)).toBe(true);
+    // Extras do not weaken the marker: a copy is still not internal.
+    expect(isInternalOperationContext({...internal})).toBe(false);
+    expect(isInternalOperationContext({skipHistory: true, user: internal.user})).toBe(false);
+  });
 });

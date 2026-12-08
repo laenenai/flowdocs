@@ -284,7 +284,11 @@ describe('confirmation and migration review dialogs', () => {
     fireEvent.click(screen.getByRole('checkbox', {name: /I reviewed this exact target and every gain and loss/}));
     expect((approve as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(approve);
-    expect(onApprove).toHaveBeenCalledWith({target: preview.target, diffHash: 'diff-hash', approve: true});
+    expect(onApprove).toHaveBeenCalledWith({
+      target: {id: preview.target.id, version: preview.target.version},
+      diffHash: 'diff-hash',
+      approve: true,
+    });
   });
 
   it('focuses an enabled control inside a reviewed grant dialog and wraps Tab both ways', () => {

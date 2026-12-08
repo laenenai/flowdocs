@@ -15,12 +15,20 @@ import {HttpError} from './types.js';
 const INTERNAL_OPERATION_CONTEXTS = new WeakSet<object>();
 const INTERNAL_OPERATION_ACTORS = new WeakSet<object>();
 
-export type InternalOperationContext = {user: Actor};
+export type InternalOperationContext = {user: Actor} & Record<string, unknown>;
 
-/** Marks a server-created direct-operation context; the marker is never exported. */
-export function internalOperationContext(actor: Actor): InternalOperationContext {
+/**
+ * Marks a server-created direct-operation context; the marker is never
+ * exported. `extras` carries server-owned context such as `skipHistory`; it
+ * is copied into the same identity-marked object, so a claim or a clone can
+ * never inherit the marker.
+ */
+export function internalOperationContext(
+  actor: Actor,
+  extras: Record<string, unknown> = {},
+): InternalOperationContext {
   const user = {...actor};
-  const context: InternalOperationContext = {user};
+  const context: InternalOperationContext = {...extras, user};
   INTERNAL_OPERATION_CONTEXTS.add(context);
   INTERNAL_OPERATION_ACTORS.add(user);
   return context;

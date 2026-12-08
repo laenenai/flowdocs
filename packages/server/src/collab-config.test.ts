@@ -388,6 +388,47 @@ describe('collaboration server configuration', () => {
     expect(mocks.storeDocumentRevision).not.toHaveBeenCalled();
   });
 
+  it('authorizes read-only viewer sync traffic as read while still fencing it', async () => {
+    const server = buildServer();
+    const sender = new Y.Doc();
+    sender.getText('body').insert(0, 'viewer handshake state');
+    const bytes = new OutgoingMessage('doc-1')
+      .createSyncMessage()
+      .writeUpdate(Y.encodeStateAsUpdate(sender))
+      .toUint8Array();
+    const context = {
+      access: {
+        actor: {id: 'viewer', name: 'Viewer'}, bucket: 'default', prefix: '', role: 'viewer',
+        expiresAt: Date.now() + 60_000,
+      } satisfies AccessClaims,
+      user: {id: 'viewer', name: 'Viewer'}, role: 'viewer',
+    };
+
+    // Hocuspocus never applies a read-only connection's state, so its sync
+    // traffic is authorized as read instead of closing the viewer as an
+    // unauthorized writer.
+    await expect(server.configuration.beforeHandleMessage!({
+      documentName: 'doc-1', document: new Y.Doc(), context, update: bytes,
+      connection: {context, readOnly: true},
+    } as never)).resolves.toBeUndefined();
+
+    // The same bytes from a writable connection still require write.
+    await expect(server.configuration.beforeHandleMessage!({
+      documentName: 'doc-1', document: new Y.Doc(), context, update: bytes,
+      connection: {context, readOnly: false},
+    } as never)).rejects.toMatchObject({status: 403});
+
+    // The read downgrade does not weaken expiry.
+    const expired = {
+      ...context,
+      access: {...context.access, expiresAt: Date.now() - 1},
+    };
+    await expect(server.configuration.beforeHandleMessage!({
+      documentName: 'doc-1', document: new Y.Doc(), context: expired, update: bytes,
+      connection: {context: expired, readOnly: true},
+    } as never)).rejects.toMatchObject({status: 401});
+  });
+
   it('stages a valid update on an isolated candidate before the shared document applies it', async () => {
     const server = buildServer();
     const original = new Y.Doc();
@@ -452,6 +493,30 @@ describe('collaboration server configuration', () => {
     expect(mocks.storeDocumentRevision).toHaveBeenCalledOnce();
     const storeInput = mocks.storeDocumentRevision.mock.calls[0]![0];
     await expect(storeInput.beforeCommit()).rejects.toMatchObject({code: 'TreeGenerationChanged'});
+  });
+
+  it('closes instead of rejecting a claim-free history change on the live server', async () => {
+    const invalidator = treeRooms();
+    const history = stubHistory();
+    const server = buildServer(history, invalidator);
+    const closeConnections = vi.fn();
+    const documents = new Map([['doc-1', new Y.Doc()]]);
+
+    // Hocuspocus invokes onChange without awaiting it. A server-origin change
+    // arriving without a connection context (for example after an expired
+    // admission) must close the room, never reject into an unhandled promise
+    // that crashes the process for every hosted room.
+    await expect(server.configuration.onChange!({
+      documentName: 'doc-1',
+      context: undefined,
+      update: new Uint8Array([0, 0]),
+      instance: {closeConnections, documents},
+      document: new Y.Doc(),
+      transactionOrigin: {source: 'server'},
+    } as unknown as onChangePayload)).resolves.toBeUndefined();
+    expect(closeConnections).toHaveBeenCalledWith('doc-1');
+    expect(documents.has('doc-1')).toBe(false);
+    expect(history.record).not.toHaveBeenCalled();
   });
 
   it('fences a queued history flush at the update admission generation', async () => {
