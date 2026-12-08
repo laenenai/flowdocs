@@ -51,12 +51,18 @@ function redact(value) {
 }
 function run(command, args, options = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {cwd: ROOT, stdio: options.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit'});
+    const child = spawn(command, args, {
+      cwd: ROOT,
+      stdio: options.capture
+        ? [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe']
+        : 'inherit',
+    });
     let stdout = '';
     let stderr = '';
     if (options.capture) {
       child.stdout.on('data', (chunk) => { stdout += chunk; });
       child.stderr.on('data', (chunk) => { stderr += chunk; });
+      if (options.input !== undefined) child.stdin.end(options.input);
     }
     child.on('error', reject);
     child.on('exit', (code, signal) => {
@@ -136,6 +142,7 @@ class RawRoom {
     this.ackWaiters = new Set();
     this.syncWaiters = new Set();
     this.closeWaiters = new Set();
+    this.statelessWaiters = new Map();
     this.messages = [];
     this.doc = new Y.Doc();
     if (state !== undefined) Y.applyUpdate(this.doc, state);
@@ -175,6 +182,18 @@ class RawRoom {
           }
         }
       }
+      if (type === MessageType.Stateless) {
+        const payload = message.readVarString();
+        try {
+          const parsed = JSON.parse(payload);
+          if (parsed.type === 'flowdoc.replace-all.result' && typeof parsed.operationId === 'string') {
+            this.statelessWaiters.get(parsed.operationId)?.(parsed);
+            this.statelessWaiters.delete(parsed.operationId);
+          }
+        } catch {
+          // Stateless application messages used by other subsystems are opaque.
+        }
+      }
       if (type === MessageType.CLOSE) {
         this.socket.close(1000);
       }
@@ -195,6 +214,10 @@ class RawRoom {
       this.closeWaiters.clear();
       for (const resolve of this.ackWaiters) resolve();
       this.ackWaiters.clear();
+      for (const resolve of this.statelessWaiters.values()) {
+        resolve({ok: false, status: 503, code: 'TransportClosed', message: 'Replacement transport closed'});
+      }
+      this.statelessWaiters.clear();
     });
   }
 
@@ -227,6 +250,16 @@ class RawRoom {
     if (expectOpen && !open) throw new Error('valid update closed the room');
     if (open) Y.applyUpdate(this.doc, update);
     return open;
+  }
+  async replaceAll(edits, estimatedBytes = 1) {
+    const operationId = randomUUID();
+    const response = new Promise((resolve) => {
+      this.statelessWaiters.set(operationId, resolve);
+    });
+    this.socket.send(new OutgoingMessage(this.documentId).writeStateless(JSON.stringify({
+      type: 'flowdoc.replace-all', operationId, edits, estimatedBytes,
+    })).toUint8Array());
+    return withTimeout(response, 15_000, 'replacement response');
   }
   append(text) {
     const before = Y.encodeStateVector(this.doc);
@@ -310,7 +343,7 @@ async function seedTree() {
       (${literal(secondId)}, ${literal(container.id)}, ${literal(rootId)}, 1, 'section', 'Second',
        ${literal(secondContent.id)}, ${literal(bond)}::jsonb, NULL, 'document', '{}');
   `);
-  return {documentId: container.id, rootId, firstId, secondId, rootContentId: rootContent.id};
+  return {documentId: container.id, rootId, firstId, secondId, rootContentId: rootContent.id, secondContentId: secondContent.id};
 }
 
 function canonical(value) {
@@ -340,6 +373,35 @@ async function storedRevision(documentId) {
 
 async function storedHistorySeq(documentId) {
   return sqlValue(`SELECT COALESCE(history_seq, 0)::text FROM documents WHERE id = ${literal(documentId)}`);
+}
+
+async function persistenceSnapshot(documentId) {
+  const raw = await sqlValue(`SELECT json_build_object(
+    'revision', state_revision,
+    'historySeq', history_seq,
+    'stateHash', md5(state),
+    'stateVectorHash', md5(state_vector),
+    'updatedAt', updated_at
+  )::text FROM documents WHERE id = ${literal(documentId)}`);
+  return JSON.parse(raw);
+}
+async function storedRoomState(documentId) {
+  const script = `
+    const {pool} = await import('./packages/server/dist/db-pool.js');
+    const {readStoredState} = await import('./packages/server/dist/document-store.js');
+    try {
+      const state = await readStoredState(${JSON.stringify(documentId)}, pool);
+      if (state === null) process.exit(2);
+      console.log(Buffer.from(state).toString('base64'));
+    } finally {
+      await pool.end();
+    }
+  `;
+  const encoded = await compose(
+    ['exec', '-T', 'server-1', 'node', '--input-type=module'],
+    {capture: true, input: script},
+  );
+  return new Uint8Array(Buffer.from(encoded.trim(), 'base64'));
 }
 
 async function proveMutationFences(tree) {
@@ -515,38 +577,250 @@ async function proveStaleDebouncedStore(tree) {
   log('fresh provider after stale-store fence: valid update persisted and remained readable on the peer');
 }
 
-async function proveReplacementBoundaries() {
-  await compose(['exec', '-T', 'server-1', 'node', '--input-type=module', '--eval', `
-    const {assertReplacementTextsWithinLimit} = await import('./packages/server/dist/tree/collaboration-limits.js');
-    assertReplacementTextsWithinLimit(['x'.repeat(65_535)]);
-    assertReplacementTextsWithinLimit(['e\\u0301'.repeat(32_000), 'x'.repeat(1_536)]);
-    let touchedLaterTarget = false;
-    function* overLimit() {
-      yield 'a'.repeat(40_000);
-      yield 'b'.repeat(25_537);
-      touchedLaterTarget = true;
-      yield 'unreachable';
-    }
-    let error;
-    try { assertReplacementTextsWithinLimit(overLimit()); } catch (caught) { error = caught; }
-    if (error?.status !== 413 || error?.code !== 'ReplacePayloadTooLarge' || touchedLaterTarget) process.exit(2);
-  `]);
-  log('replacement aggregate: under/exact 64 KiB accepted; NFC-aware 64 KiB + 1 rejected before the next target');
+async function lexicalReplacementFixture(markdown) {
+  const output = await compose(['exec', '-T', 'server-1', 'node', '--input-type=module', '--eval', `
+    const Y = await import('yjs');
+    const {$getRoot} = await import('lexical');
+    const {$getBlockId} = await import('@lexical/extension');
+    const {createHeadlessEditor, bindHeadlessDocument} = await import('./packages/server/dist/editor.js');
+    const {createYStateFromMarkdown} = await import('./packages/server/dist/markdown.js');
+    const state = createYStateFromMarkdown(${JSON.stringify(markdown)});
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, state);
+    const editor = createHeadlessEditor();
+    const bound = bindHeadlessDocument(editor, doc, 'replacement-fixture');
+    const target = editor.read('latest', () => ({
+      nodeKey: $getRoot().getAllTextNodes().at(-1)?.getKey(),
+      blockId: $getBlockId($getRoot().getChildAtIndex(0)),
+    }));
+    if (!target.nodeKey || !target.blockId) process.exit(2);
+    bound.dispose();
+    console.log(JSON.stringify({state: Buffer.from(state).toString('base64'), ...target}));
+  `], {capture: true});
+  const result = JSON.parse(output.trim().split('\n').at(-1));
+  return {...result, state: new Uint8Array(Buffer.from(result.state, 'base64'))};
 }
 
-function exactSizedUpdate(room, targetBytes, initialLength = targetBytes - 64) {
+function textDigest(text) {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+async function lexicalProjectionDigest(documentId, blockId, state) {
+  const script = `
+    const Y = await import('yjs');
+    const {createHash} = await import('node:crypto');
+    const {$getBlockById} = await import('@lexical/extension');
+    const {createHeadlessEditor, bindHeadlessDocument} = await import('./packages/server/dist/editor.js');
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Buffer.from(${JSON.stringify(Buffer.from(state).toString('base64'))}, 'base64'));
+    const editor = createHeadlessEditor();
+    const bound = bindHeadlessDocument(editor, doc, ${JSON.stringify(documentId)});
+    const text = editor.read('latest', () => {
+      const block = $getBlockById(${JSON.stringify(blockId)});
+      if (!block) throw new Error('replacement fixture block is missing');
+      return block.getTextContent();
+    });
+    bound.dispose();
+    console.log(JSON.stringify({
+      digest: createHash('sha256').update(text, 'utf8').digest('hex'),
+      nfcDigest: createHash('sha256').update(text.normalize('NFC'), 'utf8').digest('hex'),
+      length: text.length, spaceIndex: text.indexOf(' '),
+      prefix: Array.from(text.slice(0, 4)).map((character) => character.codePointAt(0)),
+      suffix: Array.from(text.slice(-4)).map((character) => character.codePointAt(0)),
+    }));
+  `;
+  const output = await compose(
+    ['exec', '-T', 'server-1', 'node', '--input-type=module'],
+    {capture: true, input: script},
+  );
+  return JSON.parse(output.trim().split('\n').at(-1));
+}
+
+async function proveReplacementBoundaries() {
+  const document = await createDocument(`Replacement transport ${randomUUID()}`);
+  const tree = {documentId: document.id, rootContentId: document.id};
+  const fixture = await lexicalReplacementFixture('alpha alpha');
+  const room = await openRoom(ONE, tree, document.id, fixture.state);
+  await room.sendUpdate(fixture.state);
+  const edit = (start, replacement) => ({
+    nodeKey: fixture.nodeKey, blockId: fixture.blockId, textIndex: 0,
+    start, end: start + 5, expected: 'alpha', replacement,
+  });
+  const baseline = (await lexicalProjectionDigest(document.id, fixture.blockId, room.state())).digest;
+  const rejected = await room.replaceAll([
+    edit(0, 'a'.repeat(40_000)), edit(6, 'b'.repeat(25_537)),
+  ]);
+  if (rejected.ok || rejected.status !== 413 || rejected.code !== 'ReplacePayloadTooLarge') {
+    throw new Error(`hostile replacement was admitted: ${JSON.stringify(rejected)}`);
+  }
+  const afterRejected = (await lexicalProjectionDigest(document.id, fixture.blockId, room.state())).digest;
+  if (afterRejected !== baseline) throw new Error('over-limit replacement changed an earlier target');
+
+  const nfdReplacement = 'e\u0301'.repeat(32_000);
+  const exactText = `${nfdReplacement} ${'x'.repeat(1_536)}`;
+  const exact = await room.replaceAll([
+    edit(0, nfdReplacement), edit(6, 'x'.repeat(1_536)),
+  ]);
+  if (!exact.ok || exact.replaced !== 2 || exact.stale !== 0) {
+    throw new Error(`exact replacement failed: ${JSON.stringify(exact)}`);
+  }
+  await sleep(300);
+  const afterExact = await lexicalProjectionDigest(document.id, fixture.blockId, room.state());
+  if (afterExact.digest !== textDigest(exactText)) {
+    const expected = {
+      digest: textDigest(exactText), nfcDigest: textDigest(exactText.normalize('NFC')),
+      length: exactText.length, spaceIndex: exactText.indexOf(' '),
+      prefix: Array.from(exactText.slice(0, 4)).map((character) => character.codePointAt(0)),
+      suffix: Array.from(exactText.slice(-4)).map((character) => character.codePointAt(0)),
+    };
+    throw new Error(`exact replacement did not commit the expected Lexical text: ${JSON.stringify({actual: afterExact, expected})}`);
+  }
+  log('real replacement transport: estimatedBytes=1 cannot bypass >64 KiB; exact 64 KiB commits both targets');
+}
+
+function exactSizedUpdate(room, targetBytes, initialLength = targetBytes - 64, character = 'x') {
   let length = Math.max(1, initialLength);
   for (let iteration = 0; iteration < 12; iteration += 1) {
     const probe = new Y.Doc();
     if (room.state().byteLength > 0) Y.applyUpdate(probe, room.state());
     const before = Y.encodeStateVector(probe);
-    probe.getText('body').insert(probe.getText('body').length, 'x'.repeat(length));
+    probe.getText('body').insert(probe.getText('body').length, character.repeat(length));
     const update = Y.encodeStateAsUpdate(probe, before);
     if (update.byteLength === targetBytes) return update;
     length += targetBytes - update.byteLength;
     probe.destroy();
   }
   throw new Error(`could not construct ${targetBytes}-byte Yjs update`);
+}
+
+async function growRoomToTarget(room, targetBytes) {
+  let iterations = 0;
+  while (room.state().byteLength < targetBytes) {
+    const amount = Math.min(200_000, Math.max(128, targetBytes - room.state().byteLength));
+    await room.sendUpdate(exactSizedUpdate(room, amount, amount - 32));
+    iterations += 1;
+    if (iterations > 128) throw new Error('remote document-size proof did not converge');
+  }
+}
+
+async function proveRemoteMergeIsolation(tree) {
+  const documentId = tree.secondContentId;
+  const originA = await openRoom(ONE, tree, documentId);
+  await growRoomToTarget(originA, LIMIT_16M - 50_000);
+  const originB = await openRoom(TWO, tree, documentId);
+  let observer = await openRoom(TWO, tree, documentId);
+  const updateA = exactSizedUpdate(originA, 30_000, 30_000 - 32, 'a');
+  const updateB = exactSizedUpdate(originB, 30_000, 30_000 - 32, 'b');
+
+  // Two independent local candidates fit, but their merged candidate does not.
+  // Send in the same turn so neither origin depends on the other's new structs.
+  await Promise.all([originA.sendUpdate(updateA), originB.sendUpdate(updateB)]);
+  await sleep(500);
+  for (const room of [originA, originB]) {
+    if (!room.closed && room.state().byteLength > LIMIT_16M) {
+      throw new Error('a surviving origin merged an over-limit remote state');
+    }
+  }
+  const concurrentText = observer.doc.getText('body').toString();
+  const hasA = concurrentText.includes('a');
+  const hasB = concurrentText.includes('b');
+  // Either peer may admit the other's first delta before processing its own;
+  // both origins can then correctly reject their now-over-limit local delta.
+  // A passive observer can never legitimately contain both sides of the pair.
+  if (observer.closed || hasA === hasB) {
+    observer.close();
+    throw new Error(`concurrent peer merging failed: ${JSON.stringify({closed: observer.closed, close: observer.closeError?.message, hasA, hasB, textLength: concurrentText.length, originAClosed: originA.closed, originBClosed: originB.closed, originAState: originA.state().byteLength, originBState: originB.state().byteLength})}`);
+  }
+  log('two concurrent valid origins: peer observer retained exactly one legal side, never the over-limit merge');
+
+  // Let the legal local stores settle. If their durable merge is over limit,
+  // keep the committed revision and observe on its owning live instance.
+  await sleep(1_800);
+  const committed = await storedRoomState(documentId);
+  const committedDoc = new Y.Doc();
+  Y.applyUpdate(committedDoc, committed);
+  const committedText = committedDoc.getText('body').toString();
+  committedDoc.destroy();
+  const committedInstance = committedText.includes('a') ? ONE
+    : committedText.includes('b') ? TWO
+      : (() => { throw new Error('committed revision contains neither legal concurrent side'); })();
+  originA.close();
+  originB.close();
+  observer.close();
+  await sleep(500);
+  observer = await openRoom(committedInstance, tree, documentId, committed);
+  const replayText = observer.doc.getText('body').toString();
+  const replayHasA = replayText.includes('a');
+  const replayHasB = replayText.includes('b');
+  if (observer.closed || replayHasA === replayHasB) {
+    throw new Error('committed observer did not load exactly one legal concurrent side');
+  }
+  const rejectedRemoteUpdate = replayHasA ? updateB : updateA;
+  if (observer.state().byteLength > LIMIT_16M) {
+    throw new Error('server room exceeded 16 MiB after the concurrent merge');
+  }
+
+  // Replay the absent delta through the real Redis document channel. This is
+  // an active-room over-limit application, separate from the legal origin work.
+  const beforePersistence = await persistenceSnapshot(documentId);
+  const beforeObserverState = observer.state();
+  const beforeObserverMessages = observer.messages.length;
+  const frame = new OutgoingMessage(documentId).createSyncMessage().writeUpdate(rejectedRemoteUpdate).toUint8Array();
+  const identifier = Buffer.from('server-1');
+  const packet = Buffer.concat([Buffer.from([identifier.length]), identifier, Buffer.from(frame)]);
+  await compose(
+    ['exec', '-T', 'redis', 'redis-cli', '-x', 'PUBLISH', `hocuspocus:${documentId}`],
+    {capture: true, input: packet},
+  );
+  await sleep(1_800);
+  const afterPersistence = await persistenceSnapshot(documentId);
+  if (JSON.stringify(afterPersistence) !== JSON.stringify(beforePersistence)) {
+    throw new Error(`rejected Redis update changed revision/history/cache/index/store: ${JSON.stringify({before: beforePersistence, after: afterPersistence})}`);
+  }
+  if (observer.closed || observer.messages.length !== beforeObserverMessages ||
+    !Buffer.from(observer.state()).equals(Buffer.from(beforeObserverState))) {
+    throw new Error('rejected Redis update broadcast, closed, or changed the independent observer');
+  }
+  const sharedAfterReplay = await readRoomState(committedInstance, tree, documentId);
+  if (!Buffer.from(sharedAfterReplay).equals(Buffer.from(beforeObserverState))) {
+    const sharedDoc = new Y.Doc();
+    Y.applyUpdate(sharedDoc, sharedAfterReplay);
+    const sharedText = sharedDoc.getText('body').toString();
+    sharedDoc.destroy();
+    throw new Error(`rejected Redis update changed the authoritative shared room: ${JSON.stringify({beforeBytes: beforeObserverState.byteLength, afterBytes: sharedAfterReplay.byteLength, hasA: sharedText.includes('a'), hasB: sharedText.includes('b'), textLength: sharedText.length, observerClosed: observer.closed})}`);
+  }
+
+  const laterMarker = `later-valid-${randomUUID()}`;
+  const laterRoom = await openRoom(committedInstance, tree, documentId, committed);
+  await laterRoom.sendUpdate(laterRoom.append(laterMarker));
+  const appliedState = await readRoomState(committedInstance, tree, documentId);
+  const appliedDoc = new Y.Doc();
+  Y.applyUpdate(appliedDoc, appliedState);
+  const applied = appliedDoc.getText('body').toString().includes(laterMarker);
+  appliedDoc.destroy();
+  if (!applied) throw new Error('later valid update did not reach the shared room');
+  const laterPersistence = await waitFor(
+    'later valid persistence after remote rejection',
+    () => persistenceSnapshot(documentId),
+    (snapshot) => JSON.stringify(snapshot) !== JSON.stringify(beforePersistence),
+    10_000,
+  );
+  if (JSON.stringify(laterPersistence) === JSON.stringify(beforePersistence)) {
+    throw new Error('later valid work did not commit after the remote rejection');
+  }
+  const readable = await readRoomState(committedInstance, tree, documentId);
+  if (readable.byteLength > LIMIT_16M) throw new Error('later valid work crossed the 16 MiB boundary');
+  const laterDoc = new Y.Doc();
+  Y.applyUpdate(laterDoc, readable);
+  if (!laterDoc.getText('body').toString().includes(laterMarker)) {
+    throw new Error('later valid work was not readable after the remote rejection');
+  }
+  laterDoc.destroy();
+  originA.close();
+  originB.close();
+  observer.close();
+  laterRoom.close();
+  log('remote replay: revision/history/cache/index/debounced store stayed at baseline; later valid work committed');
 }
 
 async function proveWireAndDocumentLimits(tree) {
@@ -606,8 +880,29 @@ async function proveWireAndDocumentLimits(tree) {
     }
     throw new Error(`no resulting-state delta found for ${targetBytes} bytes`);
   };
-  const finalUpdate = deltaForResult(LIMIT_16M);
-  const overUpdate = deltaForResult(LIMIT_16M + 1);
+  let finalUpdate;
+  let overUpdate;
+  // A run's encoded length can jump over one byte at a Yjs varint boundary.
+  // Move the valid base by one text character and retry; both probes still
+  // require exact 16 MiB / 16 MiB + 1 resulting states and <=256 KiB deltas.
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    try {
+      finalUpdate = deltaForResult(LIMIT_16M);
+      overUpdate = deltaForResult(LIMIT_16M + 1);
+      break;
+    } catch (error) {
+      if (!String(error).includes('no resulting-state delta found')) throw error;
+      await room.sendUpdate(room.append('z'));
+    }
+  }
+  if (finalUpdate === undefined || overUpdate === undefined) {
+    throw new Error('could not prepare exact resulting-state boundary deltas');
+  }
+  const observer = await openRoom(TWO, tree, tree.rootContentId);
+  await sleep(1_500);
+  const beforeRejectedState = observer.state();
+  const beforeRejectedMessages = observer.messages.length;
+  const beforeRejectedPersistence = await persistenceSnapshot(tree.rootContentId);
 
   // First force exactly one byte beyond the boundary; its candidate must be discarded
   // with no live broadcast/history/revision/debounced store. Reconnect from the
@@ -616,7 +911,18 @@ async function proveWireAndDocumentLimits(tree) {
   if (rejected) throw new Error('post-merge >16 MiB update remained connected');
   await room.waitClosed();
   await sleep(1_500);
-  log('post-merge 16 MiB + 1: isolated rejection, no shared/live/debounced commit');
+  const afterRejectedPersistence = await persistenceSnapshot(tree.rootContentId);
+  if (JSON.stringify(afterRejectedPersistence) !== JSON.stringify(beforeRejectedPersistence)) {
+    throw new Error(`rejected local update changed persistence/cache/history: ${JSON.stringify({before: beforeRejectedPersistence, after: afterRejectedPersistence})}`);
+  }
+  if (observer.closed || observer.messages.length !== beforeRejectedMessages) {
+    throw new Error('rejected local update broadcast or closed the independent observer');
+  }
+  if (Buffer.from(observer.state()).equals(Buffer.from(beforeRejectedState)) !== true) {
+    throw new Error('rejected local update changed the independent observer document');
+  }
+  observer.close();
+  log('post-merge 16 MiB + 1: isolated rejection, no live/broadcast/history/cache/index/revision/debounced commit');
 
   const resumed = new RawRoom(ONE, tree.rootContentId, await devToken(ONE, tree.documentId, 'owner', tree.rootContentId), room.state());
   await resumed.authenticated();
@@ -658,6 +964,7 @@ async function main() {
   await proveStaleDebouncedStore(tree);
   await proveReplacementBoundaries();
   await proveWireAndDocumentLimits(tree);
+  await proveRemoteMergeIsolation(tree);
   const logs = await compose(['logs', '--no-color', 'server-1', 'server-2'], {capture: true});
   for (const token of tokens) {
     if (logs.includes(token)) throw new Error('a minted token appeared in server logs');
@@ -667,7 +974,7 @@ async function main() {
 
 main().catch(async (error) => {
   console.error(redact(error?.stack ?? error));
-  try { console.error(redact(await compose(['logs', '--no-color', '--tail', '120', 'server-1', 'server-2'], {capture: true}))); } catch {}
+  try { console.error(redact(await compose(['logs', '--no-color', '--tail', '500', 'server-1', 'server-2'], {capture: true}))); } catch {}
   process.exitCode = 1;
 }).finally(async () => {
   if (!shuttingDown) {

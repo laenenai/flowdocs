@@ -4,9 +4,11 @@ import {randomUUID} from 'node:crypto';
 import {Client} from 'pg';
 import * as Y from 'yjs';
 import {
+  IncomingMessage,
   Server,
   type Hocuspocus,
   type onChangePayload,
+  type onStatelessPayload,
   type ServerConfiguration,
 } from '@hocuspocus/server';
 
@@ -27,6 +29,7 @@ import {env} from './env.js';
 import type {HistoryRecorder} from './history.js';
 import {getInstanceState} from './instance.js';
 import {setMetricsServerCounts} from './metrics.js';
+import {replacePlannedTextEdits, type PlannedTextEdit} from './markdown.js';
 import {
   buildRedisConfig,
   createRedisExtension,
@@ -36,6 +39,7 @@ import {fenceCollaborationConnections} from './redis-health.js';
 import {authorizeCurrentTreeContent, TreeForbidden} from './tree/content-access.js';
 import {brandTreeHook} from './tree/route-coverage.js';
 import {
+  assertReplacementTextsWithinLimit,
   assertResultingDocumentWithinLimit,
   assertYjsUpdateWithinLimit,
   COLLABORATION_LIMITS,
@@ -163,6 +167,8 @@ type CollaborationOptions = {
   treeRooms?: TreeRoomInvalidator;
   /** Shared with the production invalidator for exact per-socket expiry. */
   connectionClosers?: Map<string, () => void>;
+  /** Production room lookup for stateless replacement mutations. */
+  getInstance?: () => Hocuspocus;
 };
 
 export type ConnectionReadOnlyConfig = {
@@ -436,6 +442,97 @@ function assertCurrentDocumentSize(document: unknown): void {
   }
 }
 
+type ReplacementOperation = {
+  operationId: string;
+  edits: PlannedTextEdit[];
+};
+
+function replacementOperation(payload: string): ReplacementOperation | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(payload);
+  } catch {
+    // Stateless is a shared extension point; other protocols are opaque.
+    return null;
+  }
+  if (value === null || typeof value !== 'object') return null;
+  const candidate = value as {type?: unknown; operationId?: unknown; edits?: unknown};
+  if (candidate.type !== 'flowdoc.replace-all') return null;
+  if (
+    typeof candidate.operationId !== 'string' || candidate.operationId.length === 0 ||
+    candidate.operationId.length > 128 || !Array.isArray(candidate.edits) ||
+    candidate.edits.length === 0 || candidate.edits.length > 2_000
+  ) {
+    throw new HttpError(400, 'Invalid replacement payload', 'ReplacePayloadInvalid');
+  }
+  const edits = candidate.edits.map((raw): PlannedTextEdit => {
+    if (raw === null || typeof raw !== 'object') {
+      throw new HttpError(400, 'Invalid replacement target', 'ReplacePayloadInvalid');
+    }
+    const edit = raw as Record<string, unknown>;
+    if (
+      typeof edit.nodeKey !== 'string' ||
+      typeof edit.blockId !== 'string' || edit.blockId.length === 0 || edit.blockId.length > 128 ||
+      !Number.isSafeInteger(edit.textIndex) || (edit.textIndex as number) < 0 ||
+      !Number.isSafeInteger(edit.start) || (edit.start as number) < 0 ||
+      !Number.isSafeInteger(edit.end) || (edit.end as number) < (edit.start as number) ||
+      typeof edit.expected !== 'string' || typeof edit.replacement !== 'string'
+    ) {
+      throw new HttpError(400, 'Invalid replacement target', 'ReplacePayloadInvalid');
+    }
+    return {
+      blockId: edit.blockId,
+      textIndex: edit.textIndex as number,
+      start: edit.start as number,
+      end: edit.end as number,
+      expected: edit.expected,
+      replacement: edit.replacement,
+    };
+  });
+  return {operationId: candidate.operationId, edits};
+}
+
+async function handleStatelessReplacement(
+  payload: onStatelessPayload,
+  options: CollaborationOptions,
+): Promise<void> {
+  let operationId: string | undefined;
+  try {
+    const operation = replacementOperation(payload.payload);
+    if (operation === null) return;
+    operationId = operation.operationId;
+    await revalidateCollaborationContext(
+      payload.documentName,
+      payload.connection.context,
+      'write',
+      options.treeRooms,
+    );
+    // This is the authoritative aggregate measurement. JSON hints such as
+    // estimatedBytes are not part of the operation model and cannot bypass it.
+    assertReplacementTextsWithinLimit(operation.edits.map((edit) => edit.replacement));
+    const context = payload.connection.context as CollaborationContext;
+    const result = await replacePlannedTextEdits(
+      options.getInstance?.()!,
+      payload.documentName,
+      operation.edits,
+      context.user,
+    );
+    payload.connection.sendStateless(JSON.stringify({
+      type: 'flowdoc.replace-all.result', operationId, ok: true, ...result,
+    }));
+  } catch (error) {
+    const bounded = error instanceof HttpError;
+    payload.connection.sendStateless(JSON.stringify({
+      type: 'flowdoc.replace-all.result',
+      ...(operationId === undefined ? {} : {operationId}),
+      ok: false,
+      status: bounded ? error.status : 500,
+      code: bounded ? error.code : 'CollaborationMutationFailed',
+      message: bounded ? error.message.slice(0, 256) : 'Replacement failed',
+    }));
+  }
+}
+
 /**
  * Builds the Hocuspocus server configuration: the multi-instance wiring of
  * Redis fan-out, Postgres persistence, and history. Exported so tests can
@@ -461,6 +558,68 @@ export function buildCollaborationServerConfiguration(
       release();
       if (roomTurns.get(documentName) === tail) roomTurns.delete(documentName);
     };
+  }
+
+  const redisExtension = createRedisExtension(buildRedisConfig(env));
+  const incoming = redisExtension as unknown as {
+    handleIncomingMessage?: (channel: Buffer, data: Buffer) => Promise<void>;
+    sub?: {
+      off(event: 'messageBuffer', listener: (channel: Buffer, data: Buffer) => Promise<void>): unknown;
+      on(event: 'messageBuffer', listener: (channel: Buffer, data: Buffer) => Promise<void>): unknown;
+    };
+    documents?: Map<string, Y.Doc>;
+    instance?: Hocuspocus;
+  };
+  const receiveRemote = incoming.handleIncomingMessage;
+  if (receiveRemote !== undefined) {
+    const documentFor = (documentName: string): Y.Doc | undefined =>
+      incoming.documents?.get(documentName) ?? incoming.instance?.documents.get(documentName);
+    const guardedIncoming = async (channel: Buffer, data: Buffer): Promise<void> => {
+      let documentName: string;
+      let received: ReturnType<typeof extractYjsUpdateFromMessage>;
+      try {
+        const identifierLength = data[0] ?? 0;
+        const rawMessage = data.subarray(identifierLength + 1);
+        documentName = new IncomingMessage(rawMessage).readVarString();
+        received = extractYjsUpdateFromMessage(rawMessage, false);
+      } catch (error) {
+        console.error('collaboration: rejected malformed remote message', error);
+        return;
+      }
+      if (received === null || received.kind === 'state-vector' || documentFor(documentName) === undefined) {
+        await receiveRemote(channel, data);
+        return;
+      }
+
+      const release = await acquireRoom(documentName);
+      try {
+        const document = documentFor(documentName);
+        // The room may have unloaded while this message waited for a local
+        // candidate. There is then no shared document for the stock receiver
+        // to mutate either, so the wake-up can be ignored safely.
+        if (document === undefined) return;
+        await stageAndMeasureIsolatedUpdate({
+          committedState: Y.encodeStateAsUpdate(document),
+          update: received.update,
+          enforceUpdateLimit: received.kind === 'update',
+        });
+        // Only an admitted isolated candidate reaches the extension's real
+        // MessageReceiver. The same per-room turn excludes local candidates
+        // until staged application, broadcast and hook dispatch have finished.
+        await receiveRemote(channel, data);
+      } catch (error) {
+        // Rejecting this wake-up must not mutate, close or persist the valid
+        // local room. A peer can retry after resynchronizing its base state.
+        console.error('collaboration: rejected remote document update', error);
+      } finally {
+        release();
+      }
+    };
+    incoming.handleIncomingMessage = guardedIncoming;
+    // The stock extension captures its receiver in the constructor. Replacing
+    // the property alone leaves the subscribed, unguarded callback reachable.
+    incoming.sub?.off('messageBuffer', receiveRemote);
+    incoming.sub?.on('messageBuffer', guardedIncoming);
   }
 
   return {
@@ -527,6 +686,7 @@ export function buildCollaborationServerConfiguration(
         return;
       }
     },
+    onStateless: (payload) => handleStatelessReplacement(payload, options),
     onAuthenticate: brandTreeHook(
       'hocuspocus:authenticate',
       'read',
@@ -580,10 +740,10 @@ export function buildCollaborationServerConfiguration(
       await revalidateCollaborationContext(
         payload.documentName,
         payload.context,
-        received.kind === 'update' ? 'write' : 'read',
+        received.kind === 'state-vector' ? 'read' : 'write',
         options.treeRooms,
       );
-      if (received.kind !== 'update') return;
+      if (received.kind === 'state-vector') return;
       const release = await acquireRoom(payload.documentName);
       try {
         const committedState = Y.encodeStateAsUpdate(payload.document);
@@ -692,7 +852,7 @@ export function buildCollaborationServerConfiguration(
       // Before the Database extension: the Redis hook chain must wrap the
       // store, publishing local edits to every other instance. Its Redis
       // Redlock is disabled (lockTimeout: 0) — Postgres decides what stores.
-      createRedisExtension(buildRedisConfig(env)),
+      redisExtension,
       new Database({
         fetch: brandTreeHook(
           'hocuspocus:read',
@@ -750,6 +910,10 @@ export async function startCollaborationServer(
     ...options,
     treeRooms,
     connectionClosers,
+    getInstance: () => {
+      if (hocuspocus === null) throw new Error('Collaboration server is not listening');
+      return hocuspocus;
+    },
   });
   const server = new Server(configuration);
 

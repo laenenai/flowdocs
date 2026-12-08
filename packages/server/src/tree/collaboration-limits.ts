@@ -58,15 +58,17 @@ export function assertReplacementTextsWithinLimit(values: Iterable<string>): voi
 }
 
 export type ReceivedYjsPayload =
-  | {kind: 'update'; update: Uint8Array}
-  | {kind: 'state-vector'; update: Uint8Array};
+  | {kind: 'update' | 'sync-step-2' | 'state-vector'; update: Uint8Array};
 
 /**
  * Extracts the length-delimited Yjs payload from a Hocuspocus sync frame.
  * This parses only the transport envelope: it performs no Yjs decoding and it
  * ignores every out-of-band estimate a caller might attach to the object.
  */
-export function extractYjsUpdateFromMessage(rawMessage: Uint8Array): ReceivedYjsPayload | null {
+export function extractYjsUpdateFromMessage(
+  rawMessage: Uint8Array,
+  enforceUpdateLimit = true,
+): ReceivedYjsPayload | null {
   const message = new IncomingMessage(rawMessage);
   message.readVarString();
   const messageType = message.readVarUint();
@@ -75,8 +77,11 @@ export function extractYjsUpdateFromMessage(rawMessage: Uint8Array): ReceivedYjs
   const syncType = message.readVarUint();
   if (syncType !== 0 && syncType !== 1 && syncType !== 2) return null;
   const update = message.readVarUint8Array();
-  assertYjsUpdateWithinLimit(update.byteLength);
-  return {kind: syncType === 0 ? 'state-vector' : 'update', update};
+  if (enforceUpdateLimit) assertYjsUpdateWithinLimit(update.byteLength);
+  return {
+    kind: syncType === 0 ? 'state-vector' : syncType === 1 ? 'sync-step-2' : 'update',
+    update,
+  };
 }
 
 /**
@@ -87,8 +92,10 @@ export function extractYjsUpdateFromMessage(rawMessage: Uint8Array): ReceivedYjs
 export async function stageAndMeasureIsolatedUpdate(input: {
   committedState: Uint8Array;
   update: Uint8Array;
+  /** Internal peer SyncStep2 may carry a whole legal document. */
+  enforceUpdateLimit?: boolean;
 }): Promise<{candidateState: Uint8Array}> {
-  assertYjsUpdateWithinLimit(input.update.byteLength);
+  if (input.enforceUpdateLimit !== false) assertYjsUpdateWithinLimit(input.update.byteLength);
   const candidate = new Y.Doc();
   try {
     Y.applyUpdate(candidate, input.committedState);

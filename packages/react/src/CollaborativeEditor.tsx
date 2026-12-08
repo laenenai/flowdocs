@@ -601,6 +601,7 @@ function EditorWorkspace({
                 setFindOpen(true);
               }}
               open={findOpen}
+              provider={session.provider}
               readOnly={readOnly}
               sections={sections}
             />

@@ -26,6 +26,7 @@ import {
   FIND_CURRENT_HIGHLIGHT,
   FIND_MATCH_HIGHLIGHT,
   FindReplacePlugin,
+  type FindReplacePluginProps,
 } from './FindReplacePlugin';
 import {SectionNode, $createSectionNode} from '../sections/SectionNode';
 import type {
@@ -91,11 +92,13 @@ function Harness({
   editorSections = {},
   blocks = {},
   readOnly = false,
+  provider,
 }: {
   seed: () => void;
   editorSections?: SectionPolicyMap;
   blocks?: BlockPolicyMap;
   readOnly?: boolean;
+  provider?: FindReplacePluginProps['provider'];
 }): JSX.Element {
   const [findOpen, setFindOpen] = useState(false);
   return (
@@ -125,11 +128,36 @@ function Harness({
         onClose={() => setFindOpen(false)}
         onOpen={() => setFindOpen(true)}
         open={findOpen}
+        provider={provider}
         readOnly={readOnly}
         sections={editorSections}
       />
     </LexicalComposer>
   );
+}
+
+function replacementProvider() {
+  const listeners = new Set<(event: {payload: string}) => void>();
+  const provider = {
+    sendStateless: vi.fn((payload: string) => {
+      const request = JSON.parse(payload);
+      queueMicrotask(() => {
+        for (const listener of listeners) {
+          listener({payload: JSON.stringify({
+            type: 'flowdoc.replace-all.result', operationId: request.operationId,
+            ok: true, replaced: request.edits.length, stale: 0,
+          })});
+        }
+      });
+    }),
+    on: vi.fn((_event: string, listener: (event: {payload: string}) => void) => {
+      listeners.add(listener);
+    }),
+    off: vi.fn((_event: string, listener: (event: {payload: string}) => void) => {
+      listeners.delete(listener);
+    }),
+  };
+  return provider;
 }
 
 function documentTexts(): string[] {
@@ -336,6 +364,39 @@ describe('find and replace', () => {
 
     await screen.findByText('Replaced 1 · 1 skipped (locked/read-only)');
     expect(documentTexts()).toEqual(['Budget beta', 'Legal alpha']);
+  });
+
+  it('sends replacements to the collaboration handler instead of mutating locally', async () => {
+    const provider = replacementProvider();
+    render(<Harness provider={provider} seed={flatSeed('Alpha alpha')} />);
+    await waitFor(() => expect(capturedEditor).not.toBeNull());
+    await search('alpha');
+    fireEvent.change(screen.getByLabelText('Replace with'), {
+      target: {value: 'beta'},
+    });
+    fireEvent.click(screen.getByRole('button', {name: 'Replace all'}));
+
+    await waitFor(() => expect(provider.sendStateless).toHaveBeenCalledOnce());
+    const request = JSON.parse(provider.sendStateless.mock.calls[0]![0]);
+    expect(request).toMatchObject({type: 'flowdoc.replace-all'});
+    expect(request.edits).toHaveLength(2);
+    await screen.findByText('Replaced 2');
+    expect(documentTexts()).toEqual(['Alpha alpha']);
+  });
+
+  it('aborts an over-limit replacement before transport or local mutation', async () => {
+    const provider = replacementProvider();
+    render(<Harness provider={provider} seed={flatSeed('Alpha')} />);
+    await waitFor(() => expect(capturedEditor).not.toBeNull());
+    await search('alpha');
+    fireEvent.change(screen.getByLabelText('Replace with'), {
+      target: {value: 'x'.repeat(65_537)},
+    });
+    fireEvent.click(screen.getByRole('button', {name: 'Replace all'}));
+
+    await screen.findByText('Replacement payload exceeds 64 KiB');
+    expect(provider.sendStateless).not.toHaveBeenCalled();
+    expect(documentTexts()).toEqual(['Alpha']);
   });
 
   it('disables Replace on an ineligible match', async () => {

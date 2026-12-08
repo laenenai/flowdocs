@@ -79,21 +79,21 @@ describe('tree room connection invalidator', () => {
     harnessesClose(tree, ['tree-other']);
   });
 
-  it('closes at the hard fifteen-minute deadline with no grace and leaves another timer intact', async () => {
+  it('releasing an earlier connection leaves a later connection operational until its own deadline', async () => {
     const harness = makeHarness();
-    admit(harness, {connectionId: 'capped', expiresAt: harness.now() + TOKEN_CAP + 60 * SECOND});
+    admit(harness, {connectionId: 'earlier', expiresAt: harness.now() + TOKEN_CAP + 60 * SECOND});
+    await harness.advance(SECOND);
     admit(harness, {connectionId: 'later', expiresAt: harness.now() + TOKEN_CAP + 60 * SECOND});
-    harness.heads.set('tree', 1);
 
-    await harness.advance(TOKEN_CAP - 1);
-    expect(() => harness.invalidator.assertUpdateAllowed('capped', harness.now())).not.toThrow();
-    await harness.advance(1);
-    harnessesClose(harness, ['capped', 'later']);
-    expect(() => harness.invalidator.assertUpdateAllowed('capped', harness.now())).toThrow(/expired|closed/i);
+    await harness.advance(TOKEN_CAP - 2 * SECOND);
+    harness.invalidator.releaseConnection('earlier');
+    await harness.advance(SECOND);
+    expect(harness.closedConnections).toEqual([]);
+    expect(() => harness.invalidator.assertUpdateAllowed('later', harness.now())).not.toThrow();
 
-    harness.invalidator.releaseConnection('later');
-    await harness.advance(60 * SECOND);
-    expect(harness.closedConnections).toEqual(['capped', 'later']);
+    await harness.advance(SECOND);
+    harnessesClose(harness, ['later']);
+    expect(() => harness.invalidator.assertUpdateAllowed('later', harness.now())).toThrow(/expired|closed/i);
   });
 
   it('verifies the durable head and closes current plus retained rooms before fencing late updates', async () => {

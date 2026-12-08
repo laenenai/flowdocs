@@ -15,6 +15,8 @@ export type FindTextSegment = {
   text: string;
   sectionKey?: string | null;
   blockId?: string | null;
+  /** Stable ordinal of this text node inside its block (pre-order). */
+  blockTextIndex?: number;
 };
 
 /** Why a match cannot be replaced. Search still finds and navigates to it. */
@@ -32,6 +34,7 @@ export type FindMatch = {
   text: string;
   sectionKey: string | null;
   blockId: string | null;
+  blockTextIndex: number;
   eligible: boolean;
   skipReason: FindSkipReason | null;
 };
@@ -51,6 +54,9 @@ export type TextEdit = {
   /** The text the snapshot expected at `[start, end)`. */
   expected: string;
   replacement: string;
+  /** Stable collaboration target; local nodeKey is never sent as authority. */
+  blockId?: string | null;
+  blockTextIndex?: number;
 };
 
 export type ReplacePlan = {
@@ -134,6 +140,7 @@ export function findMatches(
       const end = index + needle.length;
       matches.push({
         blockId,
+        blockTextIndex: segment.blockTextIndex ?? 0,
         eligible: skipReason === null,
         end,
         id: matchId(segment.nodeKey, index, end),
@@ -173,6 +180,8 @@ export function planReplaceAll(
       continue;
     }
     edits.push({
+      blockId: match.blockId,
+      blockTextIndex: match.blockTextIndex,
       end: match.end,
       expected: match.text,
       nodeKey: match.nodeKey,

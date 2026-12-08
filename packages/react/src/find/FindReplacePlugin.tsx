@@ -30,6 +30,7 @@ import {
   type FindTextSegment,
   type TextEdit,
 } from './findMatches';
+import {runWithCollaborationPreflight} from '../collaboration-limits';
 import {
   $blockForNode,
   canEditSection,
@@ -43,6 +44,12 @@ import './find-replace.css';
 export const FIND_MATCH_HIGHLIGHT = 'lce-find-match';
 export const FIND_CURRENT_HIGHLIGHT = 'lce-find-current';
 
+export type CollaborationReplacementProvider = {
+  sendStateless(payload: string): void;
+  on(event: 'stateless', listener: (event: {payload: string}) => void): unknown;
+  off(event: 'stateless', listener: (event: {payload: string}) => void): unknown;
+};
+
 export type FindReplacePluginProps = {
   open: boolean;
   onOpen: () => void;
@@ -50,7 +57,68 @@ export type FindReplacePluginProps = {
   sections?: SectionPolicyMap;
   blocks?: BlockPolicyMap;
   readOnly?: boolean;
+  provider?: CollaborationReplacementProvider;
 };
+
+type ReplacementResponse = {
+  replaced: number;
+  stale: number;
+};
+
+function preflightTargets(edits: readonly TextEdit[]) {
+  return edits.map((edit, index) => ({
+    id: `${edit.nodeKey}:${edit.start}:${edit.end}:${index}`,
+    replacement: edit.replacement,
+  }));
+}
+
+function preflightError(code: 'ReplacePayloadTooLarge' | 'YjsUpdateTooLarge'): string {
+  return code === 'ReplacePayloadTooLarge'
+    ? 'Replacement payload exceeds 64 KiB'
+    : 'Yjs update exceeds 256 KiB';
+}
+
+function requestReplacement(
+  provider: CollaborationReplacementProvider,
+  edits: readonly TextEdit[],
+): Promise<ReplacementResponse> {
+  const operationId = globalThis.crypto?.randomUUID?.() ??
+    `replace-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      provider.off('stateless', onStateless);
+    };
+    const onStateless = ({payload}: {payload: string}) => {
+      let response: Record<string, unknown>;
+      try {
+        response = JSON.parse(payload) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (response.type !== 'flowdoc.replace-all.result' || response.operationId !== operationId) return;
+      cleanup();
+      if (response.ok === true && typeof response.replaced === 'number' && typeof response.stale === 'number') {
+        resolve({replaced: response.replaced, stale: response.stale});
+      } else {
+        reject(new Error(typeof response.message === 'string' ? response.message : 'Replacement failed'));
+      }
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('Replacement timed out; retry'));
+    }, 10_000);
+    provider.on('stateless', onStateless);
+    provider.sendStateless(JSON.stringify({
+      type: 'flowdoc.replace-all', operationId,
+      edits: edits.map((edit) => ({
+        nodeKey: edit.nodeKey, start: edit.start, end: edit.end,
+        expected: edit.expected, replacement: edit.replacement,
+        blockId: edit.blockId, textIndex: edit.blockTextIndex,
+      })),
+    }));
+  });
+}
 
 type RangeHighlightConstructor = new (...ranges: Range[]) => unknown;
 
@@ -201,10 +269,16 @@ export function applyFindHighlights(
 
 function $collectSegments(): FindTextSegment[] {
   const segments: FindTextSegment[] = [];
+  const ordinals = new Map<string, number>();
   for (const node of $getRoot().getAllTextNodes()) {
     const block = $blockForNode(node);
+    const blockId = block === null ? null : $getBlockId(block);
+    const ordinalKey = blockId ?? '<root>';
+    const blockTextIndex = ordinals.get(ordinalKey) ?? 0;
+    ordinals.set(ordinalKey, blockTextIndex + 1);
     segments.push({
-      blockId: block === null ? null : $getBlockId(block),
+      blockId,
+      blockTextIndex,
       nodeKey: node.getKey(),
       sectionKey: sectionForNode(node),
       text: node.getTextContent(),
@@ -271,8 +345,8 @@ function replaceAllStatus(
 
 /**
  * Search and replace over the live document. The plugin owns no document
- * state: the query, replacement, and open state are React state. Replacements
- * run inside `editor.update`, so Lexical history records them normally.
+ * state: the query, replacement, and open state are React state. Collaboration
+ * replacements run on the server; standalone editors retain `editor.update`.
  */
 export function FindReplacePlugin({
   open,
@@ -281,6 +355,7 @@ export function FindReplacePlugin({
   sections = NO_SECTIONS,
   blocks = NO_BLOCKS,
   readOnly = false,
+  provider,
 }: FindReplacePluginProps): JSX.Element | null {
   const [editor] = useLexicalComposerContext();
   const [query, setQuery] = useState('');
@@ -483,8 +558,34 @@ export function FindReplacePlugin({
     [currentIndex, matches.length, selectMatch],
   );
 
-  const replaceCurrent = useCallback(() => {
+  const replaceCurrent = useCallback(async () => {
     if (currentMatch === null || replacement === '' || editorReadOnly) {
+      return;
+    }
+    const edit = {
+      blockId: currentMatch.blockId,
+      blockTextIndex: currentMatch.blockTextIndex,
+      nodeKey: currentMatch.nodeKey,
+      start: currentMatch.start,
+      end: currentMatch.end,
+      expected: currentMatch.text,
+      replacement,
+    };
+    const preflight = runWithCollaborationPreflight(
+      preflightTargets([edit]),
+      () => [edit],
+    );
+    if (!preflight.ok) {
+      setStatus(preflightError(preflight.code));
+      return;
+    }
+    if (provider !== undefined) {
+      try {
+        const response = await requestReplacement(provider, preflight.result);
+        setStatus(response.replaced === 1 ? 'Replaced 1' : 'The document changed; search again.');
+      } catch (error) {
+        setStatus(error instanceof Error ? error.message : 'Replacement failed');
+      }
       return;
     }
     const result: {value: 'replaced' | 'policy' | 'stale'} = {value: 'stale'};
@@ -532,11 +633,12 @@ export function FindReplacePlugin({
     currentMatch,
     editor,
     editorReadOnly,
+    provider,
     replacement,
     sections,
   ]);
 
-  const replaceAll = useCallback(() => {
+  const replaceAll = useCallback(async () => {
     if (replacement === '' || editorReadOnly) {
       setStatus('Enter replacement text.');
       return;
@@ -546,6 +648,23 @@ export function FindReplacePlugin({
       setStatus(
         replaceAllStatus(0, plan.policySkipped, 0),
       );
+      return;
+    }
+    const preflight = runWithCollaborationPreflight(
+      preflightTargets(plan.edits),
+      () => plan.edits,
+    );
+    if (!preflight.ok) {
+      setStatus(preflightError(preflight.code));
+      return;
+    }
+    if (provider !== undefined) {
+      try {
+        const result = await requestReplacement(provider, preflight.result);
+        setStatus(replaceAllStatus(result.replaced, plan.policySkipped, result.stale));
+      } catch (error) {
+        setStatus(error instanceof Error ? error.message : 'Replacement failed');
+      }
       return;
     }
 
@@ -576,7 +695,7 @@ export function FindReplacePlugin({
     );
 
     setStatus(replaceAllStatus(replaced, policySkipped, stale));
-  }, [blocks, editor, editorReadOnly, matches, replacement, sections]);
+  }, [blocks, editor, editorReadOnly, matches, provider, replacement, sections]);
 
   const onQueryKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'Enter') {

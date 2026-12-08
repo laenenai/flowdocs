@@ -68,7 +68,7 @@ export function preflightCollaborationMutation(
 export function runWithCollaborationPreflight<Result>(
   targets: readonly CollaborationMutationTarget[],
   work: (activeTargets: readonly CollaborationMutationTarget[]) => Result,
-): CollaborationPreflight | ({ok: true; result: Result} & Extract<CollaborationPreflight, {ok: true}>) {
+): Extract<CollaborationPreflight, {ok: false}> | ({ok: true; result: Result} & Extract<CollaborationPreflight, {ok: true}>) {
   const activeTargets = targets.filter((target) => target.hidden !== true && target.disposed !== true);
   const preflight = preflightCollaborationMutation(activeTargets);
   if (!preflight.ok) return preflight;

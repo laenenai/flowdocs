@@ -12,6 +12,9 @@ import {
   type onChangePayload,
   type storePayload,
 } from '@hocuspocus/server';
+import {EventEmitter} from 'node:events';
+import {writeVarUint, writeVarUint8Array} from 'lib0/encoding';
+
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import * as Y from 'yjs';
 
@@ -21,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   getDocumentState: vi.fn(),
   getDocumentLocation: vi.fn(),
   authorizeCurrentTreeContent: vi.fn(),
+  replacePlannedTextEdits: vi.fn(),
   trackAdmission: vi.fn(),
   releaseConnection: vi.fn(),
   assertUpdateAllowed: vi.fn(),
@@ -48,6 +52,10 @@ vi.mock('./db.js', () => ({
 vi.mock('./tree/content-access.js', () => ({
   authorizeCurrentTreeContent: mocks.authorizeCurrentTreeContent,
   TreeForbidden: class TreeForbidden extends Error {},
+}));
+
+vi.mock('./markdown.js', () => ({
+  replacePlannedTextEdits: mocks.replacePlannedTextEdits,
 }));
 
 import {
@@ -113,6 +121,8 @@ beforeEach(() => {
   mocks.getDocumentLocation.mockResolvedValue({id: 'doc-1', bucket: 'default', key: 'doc-1'});
   mocks.authorizeCurrentTreeContent.mockReset();
   mocks.authorizeCurrentTreeContent.mockResolvedValue(null);
+  mocks.replacePlannedTextEdits.mockReset();
+  mocks.replacePlannedTextEdits.mockResolvedValue({replaced: 1, stale: 0});
   mocks.trackAdmission.mockReset();
   mocks.releaseConnection.mockReset();
   mocks.assertUpdateAllowed.mockReset();
@@ -356,6 +366,13 @@ describe('collaboration server configuration', () => {
       update: message,
       connection: {context: INTERNAL_CONTEXT},
     } as never)).rejects.toMatchObject({status: 413, code: 'YjsUpdateTooLarge'});
+    const peerStyleMessage = new OutgoingMessage('doc-1').createSyncMessage();
+    writeVarUint(peerStyleMessage.encoder, 1);
+    writeVarUint8Array(peerStyleMessage.encoder, new Uint8Array(262_145));
+    await expect(server.configuration.beforeHandleMessage!({
+      documentName: 'doc-1', document: new Y.Doc(), context: INTERNAL_CONTEXT,
+      update: peerStyleMessage.toUint8Array(), connection: {context: INTERNAL_CONTEXT},
+    } as never)).rejects.toMatchObject({status: 413, code: 'YjsUpdateTooLarge'});
     expect(mocks.storeDocumentRevision).not.toHaveBeenCalled();
   });
 
@@ -449,6 +466,105 @@ describe('collaboration server configuration', () => {
       treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 6,
     });
     await expect(storeInput.beforeCommit()).rejects.toMatchObject({code: 'TreeGenerationChanged'});
+  });
+
+  it('stages remote Redis updates before the shared document or receiver is touched', async () => {
+    const shared = new Y.Doc();
+    shared.getText('body').insert(0, 'x'.repeat(16 * 1024 * 1024 - 32));
+    const before = Y.encodeStateAsUpdate(shared);
+    expect(before.byteLength).toBeLessThan(16 * 1024 * 1024);
+    let receivedUpdate: Uint8Array<ArrayBufferLike> = new Uint8Array();
+    const extension = {
+      documents: new Map([['doc-1', shared]]),
+      instance: {documents: new Map([['doc-1', shared]])},
+      handleIncomingMessage: vi.fn(async (_channel: Buffer, _data: Buffer) => {
+        Y.applyUpdate(shared, receivedUpdate);
+      }),
+    };
+    const originalReceiver = extension.handleIncomingMessage;
+    const subscription = new EventEmitter();
+    Object.assign(extension, {sub: subscription});
+    // The real extension captures this callback in its constructor, before
+    // buildCollaborationServerConfiguration can install any wrappers.
+    subscription.on('messageBuffer', originalReceiver);
+    mocks.createRedisExtension.mockReturnValue(extension as never);
+    buildServer();
+
+    const sender = new Y.Doc();
+    sender.getText('body').insert(0, 'remote-overflow');
+    receivedUpdate = Y.encodeStateAsUpdate(sender);
+    const frame = new OutgoingMessage('doc-1').createSyncMessage().writeUpdate(receivedUpdate).toUint8Array();
+    const packet = Buffer.concat([Buffer.from([4]), Buffer.from('peer'), Buffer.from(frame)]);
+    subscription.emit('messageBuffer', Buffer.from('peer-channel'), packet);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(originalReceiver).not.toHaveBeenCalled();
+    expect(Y.encodeStateAsUpdate(shared)).toEqual(before);
+
+    // Reset the fixture itself to a small legal base for the independent
+    // later-delivery assertion; adding to the near-limit base must still fail.
+    shared.getText('body').delete(0, shared.getText('body').length);
+    shared.getText('body').insert(0, 'base');
+    const later = new Y.Doc();
+    later.getText('body').insert(0, 'later-valid');
+    receivedUpdate = Y.encodeStateAsUpdate(later);
+    const laterFrame = new OutgoingMessage('doc-1').createSyncMessage().writeUpdate(receivedUpdate).toUint8Array();
+    subscription.emit('messageBuffer', Buffer.from('peer-channel'), Buffer.concat([
+      Buffer.from([4]), Buffer.from('peer'), Buffer.from(laterFrame),
+    ]));
+    await vi.waitFor(() => expect(originalReceiver).toHaveBeenCalledOnce());
+    expect(shared.getText('body').toString()).toContain('later-valid');
+
+    // A room's initial peer reply can contain its whole legal document rather
+    // than a small incremental delta. It still passes isolated post-merge
+    // measurement, but is not an incremental 256 KiB client update.
+    const peerDocument = new Y.Doc();
+    peerDocument.getText('body').insert(0, 'z'.repeat(400_000));
+    const peerState = Y.encodeStateAsUpdate(peerDocument);
+    receivedUpdate = peerState;
+    const peerReply = new OutgoingMessage('doc-1').createSyncMessage();
+    writeVarUint(peerReply.encoder, 1);
+    writeVarUint8Array(peerReply.encoder, peerState);
+    subscription.emit('messageBuffer', Buffer.from('peer-channel'), Buffer.concat([
+      Buffer.from([4]), Buffer.from('peer'), Buffer.from(peerReply.toUint8Array()),
+    ]));
+    await vi.waitFor(() => expect(originalReceiver).toHaveBeenCalledTimes(2));
+    expect(shared.getText('body').toString()).toContain('z'.repeat(400_000));
+  });
+
+  it('enforces replacement aggregate bytes through the stateless mutation hook', async () => {
+    const server = buildServer();
+    const sendStateless = vi.fn();
+    const context = {
+      access: {actor: {id: 'actor', name: 'Actor'}, bucket: 'default', prefix: '', role: 'editor'},
+      user: {id: 'actor', name: 'Actor'}, role: 'editor', connectionId: 'replace-connection',
+    };
+    const send = async (edits: Array<Record<string, unknown>>) => {
+      await server.configuration.onStateless!({
+        documentName: 'doc-1', document: new Y.Doc(),
+        connection: {context, sendStateless},
+        payload: JSON.stringify({type: 'flowdoc.replace-all', operationId: 'replace-1', edits, estimatedBytes: 1}),
+      } as never);
+      const response = JSON.parse(sendStateless.mock.calls.at(-1)![0]);
+      return response;
+    };
+    const edit = (replacement: string, nodeKey = 'node-a') => ({
+      nodeKey, blockId: `block-${nodeKey}`, textIndex: 0,
+      start: 0, end: 1, expected: 'x', replacement,
+    });
+    await server.configuration.onStateless!({
+      documentName: 'doc-1', document: new Y.Doc(),
+      connection: {context, sendStateless}, payload: 'opaque-other-protocol',
+    } as never);
+    expect(sendStateless).not.toHaveBeenCalled();
+
+    const rejected = await send([edit('a'.repeat(40_000)), edit('b'.repeat(25_537), 'node-b')]);
+    expect(rejected).toMatchObject({ok: false, status: 413, code: 'ReplacePayloadTooLarge'});
+    expect(mocks.replacePlannedTextEdits).not.toHaveBeenCalled();
+
+    const exact = await send([edit('e\u0301'.repeat(32_000)), edit('x'.repeat(1_536), 'node-b')]);
+    expect(exact).toMatchObject({ok: true, operationId: 'replace-1'});
+    expect(mocks.replacePlannedTextEdits).toHaveBeenCalledOnce();
   });
 
   it('fetches documents with the postgres read', async () => {

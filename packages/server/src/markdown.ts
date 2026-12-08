@@ -11,6 +11,7 @@ import {
   $createRangeSelection,
   $getRoot,
   $isElementNode,
+  $isTextNode,
   $parseSerializedNode,
   type ElementNode,
   type LexicalNode,
@@ -29,6 +30,7 @@ import {
 import {withDocumentLock} from './locks.js';
 import {$isSectionNode} from './section-node.js';
 import {$walkDocumentBlocks} from './section-walk.js';
+import {assertReplacementTextsWithinLimit} from './tree/collaboration-limits.js';
 import type {TranslationSegment} from './translation-types.js';
 import {blockDigest} from './templates/digest.js';
 import {$projectBlock} from './templates/projection.js';
@@ -261,6 +263,83 @@ export async function replaceBlockMarkdown(
             {discrete: true},
           );
         }).then(() => blockId),
+      actor,
+    ),
+  );
+}
+
+export type PlannedTextEdit = {
+  blockId: string;
+  textIndex: number;
+  start: number;
+  end: number;
+  expected: string;
+  replacement: string;
+};
+
+export type PlannedTextEditResult = {
+  replaced: number;
+  stale: number;
+};
+
+/**
+ * Applies a client-planned text replacement to the authoritative headless
+ * Lexical tree. The aggregate is measured before a room or any target is
+ * touched; client byte estimates deliberately have no place in this API.
+ */
+export async function replacePlannedTextEdits(
+  hocuspocus: Hocuspocus,
+  documentId: string,
+  edits: readonly PlannedTextEdit[],
+  actor: Actor = getDevUser(),
+): Promise<PlannedTextEditResult> {
+  assertReplacementTextsWithinLimit(edits.map((edit) => edit.replacement));
+  return withDocumentLock(documentId, () =>
+    withLiveDocument(
+      hocuspocus,
+      documentId,
+      ({editor, transact}) => {
+        const result: PlannedTextEditResult = {replaced: 0, stale: 0};
+        const byNode = new Map<string, {blockId: string; textIndex: number; edits: PlannedTextEdit[]}>();
+        for (const edit of edits) {
+          const groupKey = `${edit.blockId}\0${edit.textIndex}`;
+          const group = byNode.get(groupKey) ?? {
+            blockId: edit.blockId, textIndex: edit.textIndex, edits: [],
+          };
+          group.edits.push(edit);
+          byNode.set(groupKey, group);
+        }
+        return transact(() => {
+          editor.update(() => {
+            for (const {blockId, textIndex, edits: nodeEdits} of byNode.values()) {
+              const block = $blockById(blockId);
+              const node = $isTextNode(block)
+                ? (textIndex === 0 ? block : undefined)
+                : block.getAllTextNodes()[textIndex];
+              if (!$isTextNode(node)) {
+                result.stale += nodeEdits.length;
+                continue;
+              }
+              const ordered = [...nodeEdits].sort(
+                (left, right) => right.start - left.start || right.end - left.end,
+              );
+              let text = node.getTextContent();
+              for (const edit of ordered) {
+                if (
+                  edit.start < 0 || edit.end > text.length || edit.start > edit.end ||
+                  text.slice(edit.start, edit.end) !== edit.expected
+                ) {
+                  result.stale += 1;
+                  continue;
+                }
+                text = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+                result.replaced += 1;
+              }
+              if (text !== node.getTextContent()) node.setTextContent(text);
+            }
+          }, {discrete: true});
+        }).then(() => result);
+      },
       actor,
     ),
   );
