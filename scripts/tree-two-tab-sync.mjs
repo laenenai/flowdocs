@@ -45,6 +45,7 @@ try {
     await page.goto(TREE_URL, {waitUntil: 'domcontentloaded'});
     await page.waitForFunction(
       () => document.querySelectorAll('[contenteditable="true"]').length > 0,
+      undefined,
       {timeout: 20000},
     );
     // Let the deferred providers mount and the shared socket finish its

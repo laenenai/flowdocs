@@ -157,9 +157,16 @@ describe('useCollaborationSession token forwarding', () => {
   });
 
   it('keeps the same provider when the token changes', () => {
+    const socket = {connect: vi.fn()} as unknown as CollaborationSocket;
     const {rerender, unmount} = renderHook(
       ({token}: {token: string | undefined}) =>
-        useCollaborationSession('doc-1', 'ws://collab.test', token),
+        useCollaborationSession(
+          'doc-1',
+          'ws://collab.test',
+          token,
+          undefined,
+          socket,
+        ),
       {initialProps: {token: 'jwt-token-1'}},
     );
 
@@ -168,6 +175,7 @@ describe('useCollaborationSession token forwarding', () => {
     expect(providerMock.instances).toHaveLength(1);
     const provider = providerMock.instances[0];
     expect(readToken(provider?.options.token)).toBe('jwt-token-1');
+    expect(provider?.attach).toHaveBeenCalledTimes(1);
 
     rerender({token: 'jwt-token-2'});
 
@@ -175,6 +183,7 @@ describe('useCollaborationSession token forwarding', () => {
     // the token through the getter when it needs it.
     expect(providerMock.instances).toHaveLength(1);
     expect(providerMock.instances[0]).toBe(provider);
+    expect(provider?.attach).toHaveBeenCalledTimes(1);
     expect(readToken(provider?.options.token)).toBe('jwt-token-2');
 
     unmount();
