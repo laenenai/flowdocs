@@ -191,6 +191,13 @@ export type RequirementAction =
   | 'return'
   | 'reopen';
 
+/** The actions whose request body may carry a reviewer reason. */
+export type ReasonRequestKind =
+  | 'return'
+  | 'reopen'
+  | 'request_changes'
+  | 'unlock';
+
 export type RequirementBlock = {
   blockId: string;
   key: string | null;
