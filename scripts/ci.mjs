@@ -96,6 +96,39 @@ async function waitForApi(child) {
   throw new Error(`Timed out waiting for the built server: ${lastError}`);
 }
 
+/**
+ * The FlowDoc smoke mutates through a direct Hocuspocus connection. That
+ * connection is refused until the Redis heartbeat has proven itself, which
+ * is reported by the WebSocket health port (not by `/api/buckets`). Waiting
+ * for it prevents a startup race where the smoke's first PUT gets a 503.
+ */
+async function waitForCollaboration(child) {
+  const url = `http://127.0.0.1:${Number(smokeEnv.COLLAB_PORT) + 1}/ws/ready`;
+  const deadline = Date.now() + 60_000;
+  let lastError = 'collaboration readiness has not responded';
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error('Built server exited before collaboration readiness');
+    }
+    try {
+      const response = await fetch(url);
+      if (response.ok) {
+        const body = await response.json().catch(() => null);
+        if (body === null || body.ready === true) {
+          return;
+        }
+        lastError = 'not ready';
+      } else {
+        lastError = `HTTP ${response.status}`;
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`Timed out waiting for collaboration readiness: ${lastError}`);
+}
+
 async function stopServer(child) {
   if (child.exitCode !== null || child.signalCode !== null) {
     return;
@@ -127,6 +160,7 @@ try {
   const server = startSmokeServer();
   try {
     await waitForApi(server);
+    await waitForCollaboration(server);
     run('npm', ['run', 'smoke:flowdoc'], smokeEnv);
   } finally {
     await stopServer(server);

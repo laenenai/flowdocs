@@ -3,7 +3,7 @@
  * leave audit rows even after document cleanup; use a disposable database.
  * `--drill` exports a real source, deletes it, and verifies archive restoration.
  */
-import {randomUUID} from 'node:crypto';
+import {randomBytes, randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -352,6 +352,9 @@ async function run() {
   });
   const uploaded = await uploadResponse.json();
   const assetId = uploaded.asset.id;
+  // Host anchors accept only opaque 16–48 byte base64url references; a
+  // human-readable ref is deliberately rendered as inert text.
+  const hostAnchorRef = randomBytes(16).toString('base64url');
   await jsonRequest('PUT', `/api/documents/${source.id}/markdown`, {
     markdown: [
       '# FlowDoc smoke',
@@ -360,7 +363,7 @@ async function run() {
       '',
       `![Smoke pixel](asset:${assetId})`,
       '',
-      '[Opaque host reference](anchor:smoke:opaque-reference)',
+      `[Opaque host reference](anchor:smoke:${hostAnchorRef})`,
     ].join('\n'),
   });
   await jsonRequest('POST', `/api/documents/${source.id}/comments`, {
