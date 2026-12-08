@@ -14,6 +14,7 @@ import {
 import {loadTreeRows} from './tree-db.js';
 import type {TreeClaims, TreeEvent} from './types.js';
 import {writeTreeVersion} from './version-writer.js';
+import {assertTreeMigrationReady} from './migration-gate.js';
 
 export type RestoreTreeInput = {
   documentId: string;
@@ -85,6 +86,7 @@ export async function restoreTreeVersion(
       client,
       input.documentId,
     );
+    await assertTreeMigrationReady(input.documentId, client);
     if (currentVersion !== input.baseVersion) {
       throw new HttpError(
         409,

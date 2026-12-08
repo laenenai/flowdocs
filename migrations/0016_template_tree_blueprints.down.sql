@@ -46,6 +46,7 @@ ALTER TABLE document_tree_snapshots
     source IN ('mutation', 'backfill', 'restore')
   );
 
+DROP TABLE IF EXISTS document_tree_migration_evidence;
 DROP TABLE IF EXISTS document_tree_content;
 DROP INDEX IF EXISTS document_nodes_content_document_unique_idx;
 
@@ -65,4 +66,6 @@ ALTER TABLE document_trees
   DROP COLUMN IF EXISTS template_id,
   DROP COLUMN IF EXISTS template_version,
   DROP COLUMN IF EXISTS template_manifest_hash,
+  DROP COLUMN IF EXISTS migration_diff,
+  DROP COLUMN IF EXISTS migration_diff_hash,
   DROP COLUMN IF EXISTS migration_state;

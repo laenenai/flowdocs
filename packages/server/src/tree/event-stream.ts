@@ -139,6 +139,23 @@ function formatMessage(message: TreeEventStreamMessage): string {
   ].join('\n');
 }
 
+export function allowTreeEventForRecipient(
+  message: TreeEventStreamMessage,
+  access: AccessClaims,
+  documentId: string,
+): boolean {
+  if (message.type !== 'event') return true;
+  const type = String(message.event.type);
+  if (type !== 'tree.migration.applied' && type !== 'tree.migration.grants.approved') {
+    return true;
+  }
+  if (access.wildcard === true) return true;
+  return access.treeGrants?.some((grant) =>
+    grant.treeId === documentId && grant.role === 'owner' &&
+    grant.nodeId === undefined && grant.documentId === undefined
+  ) === true;
+}
+
 export type TreeEventStreamDeps = {
   hub: TreeEventHub;
   heartbeatMs?: number;
@@ -168,6 +185,9 @@ export function mountTreeEventStream(
         ),
       );
       const primaryAccess = access[0]!;
+      const accessByDocument = new Map(
+        documents.map((documentId, index) => [documentId, access[index]!]),
+      );
 
       res.status(200);
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -212,6 +232,12 @@ export function mountTreeEventStream(
         send(message) {
           if (res.writableEnded || res.destroyed) {
             return false;
+          }
+          const recipient = accessByDocument.get(message.documentId);
+          if (recipient === undefined || !allowTreeEventForRecipient(message, recipient, message.documentId)) {
+            // The event log cursor may advance, but owner-only audit payload and
+            // its diff hash never cross the recipient boundary.
+            return true;
           }
           const accepted = res.write(formatMessage(message));
           if (!accepted) {

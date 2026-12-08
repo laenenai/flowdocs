@@ -215,14 +215,14 @@ describe.skipIf(!TEST_DATABASE_URL)('central tree content authorization', () => 
       "UPDATE document_trees SET migration_state = 'running' WHERE document_id = $1",
       [second.treeId],
     );
-    await rejected(authorizeCurrentTreeContent({
+    await expect(authorizeCurrentTreeContent({
       claims: claims(secondTarget.documentId, 'owner', [grant(second.treeId, 'owner')]),
       documentId: secondTarget.documentId,
       location: (await pool.query<{id: string; bucket: string; key: string}>(
         'SELECT id, bucket, key FROM documents WHERE id = $1', [secondTarget.documentId],
       )).rows[0]!,
       capability: 'read',
-    }));
+    })).rejects.toMatchObject({status: 503, code: 'TreeMigrationRequired'});
   });
 
   it('fails closed across a detach race and a tombstoned direct id', async () => {
@@ -341,11 +341,11 @@ describe.skipIf(!TEST_DATABASE_URL)('central tree content authorization', () => 
     }
 
     await pool.query("UPDATE document_trees SET migration_state = 'running' WHERE document_id = $1", [current.treeId]);
-    await expect(hooks.onLoadDocument!({documentName: target.documentId, context: editor} as never)).rejects.toMatchObject({code: 'TreeForbidden'});
-    await expect(hooks.onDisconnect!({documentName: target.documentId, context: editor} as never)).rejects.toMatchObject({code: 'TreeForbidden'});
+    await expect(hooks.onLoadDocument!({documentName: target.documentId, context: editor} as never)).rejects.toMatchObject({status: 503, code: 'TreeMigrationRequired'});
+    await expect(hooks.onDisconnect!({documentName: target.documentId, context: editor} as never)).rejects.toMatchObject({status: 503, code: 'TreeMigrationRequired'});
 
     const deniedToken = await signDevToken({bucket: 'default', documentId: target.documentId, role: 'owner'});
-    await expect(authorizeCollaborationConnection(target.documentId, deniedToken, {readOnly: false})).rejects.toMatchObject({code: 'TreeForbidden'});
+    await expect(authorizeCollaborationConnection(target.documentId, deniedToken, {readOnly: false})).rejects.toMatchObject({status: 503, code: 'TreeMigrationRequired'});
   });
 
   it('intersects thread and block capabilities before nested document policy', async () => {

@@ -6,7 +6,9 @@ ALTER TABLE document_trees
   ADD COLUMN IF NOT EXISTS template_id text,
   ADD COLUMN IF NOT EXISTS template_version text,
   ADD COLUMN IF NOT EXISTS template_manifest_hash text,
-  ADD COLUMN IF NOT EXISTS migration_state text;
+  ADD COLUMN IF NOT EXISTS migration_state text,
+  ADD COLUMN IF NOT EXISTS migration_diff jsonb,
+  ADD COLUMN IF NOT EXISTS migration_diff_hash text;
 
 ALTER TABLE document_trees
   DROP CONSTRAINT IF EXISTS document_trees_template_pin_check;
@@ -59,6 +61,14 @@ CREATE TABLE IF NOT EXISTS document_tree_content (
 
 CREATE INDEX IF NOT EXISTS document_tree_content_tree_idx
   ON document_tree_content (tree_document_id, content_document_id);
+
+-- Signed issuer evidence and the owner-visible diff stay service/owner data;
+-- neither is ever emitted as a notification, metric label, or non-owner DTO.
+CREATE TABLE IF NOT EXISTS document_tree_migration_evidence (
+  document_id text PRIMARY KEY REFERENCES document_trees(document_id) ON DELETE CASCADE,
+  evidence jsonb,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
 
 ALTER TABLE document_tree_snapshots
   DROP CONSTRAINT IF EXISTS document_tree_snapshots_source_check;

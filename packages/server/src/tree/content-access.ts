@@ -12,6 +12,7 @@ import {HttpError, NoSuchKeyError} from '../types.js';
 import {TREE_CONTENT_KEY_PREFIX} from '../bucket-listing.js';
 import {toTreeClaims, type TreeClaims as SelectedTreeClaims} from './claims.js';
 import {assertRequestTreeAuthorization} from './route-coverage.js';
+import {assertTreeMigrationReady, setTreeMigrationErrorHeaders} from './migration-gate.js';
 import {loadTreeEventHead, loadTreeRows} from './tree-db.js';
 import {filterTree, resolveNodeCapabilities} from './visibility.js';
 import {
@@ -202,11 +203,8 @@ async function authorizeAttachedContent(input: {
   ) {
     throw new TreeForbidden();
   }
-  if (
-    current.migrationState !== null &&
-    current.migrationState !== 'complete'
-  ) {
-    throw new TreeForbidden();
+  if (current.migrationState !== null || current.pin !== null) {
+    await assertTreeMigrationReady(current.treeId);
   }
 
   const rows = await loadTreeRows(current.treeId);
@@ -324,7 +322,12 @@ export async function requireTreeContentCapability(
   const location = await getDocumentLocation(documentId);
   if (location === null) throw new NoSuchKeyError();
   assertClaimsAccess(claims, location, 'read');
-  await authorizeCurrentTreeContent({claims, documentId, location, capability});
+  try {
+    await authorizeCurrentTreeContent({claims, documentId, location, capability});
+  } catch (error) {
+    setTreeMigrationErrorHeaders(error, (name, value) => req.res?.setHeader(name, value));
+    throw error;
+  }
 }
 
 /** The sole REST content-authorization path used by requireDocumentAccess. */
@@ -336,10 +339,16 @@ export async function requireTreeContentAccess(
   if ((req as {route?: unknown}).route !== undefined) {
     assertRequestTreeAuthorization(req, documentId, capability);
   }
-  const claims = await authenticateRequest(req);
-  const location = await getDocumentLocation(documentId);
-  if (location === null) throw new NoSuchKeyError();
-  assertClaimsAccess(claims, location, capability);
-  await authorizeCurrentTreeContent({claims, documentId, location, capability});
-  return claims;
+  try {
+    const claims = await authenticateRequest(req);
+    const location = await getDocumentLocation(documentId);
+    if (location === null) throw new NoSuchKeyError();
+    assertClaimsAccess(claims, location, capability);
+    const treeAccess = await authorizeCurrentTreeContent({claims, documentId, location, capability});
+    if (treeAccess === null) await assertTreeMigrationReady(documentId);
+    return claims;
+  } catch (error) {
+    setTreeMigrationErrorHeaders(error, (name, value) => req.res?.setHeader(name, value));
+    throw error;
+  }
 }

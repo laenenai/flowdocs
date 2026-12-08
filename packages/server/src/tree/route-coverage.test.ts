@@ -17,6 +17,14 @@ describe('versioned tree authorizer coverage', () => {
     expect(TREE_ROUTE_COVERAGE).toContainEqual(expect.objectContaining({
       method: 'POST', path: '/api/documents/:id/move', capability: 'tree-control',
     }));
+    for (const action of ['preview', 'approve']) {
+      expect(TREE_ROUTE_COVERAGE).toContainEqual({
+        method: 'POST',
+        path: `/api/documents/:id/tree/migration/grants/${action}`,
+        documentIdFrom: 'id',
+        capability: 'tree-control',
+      });
+    }
     expect(hocuspocusTreeCoverage().map((entry) => entry.path)).toEqual([
       'hocuspocus:authenticate', 'hocuspocus:load', 'hocuspocus:update',
       'hocuspocus:store', 'hocuspocus:disconnect', 'hocuspocus:read',

@@ -8,7 +8,10 @@ import {
   type AccessClaims,
 } from '../auth.js';
 import {HttpError} from '../types.js';
+import {getDocumentLocation} from '../db.js';
 import {brandTreeRouteHandler} from './route-coverage.js';
+import {toTreeClaims as selectCurrentTreeClaims, isReservedTreeOwner} from './claims.js';
+import {approveMigrationGrantChange, previewMigrationGrantChange} from './migration-grants.js';
 import type {TreeEventBus} from './event-bus.js';
 import {listTreeHistory, loadTreeVersionDetail} from './history.js';
 import {moveNode} from './move.js';
@@ -76,6 +79,33 @@ function readString(value: unknown, field: string): string {
     throw new HttpError(422, `${field} must be a non-empty string`, 'InvalidRequest');
   }
   return value;
+}
+
+async function migrationReviewClaims(
+  documentId: string,
+  claims: AccessClaims,
+) {
+  const location = await getDocumentLocation(documentId);
+  if (location === null) throw new HttpError(404, 'Document tree not found', 'TreeNotFound');
+  const selected = selectCurrentTreeClaims(claims, {
+    treeId: documentId,
+    bucket: location.bucket,
+    key: location.key,
+  });
+  // Inventory classification is not authorization. Only the reserved unbound
+  // owner has manage_tree in the owner-only migration map.
+  if (selected === null || !isReservedTreeOwner(selected)) {
+    throw new HttpError(403, 'Only the unbound tree-wide owner may review migration grants', 'TreeForbidden');
+  }
+  return selected;
+}
+
+function readTarget(value: unknown): {id: string; version: string} {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new HttpError(422, 'target must contain exact id and version', 'TreeTemplateReferenceInvalid');
+  }
+  const target = value as Record<string, unknown>;
+  return {id: readString(target.id, 'target.id'), version: readString(target.version, 'target.version')};
 }
 
 function readPosition(value: unknown): number {
@@ -182,6 +212,48 @@ export function mountTreeRoutes(
         return;
       }
       res.json(snapshot);
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/tree/migration/grants/preview',
+    asyncRoute(async (req, res) => {
+      const documentId = requireUuid(pathParam(req, 'id'));
+      const access = await requireDocumentAccess(req, documentId, 'owner');
+      const claims = await migrationReviewClaims(documentId, access);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      res.json(await previewMigrationGrantChange({
+        documentId,
+        target: readTarget(body.target),
+        claims,
+      }));
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/tree/migration/grants/approve',
+    asyncRoute(async (req, res) => {
+      const documentId = requireUuid(pathParam(req, 'id'));
+      const access = await requireDocumentAccess(req, documentId, 'owner');
+      const claims = await migrationReviewClaims(documentId, access);
+      const baseVersion = parseTreeVersion(req.headers['if-match']);
+      if (baseVersion === null) {
+        throw new HttpError(428, 'If-Match: "tree-<version>" is required', 'TreeVersionRequired');
+      }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (body.approve !== true) {
+        throw new HttpError(422, 'Affirmative migration grant approval is required', 'TreeMigrationApprovalRequired');
+      }
+      res.json(await approveMigrationGrantChange({
+        documentId,
+        baseVersion,
+        actor: access.actor,
+        claims,
+        bus: deps.bus,
+        target: readTarget(body.target),
+        diffHash: readString(body.diffHash, 'diffHash'),
+        approve: true,
+      }));
     }),
   );
 

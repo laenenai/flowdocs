@@ -1,4 +1,5 @@
 import {Database} from '@hocuspocus/extension-database';
+import {Client} from 'pg';
 import {
   Server,
   type Hocuspocus,
@@ -34,6 +35,58 @@ import {effectiveCapabilities} from './templates/policy.js';
 import {assertDocumentTemplateManifest, type DocumentTemplateManifest} from './templates/types.js';
 import {parseTemplateManifest} from './templates/validate.js';
 import type {DocumentLocation} from './types.js';
+
+const liveCollaborationServers = new Set<Hocuspocus>();
+const TREE_MIGRATION_ROOM_CHANNEL = 'document_tree_migration_rooms';
+
+function closeLocalTreeRooms(contentDocumentIds: readonly string[]): void {
+  for (const server of liveCollaborationServers) {
+    for (const documentId of new Set(contentDocumentIds)) {
+      server.closeConnections(documentId);
+    }
+  }
+}
+
+async function listenForMigrationRoomFences(server: Hocuspocus): Promise<() => Promise<void>> {
+  const client = new Client({connectionString: env.DATABASE_URL});
+  await client.connect();
+  await client.query(`LISTEN ${TREE_MIGRATION_ROOM_CHANNEL}`);
+  client.on('notification', (message) => {
+    if (message.channel !== TREE_MIGRATION_ROOM_CHANNEL) return;
+    try {
+      const payload = JSON.parse(message.payload ?? '') as {contentDocumentIds?: unknown};
+      if (!Array.isArray(payload.contentDocumentIds) || payload.contentDocumentIds.length > 128 ||
+        payload.contentDocumentIds.some((id) => typeof id !== 'string')) return;
+      closeLocalTreeRooms(payload.contentDocumentIds);
+    } catch {
+      // A malformed wake-up is not authorization to keep serving. The DB gate
+      // still denies reads/writes; conservative all-room closure is safest.
+      for (const live of liveCollaborationServers) live.closeConnections();
+    }
+  });
+  client.on('error', () => {
+    // Lost fencing is itself a revocation event. Reauthorization requires a
+    // fresh socket after operators restore the listener.
+    for (const live of liveCollaborationServers) live.closeConnections();
+  });
+  liveCollaborationServers.add(server);
+  return async () => {
+    liveCollaborationServers.delete(server);
+    await client.end().catch(() => undefined);
+  };
+}
+
+/** Closes rooms on every collaboration instance before the selected map changes. */
+export async function closeTreeRoomsForMigration(
+  _treeId: string,
+  contentDocumentIds: readonly string[],
+): Promise<void> {
+  closeLocalTreeRooms(contentDocumentIds);
+  await pool.query('SELECT pg_notify($1, $2)', [
+    TREE_MIGRATION_ROOM_CHANNEL,
+    JSON.stringify({contentDocumentIds: [...new Set(contentDocumentIds)]}),
+  ]);
+}
 
 export type CollaborationServer = {
   server: Server;
@@ -394,6 +447,12 @@ export async function startCollaborationServer(
   const server = new Server(configuration);
 
   const hocuspocus = await server.listen(env.COLLAB_PORT);
+  const stopMigrationFence = await listenForMigrationRoomFences(hocuspocus);
+  const destroy = server.destroy.bind(server);
+  server.destroy = async () => {
+    await stopMigrationFence();
+    await destroy();
+  };
   // The metrics gauges read the live connection/room counts straight from
   // the server at scrape time, so they can never drift from its own
   // bookkeeping.

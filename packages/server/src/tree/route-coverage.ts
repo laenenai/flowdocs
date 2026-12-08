@@ -192,6 +192,8 @@ const ALWAYS_DOCUMENT_ROUTES: TreeRouteCoverageEntry[] = [
   document('GET', '/api/documents/:id/tree/history', 'owner'),
   document('GET', '/api/documents/:id/tree/versions/:version', 'owner'),
   document('POST', '/api/documents/:id/tree/restore', 'owner'),
+  document('POST', '/api/documents/:id/tree/migration/grants/preview', 'tree-control'),
+  document('POST', '/api/documents/:id/tree/migration/grants/approve', 'tree-control'),
   document('GET', '/api/events', 'read'),
 ];
 

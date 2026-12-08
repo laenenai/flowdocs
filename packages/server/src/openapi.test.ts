@@ -97,6 +97,28 @@ describe('OpenAPI document', () => {
     ).toBe('#/components/schemas/FlowdocImportResponse');
   });
 
+  it('documents owner-only migration grant preview and affirmative approval', async () => {
+    const document = await readDocument();
+    for (const action of ['preview', 'approve']) {
+      const path = `/api/documents/{id}/tree/migration/grants/${action}`;
+      const operation = document.paths[path]?.post as {
+        requestBody?: {content?: Record<string, {schema?: {required?: string[]; properties?: Record<string, unknown>}}>};
+        responses?: Record<string, unknown>;
+      } | undefined;
+      expect(operation, path).toBeDefined();
+      expect(operation?.responses?.['403']).toBeDefined();
+      expect(operation?.responses?.['503']).toBeDefined();
+      if (action === 'preview') {
+        expect(operation?.requestBody?.content?.['application/json']?.schema?.required).toEqual(['target']);
+      } else {
+        expect(operation?.requestBody?.content?.['application/json']?.schema).toMatchObject({
+          required: ['target', 'diffHash', 'approve'],
+          properties: {approve: {const: true}},
+        });
+      }
+    }
+  });
+
   it('documents the template registry, requirements, and review lifecycle', async () => {
     const document = await readDocument();
     for (const tag of ['Templates', 'Review']) {

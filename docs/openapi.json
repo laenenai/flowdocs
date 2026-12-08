@@ -2730,6 +2730,65 @@
         }
       }
     },
+    "/api/documents/{id}/tree/migration/grants/preview": {
+      "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
+      "post": {
+        "tags": ["Trees"],
+        "summary": "Preview an owner-only migration grant change",
+        "description": "Requires an unbound tree-wide owner grant with manage_tree. Returns the complete recomputed principal diff only to that owner; publication alone never changes the pin.",
+        "operationId": "previewTreeMigrationGrantChange",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false, "required": ["target"],
+            "properties": {"target": {"type": "object", "required": ["id", "version"], "properties": {"id": {"type": "string"}, "version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"}}}}
+          }}}
+        },
+        "responses": {
+          "200": {"description": "Exact target, effective-principal diff, and fresh SHA-256 diffHash"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "The tree is not in owner-only migration review or the target is unsafe"},
+          "503": {"description": "TreeMigrationRequired with Retry-After: 30, or TreeMigrationUnrepresentable requiring service repair"}
+        }
+      }
+    },
+    "/api/documents/{id}/tree/migration/grants/approve": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^\\\"?tree-[0-9]+\\\"?$"}}
+      ],
+      "post": {
+        "tags": ["Trees"],
+        "summary": "Approve a reviewed migration grant change",
+        "description": "Requires fresh affirmative consent, the current tree version, the unchanged target and diffHash, and an unbound tree-wide owner grant with manage_tree. Recomputes everything under the tree row lock.",
+        "operationId": "approveTreeMigrationGrantChange",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false, "required": ["target", "diffHash", "approve"],
+            "properties": {
+              "target": {"type": "object", "required": ["id", "version"], "properties": {"id": {"type": "string"}, "version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"}}},
+              "diffHash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+              "approve": {"type": "boolean", "const": true}
+            }
+          }}}
+        },
+        "responses": {
+          "200": {"description": "New treeVersion and selected exact template pin"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "TreeVersionConflict, TreeMigrationDiffConflict, or an unsafe target"},
+          "422": {"description": "Affirmative approval or a valid request is required"},
+          "428": {"description": "If-Match is required"},
+          "503": {"description": "TreeMigrationRequired with Retry-After: 30, or TreeMigrationUnrepresentable requiring service repair"}
+        }
+      }
+    },
     "/api/documents/{id}/blocks/{blockId}/lock": {
       "parameters": [
         {

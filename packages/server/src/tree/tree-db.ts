@@ -21,6 +21,7 @@ import {
   type TreeSnapshot,
 } from './types.js';
 import {filterTree} from './visibility.js';
+import {assertTreeMigrationReady} from './migration-gate.js';
 
 type Db = Pick<Pool, 'query'>;
 
@@ -249,6 +250,7 @@ export async function loadFilteredTree(input: {
   db?: Queryable;
 }): Promise<TreeSnapshot | null> {
   const db = input.db ?? pool;
+  await assertTreeMigrationReady(input.documentId, db);
   const state = await loadCurrentTreeState(input.documentId, db);
   if (state === null) return null;
   const rows = await loadTreeRows(input.documentId, db);
