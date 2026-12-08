@@ -1,6 +1,7 @@
 import {TEST_DATABASE_URL} from '../flowdoc/postgres-integration-env.js';
 
-import {randomUUID} from 'node:crypto';
+import {generateKeyPairSync, randomUUID, sign} from 'node:crypto';
+import {execFile} from 'node:child_process';
 import type {AddressInfo} from 'node:net';
 
 import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
@@ -11,7 +12,11 @@ import {internalOperationContext, verifyAccessToken} from '../auth-request.js';
 import type {DocumentRole, TreeGrant} from '../auth-types.js';
 import {createCommentThread} from '../comments-db.js';
 import {env} from '../env.js';
-import {createDocumentRecord, pool} from '../db.js';
+import {FLOWDOC_STAGING_KEY_PREFIX} from '../flowdoc/types.js';
+import {createDocumentFromTemplate, createDocumentRecord, pool} from '../db.js';
+import {publishTemplate} from '../templates/db.js';
+import {buildTemplateState} from '../templates/instantiate.js';
+import {assertDocumentTemplateManifest, type TemplateRecord} from '../templates/types.js';
 import {insertVersionAt} from '../history-db.js';
 import {createInitialState} from '../seed.js';
 import {
@@ -21,14 +26,23 @@ import {
   OWNER_ONLY_MIGRATION_TREE,
 } from '../templates/default-tree.js';
 import {authorizeCollaborationConnection, buildCollaborationServerConfiguration, startCollaborationServer} from '../collab.js';
+import {MemoryTreeEventBus} from './event-bus.js';
+import {createTreeEventHub} from './event-hub.js';
 import {migrateLegacyTrees} from './migration.js';
-import {loadTreeRows} from './tree-db.js';
+import {
+  LEGACY_MIGRATION_EVIDENCE_ALGORITHM,
+  LEGACY_MIGRATION_EVIDENCE_AUDIENCE,
+  LEGACY_MIGRATION_EVIDENCE_ISSUER,
+  legacyMigrationEvidenceEnvelope,
+} from './migration-policy.js';
+import {loadFilteredTree, loadTreeEventFloor, loadTreeEventHead, loadTreeEvents, loadTreeRows} from './tree-db.js';
 import type {NodeAcl} from './types.js';
 
 const run = randomUUID();
 const service = internalOperationContext({id: 'service-account', name: 'Service'}).user;
 const owner = {id: `owner-${run}`, name: 'Tree Owner'};
 const treeIds: string[] = [];
+let nestedTemplate: TemplateRecord;
 const ALL = Object.fromEntries(
   Object.entries(DEFAULT_TREE_MANIFEST.acl).map(([role, value]) => [role, [...value.capabilities]]),
 ) as NodeAcl;
@@ -61,8 +75,20 @@ async function createLegacy(restricted = false): Promise<Fixture> {
   await createDocumentRecord(treeId, 'default', `migration/${run}/${treeId}`, 'Legacy tree', createInitialState(), {createdBy: owner.id, createdByName: owner.name});
   await pool.query('INSERT INTO document_trees (document_id, tree_version) VALUES ($1, 4)', [treeId]);
   for (const [nodeId, parentId, position, label, contentId] of nodes) {
-    await createDocumentRecord(contentId, 'default', `.flowdoc-tree/${treeId}/${nodeId}`, label, createInitialState(), {createdBy: owner.id, createdByName: owner.name});
-    await insertVersionAt(contentId, owner, [owner], `${label} history`, createInitialState(), new Date());
+    let contentState = createInitialState();
+    if (nodeId === hiddenId) {
+      const built = buildTemplateState(assertDocumentTemplateManifest(nestedTemplate.manifest), 'en');
+      contentState = built.state;
+      await createDocumentFromTemplate({
+        id: contentId, bucket: 'default', key: `.flowdoc-tree/${treeId}/${nodeId}`,
+        title: label, state: contentState, template: nestedTemplate,
+        sections: built.sections, blocks: built.blocks,
+        createdBy: owner.id, createdByName: owner.name,
+      });
+    } else {
+      await createDocumentRecord(contentId, 'default', `.flowdoc-tree/${treeId}/${nodeId}`, label, contentState, {createdBy: owner.id, createdByName: owner.name});
+    }
+    await insertVersionAt(contentId, owner, [owner], `${label} history`, contentState, new Date());
     const acl = restricted && nodeId !== rootId
       ? {...ALL, viewer: [], editor: [], commenter: [], reviewer: [], contributor: ['read']}
       : {...ALL};
@@ -89,16 +115,29 @@ async function token(fixture: Fixture, documentId?: string, role: DocumentRole =
 }
 
 async function api() {
-  const {default: express} = await import('express');
-  void express;
-  const app = createApi({closeConnections: vi.fn()} as never, {record: vi.fn()} as never);
+  const treeBus = new MemoryTreeEventBus();
+  const treeHub = createTreeEventHub({
+    bus: treeBus,
+    loadEvents: loadTreeEvents,
+    loadSnapshot: loadFilteredTree,
+    loadHeadEventSeq: loadTreeEventHead,
+    loadRetentionFloor: loadTreeEventFloor,
+    catchUpIntervalMs: 60_000,
+  });
+  await treeHub.start();
+  const app = createApi({closeConnections: vi.fn()} as never, {
+    record: vi.fn(), recordCreated: vi.fn(), recordSnapshot: vi.fn(), flush: vi.fn(),
+  } as never, {treeBus, treeHub});
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve, reject) => {
     server.once('listening', resolve); server.once('error', reject);
   });
   return {
     base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    close: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
+    close: async () => {
+      await treeHub.stop();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    },
   };
 }
 
@@ -109,8 +148,47 @@ async function response(base: string, path: string, access: string, init: Reques
   });
 }
 
+async function readCompletedReplay(base: string, treeId: string, access: string): Promise<string> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2_000);
+  const floor = await loadTreeEventFloor([treeId]);
+  const replay = await fetch(`${base}/api/events?documents=${treeId}&afterEventSeq=${Math.max(0, floor - 1)}`, {
+    headers: {authorization: `Bearer ${access}`},
+    signal: controller.signal,
+  });
+  if (replay.status !== 200) throw new Error(`Replay failed: ${replay.status} ${await replay.text()}`);
+  if (replay.body === null) throw new Error('Missing replay stream');
+  const reader = replay.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  try {
+    while (!text.includes(': ready')) {
+      const next = await reader.read();
+      if (next.done) break;
+      text += decoder.decode(next.value, {stream: true});
+    }
+    expect(text).toContain(': ready');
+    await reader.cancel();
+    return text;
+  } finally {
+    clearTimeout(timeout);
+    controller.abort();
+  }
+}
+
 beforeAll(async () => {
-  if (TEST_DATABASE_URL) await ensureBuiltInTreeTemplates();
+  if (!TEST_DATABASE_URL) return;
+  await ensureBuiltInTreeTemplates();
+  nestedTemplate = await publishTemplate({
+    manifest: {
+      schema: 1, id: `test/migration-hidden-${run}`, version: '1.0.0',
+      defaultLocale: 'en', label: 'Hidden exportable content',
+      approval: {mode: 'single', role: 'reviewer'},
+      blocks: [{key: 'body', type: 'paragraph', label: 'Body', required: true, instructions: 'Hidden evidence'}],
+      checks: [],
+    },
+    scope: 'deployment',
+  });
 });
 
 afterAll(async () => {
@@ -125,6 +203,7 @@ afterAll(async () => {
     await pool.query('DELETE FROM document_nodes WHERE document_id = ANY($1::text[])', [treeIds]);
     await pool.query('DELETE FROM document_trees WHERE document_id = ANY($1::text[])', [treeIds]);
     await pool.query('DELETE FROM documents WHERE id = ANY($1::text[]) OR (bucket = $2 AND key LIKE ANY($3::text[]))', [treeIds, 'default', treeIds.map((id) => `.flowdoc-tree/${id}/%`)]);
+    await pool.query('DELETE FROM templates WHERE template_id = $1', [`test/migration-hidden-${run}`]);
   }
   await pool.end();
 });
@@ -184,6 +263,10 @@ describe.skipIf(!TEST_DATABASE_URL)('non-widening legacy tree migration', () => 
     const beforeMigration = await api();
     let learnedAsset: string;
     let learnedVariant: string;
+    let archive: Buffer;
+    const stagingId = randomUUID();
+    const stagingKey = `${FLOWDOC_STAGING_KEY_PREFIX}${run}`;
+    await createDocumentRecord(stagingId, 'default', stagingKey, 'Hidden import staging', createInitialState());
     try {
       const legacyOwnerToken = await token(fixture, fixture.hiddenContentId, 'owner');
       const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
@@ -194,13 +277,25 @@ describe.skipIf(!TEST_DATABASE_URL)('non-widening legacy tree migration', () => 
       const payload = await uploaded.json() as {asset: {id: string; variants: Array<{name: string}>}};
       learnedAsset = payload.asset.id;
       learnedVariant = payload.asset.variants.at(-1)!.name;
+      const exported = await response(beforeMigration.base, `/api/documents/${fixture.hiddenContentId}/export?profile=archive`, legacyOwnerToken);
+      expect(exported.status).toBe(200);
+      archive = Buffer.from(await exported.arrayBuffer());
     } finally {
       await beforeMigration.close();
     }
+    await pool.query(
+      `INSERT INTO document_tree_events
+        (id, document_id, tree_version, type, node_id, position, payload, actor_id, actor_name)
+       VALUES ($1, $2, 4, 'tree.node.visibility', $3, 9, $4::jsonb, $5, $6)`,
+      [randomUUID(), fixture.treeId, fixture.hiddenId, JSON.stringify({
+        type: 'tree.node.visibility', treeVersion: 4, nodeId: fixture.hiddenId,
+        position: 9, label: 'Hidden descendant', at: new Date().toISOString(),
+      }), owner.id, owner.name],
+    );
     const learnedVersion = (await pool.query<{id: number}>('SELECT id FROM document_versions WHERE document_id = $1 ORDER BY id LIMIT 1', [fixture.hiddenContentId])).rows[0]!.id;
     expect(await migrateLegacyTrees({actor: service, retryUnrepresentableTreeId: fixture.treeId})).toMatchObject({ownerOnly: 1, failed: 0});
-    const state = await pool.query('SELECT template_id, migration_state FROM document_trees WHERE document_id = $1', [fixture.treeId]);
-    expect(state.rows[0]).toEqual({template_id: OWNER_ONLY_MIGRATION_TREE.id, migration_state: 'complete'});
+    const state = await pool.query('SELECT template_id, migration_state, migration_diff_hash FROM document_trees WHERE document_id = $1', [fixture.treeId]);
+    expect(state.rows[0]).toMatchObject({template_id: OWNER_ONLY_MIGRATION_TREE.id, migration_state: 'complete'});
     const servers = [await api(), await api()];
     try {
       const treeToken = await token(fixture);
@@ -211,9 +306,19 @@ describe.skipIf(!TEST_DATABASE_URL)('non-widening legacy tree migration', () => 
         expect(treeBody).not.toContain('Hidden descendant');
         expect(treeBody).not.toContain(fixture.hiddenContentId);
         if (tree.status === 200) expect(JSON.parse(treeBody)).toMatchObject({nodes: []});
-        const replay = await response(server.base, `/api/events?documents=${fixture.treeId}&afterEventSeq=0`, treeToken);
-        expect([200, 403, 404]).toContain(replay.status);
-        await replay.body?.cancel();
+        const replayText = await readCompletedReplay(server.base, fixture.treeId, treeToken);
+        expect(replayText).toContain('tree.reset');
+        expect(replayText).toContain('"nodes":[]');
+        for (const forbidden of [
+          'tree.migration.applied', 'tree.migration.grants.approved', 'diffHash',
+          state.rows[0]!.migration_diff_hash as string,
+          fixture.hiddenId, fixture.hiddenContentId, 'Hidden descendant', 'secret-diff',
+        ]) {
+          expect(replayText).not.toContain(forbidden);
+        }
+        const ownerReplay = await readCompletedReplay(server.base, fixture.treeId, await token(fixture, undefined, 'owner'));
+        expect(ownerReplay).toContain('tree.migration.applied');
+        expect(ownerReplay).toContain(state.rows[0]!.migration_diff_hash);
       }
       const contentToken = await token(fixture, fixture.hiddenContentId);
       const paths = [
@@ -265,11 +370,71 @@ describe.skipIf(!TEST_DATABASE_URL)('non-widening legacy tree migration', () => 
       const cachedBody = await cachedCollection.text();
       expect(cachedBody).not.toContain(fixture.hiddenContentId);
       expect(cachedBody).not.toContain('Hidden descendant');
+      const importBody = new FormData();
+      importBody.append('file', new Blob([archive as unknown as BlobPart], {type: 'application/zip'}), 'restricted.zip');
+      importBody.append('key', `.flowdoc-tree/${fixture.treeId}/${fixture.hiddenId}/import`);
+      importBody.append('title', 'Forbidden hidden import');
+      const imported = await response(servers[0]!.base, '/api/buckets/default/documents/import', treeToken, {method: 'POST', body: importBody});
+      expect([403, 404, 409]).toContain(imported.status);
+      expect(await imported.text()).not.toContain('Hidden descendant');
+      const stagingToken = await signDevToken({bucket: 'default', documentId: stagingId, role: 'owner', treeGrants: [grant(fixture.treeId, 'viewer')]});
+      const stagingDirect = await response(servers[0]!.base, `/api/documents/${stagingId}`, stagingToken);
+      expect(stagingDirect.status).toBe(404);
+      const stagingByKey = await response(servers[1]!.base, `/api/buckets/default/documents/lookup?key=${encodeURIComponent(stagingKey)}`, treeToken);
+      expect(stagingByKey.status).toBe(404);
       const foreignOwner = await signDevToken({bucket: 'default', documentId: fixture.hiddenContentId, role: 'owner', treeGrants: [grant(fixture.treeId, 'editor', {nodeRoles: {[fixture.hiddenId]: ['contributor']}})]});
       const direct = await response(servers[1]!.base, `/api/documents/${fixture.hiddenContentId}/markdown`, foreignOwner);
       expect(direct.status).toBe(403);
     } finally {
       for (const server of servers) await server.close();
+      await pool.query('DELETE FROM documents WHERE id = $1 OR (bucket = $2 AND key = $3)', [stagingId, 'default', `.flowdoc-tree/${fixture.treeId}/${fixture.hiddenId}/import`]);
+    }
+  });
+
+  it('allows grant preview and approval after the signed transport envelope expires', async () => {
+    const fixture = await createLegacy(true);
+    const {privateKey, publicKey} = generateKeyPairSync('ed25519');
+    const previousKey = process.env.FLOWDOC_MIGRATION_EVIDENCE_PUBLIC_KEY;
+    process.env.FLOWDOC_MIGRATION_EVIDENCE_PUBLIC_KEY = publicKey.export({type: 'spki', format: 'pem'}).toString();
+    const unsigned = {
+      issuer: LEGACY_MIGRATION_EVIDENCE_ISSUER,
+      audience: LEGACY_MIGRATION_EVIDENCE_AUDIENCE,
+      algorithm: LEGACY_MIGRATION_EVIDENCE_ALGORITHM,
+      expiresAt: Math.floor(Date.now() / 1000) + 120,
+      assignments: [{principalId: `actor-${run}`, role: 'viewer' as const, nodeRoles: {[fixture.hiddenId]: ['contributor']}}],
+    };
+    const externalEvidence = {
+      ...unsigned,
+      signature: sign(null, Buffer.from(legacyMigrationEvidenceEnvelope(unsigned)), privateKey).toString('base64url'),
+    };
+    expect(await migrateLegacyTrees({
+      actor: service,
+      retryUnrepresentableTreeId: fixture.treeId,
+      externalEvidenceByTree: new Map([[fixture.treeId, externalEvidence]]),
+    })).toMatchObject({ownerOnly: 1, failed: 0});
+    const server = await api();
+    const ownerToken = await token(fixture, undefined, 'owner');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue((unsigned.expiresAt + 120) * 1000);
+    process.env.FLOWDOC_MIGRATION_EVIDENCE_PUBLIC_KEY = '';
+    try {
+      const path = `/api/documents/${fixture.treeId}/tree/migration/grants`;
+      const previewResponse = await response(server.base, `${path}/preview`, ownerToken, {
+        method: 'POST', headers: {'content-type': 'application/json'},
+        body: JSON.stringify({target: BUILT_IN_DEFAULT_TREE}),
+      });
+      const previewText = await previewResponse.text();
+      expect(previewResponse.status, previewText).toBe(200);
+      const preview = JSON.parse(previewText) as {diffHash: string};
+      const approved = await response(server.base, `${path}/approve`, ownerToken, {
+        method: 'POST', headers: {'content-type': 'application/json', 'if-match': '"tree-5"'},
+        body: JSON.stringify({target: BUILT_IN_DEFAULT_TREE, diffHash: preview.diffHash, approve: true}),
+      });
+      expect(approved.status, await approved.text()).toBe(200);
+      expect((await pool.query('SELECT template_id FROM document_trees WHERE document_id = $1', [fixture.treeId])).rows[0]).toEqual({template_id: BUILT_IN_DEFAULT_TREE.id});
+    } finally {
+      clock.mockRestore();
+      process.env.FLOWDOC_MIGRATION_EVIDENCE_PUBLIC_KEY = previousKey;
+      await server.close();
     }
   });
 
@@ -356,6 +521,23 @@ describe.skipIf(!TEST_DATABASE_URL)('non-widening legacy tree migration', () => 
     }
     expect(await migrateLegacyTrees({actor: service, retryUnrepresentableTreeId: fixture.treeId})).toMatchObject({ownerOnly: 1, failed: 0});
     expect((await pool.query('SELECT 1 FROM document_tree_events WHERE document_id = $1', [fixture.treeId])).rows).toHaveLength(1);
+  });
+
+  it('exits nonzero from the operational CLI when a selected tree is unrepresentable', async () => {
+    const fixture = await createLegacy(true);
+    await pool.query(`UPDATE document_nodes SET acl = '{"viewer":"read"}'::jsonb WHERE document_id = $1 AND id = $2`, [fixture.treeId, fixture.childId]);
+    const tsx = new URL('../../../../node_modules/.bin/tsx', import.meta.url).pathname;
+    const script = new URL('../../../../scripts/migrate-tree-templates.ts', import.meta.url).pathname;
+    const result = await new Promise<{code: number; stdout: string}>((resolve) => {
+      execFile(tsx, [script, '--retry-unrepresentable', fixture.treeId], {
+        env: {...process.env, DATABASE_URL: TEST_DATABASE_URL!, AUTH_MODE: 'dev'},
+      }, (error, stdout) => resolve({
+        code: (error as {code?: number} | null)?.code ?? 0,
+        stdout,
+      }));
+    });
+    expect(result.stdout).toContain('"unrepresentable":1');
+    expect(result.code).toBe(1);
   });
 
   it('requires an authenticated internal service actor before inspecting or changing trees', async () => {

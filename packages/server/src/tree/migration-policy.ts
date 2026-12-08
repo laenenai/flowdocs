@@ -107,15 +107,20 @@ function publicKey(raw: string | undefined): KeyObject {
     throw new TreeMigrationEvidenceError(`${MIGRATION_EVIDENCE_PUBLIC_KEY_ENV} is required`);
   }
   const value = raw.trim();
+  let key: KeyObject;
   try {
-    return createPublicKey(value);
+    key = createPublicKey(value);
   } catch {
     try {
-      return createPublicKey({key: Buffer.from(value, 'base64'), format: 'der', type: 'spki'});
+      key = createPublicKey({key: Buffer.from(value, 'base64'), format: 'der', type: 'spki'});
     } catch {
       throw new TreeMigrationEvidenceError(`${MIGRATION_EVIDENCE_PUBLIC_KEY_ENV} is invalid`);
     }
   }
+  if (key.asymmetricKeyType !== 'ed25519') {
+    throw new TreeMigrationEvidenceError(`${MIGRATION_EVIDENCE_PUBLIC_KEY_ENV} must be an Ed25519 public key for EdDSA`);
+  }
+  return key;
 }
 
 function verifyEvidenceEnvelope(value: unknown): SignedLegacyMigrationEvidence {
@@ -157,13 +162,14 @@ function verifyEvidenceEnvelope(value: unknown): SignedLegacyMigrationEvidence {
 }
 
 function validatedAssignments(
-  evidence: SignedLegacyMigrationEvidence | undefined,
+  assignments: SignedLegacyMigrationEvidence['assignments'] | undefined,
   rows: readonly TreeNodeRow[],
 ): SignedLegacyMigrationEvidence['assignments'] {
-  if (evidence === undefined) return [];
+  if (assignments === undefined) return [];
+  if (!Array.isArray(assignments)) throw new TreeMigrationEvidenceError();
   const nodeIds = new Set(rows.map((row) => row.id));
   const principals = new Set<string>();
-  for (const assignment of evidence.assignments) {
+  for (const assignment of assignments) {
     if (!record(assignment) || Object.keys(assignment).some((key) => !ASSIGNMENT_FIELDS.has(key))) {
       throw new TreeMigrationEvidenceError();
     }
@@ -191,7 +197,7 @@ function validatedAssignments(
       }
     }
   }
-  return evidence.assignments;
+  return assignments;
 }
 
 function validateAcl(acl: unknown): asserts acl is NodeAcl {
@@ -434,7 +440,7 @@ export function planLegacyMigration(input: {
   }
   const evidence = input.externalEvidence === undefined ? undefined : verifyEvidenceEnvelope(input.externalEvidence);
   validateRows(input.rows);
-  const assignments = validatedAssignments(evidence, input.rows);
+  const assignments = validatedAssignments(evidence?.assignments, input.rows);
   const defaultDiff = diff({rows: input.rows, targetManifest: input.defaultManifest, assignments});
   if (defaultDiff.nodes.every((cell) => cell.gained.length === 0 && cell.lost.length === 0 && cell.oldVisible === cell.nextVisible)) {
     return result(input.rows, input.defaultManifest, defaultDiff);
@@ -451,13 +457,21 @@ export function planExactMigrationDiff(input: {
   currentManifest: TreeTemplateManifest;
   targetManifest: TreeTemplateManifest;
   externalEvidence?: SignedLegacyMigrationEvidence;
+  /** Previously verified durable assignments; transport signature/expiry is not re-evaluated. */
+  verifiedAssignments?: SignedLegacyMigrationEvidence['assignments'];
 }): {target: TreeTemplatePin; diff: EffectivePrincipalDiff; diffHash: string} {
+  if (input.externalEvidence !== undefined && input.verifiedAssignments !== undefined) {
+    throw new TreeMigrationEvidenceError('Choose either fresh signed evidence or durable verified assignments');
+  }
   if (process.env.NODE_ENV === 'production' || input.externalEvidence !== undefined) {
     publicKey(process.env[MIGRATION_EVIDENCE_PUBLIC_KEY_ENV]);
   }
   const evidence = input.externalEvidence === undefined ? undefined : verifyEvidenceEnvelope(input.externalEvidence);
   validateRows(input.rows);
-  const assignments = validatedAssignments(evidence, input.rows);
+  const assignments = validatedAssignments(
+    input.verifiedAssignments ?? evidence?.assignments,
+    input.rows,
+  );
   return result(input.rows, input.targetManifest, diff({
     rows: input.rows,
     currentManifest: input.currentManifest,

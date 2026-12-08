@@ -327,10 +327,15 @@ async function migrateOne(input: {
       snapshot: buildTreeSnapshot(auditRows(rows, selectedManifest)),
     });
     await client.query(
-      `INSERT INTO document_tree_migration_evidence (document_id, evidence)
-       VALUES ($1, $2::jsonb)
-       ON CONFLICT (document_id) DO UPDATE SET evidence = EXCLUDED.evidence`,
-      [current.document_id, input.externalEvidence === undefined ? null : JSON.stringify(input.externalEvidence)],
+      `INSERT INTO document_tree_migration_evidence (document_id, evidence, assignments)
+       VALUES ($1, $2::jsonb, $3::jsonb)
+       ON CONFLICT (document_id) DO UPDATE SET
+         evidence = EXCLUDED.evidence, assignments = EXCLUDED.assignments`,
+      [
+        current.document_id,
+        input.externalEvidence === undefined ? null : JSON.stringify(input.externalEvidence),
+        input.externalEvidence === undefined ? null : JSON.stringify(input.externalEvidence.assignments),
+      ],
     );
     await client.query(
       "UPDATE document_trees SET migration_state = 'complete' WHERE document_id = $1",

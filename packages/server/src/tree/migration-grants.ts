@@ -22,9 +22,10 @@ import {HttpError} from '../types.js';
 import {treeMigrationGrants} from '../metrics.js';
 import {isReservedTreeOwner, type TreeClaims as CanonicalTreeClaims} from './claims.js';
 import type {TreeEventBus} from './event-bus.js';
-import {assertTreeMigrationReady} from './migration-gate.js';
+import {assertTreeMigrationReady, TreeMigrationUnrepresentable} from './migration-gate.js';
 import {
   planExactMigrationDiff,
+  TreeMigrationEvidenceError,
   type EffectivePrincipalDiff,
   type SignedLegacyMigrationEvidence,
 } from './migration-policy.js';
@@ -137,18 +138,18 @@ async function targetManifest(
   }
 }
 
-async function storedEvidence(
+async function storedAssignments(
   db: PoolClient | typeof pool,
   documentId: string,
-): Promise<SignedLegacyMigrationEvidence | undefined> {
-  const result = await db.query<{evidence: unknown}>(
-    'SELECT evidence FROM document_tree_migration_evidence WHERE document_id = $1',
+): Promise<SignedLegacyMigrationEvidence['assignments'] | undefined> {
+  const result = await db.query<{assignments: unknown}>(
+    'SELECT assignments FROM document_tree_migration_evidence WHERE document_id = $1',
     [documentId],
   );
-  const evidence = result.rows[0]?.evidence;
-  return evidence === null || evidence === undefined
+  const assignments = result.rows[0]?.assignments;
+  return assignments === null || assignments === undefined
     ? undefined
-    : evidence as SignedLegacyMigrationEvidence;
+    : assignments as SignedLegacyMigrationEvidence['assignments'];
 }
 
 async function preview(input: {
@@ -166,13 +167,19 @@ async function preview(input: {
   const target = await targetManifest(input.db, current.bucket, input.target, input.hostRegistry ?? DENY_ALL_TREE_HOSTS);
   if (target.pin.id === current.pin.id && target.pin.version === current.pin.version) notRequired();
   const rows = await loadTreeRows(input.documentId, input.db);
-  const evidence = await storedEvidence(input.db, input.documentId);
-  const plan = planExactMigrationDiff({
-    rows,
-    currentManifest: OWNER_ONLY_MIGRATION_TREE_MANIFEST,
-    targetManifest: target.manifest,
-    ...(evidence === undefined ? {} : {externalEvidence: evidence}),
-  });
+  const assignments = await storedAssignments(input.db, input.documentId);
+  let plan: ReturnType<typeof planExactMigrationDiff>;
+  try {
+    plan = planExactMigrationDiff({
+      rows,
+      currentManifest: OWNER_ONLY_MIGRATION_TREE_MANIFEST,
+      targetManifest: target.manifest,
+      ...(assignments === undefined ? {} : {verifiedAssignments: assignments}),
+    });
+  } catch (error) {
+    if (error instanceof TreeMigrationEvidenceError) throw new TreeMigrationUnrepresentable();
+    throw error;
+  }
   if (plan.target.manifestHash !== target.pin.manifestHash) {
     throw new HttpError(409, 'The target graph is unsafe for migration grants', 'TreeMigrationTargetUnsafe');
   }

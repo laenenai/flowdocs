@@ -42,7 +42,7 @@ async function main(): Promise<number> {
   // Counts only: never print principals, capabilities, signed evidence, diffs,
   // content ids, or labels into an operational log.
   console.log(JSON.stringify(result));
-  return result.failed > 0 ? 1 : 0;
+  return result.failed > 0 || result.unrepresentable > 0 ? 1 : 0;
 }
 
 main()

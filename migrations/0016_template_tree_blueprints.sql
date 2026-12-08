@@ -67,6 +67,7 @@ CREATE INDEX IF NOT EXISTS document_tree_content_tree_idx
 CREATE TABLE IF NOT EXISTS document_tree_migration_evidence (
   document_id text PRIMARY KEY REFERENCES document_trees(document_id) ON DELETE CASCADE,
   evidence jsonb,
+  assignments jsonb,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 

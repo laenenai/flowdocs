@@ -187,6 +187,18 @@ describe('legacy migration effective-principal policy', () => {
     }
   });
 
+  it('rejects a valid non-Ed25519 key during production validation without actor evidence', () => {
+    const ec = generateKeyPairSync('ec', {namedCurve: 'P-256'}).publicKey;
+    const previousEnvironment = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    process.env.FLOWDOC_MIGRATION_EVIDENCE_PUBLIC_KEY = ec.export({type: 'spki', format: 'pem'}).toString();
+    try {
+      expect(() => plan()).toThrow(TreeMigrationEvidenceError);
+    } finally {
+      process.env.NODE_ENV = previousEnvironment;
+    }
+  });
+
   it('treats cycles, unknown parents, duplicate bonds, malformed ACLs, and excess graphs as unrepresentable', () => {
     const fixtures: TreeNodeRow[][] = [
       [],

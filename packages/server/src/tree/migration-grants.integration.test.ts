@@ -109,9 +109,12 @@ describe.skipIf(!TEST_DATABASE_URL)('owner migration grant review', () => {
     });
     try {
       const preview = await (await call('/preview', {target: BUILT_IN_DEFAULT_TREE})).json() as {diffHash: string};
+      const beforeInvalidConsent = await pool.query('SELECT template_id, tree_version FROM document_trees WHERE document_id = $1', [current.treeId]);
       for (const approve of [undefined, false, 'true']) {
         const denied = await call('/approve', {target: BUILT_IN_DEFAULT_TREE, diffHash: preview.diffHash, ...(approve === undefined ? {} : {approve})}, {'if-match': '"tree-4"'});
-        expect([400, 409, 422, 428]).toContain(denied.status);
+        expect(denied.status).toBe(422);
+        expect(await denied.json()).toMatchObject({code: 'TreeMigrationApprovalRequired'});
+        expect((await pool.query('SELECT template_id, tree_version FROM document_trees WHERE document_id = $1', [current.treeId])).rows).toEqual(beforeInvalidConsent.rows);
       }
       const staleVersion = await call('/approve', {target: BUILT_IN_DEFAULT_TREE, diffHash: preview.diffHash, approve: true}, {'if-match': '"tree-3"'});
       expect(staleVersion.status).toBe(409);
