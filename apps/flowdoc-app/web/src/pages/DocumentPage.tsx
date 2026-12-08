@@ -62,7 +62,7 @@ function DocumentNotFound() {
 function DocumentWorkspace({ id, user }: { id: string; user: SessionUser }) {
   const location = useLocation();
   const [loaded, setLoaded] = useState<LoadedDocument | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [status, setStatus] = useState<EditorStatus>('connecting');
   const [editorError, setEditorError] = useState<string | null>(null);
   const { token, error: tokenError, refresh } = useCollabToken(id);
@@ -80,7 +80,7 @@ function DocumentWorkspace({ id, user }: { id: string; user: SessionUser }) {
       })
       .catch((error: unknown) => {
         if (active) {
-          setLoadError(describeLoadError(error));
+          setLoadError(error);
         }
       });
 
@@ -93,13 +93,23 @@ function DocumentWorkspace({ id, user }: { id: string; user: SessionUser }) {
     setEditorError(error.message);
   }, []);
 
+  const currentPath = location.pathname + location.search + location.hash;
+  const unauthorized =
+    (tokenError instanceof ApiError && tokenError.status === 401) ||
+    (loadError instanceof ApiError && loadError.status === 401);
+
   if (loadError !== null) {
     return (
       <main className="page document-page">
         <BackToDocuments />
         <div className="banner banner-error document-load-error" role="alert">
           <h1>Could not open this document</h1>
-          <p>{loadError}</p>
+          <p>{describeLoadError(loadError)}</p>
+          {unauthorized ? (
+            <a className="error-action-link" href={loginURL(currentPath)}>
+              Sign in again
+            </a>
+          ) : null}
           <Link className="button" to="/">
             Back to documents
           </Link>
@@ -118,10 +128,6 @@ function DocumentWorkspace({ id, user }: { id: string; user: SessionUser }) {
       </main>
     );
   }
-
-  const currentPath = location.pathname + location.search + location.hash;
-  const unauthorized =
-    tokenError instanceof ApiError && tokenError.status === 401;
 
   return (
     <main className="page document-page">

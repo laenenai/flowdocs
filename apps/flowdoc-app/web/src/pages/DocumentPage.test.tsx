@@ -155,6 +155,24 @@ describe('DocumentPage', () => {
     expect(screen.queryByTestId('collaborative-editor')).toBeNull();
   });
 
+  it('keeps sign-in recovery visible when document loading and token fetching both return 401', async () => {
+    getDocumentMock.mockRejectedValue(
+      new ApiError(401, { error: 'session expired' }),
+    );
+    fetchCollabTokenMock.mockReset().mockRejectedValue(
+      new ApiError(401, { error: 'session expired' }),
+    );
+
+    renderDocumentPage();
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Could not open this document');
+    const signIn = within(alert).getByRole('link', { name: 'Sign in again' });
+    expect(signIn.getAttribute('href')).toBe(
+      `/bff/login?returnTo=${encodeURIComponent(`/doc/${DOCUMENT_ID}`)}`,
+    );
+  });
+
   it.each([
     [404, 'This document does not exist or may have been deleted.'],
     [403, 'You do not have permission to open this document.'],
