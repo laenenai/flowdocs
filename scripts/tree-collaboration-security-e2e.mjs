@@ -995,6 +995,38 @@ async function startStack() {
   }
 }
 
+async function waitForStableTransport() {
+  // The Redis/Postgres restarts above emit delayed reconnects. Every flap
+  // fences and closes all admitted rooms, so starting the replacement proof
+  // during one would look like a byte-limit failure. Require API and
+  // WebSocket readiness to hold on both instances for a quiet window before
+  // opening the rooms that assert the transport limits.
+  const settleMs = 15_000;
+  const deadline = Date.now() + 45_000;
+  let stableSince = Date.now();
+  while (Date.now() < deadline) {
+    const ready = await Promise.all(INSTANCES.map(async (instance, index) => {
+      try {
+        const [api, ws] = await Promise.all([
+          fetchJson(`${instance.api}/api/ready`),
+          fetchJson(`http://127.0.0.1:${PORT_BASE + 232 + (index + 1) * 2}/ws/ready`),
+        ]);
+        return api.ok && api.body?.ready === true && ws.ok && ws.body?.ready === true;
+      } catch {
+        // A refused connection during the flap is just a not-ready sample.
+        return false;
+      }
+    }));
+    if (!ready.every(Boolean)) stableSince = Date.now();
+    if (Date.now() - stableSince >= settleMs) {
+      log(`# post-chaos transport stable on both instances for ${Math.round(settleMs / 1000)}s`);
+      return;
+    }
+    await sleep(500);
+  }
+  throw new Error('post-chaos transport did not stabilize within 45s');
+}
+
 async function main() {
   await startStack();
   const tree = await seedTree();
@@ -1003,6 +1035,7 @@ async function main() {
   await proveLegacyMigrationAndGrantFence();
   await proveDroppedWakeupRecovery(tree);
   await proveStaleDebouncedStore(tree);
+  await waitForStableTransport();
   await proveReplacementBoundaries();
   await proveWireAndDocumentLimits(tree);
   await proveRemoteMergeIsolation(tree);
