@@ -21,6 +21,42 @@ Not protected against:
 
 That is the normal boundary for a server-side translation and agent product.
 
+## Real app identity: Dex + Go BFF
+
+The example application uses Dex as its OIDC identity provider. The Go BFF runs
+the authorization-code flow with PKCE, state, and nonce validation, then stores
+the verified identity and Dex tokens in a server-side session. The browser
+receives only a random session identifier in an `HttpOnly`, `SameSite=Lax`
+cookie. Local HTTP uses `BFF_SECURE_COOKIES=false`; HTTPS deployments must set
+it to `true`, choose a strong session TTL, and keep the callback/origin URLs in
+sync. The OIDC transaction state is held in a separate short-lived HTTP-only
+cookie and consumed once.
+
+The SPA never handles a Dex token or an `AUTH_SERVICE_TOKEN`. Same-origin API
+requests and collaboration-token requests authenticate to the BFF with the
+session cookie. The BFF then signs short-lived Ed25519 FlowDoc JWTs containing
+the expected issuer/audience and the demo bucket/document role scope. REST
+proxy requests carry those tokens upstream; the editor obtains a per-document
+token from `/bff/collab-token` and proactively refreshes it before expiry. The
+Node API and Hocuspocus verify the signature through the BFF's public
+`/.well-known/jwks.json` endpoint and enforce issuer, audience, expiry, scope,
+and document claims. Only the public JWKS leaves the BFF. Its private signing
+key file must be protected; deleting or rotating it invalidates tokens signed
+with the old key and makes the Node verifier resolve the new JWKS key.
+
+The showcase's authorizer grants the configured demo bucket/role to Dex's
+single static user (`demo@flowdoc.local`). That user, its password, the demo
+role mapping, `BFF_ALLOW_EPHEMERAL_KEY=true`, and
+`AUTH_SERVICE_TOKEN=dev-service-token` are development-only conveniences, not a
+production identity or authorization system. Replace them with a real IdP,
+persistent protected signing material, host-owned authorization, and strong
+service credentials.
+
+BFF sessions and in-flight login transactions are intentionally memory-only.
+A restart drops every session, even if its browser cookie has not expired;
+users must sign in again. There is no seamless restart recovery or shared
+session store in this example.
+
 ## 1. Document access tokens
 
 The host backend mints a short-lived JWT scoped to one bucket, one

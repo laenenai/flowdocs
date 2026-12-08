@@ -44,6 +44,69 @@ live in [`packages/server/src/env.ts`](../packages/server/src/env.ts).
 | `AUTH_SERVICE_TOKEN` | unset | Admin/service credential for buckets and cross-bucket moves; required in JWT mode unless collection routes are disabled. |
 | `AUTH_DISABLE_COLLECTION_ROUTES` | `false` | Disable the deprecated flat `/api/documents` collection aliases. |
 
+### Real app: Dex and the Go BFF
+
+The real app reads [`.env.app.example`](../.env.app.example) over the normal
+process environment. `app:dev` and `app:e2e` copy it to the gitignored `.env.app`
+when that file is missing. In this workspace it points the Node services at the
+showcase database and cache:
+
+```dotenv
+DATABASE_URL=postgres://lexical@127.0.0.1:55432/flowdoc_showcase
+REDIS_URL=redis://127.0.0.1:6379
+```
+
+Do not start the Compose `db`/`redis` services for this setup; `app:dev` checks
+these existing listeners and fails with a startup hint if either is unavailable.
+It does start Dex with:
+
+```bash
+docker compose --profile app up -d dex   # alias: mise run app:dex-up
+```
+
+The Node API uses `AUTH_MODE=jwt`, `AUTH_ISSUER=http://localhost:8088`,
+`AUTH_AUDIENCE=flowdoc`, and
+`AUTH_JWKS_URL=http://localhost:8088/.well-known/jwks.json`. It lazily resolves
+new signing keys from the BFF. `AUTH_SERVICE_TOKEN=dev-service-token` is a
+**development-only placeholder** required to keep the flat `/api/documents`
+list/create routes enabled; the BFF never sends it and instead mints scoped
+user tokens. Set a real independent service credential outside this demo.
+
+The BFF environment is:
+
+| Variable | Real-app default | Purpose |
+| --- | --- | --- |
+| `BFF_ADDR` | `:8088` | Go HTTP listen address. |
+| `BFF_PUBLIC_URL` | `http://localhost:8088` | Externally reachable BFF origin. |
+| `BFF_ENV` | `development` | Local environment label in the example. |
+| `BFF_COOKIE_NAME` | `flowdoc_sid` | HTTP-only session cookie name. |
+| `BFF_SECURE_COOKIES` | `false` | Set true behind HTTPS outside local development. |
+| `BFF_SESSION_TTL` | `8h` | Server-side session and cookie lifetime. |
+| `BFF_SIGNING_KEY_FILE` | `../../.data/flowdoc-app-signing-key.pem` | Ed25519 private key, relative to `apps/flowdoc-app`. Keep it persistent to preserve token verification across restarts. |
+| `BFF_ALLOW_EPHEMERAL_KEY` | `true` | Demo-only key creation: a missing key file is generated with mode 0600. Use provisioned key material and set false outside development. |
+| `OIDC_ISSUER` | `http://localhost:5556/dex` | Dex discovery/issuer URL. Startup discovery is bounded to 30 seconds. |
+| `OIDC_CLIENT_ID` | `flowdoc-web` | Public OIDC client registered in `docker/dex/config.yaml`. |
+| `OIDC_CLIENT_SECRET` | empty | Empty for this public PKCE client. |
+| `OIDC_REDIRECT_URL` | `http://localhost:5173/bff/callback` | Vite callback; `8088/bff/callback` is also registered for the embedded SPA. |
+| `OIDC_SCOPES` | `openid,profile,email,offline_access` | Requested Dex scopes. |
+| `FLOWDOC_ISSUER` / `FLOWDOC_AUDIENCE` | `http://localhost:8088` / `flowdoc` | Claims signed into downstream FlowDoc tokens; align with `AUTH_ISSUER`/`AUTH_AUDIENCE`. |
+| `FLOWDOC_TOKEN_TTL` | `5m` | Short downstream-token lifetime. The managed e2e uses 90 seconds to exercise scheduled refresh. |
+| `API_UPSTREAM` | `http://localhost:3000` | Node REST API upstream for the authenticated BFF proxy. |
+| `COLLAB_URL` | `ws://localhost:1234` | Browser-facing Hocuspocus URL. |
+| `FLOWDOC_DEMO_BUCKET` / `FLOWDOC_DEMO_ROLE` | `default` / `owner` | Demo authorizer scope; not a production authorization model. |
+
+The BFF has `/healthz` for liveness and `/.well-known/jwks.json` for the public
+verification key. Browser REST and collaboration credentials are never supplied
+by the caller: the session cookie authenticates the BFF, which exchanges it for
+a scoped token. Sessions and in-flight OIDC logins are memory-only, so a BFF
+restart requires a fresh Dex login. This is deliberate in the showcase, not
+seamless recovery or a durable-session design.
+
+Use `mise run app:dev` (fallback `npm run app:dev`) for Vite development, and
+`mise run app:build` for `.data/flowdoc-app` with the SPA embedded via the
+`embedspa` build tag. The temporary `internal/webassets/dist` copy is removed
+after building and must not be committed.
+
 ### Encryption
 
 | Variable | Default | Notes |
@@ -332,7 +395,27 @@ npm run smoke:mcp
 npm run smoke:translation
 ```
 
-The self-contained browser suite starts an isolated stack:
+The real app has a separate managed proof:
+
+```bash
+mise run app:test   # Go BFF + @flowdoc/app-web tests
+mise run app:e2e    # starts and always stops Node/BFF/Vite children
+```
+
+`app:e2e` requires ports 3000, 1234, 1235, 8088, and 5173 to be free and fails
+instead of stopping an unrelated process. It uses a dedicated temporary signing
+key and a 90-second FlowDoc token TTL. The Playwright proof covers Dex login,
+document creation, two-tab live sync, a scheduled in-place token refresh, and a
+second edit. It then stops the BFF, deletes only its e2e key, restarts with a
+new key, performs a fresh login in the same browser context, reopens the same
+document in two tabs, and requires a third edit to synchronize. Acceptance of
+the newly signed REST/collaboration tokens proves the Node server's JWKS
+refetch. The e2e deliberately does **not** claim old sessions survive a BFF
+restart. Browser failures print both pages' observed text. Postgres, Redis, and
+Dex are shared infrastructure; the script leaves them running and removes only
+processes and the key file it owns.
+
+The original self-contained browser suite starts an isolated stack:
 
 ```bash
 npm run e2e
