@@ -16,3 +16,8 @@ and the docs commits `9567307` and `ce91f7d`; no `packages/server/src/tree`,
 `packages/server/src/collab.ts`, `packages/server/src/collab-config.test.ts`,
 `packages/react/src`, or `migrations` path appears in it. Gates verified at
 `0578e5c` therefore still apply unchanged.
+
+## Migrations
+
+- Command: `npm run db:migrate`, `npm run db:migrate:down -- 16`, then `npm run db:migrate`.
+- Result: applied `0001`–`0017` (17 migrations, `Pending: 0`); reverted `0017_tree_lifecycle_security.sql` and `0016_template_tree_blueprints.sql` (latest applied `0015`, `Pending: 2`); re-applied `0016_template_tree_blueprints.sql` and `0017_tree_lifecycle_security.sql`; `Pending: 0`.
