@@ -7,6 +7,7 @@ import {
   isTreeVersionRestoreAvailable,
   outlineRows,
   planContentTokens,
+  sectionAnchorId,
   versionMarks,
 } from './tree.js';
 
@@ -104,6 +105,14 @@ describe('outlineRows', () => {
     delete bound.position;
     const rows = outlineRows([bound]);
     expect(rows).toEqual([{node: bound, depth: 0}]);
+  });
+});
+
+describe('sectionAnchorId', () => {
+  it('returns a stable section anchor id derived from the node id', () => {
+    expect(sectionAnchorId('abc')).toBe('section-abc');
+    expect(sectionAnchorId('abc')).toBe(sectionAnchorId('abc'));
+    expect(sectionAnchorId('other')).toBe('section-other');
   });
 });
 

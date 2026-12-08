@@ -68,3 +68,23 @@ run = "npm ci && npm run docs:mcp:check && npm run docs:html:check && npm run te
 [tasks.e2e]
 description = "Docker-backed end-to-end suite (local or a Docker-enabled runner)"
 run = "npm run e2e"
+
+[tasks."app:dex-up"]
+description = "Start the Dex sidecar for the real app"
+run = "docker compose --profile app up -d dex"
+
+[tasks."app:dev"]
+description = "Start Dex, the Node services, the Go BFF, and the Vite app"
+run = "node scripts/app-dev.mjs"
+
+[tasks."app:build"]
+description = "Build flowdoc, the SPA, and the embedded Go binary"
+run = "node scripts/app-build.mjs"
+
+[tasks."app:test"]
+description = "Run the Go BFF tests and the embedded app tests"
+run = "cd apps/flowdoc-app && go test ./... && cd ../.. && npm test -w @flowdoc/app-web"
+
+[tasks."app:e2e"]
+description = "Run the Dex login + two-tab collaboration proof"
+run = "node scripts/app-e2e.mjs"

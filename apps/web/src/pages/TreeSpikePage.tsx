@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {Link, useSearchParams} from 'react-router-dom';
 import {
   CollaborativeEditor,
@@ -11,10 +11,9 @@ import {
   getDocumentTree,
   getErrorMessage,
   type DocumentRole,
-  type DocumentTreeNode,
   type DocumentTreeSnapshot,
 } from '../api';
-import {outlineRows} from '../tree';
+import {outlineRows, sectionAnchorId} from '../tree';
 
 const DEFAULT_COLLAB_URL = 'ws://localhost:1234';
 const collabUrl =
@@ -22,19 +21,12 @@ const collabUrl =
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'error';
 
-function visibleSections(snapshot: DocumentTreeSnapshot): DocumentTreeNode[] {
-  const children = snapshot.nodes.filter(
-    (node) => node.parentId === snapshot.rootId,
-  );
-  return (children.length > 0 ? children : snapshot.nodes).slice(0, 2);
-}
-
 /**
  * Manual Phase 0 spike page.
  *
  * It renders exactly the filtered snapshot the server sends: hidden subtrees
- * are absent, not masked. The two section editors are real FlowDoc editors,
- * but each `CollaborativeEditor` still owns its own Hocuspocus connection.
+ * are absent, not masked. The section editors are real FlowDoc editors, but
+ * each `CollaborativeEditor` still owns its own Hocuspocus connection.
  * Moving the shared `HocuspocusProviderWebsocket` through the editor wrapper
  * is the Phase 1 change; the provider-level proof lives in
  * `scripts/tree-shared-socket-spike.mjs`.
@@ -48,6 +40,20 @@ export function TreeSpikePage() {
   const [loadState, setLoadState] = useState<LoadState>('idle');
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<EditorStatus>('connecting');
+
+  // The outline links navigate by hash, so the hash is the current section.
+  const [currentHash, setCurrentHash] = useState('');
+  const pendingHashRef = useRef<string | null>(null);
+  useEffect(() => {
+    const readHash = () => {
+      const hash = window.location.hash;
+      pendingHashRef.current = hash === '' ? null : hash;
+      setCurrentHash(hash);
+    };
+    readHash();
+    window.addEventListener('hashchange', readHash);
+    return () => window.removeEventListener('hashchange', readHash);
+  }, []);
 
   useEffect(() => {
     if (treeId === '') {
@@ -79,7 +85,7 @@ export function TreeSpikePage() {
 
         const nextTokens: Record<string, string> = {};
         if (config.mode === 'dev') {
-          for (const section of visibleSections(tree)) {
+          for (const section of tree.nodes) {
             nextTokens[section.contentDocumentId] = (
               await createDevToken(
                 section.contentDocumentId,
@@ -113,7 +119,40 @@ export function TreeSpikePage() {
   }, [role, treeId]);
 
   const rows = snapshot === null ? [] : outlineRows(snapshot.nodes);
-  const sections = snapshot === null ? [] : visibleSections(snapshot);
+  const sections = snapshot?.nodes ?? [];
+
+  useEffect(() => {
+    const hash = pendingHashRef.current;
+    if (hash === null || hash !== currentHash) {
+      return;
+    }
+    const target = document.getElementById(hash.slice(1));
+    if (target !== null) {
+      target.scrollIntoView();
+      const box = target.getBoundingClientRect();
+      const scrollMarginTop = Number.parseFloat(
+        window.getComputedStyle(target).scrollMarginTop,
+      );
+      const editorsReady = sections.every((section) =>
+        document
+          .getElementById(sectionAnchorId(section.id))
+          ?.querySelector('[contenteditable]'),
+      );
+      const atDocumentEnd =
+        window.scrollY >=
+        document.documentElement.scrollHeight - window.innerHeight - 1;
+      if (
+        (window.scrollY === 0 && box.top >= 0 && box.top < window.innerHeight) ||
+        (editorsReady &&
+          (box.top <= scrollMarginTop + 1 ||
+            (atDocumentEnd && box.top >= 0 && box.top < window.innerHeight)))
+      ) {
+        // Consume the fragment once its final editor layout has reached the
+        // target. Later snapshots must not pull the reader back to it.
+        pendingHashRef.current = null;
+      }
+    }
+  });
 
   return (
     <main className="tree-spike-page">
@@ -125,8 +164,8 @@ export function TreeSpikePage() {
         <div>
           <h1>Document tree spike</h1>
           <p className="tree-spike-subtitle">
-            A manual view of one filtered section tree and two visible section
-            editors.
+            A manual view of one filtered section tree and an editor for every
+            visible section.
           </p>
         </div>
         <div className="tree-spike-controls">
@@ -194,7 +233,17 @@ export function TreeSpikePage() {
                   className="tree-spike-node"
                   style={{paddingLeft: `${depth * 16}px`}}
                 >
-                  <span className="tree-spike-node-label">{node.label}</span>
+                  <a
+                    className="tree-spike-node-label"
+                    href={`#${sectionAnchorId(node.id)}`}
+                    aria-current={
+                      currentHash === `#${sectionAnchorId(node.id)}`
+                        ? 'true'
+                        : undefined
+                    }
+                  >
+                    {node.label}
+                  </a>
                   <span className="tree-spike-node-position">
                     #{node.position}
                   </span>
@@ -210,7 +259,11 @@ export function TreeSpikePage() {
               </p>
             ) : null}
             {sections.map((section) => (
-              <section key={section.id} className="tree-spike-section">
+              <section
+                key={section.id}
+                id={sectionAnchorId(section.id)}
+                className="tree-spike-section"
+              >
                 <header>
                   <div>
                     <h2>{section.label}</h2>

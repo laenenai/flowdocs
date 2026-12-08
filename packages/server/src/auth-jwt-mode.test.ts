@@ -790,7 +790,12 @@ describe('Hocuspocus authorization', () => {
       connectionConfig: {readOnly: false},
       socketId: 'same-connection',
       connection: {context: first},
-    } as never)).rejects.toThrow(/invalid|expired|authentication/i);
+    } as never)).rejects.toMatchObject({
+      // The client distinguishes a rejected refresh by this reason, so the
+      // generic reauthorization error is reported in the structured shape.
+      reason: collab.TOKEN_SYNC_UNAUTHORIZED_REASON,
+      code: 4401,
+    });
   });
 
   it('creates a fresh bounded connection identity on every provider authentication', async () => {

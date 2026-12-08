@@ -21,9 +21,18 @@ export type CollaborativeUser = {
 };
 
 /**
- * The state of the websocket connection to the Hocuspocus server.
+ * The state of the document's collaboration connection.
+ *
+ * `connected` means the socket is open, the provider authenticated, and the
+ * first sync completed — not merely that the shared websocket is open.
+ * `unauthorized` means the server rejected the token (expired or revoked)
+ * while the socket may still be open and retrying.
  */
-export type EditorStatus = 'connecting' | 'connected' | 'disconnected';
+export type EditorStatus =
+  | 'connecting'
+  | 'connected'
+  | 'disconnected'
+  | 'unauthorized';
 
 export type CollaborativeEditorProps = {
   /** The Hocuspocus document name (the room to join). */
@@ -38,6 +47,14 @@ export type CollaborativeEditorProps = {
    * When omitted, a server running in dev mode falls back to its dev actor.
    */
   accessToken?: string;
+  /**
+   * Called when the server rejects the collaboration token (expired or
+   * revoked). Return a freshly minted token; the provider re-authenticates
+   * over the existing connection, so unsynced local edits survive and the
+   * document is not resynced. The host should also update `accessToken` and
+   * any REST bearer token it uses.
+   */
+  refreshAccessToken?: () => Promise<string | null | undefined>;
   /** Local monotonic authorization epoch; no editor remount is performed. */
   authorizationGeneration?: number;
   /** Placeholder shown while the document is empty. */

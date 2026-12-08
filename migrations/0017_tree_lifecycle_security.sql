@@ -297,9 +297,13 @@ $fn$;
 
 CREATE OR REPLACE FUNCTION tree_security_ledger_touch_activity(
   p_event_type text,p_tree_document_id text,p_document_id text,p_actor_id text,p_payload jsonb
-) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
-  SELECT (entry_hash)::text FROM tree_security_ledger_append(
-    p_event_type,p_tree_document_id,p_document_id,p_actor_id,now(),p_payload)
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
+BEGIN
+  -- plpgsql (like every other body in this migration) keeps creation valid
+  -- under a schema-scoped search_path; the call resolves at execution time.
+  PERFORM tree_security_ledger_append(
+    p_event_type,p_tree_document_id,p_document_id,p_actor_id,now(),p_payload);
+END
 $fn$;
 
 CREATE OR REPLACE FUNCTION tree_activity_insert_only() RETURNS trigger

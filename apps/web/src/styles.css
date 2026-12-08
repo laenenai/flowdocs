@@ -2490,6 +2490,16 @@ button {
   white-space: nowrap;
 }
 
+.tree-spike-outline a.tree-spike-node-label:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.tree-spike-outline a.tree-spike-node-label[aria-current='true'] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .tree-spike-node-position {
   flex: none;
   color: var(--muted);
@@ -2510,6 +2520,13 @@ button {
   border-radius: 16px;
   background: var(--surface);
   box-shadow: var(--shadow-sm);
+  /* Keep the section header clear of page chrome when jumped to. */
+  scroll-margin-top: 24px;
+}
+
+.tree-spike-section:target {
+  border-color: var(--accent);
+  box-shadow: var(--shadow-md);
 }
 
 .tree-spike-section header {

@@ -59,6 +59,11 @@ export function outlineRows<Node extends Pick<ProjectedTreeNode, 'id' | 'parentI
   return rows;
 }
 
+/** Stable DOM id for a section anchor, shared by outline links and sections. */
+export function sectionAnchorId(nodeId: string): string {
+  return `section-${nodeId}`;
+}
+
 /** Keeps live-document tokens and identifies only newly visible documents. */
 export function planContentTokens(
   nodes: ProjectedTreeNode[],

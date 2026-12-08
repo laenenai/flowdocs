@@ -4,6 +4,7 @@ packages/server/dist
 dist-ssr/
 .env
 .env.local
+.env.app
 *.log
 .DS_Store
 coverage/

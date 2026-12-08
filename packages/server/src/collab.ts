@@ -153,6 +153,15 @@ export type CollaborationContext = {
 };
 
 /**
+ * Close reason attached when a refreshed token is rejected by `onTokenSync`.
+ * Hocuspocus drops the code from the hook error when it closes the document
+ * connection, so the client matches on this reason (with close code 1000).
+ * The literal is duplicated in `packages/react/src/tokenSyncClose.ts`; keep the
+ * two in step.
+ */
+export const TOKEN_SYNC_UNAUTHORIZED_REASON = 'token-sync-unauthorized';
+
+/**
  * Admission gate for NEW collaboration connections. While any fence is
  * tripped — the Postgres health monitor, the Redis heartbeat (including
  * its fail-closed startup, before the first echo), or the drain state —
@@ -757,21 +766,40 @@ export function buildCollaborationServerConfiguration(
         if (isInternalOperationContext(previous)) return previous as CollaborationContext;
         if (previous === undefined || previous === null) throw new Error('Authentication required');
         const admittedAt = previous.admittedAt;
-        if (previous.connectionId !== undefined) options.treeRooms?.releaseConnection(previous.connectionId);
-        return authorizeCollaborationConnection(
-          documentName,
-          token,
-          connectionConfig,
-          getDocumentLocation,
-          loadPinnedTemplate,
-          {
-            connectionId: socketId,
-            treeRooms: options.treeRooms,
-            // Token refresh may shorten the verified exp, but the same socket
-            // never receives another fifteen-minute admission window.
-            ...(admittedAt === undefined ? {} : {now: () => admittedAt}),
-          },
-        );
+        // A refreshed token may carry write where the previous one did not, so
+        // clear an earlier read-only verdict and let authorization re-derive it.
+        connectionConfig.readOnly = false;
+        try {
+          if (previous.connectionId !== undefined) options.treeRooms?.releaseConnection(previous.connectionId);
+          const context = await authorizeCollaborationConnection(
+            documentName,
+            token,
+            connectionConfig,
+            getDocumentLocation,
+            loadPinnedTemplate,
+            {
+              connectionId: socketId,
+              treeRooms: options.treeRooms,
+              // Token refresh may shorten the verified exp, but the same socket
+              // never receives another fifteen-minute admission window.
+              ...(admittedAt === undefined ? {} : {now: () => admittedAt}),
+            },
+          );
+          connection.readOnly = connectionConfig.readOnly;
+          connection.context = context;
+          return context;
+        } catch {
+          // Fail closed: a rejected refresh must not leave a connection that
+          // was previously read-only able to write. Hocuspocus closes the
+          // document connection with this reason, which the client treats as
+          // an auth failure and recovers from with its bounded refresh loop.
+          connectionConfig.readOnly = true;
+          connection.readOnly = true;
+          throw Object.assign(new Error(TOKEN_SYNC_UNAUTHORIZED_REASON), {
+            code: 4401,
+            reason: TOKEN_SYNC_UNAUTHORIZED_REASON,
+          });
+        }
       },
       (_payload, authorization) => authorization,
     ),

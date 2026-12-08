@@ -375,6 +375,35 @@ export function TreePage() {
     historyButtonRef.current?.focus();
   }, []);
   const selected = snapshot?.nodes.find((node) => node.id === selectedNodeId) ?? null;
+  // A rejected collaboration token (for example after a dev-server restart
+  // changed its signing key) is retried in place. Re-mint only the mounted
+  // document and hand the provider the fresh token.
+  const refreshContentToken = useCallback(async (documentId: string): Promise<string | undefined> => {
+    if (authMode !== 'dev' || grantConfig === null) return undefined;
+    let grants: TreeGrant[];
+    if (grantConfig.scoped === null) {
+      grants = [grantConfig.ownerGrant];
+    } else {
+      const bindingIndex = grantConfig.scoped.bindings.findIndex((binding) => binding.documentId === documentId);
+      if (bindingIndex < 0) return undefined;
+      const batches = planScopedProviderGrants(
+        treeId, grantConfig.bucket, grantConfig.prefix, grantConfig.scoped.role, grantConfig.scoped.bindings,
+      );
+      grants = batches[Math.floor(bindingIndex / 8)]?.treeGrants ?? [];
+    }
+    if (grants.length === 0) return undefined;
+    const {token} = await createDevToken(documentId, grantConfig.role, user.name, {treeGrants: grants});
+    setTokens((current) => {
+      const next = {...current, [documentId]: token};
+      tokensRef.current = next;
+      return next;
+    });
+    return token;
+  }, [authMode, grantConfig, treeId, user.name]);
+  const selectedContentDocumentId = selected?.contentDocumentId ?? null;
+  const refreshSelectedToken = selectedContentDocumentId === null
+    ? undefined
+    : () => refreshContentToken(selectedContentDocumentId);
   const canManageTree = snapshot?.treeVersion !== undefined && snapshot.nodes.some((node) =>
     node.capabilities?.manage_tree === true && node.authoring !== undefined,
   );
@@ -447,6 +476,7 @@ export function TreePage() {
                       collabUrl={collabUrl}
                       collaborationSocket={socket}
                       accessToken={tokens[selected.contentDocumentId]}
+                      refreshAccessToken={refreshSelectedToken}
                       authorizationGeneration={authorizationGeneration}
                       readOnly={!canEditTreeContent(selected)}
                       user={user}

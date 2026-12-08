@@ -48,6 +48,15 @@ services:
       redis:
         condition: service_healthy
 
+  dex:
+    image: ghcr.io/dexidp/dex:v2.42.0
+    profiles: ["app"]
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    ports:
+      - "5556:5556"
+    volumes:
+      - ./docker/dex/config.yaml:/etc/dex/config.yaml:ro
+
   # --- Real-service e2e stack -------------------------------------------------
   # Run with:
   #   docker compose -p lexical-e2e --profile e2e up -d --wait \
