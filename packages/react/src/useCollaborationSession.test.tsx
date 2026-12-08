@@ -2,6 +2,8 @@
 import {act, renderHook} from '@testing-library/react';
 import {StrictMode} from 'react';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {Awareness} from 'y-protocols/awareness';
+import * as Y from 'yjs';
 
 import {
   resolveProviderToken,
@@ -26,25 +28,50 @@ const providerMock = vi.hoisted(() => {
   };
 
   const instances: ProviderInstance[] = [];
+  const failures: {attach: Error | null; construct: Error | null} = {
+    attach: null,
+    construct: null,
+  };
 
   class MockHocuspocusProvider {
     readonly options: ProviderOptions;
-    readonly attach = vi.fn();
+    readonly attach = vi.fn(() => {
+      if (failures.attach !== null) {
+        throw failures.attach;
+      }
+    });
     readonly connect = vi.fn();
-    readonly destroy = vi.fn();
+    readonly destroy = vi.fn(() => {
+      const socket = this.options.websocketProvider as
+        | {detach?: (provider: MockHocuspocusProvider) => void}
+        | undefined;
+      socket?.detach?.(this);
+    });
 
     constructor(options: ProviderOptions) {
+      if (failures.construct !== null) {
+        throw failures.construct;
+      }
       this.options = options;
       instances.push(this);
     }
+
+    get effectiveName(): string {
+      return this.options.name ?? '';
+    }
   }
 
-  return {instances, MockHocuspocusProvider};
+  return {instances, failures, MockHocuspocusProvider};
 });
 
 vi.mock('@hocuspocus/provider', () => ({
   HocuspocusProvider: providerMock.MockHocuspocusProvider,
 }));
+
+beforeEach(() => {
+  providerMock.failures.attach = null;
+  providerMock.failures.construct = null;
+});
 
 function readToken(option: TokenOption): string | undefined {
   return typeof option === 'function' ? option() : option;
@@ -283,6 +310,84 @@ describe('useCollaborationSession shared socket', () => {
 
     unmount();
     expect(provider?.destroy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useCollaborationSession construction failure cleanup', () => {
+  beforeEach(() => {
+    providerMock.instances.length = 0;
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('destroys the document and awareness when provider construction fails', () => {
+    const destroyAwareness = vi.spyOn(Awareness.prototype, 'destroy');
+    const destroyDoc = vi.spyOn(Y.Doc.prototype, 'destroy');
+    providerMock.failures.construct = new Error('constructor failed');
+
+    const {result, unmount} = renderHook(() =>
+      useCollaborationSession('doc-1', 'ws://collab.test'),
+    );
+    flushProviderCreation();
+
+    expect(result.current.session).toBeNull();
+    expect(result.current.error?.message).toBe('constructor failed');
+    expect(providerMock.instances).toHaveLength(0);
+    expect(destroyAwareness).toHaveBeenCalled();
+    expect(destroyDoc).toHaveBeenCalledTimes(1);
+    const awarenessDestroyCalls = destroyAwareness.mock.calls.length;
+
+    unmount();
+    expect(destroyAwareness).toHaveBeenCalledTimes(awarenessDestroyCalls);
+    expect(destroyDoc).toHaveBeenCalledTimes(1);
+  });
+
+  it('destroys a failed attachment without detaching a pre-existing provider', () => {
+    const destroyAwareness = vi.spyOn(Awareness.prototype, 'destroy');
+    const destroyDoc = vi.spyOn(Y.Doc.prototype, 'destroy');
+    const preExisting = {name: 'doc-1'};
+    const providerMap = new Map<string, unknown>([['doc-1', preExisting]]);
+    const socket = {
+      configuration: {providerMap},
+      connect: vi.fn(),
+      destroy: vi.fn(),
+      detach: vi.fn(() => {
+        socket.configuration.providerMap.delete('doc-1');
+      }),
+    } as unknown as CollaborationSocket;
+    providerMock.failures.attach = new Error('attachment failed');
+
+    const {result, unmount} = renderHook(() =>
+      useCollaborationSession(
+        'doc-1',
+        'ws://collab.test',
+        undefined,
+        undefined,
+        socket,
+      ),
+    );
+    flushProviderCreation();
+
+    expect(result.current.session).toBeNull();
+    expect(result.current.error?.message).toBe('attachment failed');
+    expect(providerMock.instances).toHaveLength(1);
+    const provider = providerMock.instances[0];
+    expect(provider?.destroy).toHaveBeenCalledTimes(1);
+    expect(socket.detach).toHaveBeenCalledWith(provider);
+    expect(providerMap.get('doc-1')).toBe(preExisting);
+    expect(destroyAwareness).toHaveBeenCalled();
+    expect(destroyDoc).toHaveBeenCalledTimes(1);
+    expect(socket.destroy).not.toHaveBeenCalled();
+    const awarenessDestroyCalls = destroyAwareness.mock.calls.length;
+
+    unmount();
+    expect(provider?.destroy).toHaveBeenCalledTimes(1);
+    expect(destroyAwareness).toHaveBeenCalledTimes(awarenessDestroyCalls);
+    expect(destroyDoc).toHaveBeenCalledTimes(1);
   });
 });
 

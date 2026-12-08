@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {Link, useSearchParams} from 'react-router-dom';
 import {
   CollaborativeEditor,
@@ -43,9 +43,12 @@ export function TreeSpikePage() {
 
   // The outline links navigate by hash, so the hash is the current section.
   const [currentHash, setCurrentHash] = useState('');
+  const pendingHashRef = useRef<string | null>(null);
   useEffect(() => {
     const readHash = () => {
-      setCurrentHash(window.location.hash);
+      const hash = window.location.hash;
+      pendingHashRef.current = hash === '' ? null : hash;
+      setCurrentHash(hash);
     };
     readHash();
     window.addEventListener('hashchange', readHash);
@@ -117,6 +120,39 @@ export function TreeSpikePage() {
 
   const rows = snapshot === null ? [] : outlineRows(snapshot.nodes);
   const sections = snapshot?.nodes ?? [];
+
+  useEffect(() => {
+    const hash = pendingHashRef.current;
+    if (hash === null || hash !== currentHash) {
+      return;
+    }
+    const target = document.getElementById(hash.slice(1));
+    if (target !== null) {
+      target.scrollIntoView();
+      const box = target.getBoundingClientRect();
+      const scrollMarginTop = Number.parseFloat(
+        window.getComputedStyle(target).scrollMarginTop,
+      );
+      const editorsReady = sections.every((section) =>
+        document
+          .getElementById(sectionAnchorId(section.id))
+          ?.querySelector('[contenteditable]'),
+      );
+      const atDocumentEnd =
+        window.scrollY >=
+        document.documentElement.scrollHeight - window.innerHeight - 1;
+      if (
+        (window.scrollY === 0 && box.top >= 0 && box.top < window.innerHeight) ||
+        (editorsReady &&
+          (box.top <= scrollMarginTop + 1 ||
+            (atDocumentEnd && box.top >= 0 && box.top < window.innerHeight)))
+      ) {
+        // Consume the fragment once its final editor layout has reached the
+        // target. Later snapshots must not pull the reader back to it.
+        pendingHashRef.current = null;
+      }
+    }
+  });
 
   return (
     <main className="tree-spike-page">

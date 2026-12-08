@@ -166,7 +166,14 @@ try {
   await pool.end();
 }
 
+const treeUrl = `http://localhost:5173/tree/${tree.id}`;
+const spikeUrl = `http://localhost:5173/dev/tree-spike?tree=${tree.id}`;
+
 console.log(`tree:  ${tree.id}`);
 console.log(`root:  ${rootNode.id}`);
-console.log(`url:   http://localhost:5173/tree/${tree.id}`);
-console.log(`spike: http://localhost:5173/dev/tree-spike?tree=${tree.id}`);
+console.log(`url:   ${treeUrl}`);
+console.log(`spike: ${spikeUrl}`);
+console.log('');
+console.log('Proof overrides:');
+console.log(`export TREE_URL="${treeUrl}"`);
+console.log(`export SPIKE_URL="${spikeUrl}"`);

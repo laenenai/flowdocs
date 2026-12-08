@@ -226,9 +226,12 @@ export function TreePage() {
 
   // The outline links navigate by hash, so the hash is the current section.
   const [currentHash, setCurrentHash] = useState('');
+  const pendingHashRef = useRef<string | null>(null);
   useEffect(() => {
     const readHash = () => {
-      setCurrentHash(window.location.hash);
+      const hash = window.location.hash;
+      pendingHashRef.current = hash === '' ? null : hash;
+      setCurrentHash(hash);
     };
     readHash();
     window.addEventListener('hashchange', readHash);
@@ -237,6 +240,40 @@ export function TreePage() {
 
   const rows = snapshot === null ? [] : outlineRows(snapshot.nodes);
   const sections = snapshot?.nodes ?? [];
+
+  useEffect(() => {
+    const hash = pendingHashRef.current;
+    if (hash === null || hash !== currentHash) {
+      return;
+    }
+    const target = document.getElementById(hash.slice(1));
+    if (target !== null) {
+      target.scrollIntoView();
+      const box = target.getBoundingClientRect();
+      const scrollMarginTop = Number.parseFloat(
+        window.getComputedStyle(target).scrollMarginTop,
+      );
+      const editorsReady = sections.every((section) =>
+        document
+          .getElementById(sectionAnchorId(section.id))
+          ?.querySelector('[contenteditable]'),
+      );
+      const atDocumentEnd =
+        window.scrollY >=
+        document.documentElement.scrollHeight - window.innerHeight - 1;
+      if (
+        (window.scrollY === 0 && box.top >= 0 && box.top < window.innerHeight) ||
+        (editorsReady &&
+          (box.top <= scrollMarginTop + 1 ||
+            (atDocumentEnd && box.top >= 0 && box.top < window.innerHeight)))
+      ) {
+        // Editors can grow after their section first mounts. Keep retrying
+        // until the scroll really reaches the target, then leave later
+        // snapshots (and the reader's own scrolling) alone.
+        pendingHashRef.current = null;
+      }
+    }
+  });
 
   return (
     <main className="page tree-spike-page">
