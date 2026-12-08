@@ -206,9 +206,11 @@ npm run test:multi         # 3-instance Compose e2e (cross-instance sync)
 npm run test:chaos -- <mode> # kill-instance, drain, redis-blackhole,
                              # partition, redis-failover, postgres-failover
 npm run test:load          # 500-client load/soak (LOAD_* env)
+npm run test:tree-multi    # 3-instance tree SSE/replay/recovery proof
 npm run test:ingress       # ingress rate-limit harness
 npm run restore:s3         # S3 restore drill
 npm run pack:react         # dry-run the React package tarball
+node scripts/tree-security-release-checks.mjs # manifests, audit, and license gate
 ```
 
 `test:multi`, `test:chaos`, and `test:load` manage their own Compose stacks.
@@ -753,9 +755,10 @@ lints the VM/Nomad artifacts. See the
 
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
-- `npm test` — 1,519 server tests (1,445 pass / 74 skipped without a live
-  `TEST_DATABASE_URL`), 192 React, 37 MCP, and 104 web tests; the skipped
-  server suites run when a disposable Postgres is available
+- `npm test` with `TEST_DATABASE_URL` — 2,262 server, 221 React, 37 MCP, and
+  174 web tests (2,694 total across 187 files), all passing with no skips;
+  template blueprint release evidence is recorded in
+  [`docs/superpowers/reviews/2026-12-08-template-tree-blueprints-security.md`](docs/superpowers/reviews/2026-12-08-template-tree-blueprints-security.md)
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
 - `npm run smoke:flowdoc` — real PNG + host-anchor setup, archive/content
   exports, new-id archive and comment-free content imports, byte-identical image
@@ -856,18 +859,23 @@ lints the VM/Nomad artifacts. See the
 
 Release/distribution follow-ups that are tracked but not yet closed:
 
-- [ ] **Record the `@sesamecare-oss/redlock` license exception.** The server
-      depends on `@sesamecare-oss/redlock@1.4.0` transitively through
-      `@hocuspocus/extension-redis`. Its package metadata says
-      `UNLICENSED`, while the published tarball also ships the upstream MIT
-      `LICENSE.md` (copyright 2015 Mike Marcacci). Decision: accept the risk
-      for distribution/publication on the basis that the package is an
-      unmodified transitive dependency and the Redlock path is disabled at
-      runtime (`lockTimeout: 0`; Postgres owns all locking). Record the
-      approver and date, and include the upstream MIT notice with release
-      artifacts. Revisit at the next major release or when upstream ships
-      properly licensed metadata. This is a recorded risk acceptance, not a
-      legal opinion.
+- [ ] **Resolve the blocking `@sesamecare-oss/redlock` license violation.** The
+      server depends on `@sesamecare-oss/redlock@1.4.0` transitively through
+      `@hocuspocus/extension-redis@4.9.0`, whose installed package metadata is
+      `UNLICENSED`. `node scripts/tree-security-release-checks.mjs` fails while
+      this remains unresolved. Replace the dependency or formally confirm
+      distribution rights; only an explicit legal/release decision may change
+      the checked-in blocked-package rule. Runtime lock configuration is not a
+      substitute for distribution permission.
+- [ ] Enforce the planned 2,000-match and 2 MiB search bounds before claiming
+      that release gate. The saturation probes returned 1,048,576 matches for
+      a 2 MiB repeated-character input and accepted a 2 MiB + 1 scan without
+      rejection. The exact-size query stayed within two seconds, but neither
+      hard cap held. See the template blueprint security evidence linked above.
+- [ ] Obtain legal confirmation for the two installed optional `@img/sharp`
+      packages covered by the scoped, non-blocking `LGPL-3.0-or-later`
+      exceptions in `scripts/security-license-allowlist.json`; the exceptions
+      remain visible in every release-check run.
 - [ ] Keep `lockTimeout: 0`; do not re-enable the Redis Redlock without a
       new license and architecture review.
 - [ ] Re-run the 2-hour soak on Linux staging. The local Docker Desktop run

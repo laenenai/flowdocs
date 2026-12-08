@@ -1,0 +1,948 @@
+#!/usr/bin/env node
+/**
+ * Release gate for dependency manifests, npm advisories, and installed-package
+ * licenses.
+ *
+ * The check is read-only and intentionally conservative:
+ * - package.json and package-lock.json must match the checked-in revision and
+ *   must not have untracked changes.
+ * - npm audit must be available and report no high or critical advisories.
+ * - every installed package license must be allowlisted. Scoped accepted
+ *   exceptions are reported as non-blocking; blocked packages fail the gate.
+ *
+ * Output is limited to package names, versions, license identifiers,
+ * severities, advisory titles/IDs, and counts. Paths, environment values,
+ * tokens, and file contents are never printed.
+ */
+import {spawnSync} from 'node:child_process';
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+} from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import {fileURLToPath} from 'node:url';
+
+const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const MANIFESTS = ['package.json', 'package-lock.json'];
+const ALLOWLIST_FILE = path.join(ROOT, 'scripts/security-license-allowlist.json');
+const AUDIT_TIMEOUT_MS = 120_000;
+const SEVERITY_ORDER = ['critical', 'high', 'moderate', 'low', 'info'];
+const SEVERITY_RANK = new Map(SEVERITY_ORDER.map((severity, index) => [severity, index]));
+
+function readAllowlist() {
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(ALLOWLIST_FILE, 'utf8'));
+  } catch (error) {
+    const code = error && typeof error === 'object' ? error.code : undefined;
+    throw new Error(
+      `cannot read scripts/security-license-allowlist.json${code ? ` (${code})` : ''}`,
+    );
+  }
+  if (!parsed || !Array.isArray(parsed.licenses) || parsed.licenses.length === 0) {
+    throw new Error(
+      'scripts/security-license-allowlist.json must contain a non-empty "licenses" array',
+    );
+  }
+  const licenses = [];
+  for (const value of parsed.licenses) {
+    if (typeof value !== 'string' || value.trim() === '') {
+      throw new Error(
+        'scripts/security-license-allowlist.json contains a non-string license entry',
+      );
+    }
+    licenses.push(value.trim());
+  }
+
+  if (
+    parsed.acceptedExceptions !== undefined &&
+    !Array.isArray(parsed.acceptedExceptions)
+  ) {
+    throw new Error(
+      'scripts/security-license-allowlist.json "acceptedExceptions" must be an array',
+    );
+  }
+
+  const acceptedExceptions = [];
+  for (const [index, entry] of (parsed.acceptedExceptions ?? []).entries()) {
+    if (!entry || typeof entry !== 'object') {
+      throw new Error(`acceptedExceptions[${index}] must be an object`);
+    }
+    if (typeof entry.license !== 'string' || entry.license.trim() === '') {
+      throw new Error(`acceptedExceptions[${index}] must name a license`);
+    }
+    if (entry.blocking !== false) {
+      throw new Error(`acceptedExceptions[${index}] must set blocking to false`);
+    }
+    if (typeof entry.reason !== 'string' || entry.reason.trim() === '') {
+      throw new Error(`acceptedExceptions[${index}] must include a reason`);
+    }
+    if (typeof entry.status !== 'string' || entry.status.trim() === '') {
+      throw new Error(`acceptedExceptions[${index}] must include a status`);
+    }
+
+    const packages = [];
+    if (entry.packages !== undefined) {
+      if (
+        !Array.isArray(entry.packages) ||
+        entry.packages.some((value) => typeof value !== 'string' || value.trim() === '')
+      ) {
+        throw new Error(`acceptedExceptions[${index}] packages must be non-empty strings`);
+      }
+      packages.push(...entry.packages.map((value) => value.trim()));
+    }
+
+    let matcher = null;
+    if (entry.match !== undefined) {
+      if (typeof entry.match !== 'string' || entry.match.trim() === '') {
+        throw new Error(`acceptedExceptions[${index}] match must be a non-empty string`);
+      }
+      try {
+        matcher = new RegExp(entry.match);
+      } catch {
+        throw new Error(`acceptedExceptions[${index}] has an invalid match pattern`);
+      }
+    }
+    if (packages.length === 0 && !matcher) {
+      throw new Error(
+        `acceptedExceptions[${index}] must scope itself with packages or match`,
+      );
+    }
+
+    acceptedExceptions.push({
+      license: entry.license.trim(),
+      packages,
+      matcher,
+      reason: entry.reason.trim(),
+      status: entry.status.trim(),
+      blocking: false,
+    });
+  }
+
+  if (parsed.blockedPackages !== undefined && !Array.isArray(parsed.blockedPackages)) {
+    throw new Error(
+      'scripts/security-license-allowlist.json "blockedPackages" must be an array',
+    );
+  }
+
+  const blockedPackages = [];
+  for (const [index, entry] of (parsed.blockedPackages ?? []).entries()) {
+    if (!entry || typeof entry !== 'object') {
+      throw new Error(`blockedPackages[${index}] must be an object`);
+    }
+    if (entry.blocking !== true) {
+      throw new Error(`blockedPackages[${index}] must set blocking to true`);
+    }
+    const packageName =
+      typeof entry.package === 'string' && entry.package.trim() !== ''
+        ? entry.package.trim()
+        : '';
+    let matcher = null;
+    if (entry.match !== undefined) {
+      if (typeof entry.match !== 'string' || entry.match.trim() === '') {
+        throw new Error(`blockedPackages[${index}] match must be a non-empty string`);
+      }
+      try {
+        matcher = new RegExp(entry.match);
+      } catch {
+        throw new Error(`blockedPackages[${index}] has an invalid match pattern`);
+      }
+    }
+    if (!packageName && !matcher) {
+      throw new Error(`blockedPackages[${index}] must name a package or match pattern`);
+    }
+    blockedPackages.push({
+      package: packageName,
+      matcher,
+      license:
+        typeof entry.license === 'string' && entry.license.trim() !== ''
+          ? entry.license.trim()
+          : '',
+      reason:
+        typeof entry.reason === 'string' && entry.reason.trim() !== ''
+          ? entry.reason.trim()
+          : 'package is on the blocking list',
+      blocking: true,
+    });
+  }
+
+  return {
+    licenses,
+    allowed: new Set(licenses.map((license) => license.toLowerCase())),
+    acceptedExceptions,
+    blockedPackages,
+  };
+}
+
+function ruleMatchesPackage(rule, packageName) {
+  if (rule.packages && rule.packages.includes(packageName)) return true;
+  if (rule.package && rule.package === packageName) return true;
+  if (rule.matcher && rule.matcher.test(packageName)) return true;
+  return false;
+}
+
+function safeLabel(value, maxLength = 120) {
+  let text = String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const home = process.env.HOME;
+  if (home) text = text.split(home).join('<home>');
+  text = text.split(ROOT).join('<repo>');
+  text = text.replace(/https?:\/\/\S+/gi, '<url>');
+  if (text.length > maxLength) text = `${text.slice(0, maxLength - 3)}...`;
+  return text || '(none)';
+}
+
+function safePackageName(value) {
+  return safeLabel(value, 200).replace(/[^A-Za-z0-9@/._+-]/g, '?');
+}
+
+function checkManifests() {
+  const result = {
+    ok: false,
+    detail: '',
+  };
+
+  const diff = spawnSync(
+    'git',
+    ['-c', 'core.pager=cat', 'diff', '--no-ext-diff', '--exit-code', '--', ...MANIFESTS],
+    {cwd: ROOT, encoding: 'utf8'},
+  );
+  if (diff.error) {
+    result.detail = `git diff could not run${diff.error.code ? ` (${diff.error.code})` : ''}`;
+    return result;
+  }
+  if (diff.status !== 0 && diff.status !== 1) {
+    result.detail = `git diff failed with exit ${diff.status}`;
+    return result;
+  }
+
+  const status = spawnSync(
+    'git',
+    ['status', '--porcelain', '--', ...MANIFESTS],
+    {cwd: ROOT, encoding: 'utf8'},
+  );
+  if (status.error) {
+    result.detail = `git status could not run${status.error.code ? ` (${status.error.code})` : ''}`;
+    return result;
+  }
+  if (status.status !== 0) {
+    result.detail = `git status failed with exit ${status.status}`;
+    return result;
+  }
+
+  const statusLines = String(status.stdout ?? '')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter(Boolean);
+
+  if (diff.status === 1 || statusLines.length > 0) {
+    const shown = statusLines
+      .map((line) => line.slice(3).replace(/^"|"$/g, ''))
+      .filter((file) => MANIFESTS.includes(file));
+    const names = shown.length > 0 ? shown : MANIFESTS;
+    result.detail = `${names.join(', ')} changed or untracked`;
+    return result;
+  }
+
+  result.ok = true;
+  return result;
+}
+
+function parseAuditJson(stdout) {
+  const text = String(stdout ?? '').trim();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(text.slice(start, end + 1));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+function auditFailureReason(result) {
+  if (result.error) {
+    return `could not start npm (${result.error.code ?? 'spawn error'})`;
+  }
+  if (result.signal) {
+    return `terminated by ${result.signal}`;
+  }
+  const stderr = String(result.stderr ?? '');
+  const networkCode = /\b(E[A-Z][A-Z0-9_]+)\b/.exec(stderr);
+  if (networkCode) {
+    return `registry/network unavailable (${networkCode[1]})`;
+  }
+  return `exit ${result.status ?? 'unknown'} without a usable JSON report`;
+}
+
+function runAudit() {
+  const result = spawnSync('npm', ['audit', '--json'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: AUDIT_TIMEOUT_MS,
+  });
+
+  const report = parseAuditJson(result.stdout);
+  if (!report || typeof report !== 'object') {
+    return {
+      ok: false,
+      detail: auditFailureReason(result),
+      counts: null,
+      total: 0,
+      entries: [],
+    };
+  }
+
+  if (report.error) {
+    const code =
+      typeof report.error.code === 'string' && /^E[A-Z0-9_]+$/.test(report.error.code)
+        ? report.error.code
+        : 'audit error';
+    return {
+      ok: false,
+      detail: `registry/network unavailable (${code})`,
+      counts: null,
+      total: 0,
+      entries: [],
+    };
+  }
+
+  const meta = report.metadata?.vulnerabilities ?? {};
+  const counts = {};
+  for (const severity of SEVERITY_ORDER) {
+    const value = Number(meta[severity]);
+    counts[severity] = Number.isFinite(value) && value > 0 ? value : 0;
+  }
+
+  const vulnerabilities = report.vulnerabilities;
+  const entries = [];
+  if (vulnerabilities && typeof vulnerabilities === 'object') {
+    for (const [name, vulnerability] of Object.entries(vulnerabilities)) {
+      if (!vulnerability || typeof vulnerability !== 'object') continue;
+      const severity = SEVERITY_ORDER.includes(vulnerability.severity)
+        ? vulnerability.severity
+        : 'unknown';
+      const advisories = [];
+      if (Array.isArray(vulnerability.via)) {
+        for (const via of vulnerability.via) {
+          if (typeof via === 'string') {
+            advisories.push(`via ${safePackageName(via)}`);
+          } else if (via && typeof via === 'object') {
+            const id =
+              typeof via.source === 'number' || typeof via.source === 'string'
+                ? String(via.source)
+                : 'unknown';
+            const title = via.title ? `: ${safeLabel(via.title)}` : '';
+            advisories.push(`advisory ${safeLabel(id, 80)}${title}`);
+          }
+        }
+      }
+      entries.push({
+        name: safePackageName(name),
+        severity,
+        advisories: [...new Set(advisories)].sort(),
+      });
+    }
+  }
+
+  entries.sort((left, right) => {
+    const leftRank = SEVERITY_RANK.get(left.severity) ?? SEVERITY_ORDER.length;
+    const rightRank = SEVERITY_RANK.get(right.severity) ?? SEVERITY_ORDER.length;
+    if (leftRank !== rightRank) return leftRank - rightRank;
+    return left.name.localeCompare(right.name);
+  });
+
+  if (!SEVERITY_ORDER.some((severity) => meta[severity] !== undefined)) {
+    for (const severity of SEVERITY_ORDER) counts[severity] = 0;
+    for (const entry of entries) {
+      if (counts[entry.severity] !== undefined) counts[entry.severity] += 1;
+    }
+  }
+
+  const reportedTotal = Number(meta.total);
+  const total =
+    Number.isFinite(reportedTotal) && reportedTotal >= 0
+      ? reportedTotal
+      : SEVERITY_ORDER.reduce((sum, severity) => sum + counts[severity], 0);
+
+  const highOrCritical = counts.high + counts.critical > 0;
+  return {
+    ok: !highOrCritical,
+    detail: highOrCritical
+      ? `${counts.high + counts.critical} high/critical vulnerabilities`
+      : 'no high or critical vulnerabilities',
+    counts,
+    total,
+    entries,
+    highOrCritical,
+  };
+}
+
+function tokenizeExpression(expression) {
+  const tokens = [];
+  let index = 0;
+  while (index < expression.length) {
+    const character = expression[index];
+    if (/\s/.test(character)) {
+      index += 1;
+      continue;
+    }
+    if (character === '(' || character === ')') {
+      tokens.push(character);
+      index += 1;
+      continue;
+    }
+    const match = /^[A-Za-z0-9][A-Za-z0-9.+:-]*/.exec(expression.slice(index));
+    if (!match) throw new Error('invalid SPDX character');
+    tokens.push(match[0]);
+    index += match[0].length;
+  }
+  return tokens;
+}
+
+/**
+ * Parse the SPDX expression subset used by package.json license fields.
+ * Returns every referenced license leaf; WITH exceptions are not licenses.
+ */
+function parseLicenseExpression(expression) {
+  const tokens = tokenizeExpression(expression);
+  if (tokens.length === 0) throw new Error('empty SPDX expression');
+  let index = 0;
+  const leaves = [];
+
+  const isOperator = (token) =>
+    typeof token === 'string' && ['AND', 'OR', 'WITH'].includes(token.toUpperCase());
+
+  function parseAtom() {
+    const token = tokens[index];
+    if (token === '(') {
+      index += 1;
+      const node = parseOr();
+      if (tokens[index] !== ')') throw new Error('missing closing parenthesis');
+      index += 1;
+      return node;
+    }
+    if (!token || token === ')' || isOperator(token)) {
+      throw new Error('expected a license identifier');
+    }
+    index += 1;
+    const license = token;
+    let exception;
+    if (tokens[index] && tokens[index].toUpperCase() === 'WITH') {
+      index += 1;
+      const candidate = tokens[index];
+      if (!candidate || candidate === ')' || isOperator(candidate)) {
+        throw new Error('missing license exception');
+      }
+      exception = candidate;
+      index += 1;
+    }
+    leaves.push(license);
+    return {type: 'license', license, exception};
+  }
+
+  function parseAnd() {
+    let node = parseAtom();
+    while (tokens[index] && tokens[index].toUpperCase() === 'AND') {
+      index += 1;
+      node = {type: 'and', left: node, right: parseAtom()};
+    }
+    return node;
+  }
+
+  function parseOr() {
+    let node = parseAnd();
+    while (tokens[index] && tokens[index].toUpperCase() === 'OR') {
+      index += 1;
+      node = {type: 'or', left: node, right: parseAnd()};
+    }
+    return node;
+  }
+
+  parseOr();
+  if (index !== tokens.length) throw new Error('unexpected trailing tokens');
+  return leaves;
+}
+
+function readLicenseExpression(pkg) {
+  const license = pkg.license;
+  if (typeof license === 'string' && license.trim() !== '') {
+    return license.trim();
+  }
+  if (license && typeof license === 'object' && typeof license.type === 'string') {
+    return license.type.trim();
+  }
+
+  const legacy = pkg.licenses;
+  if (Array.isArray(legacy)) {
+    const parts = legacy
+      .map((entry) => {
+        if (typeof entry === 'string') return entry.trim();
+        if (entry && typeof entry === 'object' && typeof entry.type === 'string') {
+          return entry.type.trim();
+        }
+        return '';
+      })
+      .filter(Boolean);
+    if (parts.length > 0) return parts.join(' OR ');
+  }
+  if (legacy && typeof legacy === 'object' && typeof legacy.type === 'string') {
+    return legacy.type.trim();
+  }
+
+  return '';
+}
+
+function collectInstalledPackages() {
+  const packageMap = new Map();
+  const seenRealPaths = new Set();
+  const seenNodeModulesDirs = new Set();
+  const state = {
+    skippedLinks: 0,
+    metadataErrors: 0,
+    readErrors: 0,
+  };
+
+  function visitPackage(packageDir, dirent) {
+    if (dirent.isSymbolicLink()) {
+      // Workspace packages are symlinked from the repo and carry the repo's
+      // own license; they are not installed third-party dependencies.
+      state.skippedLinks += 1;
+      return;
+    }
+    if (!dirent.isDirectory()) return;
+
+    let realDir;
+    try {
+      realDir = realpathSync(packageDir);
+    } catch {
+      state.readErrors += 1;
+      return;
+    }
+    if (seenRealPaths.has(realDir)) return;
+    seenRealPaths.add(realDir);
+
+    const packageJsonPath = path.join(packageDir, 'package.json');
+    if (existsSync(packageJsonPath)) {
+      let pkg;
+      try {
+        pkg = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
+      } catch {
+        state.metadataErrors += 1;
+        pkg = null;
+      }
+      if (pkg && typeof pkg === 'object') {
+        const name = typeof pkg.name === 'string' ? pkg.name : path.basename(packageDir);
+        const version = typeof pkg.version === 'string' ? pkg.version : 'unknown';
+        const expression = readLicenseExpression(pkg);
+        const key = `${name}@${version}`;
+        if (!packageMap.has(key)) {
+          packageMap.set(key, {
+            name,
+            version,
+            expression,
+            license: expression || '(missing)',
+          });
+        }
+      }
+    }
+
+    const nestedNodeModules = path.join(packageDir, 'node_modules');
+    if (existsSync(nestedNodeModules)) {
+      walkNodeModules(nestedNodeModules);
+    }
+  }
+
+  function walkNodeModules(nodeModulesDir) {
+    let realNodeModulesDir;
+    try {
+      realNodeModulesDir = realpathSync(nodeModulesDir);
+    } catch {
+      state.readErrors += 1;
+      return;
+    }
+    if (seenNodeModulesDirs.has(realNodeModulesDir)) return;
+    seenNodeModulesDirs.add(realNodeModulesDir);
+
+    let entries;
+    try {
+      entries = readdirSync(nodeModulesDir, {withFileTypes: true});
+    } catch {
+      state.readErrors += 1;
+      return;
+    }
+    entries.sort((left, right) => left.name.localeCompare(right.name));
+
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const entryPath = path.join(nodeModulesDir, entry.name);
+      if (entry.name.startsWith('@')) {
+        if (entry.isSymbolicLink()) {
+          state.skippedLinks += 1;
+          continue;
+        }
+        if (!entry.isDirectory()) continue;
+        let scopedEntries;
+        try {
+          scopedEntries = readdirSync(entryPath, {withFileTypes: true});
+        } catch {
+          state.readErrors += 1;
+          continue;
+        }
+        scopedEntries.sort((left, right) => left.name.localeCompare(right.name));
+        for (const scopedEntry of scopedEntries) {
+          if (scopedEntry.name.startsWith('.')) continue;
+          visitPackage(path.join(entryPath, scopedEntry.name), scopedEntry);
+        }
+        continue;
+      }
+      visitPackage(entryPath, entry);
+    }
+  }
+
+  function workspaceDirectories() {
+    let rootPackage;
+    try {
+      rootPackage = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    } catch {
+      return [];
+    }
+    const patterns = Array.isArray(rootPackage.workspaces) ? rootPackage.workspaces : [];
+    const directories = new Set();
+    for (const pattern of patterns) {
+      if (typeof pattern !== 'string' || pattern.trim() === '') continue;
+      const cleaned = pattern.replace(/^\.\//, '');
+      if (!cleaned.includes('*')) {
+        const candidate = path.join(ROOT, cleaned);
+        if (existsSync(candidate)) directories.add(candidate);
+        continue;
+      }
+      const segments = cleaned.split('/');
+      const wildcard = segments.indexOf('*');
+      if (wildcard !== segments.length - 1) continue;
+      const parent = path.join(ROOT, ...segments.slice(0, wildcard));
+      let children;
+      try {
+        children = readdirSync(parent, {withFileTypes: true});
+      } catch {
+        continue;
+      }
+      for (const child of children) {
+        if (!child.isDirectory() || child.isSymbolicLink()) continue;
+        directories.add(path.join(parent, child.name));
+      }
+    }
+    return [...directories].sort();
+  }
+
+  const nodeModulesRoots = [path.join(ROOT, 'node_modules')];
+  for (const workspace of workspaceDirectories()) {
+    nodeModulesRoots.push(path.join(workspace, 'node_modules'));
+  }
+  for (const nodeModulesRoot of nodeModulesRoots) {
+    if (existsSync(nodeModulesRoot)) walkNodeModules(nodeModulesRoot);
+  }
+
+  const packages = [...packageMap.values()].sort((left, right) => {
+    const byName = left.name.localeCompare(right.name);
+    return byName !== 0 ? byName : left.version.localeCompare(right.version);
+  });
+
+  return {packages, ...state};
+}
+
+function evaluateLicenses(packages, allowlist) {
+  const accepted = [];
+  const blocking = [];
+  let allowedCount = 0;
+
+  for (const pkg of packages) {
+    const expression = pkg.expression;
+    const blockedRule = allowlist.blockedPackages.find((rule) =>
+      ruleMatchesPackage(rule, pkg.name),
+    );
+
+    if (!expression) {
+      blocking.push({
+        name: pkg.name,
+        version: pkg.version,
+        license: '(missing)',
+        disallowed: ['(missing)'],
+        uncovered: ['(missing)'],
+        reason: blockedRule?.reason ?? 'no license field',
+      });
+      continue;
+    }
+
+    let leaves;
+    try {
+      leaves = parseLicenseExpression(expression);
+    } catch {
+      blocking.push({
+        name: pkg.name,
+        version: pkg.version,
+        license: expression,
+        disallowed: ['(unparseable SPDX expression)'],
+        uncovered: ['(unparseable SPDX expression)'],
+        reason: blockedRule?.reason ?? 'unparseable SPDX license expression',
+      });
+      continue;
+    }
+
+    const disallowed = [
+      ...new Set(leaves.filter((license) => !allowlist.allowed.has(license.toLowerCase()))),
+    ];
+
+    if (blockedRule) {
+      blocking.push({
+        name: pkg.name,
+        version: pkg.version,
+        license: expression,
+        disallowed,
+        uncovered: disallowed,
+        reason: blockedRule.reason,
+      });
+      continue;
+    }
+
+    if (disallowed.length === 0) {
+      allowedCount += 1;
+      continue;
+    }
+
+    const matched = [];
+    const uncovered = [];
+    for (const license of disallowed) {
+      const exception = allowlist.acceptedExceptions.find(
+        (rule) =>
+          rule.license.toLowerCase() === license.toLowerCase() &&
+          ruleMatchesPackage(rule, pkg.name),
+      );
+      if (exception) {
+        matched.push({license, exception});
+      } else {
+        uncovered.push(license);
+      }
+    }
+
+    if (uncovered.length === 0 && matched.length > 0) {
+      const exceptions = [];
+      for (const item of matched) {
+        if (
+          !exceptions.some(
+            (entry) =>
+              entry.license.toLowerCase() === item.license.toLowerCase() &&
+              entry.status === item.exception.status &&
+              entry.reason === item.exception.reason,
+          )
+        ) {
+          exceptions.push({
+            license: item.license,
+            status: item.exception.status,
+            reason: item.exception.reason,
+          });
+        }
+      }
+      accepted.push({
+        name: pkg.name,
+        version: pkg.version,
+        license: expression,
+        exceptions,
+      });
+    } else {
+      blocking.push({
+        name: pkg.name,
+        version: pkg.version,
+        license: expression,
+        disallowed,
+        uncovered,
+        reason:
+          uncovered.length > 0
+            ? 'license is not allowlisted or covered by an accepted exception'
+            : 'accepted exception did not cover every disallowed license',
+      });
+    }
+  }
+
+  return {
+    checked: packages.length,
+    allowedCount,
+    accepted,
+    blocking,
+  };
+}
+
+function printAudit(audit) {
+  console.log('Dependency audit (production and dev)');
+  if (!audit.counts) {
+    console.log(`  FAIL: npm audit unavailable: ${audit.detail}`);
+    return;
+  }
+  console.log(`  total: ${audit.total}`);
+  console.log(
+    `  ${SEVERITY_ORDER.map((severity) => `${severity}: ${audit.counts[severity]}`).join(', ')}`,
+  );
+  if (audit.entries.length === 0) {
+    console.log('  OK: no high or critical vulnerabilities');
+    return;
+  }
+  for (const entry of audit.entries) {
+    const advisories = entry.advisories.length > 0 ? `: ${entry.advisories.join('; ')}` : '';
+    console.log(`  ${entry.severity}: ${entry.name}${advisories}`);
+  }
+  const warnings = audit.counts.low + audit.counts.moderate;
+  if (!audit.highOrCritical) {
+    console.log(
+      `  OK: no high or critical vulnerabilities${warnings > 0 ? ` (${warnings} low/moderate warning(s))` : ''}`,
+    );
+  } else {
+    console.log(`  FAIL: ${audit.detail}`);
+  }
+}
+
+function printLicenses(inventory, licenseResult) {
+  console.log('License inventory');
+  const details = [`checked ${licenseResult.checked} installed package(s)`];
+  if (inventory.skippedLinks > 0) {
+    details.push(`${inventory.skippedLinks} workspace link(s) skipped`);
+  }
+  console.log(`  ${details.join('; ')}`);
+  console.log(`  strict allowlist: ${licenseResult.allowedCount} package(s)`);
+
+  if (licenseResult.accepted.length > 0) {
+    console.log(
+      `  accepted exceptions: ${licenseResult.accepted.length} package(s) (non-blocking)`,
+    );
+    for (const entry of licenseResult.accepted) {
+      const name = safePackageName(entry.name);
+      const version = safeLabel(entry.version, 80);
+      const license = safeLabel(entry.license, 200);
+      const exceptionDetails = entry.exceptions
+        .map((exception) => {
+          const exceptionLicense = safeLabel(exception.license, 80);
+          const status = safeLabel(exception.status, 60);
+          const reason = safeLabel(exception.reason, 200);
+          return `${exceptionLicense} [${status}: ${reason}]`;
+        })
+        .join('; ');
+      const details = exceptionDetails ? ` - ${exceptionDetails}` : '';
+      console.log(`    ${name}@${version}: ${license}${details}`);
+    }
+  }
+
+  if (licenseResult.blocking.length > 0) {
+    console.log(`  blocking violations: ${licenseResult.blocking.length} package(s)`);
+    for (const violation of licenseResult.blocking) {
+      const name = safePackageName(violation.name);
+      const version = safeLabel(violation.version, 80);
+      const license = safeLabel(violation.license, 200);
+      const uncovered =
+        violation.uncovered && violation.uncovered.length > 0
+          ? ` (uncovered: ${violation.uncovered.map((item) => safeLabel(item, 80)).join(', ')})`
+          : '';
+      const reason = violation.reason ? ` [${safeLabel(violation.reason, 240)}]` : '';
+      console.log(`    ${name}@${version}: ${license}${uncovered}${reason}`);
+    }
+  }
+
+  if (inventory.metadataErrors > 0 || inventory.readErrors > 0) {
+    console.log(
+      `  FAIL: ${inventory.metadataErrors} unreadable package manifest(s), ${inventory.readErrors} unreadable package entries`,
+    );
+  }
+  if (
+    licenseResult.blocking.length === 0 &&
+    inventory.metadataErrors === 0 &&
+    inventory.readErrors === 0
+  ) {
+    console.log('  OK: no blocking license violations');
+  }
+}
+
+function main() {
+  let allowlist;
+  try {
+    allowlist = readAllowlist();
+  } catch (error) {
+    console.log('Dependency and license release checks');
+    console.log('');
+    console.log(`  FAIL: ${safeLabel(error instanceof Error ? error.message : error)}`);
+    console.log('');
+    console.log('Result: FAIL - license allowlist unavailable');
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log('Dependency and license release checks');
+  console.log('');
+
+  console.log('Manifests');
+  const manifests = checkManifests();
+  if (manifests.ok) {
+    console.log('  OK: package.json and package-lock.json are unchanged');
+  } else {
+    console.log(`  FAIL: ${manifests.detail}`);
+  }
+  console.log('');
+
+  const audit = runAudit();
+  printAudit(audit);
+  console.log('');
+
+  const inventory = collectInstalledPackages();
+  const licenseResult = evaluateLicenses(inventory.packages, allowlist);
+  printLicenses(inventory, licenseResult);
+  console.log('');
+
+  const auditOk = Boolean(audit.counts) && !audit.highOrCritical;
+  const inventoryOk = inventory.metadataErrors === 0 && inventory.readErrors === 0;
+  const pass =
+    manifests.ok &&
+    auditOk &&
+    inventoryOk &&
+    licenseResult.blocking.length === 0;
+
+  const failures = [];
+  if (!manifests.ok) failures.push('manifest changes');
+  if (!auditOk) failures.push(audit.counts ? 'high/critical vulnerabilities' : 'npm audit unavailable');
+  if (!inventoryOk) failures.push('unreadable package metadata');
+  if (licenseResult.blocking.length > 0) {
+    failures.push(`${licenseResult.blocking.length} blocking license violation(s)`);
+  }
+
+  const summary = [
+    `manifests ${manifests.ok ? 'unchanged' : 'changed'}`,
+    audit.counts
+      ? `${audit.counts.high + audit.counts.critical} high/critical vulnerabilities`
+      : 'npm audit unavailable',
+    `${licenseResult.blocking.length} blocking license violation(s)`,
+    `${licenseResult.accepted.length} accepted exception(s)`,
+  ].join(', ');
+
+  if (pass) {
+    const warnings = audit.counts.low + audit.counts.moderate;
+    const warningText = warnings > 0 ? `, ${warnings} low/moderate warning(s)` : '';
+    console.log(`Result: PASS (${summary}${warningText})`);
+    process.exitCode = 0;
+  } else {
+    console.log(`Result: FAIL (${failures.join('; ')})`);
+    console.log(`Summary: ${summary}`);
+    process.exitCode = 1;
+  }
+}
+
+main();
