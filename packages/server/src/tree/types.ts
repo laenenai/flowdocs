@@ -55,12 +55,8 @@ export type TreeNodeRow = {
 
 export type TreeCapabilityDto = Record<TreeCapability, boolean>;
 
-export type VisibleTreeNode = {
+export type VisibleTreeNodeDescriptor = {
   id: string;
-  /** Omitted for scoped projections, which never expose parent structure. */
-  parentId?: string | null;
-  /** Omitted for scoped projections, which never expose sibling positions. */
-  position?: number;
   kind: 'section';
   label: string;
   contentDocumentId: string | null;
@@ -70,12 +66,34 @@ export type VisibleTreeNode = {
   capabilities?: TreeCapabilityDto;
 };
 
-export type TreeSnapshot = {
+/** Legacy/tree-wide rows always retain their parent and visible position. */
+export type VisibleTreeNode = VisibleTreeNodeDescriptor & {
+  parentId: string | null;
+  position: number;
+};
+
+/** Scoped rows intentionally carry no parent or sibling-position structure. */
+export type ScopedVisibleTreeNode = VisibleTreeNodeDescriptor;
+
+export type TreeWideTreeSnapshot = {
+  /** Omitted in serialized legacy responses; present only as a type discriminant. */
+  scope?: 'tree-wide';
   documentId: string;
   treeVersion: number;
   rootId: string | null;
   nodes: VisibleTreeNode[];
 };
+
+export type ScopedTreeSnapshot = {
+  scope: 'section';
+  documentId: string;
+  /** A scoped projection can never carry a global tree version. */
+  treeVersion?: never;
+  rootId: null;
+  nodes: ScopedVisibleTreeNode[];
+};
+
+export type TreeSnapshot = TreeWideTreeSnapshot | ScopedTreeSnapshot;
 
 export type TreeEventType =
   | 'tree.node.created'

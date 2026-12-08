@@ -35,7 +35,7 @@ import {moveNode} from './move.js';
 import {restoreTreeVersion} from './restore.js';
 import {mountTreeRoutes} from './routes.js';
 import {loadFilteredTree} from './tree-db.js';
-import type {TreeSnapshot} from './types.js';
+import type {ScopedTreeSnapshot, TreeSnapshot} from './types.js';
 
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
 const ROOT_ID = 'node-root';
@@ -188,6 +188,7 @@ describe('tree routes', () => {
       }],
     };
     const scoped = {
+      scope: 'section',
       documentId: DOCUMENT_ID,
       rootId: null,
       nodes: [{
@@ -206,7 +207,7 @@ describe('tree routes', () => {
           manage_tree: false,
         },
       }],
-    } as TreeSnapshot;
+    } satisfies ScopedTreeSnapshot;
     vi.mocked(requireDocumentAccess).mockResolvedValue(access as never);
     vi.mocked(loadFilteredTree).mockResolvedValue(scoped);
 

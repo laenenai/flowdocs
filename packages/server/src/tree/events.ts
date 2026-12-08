@@ -49,6 +49,19 @@ export function projectTreeEvent(
   if (event.nodeId === undefined) {
     return event;
   }
+  if (snapshot?.scope === 'section') {
+    const node = snapshot.nodes.find((entry) => entry.id === event.nodeId);
+    if (node === undefined) return treeChanged(event.treeVersion, event.at);
+    // Scoped rows cannot supply parent IDs or sibling positions. Reusing a
+    // structural event would invent those fields; request a fresh projection.
+    if (event.type === 'tree.node.moved' || event.type === 'tree.node.created') {
+      return treeChanged(event.treeVersion, event.at);
+    }
+    return event.type === 'tree.node.renamed'
+      ? {...event, label: node.label}
+      : event;
+  }
+
   const node = snapshot?.nodes.find((entry) => entry.id === event.nodeId);
   if (node === undefined) {
     return treeChanged(event.treeVersion, event.at);

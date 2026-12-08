@@ -14,6 +14,7 @@ import {randomUUID} from 'node:crypto';
 
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
+import type {AccessClaims} from '../auth-types.js';
 import {pool} from '../db.js';
 import {publishTemplate} from '../templates/db.js';
 import {DEFAULT_TREE_MANIFEST} from '../templates/default-tree.js';
@@ -27,7 +28,7 @@ import {
   loadTreeVersion,
 } from './tree-db.js';
 import {deleteTreeFixtures} from './test-fixtures.js';
-import type {NodeAcl} from './types.js';
+import type {NodeAcl, TreeSnapshot, TreeWideTreeSnapshot} from './types.js';
 
 const READ_EDIT: NodeAcl = {viewer: ['read'], editor: ['read', 'edit']};
 const OWNER = ['read', 'comment', 'edit', 'review', 'manage_tree'] as const;
@@ -38,6 +39,13 @@ async function insertDocument(id: string, title: string): Promise<void> {
      VALUES ($1, 'default', $2, $3)`,
     [id, `tree-test/${id}`, title],
   );
+}
+
+function expectTreeWide(snapshot: TreeSnapshot | null): TreeWideTreeSnapshot {
+  if (snapshot === null || snapshot.scope === 'section') {
+    throw new Error('Expected a version-bearing tree-wide snapshot');
+  }
+  return snapshot;
 }
 
 describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
@@ -141,10 +149,10 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
       expect(await isTreeContentDocument(contentLegal)).toBe(true);
       expect(await isTreeContentDocument(documentId)).toBe(false);
 
-      const viewer = await loadFilteredTree({
+      const viewer = expectTreeWide(await loadFilteredTree({
         documentId,
         claims: {role: 'viewer'},
-      });
+      }));
       expect(viewer?.rootId).toBe(rootId);
       expect(viewer?.nodes.map((node) => node.id)).toEqual([
         rootId,
@@ -155,10 +163,10 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
       expect(JSON.stringify(viewer)).not.toContain(legalChildId);
       expect(JSON.stringify(viewer)).not.toContain('Legal');
 
-      const editor = await loadFilteredTree({
+      const editor = expectTreeWide(await loadFilteredTree({
         documentId,
         claims: {role: 'editor'},
-      });
+      }));
       expect(editor?.nodes.map((node) => node.id)).toEqual([
         rootId,
         financeId,
@@ -167,10 +175,10 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
       expect(editor?.nodes.map((node) => node.position)).toEqual([0, 0, 1]);
       expect(JSON.stringify(editor)).not.toContain(legalChildId);
 
-      const owner = await loadFilteredTree({
+      const owner = expectTreeWide(await loadFilteredTree({
         documentId,
         claims: {role: 'owner'},
-      });
+      }));
       expect(owner?.nodes.map((node) => node.id)).toEqual([
         rootId,
         financeId,
@@ -251,10 +259,10 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
         [documentId, childId],
       );
 
-      const treeWide = await loadFilteredTree({
+      const treeWide = expectTreeWide(await loadFilteredTree({
         documentId,
         claims: {role: 'viewer', scope: 'tree-wide', binding: {}} satisfies ExactTreeClaims,
-      });
+      }));
       expect(treeWide?.nodes.map((node) => node.id)).toEqual([rootId, childId]);
       expect(treeWide?.nodes[1]).toMatchObject({
         placementKey: 'bound',
@@ -279,6 +287,7 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
         } satisfies ExactTreeClaims,
       });
       expect(scoped).toEqual({
+        scope: 'section',
         documentId,
         rootId: null,
         nodes: [{
@@ -299,6 +308,67 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
         }],
       });
       expect(scoped).not.toHaveProperty('treeVersion');
+
+      const scopedGrant: NonNullable<AccessClaims['treeGrants']>[number] = {
+        treeId: documentId,
+        bucket: 'default',
+        prefix: '',
+        role: 'viewer',
+        nodeId: childId,
+        documentId: contentChild,
+      };
+      const rootGrant: NonNullable<AccessClaims['treeGrants']>[number] = {
+        ...scopedGrant,
+        nodeId: rootId,
+        documentId: contentRoot,
+      };
+      const verified = (
+        treeGrants?: AccessClaims['treeGrants'],
+        documentNarrowing?: string,
+      ): AccessClaims => ({
+        actor: {id: 'content-owner', name: 'Content Owner'},
+        bucket: 'default',
+        prefix: '',
+        role: 'owner',
+        ...(treeGrants === undefined ? {} : {treeGrants}),
+        ...(documentNarrowing === undefined ? {} : {documentId: documentNarrowing}),
+      });
+      const throughProductionGrant = async (accessClaims: AccessClaims) =>
+        loadFilteredTree({
+          documentId,
+          claims: {role: 'owner'},
+          accessClaims,
+        });
+
+      expect(await throughProductionGrant(verified([scopedGrant]))).toEqual(scoped);
+      expect(
+        await throughProductionGrant(verified([scopedGrant], contentChild)),
+        'top-level document narrowing matches the current scoped attachment',
+      ).toEqual(scoped);
+      expect(
+        await throughProductionGrant(verified([scopedGrant, rootGrant])),
+        'multiple matching N-section grants never guess a target',
+      ).toBeNull();
+
+      const denied: Array<[string, AccessClaims]> = [
+        ['missing tree grants', verified()],
+        ['a foreign tree grant', verified([{...scopedGrant, treeId: randomUUID()}])],
+        ['a foreign node binding', verified([{...scopedGrant, nodeId: randomUUID()}])],
+        [
+          'a node/document binding that is not the current attachment',
+          verified([{...scopedGrant, documentId: contentRoot}]),
+        ],
+        [
+          'top-level document narrowing that differs from the current attachment',
+          verified([scopedGrant], contentRoot),
+        ],
+      ];
+      for (const [label, accessClaims] of denied) {
+        expect(
+          await throughProductionGrant(accessClaims),
+          `${label} must not fall back to base/document ownership`,
+        ).toBeNull();
+      }
     } finally {
       await deleteTreeFixtures(documentIds);
       await pool.query('DELETE FROM templates WHERE template_id = $1', [templateId]);

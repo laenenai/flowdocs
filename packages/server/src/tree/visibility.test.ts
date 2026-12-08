@@ -1,7 +1,14 @@
-import {describe, expect, it} from 'vitest';
+import {describe, expect, expectTypeOf, it} from 'vitest';
 
 import type {TreeClaims as ExactTreeClaims} from './claims.js';
-import type {NodeAcl, TreeClaims, TreeNodeRow} from './types.js';
+import type {
+  NodeAcl,
+  ScopedTreeSnapshot,
+  TreeClaims,
+  TreeNodeRow,
+  TreeWideTreeSnapshot,
+  VisibleTreeNode,
+} from './types.js';
 import {filterTree, resolveNodeCapabilities, visibleNodeIds} from './visibility.js';
 
 const ROOT = 'node-root';
@@ -69,14 +76,16 @@ const rows: TreeNodeRow[] = [
   }),
 ];
 
-function snapshot(claims: TreeClaims) {
-  return filterTree({
+function snapshot(claims: TreeClaims): TreeWideTreeSnapshot {
+  const result = filterTree({
     documentId: 'doc-tree',
     treeVersion: 7,
     rows,
     claims,
     capabilityMode: 'legacy-implied',
   });
+  if (result.scope === 'section') throw new Error('Legacy claims produced a scoped snapshot');
+  return result;
 }
 
 describe('tree visibility projection', () => {
@@ -318,6 +327,7 @@ describe('template-exact tree visibility', () => {
     );
 
     expect(result).toEqual({
+      scope: 'section',
       documentId: 'doc-tree',
       rootId: null,
       nodes: [
@@ -388,7 +398,7 @@ describe('template-exact tree visibility', () => {
       ],
     );
 
-    expect(result).toEqual({documentId: 'doc-tree', rootId: null, nodes: []});
+    expect(result).toEqual({scope: 'section', documentId: 'doc-tree', rootId: null, nodes: []});
     expect(result).not.toHaveProperty('treeVersion');
   });
 
@@ -421,6 +431,45 @@ describe('template-exact tree visibility', () => {
     expect(result.rootId).toBeNull();
   });
 
+  it('discriminates version-free scoped and version-bearing tree-wide snapshots', () => {
+    expectTypeOf<ScopedTreeSnapshot['treeVersion']>().toEqualTypeOf<undefined>();
+    expectTypeOf<TreeWideTreeSnapshot['treeVersion']>().toEqualTypeOf<number>();
+    expectTypeOf<VisibleTreeNode['parentId']>().toEqualTypeOf<string | null>();
+    expectTypeOf<VisibleTreeNode['position']>().toEqualTypeOf<number>();
+
+    const inputRows = [
+      node({
+        id: ROOT,
+        parentId: null,
+        position: 0,
+        label: 'Root',
+        acl: {viewer: ['read']},
+      }),
+    ];
+    const scoped = exactSnapshot(
+      exactClaims('viewer', {
+        scope: 'section',
+        binding: {nodeId: ROOT, documentId: 'content-node-root'},
+      }),
+      inputRows,
+    );
+    expect(scoped.scope).toBe('section');
+    expect(scoped).not.toHaveProperty('treeVersion');
+    if (scoped.scope === 'section') {
+      expectTypeOf(scoped).toEqualTypeOf<ScopedTreeSnapshot>();
+      expectTypeOf(scoped.treeVersion).toEqualTypeOf<undefined>();
+    }
+
+    const treeWide = exactSnapshot(exactClaims('viewer'), inputRows);
+    expect(treeWide.scope).toBeUndefined();
+    expect(treeWide.treeVersion).toBe(19);
+    expect(treeWide.nodes[0]).toMatchObject({parentId: null, position: 0});
+    if (treeWide.scope !== 'section') {
+      expectTypeOf(treeWide).toEqualTypeOf<TreeWideTreeSnapshot>();
+      expectTypeOf(treeWide.treeVersion).toEqualTypeOf<number>();
+    }
+  });
+
   it('reindexes visible siblings and omits every hidden subtree descriptor in exact mode', () => {
     const result = exactSnapshot(
       exactClaims('viewer'),
@@ -436,6 +485,7 @@ describe('template-exact tree visibility', () => {
       })),
     );
 
+    if (result.scope === 'section') throw new Error('Tree-wide claims produced a scoped snapshot');
     expect(result.nodes.map((entry) => entry.id)).toEqual([ROOT, APPENDIX]);
     expect(result.nodes.map((entry) => entry.position)).toEqual([0, 0]);
     expect(result.nodes[0]?.capabilities).toEqual({

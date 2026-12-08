@@ -3,11 +3,14 @@ import {
   expandCapabilities,
   TREE_CAPABILITIES,
   type NodeAcl,
+  type ScopedTreeSnapshot,
+  type ScopedVisibleTreeNode,
   type TreeCapability,
   type TreeCapabilityDto,
   type TreeClaims,
   type TreeNodeRow,
   type TreeSnapshot,
+  type TreeWideTreeSnapshot,
   type VisibleTreeNode,
 } from './types.js';
 
@@ -91,11 +94,20 @@ function capabilityDto(capabilities: ReadonlySet<TreeCapability>): TreeCapabilit
 function exactDescriptor(
   row: TreeNodeRow,
   capabilities: ReadonlySet<TreeCapability>,
+  structure: {parentId: string | null; position: number},
+): VisibleTreeNode;
+function exactDescriptor(
+  row: TreeNodeRow,
+  capabilities: ReadonlySet<TreeCapability>,
+  structure: null,
+): ScopedVisibleTreeNode;
+function exactDescriptor(
+  row: TreeNodeRow,
+  capabilities: ReadonlySet<TreeCapability>,
   structure: {parentId: string | null; position: number} | null,
-): VisibleTreeNode {
-  return {
+): VisibleTreeNode | ScopedVisibleTreeNode {
+  const descriptor: ScopedVisibleTreeNode = {
     id: row.id,
-    ...(structure === null ? {} : structure),
     kind: 'section',
     label: row.label,
     contentDocumentId: row.contentDocumentId,
@@ -106,13 +118,14 @@ function exactDescriptor(
     ...(row.sectionTypeKey === undefined ? {} : {sectionTypeKey: row.sectionTypeKey}),
     capabilities: capabilityDto(capabilities),
   };
+  return structure === null ? descriptor : {...descriptor, ...structure};
 }
 
-function scopedResult(documentId: string, nodes: VisibleTreeNode[]): TreeSnapshot {
-  // Scoped projections intentionally do not serialize a global version. The
-  // legacy snapshot type remains version-bearing for the existing SSE contract;
-  // only the legacy event-stream's role-only claims can enter that path today.
-  return {documentId, rootId: null, nodes} as TreeSnapshot;
+function scopedResult(
+  documentId: string,
+  nodes: ScopedVisibleTreeNode[],
+): ScopedTreeSnapshot {
+  return {scope: 'section', documentId, rootId: null, nodes};
 }
 
 function filterLegacyTree(input: {
@@ -120,7 +133,7 @@ function filterLegacyTree(input: {
   treeVersion: number;
   rows: readonly TreeNodeRow[];
   claims: TreeClaims;
-}): TreeSnapshot {
+}): TreeWideTreeSnapshot {
   const children = childMap(input.rows);
   const nodes: VisibleTreeNode[] = [];
   let rootId: string | null = null;
@@ -166,7 +179,7 @@ function filterExactTreeWide(input: {
   treeVersion: number;
   rows: readonly TreeNodeRow[];
   claims: CanonicalProjectionClaims;
-}): TreeSnapshot {
+}): TreeWideTreeSnapshot {
   const children = childMap(input.rows);
   const nodes: VisibleTreeNode[] = [];
   let rootId: string | null = null;
@@ -210,7 +223,7 @@ function filterExactScoped(input: {
   documentId: string;
   rows: readonly TreeNodeRow[];
   claims: CanonicalProjectionClaims;
-}): TreeSnapshot {
+}): ScopedTreeSnapshot {
   const binding = input.claims.binding;
   if (binding.nodeId === undefined || binding.documentId === undefined) {
     return scopedResult(input.documentId, []);

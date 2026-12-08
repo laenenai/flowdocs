@@ -169,7 +169,9 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
         documentId,
         claims: subscriber.claims,
       });
-      if (snapshot === null) {
+      // Legacy SSE resets are version-bearing. Scoped recipient delivery is a
+      // separate projection contract; never fabricate an undefined version here.
+      if (snapshot === null || snapshot.scope === 'section') {
         continue;
       }
       const accepted = subscriber.send({

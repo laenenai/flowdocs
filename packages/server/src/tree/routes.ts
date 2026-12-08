@@ -149,7 +149,7 @@ function treeEtag(snapshot: TreeSnapshot): string {
     .update(JSON.stringify(snapshot))
     .digest('hex')
     .slice(0, 16);
-  return snapshot.treeVersion === undefined
+  return snapshot.scope === 'section'
     ? `"tree-scoped-${projection}"`
     : `"tree-${snapshot.treeVersion}-${projection}"`;
 }
