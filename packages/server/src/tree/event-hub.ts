@@ -516,6 +516,22 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       const targets = [...subscribers].filter((subscriber) =>
         !subscriber.closed && subscriber.documents.has(notification.documentId),
       );
+      if (targets.length === 0) return;
+      // The bus is only a hint. Never advance any replay/read-ahead cursor
+      // until this instance has verified the remote durable head itself.
+      const durableHead = await deps.loadHeadEventSeq([notification.documentId]);
+      if (durableHead < notification.eventSeq) {
+        // A reset or lagging read replica may return an older head;
+        // fail closed unless the referred event itself is durably readable.
+        const verified = await deps.loadEvents({
+          documentIds: [notification.documentId],
+          afterEventSeq: notification.eventSeq - 1,
+          limit: 1,
+        });
+        if (verified[0]?.eventSeq !== notification.eventSeq) {
+          throw new Error('Tree notification is ahead of the durable event head');
+        }
+      }
       await Promise.all(targets.map((subscriber) => flush(subscriber)));
     },
 

@@ -27,8 +27,9 @@
  * comments (`: ready`) are used as the subscription barrier.
  */
 import {spawn} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
+import {mkdir, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 
@@ -36,12 +37,14 @@ const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 const COMPOSE_PROJECT = 'flowdoc-tree-e2e';
 const COMPOSE_FILE = 'docker-compose.multi.yml';
-const COMPOSE = ['compose', '-p', COMPOSE_PROJECT, '-f', COMPOSE_FILE];
+const PORT_BASE = Number(process.env.TREE_E2E_PORT_BASE ?? 43_000);
+const PORT_OVERRIDE = path.join(ROOT, '.superpowers', `tree-multi-ports-${PORT_BASE}.yml`);
+const COMPOSE = ['compose', '-p', COMPOSE_PROJECT, '-f', COMPOSE_FILE, '-f', PORT_OVERRIDE];
 
 const INSTANCES = [
-  {name: 'server-1', api: 'http://127.0.0.1:3001'},
-  {name: 'server-2', api: 'http://127.0.0.1:3002'},
-  {name: 'server-3', api: 'http://127.0.0.1:3003'},
+  {name: 'server-1', api: `http://127.0.0.1:${PORT_BASE + 1}`},
+  {name: 'server-2', api: `http://127.0.0.1:${PORT_BASE + 2}`},
+  {name: 'server-3', api: `http://127.0.0.1:${PORT_BASE + 3}`},
 ];
 const [SERVER_1, SERVER_2, SERVER_3] = INSTANCES;
 
@@ -123,6 +126,53 @@ function literal(value) {
   return `'${String(value).replaceAll("'", "''")}'`;
 }
 
+const TREE_TEMPLATE_ID = 'test/tree-multi-current-pin';
+const OWNER_CAPABILITIES = ['read', 'comment', 'edit', 'review', 'manage_tree'];
+
+function multiTreeManifest() {
+  const exact = (capabilities) => ({label: {en: 'Exactly scoped'}, capabilities});
+  const ownerAcl = {owner: OWNER_CAPABILITIES, editor: ['read', 'comment', 'edit'], viewer: ['read']};
+  const hiddenAcl = {owner: OWNER_CAPABILITIES};
+  return {
+    schema: 3, kind: 'tree', id: TREE_TEMPLATE_ID, version: '1.0.0',
+    defaultLocale: 'en', label: {en: 'Current-pin multi-instance tree'},
+    acl: {owner: exact(OWNER_CAPABILITIES), editor: exact(['read', 'comment', 'edit']), viewer: exact(['read'])},
+    authoring: {
+      presence: 'optional', removal: 'subtree', addChildren: 'any', minChildren: 0,
+      maxChildren: null, renamable: true, movable: {reorder: true, reparent: true},
+    },
+    sectionTypes: {document: {label: {en: 'Section'}, content: {kind: 'document'}}},
+    tree: {root: {
+      key: 'root', type: 'document', label: {en: 'Root'},
+      authoring: {
+        presence: 'required', removal: 'forbid', addChildren: 'any', minChildren: 0,
+        maxChildren: null, renamable: true, movable: {reorder: false, reparent: false},
+      },
+      children: [
+        {key: 'visible', type: 'document', label: {en: 'Visible'}, acl: ownerAcl, authoring: {presence: 'required'}, children: []},
+        {key: 'hidden', type: 'document', label: {en: 'Hidden'}, acl: hiddenAcl, authoring: {presence: 'required'}, children: [
+          {key: 'grandchild', type: 'document', label: {en: 'Hidden grandchild'}, acl: hiddenAcl, authoring: {presence: 'required'}, children: []},
+        ]},
+        {key: 'visible-two', type: 'document', label: {en: 'Second visible'}, acl: ownerAcl, authoring: {presence: 'required'}, children: []},
+      ],
+    }},
+  };
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value !== null && typeof value === 'object') {
+    const ordered = {};
+    for (const key of Object.keys(value).sort()) ordered[key] = canonical(value[key]);
+    return ordered;
+  }
+  return value;
+}
+
+function manifestHash(manifest) {
+  return createHash('sha256').update(JSON.stringify(canonical(manifest)), 'utf8').digest('hex');
+}
+
 async function fetchJson(url, options = {}) {
   const response = await fetch(url, options);
   const body = await response.text();
@@ -154,11 +204,16 @@ function auth(token) {
   return {authorization: `Bearer ${token}`};
 }
 
-async function devToken(instance, bucket, role, name) {
+async function devToken(instance, bucket, role, name, trees = []) {
   const body = await api(instance, '/api/dev/token', {
     method: 'POST',
     headers: {'content-type': 'application/json'},
-    body: JSON.stringify({bucket, prefix: '', role, name}),
+    body: JSON.stringify({
+      bucket, prefix: '', role, name,
+      ...(trees.length === 0 ? {} : {
+        treeGrants: trees.map((tree) => ({treeId: tree.documentId, bucket, prefix: '', role})),
+      }),
+    }),
   });
   return body.token;
 }
@@ -190,6 +245,8 @@ async function waitFor(label, read, predicate, timeoutMs) {
 
 async function startStack() {
   log(`# tree multi-instance e2e ${runId}`);
+  await mkdir(path.dirname(PORT_OVERRIDE), {recursive: true});
+  await writeFile(PORT_OVERRIDE, `services:\n${[1, 2, 3].map((n) => `  server-${n}:\n    ports: !override\n      - "${PORT_BASE + n}:3000"\n      - "${PORT_BASE + 132 + n * 2}:1234"\n      - "${PORT_BASE + 232 + n * 2}:1235"`).join('\n')}\n`);
   try {
     await compose(['down', '-v', '--remove-orphans'], {stdio: 'ignore'});
   } catch {
@@ -270,7 +327,7 @@ function parseBlock(block) {
       value = value.slice(1);
     }
     if (field === 'id') {
-      id = Number(value);
+      id = /^\d+$/.test(value) ? Number(value) : value;
     } else if (field === 'event') {
       event = value;
     } else if (field === 'data') {
@@ -391,10 +448,18 @@ async function openStream(instance, token, documents, lastEventId) {
       );
     },
     async waitForClosed(timeoutMs = CLOSE_TIMEOUT_MS) {
-      try {
-        await this.next(timeoutMs);
-      } catch (error) {
-        return error;
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        try {
+          // A recipient reconnect may have a filtered snapshot queued before
+          // the transport loss is observed. Drain it and keep waiting for the
+          // actual host-stop closure.
+          await this.next(remaining);
+        } catch (error) {
+          return error;
+        }
       }
       throw new Error('stream stayed open; expected the host instance to stop');
     },
@@ -412,9 +477,28 @@ async function waitForDocument(stream, documentId, label, timeoutMs) {
       throw new Error(`${label}: timed out`);
     }
     const message = await stream.next(remaining);
-    if (message.data?.documentId === documentId) {
+    const messageDocumentId = message.data?.documentId ??
+      message.data?.snapshot?.target?.treeId ?? message.data?.snapshot?.documentId;
+    if (messageDocumentId === documentId) {
       return message;
     }
+    if (message.event === 'tree.invalidated') {
+      // Recipient invalidations intentionally carry only an opaque cursor.
+      // The scenarios mutate one document at a time and verify the projected
+      // document immediately, so associate the wake-up with that document.
+      return {...message, data: {...message.data, documentId}};
+    }
+  }
+}
+
+async function expectNoDocumentEvent(stream, documentId, label, timeoutMs = 400) {
+  try {
+    const message = await stream.next(timeoutMs);
+    if (message.event === 'tree.invalidated' || message.data?.documentId === documentId) {
+      throw new Error(`${label}: unexpected visible/hidden activity: ${JSON.stringify(message)}`);
+    }
+  } catch (error) {
+    if (!String(error?.message ?? error).includes('timed out')) throw error;
   }
 }
 
@@ -446,40 +530,53 @@ async function seedTree(label, suffix) {
   const grandContent = await createDocument(
     `Tree ${label} hidden grandchild content ${runId}`,
   );
+  const secondVisibleContent = await createDocument(
+    `Tree ${label} second visible content ${runId}`,
+  );
 
   const rootId = randomUUID();
   const visibleId = randomUUID();
   const hiddenId = randomUUID();
   const grandId = randomUUID();
-  const ownerAcl = JSON.stringify({
-    viewer: ['read'],
-    editor: ['read', 'edit'],
-    owner: ['read', 'edit', 'manage_tree'],
-  });
-  const hiddenAcl = JSON.stringify({
-    viewer: [],
-    editor: [],
-    owner: ['read', 'edit', 'manage_tree'],
-  });
+  const secondVisibleId = randomUUID();
+  const manifest = multiTreeManifest();
+  const hash = manifestHash(manifest);
+  const bond = JSON.stringify({kind: 'document', template: null});
 
   await sql(`
-    INSERT INTO document_trees (document_id) VALUES (${literal(container.id)});
+    INSERT INTO templates
+      (template_id, version, scope, bucket, status, label, manifest,
+       manifest_hash, schema_version, published_at)
+    VALUES (${literal(TREE_TEMPLATE_ID)}, '1.0.0', 'deployment', NULL, 'published',
+      ${literal(JSON.stringify(manifest.label))}::jsonb, ${literal(JSON.stringify(manifest))}::jsonb,
+      ${literal(hash)}, 3, now()) ON CONFLICT (template_id, version) DO NOTHING;
+    INSERT INTO document_trees
+      (document_id, tree_version, template_id, template_version, template_manifest_hash, migration_state)
+    VALUES (${literal(container.id)}, 1, ${literal(TREE_TEMPLATE_ID)}, '1.0.0', ${literal(hash)}, 'complete');
+    INSERT INTO document_tree_content (content_document_id, tree_document_id) VALUES
+      (${literal(rootContent.id)}, ${literal(container.id)}),
+      (${literal(visibleContent.id)}, ${literal(container.id)}),
+      (${literal(hiddenContent.id)}, ${literal(container.id)}),
+      (${literal(grandContent.id)}, ${literal(container.id)}),
+      (${literal(secondVisibleContent.id)}, ${literal(container.id)});
     INSERT INTO document_nodes
       (id, document_id, parent_id, position, kind, label,
-       content_document_id, acl)
+       content_document_id, content, placement_key, section_type_key, acl)
     VALUES
       (${literal(rootId)}, ${literal(container.id)}, NULL, 0, 'section',
-       ${literal(`Agreement ${suffix}`)}, ${literal(rootContent.id)},
-       ${literal(ownerAcl)}::jsonb),
+       ${literal(`Agreement ${suffix}`)}, ${literal(rootContent.id)}, ${literal(bond)}::jsonb, 'root', 'document', '{}'),
       (${literal(visibleId)}, ${literal(container.id)}, ${literal(rootId)}, 0,
        'section', ${literal(`Visible ${suffix}`)}, ${literal(visibleContent.id)},
-       ${literal(ownerAcl)}::jsonb),
+       ${literal(bond)}::jsonb, 'visible', 'document', '{}'),
       (${literal(hiddenId)}, ${literal(container.id)}, ${literal(rootId)}, 1,
        'section', ${literal(`Hidden ${suffix}`)}, ${literal(hiddenContent.id)},
-       ${literal(hiddenAcl)}::jsonb),
+       ${literal(bond)}::jsonb, 'hidden', 'document', '{}'),
       (${literal(grandId)}, ${literal(container.id)}, ${literal(hiddenId)}, 0,
        'section', ${literal(`Hidden grandchild ${suffix}`)},
-       ${literal(grandContent.id)}, ${literal(hiddenAcl)}::jsonb);
+       ${literal(grandContent.id)}, ${literal(bond)}::jsonb, 'grandchild', 'document', '{}'),
+      (${literal(secondVisibleId)}, ${literal(container.id)}, ${literal(rootId)}, 2,
+       'section', ${literal(`Second visible ${suffix}`)}, ${literal(secondVisibleContent.id)},
+       ${literal(bond)}::jsonb, 'visible-two', 'document', '{}');
   `);
 
   return {
@@ -489,6 +586,7 @@ async function seedTree(label, suffix) {
     visibleId,
     hiddenId,
     grandId,
+    secondVisibleId,
     hiddenLabel: `Hidden ${suffix}`,
     visibleLabel: `Visible ${suffix}`,
   };
@@ -547,17 +645,14 @@ async function restoreTree(instance, input, token) {
 
 function assertVisibleSnapshot(snapshot, tree, label) {
   const ids = snapshot.nodes.map((node) => node.id);
-  if (
-    ids.length !== 2 ||
-    ids[0] !== tree.rootId ||
-    ids[1] !== tree.visibleId
-  ) {
+  const expectedIds = [tree.rootId, tree.visibleId, tree.secondVisibleId].sort();
+  if (JSON.stringify([...ids].sort()) !== JSON.stringify(expectedIds)) {
     throw new Error(
-      `${label}: expected only the root and visible child, got ${JSON.stringify(ids)}`,
+      `${label}: expected only the root and visible children, got ${JSON.stringify(ids)}`,
     );
   }
-  const positions = snapshot.nodes.map((node) => node.position);
-  if (positions.join(',') !== '0,0') {
+  const positions = snapshot.nodes.map((node) => node.position).sort((a, b) => a - b);
+  if (positions.join(',') !== '0,0,1') {
     throw new Error(
       `${label}: positions are not contiguous: ${JSON.stringify(positions)}`,
     );
@@ -630,30 +725,42 @@ function assertHiddenRecovery(message, tree) {
   return 'tree.changed';
 }
 
-function assertVisibleMove(message, tree, expectedPosition) {
-  const event = message.data.event;
-  if (event.type !== 'tree.node.moved') {
-    throw new Error(
-      `visible move arrived as ${event.type}, expected tree.node.moved: ${JSON.stringify(message)}`,
-    );
-  }
-  if (event.nodeId !== tree.visibleId) {
-    throw new Error(
-      `visible move named ${event.nodeId}, expected ${tree.visibleId}`,
-    );
-  }
-  if (event.position !== expectedPosition) {
-    throw new Error(
-      `visible move position ${event.position}, expected ${expectedPosition}`,
-    );
-  }
-  if (!Number.isInteger(message.id) || message.id <= 0) {
-    throw new Error(`SSE id is not an event_seq: ${JSON.stringify(message.id)}`);
+function assertRecipientCursor(message) {
+  if (typeof message.id !== 'string' || message.id.length < 32) {
+    throw new Error(`recipient SSE id is not an opaque cursor: ${JSON.stringify(message.id)}`);
   }
 }
 
+async function assertVisibleMove(message, tree, expectedPosition, instance, token, nodeId = tree.visibleId) {
+  assertRecipientCursor(message);
+  let snapshot;
+  if (message.event === 'tree.invalidated') {
+    if (message.data.type !== 'tree.invalidated' || message.data.event !== undefined) {
+      throw new Error(`recipient invalidation carried event metadata: ${JSON.stringify(message)}`);
+    }
+    snapshot = await loadTree(instance, tree.documentId, token);
+  } else if (message.event === 'tree.snapshot') {
+    snapshot = message.data.snapshot;
+  } else {
+    throw new Error(`visible move arrived as ${message.event}, expected a recipient invalidation/snapshot`);
+  }
+  assertVisibleSnapshot(snapshot, tree, 'visible move projection');
+  const moved = snapshot.nodes.find((node) => node.id === nodeId);
+  if (moved?.position !== expectedPosition) {
+    throw new Error(`visible move position ${moved?.position}, expected ${expectedPosition}`);
+  }
+}
+
+async function assertRecipientInvalidation(message, instance, documentId, token) {
+  if (message.event !== 'tree.invalidated' || message.data.event !== undefined) {
+    throw new Error(`expected a metadata-free recipient invalidation: ${JSON.stringify(message)}`);
+  }
+  assertRecipientCursor(message);
+  return loadTree(instance, documentId, token);
+}
+
 function assertSeededSnapshot(snapshot, seeded, label) {
-  if (snapshot.schema !== undefined && snapshot.schema !== 1) {
+  if (snapshot.schema !== undefined && snapshot.schema !== 1 && snapshot.schema !== 2) {
     throw new Error(`${label}: unexpected schema ${snapshot.schema}`);
   }
   // The owner tree route omits ACLs while version detail includes them, and
@@ -716,6 +823,7 @@ async function main() {
     bucket,
     'viewer',
     'Tree viewer',
+    [treeA, treeB],
   );
   const documents = [treeA.documentId, treeB.documentId];
   const stream = await openStream(SERVER_2, viewerToken, documents);
@@ -728,7 +836,7 @@ async function main() {
       documentId: treeA.documentId,
       nodeId: treeA.visibleId,
       parentId: treeA.rootId,
-      position: 1,
+      position: 2,
       baseVersion: 1,
     });
     const moveA = await waitForDocument(
@@ -737,10 +845,10 @@ async function main() {
       'tree A visible move',
       SSE_TIMEOUT_MS,
     );
-    assertVisibleMove(moveA, treeA, 0);
+    await assertVisibleMove(moveA, treeA, 1, SERVER_2, viewerToken);
     firstEventId = moveA.id;
     log(
-      `one tab stream: ok (tree A move, documentId=${treeA.documentId}, event_seq=${moveA.id})`,
+      `one tab stream: ok (tree A recipient invalidation, documentId=${treeA.documentId}, opaque cursor)`,
     );
 
     // 2. Visible move in tree B on the SAME stream.
@@ -748,7 +856,7 @@ async function main() {
       documentId: treeB.documentId,
       nodeId: treeB.visibleId,
       parentId: treeB.rootId,
-      position: 1,
+      position: 2,
       baseVersion: 1,
     });
     const moveB = await waitForDocument(
@@ -757,15 +865,16 @@ async function main() {
       'tree B visible move',
       SSE_TIMEOUT_MS,
     );
-    assertVisibleMove(moveB, treeB, 0);
-    if (moveB.id <= moveA.id) {
-      throw new Error(`event_seq did not advance: ${moveA.id} -> ${moveB.id}`);
+    await assertVisibleMove(moveB, treeB, 1, SERVER_2, viewerToken);
+    if (moveB.id === moveA.id) {
+      throw new Error('two recipient deliveries reused the same opaque cursor');
     }
     log(
-      `multiplexed documents: ok (tree B move on the same stream, event_seq=${moveB.id})`,
+      'multiplexed documents: ok (tree B change on the same stream, fresh opaque cursor)',
     );
 
-    // 3. Hidden move in tree A: only tree.changed, no hidden metadata.
+    // 3. A hidden-only move changes no visible projection. Recipient-safe SSE
+    // stays silent rather than leaking activity through a generic event.
     await moveNode(SERVER_1, {
       documentId: treeA.documentId,
       nodeId: treeA.hiddenId,
@@ -773,28 +882,14 @@ async function main() {
       position: 1,
       baseVersion: 2,
     });
-    const hiddenMessage = await waitForDocument(
-      stream,
-      treeA.documentId,
-      'tree A hidden move',
-      SSE_TIMEOUT_MS,
-    );
-    assertHiddenEvent(hiddenMessage, treeA);
-    log(
-      `hidden structure: ok (tree.changed only, event_seq=${hiddenMessage.id})`,
-    );
+    await expectNoDocumentEvent(stream, treeA.documentId, 'hidden-only move');
+    log('hidden structure: ok (zero events and zero hidden metadata for a hidden-only move)');
     stream.close();
 
     // 4. Reconnect with Last-Event-ID: replay both documents from the table.
-    const replayToken = await devToken(
-      SERVER_2,
-      bucket,
-      'viewer',
-      'Tree viewer',
-    );
     const replay = await openStream(
       SERVER_2,
-      replayToken,
+      viewerToken,
       documents,
       firstEventId,
     );
@@ -805,22 +900,9 @@ async function main() {
         'replayed tree B move',
         SSE_TIMEOUT_MS,
       );
-      assertVisibleMove(replayedB, treeB, 0);
-      const replayedHidden = await waitForDocument(
-        replay,
-        treeA.documentId,
-        'replayed hidden move',
-        SSE_TIMEOUT_MS,
-      );
-      const hiddenRecovery = assertHiddenRecovery(replayedHidden, treeA);
-      if (replayedB.id !== moveB.id || replayedHidden.id !== hiddenMessage.id) {
-        throw new Error(
-          `replay ids differ: ${replayedB.id}/${replayedHidden.id} vs ${moveB.id}/${hiddenMessage.id}`,
-        );
-      }
-      log(
-        `Last-Event-ID replay: ok (both documents replayed from event_seq ${firstEventId}; hidden recovery via ${hiddenRecovery})`,
-      );
+      await assertVisibleMove(replayedB, treeB, 1, SERVER_2, viewerToken);
+      await expectNoDocumentEvent(replay, treeA.documentId, 'hidden-only replay');
+      log('Last-Event-ID replay: ok (fresh recipient cursor recovers visible state; hidden-only rows stay silent)');
     } finally {
       replay.close();
     }
@@ -828,9 +910,9 @@ async function main() {
     // 5. Stop the stream host, commit a move elsewhere, reconnect to server-3.
     const doomed = await openStream(
       SERVER_2,
-      replayToken,
+      viewerToken,
       documents,
-      hiddenMessage.id,
+      moveB.id,
     );
     await compose(['stop', 'server-2'], {stdio: 'ignore'});
     const closed = await doomed.waitForClosed(CLOSE_TIMEOUT_MS);
@@ -838,9 +920,9 @@ async function main() {
 
     await moveNode(SERVER_1, {
       documentId: treeA.documentId,
-      nodeId: treeA.visibleId,
+      nodeId: treeA.secondVisibleId,
       parentId: treeA.rootId,
-      position: 1,
+      position: 2,
       baseVersion: ownerA.treeVersion + 2,
     });
 
@@ -849,12 +931,13 @@ async function main() {
       bucket,
       'viewer',
       'Tree viewer after stop',
+      [treeA, treeB],
     );
     const catchUp = await openStream(
       SERVER_3,
       tokenAfterStop,
       documents,
-      hiddenMessage.id,
+      moveB.id,
     );
     try {
       const caughtUp = await waitForDocument(
@@ -863,18 +946,11 @@ async function main() {
         'caught-up tree A move',
         SSE_TIMEOUT_MS,
       );
-      if (caughtUp.data.event.type !== 'tree.node.moved') {
-        throw new Error(
-          `catch-up delivered ${caughtUp.data.event.type}, expected the missed move: ${JSON.stringify(caughtUp)}`,
-        );
-      }
-      if (caughtUp.data.event.nodeId !== treeA.visibleId) {
-        throw new Error(
-          `catch-up named ${caughtUp.data.event.nodeId}, expected ${treeA.visibleId}`,
-        );
-      }
+      await assertVisibleMove(
+        caughtUp, treeA, 1, SERVER_3, tokenAfterStop, treeA.secondVisibleId,
+      );
       log(
-        `instance failover: ok (server-3 replayed the move missed while server-2 was down)`,
+        'instance failover: ok (server-3 recovered the move missed while server-2 was down)',
       );
 
       const snapshotA = await loadTree(
@@ -898,7 +974,6 @@ async function main() {
       const beforeMissed = await loadTree(
         SERVER_3,
         treeA.documentId,
-        tokenAfterStop,
       );
       const missedVersion = beforeMissed.treeVersion + 1;
       const caughtUpLabel = `Visible A caught up ${runId}`;
@@ -936,16 +1011,17 @@ async function main() {
         'periodic catch-up event',
         30_000,
       );
-      if (
-        missed.data.event.type !== 'tree.node.renamed' ||
-        missed.data.event.label !== caughtUpLabel
-      ) {
+      const missedTree = await assertRecipientInvalidation(
+        missed, SERVER_3, treeA.documentId, tokenAfterStop,
+      );
+      const renamed = missedTree.nodes.find((node) => node.id === treeA.visibleId);
+      if (renamed?.label !== caughtUpLabel) {
         throw new Error(
-          `periodic catch-up did not deliver the missed rename: ${JSON.stringify(missed)}`,
+          `periodic catch-up did not recover the missed rename: ${JSON.stringify({message: missed, renamed, treeVersion: missedTree.treeVersion})}`,
         );
       }
       log(
-        'missed publish: ok (periodic catch-up delivered a change committed without a bus wake-up)',
+        'missed publish: ok (periodic catch-up invalidated a change committed without a bus wake-up)',
       );
 
       // 7. Read the baseline created by tree A's first move on another
@@ -970,6 +1046,7 @@ async function main() {
         bucket,
         'owner',
         'Tree history owner',
+        [treeA],
       );
       const history = await api(
         SERVER_3,
@@ -1009,11 +1086,25 @@ async function main() {
         {headers: auth(historyToken)},
       );
       assertSeededSnapshot(detail.snapshot, ownerA, 'baseline version detail');
+      const currentForDiff = await loadTree(SERVER_3, treeA.documentId);
+      const baselineById = new Map(detail.snapshot.nodes.map((node) => [node.id, node]));
+      const movedIds = currentForDiff.nodes.filter((node) => {
+        const before = baselineById.get(node.id);
+        return before !== undefined && (before.parentId !== node.parentId || before.position !== node.position);
+      }).map((node) => node.id).sort();
+      const renamedIds = currentForDiff.nodes.filter((node) => {
+        const before = baselineById.get(node.id);
+        return before !== undefined && before.label !== node.label;
+      }).map((node) => node.id).sort();
       const expectedDiff = {
         added: [],
         removed: [],
-        moved: [treeA.visibleId, treeA.hiddenId].sort(),
-        renamed: [treeA.visibleId],
+        moved: movedIds,
+        renamed: renamedIds,
+        contentChanged: [],
+        templateChanged: false,
+        policyChanged: [],
+        capabilitiesChanged: [],
       };
       if (JSON.stringify(detail.diff) !== JSON.stringify(expectedDiff)) {
         throw new Error(
@@ -1031,17 +1122,18 @@ async function main() {
         bucket,
         'owner',
         'Tree restore owner',
+        [treeA],
       );
       const ownerToken = await devToken(
         SERVER_2,
         bucket,
         'owner',
         'Tree restore subscriber',
+        [treeA],
       );
       const current = await loadTree(
         SERVER_3,
         treeA.documentId,
-        historyToken,
       );
       const ownerStream = await openStream(SERVER_2, ownerToken, [
         treeA.documentId,
@@ -1100,16 +1192,15 @@ async function main() {
           );
         }
         const viewerWire = JSON.stringify(viewerMessage);
-        if (
-          viewerMessage.data.event.type !== 'tree.changed' ||
-          viewerWire.includes('restoredFrom')
-        ) {
-          throw new Error(
-            `viewer restore event leaked history or had the wrong type: ${viewerWire}`,
-          );
+        const viewerRestored = await assertRecipientInvalidation(
+          viewerMessage, SERVER_3, treeA.documentId, tokenAfterStop,
+        );
+        if (viewerWire.includes('restoredFrom')) {
+          throw new Error(`viewer restore event leaked history: ${viewerWire}`);
         }
+        assertVisibleSnapshot(viewerRestored, treeA, 'viewer restored projection');
         log(
-          'cross-instance restore: ok (server-1 restored, server-2 reads the seed; owner tree.restored, viewer leak-free tree.changed)',
+          'cross-instance restore: ok (server-1 restored, server-2 reads the seed; owner tree.restored, viewer metadata-free invalidation)',
         );
       } finally {
         ownerStream.close();

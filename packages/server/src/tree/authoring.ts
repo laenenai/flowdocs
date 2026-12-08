@@ -36,6 +36,7 @@ import {parseTemplateManifest, templateManifestHash} from '../templates/validate
 import {HttpError} from '../types.js';
 import {isReservedTreeOwner} from './claims.js';
 import type {TreeEventBus} from './event-bus.js';
+import {invalidateTreeAfterCommit, type TreeRoomInvalidator} from './connection-invalidator.js';
 import {assertTreeMigrationReady} from './migration-gate.js';
 import {loadTreeRows} from './tree-db.js';
 import type {TreeClaims, TreeEvent, TreeNodeRow, VisibleTreeNode} from './types.js';
@@ -53,6 +54,7 @@ export type AuthoringInput = {
   actor: Actor;
   claims: TreeClaims;
   bus: TreeEventBus;
+  invalidator?: Pick<TreeRoomInvalidator, 'invalidateTree'>;
   hostRegistry?: TreeHostRegistry;
 };
 
@@ -311,6 +313,7 @@ async function publishAfterCommit(
   eventSeq: number | undefined,
 ): Promise<void> {
   if (eventSeq === undefined) return;
+  await invalidateTreeAfterCommit(input.documentId, eventSeq, input.invalidator);
   try {
     await input.bus.publish({documentId: input.documentId, eventSeq, treeVersion});
   } catch (error) {

@@ -165,6 +165,7 @@ export class PostgresTreeEventBus implements TreeEventBus {
         `tree events: could not open the LISTEN connection (attempt ${attempt}), retrying:`,
         error,
       );
+      this.options.onStateChange?.(false);
       this.scheduleReconnect(attempt);
       return;
     }
@@ -196,6 +197,7 @@ export class PostgresTreeEventBus implements TreeEventBus {
       await client.query(`LISTEN ${TREE_EVENT_CHANNEL}`);
     } catch (error) {
       this.client = null;
+      this.options.onStateChange?.(false);
       console.warn('tree events: LISTEN failed, retrying:', error);
       void client.end().catch(() => undefined);
       this.scheduleReconnect(attempt);

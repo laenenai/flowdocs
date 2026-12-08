@@ -22,6 +22,7 @@ import {HttpError} from '../types.js';
 import {treeMigrationGrants} from '../metrics.js';
 import {isReservedTreeOwner, type TreeClaims as CanonicalTreeClaims} from './claims.js';
 import type {TreeEventBus} from './event-bus.js';
+import {invalidateTreeAfterCommit, type TreeRoomInvalidator} from './connection-invalidator.js';
 import {assertTreeMigrationReady, TreeMigrationUnrepresentable} from './migration-gate.js';
 import {
   planExactMigrationDiff,
@@ -40,6 +41,7 @@ export type TreeMigrationApprovalInput = {
   actor: Actor;
   claims: TreeClaims;
   bus: TreeEventBus;
+  invalidator?: Pick<TreeRoomInvalidator, 'invalidateTree'>;
   hostRegistry?: TreeHostRegistry;
   target: TreeTemplateRef;
   diffHash: string;
@@ -289,6 +291,7 @@ export async function approveMigrationGrantChange(
   } finally {
     client.release();
   }
+  await invalidateTreeAfterCommit(input.documentId, eventSeq, input.invalidator);
   await input.bus.publish({documentId: input.documentId, eventSeq, treeVersion: response.treeVersion});
   treeMigrationGrants.inc();
   return response;

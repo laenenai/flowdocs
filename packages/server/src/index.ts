@@ -10,6 +10,7 @@ import {assertStorageConfigured} from './assets.js';
 import {assertClaimsAccess} from './auth.js';
 import {
   startCollaborationServer,
+  storeCollaborationHistoryRevision,
   type CollaborationGate,
 } from './collab.js';
 import {
@@ -118,7 +119,7 @@ export async function main(): Promise<void> {
   await ensureBuiltInTreeTemplates();
   console.log('Tree templates: built-in defaults published');
 
-  const history = new HistoryRecorder({storeRevision: storeDocumentRevision});
+  const history = new HistoryRecorder({storeRevision: storeCollaborationHistoryRevision});
 
   const instance = createInstanceState({
     id: env.INSTANCE_ID,
@@ -440,9 +441,17 @@ export async function main(): Promise<void> {
   const treeBus = new PostgresTreeEventBus({
     connectionString: env.DATABASE_URL,
     onReconnect: () => {
+      console.log('tree events: wake-up channel reconnected; reconciling durably');
       // A listener reconnect may have missed wake-ups; replay from the
-      // durable event table for every local subscriber.
-      void treeHub.catchUp();
+      // durable event table and re-fence changed rooms before admission.
+      void Promise.all([treeHub.catchUp(), collab.treeRooms.reconcileNow()]).catch(() => undefined);
+    },
+    onStateChange: (up) => {
+      console.log(`tree events: wake-up channel ${up ? 'up' : 'down'}; ${up ? 'reconciling' : 'rooms fenced'}`);
+      if (!up) collab.treeRooms.setBusHealthy(false);
+      else void collab.treeRooms.reconcileNow().catch((error: unknown) => {
+        console.error('tree events: reconnect reconciliation failed', error);
+      });
     },
   });
   const treeHub = createTreeEventHub({
@@ -469,6 +478,11 @@ export async function main(): Promise<void> {
         return false;
       }
     },
+  });
+  treeBus.subscribe((notification) => {
+    void collab.treeRooms.invalidateTree(notification.documentId, notification.eventSeq).catch(() => {
+      // Failure is fail-closed: the invalidator pauses admission until sweep.
+    });
   });
   await treeHub.start();
 

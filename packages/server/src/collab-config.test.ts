@@ -6,18 +6,24 @@
 
 import {Database} from '@hocuspocus/extension-database';
 import {
+  OutgoingMessage,
   Server,
   type fetchPayload,
   type onChangePayload,
   type storePayload,
 } from '@hocuspocus/server';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
+import * as Y from 'yjs';
 
 const mocks = vi.hoisted(() => ({
   createRedisExtension: vi.fn(),
   storeDocumentRevision: vi.fn(),
   getDocumentState: vi.fn(),
   getDocumentLocation: vi.fn(),
+  authorizeCurrentTreeContent: vi.fn(),
+  trackAdmission: vi.fn(),
+  releaseConnection: vi.fn(),
+  assertUpdateAllowed: vi.fn(),
 }));
 
 // The real module is loaded so shouldRecordHistory/buildRedisConfig stay
@@ -39,10 +45,17 @@ vi.mock('./db.js', () => ({
   getDocumentLocation: mocks.getDocumentLocation,
 }));
 
+vi.mock('./tree/content-access.js', () => ({
+  authorizeCurrentTreeContent: mocks.authorizeCurrentTreeContent,
+  TreeForbidden: class TreeForbidden extends Error {},
+}));
+
 import {
   buildCollaborationServerConfiguration,
   canEditAnySection,
   internalOperationContext,
+  recordCollaborationHistory,
+  storeCollaborationHistoryRevision,
   type PinnedTemplate,
 } from './collab.js';
 import {env} from './env.js';
@@ -50,6 +63,7 @@ import type {HistoryRecorder} from './history.js';
 import {getInstanceState} from './instance.js';
 import type {TreeTemplateManifest} from './templates/tree-manifest.js';
 import type {AccessClaims} from './auth-types.js';
+import type {TreeRoomInvalidator} from './tree/connection-invalidator.js';
 
 const REDIS_STUB = {priority: 1000};
 const INTERNAL_CONTEXT = internalOperationContext({id: 'server', name: 'Server'});
@@ -58,8 +72,26 @@ function stubHistory(): HistoryRecorder {
   return {record: vi.fn()} as unknown as HistoryRecorder;
 }
 
-function buildServer(history: HistoryRecorder = stubHistory()) {
-  return new Server(buildCollaborationServerConfiguration(history));
+function treeRooms(): TreeRoomInvalidator {
+  return {
+    trackAdmission: mocks.trackAdmission,
+    releaseConnection: mocks.releaseConnection,
+    assertUpdateAllowed: mocks.assertUpdateAllowed,
+    invalidateTree: vi.fn(),
+    reconcileNow: vi.fn(),
+    close: vi.fn(),
+    setBusHealthy: vi.fn(),
+    admissionAllowed: () => true,
+  };
+}
+
+function buildServer(
+  history: HistoryRecorder = stubHistory(),
+  invalidator?: TreeRoomInvalidator,
+) {
+  return new Server(buildCollaborationServerConfiguration(history, {
+    ...(invalidator === undefined ? {} : {treeRooms: invalidator}),
+  }));
 }
 
 function databaseExtension(server: Server): Database {
@@ -77,6 +109,13 @@ beforeEach(() => {
   mocks.storeDocumentRevision.mockResolvedValue(undefined);
   mocks.getDocumentState.mockReset();
   mocks.getDocumentState.mockResolvedValue(null);
+  mocks.getDocumentLocation.mockReset();
+  mocks.getDocumentLocation.mockResolvedValue({id: 'doc-1', bucket: 'default', key: 'doc-1'});
+  mocks.authorizeCurrentTreeContent.mockReset();
+  mocks.authorizeCurrentTreeContent.mockResolvedValue(null);
+  mocks.trackAdmission.mockReset();
+  mocks.releaseConnection.mockReset();
+  mocks.assertUpdateAllowed.mockReset();
 });
 
 describe('collaboration server configuration', () => {
@@ -265,6 +304,7 @@ describe('collaboration server configuration', () => {
       documentId: 'doc-1',
       state,
       instanceId: getInstanceState().id,
+      beforeCommit: expect.any(Function),
     });
   });
 
@@ -297,6 +337,118 @@ describe('collaboration server configuration', () => {
       ({templateId: 'acme/tree', manifest: tree}) as unknown as PinnedTemplate;
 
     await expect(canEditAnySection('doc-1', claims, loader)).resolves.toBe(false);
+  });
+
+  it('rejects hostile raw Yjs bytes before decode and bounds transport allocation', async () => {
+    const server = buildServer();
+    expect(server.configuration.websocketOptions).toMatchObject({
+      maxPayload: expect.any(Number),
+    });
+    expect(server.configuration.websocketOptions!.maxPayload).toBeLessThan(16 * 1024 * 1024);
+    const message = new OutgoingMessage('doc-1')
+      .createSyncMessage()
+      .writeUpdate(new Uint8Array(262_145))
+      .toUint8Array();
+    await expect(server.configuration.beforeHandleMessage!({
+      documentName: 'doc-1',
+      document: new Y.Doc(),
+      context: INTERNAL_CONTEXT,
+      update: message,
+      connection: {context: INTERNAL_CONTEXT},
+    } as never)).rejects.toMatchObject({status: 413, code: 'YjsUpdateTooLarge'});
+    expect(mocks.storeDocumentRevision).not.toHaveBeenCalled();
+  });
+
+  it('stages a valid update on an isolated candidate before the shared document applies it', async () => {
+    const server = buildServer();
+    const original = new Y.Doc();
+    const sender = new Y.Doc();
+    sender.getText('body').insert(0, 'valid isolated update');
+    const update = Y.encodeStateAsUpdate(sender);
+    const message = new OutgoingMessage('doc-1').createSyncMessage().writeUpdate(update).toUint8Array();
+    const payload = {
+      documentName: 'doc-1', document: original, context: INTERNAL_CONTEXT,
+      update: message, connection: {context: INTERNAL_CONTEXT},
+    };
+    await server.configuration.beforeHandleMessage!(payload as never);
+    expect(original.getText('body').toString()).toBe('');
+    Y.applyUpdate(original, update);
+    await server.configuration.afterHandleMessage!(payload as never);
+    expect(original.getText('body').toString()).toBe('valid isolated update');
+  });
+
+  it('fences a late pre-revocation update and debounced store at the fresh tree generation', async () => {
+    const invalidator = treeRooms();
+    const history = stubHistory();
+    const server = buildServer(history, invalidator);
+    const context = {
+      access: {
+        actor: {id: 'actor', name: 'Actor'}, bucket: 'default', prefix: '', role: 'editor',
+        expiresAt: Date.now() + 60_000,
+      } satisfies AccessClaims,
+      user: {id: 'actor', name: 'Actor'}, role: 'editor', connectionId: 'connection-old',
+      treeId: 'tree-1', treeEventSeq: 4,
+    };
+    mocks.authorizeCurrentTreeContent.mockResolvedValue({
+      treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 5,
+    });
+
+    const closeConnections = vi.fn();
+    const documents = new Map([['doc-1', new Y.Doc()]]);
+    await expect(server.configuration.onChange!({
+      documentName: 'doc-1', context, update: new Uint8Array([0, 0]),
+      instance: {closeConnections, documents}, document: new Y.Doc(),
+      transactionOrigin: {source: 'connection'},
+    } as unknown as onChangePayload)).resolves.toBeUndefined();
+    expect(closeConnections).toHaveBeenCalledWith('doc-1');
+    expect(documents.has('doc-1')).toBe(false);
+    expect(history.record).not.toHaveBeenCalled();
+
+    await expect(server.configuration.onDisconnect!({
+      documentName: 'doc-1', context,
+    } as never)).resolves.toBeUndefined();
+    expect(mocks.releaseConnection).toHaveBeenCalledWith('connection-old');
+
+    context.treeEventSeq = 5;
+    mocks.authorizeCurrentTreeContent
+      .mockResolvedValueOnce({
+        treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 5,
+      })
+      .mockResolvedValueOnce({
+        treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 6,
+      });
+    await databaseExtension(server).configuration.store({
+      documentName: 'doc-1', lastContext: context, state: Buffer.from([0, 0]),
+    } as unknown as storePayload);
+    expect(mocks.storeDocumentRevision).toHaveBeenCalledOnce();
+    const storeInput = mocks.storeDocumentRevision.mock.calls[0]![0];
+    await expect(storeInput.beforeCommit()).rejects.toMatchObject({code: 'TreeGenerationChanged'});
+  });
+
+  it('fences a queued history flush at the update admission generation', async () => {
+    const history = stubHistory();
+    const invalidator = treeRooms();
+    const context = {
+      access: {
+        actor: {id: 'actor', name: 'Actor'}, bucket: 'default', prefix: '', role: 'editor',
+        expiresAt: Date.now() + 60_000,
+      } satisfies AccessClaims,
+      user: {id: 'actor', name: 'Actor'}, role: 'editor', connectionId: 'history-connection',
+      treeId: 'tree-1', treeEventSeq: 5,
+    };
+    recordCollaborationHistory(history, {
+      documentName: 'doc-1', document: new Y.Doc(), context,
+      transactionOrigin: {source: 'connection'},
+    } as unknown as onChangePayload, invalidator);
+    expect(history.record).toHaveBeenCalledOnce();
+
+    await storeCollaborationHistoryRevision({documentId: 'doc-1', state: new Uint8Array([0, 0]), instanceId: 'server-test'});
+    const storeInput = mocks.storeDocumentRevision.mock.calls[0]![0];
+    expect(storeInput.beforeCommit).toEqual(expect.any(Function));
+    mocks.authorizeCurrentTreeContent.mockResolvedValue({
+      treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 6,
+    });
+    await expect(storeInput.beforeCommit()).rejects.toMatchObject({code: 'TreeGenerationChanged'});
   });
 
   it('fetches documents with the postgres read', async () => {

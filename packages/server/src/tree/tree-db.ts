@@ -374,6 +374,25 @@ export async function isTreeContainer(
   return (result.rowCount ?? 0) > 0;
 }
 
+/** Every current and permanently retained collaboration room owned by a tree. */
+export async function listTreeContentDocumentIds(
+  treeId: string,
+  db: Db = pool,
+): Promise<string[]> {
+  const result = await db.query<{content_document_id: string}>(
+    `SELECT content_document_id
+       FROM document_nodes
+      WHERE document_id = $1 AND content_document_id IS NOT NULL
+      UNION
+      SELECT content_document_id
+        FROM document_tree_content
+       WHERE tree_document_id = $1
+      ORDER BY 1 ASC`,
+    [treeId],
+  );
+  return result.rows.map((row) => row.content_document_id);
+}
+
 /** True for attached or permanently retained tree content; neither may use ordinary deletion. */
 export async function isTreeContentDocument(
   documentId: string,

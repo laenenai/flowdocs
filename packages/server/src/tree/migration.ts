@@ -4,6 +4,8 @@ import type {Actor} from '../auth-types.js';
 import {isInternalOperationContext} from '../auth-request.js';
 import {pool} from '../db-pool.js';
 import {TREE_EVENT_CHANNEL} from './event-bus.js';
+import {invalidateTreeAfterCommit} from './connection-invalidator.js';
+import {loadTreeEventHead} from './tree-db.js';
 import {getExactTemplate} from '../templates/db.js';
 import {
   DEFAULT_TREE_MANIFEST,
@@ -219,6 +221,10 @@ async function suspendTree(
   }
   const {closeTreeRoomsForMigration} = await import('../collab.js');
   await closeTreeRoomsForMigration(candidate.document_id, contentDocumentIds);
+  await invalidateTreeAfterCommit(
+    candidate.document_id,
+    await loadTreeEventHead([candidate.document_id]),
+  );
   return 'ready';
 }
 
@@ -356,6 +362,7 @@ async function migrateOne(input: {
   } finally {
     client.release();
   }
+  await invalidateTreeAfterCommit(candidate.document_id, published!.eventSeq);
   await publish(candidate.document_id, published!.eventSeq, published!.treeVersion);
   return outcome;
 }

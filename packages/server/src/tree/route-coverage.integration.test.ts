@@ -9,6 +9,7 @@ import {afterAll, describe, expect, it, vi} from 'vitest';
 import {createApi} from '../api.js';
 import {createReadiness, type Readiness} from '../readiness.js';
 import {buildCollaborationServerConfiguration} from '../collab.js';
+import {createTreeRoomInvalidator} from './connection-invalidator.js';
 import {getInstanceState} from '../instance.js';
 import {
   actualTreeRouteCoverage,
@@ -210,6 +211,24 @@ describe('actual Express route and hook coverage', () => {
   it('behaviorally checks every production hook with denied and allowed contexts', async () => {
     const base = buildCollaborationServerConfiguration({record: vi.fn()} as never);
     await expect(assertHocuspocusHookBehavior(base)).resolves.toBeUndefined();
+  });
+
+  it('keeps the production invalidator probes default-deny during revoked-connection cleanup', async () => {
+    const invalidator = createTreeRoomInvalidator({
+      closeConnections: vi.fn(),
+      listTreeContentDocumentIds: async () => [],
+      loadTreeEventHead: async () => 0,
+      now: Date.now,
+      reconciliationMs: 60_000,
+    });
+    try {
+      const base = buildCollaborationServerConfiguration({record: vi.fn()} as never, {
+        treeRooms: invalidator,
+      });
+      await expect(assertHocuspocusHookBehavior(base)).resolves.toBeUndefined();
+    } finally {
+      invalidator.close();
+    }
   });
 });
 

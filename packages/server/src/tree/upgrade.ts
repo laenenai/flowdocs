@@ -28,6 +28,7 @@ import {
 import {parseTemplateManifest, templateManifestHash} from '../templates/validate.js';
 import {HttpError} from '../types.js';
 import {assertTreeAuthoringOwner, type AuthoringInput} from './authoring.js';
+import {invalidateTreeAfterCommit} from './connection-invalidator.js';
 import {assertTreeMigrationReady} from './migration-gate.js';
 import {buildTreeSnapshot} from './snapshot.js';
 import {
@@ -436,6 +437,7 @@ export async function applyTreeTemplate(input: AuthoringInput & {
       snapshot,
     });
     await client.query('COMMIT');
+    await invalidateTreeAfterCommit(input.documentId, written.eventSeq, input.invalidator);
     try {
       await input.bus.publish({documentId: input.documentId, eventSeq: written.eventSeq, treeVersion: written.treeVersion});
     } catch (error) {

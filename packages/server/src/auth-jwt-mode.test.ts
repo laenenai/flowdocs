@@ -700,6 +700,43 @@ describe('Hocuspocus authorization', () => {
     expect(context.user.name).toBe('Ada Lovelace');
   });
 
+  it('creates a fresh bounded connection identity on every provider authentication', async () => {
+    const token = await signToken({expiresAt: Math.floor(Date.now() / 1000) + 900});
+    const configA = {readOnly: false};
+    const configB = {readOnly: false};
+    const first = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID, token, configA, async () => locationOf(), async () => null,
+    );
+    const second = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID, token, configB, async () => locationOf(), async () => null,
+    );
+    expect(first.connectionId).toEqual(expect.any(String));
+    expect(second.connectionId).toEqual(expect.any(String));
+    expect(second.connectionId).not.toBe(first.connectionId);
+    expect(first.connectionDeadline).toBeLessThanOrEqual(first.admittedAt + 900_000);
+    expect(first.connectionDeadline).toBe(first.access.expiresAt);
+  });
+
+  it('does not extend the hard connection lifetime during same-socket token sync', async () => {
+    const admittedAt = Date.now() - 5 * 60 * 1_000;
+    const first = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID, await signToken({expiresAt: Math.floor(Date.now() / 1000) + 900}),
+      {readOnly: false}, async () => locationOf(), async () => null,
+      {now: () => admittedAt},
+    );
+    const configuration = collab.buildCollaborationServerConfiguration({record: vi.fn()} as never);
+    const refreshed = await configuration.onTokenSync!({
+      documentName: DOCUMENT_ID,
+      token: await signToken({expiresAt: Math.floor(Date.now() / 1000) + 900}),
+      connectionConfig: {readOnly: false},
+      socketId: 'same-connection',
+      connection: {context: first},
+    } as never);
+    expect(refreshed.admittedAt).toBe(admittedAt);
+    expect(refreshed.connectionDeadline).toBe(first.connectionDeadline);
+    expect(refreshed.connectionDeadline).toBeLessThan(Date.now() + 900_000);
+  });
+
   it('grants a writable connection to a viewer with a section write grant', async () => {
     const token = await signToken({
       role: 'viewer',

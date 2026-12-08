@@ -20,6 +20,7 @@ import type {TemplateRecord} from '../templates/types.js';
 import {templateManifestHash} from '../templates/validate.js';
 import {HttpError} from '../types.js';
 import type {TreeEventBus} from './event-bus.js';
+import {invalidateTreeAfterCommit, type TreeRoomInvalidator} from './connection-invalidator.js';
 import {assertTreeMigrationReady} from './migration-gate.js';
 import {
   buildTreeSnapshot,
@@ -40,6 +41,7 @@ export type RestoreTreeInput = {
   actor: Actor;
   claims: TreeClaims;
   bus: TreeEventBus;
+  invalidator?: Pick<TreeRoomInvalidator, 'invalidateTree'>;
   hostRegistry?: TreeHostRegistry;
   /** Task 11 supplies the durable ledger; Task 9 deliberately defaults to empty. */
   isContentErased?: (contentDocumentId: string) => Promise<boolean>;
@@ -395,6 +397,7 @@ export async function restoreTreeVersion(input: RestoreTreeInput): Promise<Resto
       source: 'restore', actor: input.actor, event, snapshot,
     });
     await client.query('COMMIT');
+    await invalidateTreeAfterCommit(input.documentId, written.eventSeq, input.invalidator);
     try {
       await input.bus.publish({
         documentId: input.documentId, eventSeq: written.eventSeq, treeVersion: written.treeVersion,

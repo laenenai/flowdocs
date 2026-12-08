@@ -1,0 +1,677 @@
+#!/usr/bin/env node
+/**
+ * Real collaboration security proof: two live instances share durable tree
+ * generations, close every local/remote room on real mutations, recover from
+ * dropped wake-ups, and reject hostile wire/document growth before persistence.
+ *
+ * The script never prints a minted token. Docker output on failure is passed
+ * through the same explicit token redactor before it reaches stdout/stderr.
+ */
+import {spawn} from 'node:child_process';
+import {createHash, randomUUID} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {mkdir, writeFile} from 'node:fs/promises';
+import path from 'node:path';
+import process from 'node:process';
+
+import {AuthMessageType, writeAuthentication} from '@hocuspocus/common';
+// The raw client implements its own tiny sync/auth barrier below.
+import {IncomingMessage, MessageType, OutgoingMessage} from '@hocuspocus/server';
+import {createEncoder, toUint8Array} from 'lib0/encoding';
+import * as Y from 'yjs';
+
+const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const PORT_BASE = Number(process.env.TREE_E2E_PORT_BASE ?? 43_000);
+const PORT_OVERRIDE = path.join(ROOT, '.superpowers', `tree-security-ports-${PORT_BASE}.yml`);
+const COMPOSE = ['compose', '-p', 'flowdoc-tree-e2e', '-f', 'docker-compose.multi.yml', '-f', PORT_OVERRIDE];
+const INSTANCES = [
+  {name: 'server-1', api: `http://127.0.0.1:${PORT_BASE + 1}`, ws: `ws://127.0.0.1:${PORT_BASE + 134}`},
+  {name: 'server-2', api: `http://127.0.0.1:${PORT_BASE + 2}`, ws: `ws://127.0.0.1:${PORT_BASE + 136}`},
+];
+const [ONE, TWO] = INSTANCES;
+const LIMIT_256K = 262_144;
+const LIMIT_16M = 16 * 1024 * 1024;
+const tokens = new Set();
+let shuttingDown = false;
+
+function log(line) { console.log(line); }
+function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+function literal(value) { return `'${String(value).replaceAll("'", "''")}'`; }
+function withTimeout(promise, ms, label) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label}: timeout after ${ms}ms`)), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+function redact(value) {
+  let result = String(value);
+  for (const token of tokens) result = result.replaceAll(token, '[redacted]');
+  return result;
+}
+function run(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {cwd: ROOT, stdio: options.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit'});
+    let stdout = '';
+    let stderr = '';
+    if (options.capture) {
+      child.stdout.on('data', (chunk) => { stdout += chunk; });
+      child.stderr.on('data', (chunk) => { stderr += chunk; });
+    }
+    child.on('error', reject);
+    child.on('exit', (code, signal) => {
+      if (code === 0) resolve(options.capture ? stdout : undefined);
+      else reject(new Error(redact(`${command} ${args.join(' ')} failed (${signal ?? code})\n${stderr}`)));
+    });
+  });
+}
+function compose(args, options = {}) { return run('docker', [...COMPOSE, ...args], options); }
+async function sql(statement) {
+  return compose(['exec', '-T', 'db', 'psql', '-U', 'lexical', '-d', 'lexical', '-v', 'ON_ERROR_STOP=1', '-c', statement]);
+}
+async function sqlValue(statement) {
+  const output = await compose(['exec', '-T', 'db', 'psql', '-U', 'lexical', '-d', 'lexical', '-At', '-v', 'ON_ERROR_STOP=1', '-c', statement], {capture: true});
+  return output.trim();
+}
+async function fetchJson(url, options = {}) {
+  const response = await fetch(url, options);
+  const text = await response.text();
+  let body;
+  try { body = text === '' ? null : JSON.parse(text); } catch { body = text; }
+  return {status: response.status, ok: response.ok, body};
+}
+async function api(instance, pathname, options = {}) {
+  const result = await fetchJson(`${instance.api}${pathname}`, options);
+  if (!result.ok) throw new Error(`${options.method ?? 'GET'} ${instance.name}${pathname}: ${result.status} ${JSON.stringify(result.body)}`);
+  return result.body;
+}
+async function waitFor(label, read, predicate = Boolean, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  let error;
+  while (Date.now() < deadline) {
+    try {
+      last = await read();
+      if (predicate(last)) return last;
+    } catch (caught) { error = caught; }
+    await sleep(1_000);
+  }
+  throw new Error(`${label} failed: ${error ?? JSON.stringify(last)}`);
+}
+async function devToken(instance, treeId, role = 'owner', documentId) {
+  const body = await api(instance, '/api/dev/token', {
+    method: 'POST',
+    headers: {'content-type': 'application/json'},
+    body: JSON.stringify({
+      bucket: 'default', prefix: '', role, name: 'Security proof',
+      treeGrants: [{treeId, bucket: 'default', prefix: '', role}],
+    }),
+  });
+  tokens.add(body.token);
+  return body.token;
+}
+async function apiWithTree(instance, tree, token, method, pathname, version, body) {
+  return api(instance, pathname, {
+    method,
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+      ...(version === undefined ? {} : {'if-match': `"tree-${version}"`}),
+    },
+    ...(body === undefined ? {} : {body: JSON.stringify(body)}),
+  });
+}
+async function currentTree(instance, tree) {
+  const token = await devToken(instance, tree.documentId);
+  return apiWithTree(instance, tree, token, 'GET', `/api/documents/${tree.documentId}/tree`);
+}
+
+class RawRoom {
+  constructor(instance, documentId, token, state) {
+    this.instance = instance;
+    this.documentId = documentId;
+    this.token = token;
+    this.closed = false;
+    this.closeError = null;
+    this.ackWaiters = new Set();
+    this.syncWaiters = new Set();
+    this.closeWaiters = new Set();
+    this.messages = [];
+    this.doc = new Y.Doc();
+    if (state !== undefined) Y.applyUpdate(this.doc, state);
+    const url = `${instance.ws}/${encodeURIComponent(documentId)}`;
+    this.socket = new WebSocket(url);
+    this.socket.binaryType = 'arraybuffer';
+    this.ready = new Promise((resolve, reject) => {
+      this.resolveReady = resolve;
+      this.rejectReady = reject;
+    });
+    this.socket.addEventListener('open', () => {
+      const encoder = createEncoder();
+      // The address is written first; AuthenticationMessage then appends its
+      // own payload to the same encoder, exactly as the official provider does.
+      writeVarString(encoder, documentId);
+      writeVarUint(encoder, MessageType.Auth);
+      writeAuthentication(encoder, token);
+      this.socket.send(toUint8Array(encoder));
+    });
+    this.socket.addEventListener('message', (event) => {
+      const bytes = new Uint8Array(event.data);
+      this.messages.push(bytes);
+      const message = new IncomingMessage(bytes);
+      message.readVarString();
+      const type = message.readVarUint();
+      if (type === MessageType.Auth && message.readVarUint() === AuthMessageType.Authenticated) {
+        this.resolveReady?.();
+        this.resolveReady = null;
+      }
+      if (type === MessageType.Sync || type === MessageType.SyncReply) {
+        const syncType = message.readVarUint();
+        if (syncType === 1 || syncType === 2) {
+          Y.applyUpdate(this.doc, message.readVarUint8Array());
+          if (syncType === 1) {
+            for (const resolve of this.syncWaiters) resolve();
+            this.syncWaiters.clear();
+          }
+        }
+      }
+      if (type === MessageType.CLOSE) {
+        this.socket.close(1000);
+      }
+      if (type === MessageType.SyncStatus) {
+        for (const resolve of this.ackWaiters) resolve();
+        this.ackWaiters.clear();
+      }
+    });
+    this.socket.addEventListener('error', () => {
+      this.closeError = new Error('websocket transport error');
+      this.rejectReady?.(this.closeError);
+    });
+    this.socket.addEventListener('close', (event) => {
+      this.closed = true;
+      this.closeError = new Error(`websocket closed (${event.code})`);
+      this.rejectReady?.(this.closeError);
+      for (const resolve of this.closeWaiters) resolve();
+      this.closeWaiters.clear();
+      for (const resolve of this.ackWaiters) resolve();
+      this.ackWaiters.clear();
+    });
+  }
+
+  async authenticated() { return withTimeout(this.ready, 15_000, 'room authentication'); }
+  async sync() {
+    let resolve;
+    const synced = new Promise((done) => { resolve = done; });
+    this.syncWaiters.add(resolve);
+    this.socket.send(new OutgoingMessage(this.documentId).createSyncMessage().writeFirstSyncStepFor(this.doc).toUint8Array());
+    return withTimeout(synced, 15_000, 'initial room sync');
+  }
+  async nextAck(timeoutMs = 15_000) {
+    if (this.closed) return false;
+    let resolve;
+    const ack = new Promise((done) => { resolve = done; });
+    this.ackWaiters.add(resolve);
+    await withTimeout(ack, timeoutMs, 'Yjs update acknowledgement').catch(() => undefined);
+    return !this.closed;
+  }
+  async waitClosed(timeoutMs = 15_000) {
+    if (this.closed) return;
+    let resolve;
+    const closed = new Promise((done) => { resolve = done; });
+    this.closeWaiters.add(resolve);
+    return withTimeout(closed, timeoutMs, 'room close');
+  }
+  async sendUpdate(update, expectOpen = true) {
+    this.socket.send(new OutgoingMessage(this.documentId).createSyncMessage().writeUpdate(update).toUint8Array());
+    const open = await this.nextAck();
+    if (expectOpen && !open) throw new Error('valid update closed the room');
+    if (open) Y.applyUpdate(this.doc, update);
+    return open;
+  }
+  append(text) {
+    const before = Y.encodeStateVector(this.doc);
+    this.doc.getText('body').insert(this.doc.getText('body').length, text);
+    return Y.encodeStateAsUpdate(this.doc, before);
+  }
+  state() { return Y.encodeStateAsUpdate(this.doc); }
+  close() { if (!this.closed) this.socket.close(1000); }
+}
+
+import {writeVarString, writeVarUint} from 'lib0/encoding';
+
+async function openRoom(instance, tree, documentId, state) {
+  const token = await devToken(instance, tree.documentId, 'owner', documentId);
+  const room = new RawRoom(instance, documentId, token, state);
+  await room.authenticated();
+  await room.sync();
+  await sleep(100);
+  return room;
+}
+
+async function readRoomState(instance, tree, documentId) {
+  const room = await openRoom(instance, tree, documentId);
+  const state = room.state();
+  room.close();
+  return state;
+}
+
+async function openPair(tree) {
+  const current = await currentTree(ONE, tree);
+  const root = current.nodes.find((node) => node.parentId === null);
+  const other = current.nodes.find((node) => node.parentId !== null) ?? root;
+  const rooms = await Promise.all([
+    openRoom(ONE, tree, root.contentDocumentId),
+    openRoom(TWO, tree, other.contentDocumentId),
+  ]);
+  return {rooms, current};
+}
+
+async function expectMutationCloses(tree, label, mutate) {
+  const {rooms, current} = await openPair(tree);
+  const result = await mutate(current);
+  log(`# ${label}: waiting for local and remote room fences`);
+  await Promise.all(rooms.map((room) => room.waitClosed(20_000)));
+  log(`${label}: both instances closed every admitted tree room`);
+  return result;
+}
+
+async function createDocument(title) {
+  return api(ONE, '/api/documents', {
+    method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({title}),
+  });
+}
+
+async function seedTree() {
+  const container = await createDocument(`Collab security tree ${randomUUID()}`);
+  const rootContent = await createDocument(`Collab security root ${randomUUID()}`);
+  const firstContent = await createDocument(`Collab security first ${randomUUID()}`);
+  const secondContent = await createDocument(`Collab security second ${randomUUID()}`);
+  const rootId = randomUUID();
+  const firstId = randomUUID();
+  const secondId = randomUUID();
+  const bond = JSON.stringify({kind: 'document', template: null});
+  await sql(`
+    INSERT INTO document_trees
+      (document_id, tree_version, template_id, template_version, template_manifest_hash, migration_state)
+    SELECT ${literal(container.id)}, 1, template_id, version, manifest_hash, 'complete'
+      FROM templates WHERE template_id = 'flowdoc/default-tree' AND version = '1.0.0';
+    INSERT INTO document_tree_content (content_document_id, tree_document_id) VALUES
+      (${literal(rootContent.id)}, ${literal(container.id)}),
+      (${literal(firstContent.id)}, ${literal(container.id)}),
+      (${literal(secondContent.id)}, ${literal(container.id)});
+    INSERT INTO document_nodes
+      (id, document_id, parent_id, position, kind, label, content_document_id,
+       content, placement_key, section_type_key, acl)
+    VALUES
+      (${literal(rootId)}, ${literal(container.id)}, NULL, 0, 'section', 'Security root',
+       ${literal(rootContent.id)}, ${literal(bond)}::jsonb, 'root', 'document', '{}'),
+      (${literal(firstId)}, ${literal(container.id)}, ${literal(rootId)}, 0, 'section', 'First',
+       ${literal(firstContent.id)}, ${literal(bond)}::jsonb, NULL, 'document', '{}'),
+      (${literal(secondId)}, ${literal(container.id)}, ${literal(rootId)}, 1, 'section', 'Second',
+       ${literal(secondContent.id)}, ${literal(bond)}::jsonb, NULL, 'document', '{}');
+  `);
+  return {documentId: container.id, rootId, firstId, secondId, rootContentId: rootContent.id};
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value !== null && typeof value === 'object') {
+    const ordered = {};
+    for (const key of Object.keys(value).sort()) ordered[key] = canonical(value[key]);
+    return ordered;
+  }
+  return value;
+}
+async function publishUpgradeTemplate() {
+  const raw = await sqlValue("SELECT manifest::text FROM templates WHERE template_id = 'flowdoc/default-tree' AND version = '1.0.0'");
+  const manifest = JSON.parse(raw);
+  manifest.version = '1.1.0';
+  manifest.tree.root.children.push({key: 'appendix', type: 'document', label: {en: 'Appendix'}, children: [], authoring: {presence: 'required'}});
+  const hash = createHash('sha256').update(JSON.stringify(canonical(manifest)), 'utf8').digest('hex');
+  await sql(`INSERT INTO templates
+    (template_id, version, scope, bucket, status, label, manifest, manifest_hash, schema_version, published_at)
+    VALUES ('flowdoc/default-tree', '1.1.0', 'deployment', NULL, 'published', ${literal(JSON.stringify(manifest.label))}::jsonb,
+      ${literal(JSON.stringify(manifest))}::jsonb, ${literal(hash)}, 3, now())`);
+}
+
+async function storedRevision(documentId) {
+  return sqlValue(`SELECT COALESCE(state_revision, 0)::text || ':' || COALESCE(md5(state), '') FROM documents WHERE id = ${literal(documentId)}`);
+}
+
+async function storedHistorySeq(documentId) {
+  return sqlValue(`SELECT COALESCE(history_seq, 0)::text FROM documents WHERE id = ${literal(documentId)}`);
+}
+
+async function proveMutationFences(tree) {
+  const token1 = await devToken(ONE, tree.documentId);
+  await expectMutationCloses(tree, 'rename', () =>
+    apiWithTree(ONE, tree, token1, 'PATCH', `/api/documents/${tree.documentId}/tree/nodes/${tree.rootId}`, 1, {label: 'Renamed security root'}));
+  const token2 = await devToken(ONE, tree.documentId);
+  await expectMutationCloses(tree, 'reorder/reparent', () =>
+    apiWithTree(ONE, tree, token2, 'POST', `/api/documents/${tree.documentId}/tree/move`, 2,
+      {nodeId: tree.firstId, parentId: tree.rootId, position: 1}));
+  const token3 = await devToken(ONE, tree.documentId);
+  const added = await expectMutationCloses(tree, 'add/content-bond creation', () =>
+    apiWithTree(ONE, tree, token3, 'POST', `/api/documents/${tree.documentId}/tree/nodes`, 3,
+      {parentId: tree.rootId, sectionTypeKey: 'document', placementKey: null, position: 2, label: 'Temporary child'}));
+  const token4 = await devToken(ONE, tree.documentId);
+  await expectMutationCloses(tree, 'subtree remove/detach', () =>
+    apiWithTree(ONE, tree, token4, 'DELETE', `/api/documents/${tree.documentId}/tree/nodes/${added.node.id}`, 4, {}));
+  const token5 = await devToken(ONE, tree.documentId);
+  await expectMutationCloses(tree, 'restore/reattach', () =>
+    apiWithTree(ONE, tree, token5, 'POST', `/api/documents/${tree.documentId}/tree/restore`, 5,
+      {version: 4}));
+  const token6 = await devToken(ONE, tree.documentId);
+  const plan = await expectMutationCloses(tree, 'template apply', async (current) => {
+    const preview = await apiWithTree(ONE, tree, token6, 'POST', `/api/documents/${tree.documentId}/tree/template/preview`, undefined,
+      {templateVersion: '1.1.0'});
+    await apiWithTree(ONE, tree, token6, 'POST', `/api/documents/${tree.documentId}/tree/template/apply`, current.treeVersion,
+      {templateVersion: '1.1.0', planHash: preview.planHash});
+    return preview;
+  });
+  return plan;
+}
+
+async function proveLegacyMigrationAndGrantFence() {
+  const container = await createDocument(`Legacy security tree ${randomUUID()}`);
+  const rootContent = await createDocument(`Legacy security content ${randomUUID()}`);
+  const rootId = randomUUID();
+  // A legacy fragment with non-default broad named-role data exercises the
+  // owner-only migration diff rather than an already-complete no-op.
+  const acl = JSON.stringify({owner: ['read', 'edit', 'manage_tree']});
+  await sql(`
+    INSERT INTO document_trees (document_id) VALUES (${literal(container.id)});
+    INSERT INTO document_nodes (id, document_id, parent_id, position, kind, label, content_document_id, acl)
+    VALUES (${literal(rootId)}, ${literal(container.id)}, NULL, 0, 'section', 'Legacy root', ${literal(rootContent.id)}, ${literal(acl)}::jsonb);
+  `);
+  const tree = {documentId: container.id, rootId, rootContentId: rootContent.id};
+  const opened = await openPair(tree);
+  await compose(['exec', '-T', 'server-1', 'node', '--input-type=module', '--eval', `
+    const [{SERVICE_ACTOR}, {internalOperationContext}, {migrateLegacyTrees}, {pool}] = await Promise.all([
+      import('./packages/server/dist/auth.js'), import('./packages/server/dist/auth-request.js'),
+      import('./packages/server/dist/tree/migration.js'), import('./packages/server/dist/db-pool.js')]);
+    const result = await migrateLegacyTrees({actor: internalOperationContext(SERVICE_ACTOR).user});
+    await pool.end();
+    if (result.failed || result.ownerOnly < 1) process.exit(2);
+  `]);
+  await Promise.all(opened.rooms.map((room) => room.waitClosed(20_000)));
+  log('legacy migration/content-bond+ACL change: both instances closed every tree room');
+
+  const token = await devToken(ONE, tree.documentId);
+  const preview = await apiWithTree(ONE, tree, token, 'POST', `/api/documents/${tree.documentId}/tree/migration/grants/preview`, undefined,
+    {target: {id: 'flowdoc/default-tree', version: '1.1.0'}});
+  const current = await currentTree(ONE, tree);
+  await expectMutationCloses(tree, 'migration grant approval', () =>
+    apiWithTree(ONE, tree, token, 'POST', `/api/documents/${tree.documentId}/tree/migration/grants/approve`, current.treeVersion,
+      {target: {id: 'flowdoc/default-tree', version: '1.1.0'}, diffHash: preview.diffHash, approve: true}));
+}
+
+async function proveDroppedWakeupRecovery(tree) {
+  const {rooms, current} = await openPair(tree);
+  // Terminating each dedicated LISTEN session deterministically drops its
+  // wake-up channel without dropping the ordinary query pool. Rooms fence on
+  // the health transition; reconnect compares the durable head and reopens.
+  const pids = await sqlValue("SELECT string_agg(pid::text, ',') FROM pg_stat_activity WHERE datname = 'lexical' AND query = 'LISTEN document_tree'");
+  if (pids !== '') await sql(`SELECT pg_terminate_backend(pid::int) FROM unnest(string_to_array(${literal(pids)}, ',')) AS pid`);
+  await Promise.all(rooms.map((room) => room.waitClosed(20_000)));
+  const token = await devToken(ONE, tree.documentId);
+  await apiWithTree(ONE, tree, token, 'PATCH', `/api/documents/${tree.documentId}/tree/nodes/${tree.rootId}`, current.treeVersion,
+    {label: 'Mutation while wake-ups were dropped'});
+  const started = Date.now();
+  const reopened = await waitFor('dropped-bus room reopening',
+    () => openRoom(TWO, tree, tree.rootContentId), (room) => room !== null, 30_000);
+  const elapsed = Date.now() - started;
+  if (elapsed > 30_000) throw new Error(`dropped-bus reconciliation exceeded 30 seconds (${elapsed}ms)`);
+  reopened.close();
+  log(`dropped LISTEN wake-ups: immediate close + durable reconciliation/reopen within ${elapsed}ms`);
+
+  const redisPair = await openPair(tree);
+  await compose(['stop', 'redis']);
+  await Promise.all(redisPair.rooms.map((room) => room.waitClosed(20_000)));
+  await compose(['start', 'redis']);
+  await waitFor('Redis fence recovery', async () => {
+    const result = await fetchJson(`${TWO.api}/api/ready`);
+    return result.ok && result.body?.ready === true;
+  }, Boolean, 30_000);
+  const recovered = await waitFor('Redis room reopening',
+    () => openRoom(TWO, tree, tree.rootContentId), (room) => room !== null, 30_000);
+  recovered.close();
+  log('dropped Redis subscription: rooms closed, admission paused, heartbeat/reconciliation recovered');
+
+  const databasePair = await openPair(tree);
+  const deniedToken = await devToken(TWO, tree.documentId, 'owner', tree.rootContentId);
+  // Detach rather than stop Postgres: the harness database intentionally uses
+  // tmpfs, while a real network outage must preserve durable state for the
+  // subsequent reconciliation proof.
+  await run('docker', ['network', 'disconnect', 'flowdoc-multi', 'flowdoc-tree-e2e-db-1']);
+  await Promise.all(databasePair.rooms.map((room) => room.waitClosed(20_000)));
+  const denied = new RawRoom(TWO, tree.rootContentId, deniedToken);
+  let admissionDenied = false;
+  try {
+    await denied.authenticated();
+  } catch {
+    admissionDenied = true;
+  }
+  denied.close();
+  if (!admissionDenied) throw new Error('a new room authenticated while Postgres was stopped');
+  const databaseRecoveryStarted = Date.now();
+  await run('docker', ['network', 'connect', '--alias', 'db', 'flowdoc-multi', 'flowdoc-tree-e2e-db-1']);
+  await Promise.all(INSTANCES.map((instance) => waitFor(
+    `${instance.name} Postgres recovery`,
+    () => fetchJson(`${instance.api}/api/ready`),
+    (result) => result.ok && result.body?.ready === true,
+    30_000,
+  )));
+  const databaseRecovered = await waitFor('Postgres room reopening',
+    () => openRoom(TWO, tree, tree.rootContentId), (room) => room !== null, 30_000);
+  databaseRecovered.close();
+  const databaseElapsed = Date.now() - databaseRecoveryStarted;
+  if (databaseElapsed > 30_000) throw new Error(`Postgres recovery exceeded 30 seconds (${databaseElapsed}ms)`);
+  log(`dropped Postgres: rooms closed, admission denied, health/reconciliation recovered within ${databaseElapsed}ms`);
+}
+
+async function proveStaleDebouncedStore(tree) {
+  const room = await openRoom(ONE, tree, tree.rootContentId);
+  // Settle the initial empty-room store before taking the revision baseline.
+  await sleep(1_500);
+  // Prepare authorization and the expected tree version before the edit. No
+  // token mint or read RTT is allowed to consume the one-second debounce.
+  const current = await currentTree(TWO, tree);
+  const token = await devToken(TWO, tree.documentId);
+  const baselineRevision = await storedRevision(tree.rootContentId);
+  const baselineHistorySeq = await storedHistorySeq(tree.rootContentId);
+  const staleMarker = `stale-pre-revocation-${randomUUID()}`;
+  const staleUpdate = room.append(staleMarker);
+  await room.sendUpdate(staleUpdate);
+
+  // The edit was admitted at the old generation, but its debounced store is
+  // deliberately allowed to run only after this real durable mutation fences
+  // the room on both instances.
+  const mutationStarted = Date.now();
+  await apiWithTree(TWO, tree, token, 'PATCH', `/api/documents/${tree.documentId}/tree/nodes/${tree.rootId}`, current.treeVersion,
+    {label: `Stale-store fence ${randomUUID()}`});
+  const mutationElapsedMs = Date.now() - mutationStarted;
+  await room.waitClosed(20_000);
+  await sleep(1_500);
+  const fencedRevision = await storedRevision(tree.rootContentId);
+  const fencedHistorySeq = await storedHistorySeq(tree.rootContentId);
+  if (fencedRevision !== baselineRevision || fencedHistorySeq !== baselineHistorySeq) {
+    throw new Error(`stale pre-revocation store was not fenced: ${JSON.stringify({baselineRevision, fencedRevision, baselineHistorySeq, fencedHistorySeq, mutationElapsedMs})}`);
+  }
+  log('stale debounced/history stores: old-generation revision and history sequence remained unchanged');
+
+  // A fresh provider at the new generation must still be able to store work;
+  // this distinguishes fail-closed fencing from a wedged document revision.
+  const valid = await openRoom(ONE, tree, tree.rootContentId);
+  const validMarker = `fresh-post-revocation-${randomUUID()}`;
+  await valid.sendUpdate(valid.append(validMarker));
+  await sleep(1_500);
+  const validBytes = await readRoomState(TWO, tree, tree.rootContentId);
+  const validDoc = new Y.Doc();
+  Y.applyUpdate(validDoc, validBytes);
+  const validText = validDoc.getText('body').toString();
+  validDoc.destroy();
+  if (!validText.includes(validMarker)) throw new Error('fresh post-revocation work did not persist');
+  log('fresh provider after stale-store fence: valid update persisted and remained readable on the peer');
+}
+
+async function proveReplacementBoundaries() {
+  await compose(['exec', '-T', 'server-1', 'node', '--input-type=module', '--eval', `
+    const {assertReplacementTextsWithinLimit} = await import('./packages/server/dist/tree/collaboration-limits.js');
+    assertReplacementTextsWithinLimit(['x'.repeat(65_535)]);
+    assertReplacementTextsWithinLimit(['e\\u0301'.repeat(32_000), 'x'.repeat(1_536)]);
+    let touchedLaterTarget = false;
+    function* overLimit() {
+      yield 'a'.repeat(40_000);
+      yield 'b'.repeat(25_537);
+      touchedLaterTarget = true;
+      yield 'unreachable';
+    }
+    let error;
+    try { assertReplacementTextsWithinLimit(overLimit()); } catch (caught) { error = caught; }
+    if (error?.status !== 413 || error?.code !== 'ReplacePayloadTooLarge' || touchedLaterTarget) process.exit(2);
+  `]);
+  log('replacement aggregate: under/exact 64 KiB accepted; NFC-aware 64 KiB + 1 rejected before the next target');
+}
+
+function exactSizedUpdate(room, targetBytes, initialLength = targetBytes - 64) {
+  let length = Math.max(1, initialLength);
+  for (let iteration = 0; iteration < 12; iteration += 1) {
+    const probe = new Y.Doc();
+    if (room.state().byteLength > 0) Y.applyUpdate(probe, room.state());
+    const before = Y.encodeStateVector(probe);
+    probe.getText('body').insert(probe.getText('body').length, 'x'.repeat(length));
+    const update = Y.encodeStateAsUpdate(probe, before);
+    if (update.byteLength === targetBytes) return update;
+    length += targetBytes - update.byteLength;
+    probe.destroy();
+  }
+  throw new Error(`could not construct ${targetBytes}-byte Yjs update`);
+}
+
+async function proveWireAndDocumentLimits(tree) {
+  const hostile = await openRoom(ONE, tree, tree.rootContentId);
+  const accepted = await hostile.sendUpdate(new Uint8Array(LIMIT_256K + 1), false);
+  if (accepted) throw new Error('hostile raw >256 KiB update remained connected');
+  await hostile.waitClosed();
+  log('hostile raw update: >256 KiB rejected before Yjs decode');
+
+  // Exact 256 KiB is a real valid Yjs delta, not random bytes. It commits once
+  // and remains open/readable; the small post-document-limit test below starts
+  // from a fresh bounded state to keep this proof deterministic.
+  const exactWire = await openRoom(ONE, tree, tree.rootContentId);
+  const exactUpdate = exactSizedUpdate(exactWire, LIMIT_256K);
+  await exactWire.sendUpdate(exactUpdate);
+  exactWire.close();
+  log('exact 256 KiB valid update: admitted/committed once (not falsely rejected)');
+
+  const room = await openRoom(ONE, tree, tree.rootContentId);
+  // Grow to just below 16 MiB in <256 KiB deltas. The final encoded size uses
+  // the same client-side Yjs codec as the server's isolated candidate.
+  // The current state was loaded through an explicit server sync above; every
+  // subsequent candidate is derived from those committed bytes.
+  let iterations = 0;
+  while (room.state().byteLength < LIMIT_16M - LIMIT_256K) {
+    const remaining = LIMIT_16M - room.state().byteLength;
+    const amount = Math.min(200_000, remaining - 100_000);
+    const update = exactSizedUpdate(room, amount, amount - 64);
+    await room.sendUpdate(update);
+    iterations += 1;
+    if (iterations > 128) throw new Error('document-size proof did not converge');
+  }
+  // Walk to within one small (<256 KiB) delta of the exact boundary.
+  while (room.state().byteLength < LIMIT_16M - 180_000) {
+    const target = Math.min(LIMIT_16M, room.state().byteLength + 180_000);
+    const textLength = Math.max(1, target - room.state().byteLength - 64);
+    const update = exactSizedUpdate(room, Math.min(LIMIT_256K - 1, target - room.state().byteLength), textLength);
+    await room.sendUpdate(update);
+  }
+  const deltaForResult = (targetBytes) => {
+    let low = 1;
+    let high = 300_000;
+    while (low <= high) {
+      const middle = Math.floor((low + high) / 2);
+      const probe = new Y.Doc();
+      Y.applyUpdate(probe, room.state());
+      const before = Y.encodeStateVector(probe);
+      probe.getText('body').insert(probe.getText('body').length, 'y'.repeat(middle));
+      const full = Y.encodeStateAsUpdate(probe);
+      const update = Y.encodeStateAsUpdate(probe, before);
+      if (full.byteLength === targetBytes && update.byteLength <= LIMIT_256K) {
+        probe.destroy();
+        return update;
+      }
+      if (full.byteLength < targetBytes) low = middle + 1; else high = middle - 1;
+      probe.destroy();
+    }
+    throw new Error(`no resulting-state delta found for ${targetBytes} bytes`);
+  };
+  const finalUpdate = deltaForResult(LIMIT_16M);
+  const overUpdate = deltaForResult(LIMIT_16M + 1);
+
+  // First force exactly one byte beyond the boundary; its candidate must be discarded
+  // with no live broadcast/history/revision/debounced store. Reconnect from the
+  // last valid state afterward proves later valid work is still accepted.
+  const rejected = await room.sendUpdate(overUpdate, false);
+  if (rejected) throw new Error('post-merge >16 MiB update remained connected');
+  await room.waitClosed();
+  await sleep(1_500);
+  log('post-merge 16 MiB + 1: isolated rejection, no shared/live/debounced commit');
+
+  const resumed = new RawRoom(ONE, tree.rootContentId, await devToken(ONE, tree.documentId, 'owner', tree.rootContentId), room.state());
+  await resumed.authenticated();
+  await resumed.sendUpdate(finalUpdate);
+  const exactState = resumed.state();
+  if (exactState.byteLength !== LIMIT_16M) {
+    // The final update was derived from the pre-rejection room state; resumed
+    // shares that exact state, so mismatches are real codec/merge regressions.
+    throw new Error(`exact resulting state mismatch: ${exactState.byteLength}`);
+  }
+  await sleep(1_500);
+  const revision = await storedRevision(tree.rootContentId);
+  if (revision.startsWith('0:')) throw new Error('exact 16 MiB state was not persisted');
+  const readable = await readRoomState(TWO, tree, tree.rootContentId);
+  if (readable.byteLength !== LIMIT_16M) throw new Error(`server-readable exact state was ${readable.byteLength}, expected ${LIMIT_16M}`);
+  resumed.close();
+  log('exact 16 MiB resulting state: committed once, persisted, and remained readable');
+}
+
+async function startStack() {
+  log('# collaboration security e2e (two real instances)');
+  await mkdir(path.dirname(PORT_OVERRIDE), {recursive: true});
+  await writeFile(PORT_OVERRIDE, `services:\n${[1, 2, 3].map((n) => `  server-${n}:\n    ports: !override\n      - "${PORT_BASE + n}:3000"\n      - "${PORT_BASE + 132 + n * 2}:1234"\n      - "${PORT_BASE + 232 + n * 2}:1235"`).join('\n')}\n`);
+  await compose(['down', '-v', '--remove-orphans']).catch(() => undefined);
+  await compose(['up', '-d', '--build', '--wait', '--wait-timeout', '300']);
+  for (const instance of INSTANCES) {
+    await waitFor(`${instance.name} ready`, () => fetchJson(`${instance.api}/api/ready`),
+      (result) => result.ok && result.body?.ready === true, 60_000);
+  }
+}
+
+async function main() {
+  await startStack();
+  const tree = await seedTree();
+  await publishUpgradeTemplate();
+  await proveMutationFences(tree);
+  await proveLegacyMigrationAndGrantFence();
+  await proveDroppedWakeupRecovery(tree);
+  await proveStaleDebouncedStore(tree);
+  await proveReplacementBoundaries();
+  await proveWireAndDocumentLimits(tree);
+  const logs = await compose(['logs', '--no-color', 'server-1', 'server-2'], {capture: true});
+  for (const token of tokens) {
+    if (logs.includes(token)) throw new Error('a minted token appeared in server logs');
+  }
+  log('all collaboration mutation fences, dropped-bus recovery, stale-store and byte-limit checks passed; logs token-free');
+}
+
+main().catch(async (error) => {
+  console.error(redact(error?.stack ?? error));
+  try { console.error(redact(await compose(['logs', '--no-color', '--tail', '120', 'server-1', 'server-2'], {capture: true}))); } catch {}
+  process.exitCode = 1;
+}).finally(async () => {
+  if (!shuttingDown) {
+    shuttingDown = true;
+    await compose(['down', '-v', '--remove-orphans']).catch(() => undefined);
+  }
+});

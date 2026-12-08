@@ -30,6 +30,7 @@ import {
 import {parseTemplateManifest, templateManifestHash} from '../templates/validate.js';
 import {HttpError, type DocumentSummary} from '../types.js';
 import type {TreeEventBus} from './event-bus.js';
+import {invalidateTreeAfterCommit, type TreeRoomInvalidator} from './connection-invalidator.js';
 import {buildTreeSnapshot} from './snapshot.js';
 import type {NodeAcl, TreeNodeRow} from './types.js';
 import {writeTreeVersion} from './version-writer.js';
@@ -134,6 +135,7 @@ export async function instantiateTree(input: {
   excludePlacements?: string[];
   hostRegistry?: TreeHostRegistry;
   bus: TreeEventBus;
+  invalidator?: Pick<TreeRoomInvalidator, 'invalidateTree'>;
 }): Promise<{
   document: DocumentSummary;
   treeVersion: 1;
@@ -305,6 +307,7 @@ export async function instantiateTree(input: {
     client.release();
   }
 
+  await invalidateTreeAfterCommit(input.id, result.eventSeq, input.invalidator);
   await input.bus.publish({
     documentId: input.id,
     eventSeq: result.eventSeq,
