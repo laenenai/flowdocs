@@ -24,7 +24,11 @@ function sessionResponse(payload: unknown, ok = true, status = 200) {
   return { ok, status, json: async () => payload };
 }
 
-function AuthProbe() {
+function AuthProbe({
+  onLogout,
+}: {
+  onLogout?: (pending: Promise<void>) => void;
+}) {
   const { loading, user, login, logout } = useAuth();
   return (
     <div>
@@ -36,18 +40,25 @@ function AuthProbe() {
       <button type="button" onClick={() => login('/doc/abc?x=1')}>
         login-explicit
       </button>
-      <button type="button" onClick={() => void logout()}>
+      <button
+        type="button"
+        onClick={() => {
+          const pending = logout();
+          if (onLogout) onLogout(pending);
+          else void pending;
+        }}
+      >
         logout
       </button>
     </div>
   );
 }
 
-function renderApp() {
+function renderApp(onLogout?: (pending: Promise<void>) => void) {
   return render(
     <MemoryRouter initialEntries={['/away']}>
       <AuthProvider>
-        <AuthProbe />
+        <AuthProbe onLogout={onLogout} />
       </AuthProvider>
       <Routes>
         <Route path="/" element={<div data-testid="home">home</div>} />
@@ -184,5 +195,27 @@ describe('logout', () => {
     // logout() navigates with the router, so the "/" route is what renders.
     expect(screen.getByTestId('home')).toBeTruthy();
     expect(screen.queryByTestId('away')).toBeNull();
+  });
+
+  it('rejects a non-2xx response and leaves the user signed in', async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) =>
+      String(input) === '/bff/logout'
+        ? { ok: false, status: 500 }
+        : sessionResponse({ authenticated: true, user: ada }),
+    );
+    let pendingLogout: Promise<void> | undefined;
+    renderApp((pending) => {
+      pendingLogout = pending;
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('user').textContent).toBe('u1:Ada');
+    });
+    fireEvent.click(screen.getByText('logout'));
+
+    await expect(pendingLogout).rejects.toThrow('/bff/logout failed with 500');
+    expect(screen.getByTestId('user').textContent).toBe('u1:Ada');
+    expect(screen.getByTestId('away')).toBeTruthy();
+    expect(screen.queryByTestId('home')).toBeNull();
   });
 });

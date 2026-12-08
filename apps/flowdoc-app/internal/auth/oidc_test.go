@@ -366,8 +366,9 @@ func TestOIDCProviderDiscoversAndVerifiesIDTokens(t *testing.T) {
 	}
 	// ...and the claim present but empty or whitespace.
 	for name, sub := range map[string]string{
-		"empty subject":      "",
-		"whitespace subject": "   ",
+		"empty subject":                  "",
+		"whitespace subject":             "   ",
+		"JavaScript-whitespace-only sub": "\uFEFF",
 	} {
 		t.Run(name, func(t *testing.T) {
 			signed, err := signIDToken(private, kid, withClaim(idTokenClaims(server.URL), "sub", sub))
@@ -378,6 +379,19 @@ func TestOIDCProviderDiscoversAndVerifiesIDTokens(t *testing.T) {
 				t.Errorf("VerifyIDToken accepted a token with %s", name)
 			}
 		})
+	}
+	// U+0085 is not JavaScript whitespace: it must survive verification
+	// rather than being rejected by Go's broader strings.TrimSpace.
+	nextLineSubject, err := signIDToken(private, kid, withClaim(idTokenClaims(server.URL), "sub", "\u0085"))
+	if err != nil {
+		t.Fatalf("sign id token error = %v, want nil", err)
+	}
+	nextLineIdentity, err := provider.VerifyIDToken(ctx, nextLineSubject, nonce)
+	if err != nil {
+		t.Fatalf("VerifyIDToken rejected U+0085 subject: %v", err)
+	}
+	if nextLineIdentity.Subject != "\u0085" {
+		t.Errorf("VerifyIDToken subject = %q, want U+0085", nextLineIdentity.Subject)
 	}
 	// An expired token is refused, signature or not.
 	expired, err := signIDToken(private, kid, withClaim(idTokenClaims(server.URL), "exp", time.Now().Add(-2*time.Hour).Unix()))

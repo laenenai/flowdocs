@@ -114,6 +114,7 @@ The BFF environment is:
 | `OIDC_SCOPES` | `openid,profile,email,offline_access` | Requested Dex scopes. |
 | `FLOWDOC_ISSUER` / `FLOWDOC_AUDIENCE` | `http://localhost:8088` / `flowdoc` | Claims signed into downstream FlowDoc tokens; align with `AUTH_ISSUER`/`AUTH_AUDIENCE`. |
 | `FLOWDOC_TOKEN_TTL` | `5m` | Short downstream-token lifetime. The managed e2e uses 90 seconds to exercise scheduled refresh. |
+| `FLOWDOC_WEB_DIR` | `web/dist` | SPA directory served by non-embedded builds; ignored by `-tags embedspa`, which serves the embedded assets. |
 | `API_UPSTREAM` | `http://localhost:3000` | Node REST API upstream for the authenticated BFF proxy. |
 | `COLLAB_URL` | `ws://localhost:1234` | Browser-facing Hocuspocus URL. |
 | `FLOWDOC_DEMO_BUCKET` / `FLOWDOC_DEMO_ROLE` | `default` / `owner` | Demo authorizer scope; not a production authorization model. |

@@ -3,6 +3,8 @@ package auth
 import (
 	"hash/fnv"
 	"strings"
+
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/token"
 )
 
 // identityColors is the palette ColorFor assigns from: eight readable,
@@ -40,7 +42,7 @@ func ColorFor(sub string) string {
 // carries. The fallback chain means a user without a profile claim still
 // gets a human-readable presence label instead of a UUID.
 func DisplayName(identity Identity) string {
-	if name := strings.TrimSpace(identity.Name); name != "" {
+	if name := token.TrimJavaScript(identity.Name); name != "" {
 		return name
 	}
 	if local := emailLocalPart(identity.Email); local != "" {
@@ -54,7 +56,7 @@ func DisplayName(identity Identity) string {
 // counts: an email that is empty or has no "@" is not something to build
 // a display name from.
 func emailLocalPart(email string) string {
-	email = strings.TrimSpace(email)
+	email = token.TrimJavaScript(email)
 	if at := strings.LastIndex(email, "@"); at > 0 {
 		return email[:at]
 	}

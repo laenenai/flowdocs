@@ -92,8 +92,8 @@ func validateIdentity(identity Identity) (Identity, error) {
 	if identity.Color != "" && !utf8.ValidString(identity.Color) {
 		return Identity{}, errors.New("identity: color must be valid UTF-8")
 	}
-	identity.ID = trimJavaScript(identity.ID)
-	identity.Name = trimJavaScript(identity.Name)
+	identity.ID = TrimJavaScript(identity.ID)
+	identity.Name = TrimJavaScript(identity.Name)
 	switch {
 	case identity.ID == "":
 		return Identity{}, errors.New("identity: id must not be empty")
@@ -125,10 +125,10 @@ func isJavaScriptWhitespace(r rune) bool {
 	}
 }
 
-// trimJavaScript trims s the way String.prototype.trim() does, so a signed
-// identity is exactly the identity the server reconstructs: auth-jwt.ts
-// trims sub and name the same way and rejects an empty result.
-func trimJavaScript(s string) string {
+// TrimJavaScript trims s the way String.prototype.trim() does, so the login
+// checks and signed identity agree with the server: auth-jwt.ts trims sub and
+// name the same way and rejects an empty result.
+func TrimJavaScript(s string) string {
 	return strings.TrimFunc(s, isJavaScriptWhitespace)
 }
 

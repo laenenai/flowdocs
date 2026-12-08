@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/token"
 	"golang.org/x/oauth2"
 )
 
@@ -101,21 +101,21 @@ func (p *OIDCProvider) AuthCodeURL(state, nonce, codeVerifier string) string {
 // present — the BFF builds the session identity from it — so a token
 // response without one fails here rather than later.
 func (p *OIDCProvider) Exchange(ctx context.Context, code, codeVerifier string) (*TokenSet, error) {
-	token, err := p.oauth2.Exchange(ctx, code,
+	oauthToken, err := p.oauth2.Exchange(ctx, code,
 		oauth2.SetAuthURLParam("code_verifier", codeVerifier),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("oidc: exchange authorization code: %w", err)
 	}
-	rawIDToken, ok := token.Extra("id_token").(string)
+	rawIDToken, ok := oauthToken.Extra("id_token").(string)
 	if !ok || rawIDToken == "" {
 		return nil, errors.New("oidc: token response carries no id_token")
 	}
 	return &TokenSet{
 		IDToken:      rawIDToken,
-		AccessToken:  token.AccessToken,
-		RefreshToken: token.RefreshToken,
-		Expiry:       token.Expiry,
+		AccessToken:  oauthToken.AccessToken,
+		RefreshToken: oauthToken.RefreshToken,
+		Expiry:       oauthToken.Expiry,
 	}, nil
 }
 
@@ -141,7 +141,7 @@ func (p *OIDCProvider) VerifyIDToken(ctx context.Context, rawIDToken, expectedNo
 	// identity ID: the session would be authenticated yet unusable,
 	// because no downstream FlowDoc token can be signed for an empty ID.
 	// Rejecting it here keeps the breakage at the login that caused it.
-	if strings.TrimSpace(idToken.Subject) == "" {
+	if token.TrimJavaScript(idToken.Subject) == "" {
 		return nil, errors.New("oidc: id token carries no usable subject")
 	}
 	var claims struct {

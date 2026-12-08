@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../auth/AuthProvider';
 
@@ -8,6 +8,7 @@ import { useAuth } from '../auth/AuthProvider';
  */
 export function AppShell({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
+  const [logoutError, setLogoutError] = useState(false);
 
   return (
     <div className="app-shell">
@@ -36,10 +37,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 type="button"
                 className="button"
                 onClick={() => {
-                  // The BFF's logout is idempotent: a failed POST just means
-                  // the session cookie is already gone, so swallow the
-                  // rejection instead of leaving it unhandled.
-                  void logout().catch(() => undefined);
+                  void logout().catch(() => setLogoutError(true));
                 }}
               >
                 Sign out
@@ -48,6 +46,11 @@ export function AppShell({ children }: { children: ReactNode }) {
           ) : null}
         </div>
       </header>
+      {logoutError ? (
+        <div className="banner banner-error" role="alert">
+          Could not sign out. Please try again.
+        </div>
+      ) : null}
       {children}
     </div>
   );

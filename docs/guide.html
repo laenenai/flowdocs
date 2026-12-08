@@ -6150,6 +6150,11 @@ user tokens. Set a real independent service credential outside this demo.</p>
 <td>Short downstream-token lifetime. The managed e2e uses 90 seconds to exercise scheduled refresh.</td>
 </tr>
 <tr>
+<td><code>FLOWDOC_WEB_DIR</code></td>
+<td><code>web/dist</code></td>
+<td>SPA directory served by non-embedded builds; ignored by <code>-tags embedspa</code>, which serves the embedded assets.</td>
+</tr>
+<tr>
 <td><code>API_UPSTREAM</code></td>
 <td><code>http://localhost:3000</code></td>
 <td>Node REST API upstream for the authenticated BFF proxy.</td>

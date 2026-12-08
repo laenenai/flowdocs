@@ -122,8 +122,8 @@ Core choices:
 
 The real app adds a Vite/React application and a Go BFF in front of the same
 FlowDoc API and collaboration server. Dex provides OIDC identity; the BFF owns
-the browser session and mints the short-lived, document-scoped tokens used by
-the API and Hocuspocus.
+the browser session and mints short-lived bucket-scoped tokens for `/api` and
+document-scoped tokens for Hocuspocus.
 
 Prerequisites are Node.js 22/npm 10, Go 1.27, Docker with Compose, the showcase
 Postgres at `127.0.0.1:55432` (database `flowdoc_showcase`), and Redis at

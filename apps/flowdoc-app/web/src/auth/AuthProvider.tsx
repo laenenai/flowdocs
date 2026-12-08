@@ -87,10 +87,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
-    await fetch('/bff/logout', {
+    const response = await fetch('/bff/logout', {
       method: 'POST',
       credentials: 'same-origin',
     });
+    if (!response.ok) {
+      throw new Error(`/bff/logout failed with ${response.status}`);
+    }
     setUser(null);
     navigate('/');
   }, [navigate]);

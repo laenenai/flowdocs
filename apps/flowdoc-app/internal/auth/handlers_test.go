@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -502,9 +504,10 @@ func TestCallbackRejectsSubjectlessIdentity(t *testing.T) {
 	// FlowDoc token can be signed for an empty ID, so such a session
 	// would be authenticated yet unusable.
 	for name, identity := range map[string]*Identity{
-		"empty subject":   {Subject: ""},
-		"blank subject":   {Subject: "   "},
-		"absent identity": nil,
+		"empty subject":                  {Subject: ""},
+		"blank subject":                  {Subject: "   "},
+		"JavaScript-whitespace-only sub": {Subject: "\uFEFF"},
+		"absent identity":                nil,
 	} {
 		t.Run(name, func(t *testing.T) {
 			provider := &fakeProvider{
@@ -525,6 +528,46 @@ func TestCallbackRejectsSubjectlessIdentity(t *testing.T) {
 				t.Error("Callback set a session cookie for a subjectless identity")
 			}
 		})
+	}
+}
+
+func TestCallbackAcceptsNextLineSubjectAndSessionCanSign(t *testing.T) {
+	provider := &fakeProvider{
+		tokens:   &TokenSet{IDToken: "id-token"},
+		identity: &Identity{Subject: "\u0085"},
+	}
+	f := newHandlerFixture(provider, true)
+	tx := newLoginTransaction(t, "/")
+	if err := f.logins.Create(tx); err != nil {
+		t.Fatalf("Create error = %v, want nil", err)
+	}
+
+	w := doCallback(f.h, tx, "code-1")
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("callback status = %d, want %d", w.Code, http.StatusSeeOther)
+	}
+	sidCookie := responseCookie(t, w, "flowdoc_sid")
+	if sidCookie == nil {
+		t.Fatal("Callback set no flowdoc_sid cookie")
+	}
+	sess, err := f.sessions.Get(sidCookie.Value)
+	if err != nil {
+		t.Fatalf("Sessions.Get after callback error = %v, want nil", err)
+	}
+	if sess.Identity.ID != "\u0085" {
+		t.Errorf("session subject = %q, want U+0085", sess.Identity.ID)
+	}
+
+	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey error = %v, want nil", err)
+	}
+	issuer, err := token.NewIssuer(privateKey, "https://flowdoc.test", "flowdoc", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("token.NewIssuer error = %v, want nil", err)
+	}
+	if _, _, err := issuer.Sign(sess.Identity, token.Scope{Bucket: "default", Role: "owner"}); err != nil {
+		t.Errorf("session identity cannot sign a FlowDoc token: %v", err)
 	}
 }
 
