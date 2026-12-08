@@ -2790,7 +2790,14 @@ If your bundler needs an explicit entry, import <code>flowdoc/styles.css</code>.
 <td><code>string</code></td>
 <td>no</td>
 <td>dev fallback</td>
-<td>Signed document-scoped JWT sent to Hocuspocus as the provider token. Production hosts must supply it. In <code>AUTH_MODE=dev</code> an omitted token falls back to the dev actor.</td>
+<td>Signed document-scoped JWT sent to Hocuspocus as the provider token. Production hosts must supply it. In <code>AUTH_MODE=dev</code> an omitted token falls back to the dev actor. A changed value is sent over the live connection.</td>
+</tr>
+<tr>
+<td><code>refreshAccessToken</code></td>
+<td><code>() =&gt; Promise&lt;string | null | undefined&gt;</code></td>
+<td>no</td>
+<td>—</td>
+<td>Called when the server rejects the collaboration token (expired or revoked). Return a freshly minted JWT; the editor re-authenticates over the live connection without recreating the provider or resyncing the document. Retries are bounded.</td>
 </tr>
 <tr>
 <td><code>placeholder</code></td>
@@ -2811,7 +2818,7 @@ If your bundler needs an explicit entry, import <code>flowdoc/styles.css</code>.
 <td><code>(status: EditorStatus) =&gt; void</code></td>
 <td>no</td>
 <td>—</td>
-<td>Called when the connection status changes: <code>connecting</code>, <code>connected</code>, or <code>disconnected</code>.</td>
+<td>Called when the connection status changes: <code>connecting</code>, <code>connected</code>, <code>disconnected</code>, or <code>unauthorized</code>.</td>
 </tr>
 <tr>
 <td><code>onError</code></td>
@@ -2864,16 +2871,29 @@ If your bundler needs an explicit entry, import <code>flowdoc/styles.css</code>.
 </tr>
 </tbody></table></div>
 <h3 id="editor-token-lifetime">Token lifetime<a class="anchor" href="#editor-token-lifetime" aria-label="Link to this section">#</a></h3>
-<p><code>accessToken</code> is verified when the collaboration connection is established. It
-is not re-checked on a timer, so an open editor keeps the role and section
-grants it connected with until the socket closes. REST calls made by the host
-are verified separately and start returning <code>401</code> when the JWT expires.</p>
-<p>The editor does not refresh tokens. Mint a new token before expiry, pass it as
-a new <code>accessToken</code>, and update the bearer token used by any REST adapter. A
-changed value creates a new provider and Y.Doc and reconnects; it is not an
-in-place token swap. A reconnect reuses the token it was given, so a reconnect
-after expiry fails until the host supplies a fresh one.</p>
-<p>Seamless in-place refresh through Hocuspocus token sync is not implemented. See
+<p><code>accessToken</code> is verified when the collaboration connection is established. An
+open connection keeps the role and section grants it authenticated with; REST
+calls made by the host are verified separately and start returning <code>401</code> when
+the JWT expires. The editor does not run its own refresh timer, but it refreshes
+a rejected token in place:</p>
+<ul>
+<li>Pass a <code>refreshAccessToken</code> callback that mints a fresh JWT. When the server
+rejects the token, the editor calls it and sends the result over the live
+Hocuspocus connection (<code>provider.sendToken()</code>). The server re-verifies it in
+its <code>onTokenSync</code> hook and updates the connection&#39;s claims and read-only
+state. The provider and Y.Doc are not recreated, so unsynced local edits
+survive and the document is not resynced.</li>
+<li>A changed <code>accessToken</code> prop is also sent over the live connection instead of
+recreating the provider. Update the bearer token used by any REST adapter at
+the same time.</li>
+</ul>
+<p>Refresh attempts are bounded, so a permanently invalid token cannot mint JWTs
+forever. Hosts should still refresh proactively; the sandbox re-mints its
+one-hour dev token every 30 minutes. If no <code>refreshAccessToken</code> callback is
+supplied, a reconnect after expiry fails until the host supplies a new
+<code>accessToken</code>.</p>
+<p>While the token is rejected, the connection badge reports <code>unauthorized</code>
+(“Authentication failed”) even if the socket is still open and retrying. See
 <a href="#security-token-lifetime-and-refresh">Security — Token lifetime and refresh</a>.</p>
 <h3 id="editor-optional-integrations">Optional integrations<a class="anchor" href="#editor-optional-integrations" aria-label="Link to this section">#</a></h3>
 <div class="table-wrap"><table>
@@ -3356,8 +3376,11 @@ access tokens or decrypted asset bytes and is not rendered for production
 readers.</p>
 <h3 id="editor-presence-and-connection-status">Presence and connection status<a class="anchor" href="#editor-presence-and-connection-status" aria-label="Link to this section">#</a></h3>
 <p>The editor shows remote presence chips, remote cursors, and a connection badge.
-<code>onStatusChange</code> reports <code>connecting</code>, <code>connected</code>, or <code>disconnected</code>;
-<code>onError</code> reports provider errors.</p>
+<code>onStatusChange</code> reports <code>connecting</code>, <code>connected</code>, <code>disconnected</code>, or
+<code>unauthorized</code>; <code>onError</code> reports provider errors. <code>connected</code> means the socket
+is open, the provider authenticated, and the first sync completed;
+<code>unauthorized</code> means the server rejected the token and the badge reads
+“Authentication failed”.</p>
 <h2 id="editor-applying-section-and-lock-policy">Applying section and lock policy<a class="anchor" href="#editor-applying-section-and-lock-policy" aria-label="Link to this section">#</a></h2>
 <p>The server projection is the source; the editor props are a UX slice. Map the
 projection once:</p>
@@ -3483,10 +3506,12 @@ A token for one document cannot open another.</p>
 <p>Base roles: <code>viewer</code>, <code>commenter</code>, <code>editor</code>, <code>reviewer</code>, <code>owner</code>. Template
 <code>acl</code> roles are carried in <code>templateRoles</code> and can only add section grants. See
 <a href="#concepts-roles-and-capabilities">Concepts — Roles and capabilities</a>.</p>
-<p>Tokens are verified per REST request and once per Hocuspocus connection. An
-open WebSocket is not re-verified when the JWT expires, so a host running long
-sessions must refresh the token before expiry and replace the editor&#39;s
-<code>accessToken</code>. See
+<p>Tokens are verified per REST request and each time a Hocuspocus connection
+authenticates (initially and on in-place token sync). An open WebSocket is not
+re-verified merely because the JWT expires, so a host running long sessions
+should refresh before expiry. Pass <code>refreshAccessToken</code> so the editor can mint a
+fresh JWT and send it over the live connection, or replace <code>accessToken</code> (which
+is also sent in place). See
 <a href="#security-token-lifetime-and-refresh">Security — Token lifetime and refresh</a>.</p>
 <p>JWT configuration:</p>
 <div class="code-block"><pre><code class="language-dotenv">AUTH_MODE=jwt
@@ -6471,25 +6496,27 @@ consequences follow:</p>
 <ul>
 <li>A live collaboration session can outlast the JWT&#39;s <code>exp</code>; the socket stays
 authorized while it remains connected.</li>
-<li>Role, scope, and <code>templateRoles</code> changes take effect only on a new
-connection. Revoking access is not an immediate mid-session action; close the
-connection to force re-authentication (moving a document does this
-automatically).</li>
+<li>Role, scope, and <code>templateRoles</code> changes take effect only at the next
+authentication: a new connection or an in-place token sync. Revoking access is
+not an immediate mid-session action; close the connection to force
+re-authentication (moving a document does this automatically).</li>
 <li>REST calls are verified per request, so after <code>exp</code> they return <code>401</code> even
 while the collaboration socket still works.</li>
 </ul>
-<p>There is no built-in token-refresh timer. When a connection closes after
-<code>exp</code>, the provider reconnects with the token it was given; if that token has
-expired, the server rejects it and the client reports an authentication
-failure. The host must mint a fresh token before expiry and pass it as a new
-<code>accessToken</code>. The editor treats a changed token as a new session: it destroys
-and recreates the provider and local Y.Doc, reconnects, and resyncs content
-from the server. Update the host&#39;s REST bearer token at the same time.</p>
-<p>Hocuspocus 4.9 supports server-initiated token sync
-(<code>connection.requestToken()</code>), which could refresh a connection in place
-without recreating the provider. FlowDoc does not call it and resolves
-<code>accessToken</code> to a static string, so seamless mid-session refresh is not
-implemented at this revision.</p>
+<p>The editor does not run its own refresh timer, but token refresh is supported
+in place. Pass a <code>refreshAccessToken</code> callback that returns a freshly minted
+JWT. When the server rejects a token, the editor calls it and sends the new
+token over the live Hocuspocus connection (<code>provider.sendToken()</code>); the server
+re-verifies it in the <code>onTokenSync</code> hook and updates the connection&#39;s claims
+and read-only state. No provider or Y.Doc is recreated, so unsynced local
+edits survive and the document is not resynced.</p>
+<p>A changed <code>accessToken</code> prop is also sent over the live connection; it no
+longer recreates the provider. Hosts should still refresh proactively (the
+sandbox re-mints its one-hour dev token every 30 minutes) and update the REST
+bearer token at the same time. If no <code>refreshAccessToken</code> callback is supplied,
+a reconnect after <code>exp</code> fails as before, and the host must recover by supplying
+a new <code>accessToken</code> or remounting the editor. The retry loop is bounded, so an
+invalid token cannot mint new JWTs indefinitely.</p>
 <p>Schema changes are versioned SQL migrations. <code>AUTO_MIGRATE</code> defaults true outside
 production; production deploys run <code>npm run db:migrate</code> first. Migration
 checksums, an advisory lock, and a startup pending-schema check prevent an

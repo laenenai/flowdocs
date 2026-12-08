@@ -5,6 +5,7 @@ const STATUS_LABEL: Record<EditorStatus, string> = {
   connected: 'Connected',
   connecting: 'Connecting',
   disconnected: 'Disconnected',
+  unauthorized: 'Authentication failed',
 };
 
 export function ConnectionBadge({

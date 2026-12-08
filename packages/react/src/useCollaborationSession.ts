@@ -44,6 +44,9 @@ function destroyAfterFailedAttach(
   provider.destroy();
 }
 
+/** Bound on in-place token refreshes before the host must recover another way. */
+const MAX_TOKEN_REFRESH_ATTEMPTS = 3;
+
 /**
  * Creates one Y.Doc, Awareness instance, and HocuspocusProvider for a
  * document. `token` is the signed document access token passed to Hocuspocus;
@@ -73,19 +76,34 @@ export function useCollaborationSession(
   token?: string,
   onError?: (error: Error) => void,
   socket?: CollaborationSocket | null,
+  refreshAccessToken?: () => Promise<string | null | undefined>,
 ): {session: CollaborationSession | null; error: Error | null} {
   const [session, setSession] = useState<CollaborationSession | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const onErrorRef = useRef(onError);
+  const refreshAccessTokenRef = useRef(refreshAccessToken);
   // The ref stores '' when no token is supplied: Hocuspocus types the token
   // getter as `() => string`, and its runtime sends the same empty token for
   // '' as it did for `undefined` (it normalizes with `token ?? ""`).
   const tokenRef = useRef(token ?? '');
-  tokenRef.current = token ?? '';
+  const tokenPropRef = useRef(token);
+  if (tokenPropRef.current !== token) {
+    tokenPropRef.current = token;
+    tokenRef.current = token ?? '';
+  }
+  // The token most recently sent over the wire. A prop change re-sends only
+  // when it actually differs, and an in-place refresh records the new token
+  // here so the prop-change effect does not send it twice.
+  const lastSentTokenRef = useRef<string | null>(null);
+  const authFailureCountRef = useRef(0);
 
   useEffect(() => {
     onErrorRef.current = onError;
   }, [onError]);
+
+  useEffect(() => {
+    refreshAccessTokenRef.current = refreshAccessToken;
+  }, [refreshAccessToken]);
 
   useEffect(() => {
     let cancelled = false;
@@ -147,6 +165,8 @@ export function useCollaborationSession(
           lexicalProvider: provider as unknown as LexicalProvider,
           provider,
         };
+        lastSentTokenRef.current = tokenRef.current;
+        authFailureCountRef.current = 0;
         setSession(created);
         setError(null);
       } catch (cause) {
@@ -173,6 +193,83 @@ export function useCollaborationSession(
       }
     };
   }, [collabUrl, documentId, socket]);
+
+  // A host-supplied token refresh updates the getter, then re-authenticates
+  // over the existing connection. No provider or Y.Doc is recreated, so
+  // unsynced local edits survive and the document is not resynced.
+  useEffect(() => {
+    if (session === null) {
+      return;
+    }
+    const nextToken = token ?? '';
+    if (lastSentTokenRef.current === nextToken) {
+      return;
+    }
+    lastSentTokenRef.current = nextToken;
+    if (
+      session.provider.configuration.websocketProvider.status !== 'connected'
+    ) {
+      // The next open sends auth with the ref's current token; queueing a
+      // duplicate handshake here would only add noise.
+      return;
+    }
+    void session.provider.sendToken().catch((cause: unknown) => {
+      onErrorRef.current?.(toError(cause));
+    });
+  }, [session, token]);
+
+  // Recover from an expired/revoked token without making the host recreate
+  // the editor: ask for a fresh token and send it on the live socket. The
+  // attempt cap keeps a permanently invalid token from minting forever.
+  useEffect(() => {
+    if (session === null) {
+      return;
+    }
+    const {provider} = session;
+    let cancelled = false;
+
+    const handleAuthenticationFailed = () => {
+      const refresh = refreshAccessTokenRef.current;
+      if (
+        refresh === undefined ||
+        authFailureCountRef.current >= MAX_TOKEN_REFRESH_ATTEMPTS
+      ) {
+        return;
+      }
+      authFailureCountRef.current += 1;
+      void (async () => {
+        try {
+          const next = await refresh();
+          if (cancelled || next === null || next === undefined || next === '') {
+            return;
+          }
+          if (next === tokenRef.current) {
+            return;
+          }
+          tokenRef.current = next;
+          lastSentTokenRef.current = next;
+          await provider.sendToken();
+        } catch (cause) {
+          if (!cancelled) {
+            onErrorRef.current?.(toError(cause));
+          }
+        }
+      })();
+    };
+
+    const handleAuthenticated = () => {
+      authFailureCountRef.current = 0;
+    };
+
+    provider.on('authenticationFailed', handleAuthenticationFailed);
+    provider.on('authenticated', handleAuthenticated);
+
+    return () => {
+      cancelled = true;
+      provider.off('authenticationFailed', handleAuthenticationFailed);
+      provider.off('authenticated', handleAuthenticated);
+    };
+  }, [session]);
 
   return {error, session};
 }

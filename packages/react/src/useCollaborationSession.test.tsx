@@ -20,11 +20,18 @@ const providerMock = vi.hoisted(() => {
     url?: string;
     websocketProvider?: unknown;
   };
+  type Listener = (payload?: unknown) => void;
   type ProviderInstance = {
     attach: ReturnType<typeof vi.fn>;
     connect: ReturnType<typeof vi.fn>;
     destroy: ReturnType<typeof vi.fn>;
+    emit: (event: string, payload?: unknown) => void;
+    off: (event: string, listener: Listener) => void;
+    on: (event: string, listener: Listener) => void;
+    sendToken: ReturnType<typeof vi.fn>;
     options: ProviderOptions;
+    isAuthenticated: boolean;
+    isSynced: boolean;
   };
 
   const instances: ProviderInstance[] = [];
@@ -47,6 +54,10 @@ const providerMock = vi.hoisted(() => {
         | undefined;
       socket?.detach?.(this);
     });
+    readonly sendToken = vi.fn(async () => {});
+    isAuthenticated = false;
+    isSynced = false;
+    private readonly listeners = new Map<string, Set<Listener>>();
 
     constructor(options: ProviderOptions) {
       if (failures.construct !== null) {
@@ -54,6 +65,29 @@ const providerMock = vi.hoisted(() => {
       }
       this.options = options;
       instances.push(this);
+    }
+
+    get configuration(): {websocketProvider: unknown} {
+      return {
+        websocketProvider:
+          this.options.websocketProvider ?? {status: 'connected'},
+      };
+    }
+
+    on(event: string, listener: Listener): void {
+      const listeners = this.listeners.get(event) ?? new Set<Listener>();
+      listeners.add(listener);
+      this.listeners.set(event, listeners);
+    }
+
+    off(event: string, listener: Listener): void {
+      this.listeners.get(event)?.delete(listener);
+    }
+
+    emit(event: string, payload?: unknown): void {
+      for (const listener of this.listeners.get(event) ?? []) {
+        listener(payload);
+      }
     }
 
     get effectiveName(): string {
@@ -183,8 +217,11 @@ describe('useCollaborationSession token forwarding', () => {
     expect(providerMock.instances[0]?.destroy).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the same provider when the token changes', () => {
-    const socket = {connect: vi.fn()} as unknown as CollaborationSocket;
+  it('keeps the same provider and re-authenticates when the token changes', () => {
+    const socket = {
+      connect: vi.fn(),
+      status: 'connected',
+    } as unknown as CollaborationSocket;
     const {rerender, unmount} = renderHook(
       ({token}: {token: string | undefined}) =>
         useCollaborationSession(
@@ -203,18 +240,91 @@ describe('useCollaborationSession token forwarding', () => {
     const provider = providerMock.instances[0];
     expect(readToken(provider?.options.token)).toBe('jwt-token-1');
     expect(provider?.attach).toHaveBeenCalledTimes(1);
+    expect(provider?.sendToken).not.toHaveBeenCalled();
 
     rerender({token: 'jwt-token-2'});
 
-    // A token refresh must not recreate the provider; Hocuspocus re-reads
-    // the token through the getter when it needs it.
+    // A token refresh must not recreate the provider or resync the doc; it
+    // sends the new token over the existing connection for in-place auth.
     expect(providerMock.instances).toHaveLength(1);
     expect(providerMock.instances[0]).toBe(provider);
     expect(provider?.attach).toHaveBeenCalledTimes(1);
     expect(readToken(provider?.options.token)).toBe('jwt-token-2');
+    expect(provider?.sendToken).toHaveBeenCalledTimes(1);
 
     unmount();
     expect(provider?.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes an expired token and retries auth without reconnecting', async () => {
+    const socket = {
+      connect: vi.fn(),
+      status: 'connected',
+    } as unknown as CollaborationSocket;
+    const refreshAccessToken = vi.fn(async () => 'jwt-token-2');
+
+    renderHook(() =>
+      useCollaborationSession(
+        'doc-1',
+        'ws://collab.test',
+        'jwt-token-1',
+        undefined,
+        socket,
+        refreshAccessToken,
+      ),
+    );
+    flushProviderCreation();
+
+    const provider = providerMock.instances[0];
+    expect(provider).toBeDefined();
+
+    await act(async () => {
+      provider?.emit('authenticationFailed', {reason: 'expired'});
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(readToken(provider?.options.token)).toBe('jwt-token-2');
+    expect(provider?.sendToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops refreshing after repeated authentication failures', async () => {
+    const socket = {
+      connect: vi.fn(),
+      status: 'connected',
+    } as unknown as CollaborationSocket;
+    let attempt = 0;
+    const refreshAccessToken = vi.fn(
+      async () => `jwt-token-${String((attempt += 1) + 1)}`,
+    );
+
+    renderHook(() =>
+      useCollaborationSession(
+        'doc-1',
+        'ws://collab.test',
+        'jwt-token-1',
+        undefined,
+        socket,
+        refreshAccessToken,
+      ),
+    );
+    flushProviderCreation();
+
+    const provider = providerMock.instances[0];
+
+    for (let failure = 0; failure < 4; failure += 1) {
+      await act(async () => {
+        provider?.emit('authenticationFailed', {reason: 'expired'});
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    }
+
+    // The refresh loop is bounded: a token the server keeps rejecting must
+    // not mint a new JWT (and send it) forever.
+    expect(refreshAccessToken).toHaveBeenCalledTimes(3);
+    expect(provider?.sendToken).toHaveBeenCalledTimes(3);
   });
 
   it('passes an empty token when the token is omitted', () => {

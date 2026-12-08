@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Link, useParams} from 'react-router-dom';
 import {
   CollaborativeEditor,
@@ -29,6 +29,13 @@ import {TreeHistoryPanel} from './TreeHistoryPanel';
 const DEFAULT_COLLAB_URL = 'ws://localhost:1234';
 const collabUrl =
   import.meta.env.VITE_COLLAB_URL?.trim() || DEFAULT_COLLAB_URL;
+
+/**
+ * Dev tokens live for one hour; refresh well before expiry. The editor also
+ * re-authenticates on demand when a rejected token arrives, which covers a
+ * dev-server restart (new in-memory signing keypair) without a reload.
+ */
+const DEV_TOKEN_REFRESH_MS = 30 * 60 * 1000;
 
 type LoadState = 'loading' | 'ready' | 'error';
 
@@ -241,6 +248,78 @@ export function TreePage() {
   const rows = snapshot === null ? [] : outlineRows(snapshot.nodes);
   const sections = snapshot?.nodes ?? [];
 
+  /**
+   * Re-mints every live token on the page (the tree/API token and each
+   * section editor's token). The editors pick up changed tokens in place and
+   * re-authenticate without reconnecting or losing unsynced edits.
+   */
+  const refreshAllTokens = useCallback(async () => {
+    if (authMode !== 'dev' || treeId === '') {
+      return;
+    }
+    const ids = [
+      ...new Set(
+        (snapshot?.nodes ?? []).map((node) => node.contentDocumentId),
+      ),
+    ];
+    const [tree, ...entries] = await Promise.all([
+      createDevToken(treeId, 'owner', user.name),
+      ...ids.map(async (documentId) => {
+        const {token} = await createDevToken(documentId, role, user.name);
+        return [documentId, token] as const;
+      }),
+    ]);
+    setApiAccessToken(tree.token);
+    const next = {...tokensRef.current, ...Object.fromEntries(entries)};
+    tokensRef.current = next;
+    setTokens(next);
+  }, [authMode, role, snapshot, treeId, user.name]);
+
+  useEffect(() => {
+    if (authMode !== 'dev' || treeId === '') {
+      return;
+    }
+    const refresh = () => {
+      void refreshAllTokens().catch((cause: unknown) => {
+        setError(`Could not refresh access tokens. ${getErrorMessage(cause)}`);
+      });
+    };
+    const timer = window.setInterval(refresh, DEV_TOKEN_REFRESH_MS);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refresh();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [authMode, refreshAllTokens, treeId]);
+
+  const refreshTokenFor = useMemo(() => {
+    const callbacks = new Map<string, () => Promise<string | undefined>>();
+    for (const section of sections) {
+      callbacks.set(section.contentDocumentId, async () => {
+        if (authMode !== 'dev') {
+          return undefined;
+        }
+        const {token} = await createDevToken(
+          section.contentDocumentId,
+          role,
+          user.name,
+        );
+        setTokens((current) => {
+          const next = {...current, [section.contentDocumentId]: token};
+          tokensRef.current = next;
+          return next;
+        });
+        return token;
+      });
+    }
+    return callbacks;
+  }, [authMode, role, sections, user.name]);
+
   useEffect(() => {
     const hash = pendingHashRef.current;
     if (hash === null || hash !== currentHash) {
@@ -394,6 +473,9 @@ export function TreePage() {
                           collabUrl={collabUrl}
                           collaborationSocket={socket}
                           accessToken={tokens[section.contentDocumentId]}
+                          refreshAccessToken={refreshTokenFor.get(
+                            section.contentDocumentId,
+                          )}
                           readOnly={!canEditContent(role)}
                           user={user}
                           placeholder={`Write ${section.label.toLowerCase()}…`}

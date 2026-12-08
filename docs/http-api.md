@@ -52,10 +52,12 @@ Base roles: `viewer`, `commenter`, `editor`, `reviewer`, `owner`. Template
 `acl` roles are carried in `templateRoles` and can only add section grants. See
 [Concepts — Roles and capabilities](concepts.md#roles-and-capabilities).
 
-Tokens are verified per REST request and once per Hocuspocus connection. An
-open WebSocket is not re-verified when the JWT expires, so a host running long
-sessions must refresh the token before expiry and replace the editor's
-`accessToken`. See
+Tokens are verified per REST request and each time a Hocuspocus connection
+authenticates (initially and on in-place token sync). An open WebSocket is not
+re-verified merely because the JWT expires, so a host running long sessions
+should refresh before expiry. Pass `refreshAccessToken` so the editor can mint a
+fresh JWT and send it over the live connection, or replace `accessToken` (which
+is also sent in place). See
 [Security — Token lifetime and refresh](SECURITY.md#token-lifetime-and-refresh).
 
 JWT configuration:

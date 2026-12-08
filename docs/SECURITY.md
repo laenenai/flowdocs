@@ -100,26 +100,28 @@ consequences follow:
 
 - A live collaboration session can outlast the JWT's `exp`; the socket stays
   authorized while it remains connected.
-- Role, scope, and `templateRoles` changes take effect only on a new
-  connection. Revoking access is not an immediate mid-session action; close the
-  connection to force re-authentication (moving a document does this
-  automatically).
+- Role, scope, and `templateRoles` changes take effect only at the next
+  authentication: a new connection or an in-place token sync. Revoking access is
+  not an immediate mid-session action; close the connection to force
+  re-authentication (moving a document does this automatically).
 - REST calls are verified per request, so after `exp` they return `401` even
   while the collaboration socket still works.
 
-There is no built-in token-refresh timer. When a connection closes after
-`exp`, the provider reconnects with the token it was given; if that token has
-expired, the server rejects it and the client reports an authentication
-failure. The host must mint a fresh token before expiry and pass it as a new
-`accessToken`. The editor treats a changed token as a new session: it destroys
-and recreates the provider and local Y.Doc, reconnects, and resyncs content
-from the server. Update the host's REST bearer token at the same time.
+The editor does not run its own refresh timer, but token refresh is supported
+in place. Pass a `refreshAccessToken` callback that returns a freshly minted
+JWT. When the server rejects a token, the editor calls it and sends the new
+token over the live Hocuspocus connection (`provider.sendToken()`); the server
+re-verifies it in the `onTokenSync` hook and updates the connection's claims
+and read-only state. No provider or Y.Doc is recreated, so unsynced local
+edits survive and the document is not resynced.
 
-Hocuspocus 4.9 supports server-initiated token sync
-(`connection.requestToken()`), which could refresh a connection in place
-without recreating the provider. FlowDoc does not call it and resolves
-`accessToken` to a static string, so seamless mid-session refresh is not
-implemented at this revision.
+A changed `accessToken` prop is also sent over the live connection; it no
+longer recreates the provider. Hosts should still refresh proactively (the
+sandbox re-mints its one-hour dev token every 30 minutes) and update the REST
+bearer token at the same time. If no `refreshAccessToken` callback is supplied,
+a reconnect after `exp` fails as before, and the host must recover by supplying
+a new `accessToken` or remounting the editor. The retry loop is bounded, so an
+invalid token cannot mint new JWTs indefinitely.
 
 Schema changes are versioned SQL migrations. `AUTO_MIGRATE` defaults true outside
 production; production deploys run `npm run db:migrate` first. Migration

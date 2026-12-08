@@ -817,9 +817,12 @@ lints the VM/Nomad artifacts. See the
   actor and role from verified claims.
 - Access tokens are verified when a collaboration connection is established,
   not continuously. A live socket can outlast the JWT, while REST calls start
-  returning `401` at `exp`; reconnecting after expiry fails until the host
-  supplies a fresh `accessToken`. Seamless mid-session token refresh is not
-  implemented.
+  returning `401` at `exp`. In-place refresh is implemented: pass a
+  `refreshAccessToken` callback and the editor mints a fresh JWT and sends it
+  over the live connection when the server rejects the token, keeping unsynced
+  edits and avoiding a resync. A changed `accessToken` is also sent over the
+  live connection rather than recreating the provider. The reported status is
+  `connecting`, `connected`, `disconnected`, or `unauthorized`.
 - Block locks are audited soft controls, not a confidentiality boundary. Yjs
   is client-authoritative and every reader receives the whole document; the
   server enforces lock state on content routes, and unlocks are append-only

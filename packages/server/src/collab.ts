@@ -265,6 +265,27 @@ export function buildCollaborationServerConfiguration(
         connectionConfig,
       );
     },
+    // Hocuspocus 4.9 token sync. The provider sends a refreshed token over the
+    // live connection; re-verify it here instead of forcing a reconnect (which
+    // would drop unsynced local edits and resync the whole document). The
+    // reset to false matters: an earlier read-only verdict must not stick when
+    // the refreshed claims can write.
+    async onTokenSync({
+      documentName,
+      token,
+      connectionConfig,
+      connection,
+    }) {
+      connectionConfig.readOnly = false;
+      const context = await authorizeCollaborationConnection(
+        documentName,
+        token,
+        connectionConfig,
+      );
+      connection.readOnly = connectionConfig.readOnly;
+      connection.context = context;
+      return context;
+    },
     async onChange(payload) {
       // A redis-origin update was applied from a peer instance's publish.
       // The originating instance records the history entry; recording it

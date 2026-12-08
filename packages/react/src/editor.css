@@ -149,13 +149,15 @@
   background: #f59e0b;
 }
 
-.lce-connection--disconnected {
+.lce-connection--disconnected,
+.lce-connection--unauthorized {
   background: #fef2f2;
   border-color: #fecaca;
   color: #b91c1c;
 }
 
-.lce-connection--disconnected .lce-connection-dot {
+.lce-connection--disconnected .lce-connection-dot,
+.lce-connection--unauthorized .lce-connection-dot {
   background: var(--lce-danger);
 }
 

@@ -742,6 +742,7 @@ function CollaborativeEditorInstance(
     onStatusChange,
     placeholder,
     readOnly = false,
+    refreshAccessToken,
     sections,
     showBlockGutter,
     user,
@@ -757,6 +758,7 @@ function CollaborativeEditorInstance(
     resolveProviderToken(accessToken, user),
     onError,
     collaborationSocket,
+    refreshAccessToken,
   );
 
   if (session === null) {

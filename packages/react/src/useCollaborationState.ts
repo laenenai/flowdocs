@@ -8,19 +8,55 @@ export type PresenceEntry = {
   color: string;
 };
 
-function toEditorStatus(status: string): EditorStatus {
-  if (status === 'connected') {
-    return 'connected';
+export type ProviderStatusInput = {
+  authenticationFailed: boolean;
+  authenticated: boolean;
+  socketStatus: string;
+  synced: boolean;
+};
+
+/**
+ * The connection badge describes the document connection, not just the
+ * (possibly shared) websocket. A socket can be open while this provider was
+ * rejected during authentication or is still waiting for its first sync; in
+ * both cases "Connected" would be a lie.
+ */
+export function deriveEditorStatus({
+  authenticationFailed,
+  authenticated,
+  socketStatus,
+  synced,
+}: ProviderStatusInput): EditorStatus {
+  if (authenticationFailed) {
+    return 'unauthorized';
   }
-  if (status === 'disconnected') {
+  if (socketStatus === 'disconnected') {
     return 'disconnected';
   }
-  return 'connecting';
+  if (socketStatus !== 'connected') {
+    return 'connecting';
+  }
+  if (!authenticated || !synced) {
+    return 'connecting';
+  }
+  return 'connected';
+}
+
+function readProviderStatus(
+  provider: CollaborationSession['provider'],
+): EditorStatus {
+  return deriveEditorStatus({
+    authenticationFailed: false,
+    authenticated: provider.isAuthenticated,
+    socketStatus: provider.configuration.websocketProvider.status,
+    synced: provider.isSynced,
+  });
 }
 
 /**
- * Subscribes to the Hocuspocus provider's status and error events. The badge
- * and the public `onStatusChange` callback both consume the returned status.
+ * Subscribes to the Hocuspocus provider's status, authentication, and sync
+ * events. The badge and the public `onStatusChange` callback both consume the
+ * returned status.
  */
 export function useProviderStatus(
   session: CollaborationSession,
@@ -28,10 +64,11 @@ export function useProviderStatus(
   onError?: (error: Error) => void,
 ): EditorStatus {
   const [status, setStatus] = useState<EditorStatus>(() =>
-    toEditorStatus(session.provider.configuration.websocketProvider.status),
+    readProviderStatus(session.provider),
   );
   const onStatusChangeRef = useRef(onStatusChange);
   const onErrorRef = useRef(onError);
+  const authFailedRef = useRef(false);
 
   useEffect(() => {
     onStatusChangeRef.current = onStatusChange;
@@ -43,18 +80,35 @@ export function useProviderStatus(
 
   useEffect(() => {
     const {provider} = session;
+    authFailedRef.current = false;
 
-    // Read the current socket state as well as listening: the provider may
-    // have connected in the time between session creation and this effect.
-    setStatus(
-      toEditorStatus(provider.configuration.websocketProvider.status),
-    );
+    // Read the current state as well as listening: the provider may have
+    // connected and authenticated between session creation and this effect.
+    const update = () => {
+      setStatus(
+        deriveEditorStatus({
+          authenticationFailed: authFailedRef.current,
+          authenticated: provider.isAuthenticated,
+          socketStatus: provider.configuration.websocketProvider.status,
+          synced: provider.isSynced,
+        }),
+      );
+    };
 
-    const handleStatus = ({status: nextStatus}: {status: string}) => {
-      setStatus(toEditorStatus(nextStatus));
+    update();
+
+    const handleStatus = () => {
+      update();
+    };
+
+    const handleAuthenticated = () => {
+      authFailedRef.current = false;
+      update();
     };
 
     const handleAuthenticationFailed = ({reason}: {reason: string}) => {
+      authFailedRef.current = true;
+      update();
       onErrorRef.current?.(
         new Error(
           reason
@@ -64,11 +118,18 @@ export function useProviderStatus(
       );
     };
 
+    const handleSynced = () => {
+      update();
+    };
+
     const handleClose = ({
       event,
     }: {
       event?: {code?: number; reason?: string};
     }) => {
+      // The provider clears isAuthenticated/isSynced before forwarding close,
+      // so recompute instead of leaving a stale "Connected" badge.
+      update();
       if (event?.code === 1000) {
         return;
       }
@@ -84,12 +145,16 @@ export function useProviderStatus(
     };
 
     provider.on('status', handleStatus);
+    provider.on('authenticated', handleAuthenticated);
     provider.on('authenticationFailed', handleAuthenticationFailed);
+    provider.on('synced', handleSynced);
     provider.on('close', handleClose);
 
     return () => {
       provider.off('status', handleStatus);
+      provider.off('authenticated', handleAuthenticated);
       provider.off('authenticationFailed', handleAuthenticationFailed);
+      provider.off('synced', handleSynced);
       provider.off('close', handleClose);
     };
   }, [session]);

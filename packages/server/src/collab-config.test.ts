@@ -39,6 +39,14 @@ vi.mock('./db.js', () => ({
   getDocumentLocation: mocks.getDocumentLocation,
 }));
 
+// Only the read-only section decision reaches the pool (through
+// loadPinnedTemplate). Returning no row keeps the document unpinned, so a
+// viewer stays read-only.
+vi.mock('./db-pool.js', () => ({
+  pool: {query: vi.fn(async () => ({rows: []}))},
+}));
+
+import {signDevToken} from './auth-dev.js';
 import {buildCollaborationServerConfiguration} from './collab.js';
 import {env} from './env.js';
 import type {HistoryRecorder} from './history.js';
@@ -264,5 +272,70 @@ describe('collaboration server configuration', () => {
 
     expect(mocks.getDocumentState).toHaveBeenCalledWith('doc-1');
     expect(fetched).toBe(stored);
+  });
+});
+
+describe('collaboration token sync', () => {
+  const documentName = 'doc-1';
+
+  beforeEach(() => {
+    mocks.getDocumentLocation.mockResolvedValue({
+      bucket: 'default',
+      id: documentName,
+      key: documentName,
+    });
+  });
+
+  it('re-verifies a refreshed token without tearing down the connection', async () => {
+    const server = buildServer();
+    const connection = {context: {}, readOnly: true};
+    const connectionConfig = {readOnly: true};
+
+    const context = await server.configuration.onTokenSync!({
+      connection,
+      connectionConfig,
+      documentName,
+      // Dev mode accepts an empty token as the wildcard owner.
+      token: '',
+    } as never);
+
+    expect(connectionConfig.readOnly).toBe(false);
+    expect(connection.readOnly).toBe(false);
+    expect(connection.context).toEqual(context);
+    expect(context).toMatchObject({role: 'owner'});
+  });
+
+  it('applies a read-only refreshed token to the live connection', async () => {
+    const server = buildServer();
+    const token = await signDevToken({
+      bucket: 'default',
+      documentId: documentName,
+      role: 'viewer',
+    });
+    const connection = {context: {}, readOnly: false};
+    const connectionConfig = {readOnly: false};
+
+    await server.configuration.onTokenSync!({
+      connection,
+      connectionConfig,
+      documentName,
+      token,
+    } as never);
+
+    expect(connectionConfig.readOnly).toBe(true);
+    expect(connection.readOnly).toBe(true);
+  });
+
+  it('rejects an invalid refreshed token', async () => {
+    const server = buildServer();
+
+    await expect(
+      server.configuration.onTokenSync!({
+        connection: {context: {}, readOnly: false},
+        connectionConfig: {readOnly: false},
+        documentName,
+        token: 'not-a-jwt',
+      } as never),
+    ).rejects.toThrow();
   });
 });
