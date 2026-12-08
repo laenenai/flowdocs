@@ -95,7 +95,9 @@ export function DocumentsPage() {
       <div className="page-heading">
         <div>
           <h1>Documents</h1>
-          <p className="muted">Open a document or start a new one.</p>
+          <p className="muted">
+            Open a document, start from a template, or start blank.
+          </p>
         </div>
         <div className="page-heading-actions">
           {documents !== null && documents.length > 0 ? (
@@ -106,7 +108,7 @@ export function DocumentsPage() {
           ) : null}
           <button
             type="button"
-            className="button"
+            className="button button-primary"
             onClick={() => setGalleryOpen(true)}
           >
             New from template
@@ -123,7 +125,7 @@ export function DocumentsPage() {
 
       <form
         className="new-document-form"
-        aria-label="New document"
+        aria-label="New blank document"
         onSubmit={handleCreate}
       >
         <label className="field" htmlFor="new-document-title">
@@ -139,12 +141,16 @@ export function DocumentsPage() {
         </label>
         <button
           type="submit"
-          className="button button-primary"
+          className="button"
           disabled={creating}
         >
-          {creating ? 'Creating…' : 'New document'}
+          {creating ? 'Creating…' : 'New blank document'}
         </button>
       </form>
+      <p className="muted new-document-hint">
+        Blank documents have no sections. Use <strong>New from template</strong>{' '}
+        for a sectioned document with requirements.
+      </p>
 
       {createError ? (
         <div className="banner banner-error" role="alert">

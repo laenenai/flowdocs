@@ -286,6 +286,11 @@ code {
   border-radius: 12px;
 }
 
+.new-document-hint {
+  margin: -12px 0 24px;
+  font-size: 13px;
+}
+
 .field {
   display: flex;
   flex-direction: column;
@@ -328,6 +333,18 @@ code {
   background: var(--danger-soft);
   border-color: #fecaca;
   color: #912018;
+}
+
+.document-blank-hint {
+  justify-content: flex-start;
+  background: var(--accent-soft);
+  border-color: #c7d7fe;
+  color: #1e3a8a;
+}
+
+.document-blank-hint a {
+  font-weight: 600;
+  text-decoration: underline;
 }
 
 /* Document list */
@@ -485,6 +502,20 @@ code {
 
 .app-collaborative-editor {
   min-height: 560px;
+}
+
+/* Section headers are the document's spine; the editor's default caption
+   sizing is too quiet for a sectioned document. */
+.app-collaborative-editor .lce-section-label {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.app-collaborative-editor .lce-section-header {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 6px;
 }
 
 .document-token-loading {

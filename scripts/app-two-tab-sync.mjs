@@ -107,7 +107,7 @@ export async function runAppTwoTabSync({
     await signIn(page1, appUrl);
     console.log('proof 1/4: Dex login passed');
     await page1.locator('#new-document-title').fill(documentTitle);
-    await page1.getByRole('button', {name: 'New document', exact: true}).click();
+    await page1.getByRole('button', {name: 'New blank document', exact: true}).click();
     await page1.waitForURL(/\/doc\//, {timeout: 30_000});
     const documentUrl = page1.url();
     // openPair navigates once more deliberately so the post-restart helper uses

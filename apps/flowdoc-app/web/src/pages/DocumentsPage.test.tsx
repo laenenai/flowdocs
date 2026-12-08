@@ -160,7 +160,7 @@ describe('DocumentsPage create', () => {
     fireEvent.change(await screen.findByLabelText('Title'), {
       target: { value: 'Fresh ideas' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'New document' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New blank document' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('document-page').textContent).toBe(
@@ -186,7 +186,7 @@ describe('DocumentsPage create', () => {
       target: { value: 'Q4 planning' },
     });
     const submit = screen.getByRole('button', {
-      name: 'New document',
+      name: 'New blank document',
     }) as HTMLButtonElement;
     fireEvent.click(submit);
 
@@ -213,14 +213,14 @@ describe('DocumentsPage create', () => {
     fireEvent.change(await screen.findByLabelText('Title'), {
       target: { value: 'Broken idea' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'New document' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New blank document' }));
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Could not create the document');
     expect(alert.textContent).toContain('bucket is read-only');
     expect(screen.queryByTestId('document-page')).toBeNull();
     const submit = screen.getByRole('button', {
-      name: 'New document',
+      name: 'New blank document',
     }) as HTMLButtonElement;
     expect(submit.disabled).toBe(false);
   });
@@ -230,12 +230,24 @@ describe('DocumentsPage create', () => {
 
     renderDocumentsPage();
 
-    fireEvent.click(screen.getByRole('button', { name: 'New document' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New blank document' }));
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Enter a title');
     expect(createDocumentMock).not.toHaveBeenCalled();
     expect(screen.queryByTestId('document-page')).toBeNull();
+  });
+  it('explains that blank documents have no sections and points at templates', async () => {
+    listDocumentsMock.mockResolvedValue([]);
+
+    renderDocumentsPage();
+
+    expect(
+      await screen.findByText(/Blank documents have no sections/),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'New from template' }),
+    ).toBeTruthy();
   });
 });
 
@@ -251,7 +263,7 @@ describe('DocumentsPage template gallery', () => {
     fireEvent.change(await screen.findByLabelText('Title'), {
       target: { value: 'Fresh ideas' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'New document' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New blank document' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('document-page').textContent).toBe(
