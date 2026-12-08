@@ -16,6 +16,7 @@ import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
 import type {Actor} from '../auth-types.js';
 import {pool} from '../db.js';
+import {ensureBuiltInTreeTemplates} from '../templates/default-tree.js';
 import {MemoryTreeEventBus} from './event-bus.js';
 import {listTreeHistory, loadTreeVersionDetail} from './history.js';
 import {moveNode} from './move.js';
@@ -30,7 +31,7 @@ import {
 } from './version-writer.js';
 
 const actor: Actor = {id: 'tree-history-actor', name: 'Tree History Tester'};
-const OWNER = {role: 'owner'} as const;
+const OWNER = {role: 'owner', scope: 'tree-wide', binding: {}} as const;
 const ACL: NodeAcl = {owner: ['read', 'edit', 'manage_tree']};
 const AT = '2026-12-08T00:00:00.000Z';
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -40,6 +41,47 @@ async function insertDocument(id: string, title: string): Promise<void> {
     `INSERT INTO documents (id, bucket, key, title)
      VALUES ($1, 'default', $2, $3)`,
     [id, `tree-history/${id}`, title],
+  );
+}
+
+async function pinMoveFixture(documentId: string, rootId: string): Promise<void> {
+  const {defaultTree} = await ensureBuiltInTreeTemplates();
+  await pool.query(
+    `WITH ranked AS (
+       SELECT id, (row_number() OVER (
+         PARTITION BY parent_id ORDER BY position, id
+       ) - 1)::int AS normalized
+         FROM document_nodes
+        WHERE document_id = $1
+     )
+     UPDATE document_nodes AS live
+        SET position = ranked.normalized
+       FROM ranked
+      WHERE live.id = ranked.id`,
+    [documentId],
+  );
+  await pool.query(
+    `UPDATE document_nodes
+        SET content = '{"kind":"document","template":null}'::jsonb,
+            section_type_key = 'document',
+            placement_key = CASE WHEN id = $2 THEN 'root' ELSE NULL END
+      WHERE document_id = $1`,
+    [documentId, rootId],
+  );
+  await pool.query(
+    `UPDATE document_trees
+        SET template_id = $2, template_version = $3, template_manifest_hash = $4,
+            migration_state = 'complete'
+      WHERE document_id = $1`,
+    [documentId, defaultTree.templateId, defaultTree.version, defaultTree.manifestHash],
+  );
+  await pool.query(
+    `INSERT INTO document_tree_content (content_document_id, tree_document_id)
+     SELECT content_document_id, document_id
+       FROM document_nodes
+      WHERE document_id = $1 AND content_document_id IS NOT NULL
+     ON CONFLICT DO NOTHING`,
+    [documentId],
   );
 }
 
@@ -169,6 +211,9 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history', () => {
       const baseline = await withTransaction((client) =>
         ensureTreeSnapshot(client, {documentId, treeVersion: 1}),
       );
+      // Preserve the legacy historical baseline while live move authoring
+      // runs against a fully pinned schema-3 graph.
+      await pinMoveFixture(documentId, rootId);
 
       const bus = new MemoryTreeEventBus();
       await bus.start();
@@ -387,6 +432,9 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history', () => {
           client.query(`DELETE FROM document_nodes WHERE id = $1`, [cId]),
       });
 
+      // Only the current live graph needs schema-3 provenance for this setup
+      // move; the earlier history rows intentionally remain legacy fixtures.
+      await pinMoveFixture(documentId, rootId);
       const bus = new MemoryTreeEventBus();
       await bus.start();
       await moveNode({

@@ -113,6 +113,13 @@ export type TreeEvent = {
   parentId?: string | null;
   position?: number;
   label?: string;
+  previousLabel?: string;
+  from?: {parentId: string | null; position: number};
+  to?: {parentId: string | null; position: number};
+  removal?: 'subtree' | 'promote';
+  removedNodeIds?: string[];
+  promotedNodeIds?: string[];
+  retainedContentDocumentIds?: string[];
   visible?: boolean;
   /** Snapshot sequence number a restore reconstructed the tree from. */
   restoredFrom?: number;

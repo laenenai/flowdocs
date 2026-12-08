@@ -18,12 +18,13 @@ import {createTree, insertNode} from './tree-db.js';
 import {deleteTreeFixtures} from './test-fixtures.js';
 import {MemoryTreeEventBus} from './event-bus.js';
 import {moveNode} from './move.js';
+import {ensureBuiltInTreeTemplates} from '../templates/default-tree.js';
 
 import type {NodeAcl} from './types.js';
 import type {TreeSnapshotState} from './snapshot.js';
 
 const actor: Actor = {id: 'tree-move-actor', name: 'Tree Move Tester'};
-const OWNER = {role: 'owner'} as const;
+const OWNER = {role: 'owner', scope: 'tree-wide', binding: {}} as const;
 const OWNER_ACL: NodeAcl = {owner: ['read', 'edit', 'manage_tree']};
 
 async function insertDocument(id: string, title: string): Promise<void> {
@@ -31,6 +32,32 @@ async function insertDocument(id: string, title: string): Promise<void> {
     `INSERT INTO documents (id, bucket, key, title)
      VALUES ($1, 'default', $2, $3)`,
     [id, `tree-move/${id}`, title],
+  );
+}
+
+async function pinFixture(documentId: string, rootId: string): Promise<void> {
+  const {defaultTree} = await ensureBuiltInTreeTemplates();
+  await pool.query(
+    `UPDATE document_nodes
+        SET content = '{"kind":"document","template":null}'::jsonb,
+            section_type_key = 'document',
+            placement_key = CASE WHEN id = $2 THEN 'root' ELSE NULL END
+      WHERE document_id = $1`,
+    [documentId, rootId],
+  );
+  await pool.query(
+    `UPDATE document_trees
+        SET template_id = $2, template_version = $3, template_manifest_hash = $4,
+            migration_state = 'complete'
+      WHERE document_id = $1`,
+    [documentId, defaultTree.templateId, defaultTree.version, defaultTree.manifestHash],
+  );
+  await pool.query(
+    `INSERT INTO document_tree_content (content_document_id, tree_document_id)
+     SELECT content_document_id, document_id FROM document_nodes
+      WHERE document_id = $1 AND content_document_id IS NOT NULL
+     ON CONFLICT DO NOTHING`,
+    [documentId],
   );
 }
 
@@ -127,6 +154,8 @@ describe.skipIf(!TEST_DATABASE_URL)('tree move', () => {
         contentDocumentId: contentAChild,
         acl: {owner: ['read', 'edit']},
       });
+
+      await pinFixture(documentId, rootId);
 
       const bus = new MemoryTreeEventBus();
       await bus.start();
@@ -411,6 +440,8 @@ describe.skipIf(!TEST_DATABASE_URL)('tree move', () => {
         acl: OWNER_ACL,
       });
 
+      await pinFixture(documentId, rootId);
+
       const bus = new MemoryTreeEventBus();
       await bus.start();
 
@@ -447,7 +478,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree move', () => {
     }
   });
 
-  it('backfills the missing baseline snapshot on a no-op move', async () => {
+  it('writes no baseline, event, or version on a policy-valid no-op move', async () => {
     const documentId = randomUUID();
     const contentRoot = randomUUID();
     const contentA = randomUUID();
@@ -478,6 +509,8 @@ describe.skipIf(!TEST_DATABASE_URL)('tree move', () => {
         contentDocumentId: contentA,
         acl: {owner: ['read', 'edit']},
       });
+
+      await pinFixture(documentId, rootId);
 
       const bus = new MemoryTreeEventBus();
       await bus.start();
@@ -513,17 +546,14 @@ describe.skipIf(!TEST_DATABASE_URL)('tree move', () => {
         [documentId],
       );
       expect(Number(eventCount.rows[0]!.count)).toBe(0);
-      // The only snapshot at the current version is the one written by
-      // ensureTreeSnapshot: the missing baseline, backfilled.
+      // No-op commands validate policy but do not even backfill history.
       const snapshots = await pool.query<{tree_version: string; source: string}>(
         `SELECT tree_version, source
            FROM document_tree_snapshots
           WHERE document_id = $1`,
         [documentId],
       );
-      expect(snapshots.rows).toEqual([
-        {tree_version: '1', source: 'backfill'},
-      ]);
+      expect(snapshots.rows).toEqual([]);
 
       await bus.stop();
     } finally {

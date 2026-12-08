@@ -2730,6 +2730,126 @@
         }
       }
     },
+    "/api/documents/{id}/tree/nodes/{nodeId}": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"name": "nodeId", "in": "path", "required": true, "schema": {"type": "string"}},
+        {"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^\\\"?tree-[0-9]+\\\"?$"}}
+      ],
+      "patch": {
+        "tags": ["Trees"],
+        "summary": "Rename a section under its current pinned policy",
+        "description": "Requires the unbound tree-wide owner with manage_tree. Only label is patchable; ACL, policy, content, configuration, and roles are never request fields. The operation repeats every policy and graph check under the tree row lock.",
+        "operationId": "renameTreeNode",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false, "required": ["label"],
+            "properties": {"label": {"type": "string", "minLength": 1, "maxLength": 256}}
+          }}}
+        },
+        "responses": {
+          "200": {"description": "New treeVersion and the unchanged content identity with its new display label"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "TreeVersionConflict or TreeRenameDenied; a required/root mutation or current pin failure where applicable"},
+          "422": {"description": "Malformed request or TreeTemplateReferenceInvalid"},
+          "428": {"description": "TreeVersionRequired: If-Match: \"tree-N\" is required"}
+        }
+      },
+      "delete": {
+        "tags": ["Trees"],
+        "summary": "Remove a section using its server-resolved removal policy",
+        "description": "Requires the unbound tree-wide owner with manage_tree. The pinned template alone selects subtree, promote, or forbid; clients cannot select a removal mode. Content documents are retained and ordinary content access remains denied after detachment.",
+        "operationId": "removeTreeNode",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": false,
+          "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {}}}}
+        },
+        "responses": {
+          "200": {"description": "New treeVersion, removal mode, removed/promoted node IDs, and retained content document IDs"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "TreeVersionConflict, TreeRootMutation, TreeRequiredPlacementViolation, TreeRemoveDenied, TreeChildBoundsViolation, or TreePromoteDenied with removeReason when applicable"},
+          "422": {"description": "Non-empty bodies, authority-bearing fields, or invalid references are rejected"},
+          "428": {"description": "TreeVersionRequired: If-Match: \"tree-N\" is required"}
+        }
+      }
+    },
+    "/api/documents/{id}/tree/nodes": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^\\\"?tree-[0-9]+\\\"?$"}}
+      ],
+      "post": {
+        "tags": ["Trees"],
+        "summary": "Add an optional section type or omitted static subtree",
+        "description": "Requires the unbound tree-wide owner with manage_tree and a current If-Match version. placementKey: null selects a repeatable type; a non-null key selects an absent optional static placement. Descriptor, ACL, policy, and ownership always come from the exact pin. A custom label is accepted only when effective renamable is true.",
+        "operationId": "addTreeNode",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false,
+            "required": ["parentId", "sectionTypeKey", "placementKey", "position"],
+            "properties": {
+              "parentId": {"type": "string"},
+              "sectionTypeKey": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$"},
+              "placementKey": {"type": ["string", "null"], "pattern": "^[a-z][a-z0-9-]{0,63}$"},
+              "position": {"type": "integer", "minimum": 0},
+              "label": {"type": "string", "minLength": 1, "maxLength": 256}
+            }
+          }}}
+        },
+        "responses": {
+          "201": {"description": "New treeVersion, normalized root node, all created descendants, and placementMap for a static subtree"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "TreeVersionConflict, TreeAddDenied, TreeChildTypeDenied, TreeChildBoundsViolation, TreePlacementConflict, TreeRenameDenied, or TreeTemplateUnavailable"},
+          "422": {"description": "TreeTemplateReferenceInvalid, TreeDepth, or TreeInvalidPosition"},
+          "428": {"description": "TreeVersionRequired: If-Match: \"tree-N\" is required"}
+        }
+      }
+    },
+    "/api/documents/{id}/tree/move": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^\\\"?tree-[0-9]+\\\"?$"}}
+      ],
+      "post": {
+        "tags": ["Trees"],
+        "summary": "Reorder or reparent a section subtree",
+        "description": "Requires the unbound tree-wide owner with manage_tree. The server distinguishes reorder from reparent using the old and new parents. Same-parent moves require only reorder admission; cross-parent moves also require reparent, target type admission, and all graph/count/depth checks. Positions are evaluated after excluding the moving node and high indexes clamp to the end.",
+        "operationId": "moveTreeNode",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false,
+            "required": ["nodeId", "parentId", "position"],
+            "properties": {
+              "nodeId": {"type": "string"},
+              "parentId": {"type": "string"},
+              "position": {"type": "integer", "minimum": 0}
+            }
+          }}}
+        },
+        "responses": {
+          "200": {"description": "TreeVersion, stable content-bearing node, and normalized from/to parent-position pairs; an allowed exact no-op returns the current version without an event"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "TreeVersionConflict, TreeRootMutation, TreeMoveDenied, TreeChildTypeDenied, TreeChildBoundsViolation, or TreeTemplateUnavailable"},
+          "422": {"description": "TreeCycle, TreeDepth, or TreeInvalidPosition"},
+          "428": {"description": "TreeVersionRequired: If-Match: \"tree-N\" is required"}
+        }
+      }
+    },
     "/api/documents/{id}/tree/migration/grants/preview": {
       "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
       "post": {

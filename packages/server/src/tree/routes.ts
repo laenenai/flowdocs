@@ -14,7 +14,7 @@ import {toTreeClaims as selectCurrentTreeClaims, isReservedTreeOwner} from './cl
 import {approveMigrationGrantChange, previewMigrationGrantChange} from './migration-grants.js';
 import type {TreeEventBus} from './event-bus.js';
 import {listTreeHistory, loadTreeVersionDetail} from './history.js';
-import {moveNode} from './move.js';
+import {mountTreeAuthoringRoutes} from './authoring-routes.js';
 import {restoreTreeVersion} from './restore.js';
 import {loadFilteredTree} from './tree-db.js';
 import type {TreeClaims, TreeSnapshot} from './types.js';
@@ -108,17 +108,6 @@ function readTarget(value: unknown): {id: string; version: string} {
   return {id: readString(target.id, 'target.id'), version: readString(target.version, 'target.version')};
 }
 
-function readPosition(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
-    throw new HttpError(
-      422,
-      'position must be a non-negative integer',
-      'InvalidRequest',
-    );
-  }
-  return value;
-}
-
 /**
  * Accepts only a decimal integer string: `1.5`, `0x10`, `1e3`, repeated
  * query parameters (arrays), and empty input are all rejected instead of
@@ -189,6 +178,8 @@ export function mountTreeRoutes(
   app: express.Express,
   deps: {bus: TreeEventBus},
 ): void {
+  mountTreeAuthoringRoutes(app, deps);
+
   app.get(
     '/api/documents/:id/tree',
     asyncRoute(async (req, res) => {
@@ -254,39 +245,6 @@ export function mountTreeRoutes(
         diffHash: readString(body.diffHash, 'diffHash'),
         approve: true,
       }));
-    }),
-  );
-
-  app.post(
-    '/api/documents/:id/tree/move',
-    asyncRoute(async (req, res) => {
-      const documentId = requireUuid(pathParam(req, 'id'));
-      const claims = await requireDocumentAccess(req, documentId, 'read');
-      const baseVersion = parseTreeVersion(req.headers['if-match']);
-      if (baseVersion === null) {
-        throw new HttpError(
-          428,
-          'If-Match: "tree-<version>" is required',
-          'TreeVersionRequired',
-        );
-      }
-
-      const body = (req.body ?? {}) as Record<string, unknown>;
-      const result = await moveNode({
-        documentId,
-        nodeId: readString(body.nodeId, 'nodeId'),
-        parentId: readString(body.parentId, 'parentId'),
-        position: readPosition(body.position),
-        baseVersion,
-        actor: claims.actor,
-        claims: toTreeClaims(claims),
-        bus: deps.bus,
-      });
-
-      res.json({
-        treeVersion: result.treeVersion,
-        node: result.node,
-      });
     }),
   );
 

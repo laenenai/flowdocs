@@ -90,6 +90,8 @@ describe('GET /metrics', () => {
     expect(
       registry.getSingleMetric('flowdoc_http_request_seconds'),
     ).toBeDefined();
+    expect(registry.getSingleMetric('flowdoc_tree_authoring_mutations_total')).toBeDefined();
+    expect(metrics.metrics.treeAuthoringMutations).toBeDefined();
   });
 
   it('labels every metric family with the instance id', async () => {

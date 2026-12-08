@@ -374,15 +374,21 @@ export async function isTreeContainer(
   return (result.rowCount ?? 0) > 0;
 }
 
-/** True when the document is the content document of a tree section. */
+/** True for attached or permanently retained tree content; neither may use ordinary deletion. */
 export async function isTreeContentDocument(
   documentId: string,
   db: Db = pool,
 ): Promise<boolean> {
   const result = await db.query(
-    `SELECT 1
-       FROM document_nodes
-      WHERE content_document_id = $1
+    `SELECT 1 FROM (
+       SELECT 1 AS present
+         FROM document_nodes
+        WHERE content_document_id = $1
+       UNION ALL
+       SELECT 1 AS present
+         FROM document_tree_content
+        WHERE content_document_id = $1
+     ) tree_content
       LIMIT 1`,
     [documentId],
   );

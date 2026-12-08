@@ -97,6 +97,66 @@ export async function ensureTreeSnapshot(
  * event row's DB timestamp as an ISO string; publishing stays with the
  * caller.
  */
+export type NextTreeVersionResult = {
+  treeVersion: number;
+  eventSeq: number;
+  event: TreeEvent;
+};
+
+/**
+ * Advances exactly one locked tree version and writes its one event/snapshot.
+ * The optimistic version predicate is retained even though callers hold the
+ * row lock, making an accidental unlocked second writer fail closed.
+ */
+export async function writeNextTreeVersion(
+  client: PoolClient,
+  input: {
+    documentId: string;
+    currentVersion: number;
+    source: TreeSnapshotSource;
+    actor: Actor;
+    event: Omit<TreeEvent, 'treeVersion' | 'at'> & {at?: string};
+    snapshot: TreeSnapshotState;
+  },
+): Promise<NextTreeVersionResult> {
+  const updated = await client.query<{tree_version: string | number}>(
+    `UPDATE document_trees
+        SET tree_version = tree_version + 1, updated_at = now()
+      WHERE document_id = $1 AND tree_version = $2
+      RETURNING tree_version`,
+    [input.documentId, input.currentVersion],
+  );
+  const row = updated.rows[0];
+  if (row === undefined) {
+    throw new Error('The locked document tree version could not be advanced exactly once');
+  }
+  const treeVersion = Number(row.tree_version);
+  if (treeVersion !== input.currentVersion + 1) {
+    throw new Error('The document tree version advanced by more than one');
+  }
+  const audit = await writeTreeVersion(client, {
+    documentId: input.documentId,
+    treeVersion,
+    source: input.source,
+    actor: input.actor,
+    event: {
+      ...input.event,
+      treeVersion,
+      at: input.event.at ?? new Date().toISOString(),
+    },
+    snapshot: input.snapshot,
+  });
+  return {
+    treeVersion,
+    eventSeq: audit.eventSeq,
+    event: {
+      ...input.event,
+      treeVersion,
+      at: audit.createdAt,
+    },
+  };
+}
+
 export async function writeTreeVersion(
   client: PoolClient,
   input: {

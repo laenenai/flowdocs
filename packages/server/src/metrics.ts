@@ -117,6 +117,15 @@ const httpRequestSeconds = new Histogram({
   registers: [registry],
 });
 
+export const treeAuthoringMutations = new Counter({
+  name: 'flowdoc_tree_authoring_mutations_total',
+  help: 'Committed policy-aware tree authoring commands, by operation and outcome.',
+  // Only add/rename/remove/move and success are used. No tree, actor, policy,
+  // grant, content, reference, or error value is ever a label.
+  labelNames: ['operation', 'outcome'],
+  registers: [registry],
+});
+
 /**
  * The fixed metrics surface Task 13 produces. The extra Redis counters
  * below live in the same registry but outside this object, keeping the
@@ -131,6 +140,7 @@ export const metrics: {
   storeLockWaitSeconds: Histogram;
   historyFlushSeconds: Histogram;
   httpRequestSeconds: Histogram;
+  treeAuthoringMutations: Counter;
 } = {
   registry,
   wsConnections,
@@ -140,6 +150,7 @@ export const metrics: {
   storeLockWaitSeconds,
   historyFlushSeconds,
   httpRequestSeconds,
+  treeAuthoringMutations,
 };
 
 /** Redis publish outcomes: `delivered` or `error` — a fixed pair. */

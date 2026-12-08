@@ -5,6 +5,10 @@ vi.mock('../auth.js', () => ({
   requireDocumentAccess: vi.fn(),
 }));
 
+vi.mock('../db.js', () => ({
+  getDocumentLocation: vi.fn(),
+}));
+
 vi.mock('./tree-db.js', () => ({
   loadFilteredTree: vi.fn(),
 }));
@@ -23,6 +27,7 @@ vi.mock('./restore.js', () => ({
 }));
 
 import {requireDocumentAccess} from '../auth.js';
+import {getDocumentLocation} from '../db.js';
 import {HttpError} from '../types.js';
 import {MemoryTreeEventBus} from './event-bus.js';
 import {
@@ -113,8 +118,12 @@ beforeEach(() => {
   vi.mocked(listTreeHistory).mockReset();
   vi.mocked(loadTreeVersionDetail).mockReset();
   vi.mocked(restoreTreeVersion).mockReset();
+  vi.mocked(getDocumentLocation).mockReset();
+  vi.mocked(getDocumentLocation).mockResolvedValue({
+    id: DOCUMENT_ID, bucket: 'default', key: 'agreement',
+  });
   vi.mocked(requireDocumentAccess).mockResolvedValue({
-    role: 'owner',
+    role: 'owner', wildcard: true,
     actor: {id: 'actor-1', name: 'Owner'},
   } as never);
 });
@@ -236,6 +245,8 @@ describe('tree routes', () => {
   it('moves a section with If-Match and returns the new version', async () => {
     vi.mocked(moveNode).mockResolvedValue({
       treeVersion: 4,
+      from: {parentId: ROOT_ID, position: 0},
+      to: {parentId: ROOT_ID, position: 1},
       node: {
         id: CHILD_ID,
         parentId: ROOT_ID,
@@ -274,6 +285,8 @@ describe('tree routes', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       treeVersion: 4,
+      from: {parentId: ROOT_ID, position: 0},
+      to: {parentId: ROOT_ID, position: 1},
       node: {
         id: CHILD_ID,
         parentId: ROOT_ID,
@@ -290,7 +303,7 @@ describe('tree routes', () => {
       position: 1,
       baseVersion: 3,
       actor: {id: 'actor-1', name: 'Owner'},
-      claims: {role: 'owner'},
+      claims: {role: 'owner', scope: 'tree-wide', binding: {}},
       bus,
     });
   });

@@ -14,6 +14,7 @@ import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 
 import type {Actor} from '../auth-types.js';
 import {pool} from '../db.js';
+import {ensureBuiltInTreeTemplates} from '../templates/default-tree.js';
 import {MemoryTreeEventBus, type TreeEventBus} from './event-bus.js';
 import {moveNode} from './move.js';
 import {restoreTreeVersion} from './restore.js';
@@ -21,9 +22,10 @@ import type {TreeSnapshotState} from './snapshot.js';
 import {deleteTreeFixtures} from './test-fixtures.js';
 import {createTree, insertNode, loadTreeRows, loadTreeVersion} from './tree-db.js';
 import type {NodeAcl, TreeClaims, TreeEvent} from './types.js';
+import {ensureTreeSnapshot} from './version-writer.js';
 
 const actor: Actor = {id: 'tree-restore-actor', name: 'Tree Restore Tester'};
-const OWNER = {role: 'owner'} as const;
+const OWNER = {role: 'owner', scope: 'tree-wide', binding: {}} as const;
 const ACL: NodeAcl = {owner: ['read', 'edit', 'manage_tree']};
 
 type MovedTree = {
@@ -43,6 +45,46 @@ async function insertDocument(id: string, title: string): Promise<void> {
      VALUES ($1, 'default', $2, $3)`,
     [id, `tree-restore/${id}`, title],
   );
+}
+
+async function prepareMoveFixture(documentId: string, rootId: string): Promise<void> {
+  const {defaultTree} = await ensureBuiltInTreeTemplates();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    // Freeze the original legacy target before adding current schema-3
+    // provenance, preserving every existing restore snapshot assertion.
+    await ensureTreeSnapshot(client, {documentId, treeVersion: 1});
+    await client.query(
+      `UPDATE document_nodes
+          SET content = '{"kind":"document","template":null}'::jsonb,
+              section_type_key = 'document',
+              placement_key = CASE WHEN id = $2 THEN 'root' ELSE NULL END
+        WHERE document_id = $1`,
+      [documentId, rootId],
+    );
+    await client.query(
+      `UPDATE document_trees
+          SET template_id = $2, template_version = $3, template_manifest_hash = $4,
+              migration_state = 'complete'
+        WHERE document_id = $1`,
+      [documentId, defaultTree.templateId, defaultTree.version, defaultTree.manifestHash],
+    );
+    await client.query(
+      `INSERT INTO document_tree_content (content_document_id, tree_document_id)
+       SELECT content_document_id, document_id
+         FROM document_nodes
+        WHERE document_id = $1 AND content_document_id IS NOT NULL
+       ON CONFLICT DO NOTHING`,
+      [documentId],
+    );
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 async function withMovedTree(
@@ -104,6 +146,7 @@ async function withMovedTree(
     });
 
     // v1 is root(A, B); v2 is root(A(B)). The move writer records both.
+    await prepareMoveFixture(fixture.documentId, fixture.rootId);
     const bus = new MemoryTreeEventBus();
     await bus.start();
     try {
@@ -387,6 +430,12 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
   it('rejects missing target content before changing nodes or history', async () => {
     await withMovedTree(async (fixture) => {
       await pool.query(`DELETE FROM document_nodes WHERE id = $1`, [fixture.bId]);
+      // Simulate a legacy target whose content is absent before retained
+      // markers were introduced; production removal never deletes this marker.
+      await pool.query(
+        `DELETE FROM document_tree_content WHERE content_document_id = $1`,
+        [fixture.contentB],
+      );
       await pool.query(`DELETE FROM documents WHERE id = $1`, [fixture.contentB]);
       const before = await captureState(fixture.documentId);
 

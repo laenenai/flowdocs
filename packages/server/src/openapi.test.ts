@@ -25,7 +25,7 @@ describe('OpenAPI document', () => {
     expect(document.openapi).toBe('3.1.0');
 
     const sources = await Promise.all(
-      ['./api.ts', './flowdoc-routes.ts', './templates/routes.ts'].map((file) =>
+      ['./api.ts', './flowdoc-routes.ts', './templates/routes.ts', './tree/authoring-routes.ts'].map((file) =>
         readFile(new URL(file, import.meta.url), 'utf8'),
       ),
     );
@@ -95,6 +95,41 @@ describe('OpenAPI document', () => {
     expect(
       importOperation.responses?.['201']?.content?.['application/json']?.schema?.$ref,
     ).toBe('#/components/schemas/FlowdocImportResponse');
+  });
+
+  it('documents owner-only transactional authoring without authority-bearing body fields', async () => {
+    const document = await readDocument();
+    for (const [method, path] of [
+      ['post', '/api/documents/{id}/tree/nodes'],
+      ['patch', '/api/documents/{id}/tree/nodes/{nodeId}'],
+      ['delete', '/api/documents/{id}/tree/nodes/{nodeId}'],
+      ['post', '/api/documents/{id}/tree/move'],
+    ] as const) {
+      const pathParameters = (document.paths[path] as {parameters?: Array<{name?: string; in?: string; required?: boolean}>}).parameters;
+      const operation = document.paths[path]?.[method] as {
+        parameters?: Array<{name?: string; in?: string; required?: boolean}>;
+        requestBody?: {required?: boolean; content?: Record<string, {schema?: {additionalProperties?: boolean; properties?: Record<string, unknown>}}>};
+        responses?: Record<string, unknown>;
+      } | undefined;
+      expect(operation, path).toBeDefined();
+      expect(operation?.responses?.['403'], path).toBeDefined();
+      expect(operation?.responses?.['409'], path).toBeDefined();
+      expect(operation?.responses?.['428'], path).toBeDefined();
+      expect([...(pathParameters ?? []), ...(operation?.parameters ?? [])]).toEqual(expect.arrayContaining([
+        {name: 'If-Match', in: 'header', required: true, schema: {type: 'string', pattern: '^\\"?tree-[0-9]+\\"?$'}},
+      ]));
+      const schema = operation?.requestBody?.content?.['application/json']?.schema;
+      if (method === 'delete') {
+        expect(operation?.requestBody?.required).toBe(false);
+        continue;
+      }
+      expect(schema?.additionalProperties).toBe(false);
+      expect(schema?.properties).not.toHaveProperty('acl');
+      expect(schema?.properties).not.toHaveProperty('policy');
+      expect(schema?.properties).not.toHaveProperty('content');
+      expect(schema?.properties).not.toHaveProperty('role');
+      expect(schema?.properties).not.toHaveProperty('removal');
+    }
   });
 
   it('documents owner-only migration grant preview and affirmative approval', async () => {

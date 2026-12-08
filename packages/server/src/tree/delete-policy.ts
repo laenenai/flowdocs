@@ -3,8 +3,8 @@
  *
  * A tree container owns the structure of many section content documents, and
  * section content is referenced by the node that holds it. Deleting either
- * one through the ordinary document route would silently corrupt the tree,
- * so both are rejected before any connection is closed or row removed.
+ * one through the ordinary document route would silently corrupt the tree or
+ * permanently retained content, so both are rejected before any row is removed.
  */
 
 import {HttpError} from '../types.js';
