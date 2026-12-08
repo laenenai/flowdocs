@@ -5,6 +5,7 @@ import type {PoolClient} from 'pg';
 
 import {createDocumentFromTemplate, createDocumentRecord} from '../db.js';
 import {pool} from '../db-pool.js';
+import {operationalError} from '../observability.js';
 import {insertVersionAt} from '../history-db.js';
 import {createInitialState} from '../seed.js';
 import {getExactTemplate, type Queryable} from '../templates/db.js';
@@ -441,7 +442,7 @@ export async function applyTreeTemplate(input: AuthoringInput & {
     try {
       await input.bus.publish({documentId: input.documentId, eventSeq: written.eventSeq, treeVersion: written.treeVersion});
     } catch (error) {
-      console.error('tree events: publish failed; catch-up will repair', error);
+      operationalError('TreePublishFailed','/api/documents/:id/tree');
     }
     return {treeVersion: written.treeVersion, template: prepared.target.pin};
   } catch (error) {

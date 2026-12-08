@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 
-import {pool} from '../db-pool.js';
+import {pool,retentionPool} from '../db-pool.js';
 import {
   appendSecurityLedgerEntry, isTreeContentErased, privacyHmac, verifiedTombstoneLedgerHead,
 } from './activity-store.js';
@@ -43,6 +43,8 @@ export function retentionPurgeAuthorized(env: NodeJS.ProcessEnv, days: Lifecycle
 }
 
 type Candidate = {content_document_id: string;tree_document_id: string};
+type ClassName = keyof LifecycleDays;
+const CLASS_ORDER: readonly ClassName[] = ['activity','logs','metrics','backups','support','content'];
 
 export async function runTreeRetention(input: {
   now: Date; dryRun: boolean; batchSize?: number;
@@ -50,89 +52,107 @@ export async function runTreeRetention(input: {
   if (!Number.isFinite(input.now.getTime())) throw new Error('Invalid retention time');
   const days = readLifecycleDays(process.env);
   const batchSize = Math.min(100,Math.max(1,Math.floor(input.batchSize ?? 100)));
-  // Both independent deployment decisions are mandatory. Missing/mismatched
-  // sign-off degrades to an auditable dry run, never to destructive execution.
-  const dryRun = input.dryRun || !retentionPurgeAuthorized(process.env,days);
+  const purgeSignedOff = retentionPurgeAuthorized(process.env,days);
+  const dryRun = input.dryRun || !purgeSignedOff;
   const scheduleId = lifecycleScheduleId(days);
-  const selected = await pool.query<Candidate>(
-    `SELECT c.content_document_id,c.tree_document_id
-       FROM document_tree_content c
-       JOIN document_trees t ON t.document_id=c.tree_document_id
-      WHERE c.detached_at IS NOT NULL AND c.detached_at <= $1::timestamptz-($2||' days')::interval
-        AND NOT EXISTS(SELECT 1 FROM document_nodes n WHERE n.content_document_id=c.content_document_id)
-        AND coalesce(t.migration_state,'complete') NOT IN ('pending','running')
-        AND NOT EXISTS(SELECT 1 FROM tree_legal_holds h WHERE h.released_at IS NULL AND true
-          AND ((h.scope_kind='document' AND h.scope_id=c.content_document_id)
-            OR (h.scope_kind='tree' AND h.scope_id=c.tree_document_id)
-            OR (h.scope_kind IN ('backup','log') AND h.scope_id=c.tree_document_id)))
-      ORDER BY c.detached_at,c.content_document_id LIMIT $3`,
-    [input.now,days.content,batchSize],
-  );
-  const candidates = selected.rows;
-  const ids = candidates.map((row) => row.content_document_id);
-  const material = ids.map((id) => privacyHmac(`locator\0tree-content\0${id}`)).sort().join(';');
-  const receiptHash = privacyHmac(`receipt\0${scheduleId}\0${input.now.toISOString()}\0${dryRun}\0${randomUUID()}\0${material}`);
-  const client = await pool.connect();
+  await pool.query('SELECT tree_retention_set_controls($1,$2,$3)',[purgeSignedOff,purgeSignedOff ? scheduleId : '',input.now]);
+  const client = await retentionPool.connect();
   try {
     await client.query('BEGIN');
     await verifiedTombstoneLedgerHead(client);
-    let batches = 0;
-    if (!dryRun && candidates.length > 0) {
-      for (const row of candidates) {
-        await client.query(
-          'SELECT tree_retention_destroy_content($1,$2,$3,$4,$5)',
-          [row.content_document_id,input.now,days.content,
-            privacyHmac(`locator\0tree-content\0${row.content_document_id}`),receiptHash],
-        );
+    let totalCandidates = 0;
+    let totalBatches = 0;
+    const receipts: string[] = [];
+    const pendingReceipts: Array<{retentionClass: ClassName;receiptHash: string;candidateCount: number;batchCount: number}> = [];
+    for (const retentionClass of CLASS_ORDER) {
+      const artifactCandidates = (await client.query<{id: string}>(
+        `SELECT a.id FROM tree_artifact_copies a
+          WHERE a.available AND a.retention_class=$1
+            AND a.created_at <= $2::timestamptz-($3||' days')::interval
+            AND ($1 <> 'activity' OR NOT EXISTS(SELECT 1 FROM document_tree_content c
+                   WHERE c.content_document_id=a.target_document_id)
+              OR EXISTS(SELECT 1 FROM document_tree_content c JOIN document_trees t ON t.document_id=c.tree_document_id
+                   WHERE c.content_document_id=a.target_document_id AND t.closed_at IS NOT NULL
+                     AND t.closed_at <= $2::timestamptz-($3||' days')::interval))
+            AND NOT EXISTS(SELECT 1 FROM tree_legal_holds h WHERE h.released_at IS NULL
+              AND ((h.scope_kind='document' AND h.scope_id=a.target_document_id)
+                OR (h.scope_kind='tree' AND h.scope_id=a.tree_document_id)
+                OR (h.scope_kind='backup' AND a.retention_class='backups' AND h.scope_id IN (a.id,a.target_document_id,a.tree_document_id))
+                OR (h.scope_kind='log' AND a.retention_class='logs' AND h.scope_id IN (a.id,a.target_document_id,a.tree_document_id))))
+          ORDER BY a.created_at,a.id LIMIT $4`,
+        [retentionClass,input.now,days[retentionClass],batchSize],
+      )).rows;
+      let classCandidates = artifactCandidates.length;
+      let classBatches = 0;
+      if (!dryRun) {
+        if (retentionClass === 'activity') {
+          const expired = await client.query<{tree_expire_tree_activity: number}>(
+            'SELECT tree_expire_tree_activity($1,$2,$3)',
+            [input.now,days.activity,Math.max(0,batchSize-artifactCandidates.length)],
+          );
+          classCandidates += expired.rows[0]?.tree_expire_tree_activity ?? 0;
+        }
+        for (const artifact of artifactCandidates) {
+          await client.query('SELECT tree_retire_artifact($1,$2)',[artifact.id,input.now]);
+        }
+        if (classCandidates > 0) classBatches = 1;
       }
-      batches = 1;
-      // Ordinary activity has its own finite schedule; bounded and hold-scoped.
-      await client.query(
-        `DELETE FROM document_tree_events e USING document_trees t
-          WHERE t.document_id=e.document_id AND e.created_at < $1::timestamptz-($2||' days')::interval
-            AND NOT EXISTS(SELECT 1 FROM tree_legal_holds h WHERE h.released_at IS NULL AND true
-              AND h.scope_kind IN ('tree','log') AND h.scope_id=t.document_id)
-            AND e.ctid IN (SELECT e2.ctid FROM document_tree_events e2 WHERE e2.created_at < $1::timestamptz-($2||' days')::interval LIMIT 100)`,
-        [input.now,days.activity],
-      );
-      await client.query(
-        `DELETE FROM document_tree_snapshots s USING document_trees t
-          WHERE t.document_id=s.document_id AND s.created_at < $1::timestamptz-($2||' days')::interval
-            AND NOT EXISTS(SELECT 1 FROM tree_legal_holds h WHERE h.released_at IS NULL AND true
-              AND h.scope_kind IN ('tree','log') AND h.scope_id=t.document_id)
-            AND s.ctid IN (SELECT s2.ctid FROM document_tree_snapshots s2 WHERE s2.created_at < $1::timestamptz-($2||' days')::interval LIMIT 100)`,
-        [input.now,days.activity],
-      );
-      await client.query(
-        `UPDATE tree_artifact_copies a SET available=false,removed_at=$1
-          WHERE available AND NOT EXISTS(SELECT 1 FROM tree_legal_holds h WHERE h.released_at IS NULL
-            AND ((h.scope_kind='document' AND h.scope_id=a.target_document_id)
-              OR (h.scope_kind='tree' AND EXISTS(SELECT 1 FROM document_tree_content c
-                   WHERE c.content_document_id=a.target_document_id AND c.tree_document_id=h.scope_id))
-              OR (h.scope_kind='backup' AND a.retention_class='backups' AND h.scope_id IN (a.target_document_id,a.copy_kind))
-              OR (h.scope_kind='log' AND a.retention_class='logs' AND h.scope_id IN (a.target_document_id,a.copy_kind))))
-            AND created_at <= CASE retention_class
-            WHEN 'content' THEN $1::timestamptz-($2||' days')::interval
-            WHEN 'activity' THEN $1::timestamptz-($3||' days')::interval
-            WHEN 'logs' THEN $1::timestamptz-($4||' days')::interval
-            WHEN 'metrics' THEN $1::timestamptz-($5||' days')::interval
-            WHEN 'backups' THEN $1::timestamptz-($6||' days')::interval
-            ELSE $1::timestamptz-($7||' days')::interval END`,
-        [input.now,days.content,days.activity,days.logs,days.metrics,days.backups,days.support],
-      );
+
+      let contentCandidates: Candidate[] = [];
+      if (retentionClass === 'content') {
+        contentCandidates = (await client.query<Candidate>(
+          `SELECT c.content_document_id,c.tree_document_id
+             FROM document_tree_content c JOIN document_trees t ON t.document_id=c.tree_document_id
+            WHERE c.detached_at IS NOT NULL AND c.detached_at <= $1::timestamptz-($2||' days')::interval
+              AND NOT EXISTS(SELECT 1 FROM document_nodes n WHERE n.content_document_id=c.content_document_id)
+              AND NOT EXISTS(SELECT 1 FROM tree_artifact_copies a WHERE a.target_document_id=c.content_document_id
+                AND a.available AND a.blocks_content AND a.retention_class IN ('content','activity'))
+              AND coalesce(t.migration_state,'complete') NOT IN ('pending','running')
+              AND NOT EXISTS(SELECT 1 FROM tree_legal_holds h WHERE h.released_at IS NULL
+                AND ((h.scope_kind='document' AND h.scope_id=c.content_document_id)
+                  OR (h.scope_kind='tree' AND h.scope_id=c.tree_document_id)
+                  OR (h.scope_kind IN ('backup','log') AND h.scope_id=c.tree_document_id)))
+            ORDER BY c.detached_at,c.content_document_id LIMIT $3`,
+          [input.now,days.content,batchSize],
+        )).rows;
+        classCandidates += contentCandidates.length;
+        totalCandidates += contentCandidates.length;
+        if (!dryRun) {
+          const lockIds = [...new Set(contentCandidates.flatMap((row) => [row.content_document_id,row.tree_document_id]))].sort();
+          if (lockIds.length > 0) await client.query('SELECT id FROM documents WHERE id=ANY($1) ORDER BY id FOR UPDATE',[lockIds]);
+          const material = contentCandidates.map((row) => privacyHmac(`locator\0tree-content\0${row.content_document_id}`)).sort().join(';');
+          const contentReceipt = privacyHmac(`receipt\0${scheduleId}\0${input.now.toISOString()}\0${dryRun}\0${randomUUID()}\0${material}`);
+          for (const row of contentCandidates) {
+            await client.query('SELECT tree_retention_destroy_content($1,$2,$3,$4,$5)',
+              [row.content_document_id,input.now,days.content,
+                privacyHmac(`locator\0tree-content\0${row.content_document_id}`),contentReceipt]);
+          }
+          if (contentCandidates.length > 0) classBatches += 1;
+        }
+      }
+
+      const receiptHash = privacyHmac(`receipt\0${scheduleId}\0${retentionClass}\0${input.now.toISOString()}\0${dryRun}\0${randomUUID()}\0${artifactCandidates.map((row) => row.id).join(';')}`);
+      pendingReceipts.push({retentionClass,receiptHash,candidateCount: classCandidates,batchCount: classBatches});
+      totalBatches += classBatches;
     }
-    const ledger = await appendSecurityLedgerEntry({
-      eventType: 'retention.run',treeDocumentId: null,documentId: null,
-      actorId: 'retention-service',occurredAt: input.now,
-      payload: {receiptHash,scheduleId,candidateCount: candidates.length,batchCount: batches,status: dryRun ? 'dry-run' : 'complete'},
-    },client);
-    await client.query(
-      `INSERT INTO tree_retention_receipts(receipt_hash,schedule_id,candidate_count,batch_count,dry_run,destructive,ledger_head_hash,created_at)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-      [receiptHash,scheduleId,candidates.length,batches,dryRun,!dryRun,ledger.entryHash,input.now],
-    );
+    // Holds and destructors lock document rows before the ledger. Do not invert
+    // that order by taking an early per-class ledger lock while later document
+    // work remains. Receipt/ledger writes are still atomic with all shredding.
+    for (const pending of pendingReceipts) {
+      const ledger = await appendSecurityLedgerEntry({
+        eventType: 'retention.run',treeDocumentId: null,documentId: null,
+        actorId: 'retention-service',occurredAt: input.now,
+        payload: {receiptHash: pending.receiptHash,scheduleId,candidateCount: pending.candidateCount,batchCount: pending.batchCount,status: dryRun ? 'dry-run' : 'complete'},
+      },client);
+      await client.query(
+        `INSERT INTO tree_retention_receipts(receipt_hash,schedule_id,retention_class,candidate_count,batch_count,dry_run,destructive,ledger_head_hash,created_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [pending.receiptHash,scheduleId,pending.retentionClass,pending.candidateCount,pending.batchCount,dryRun,!dryRun,ledger.entryHash,input.now],
+      );
+      receipts.push(pending.receiptHash);
+    }
     await client.query('COMMIT');
-    return {candidates: candidates.length,batches,receipts: [receiptHash]};
+    return {candidates: totalCandidates,batches: totalBatches,receipts};
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
     throw error;

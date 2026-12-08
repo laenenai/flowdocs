@@ -5,6 +5,7 @@ import type {PoolClient} from 'pg';
 import type {Actor} from '../auth-types.js';
 import {createDocumentFromTemplate, createDocumentRecord} from '../db.js';
 import {pool} from '../db-pool.js';
+import {operationalError} from '../observability.js';
 import {insertVersionAt} from '../history-db.js';
 import {treeAuthoringMutations} from '../metrics.js';
 import {createInitialState} from '../seed.js';
@@ -317,7 +318,7 @@ async function publishAfterCommit(
   try {
     await input.bus.publish({documentId: input.documentId, eventSeq, treeVersion});
   } catch (error) {
-    console.error('tree events: publish failed; catch-up will repair', error);
+    operationalError('TreeAuthoringFailed','/api/documents/:id/tree');
   }
 }
 

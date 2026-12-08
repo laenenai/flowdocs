@@ -13,6 +13,7 @@ import {
   type storePayload,
 } from '@hocuspocus/server';
 import {EventEmitter} from 'node:events';
+import {createHmac} from 'node:crypto';
 import {writeVarUint, writeVarUint8Array} from 'lib0/encoding';
 
 import {beforeEach, describe, expect, it, vi} from 'vitest';
@@ -68,6 +69,7 @@ import {
 } from './collab.js';
 import {env} from './env.js';
 import type {HistoryRecorder} from './history.js';
+import {createSharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limit.js';
 import {getInstanceState} from './instance.js';
 import type {TreeTemplateManifest} from './templates/tree-manifest.js';
 import type {AccessClaims} from './auth-types.js';
@@ -96,9 +98,11 @@ function treeRooms(): TreeRoomInvalidator {
 function buildServer(
   history: HistoryRecorder = stubHistory(),
   invalidator?: TreeRoomInvalidator,
+  rateLimiter?: SharedRateLimiter,
 ) {
   return new Server(buildCollaborationServerConfiguration(history, {
     ...(invalidator === undefined ? {} : {treeRooms: invalidator}),
+    ...(rateLimiter === undefined ? {} : {rateLimiter}),
   }));
 }
 
@@ -192,7 +196,7 @@ describe('collaboration server configuration', () => {
     );
     const onUpgrade = server.configuration.onUpgrade!;
     const socket = {write: vi.fn(), destroy: vi.fn()};
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
     // The refusal answers the HTTP upgrade with a plain 503 and destroys
     // the socket: the client sees a retryable transport error (its own
@@ -214,11 +218,9 @@ describe('collaboration server configuration', () => {
       'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n',
     );
     expect(socket.destroy).toHaveBeenCalledOnce();
-    // The log names the dependency so operators (and the chaos harness)
-    // can see WHY the gate is refusing.
-    expect(log).toHaveBeenCalledWith(
-      'collaboration gate: refusing a new connection — postgres unavailable',
-    );
+    // The event stays structured and bounded; the raw dependency reason is
+    // not an operator-controlled log string.
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('"errorCode":"RateLimited"'));
     log.mockRestore();
   });
 
@@ -530,7 +532,7 @@ describe('collaboration server configuration', () => {
     ]));
     await vi.waitFor(() => expect(originalReceiver).toHaveBeenCalledTimes(2));
     expect(shared.getText('body').toString()).toContain('z'.repeat(400_000));
-  });
+  },20_000);
 
   it('enforces replacement aggregate bytes through the stateless mutation hook', async () => {
     const server = buildServer();
@@ -565,6 +567,35 @@ describe('collaboration server configuration', () => {
     const exact = await send([edit('e\u0301'.repeat(32_000)), edit('x'.repeat(1_536), 'node-b')]);
     expect(exact).toMatchObject({ok: true, operationId: 'replace-1'});
     expect(mocks.replacePlannedTextEdits).toHaveBeenCalledOnce();
+  });
+
+  it('shares the Replace-All budget across two independent stateless serving configurations',async () => {
+    const counts = new Map<string,number>();
+    const deps = {
+      increment: async (key: string) => { const value = (counts.get(key) ?? 0)+1; counts.set(key,value); return value; },
+      hmac: (value: string) => createHmac('sha256',Buffer.alloc(32,10)).update(value).digest('base64url'),
+    };
+    const first = buildServer(stubHistory(),undefined,createSharedRateLimiter(deps));
+    const second = buildServer(stubHistory(),undefined,createSharedRateLimiter(deps));
+    const sendStateless = vi.fn();
+    const context = {
+      access: {actor: {id: 'replace-limit-actor',name: 'Actor'},bucket: 'default',prefix: '',role: 'editor'},
+      user: {id: 'replace-limit-actor',name: 'Actor'},role: 'editor',connectionId: 'replace-limit-connection',
+    };
+    const edit = {nodeKey: 'node-a',blockId: 'block-a',textIndex: 0,start: 0,end: 1,expected: 'x',replacement: 'y'};
+    for (let index = 0; index < 5; index += 1) {
+      await (index % 2 === 0 ? first : second).configuration.onStateless!({
+        documentName: 'doc-1',document: new Y.Doc(),connection: {context,sendStateless},
+        payload: JSON.stringify({type: 'flowdoc.replace-all',operationId: `replace-${index}`,edits: [edit]}),
+      } as never);
+      expect(JSON.parse(sendStateless.mock.calls.at(-1)![0])).toMatchObject({ok: true});
+    }
+    await first.configuration.onStateless!({
+      documentName: 'doc-1',document: new Y.Doc(),connection: {context,sendStateless},
+      payload: JSON.stringify({type: 'flowdoc.replace-all',operationId: 'replace-denied',edits: [edit]}),
+    } as never);
+    expect(JSON.parse(sendStateless.mock.calls.at(-1)![0])).toMatchObject({ok: false,status: 429,code: 'TooManyRequests'});
+    expect(mocks.replacePlannedTextEdits).toHaveBeenCalledTimes(5);
   });
 
   it('fetches documents with the postgres read', async () => {

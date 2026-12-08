@@ -152,7 +152,7 @@ describe('document event bridge', () => {
 
   it('keeps delivering events when the onEvent handler throws', async () => {
     const delivered: string[] = [];
-    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const bridge = createDocumentEventBridge({
       listen: async (handler) => {
         handler('{"documentId":"doc-1","kind":"deleted"}');
@@ -168,10 +168,7 @@ describe('document event bridge', () => {
     });
     await bridge.start();
     expect(delivered).toEqual(['doc-2']);
-    expect(error).toHaveBeenCalledWith(
-      'document events: lifecycle handler failed',
-      expect.any(Error),
-    );
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('"errorCode":"DocumentEventFailed"'));
     await bridge.stop();
   });
 
@@ -252,7 +249,7 @@ describe('startDocumentEventBridge', () => {
   it('reconnects with backoff after a drop, clears the whole DEK cache, warns, and evicts every loaded room', async () => {
     vi.useFakeTimers();
     const clear = vi.spyOn(crypto, 'clearDocumentKeyCache');
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     pgMock.FakePgClient.reset([{connect: 'ok'}, {connect: 'ok'}]);
     const events: DocumentLifecycleEvent[] = [];
     const onReconnect = vi.fn();
@@ -281,9 +278,7 @@ describe('startDocumentEventBridge', () => {
     expect(replacement.queries).toEqual(['LISTEN document_lifecycle']);
     // Whole-cache clear: the call has no document id argument.
     expect(clear.mock.calls.at(-1)).toEqual([]);
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining('may have missed'),
-    );
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"errorCode":"DocumentListenerFailed"'));
     // The room-eviction hook fired: a reconnect means any number of
     // notifications were missed, so every loaded room is stale — clearing
     // the DEK cache alone is not enough.
@@ -303,7 +298,7 @@ describe('startDocumentEventBridge', () => {
 
   it('reports the listener down while it cannot reconnect', async () => {
     vi.useFakeTimers();
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
     pgMock.FakePgClient.reset([{connect: 'ok'}, {connect: 'fail'}]);
     const states: boolean[] = [];
     const bridge = await startDocumentEventBridge({
@@ -324,7 +319,7 @@ describe('startDocumentEventBridge', () => {
 
   it('retries the initial connection with backoff until it connects', async () => {
     vi.useFakeTimers();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     pgMock.FakePgClient.reset([
       {connect: 'fail'},
       {connect: 'fail'},

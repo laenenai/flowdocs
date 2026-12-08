@@ -48,25 +48,6 @@ export function isOpaqueHostRef(value: unknown): value is string {
   return bytes.byteLength >= 16 && bytes.toString('base64url') === value;
 }
 
-/** Fixed-origin navigation only; host response URLs/redirects never become fetch targets. */
-export function fixedHostRoute(
-  routeId: string,
-  allowedOrigins: readonly {origin: string; routeIds: readonly string[]}[],
-  development = false,
-): string | null {
-  if (!/^[a-z][a-z0-9-]{0,63}$/.test(routeId)) return null;
-  for (const allowed of allowedOrigins) {
-    let origin: URL;
-    try { origin = new URL(allowed.origin); } catch { return null; }
-    if (!allowed.routeIds.includes(routeId) || origin.username !== '' || origin.password !== '' ||
-      origin.pathname !== '/' || origin.search !== '' || origin.hash !== '') return null;
-    const loopback = development && origin.protocol === 'http:' && ['127.0.0.1','localhost','[::1]'].includes(origin.hostname);
-    if (origin.protocol !== 'https:' && !loopback) return null;
-    if (development || !loopback) return `${origin.origin}/sections/${routeId}`;
-  }
-  return null;
-}
-
 export type SerializedHostAnchorNode = Spread<
   {
     anchorType: string;

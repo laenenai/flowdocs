@@ -22,6 +22,8 @@ import {FlowdocError} from './errors.js';
 import type {FlowdocLimits} from './limits.js';
 import {parseFlowdoc} from './parse.js';
 import {planImport} from './plan.js';
+import {assertBackupReturnAllowed} from '../tree/activity-store.js';
+import {operationalError} from '../observability.js';
 import {
   FLOWDOC_FORMAT_VERSION,
   FLOWDOC_STAGING_KEY_PREFIX,
@@ -115,10 +117,7 @@ function isUniqueViolation(error: unknown): boolean {
   return (error as {code?: string}).code === '23505';
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
+// Operational failures are projected through the central fixed-code sink.
 /** The machine-readable audit/staging error code, or null for others. */
 function errorCodeOf(error: unknown): string | null {
   return error instanceof HttpError ? (error.code ?? null) : null;
@@ -224,6 +223,22 @@ export async function importFlowdoc(
       generateId: options.generateId,
     });
     audit.documentId = plan.documentId;
+
+    // Backup return admission precedes every staging/content write. Fresh IDs
+    // must never make an erased source key, registered archive, or source
+    // media object live again. Admission also verifies the entire ledger.
+    try {
+      await assertBackupReturnAllowed({resourceKind: 'tree-content',resourceLocator: parsed.manifest.source.documentId});
+      await assertBackupReturnAllowed({resourceKind: 'export',resourceLocator: `export-${archiveSha256}`});
+      for (const asset of parsed.manifest.assets) {
+        await assertBackupReturnAllowed({resourceKind: 'asset',resourceLocator: `${parsed.manifest.source.documentId}/${asset.id}`});
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message === 'BackupReturnTombstonedResource') {
+        throw new FlowdocError(409,'BackupReturnTombstonedResource','A tombstoned backup resource cannot be restored');
+      }
+      throw error;
+    }
 
     // 5. Staging row (idempotent). A replay of a completed import returns
     //    here, so this must run before the destination preflight below:
@@ -681,10 +696,7 @@ async function cleanupImportArtifacts(
     } catch (error) {
       if (!(error instanceof AssetNotFoundError)) {
         fullyCleaned = false;
-        console.warn(
-          'Could not remove an asset while rolling back a failed FlowDoc import:',
-          messageOf(error),
-        );
+        operationalError('FlowdocImportFailed');
       }
       // An already-missing asset is clean.
     }
@@ -692,10 +704,7 @@ async function cleanupImportArtifacts(
       await hardDeleteAsset(assetId);
     } catch (error) {
       fullyCleaned = false;
-      console.warn(
-        'Could not hard-delete an asset while rolling back a failed FlowDoc import:',
-        messageOf(error),
-      );
+      operationalError('FlowdocImportFailed');
     }
   }
   if (!fullyCleaned) {
@@ -704,10 +713,7 @@ async function cleanupImportArtifacts(
   try {
     await deleteDocumentRecord(documentId);
   } catch (error) {
-    console.warn(
-      'Could not delete the staged document while rolling back a failed FlowDoc import:',
-      messageOf(error),
-    );
+    operationalError('FlowdocImportFailed');
     return false;
   }
   return true;
@@ -727,10 +733,7 @@ async function cleanupDiscoveredArtifacts(documentId: string): Promise<boolean> 
   try {
     assets = await listAssets(documentId);
   } catch (error) {
-    console.warn(
-      'Could not list the assets of a FlowDoc import document:',
-      messageOf(error),
-    );
+    operationalError('FlowdocImportFailed');
     return false;
   }
   return cleanupImportArtifacts(
@@ -806,10 +809,7 @@ async function failImport(
     try {
       generation = await markImportFailed(state.ownImportId, errorCodeOf(error));
     } catch (cleanupError) {
-      console.warn(
-        'Could not finalize the failed FlowDoc import row:',
-        messageOf(cleanupError),
-      );
+      operationalError('FlowdocImportFailed');
     }
     if (generation !== null && fullyCleaned && state.documentId !== null) {
       try {
@@ -823,15 +823,10 @@ async function failImport(
             generation,
           ))
         ) {
-          console.warn(
-            'The FlowDoc import row changed while it was being cleaned; keeping the newer state',
-          );
+          operationalError('FlowdocImportFailed');
         }
       } catch (cleanupError) {
-        console.warn(
-          'Could not clear the document reference of a failed FlowDoc import:',
-          messageOf(cleanupError),
-        );
+        operationalError('FlowdocImportFailed');
       }
     }
   }
@@ -841,10 +836,7 @@ async function failImport(
     await recordFlowdocTransfer(state.audit);
   } catch (auditError) {
     // Never mask the original failure with the audit failure.
-    console.warn(
-      'Could not record the FlowDoc import audit row:',
-      messageOf(auditError),
-    );
+    operationalError('FlowdocImportFailed');
   }
 }
 
@@ -948,10 +940,7 @@ export async function sweepStaleImports(
           warnings: row.warnings ?? [],
         });
       } catch (error) {
-        console.warn(
-          'Could not audit a swept FlowDoc import:',
-          messageOf(error),
-        );
+        operationalError('FlowdocSweepFailed');
       }
 
       if (row.document_id !== null) {
@@ -964,26 +953,18 @@ export async function sweepStaleImports(
             row.document_id,
             row.updated_at_text,
           ).catch((error) => {
-            console.warn(
-              'Could not clear the document reference of a swept FlowDoc import:',
-              messageOf(error),
-            );
+            operationalError('FlowdocSweepFailed');
             return false;
           });
           if (!cleared) {
-            console.warn(
-              'The FlowDoc import row changed while it was being swept; keeping the newer state',
-            );
+            operationalError('FlowdocSweepFailed');
           }
         }
         // A failed cleanup leaves document_id on the failed row; the retry
         // phase below (this run or a later one) picks it up.
       }
     } catch (error) {
-      console.warn(
-        'Could not sweep a stale FlowDoc import:',
-        messageOf(error),
-      );
+      operationalError('FlowdocSweepFailed');
     }
   }
 
@@ -1014,16 +995,11 @@ export async function sweepStaleImports(
           row.updated_at_text,
         );
         if (!cleared) {
-          console.warn(
-            'The FlowDoc import row changed while its cleanup was retried; keeping the newer state',
-          );
+          operationalError('FlowdocSweepFailed');
         }
       }
     } catch (error) {
-      console.warn(
-        'Could not finish cleaning a failed FlowDoc import:',
-        messageOf(error),
-      );
+      operationalError('FlowdocSweepFailed');
     }
   }
 
@@ -1041,7 +1017,7 @@ export function startFlowdocImportJanitor(
 ): () => void {
   const runSweep = (): void => {
     void sweepStaleImports().catch((error) => {
-      console.warn('FlowDoc import sweep failed:', messageOf(error));
+      operationalError('FlowdocSweepFailed');
     });
   };
   runSweep();

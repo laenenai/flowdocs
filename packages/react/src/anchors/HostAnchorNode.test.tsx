@@ -3,7 +3,7 @@ import {LexicalComposer} from '@lexical/react/LexicalComposer';
 import {ContentEditable} from '@lexical/react/LexicalContentEditable';
 import {LexicalErrorBoundary} from '@lexical/react/LexicalErrorBoundary';
 import {RichTextPlugin} from '@lexical/react/LexicalRichTextPlugin';
-import {cleanup, render, screen} from '@testing-library/react';
+import {cleanup, render, screen, waitFor} from '@testing-library/react';
 import {
   $createParagraphNode,
   $createTextNode,
@@ -13,7 +13,8 @@ import {
   type ParagraphNode,
 } from 'lexical';
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {JSX} from 'react';
+import {useEffect, type JSX} from 'react';
+import type {HostAnchorRenderProps} from './types';
 import {HostAnchorProvider} from './HostAnchorContext';
 import {
   $createHostAnchorNode,
@@ -22,7 +23,7 @@ import {
   HostAnchorNode,
   type SerializedHostAnchorNode,
 } from './HostAnchorNode';
-import {validateHostAnchorPayload, type HostAnchorConfig, type HostAnchorPayload} from './types';
+import {fixedHostRoute,validateHostAnchorPayload, type HostAnchorConfig, type HostAnchorPayload} from './types';
 
 const INLINE: SerializedHostAnchorNode = {
   type: 'host-anchor',
@@ -342,6 +343,64 @@ describe('HostAnchorNode', () => {
     const label = await screen.findByText('Linked section');
     expect(label.className).toContain('lce-host-anchor-label');
     expect(screen.queryByText('Acme Corp')).toBeNull();
+  });
+
+  it('purges and remounts a resolved renderer when only the authorization token changes', async () => {
+    const mounted = vi.fn();
+    const unmounted = vi.fn();
+    const resolve = vi.fn(async () => ({routeId: 'section'}));
+    function ResolvedRenderer(props: HostAnchorRenderProps): JSX.Element {
+      useEffect(() => { mounted(); return unmounted; }, []);
+      return <span>resolved:{props.resolution?.routeId}</span>;
+    }
+    const anchors: HostAnchorConfig = {create: vi.fn(async () => null),render: ResolvedRenderer,resolve};
+    function TokenEditor({token}: {token: string}): JSX.Element {
+      return (
+        <LexicalComposer initialConfig={{
+          namespace: 'lce-host-anchor-token-purge-test',nodes: [HostAnchorNode],
+          onError: (error: Error) => { throw error; },theme: {},
+          editorState: () => {
+            const paragraph = $createParagraphNode();
+            paragraph.append($createHostAnchorNode({anchorType: 'customer',ref: INLINE.ref,label: 'Acme',display: 'inline'}));
+            $getRoot().append(paragraph);
+          },
+        }}>
+          <HostAnchorProvider config={anchors} authorizationToken={token}>
+            <RichTextPlugin contentEditable={<ContentEditable aria-label="Anchor editor" />} placeholder={null} ErrorBoundary={LexicalErrorBoundary} />
+          </HostAnchorProvider>
+        </LexicalComposer>
+      );
+    }
+    const view = render(<TokenEditor token="first" />);
+    await screen.findByText('resolved:section');
+    expect(mounted).toHaveBeenCalledTimes(1);
+    view.rerender(<TokenEditor token="second" />);
+    await waitFor(() => {
+      expect(unmounted).toHaveBeenCalledTimes(1);
+      expect(mounted).toHaveBeenCalledTimes(2);
+      expect(resolve).toHaveBeenCalledTimes(2);
+    });
+    expect(document.querySelector('.lce-host-anchor-content')?.textContent).toBe('resolved:section');
+  });
+
+  it('replaces target-provided URLs with a fixed HTTPS allowlist route and permits loopback only in development',async () => {
+    const fetchSpy = vi.spyOn(globalThis,'fetch');
+    function FixedRenderer(props: HostAnchorRenderProps): JSX.Element {
+      return <a href={props.resolution?.url ?? undefined}>fixed:{props.resolution?.url}</a>;
+    }
+    const origins = [{origin: 'https://anchors.example.test',routeIds: ['section']}];
+    const anchors: HostAnchorConfig = {
+      create: vi.fn(async () => null),render: FixedRenderer,allowedOrigins: origins,allowedRouteIds: ['section'],
+      resolve: vi.fn(async () => ({routeId: 'section',url: 'https://attacker.invalid/target'})),
+    };
+    render(<UntrustedAnchorEditor anchors={anchors} payload={{anchorType: 'customer',ref: INLINE.ref,label: 'Acme',display: 'inline'}} />);
+    const link = await screen.findByRole('link');
+    expect(link.getAttribute('href')).toBe('https://anchors.example.test/sections/section');
+    expect(link.textContent).not.toContain('attacker.invalid');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fixedHostRoute('section',[{origin: 'http://127.0.0.1:3000',routeIds: ['section']}],true)).toBe('http://127.0.0.1:3000/sections/section');
+    expect(fixedHostRoute('section',[{origin: 'http://127.0.0.1:3000',routeIds: ['section']}],false)).toBeNull();
+    expect(fixedHostRoute('section',[{origin: 'http://example.test',routeIds: ['section']}],true)).toBeNull();
   });
 
   it('renders the generic unavailable fallback when the host renderer throws', async () => {

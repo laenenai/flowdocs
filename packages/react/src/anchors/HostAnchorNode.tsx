@@ -26,6 +26,7 @@ import {
 } from 'react';
 import {useHostAnchorContext} from './HostAnchorContext';
 import {
+  fixedHostRoute,
   validateHostAnchorPayload,
   type HostAnchorConfig,
   type HostAnchorPayload,
@@ -216,6 +217,8 @@ function HostAnchorDecorator({
   const [resolved,setResolved] = useState<{key: string; value: HostAnchorResolution | null}>({key: '',value: null});
   const resolve = config?.resolve;
   const allowedRouteIds = config?.allowedRouteIds;
+  const allowedOrigins = config?.allowedOrigins;
+  const development = config?.development;
   const ref = anchor?.ref;
   const epoch = `${authorizationEpoch}\u0000${ref ?? ''}`;
 
@@ -228,7 +231,11 @@ function HostAnchorDecorator({
     void resolve({ref,generation: authorizationGeneration,signal: controller.signal}).then((resolution) => {
       const allowed = resolution !== null && /^[a-z][a-z0-9-]{0,63}$/.test(resolution.routeId) &&
         (allowedRouteIds ?? ['section']).includes(resolution.routeId);
-      if (!controller.signal.aborted) setResolved({key: epoch,value: allowed ? resolution : null});
+      const url = allowed && resolution !== null
+        ? fixedHostRoute(resolution.routeId,allowedOrigins ?? [],development === true)
+        : null;
+      const admitted = allowed && (allowedOrigins === undefined || allowedOrigins.length === 0 || url !== null);
+      if (!controller.signal.aborted) setResolved({key: epoch,value: admitted && resolution !== null ? {...resolution,url} : null});
     }).catch(() => {
       if (!controller.signal.aborted) setResolved({key: epoch,value: null});
     });
@@ -237,7 +244,7 @@ function HostAnchorDecorator({
       // Drop route/target references and result closures at every epoch change.
       setResolved({key: '',value: null});
     };
-  }, [allowedRouteIds,authorizationGeneration,epoch,ref,resolve]);
+  }, [allowedOrigins,allowedRouteIds,authorizationGeneration,development,epoch,ref,resolve]);
   const resolution = resolved.key === epoch ? resolved.value : null;
   const awaitingResolution = anchor !== null && resolve !== undefined && resolved.key !== epoch;
 
@@ -288,7 +295,7 @@ function HostAnchorDecorator({
       {canRender && Renderer !== null && anchor !== null ? (
         <HostAnchorErrorBoundary
           fallback={fallback}
-          key={`${nodeKey}:${authorizationGeneration}:${anchor.anchorType}:${anchor.ref}:${anchor.display}`}
+          key={`${nodeKey}:${authorizationEpoch}:${anchor.anchorType}:${anchor.ref}:${anchor.display}`}
         >
           <Renderer
             anchor={anchor}

@@ -18,6 +18,7 @@ import {
   clearDocumentKeyCache,
 } from './crypto.js';
 import {getDocumentLocation, pool} from './db.js';
+import {hasRestrictedRuntimeDatabaseRole} from './db-pool.js';
 import {startDocumentEventBridge} from './document-events.js';
 import {storeDocumentRevision} from './document-persistence.js';
 import {env} from './env.js';
@@ -50,6 +51,7 @@ import {
 } from './metrics.js';
 import {getMigrationStatus} from './migrations.js';
 import {prepareDatabase} from './migrations-startup.js';
+import {operationalError} from './observability.js';
 import {
   POSTGRES_FENCE_CLOSE_CODE,
   POSTGRES_FENCE_CLOSE_REASON,
@@ -206,19 +208,10 @@ export async function main(): Promise<void> {
             ),
         });
         if (result.evicted.length > 0 || result.kept.length > 0) {
-          console.error(
-            `fence recovery: reconciled rooms that survived the fence by reload — ` +
-              `evicted ${JSON.stringify(result.evicted)}` +
-              (result.kept.length > 0
-                ? `; kept because the flush failed (retried on the next recovery): ${JSON.stringify(result.kept)}`
-                : ''),
-          );
+          operationalError('RoomReconciliationFailed','hocuspocus:update');
         }
-      } catch (error) {
-        console.error(
-          'fence recovery: room reconciliation pass failed',
-          error,
-        );
+      } catch {
+        operationalError('RoomReconciliationFailed','hocuspocus:update');
       } finally {
         roomReconciliationPasses -= 1;
       }
@@ -314,12 +307,10 @@ export async function main(): Promise<void> {
       // clients genuinely reconnect instead of lingering) and re-fires on
       // every silent tick, so a connection that slipped in during the
       // window is fenced on the next tick.
-      const closed = fenceCollaboration(REDIS_HEARTBEAT_ERROR);
+      fenceCollaboration(REDIS_HEARTBEAT_ERROR);
       if (redisReportedHealthy) {
         redisReportedHealthy = false;
-        console.error(
-          `Redis heartbeat: ${REDIS_HEARTBEAT_MISSES} missed — redis unhealthy, readiness off, closed ${closed} collaboration socket(s) with 1013`,
-        );
+        operationalError('RedisHealthFailed');
       }
     },
     onRecovered: () => {
@@ -350,11 +341,8 @@ export async function main(): Promise<void> {
     probeTimeoutMs: POSTGRES_PROBE_TIMEOUT_MS,
     onUnhealthy: () => {
       markPostgresDependency(false, POSTGRES_FENCE_CLOSE_REASON);
-      const closed = fenceCollaboration(POSTGRES_FENCE_CLOSE_REASON);
-      console.error(
-        `postgres health: fencing collaboration — closed ${closed} ` +
-          `collaboration socket(s) with ${POSTGRES_FENCE_CLOSE_CODE} (${POSTGRES_FENCE_CLOSE_REASON})`,
-      );
+      fenceCollaboration(POSTGRES_FENCE_CLOSE_REASON);
+      operationalError('PostgresHealthFailed');
     },
     onRecovered: () => {
       markPostgresDependency(true);
@@ -428,12 +416,10 @@ export async function main(): Promise<void> {
       collab.hocuspocus.closeConnections(event.documentId);
     },
     onReconnect: () => {
-      const closed = fenceCollaboration(
+      fenceCollaboration(
         'lifecycle listener reconnected — possible missed notifications',
       );
-      console.error(
-        `document events: listener reconnected — evicted every loaded room (${closed} socket(s) closed with 1013)`,
-      );
+      operationalError('DocumentListenerFailed');
       // The sweep runs immediately after the eviction wave so any room
       // that somehow survived is generation-checked at once.
       void reconciliation.sweepNow().catch(() => undefined);
@@ -455,7 +441,7 @@ export async function main(): Promise<void> {
       console.log(`tree events: wake-up channel ${up ? 'up' : 'down'}; ${up ? 'reconciling' : 'rooms fenced'}`);
       if (!up) collab.treeRooms.setBusHealthy(false);
       else void collab.treeRooms.reconcileNow().catch((error: unknown) => {
-        console.error('tree events: reconnect reconciliation failed', error);
+        operationalError('TreeReconciliationFailed','/api/events');
       });
     },
   });
@@ -498,6 +484,7 @@ export async function main(): Promise<void> {
     // reads its state so an outage answers immediately instead of hanging
     // on dead pooled connections.
     postgres: async () => postgresMonitor.isHealthy(),
+    databaseRoles: hasRestrictedRuntimeDatabaseRole,
     migrations: async () => {
       const status = await getMigrationStatus({
         connectionString: env.DATABASE_URL,
@@ -632,8 +619,8 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  main().catch((error) => {
-    console.error(error);
+  main().catch(() => {
+    operationalError('InternalError');
     process.exit(1);
   });
 }

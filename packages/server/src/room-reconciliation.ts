@@ -38,6 +38,7 @@
 
 import {clearDocumentKeyCache, getCachedDocumentKeyVersion} from './crypto.js';
 import {pool} from './db-pool.js';
+import {operationalError} from './observability.js';
 
 export type RoomGeneration = {
   exists: boolean;
@@ -74,10 +75,7 @@ export async function reconcileLoadedRooms(
     try {
       generation = await input.lookup(documentId);
     } catch (error) {
-      console.warn(
-        `room reconciliation: could not read the generation of ${documentId}:`,
-        error,
-      );
+      operationalError('RoomReconciliationFailed','hocuspocus:update');
       continue;
     }
     if (generation === null) {
@@ -158,23 +156,18 @@ export function startRoomReconciliation(input: {
         // costs nothing and keeps the cache truthful immediately.
         clearDocumentKeyCache(documentId);
         input.closeRoom(documentId);
-        console.error(
-          `room reconciliation: evicted ${documentId} (${reason} — the lifecycle notification was missed)`,
-        );
+        operationalError(reason === 'deleted' ? 'DocumentEventFailed' : 'RoomReconciliationFailed','hocuspocus:update');
       },
     });
     if (result.evicted.length > 0) {
-      console.error(
-        `room reconciliation: evicted ${result.evicted.length} room(s) ` +
-          `whose lifecycle notification was missed: ${JSON.stringify(result.evicted)}`,
-      );
+      operationalError('RoomReconciliationFailed','hocuspocus:update');
     }
     return result;
   }
 
   const timer = setInterval(() => {
     void sweep().catch((error: unknown) => {
-      console.warn('room reconciliation: sweep failed:', error);
+      operationalError('RoomReconciliationFailed','hocuspocus:update');
     });
   }, input.intervalMs);
   timer.unref();

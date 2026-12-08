@@ -17,6 +17,7 @@
  * `process.exit`.
  */
 
+import {operationalError} from './observability.js';
 import {beginDrain, type InstanceState} from './instance.js';
 import {
   fenceCollaborationConnections,
@@ -62,9 +63,7 @@ async function run(deps: ShutdownDeps, signal: string): Promise<void> {
   // the empty loop would exit 0, silently masking the stall. Every
   // completion path below clears it.
   const watchdog = setTimeout(() => {
-    console.error(
-      `${signal}: shutdown did not complete within ${deps.timeoutMs}ms — exiting`,
-    );
+    operationalError('ShutdownFailed');
     deps.exit(1);
   }, deps.timeoutMs);
 
@@ -95,7 +94,7 @@ async function run(deps: ShutdownDeps, signal: string): Promise<void> {
 
     deps.exit(0);
   } catch (error) {
-    console.error(`${signal}: shutdown step failed — exiting`, error);
+    operationalError('ShutdownFailed');
     deps.exit(1);
   } finally {
     clearTimeout(watchdog);

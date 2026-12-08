@@ -27,6 +27,7 @@
  * open would leak a reconnecting pair per failed recycle.
  */
 
+import {operationalError} from './observability.js';
 /**
  * The structural slice of an ioredis client the transport touches.
  * Structural (not the class) so unit tests can drive the manager with
@@ -137,10 +138,7 @@ export function createHeartbeatTransport(input: {
             try {
               client.disconnect();
             } catch (closeError) {
-              console.error(
-                `redis heartbeat transport: closing the fresh ${role} after a rejected recycle failed`,
-                closeError,
-              );
+              operationalError('RedisHealthFailed');
             }
           }
           throw error;
@@ -159,10 +157,7 @@ export function createHeartbeatTransport(input: {
           try {
             client.disconnect();
           } catch (error) {
-            console.error(
-              `redis heartbeat transport: closing the old ${role} failed during recycle`,
-              error,
-            );
+            operationalError('RedisHealthFailed');
           }
         }
       } finally {
@@ -175,10 +170,7 @@ export function createHeartbeatTransport(input: {
         try {
           client.disconnect();
         } catch (error) {
-          console.error(
-            'redis heartbeat transport: close failed',
-            error,
-          );
+          operationalError('RedisHealthFailed');
         }
       }
     },

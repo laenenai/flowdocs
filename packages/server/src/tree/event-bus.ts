@@ -15,6 +15,7 @@
 import pg from 'pg';
 
 import {pool} from '../db-pool.js';
+import {operationalError} from '../observability.js';
 
 export type TreeNotification = {
   documentId: string;
@@ -160,11 +161,8 @@ export class PostgresTreeEventBus implements TreeEventBus {
     });
     try {
       await client.connect();
-    } catch (error) {
-      console.warn(
-        `tree events: could not open the LISTEN connection (attempt ${attempt}), retrying:`,
-        error,
-      );
+    } catch {
+      operationalError('TreeEventListenerFailed','/api/events');
       this.options.onStateChange?.(false);
       this.scheduleReconnect(attempt);
       return;
@@ -181,14 +179,14 @@ export class PostgresTreeEventBus implements TreeEventBus {
       }
       const notification = parseTreeNotification(message.payload ?? '');
       if (notification === null) {
-        console.warn('tree events: ignoring a malformed notification payload');
+        operationalError('TreeEventListenerFailed','/api/events');
         return;
       }
       for (const handler of [...this.handlers]) {
         try {
           handler(notification);
         } catch (error) {
-          console.error('tree events: notification handler failed', error);
+          operationalError('TreeEventListenerFailed','/api/events');
         }
       }
     });
@@ -198,7 +196,7 @@ export class PostgresTreeEventBus implements TreeEventBus {
     } catch (error) {
       this.client = null;
       this.options.onStateChange?.(false);
-      console.warn('tree events: LISTEN failed, retrying:', error);
+      operationalError('TreeEventListenerFailed','/api/events');
       void client.end().catch(() => undefined);
       this.scheduleReconnect(attempt);
       return;
@@ -214,7 +212,7 @@ export class PostgresTreeEventBus implements TreeEventBus {
       try {
         this.options.onReconnect?.();
       } catch (error) {
-        console.error('tree events: onReconnect hook failed', error);
+        operationalError('TreeEventListenerFailed','/api/events');
       }
     }
 

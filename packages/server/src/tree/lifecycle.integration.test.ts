@@ -3,7 +3,7 @@ import {TEST_DATABASE_URL} from '../flowdoc/postgres-integration-env.js';
 import {randomUUID} from 'node:crypto';
 import {afterAll, afterEach, beforeEach, describe, expect, it} from 'vitest';
 
-import {pool} from '../db-pool.js';
+import {pool,retentionPool} from '../db-pool.js';
 import {createLegalHold, releaseLegalHold} from './privacy.js';
 import {runTreeRetention} from './lifecycle.js';
 import {deleteTreeFixtures} from './test-fixtures.js';
@@ -14,6 +14,17 @@ const days = 86_400_000;
 async function document(id: string): Promise<void> {
   await pool.query("INSERT INTO documents(id,bucket,key,title) VALUES($1,'default',$2,'Retention')", [id, `task11/${id}`]);
   ids.add(id);
+}
+
+async function waitForDatabaseLock(statement: string): Promise<void> {
+  const deadline = Date.now()+5000;
+  while (Date.now() < deadline) {
+    const waiting = await pool.query(`SELECT 1 FROM pg_stat_activity
+      WHERE wait_event_type='Lock' AND query=$1 LIMIT 1`,[statement]);
+    if ((waiting.rowCount ?? 0) > 0) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  throw new Error(`Database lock handshake not observed: ${statement}`);
 }
 
 async function detached(contentId: string, detachedAt: Date): Promise<void> {
@@ -34,7 +45,7 @@ afterEach(() => {
 });
 afterAll(async () => {
   await deleteTreeFixtures([...ids]).catch(() => undefined);
-  await pool.end();
+  await Promise.all([pool.end(),retentionPool.end()]);
 });
 
 describe.skipIf(!TEST_DATABASE_URL)('reference-aware finite retention', () => {
@@ -44,7 +55,7 @@ describe.skipIf(!TEST_DATABASE_URL)('reference-aware finite retention', () => {
     const result = await runTreeRetention({now: new Date(), dryRun: false, batchSize: 1000});
     expect(result.candidates).toBeGreaterThanOrEqual(1);
     expect(result.batches).toBe(0);
-    expect(result.receipts).toHaveLength(1);
+    expect(result.receipts).toHaveLength(6);
     expect((await pool.query('SELECT 1 FROM documents WHERE id=$1', [id])).rowCount).toBe(1);
     const receipt = await pool.query('SELECT dry_run, destructive, ledger_head_hash FROM tree_retention_receipts WHERE receipt_hash=$1', [result.receipts[0]]);
     expect(receipt.rows[0]).toMatchObject({dry_run: true, destructive: false});
@@ -69,13 +80,13 @@ describe.skipIf(!TEST_DATABASE_URL)('reference-aware finite retention', () => {
     expect((await pool.query('SELECT 1 FROM tree_tombstones WHERE document_id=$1', [id])).rowCount).toBe(1);
   });
 
-  it('serializes a concurrent legal hold with destruction instead of deleting across its commit', async () => {
+  it('serializes a concurrent legal hold and destruction with exactly one safe winner', async () => {
     const id = randomUUID();
     const now = new Date();
     await detached(id,new Date(now.getTime()-100*days));
     const marker = await pool.query('SELECT tree_document_id FROM document_tree_content WHERE content_document_id=$1',[id]);
     const first = await pool.connect();
-    let holdPromise: Promise<unknown> | undefined;
+    let holdPromise: Promise<string> | undefined;
     let holdSettled = false;
     try {
       await first.query('BEGIN');
@@ -83,21 +94,108 @@ describe.skipIf(!TEST_DATABASE_URL)('reference-aware finite retention', () => {
       // Queue the hold first, then retention, behind the same document rows.
       holdPromise = createLegalHold({scopeKind: 'document',scopeId: id,reasonCode: 'litigation',authority: 'privacy-service',
         creator: {id: 'service-account',name: 'Service'},reviewAfter: new Date(now.getTime()+10*days)})
-        .then(async ({holdId}) => { holdSettled = true; await pool.query('DELETE FROM tree_legal_holds WHERE id=$1',[holdId]); });
-      await new Promise((resolve) => setTimeout(resolve,20));
+        .then(({holdId}) => { holdSettled = true; return holdId; });
+      await waitForDatabaseLock('SELECT id FROM documents WHERE id=$1 FOR SHARE');
       expect(holdSettled,'hold creation must wait for the destructive document lock').toBe(false);
       process.env.TREE_RETENTION_PURGE_ENABLED = 'true';
       process.env.TREE_RETENTION_SIGNOFF = 'tree-v1:90:365:30:90:35:7';
-      const retentionPromise = runTreeRetention({now,dryRun:false}).catch(() => undefined);
-      await new Promise((resolve) => setTimeout(resolve,20));
+      const retentionPromise = runTreeRetention({now,dryRun:false});
+      await waitForDatabaseLock('SELECT id FROM documents WHERE id=ANY($1) ORDER BY id FOR UPDATE');
       await first.query('COMMIT');
-      await Promise.all([holdPromise,retentionPromise]);
-      expect((await pool.query('SELECT 1 FROM documents WHERE id=$1',[id])).rowCount).toBe(1);
+      const [holdResult] = await Promise.allSettled([holdPromise,retentionPromise]);
+      const remaining = await pool.query('SELECT 1 FROM documents WHERE id=$1',[id]);
+      if ((remaining.rowCount ?? 0) === 1) {
+        expect(holdResult.status).toBe('fulfilled');
+        const holdId = holdResult.status === 'fulfilled' ? holdResult.value : '';
+        expect((await pool.query('SELECT 1 FROM tree_legal_holds WHERE id=$1',[holdId])).rowCount).toBe(1);
+        await pool.query('DELETE FROM tree_legal_holds WHERE id=$1',[holdId]);
+      } else {
+        expect(holdResult.status).toBe('rejected');
+        expect((await pool.query('SELECT 1 FROM tree_legal_holds h JOIN documents d ON d.id=h.scope_id WHERE h.scope_id=$1',[id])).rowCount).toBe(0);
+      }
     } finally {
       await holdPromise?.catch(() => undefined);
       await first.query('ROLLBACK').catch(() => undefined);
       first.release();
     }
+  });
+
+  it('sets detached_at only when the final live node reference is removed and clears it on reattach', async () => {
+    const id = randomUUID();
+    const secondTree = randomUUID();
+    await detached(id,new Date(Date.now()-100*days));
+    await document(secondTree);
+    await pool.query('INSERT INTO document_trees(document_id) VALUES($1)',[secondTree]);
+    const tree = await pool.query('SELECT tree_document_id FROM document_tree_content WHERE content_document_id=$1',[id]);
+    const firstNode = randomUUID();
+    const secondNode = randomUUID();
+    await pool.query(`INSERT INTO document_nodes(id,document_id,position,label,content_document_id)
+      VALUES($1,$2,0,'one',$3),($4,$5,0,'two',$3)`,
+      [firstNode,tree.rows[0]!.tree_document_id,id,secondNode,secondTree]);
+    await pool.query('DELETE FROM document_nodes WHERE id=$1',[firstNode]);
+    expect((await pool.query('SELECT detached_at FROM document_tree_content WHERE content_document_id=$1',[id])).rows[0]?.detached_at).toBeNull();
+    await pool.query('DELETE FROM document_nodes WHERE id=$1',[secondNode]);
+    expect((await pool.query('SELECT detached_at FROM document_tree_content WHERE content_document_id=$1',[id])).rows[0]?.detached_at).not.toBeNull();
+    await pool.query(`INSERT INTO document_nodes(id,document_id,position,label,content_document_id)
+      VALUES($1,$2,0,'reattached',$3)`,[randomUUID(),secondTree,id]);
+    expect((await pool.query('SELECT detached_at FROM document_tree_content WHERE content_document_id=$1',[id])).rows[0]?.detached_at).toBeNull();
+  });
+
+  it('runs every retention class without content candidates and caps each artifact class at 100', async () => {
+    const prefix = `task11-${randomUUID()}`;
+    const classes = ['content','activity','logs','metrics','backups','support'];
+    for (const retentionClass of classes) {
+      const count = retentionClass === 'logs' ? 105 : 1;
+      for (let index = 0; index < count; index += 1) {
+        await pool.query(`INSERT INTO tree_artifact_copies(id,copy_kind,target_document_id,retention_class,created_at)
+          VALUES($1,$2,NULL,$3,now()-interval '4000 days')`,
+          [`${prefix}-${retentionClass}-${index}`,retentionClass === 'metrics' ? 'metric' : retentionClass === 'backups' ? 'backup' : retentionClass === 'support' ? 'support' : retentionClass === 'logs' ? 'log' : retentionClass === 'activity' ? 'comment' : 'descriptor',retentionClass]);
+      }
+    }
+    const existing = await pool.query<{content_document_id: string}>(`SELECT content_document_id FROM document_tree_content
+      WHERE detached_at <= now()-interval '90 days' AND content_document_id<>''`);
+    const fenceHolds: string[] = [];
+    for (const row of existing.rows) {
+      const holdId = randomUUID();
+      fenceHolds.push(holdId);
+      await pool.query(`INSERT INTO tree_legal_holds(id,scope_kind,scope_id,reason_code,authority,creator_id,review_after)
+        VALUES($1,'document',$2,'litigation','test','test',now()+interval '1 day')`,[holdId,row.content_document_id]);
+    }
+    let result: Awaited<ReturnType<typeof runTreeRetention>>;
+    try {
+      process.env.TREE_RETENTION_PURGE_ENABLED = 'true';
+      process.env.TREE_RETENTION_SIGNOFF = 'tree-v1:90:365:30:90:35:7';
+      result = await runTreeRetention({now:new Date(),dryRun:false});
+    } finally {
+      await pool.query('DELETE FROM tree_legal_holds WHERE id=ANY($1)',[fenceHolds]);
+    }
+    expect(result.candidates).toBe(0);
+    expect(result.receipts).toHaveLength(6);
+    expect((await pool.query('SELECT count(*)::int AS count FROM tree_artifact_copies WHERE id LIKE $1 AND available',[`${prefix}-logs-%`])).rows[0]?.count).toBe(5);
+    for (const retentionClass of classes.filter((name) => name !== 'logs')) {
+      expect((await pool.query('SELECT count(*)::int AS count FROM tree_artifact_copies WHERE id LIKE $1 AND available',[`${prefix}-${retentionClass}-%`])).rows[0]?.count).toBe(0);
+    }
+    const receipts = await pool.query('SELECT retention_class,candidate_count,batch_count FROM tree_retention_receipts WHERE receipt_hash=ANY($1)',[result.receipts]);
+    expect(receipts.rows).toHaveLength(6);
+    expect(receipts.rows.every((row) => row.candidate_count <= 100 && row.batch_count <= 1)).toBe(true);
+    await pool.query('DELETE FROM tree_artifact_copies WHERE id LIKE $1',[`${prefix}-%`]);
+  });
+
+  it('expires ordinary activity only after its tree is closed', async () => {
+    const id = randomUUID();
+    await detached(id,new Date(Date.now()-400*days));
+    const tree = await pool.query('SELECT tree_document_id FROM document_tree_content WHERE content_document_id=$1',[id]);
+    const treeId = tree.rows[0]!.tree_document_id;
+    const eventId = randomUUID();
+    await pool.query(`INSERT INTO document_tree_events(id,document_id,tree_version,type,payload,created_at)
+      VALUES($1,$2,2,'tree.node.deleted','{}',now()-interval '400 days')`,[eventId,treeId]);
+    process.env.TREE_RETENTION_PURGE_ENABLED = 'true';
+    process.env.TREE_RETENTION_SIGNOFF = 'tree-v1:90:365:30:90:35:7';
+    await runTreeRetention({now:new Date(),dryRun:false});
+    expect((await pool.query('SELECT 1 FROM document_tree_events WHERE id=$1',[eventId])).rowCount).toBe(1);
+    await pool.query("UPDATE document_trees SET closed_at=now()-interval '400 days' WHERE document_id=$1",[treeId]);
+    await runTreeRetention({now:new Date(),dryRun:false});
+    expect((await pool.query('SELECT 1 FROM document_tree_events WHERE id=$1',[eventId])).rowCount).toBe(0);
   });
 
   it('never deletes a late live reference and clamps a batch to 100', async () => {

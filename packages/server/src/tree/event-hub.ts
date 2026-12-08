@@ -1,4 +1,5 @@
 import type {AccessClaims} from '../auth-types.js';
+import {operationalError} from '../observability.js';
 import type {TreeEventBus, TreeNotification} from './event-bus.js';
 import {projectTreeEvent, treeChanged} from './events.js';
 import {
@@ -276,7 +277,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       const fresh = subscriber.recipientFresh.has(documentId);
       subscriber.recipientFresh.delete(documentId);
       void deliverRecipientSnapshot(subscriber, documentId, fresh).catch((error) => {
-        console.error('tree events: recipient projection failed; retrying', error);
+        operationalError('TreeProjectionFailed','/api/events');
         scheduleRecipient(subscriber, documentId, fresh);
       });
     }, coalesceMs);
@@ -373,7 +374,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       } while (subscriber.dirty && !subscriber.closed);
     } catch (error) {
       subscriber.dirty = false;
-      console.error('tree events: subscriber flush failed', error);
+      operationalError('TreeProjectionFailed','/api/events');
     } finally {
       subscriber.flushing = false;
     }
@@ -458,7 +459,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       await deps.bus.start();
       unsubscribeBus = deps.bus.subscribe((notification) => {
         void hub.handleNotification(notification).catch((error) => {
-          console.error('tree events: notification handler failed', error);
+          operationalError('TreeProjectionFailed','/api/events');
         });
       });
       interval = setInterval(() => { void catchUp(); }, catchUpIntervalMs);

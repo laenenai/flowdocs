@@ -34,7 +34,7 @@
 // environment variable.
 import {TEST_DATABASE_URL} from './postgres-integration-env.js';
 
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
@@ -65,7 +65,8 @@ import {
   type FlowdocTransferAuditInput,
 } from './audit-db.js';
 import {buildFlowdoc} from './build.js';
-import {makeBuildInput} from './build.test-helpers.js';
+import {BUILD_ASSET_ID,makeBuildDocument,makeBuildInput} from './build.test-helpers.js';
+import {privacyHmac} from '../tree/activity-store.js';
 import {
   importFlowdoc,
   sweepStaleImports,
@@ -963,6 +964,41 @@ describe.skipIf(!TEST_DATABASE_URL)(
           ).rows[0];
           expect(retryAudit).toMatchObject({status: 'success'});
         } finally {
+          await cleanup(fixture);
+        }
+      });
+
+      it.each(['tree-content','export','asset'] as const)('denies a real %s tombstone before staging or document/media writes',async (resourceKind) => {
+        const fixture = await makeFixture();
+        const sourceDocumentId = randomUUID();
+        const archiveSha256 = {value: ''};
+        let locator = '';
+        try {
+          const input = makeBuildInput({
+            profile: 'archive',assets: 1,document: makeBuildDocument({assetId: BUILD_ASSET_ID}),
+          });
+          input.source = {...input.source,documentId: sourceDocumentId};
+          const {bytes} = await buildFlowdoc(input);
+          archiveSha256.value = createHash('sha256').update(bytes).digest('hex');
+          locator = resourceKind === 'tree-content'
+            ? sourceDocumentId
+            : resourceKind === 'export'
+              ? `export-${archiveSha256.value}`
+              : `${sourceDocumentId}/${BUILD_ASSET_ID}`;
+          const locatorHash = privacyHmac(`locator\0${resourceKind}\0${locator}`);
+          await pool.query(`INSERT INTO tree_tombstones(resource_kind,locator_hash,document_id,reason_code,
+              requested_by,approved_by,requested_at,receipt_hash)
+            VALUES($1,$2,$3,'owner-request','test','test',now(),$4)`,
+            [resourceKind,locatorHash,sourceDocumentId,'f'.repeat(64)]);
+          const key = `imports/tombstoned-${resourceKind}-${randomUUID()}`;
+          await expect(importFlowdoc(bytes,{
+            bucket: fixture.bucket,key,mode: 'new',includeHistory: false,limits: LIMITS,requestId: uniqueId('fdpg-req'),
+          },fixture.actor)).rejects.toMatchObject({status: 409,code: 'BackupReturnTombstonedResource'});
+          expect((await pool.query('SELECT 1 FROM flowdoc_imports WHERE actor_id=$1',[fixture.actor.id])).rows).toEqual([]);
+          expect((await pool.query('SELECT 1 FROM documents WHERE bucket=$1',[fixture.bucket])).rows).toEqual([]);
+        } finally {
+          const locatorHash = locator === '' ? '' : privacyHmac(`locator\0${resourceKind}\0${locator}`);
+          if (locatorHash !== '') await pool.query('DELETE FROM tree_tombstones WHERE resource_kind=$1 AND locator_hash=$2',[resourceKind,locatorHash]);
           await cleanup(fixture);
         }
       });

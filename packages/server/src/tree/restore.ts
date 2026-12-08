@@ -4,6 +4,7 @@ import type {PoolClient} from 'pg';
 
 import type {Actor} from '../auth-types.js';
 import {pool} from '../db-pool.js';
+import {operationalError} from '../observability.js';
 import {getExactTemplate} from '../templates/db.js';
 import type {TreeTemplatePin} from '../templates/default-tree.js';
 import type {TreeContentBond} from '../templates/tree-compile.js';
@@ -409,7 +410,7 @@ export async function restoreTreeVersion(input: RestoreTreeInput): Promise<Resto
         documentId: input.documentId, eventSeq: written.eventSeq, treeVersion: written.treeVersion,
       });
     } catch (error) {
-      console.error('tree events: publish failed; catch-up will repair', error);
+      operationalError('TreeRestoreFailed','/api/documents/:id/tree');
     }
     return {treeVersion: written.treeVersion, restoredFrom: input.version, noop: false};
   } catch (error) {

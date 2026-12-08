@@ -40,7 +40,7 @@ describe('recordFlowdocTransfer', () => {
       warnings: ['history truncated at export; older versions absent'],
     });
 
-    expect(mocks.query).toHaveBeenCalledTimes(1);
+    expect(mocks.query).toHaveBeenCalledTimes(2);
     const [sql, params] = mocks.query.mock.calls[0]!;
     expect(sql).toContain('INSERT INTO flowdoc_transfers');
     for (const column of [
@@ -83,6 +83,11 @@ describe('recordFlowdocTransfer', () => {
     // Parameterized only: no value is ever interpolated into the SQL text.
     expect(sql).not.toContain('req-1');
     expect(sql).not.toContain('contracts');
+    const [registrationSql,registrationParams] = mocks.query.mock.calls[1]!;
+    expect(registrationSql).toContain('tree_register_artifact');
+    expect(registrationParams).toEqual([
+      'export-abc123','export','doc-1','backups','doc-1',false,expect.any(Date),
+    ]);
   });
 
   it('accepts null where the schema allows it and serializes warnings', async () => {

@@ -9,6 +9,7 @@ export type FlowdocErrorCode =
   | 'InvalidMultipart'
   | 'InvalidZip'
   | 'AccessDenied'
+  | 'BackupReturnTombstonedResource'
   | 'NoSuchKey'
   | 'NoSuchBucket'
   | 'KeyAlreadyExists'

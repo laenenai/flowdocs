@@ -38,7 +38,7 @@ import {FLOWDOC_FORMAT_VERSION, type FlowdocProfile} from './flowdoc/types.js';
 import type {HistoryRecorder} from './history.js';
 import {scopeContains, slugify, validateBucketName, validateKey} from './scope.js';
 import {AccessDeniedError, HttpError} from './types.js';
-import {operationalLog} from './observability.js';
+import {operationalError,operationalLog} from './observability.js';
 
 const QUOTA_WINDOW_MS = 60 * 60 * 1000;
 const IMPORT_QUOTA = 10;
@@ -332,7 +332,7 @@ function requestLifecycle(
         leaseId = null;
         void releaseFlowdocLease(direction, acquiredLeaseId).catch(
           (error: unknown) => {
-            console.warn('Could not release a FlowDoc concurrency lease:', error);
+            operationalError('FlowdocLeaseReleaseFailed');
           },
         );
       }

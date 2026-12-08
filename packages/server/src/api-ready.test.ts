@@ -73,6 +73,8 @@ const mocks = vi.hoisted(() => {
     insertBlocks: vi.fn(async () => ({blockIds: [], inserted: 0})),
     listBlocks: vi.fn(async () => []),
     listCommentThreads: vi.fn(async (): Promise<unknown[]> => []),
+    listCommentThreadPage: vi.fn(async () => ({items: [],nextCursor: null})),
+    listCommentReplyPage: vi.fn(async () => ({items: [],nextCursor: null})),
     listTranslations: vi.fn(async () => []),
     listVersions: vi.fn(async () => []),
     markdownFromYState: vi.fn(() => ''),
@@ -143,6 +145,8 @@ vi.mock('./comments-db.js', () => ({
   createCommentThread: mocks.createCommentThread,
   deleteCommentThread: mocks.deleteCommentThread,
   listCommentThreads: mocks.listCommentThreads,
+  listCommentThreadPage: mocks.listCommentThreadPage,
+  listCommentReplyPage: mocks.listCommentReplyPage,
   setCommentResolved: mocks.setCommentResolved,
 }));
 

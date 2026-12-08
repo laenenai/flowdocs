@@ -1,4 +1,5 @@
 import {pool} from '../db-pool.js';
+import {registerTreeArtifactCopy} from '../tree/activity-store.js';
 import type {FlowdocProfile} from './types.js';
 
 export type FlowdocTransferDirection = 'export' | 'import';
@@ -61,4 +62,10 @@ export async function recordFlowdocTransfer(
       JSON.stringify(input.warnings),
     ],
   );
+  if (input.direction === 'export' && input.status === 'success' && input.documentId !== null && input.archiveSha256 !== null) {
+    await registerTreeArtifactCopy({
+      id: `export-${input.archiveSha256}`,copyKind: 'export',targetDocumentId: input.documentId,
+      retentionClass: 'backups',ownerArtifactId: input.documentId,blocksContent: false,
+    });
+  }
 }

@@ -55,6 +55,8 @@ export function createReadiness(input: {
   postgres: () => Promise<boolean>;
   redis: () => Promise<boolean>;
   migrations: () => Promise<boolean>;
+  /** Production proves the API uses only runtime membership, never operator/retention escalation. */
+  databaseRoles?: () => Promise<boolean>;
   defaultTreeTemplate?: () => Promise<boolean>;
   /** Actual Express/Hocuspocus inventory; production wiring always supplies it. */
   treeAuthorizerCoverage?: () => Promise<boolean>;
@@ -72,6 +74,7 @@ export function createReadiness(input: {
   const postgres = probe('postgres', input.postgres);
   const migrations = probe('migrations', input.migrations);
   const redis = probe('redis', input.redis);
+  const databaseRoles = input.databaseRoles === undefined ? null : probe('databaseRoles',input.databaseRoles);
   const defaultTreeTemplate =
     input.defaultTreeTemplate === undefined
       ? null
@@ -108,6 +111,10 @@ export function createReadiness(input: {
 
   const apiChecks = [draining, postgres, migrations];
   const websocketChecks = [draining, postgres, migrations, redis];
+  if (databaseRoles !== null) {
+    apiChecks.push(databaseRoles);
+    websocketChecks.push(databaseRoles);
+  }
   if (defaultTreeTemplate !== null) {
     apiChecks.push(defaultTreeTemplate);
     websocketChecks.push(defaultTreeTemplate);

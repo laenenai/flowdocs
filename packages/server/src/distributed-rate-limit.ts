@@ -61,7 +61,10 @@ function localIncrement(key: string, ttl: number): number {
 export function sharedRateLimiter(): SharedRateLimiter {
   if (limiter !== undefined) return limiter;
   const increment = async (keyHmac: string, ttlSeconds: number): Promise<number> => {
-    if (process.env.TREE_RATE_LIMIT_REDIS_DISABLED === 'true') return localIncrement(keyHmac, ttlSeconds);
+    if (process.env.TREE_RATE_LIMIT_REDIS_DISABLED === 'true') {
+      if (process.env.NODE_ENV === 'production') throw new Error('TREE_RATE_LIMIT_REDIS_DISABLED is development-only');
+      return localIncrement(keyHmac, ttlSeconds);
+    }
     try {
       if (redis === undefined) {
         redis = new Redis(process.env.REDIS_URL ?? 'redis://127.0.0.1:6379', {

@@ -38,19 +38,24 @@ export function createPage<T>(values: readonly T[], cursor: number, pageSize: nu
   return {items, nextCursor: cursor + pageSize < values.length ? cursor + pageSize : null};
 }
 
-export async function runWithinWorkBudget<T>(work: () => Promise<T>, input: {signal?: AbortSignal; budgetMs?: number}): Promise<T> {
+export async function runWithinWorkBudget<T>(work: (signal: AbortSignal) => Promise<T>, input: {signal?: AbortSignal; budgetMs?: number}): Promise<T> {
   const budget = Math.min(INPUT_BUDGETS.workMs, Math.max(1, input.budgetMs ?? INPUT_BUDGETS.workMs));
   if (input.signal?.aborted === true) throw new Error('Work cancelled');
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let listener: (() => void) | undefined;
   const guard = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error('Work budget exceeded')), budget);
+    const stop = (error: Error) => {
+      if (!controller.signal.aborted) controller.abort(error);
+      reject(error);
+    };
+    timer = setTimeout(() => stop(new Error('Work budget exceeded')), budget);
     timer.unref();
-    listener = () => reject(new Error('Work cancelled'));
+    listener = () => stop(new Error('Work cancelled'));
     input.signal?.addEventListener('abort', listener, {once: true});
   });
   try {
-    return await Promise.race([work(), guard]);
+    return await Promise.race([Promise.resolve().then(() => work(controller.signal)), guard]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     if (listener !== undefined) input.signal?.removeEventListener('abort', listener);

@@ -7,6 +7,7 @@ import type {StoreRevisionInput, StoredRevision} from './document-persistence.js
 import {insertVersion, insertVersionAt} from './history-db.js';
 import {getInstanceState} from './instance.js';
 import {metrics} from './metrics.js';
+import {operationalError} from './observability.js';
 import {blocksFromYState} from './markdown.js';
 
 const FLUSH_DELAY_MS = 1500;
@@ -280,7 +281,7 @@ export class HistoryRecorder {
       if ((error as {code?: string}).code === '23503') {
         return;
       }
-      console.error(`Could not record history for ${documentName}`, error);
+      operationalError('HistoryRecordFailed','hocuspocus:update');
     }
   }
 

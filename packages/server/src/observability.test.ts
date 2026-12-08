@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 
-import {sanitizeOperationalEvent, sanitizeOperationalJson} from './observability.js';
+import {operationalError,sanitizeOperationalEvent, sanitizeOperationalJson} from './observability.js';
 import {assertSafeMetricLabels} from './metrics.js';
 
 describe('central operational redaction', () => {
@@ -14,6 +14,23 @@ describe('central operational redaction', () => {
       at: '2026-12-08T00:00:00.000Z', region: 'eu-west-1', routeId: '/api/documents/:id',
       statusClass: '4xx', latencyBucket: '100-249ms', errorCode: 'TreeForbidden', result: 'denied',
     });
+  });
+
+  it.each([
+    '0b7b6f6a98a14f279e8a111111111111',
+    'a'.repeat(64),
+    'UserSuppliedError',
+  ])('rejects a non-allowlisted operational error code: %s',(errorCode) => {
+    expect(sanitizeOperationalEvent({errorCode}).errorCode).toBeUndefined();
+  });
+
+  it('cannot leak raw errors or document identifiers through the operational error sink', () => {
+    const write = vi.spyOn(console,'log').mockImplementation(() => undefined);
+    operationalError('InternalError','/api/documents/0b7b6f6a-98a1-4f27-9e8a-111111111111');
+    const output = write.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(output).not.toMatch(/0b7b6f6a|postgres|password|Bearer|Error:/i);
+    expect(output).toContain('InternalError');
+    write.mockRestore();
   });
 
   it('drops prototypes, encoded URLs, Unicode text, manifests, comments, and DB details by default', () => {

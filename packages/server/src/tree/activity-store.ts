@@ -57,7 +57,7 @@ async function verifyLedger(db: Queryable): Promise<string> {
          SELECT seq,prev_hash,entry_hash,payload_hash,event_type,tree_document_id,document_id,actor_id,occurred_at,
            encode(sha256(convert_to(payload::text,'UTF8')),'hex') AS expected_payload_hash,
            encode(sha256(convert_to(concat_ws(E'\\x1f',seq::text,prev_hash,payload_hash,event_type,
-             coalesce(tree_document_id,''),coalesce(document_id,''),actor_id,occurred_at::text),'UTF8')),'hex') AS expected_entry_hash
+             coalesce(tree_document_id,''),coalesce(document_id,''),actor_id,to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')),'UTF8')),'hex') AS expected_entry_hash
            FROM tree_security_ledger ORDER BY seq ASC
        ) l ON true
       WHERE s.singleton=1`,
@@ -108,6 +108,24 @@ export function privacyHmac(value: string): string {
     key = Buffer.from('Zmxvd2RvYy10cmVlLXByaXZhY3ktZGV2LWtleS0zMiE', 'base64url');
   }
   return createHmac('sha256',key).update(value).digest('hex');
+}
+
+export type ArtifactCopyKind = 'snapshot' | 'version' | 'comment' | 'reply' | 'asset' | 'rendition' | 'translation' | 'descriptor' | 'anchor' | 'search' | 'cache' | 'export' | 'staging' | 'support' | 'backup' | 'log' | 'metric';
+
+/** Register only bounded identifiers; artifact bytes remain in their owning store. */
+export async function registerTreeArtifactCopy(input: {
+  id: string;
+  copyKind: ArtifactCopyKind;
+  targetDocumentId: string | null;
+  retentionClass: 'content' | 'activity' | 'logs' | 'metrics' | 'backups' | 'support';
+  ownerArtifactId?: string | null;
+  blocksContent?: boolean;
+  createdAt?: Date;
+}, db: Queryable = pool): Promise<void> {
+  await db.query('SELECT tree_register_artifact($1,$2,$3,$4,$5,$6,$7)',[
+    input.id,input.copyKind,input.targetDocumentId,input.retentionClass,
+    input.ownerArtifactId ?? null,input.blocksContent ?? true,input.createdAt ?? new Date(),
+  ]);
 }
 
 export async function isTreeContentErased(

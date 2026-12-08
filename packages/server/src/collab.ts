@@ -26,7 +26,8 @@ export {internalOperationContext} from './auth-request.js';
 import {pool} from './db-pool.js';
 import {storeDocumentRevision, type StoreRevisionInput} from './document-persistence.js';
 import {env} from './env.js';
-import {sharedRateLimiter} from './distributed-rate-limit.js';
+import {sharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limit.js';
+import {operationalError} from './observability.js';
 import type {HistoryRecorder} from './history.js';
 import {getInstanceState} from './instance.js';
 import {setMetricsServerCounts} from './metrics.js';
@@ -170,6 +171,8 @@ type CollaborationOptions = {
   connectionClosers?: Map<string, () => void>;
   /** Production room lookup for stateless replacement mutations. */
   getInstance?: () => Hocuspocus;
+  /** Production uses Redis; tests can provide two independently configured instances. */
+  rateLimiter?: SharedRateLimiter;
 };
 
 export type ConnectionReadOnlyConfig = {
@@ -508,10 +511,14 @@ async function handleStatelessReplacement(
       'write',
       options.treeRooms,
     );
+    const context = payload.connection.context as CollaborationContext;
+    const allowed = await (options.rateLimiter ?? sharedRateLimiter()).take({
+      bucket: 'replace-all',principal: context.user.id,documentId: payload.documentName,limit: 5,
+    });
+    if (!allowed) throw new HttpError(429,'Replace All rate limit exceeded','TooManyRequests');
     // This is the authoritative aggregate measurement. JSON hints such as
     // estimatedBytes are not part of the operation model and cannot bypass it.
     assertReplacementTextsWithinLimit(operation.edits.map((edit) => edit.replacement));
-    const context = payload.connection.context as CollaborationContext;
     const result = await replacePlannedTextEdits(
       options.getInstance?.()!,
       payload.documentName,
@@ -583,8 +590,8 @@ export function buildCollaborationServerConfiguration(
         const rawMessage = data.subarray(identifierLength + 1);
         documentName = new IncomingMessage(rawMessage).readVarString();
         received = extractYjsUpdateFromMessage(rawMessage, false);
-      } catch (error) {
-        console.error('collaboration: rejected malformed remote message', error);
+      } catch {
+        operationalError('CollaborationMessageRejected','hocuspocus:update');
         return;
       }
       if (received === null || received.kind === 'state-vector' || documentFor(documentName) === undefined) {
@@ -608,10 +615,10 @@ export function buildCollaborationServerConfiguration(
         // MessageReceiver. The same per-room turn excludes local candidates
         // until staged application, broadcast and hook dispatch have finished.
         await receiveRemote(channel, data);
-      } catch (error) {
+      } catch {
         // Rejecting this wake-up must not mutate, close or persist the valid
         // local room. A peer can retry after resynchronizing its base state.
-        console.error('collaboration: rejected remote document update', error);
+        operationalError('CollaborationUpdateRejected','hocuspocus:update');
       } finally {
         release();
       }
@@ -691,9 +698,7 @@ export function buildCollaborationServerConfiguration(
           ? {ok: false as const, reason: 'tree room reconciliation is required'}
           : {ok: true as const};
       if (!admission.ok) {
-        console.error(
-          `collaboration gate: refusing a new connection — ${admission.reason}`,
-        );
+        operationalError('RateLimited','hocuspocus:authenticate');
         socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
         socket.destroy();
         return;
@@ -760,7 +765,7 @@ export function buildCollaborationServerConfiguration(
       const access = payload.context !== null && typeof payload.context === 'object'
         ? (payload.context as {access?: AccessClaims}).access : undefined;
       if (access !== undefined) {
-        const allowed = await sharedRateLimiter().take({
+        const allowed = await (options.rateLimiter ?? sharedRateLimiter()).take({
           bucket: 'write', principal: access.actor.id, documentId: payload.documentName, limit: 60,
         });
         if (!allowed) throw new Error('Write rate limit exceeded');

@@ -12,8 +12,11 @@ import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import type {Server} from 'node:http';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
+import {createHmac} from 'node:crypto';
 
-import {exportSPKI, generateKeyPair} from 'jose';
+import {createSharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limit.js';
+
+import {exportSPKI, generateKeyPair, SignJWT} from 'jose';
 import {afterAll, afterEach, beforeAll, describe, expect, it, vi} from 'vitest';
 
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
@@ -24,6 +27,7 @@ const MAX_ATTEMPTS = 15;
 
 let api: typeof import('./api.js');
 let tempDir: string;
+let privateKey: CryptoKey;
 
 const servers: Server[] = [];
 
@@ -33,6 +37,7 @@ beforeAll(async () => {
     extractable: true,
   });
 
+  privateKey = keyPair.privateKey;
   tempDir = await mkdtemp(path.join(tmpdir(), 'lexical-expensive-limits-'));
   const keyFile = path.join(tempDir, 'public.pem');
   await writeFile(keyFile, await exportSPKI(keyPair.publicKey), 'utf8');
@@ -54,8 +59,8 @@ afterAll(async () => {
 });
 
 /** A fresh `createApi` app over real HTTP, with its own fresh buckets. */
-async function createApp(): Promise<string> {
-  const app = api.createApi({} as never, {} as never);
+async function createApp(rateLimiter?: SharedRateLimiter): Promise<string> {
+  const app = api.createApi({} as never, {} as never,rateLimiter === undefined ? {} : {rateLimiter});
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve, reject) => {
     server.once('listening', resolve);
@@ -131,5 +136,48 @@ describe('expensive-endpoint limiter wiring', () => {
       'POST',
       '/api/buckets/acme/documents/import',
     );
+  });
+
+  it('shares comment and search budgets across two real HTTP serving instances in production mode',async () => {
+    const previousEnvironment = process.env.NODE_ENV;
+    const now = Math.floor(Date.now()/1000);
+    const documentToken = await new SignJWT({bucket: 'acme',prefix: 'contracts/',doc: DOCUMENT_ID,role: 'viewer',name: 'Limit Test'})
+      .setProtectedHeader({alg: 'EdDSA',typ: 'JWT'})
+      .setSubject('shared-limit-principal')
+      .setIssuer('https://app.example.test')
+      .setAudience('lexical-collab')
+      .setIssuedAt(now)
+      .setNotBefore(now-1)
+      .setExpirationTime(now+60)
+      .sign(privateKey);
+    const authorization = `Bearer ${documentToken}`;
+    const counts = new Map<string,number>();
+    const deps = {
+      increment: async (key: string) => {
+        const count = (counts.get(key) ?? 0)+1;
+        counts.set(key,count);
+        return count;
+      },
+      hmac: (value: string) => createHmac('sha256',Buffer.alloc(32,9)).update(value).digest('base64url'),
+    };
+    const first = await createApp(createSharedRateLimiter(deps));
+    const second = await createApp(createSharedRateLimiter(deps));
+    try {
+      process.env.NODE_ENV = 'production';
+      for (const route of [
+        {method: 'POST',path: `/api/documents/${DOCUMENT_ID}/comments`,limit: 30},
+        {method: 'GET',path: `/api/documents/${DOCUMENT_ID}/search?q=section`,limit: 60},
+      ]) {
+        for (let index = 0; index < route.limit; index += 1) {
+          const response = await fetch(`${index % 2 === 0 ? first : second}${route.path}`,{method: route.method,headers: {authorization}});
+          expect(response.status,`${route.method} ${route.path} request ${index+1}`).not.toBe(429);
+        }
+        const denied = await fetch(`${first}${route.path}`,{method: route.method,headers: {authorization}});
+        expect(denied.status).toBe(429);
+        expect(await denied.json()).toMatchObject({code: 'TooManyRequests'});
+      }
+    } finally {
+      process.env.NODE_ENV = previousEnvironment;
+    }
   });
 });

@@ -5,6 +5,8 @@ import type {
   CreateReplyInput,
 } from './types';
 
+type HttpCommentThread = CommentThread & {nextReplyCursor?: number | null};
+
 export type HttpCommentsAdapterOptions = {
   /**
    * Server origin, e.g. `https://comments.example.com`. Use `''` for the same
@@ -109,14 +111,60 @@ export function createHttpCommentsAdapter(
     return body as T;
   }
 
-  return {
-    async list(documentId, signal) {
-      const result = await request<{threads: CommentThread[]}>(
-        `/api/documents/${encodeURIComponent(documentId)}/comments`,
+  function assertNextCursor(cursor: unknown, previous: number): number | null {
+    if (cursor === null || cursor === undefined) return null;
+    if (!Number.isSafeInteger(cursor) || (cursor as number) <= previous) {
+      throw new CommentsApiError(502,'Comments API returned an invalid pagination cursor');
+    }
+    return cursor as number;
+  }
+
+  async function listReplies(
+    documentId: string,
+    threadId: string,
+    initialCursor: number | null,
+    signal?: AbortSignal,
+  ): Promise<CommentThread['replies']> {
+    const replies: CommentThread['replies'] = [];
+    let cursor = initialCursor;
+    while (cursor !== null) {
+      const result = await request<{replies: CommentThread['replies']; nextCursor?: number | null}>(
+        `/api/documents/${encodeURIComponent(documentId)}/comments/${encodeURIComponent(threadId)}/replies?cursor=${cursor}`,
         undefined,
         signal,
       );
-      return result.threads;
+      replies.push(...result.replies);
+      cursor = assertNextCursor(result.nextCursor,cursor);
+    }
+    return replies;
+  }
+
+  return {
+    async list(documentId, signal) {
+      const pending: Array<{thread: CommentThread; replyCursor: number | null | undefined}> = [];
+      let cursor: number | null = 0;
+      while (cursor !== null) {
+        const suffix = cursor === 0 ? '' : `?cursor=${cursor}`;
+        const result = await request<{threads: HttpCommentThread[]; nextCursor?: number | null}>(
+          `/api/documents/${encodeURIComponent(documentId)}/comments${suffix}`,
+          undefined,
+          signal,
+        );
+        for (const item of result.threads) {
+          const {nextReplyCursor, ...thread} = item;
+          pending.push({thread,replyCursor: nextReplyCursor});
+        }
+        cursor = assertNextCursor(result.nextCursor,cursor);
+      }
+      for (const pendingThread of pending) {
+        if (pendingThread.replyCursor !== null && pendingThread.replyCursor !== undefined) {
+          pendingThread.thread.replies = [
+            ...pendingThread.thread.replies,
+            ...await listReplies(documentId,pendingThread.thread.id,pendingThread.replyCursor,signal),
+          ];
+        }
+      }
+      return pending.map(({thread}) => thread);
     },
 
     async create(documentId, input) {

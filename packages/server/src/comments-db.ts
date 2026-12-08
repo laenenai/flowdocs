@@ -17,7 +17,7 @@ import type {
 import type {FlowdocCommentThread} from './flowdoc/types.js';
 import {recordBlockingCommentReopen} from './templates/reviews.js';
 import {HttpError} from './types.js';
-import {assertCommentBudget} from './input-budgets.js';
+import {assertCommentBudget,createPage,runWithinWorkBudget} from './input-budgets.js';
 
 type CommentReplyJson = {
   id: string;
@@ -49,48 +49,54 @@ type CommentThreadRow = {
   replies: CommentReplyJson[];
 };
 
-const THREAD_SELECT = `
-  SELECT
-    t.id,
-    t.document_id,
-    t.quote,
-    t.body,
-    t.author_id,
-    t.author_name,
-    t.author_color,
-    t.anchor_kind,
-    t.asset_id,
-    t.asset_x,
-    t.asset_y,
-    t.resolved,
-    t.block_id,
-    t.blocking,
-    t.blocking_marked_by,
-    t.blocking_marked_at,
-    t.created_at,
-    t.updated_at,
-    COALESCE(
-      json_agg(
-        json_build_object(
-          'id', r.id,
-          'threadId', r.thread_id,
-          'body', r.body,
-          'author', json_build_object(
-            'id', r.author_id,
-            'name', r.author_name,
-            'color', r.author_color
-          ),
-          'createdAt', r.created_at
-        )
-        ORDER BY r.created_at ASC
-      ) FILTER (WHERE r.id IS NOT NULL),
-      '[]'::json
-    ) AS replies
-  FROM comment_threads t
-  LEFT JOIN LATERAL (
-    SELECT * FROM comment_replies WHERE thread_id = t.id ORDER BY created_at ASC LIMIT 100
-  ) r ON true
-`;
+function threadSelect(replyLimit?: number): string {
+  return `
+    SELECT
+      t.id,
+      t.document_id,
+      t.quote,
+      t.body,
+      t.author_id,
+      t.author_name,
+      t.author_color,
+      t.anchor_kind,
+      t.asset_id,
+      t.asset_x,
+      t.asset_y,
+      t.resolved,
+      t.block_id,
+      t.blocking,
+      t.blocking_marked_by,
+      t.blocking_marked_at,
+      t.created_at,
+      t.updated_at,
+      COALESCE(
+        json_agg(
+          json_build_object(
+            'id', r.id,
+            'threadId', r.thread_id,
+            'body', r.body,
+            'author', json_build_object(
+              'id', r.author_id,
+              'name', r.author_name,
+              'color', r.author_color
+            ),
+            'createdAt', r.created_at
+          )
+          ORDER BY r.created_at ASC,r.id ASC
+        ) FILTER (WHERE r.id IS NOT NULL),
+        '[]'::json
+      ) AS replies
+    FROM comment_threads t
+    LEFT JOIN LATERAL (
+      SELECT * FROM comment_replies WHERE thread_id = t.id
+      ORDER BY created_at ASC,id ASC${replyLimit === undefined ? '' : ` LIMIT ${replyLimit}`}
+    ) r ON true
+  `;
+}
+
+const THREAD_SELECT = threadSelect();
+const THREAD_PAGE_SELECT = threadSelect(101);
 
 function authorOf(
   id: string,
@@ -151,6 +157,87 @@ function toThread(row: CommentThreadRow): CommentThread {
   };
 }
 
+export type CommentCursorPage<T> = {items: T[]; nextCursor: number | null};
+export type CommentThreadPageItem = CommentThread & {nextReplyCursor: number | null};
+type CommentReplyRow = {
+  id: string;
+  thread_id: string;
+  body: string;
+  author_id: string;
+  author_name: string;
+  author_color: string | null;
+  created_at: Date;
+};
+
+function replyOf(row: CommentReplyRow): CommentReply {
+  return {
+    id: row.id,
+    threadId: row.thread_id,
+    body: row.body,
+    author: authorOf(row.author_id,row.author_name,row.author_color),
+    createdAt: new Date(row.created_at).toISOString(),
+  };
+}
+
+function throwIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error('Work cancelled');
+}
+
+/** One 50-thread page; each thread also exposes its independent 100-reply cursor. */
+export async function listCommentThreadPage(
+  documentId: string,
+  cursor = 0,
+  options: {client?: PoolClient; signal?: AbortSignal; budgetMs?: number} = {},
+): Promise<CommentCursorPage<CommentThreadPageItem>> {
+  createPage([],cursor,50);
+  return runWithinWorkBudget(async (signal) => {
+    throwIfAborted(signal);
+    const result = await (options.client ?? pool).query<CommentThreadRow>(
+      `${THREAD_PAGE_SELECT}
+       WHERE t.document_id = $1
+       GROUP BY t.id
+       ORDER BY t.created_at ASC,t.id ASC
+       OFFSET $2
+       LIMIT 51`,
+      [documentId,cursor],
+    );
+    throwIfAborted(signal);
+    const rows = createPage(result.rows,0,50);
+    const items = rows.items.map((row) => {
+      const replies = createPage(row.replies ?? [],0,100);
+      return {...toThread({...row,replies: replies.items}),nextReplyCursor: replies.nextCursor};
+    });
+    // Validate the complete projected page, including all retained replies.
+    createPage(items,0,50);
+    return {items,nextCursor: rows.nextCursor === null ? null : cursor+rows.nextCursor};
+  },{signal: options.signal,budgetMs: options.budgetMs});
+}
+
+export async function listCommentReplyPage(
+  documentId: string,
+  threadId: string,
+  cursor = 0,
+  options: {client?: PoolClient; signal?: AbortSignal; budgetMs?: number} = {},
+): Promise<CommentCursorPage<CommentReply>> {
+  createPage([],cursor,100);
+  return runWithinWorkBudget(async (signal) => {
+    throwIfAborted(signal);
+    const result = await (options.client ?? pool).query<CommentReplyRow>(
+      `SELECT r.id,r.thread_id,r.body,r.author_id,r.author_name,r.author_color,r.created_at
+         FROM comment_replies r
+         JOIN comment_threads t ON t.id=r.thread_id AND t.document_id=$1
+        WHERE r.thread_id=$2
+        ORDER BY r.created_at ASC,r.id ASC
+        OFFSET $3
+        LIMIT 101`,
+      [documentId,threadId,cursor],
+    );
+    throwIfAborted(signal);
+    const page = createPage(result.rows.map(replyOf),0,100);
+    return {items: page.items,nextCursor: page.nextCursor === null ? null : cursor+page.nextCursor};
+  },{signal: options.signal,budgetMs: options.budgetMs});
+}
+
 export async function listCommentThreads(
   documentId: string,
   client?: PoolClient,
@@ -159,8 +246,7 @@ export async function listCommentThreads(
     `${THREAD_SELECT}
      WHERE t.document_id = $1
      GROUP BY t.id
-     ORDER BY t.created_at ASC
-     LIMIT 50`,
+     ORDER BY t.created_at ASC,t.id ASC`,
     [documentId],
   );
   return result.rows.map(toThread);

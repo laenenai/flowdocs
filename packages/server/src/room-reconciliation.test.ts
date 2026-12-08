@@ -105,7 +105,7 @@ describe('reconcileLoadedRooms', () => {
   });
 
   it('contains a lookup failure per room and keeps sweeping the rest', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const {input: base, evicted} = input({
       rooms: ['doc-broken', 'doc-gone'],
       lookup: vi.fn(async (documentId: string) => {
@@ -118,10 +118,7 @@ describe('reconcileLoadedRooms', () => {
     const result = await reconcileLoadedRooms(base);
     expect(evicted).toEqual([{documentId: 'doc-gone', reason: 'deleted'}]);
     expect(result.evicted).toHaveLength(1);
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining('doc-broken'),
-      expect.any(Error),
-    );
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"errorCode":"RoomReconciliationFailed"'));
   });
 
   it('skips rooms the lookup cannot resolve (treated as unknown, not deleted)', async () => {

@@ -44,7 +44,7 @@ import {
 } from 'flowdoc';
 import {AnchorPicker} from '../AnchorPicker';
 import {RequirementsPanel} from '../components/RequirementsPanel';
-import {ANCHOR_TYPE_IDS} from '../demoAnchors';
+import {ANCHOR_TYPES,ANCHOR_TYPE_IDS} from '../demoAnchors';
 import {DemoAnchor} from '../DemoAnchor';
 import {flowdocExportDeniedMessage} from '../flowdoc';
 import {localizedText, markdownImportAvailability} from '../templates';
@@ -285,8 +285,16 @@ export function DocumentPage() {
   const anchors = useMemo<HostAnchorConfig>(
     () => ({
       allowedTypes: ANCHOR_TYPE_IDS,
+      allowedRouteIds: ANCHOR_TYPE_IDS,
+      allowedOrigins: [{origin: 'https://anchors.example.test',routeIds: ANCHOR_TYPE_IDS}],
       create: createAnchor,
       render: DemoAnchor,
+      resolve: async ({ref}) => {
+        for (const definition of ANCHOR_TYPES) {
+          if (definition.items.some((item) => item.id === ref)) return {routeId: definition.type};
+        }
+        return null;
+      },
     }),
     [createAnchor],
   );

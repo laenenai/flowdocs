@@ -241,6 +241,11 @@ if (DRAIN_DELAY_MS >= SHUTDOWN_TIMEOUT_MS) {
 // a client while they wait, so the pool must be sized against the database's
 // max_connections divided by the expected instance count.
 const DB_POOL_MAX = readInt('DB_POOL_MAX', 20);
+const RUNTIME_DATABASE_URL = process.env.FLOWDOC_RUNTIME_DATABASE_URL?.trim() ?? '';
+const RETENTION_DATABASE_URL = process.env.FLOWDOC_RETENTION_DATABASE_URL?.trim() ?? '';
+if (NODE_ENV === 'development' && (RUNTIME_DATABASE_URL === '' || RETENTION_DATABASE_URL === '')) {
+  console.warn('Database role separation is using the development administrator fallback; configure FLOWDOC_RUNTIME_DATABASE_URL and FLOWDOC_RETENTION_DATABASE_URL before deployment');
+}
 
 // Upper bound on simultaneous collaboration connections this instance will
 // host. Once reached, Hocuspocus rejects further connections so a single
@@ -314,6 +319,9 @@ export const env = {
   DRAIN_DELAY_MS,
   SHUTDOWN_TIMEOUT_MS,
   DB_POOL_MAX,
+  FLOWDOC_RUNTIME_DATABASE_URL: RUNTIME_DATABASE_URL || process.env.DATABASE_URL || 'postgres://lexical:lexical@localhost:5434/lexical',
+  FLOWDOC_RETENTION_DATABASE_URL: RETENTION_DATABASE_URL || process.env.DATABASE_URL || 'postgres://lexical:lexical@localhost:5434/lexical',
+  FLOWDOC_DATABASE_ROLE_CONFIG_COMPLETE: RUNTIME_DATABASE_URL !== '' && RETENTION_DATABASE_URL !== '',
   MAX_WS_CONNECTIONS,
   REDIS_URL: REDIS_URL || 'redis://localhost:6379',
   REDIS_SENTINELS,

@@ -23,7 +23,8 @@ import {
   addCommentReply,
   createCommentThread,
   deleteCommentThread,
-  listCommentThreads,
+  listCommentReplyPage,
+  listCommentThreadPage,
   setCommentResolved,
 } from './comments-db.js';
 import {
@@ -89,7 +90,7 @@ import {mountTreeEventStream} from './tree/event-stream.js';
 import type {TreeEventHub} from './tree/event-hub.js';
 import {mountTreeRoutes} from './tree/routes.js';
 import {mountPrivacyRoutes} from './tree/privacy-routes.js';
-import {sharedRateLimiter} from './distributed-rate-limit.js';
+import {sharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limit.js';
 import {operationalLog} from './observability.js';
 import {assertSafeMetricLabels} from './metrics.js';
 import {isTreeContainer, isTreeContentDocument, loadFilteredTree} from './tree/tree-db.js';
@@ -266,6 +267,27 @@ function pathParam(req: Request, name: string): string {
     throw new HttpError(400, `Invalid ${name}`);
   }
   return value;
+}
+
+function readCursor(value: unknown): number {
+  if (value === undefined) return 0;
+  if (typeof value !== 'string' || !/^(0|[1-9][0-9]{0,8})$/.test(value)) {
+    throw new HttpError(400,'Invalid pagination cursor','CommentCursorInvalid');
+  }
+  return Number(value);
+}
+
+async function abortableRequest<T>(req: Request,res: Response,work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  req.once('aborted',abort);
+  res.once('close',abort);
+  try {
+    return await work(controller.signal);
+  } finally {
+    req.removeListener('aborted',abort);
+    res.removeListener('close',abort);
+  }
 }
 
 function requireVersionId(value: string): number {
@@ -616,12 +638,36 @@ function readServiceAuthor(value: unknown): {id: string; name: string} {
   return {id, name};
 }
 export type ApiOptions = {
+  rateLimiter?: SharedRateLimiter;
   readiness?: Readiness;
   instance?: InstanceState;
   treeBus?: TreeEventBus;
   /** Required to mount the tab-scoped `/api/events` stream. */
   treeHub?: TreeEventHub;
 };
+
+function sharedRouteLimit(
+  bucket: 'comment' | 'search',limit: number,limiter: SharedRateLimiter,
+): RequestHandler {
+  return (req,res,next) => {
+    void (async () => {
+      let principal = `anonymous:${requestClientKey(req)}`;
+      try {
+        principal = (await resolveScopeAccess(req)).actor.id;
+      } catch {
+        // Rate limiting is not an alternate ACL gate. The route's established
+        // guard returns the same denial it returned before this middleware.
+      }
+      const allowed = await limiter.take({bucket,principal,documentId: pathParam(req,'id'),limit});
+      if (!allowed) {
+        res.setHeader('Retry-After','1');
+        res.status(429).json({code: 'TooManyRequests',error: 'Too many requests'});
+        return;
+      }
+      next();
+    })().catch(next);
+  };
+}
 
 export function createApi(
   hocuspocus: Hocuspocus,
@@ -673,6 +719,9 @@ export function createApi(
   const expensiveEndpointLimiter = createRateLimitMiddleware({
     bucket: createTokenBucket({capacity: 10, refillPerSecond: 1}),
   });
+  const limiter = options.rateLimiter ?? sharedRateLimiter();
+  const commentRateLimit = sharedRouteLimit('comment',30,limiter);
+  const searchRateLimit = sharedRouteLimit('search',60,limiter);
 
   mountApiDocs(app);
 
@@ -1500,16 +1549,32 @@ export function createApi(
   );
 
   app.get(
+    '/api/documents/:id/search',
+    searchRateLimit,
+    asyncRoute(async (req,res) => {
+      const id = requireUuid(pathParam(req,'id'));
+      await requireDocumentAccess(req, id, 'read');
+      const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      if (query === '' || query.length > 200) throw new HttpError(400,'Search query must contain 1-200 characters','SearchQueryInvalid');
+      const needle = query.toLocaleLowerCase();
+      const matches = (await listBlocks(hocuspocus,id)).filter((block) => block.text.toLocaleLowerCase().includes(needle)).slice(0,100);
+      res.json({matches});
+    }),
+  );
+
+  app.get(
     '/api/documents/:id/comments',
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       await requireDocumentAccess(req, id, 'read');
-      res.json({threads: await listCommentThreads(id)});
+      const page = await abortableRequest(req,res,(signal) => listCommentThreadPage(id,readCursor(req.query.cursor),{signal}));
+      res.json({threads: page.items,nextCursor: page.nextCursor});
     }),
   );
 
   app.post(
     '/api/documents/:id/comments',
+    commentRateLimit,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const blockId = readBlockAssociation(req.body?.blockId);
@@ -1581,8 +1646,20 @@ export function createApi(
     }),
   );
 
+  app.get(
+    '/api/documents/:id/comments/:threadId/replies',
+    asyncRoute(async (req,res) => {
+      const id = requireUuid(pathParam(req,'id'));
+      const threadId = requireCommentId(pathParam(req,'threadId'));
+      await requireDocumentAccess(req, id, 'read');
+      const page = await abortableRequest(req,res,(signal) => listCommentReplyPage(id,threadId,readCursor(req.query.cursor),{signal}));
+      res.json({replies: page.items,nextCursor: page.nextCursor});
+    }),
+  );
+
   app.post(
     '/api/documents/:id/comments/:threadId/replies',
+    commentRateLimit,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const threadId = requireCommentId(pathParam(req, 'threadId'));
@@ -1607,6 +1684,7 @@ export function createApi(
 
   app.patch(
     '/api/documents/:id/comments/:threadId',
+    commentRateLimit,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const threadId = requireCommentId(pathParam(req, 'threadId'));
@@ -1643,6 +1721,7 @@ export function createApi(
 
   app.delete(
     '/api/documents/:id/comments/:threadId',
+    commentRateLimit,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const threadId = requireCommentId(pathParam(req, 'threadId'));

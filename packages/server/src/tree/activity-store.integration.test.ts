@@ -1,5 +1,6 @@
 import {TEST_DATABASE_URL} from '../flowdoc/postgres-integration-env.js';
 
+import {randomUUID} from 'node:crypto';
 import {Client} from 'pg';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
@@ -8,12 +9,15 @@ import {pool} from '../db-pool.js';
 
 const DB_URL = TEST_DATABASE_URL!;
 const runtimeName = 'flowdoc_task11_actual_runtime';
+const retentionName = 'flowdoc_task11_actual_retention';
 let runtime: Client | undefined;
+let retention: Client | undefined;
+const fixtureIds = new Set<string>();
 
-function runtimeUrl(): string {
+function roleUrl(role: string, password: string): string {
   const url = new URL(DB_URL);
-  url.username = runtimeName;
-  url.password = 'task11-runtime-password';
+  url.username = role;
+  url.password = password;
   return url.toString();
 }
 
@@ -28,15 +32,31 @@ describe.skipIf(!TEST_DATABASE_URL)('actual database roles and tamper-evident ac
         CREATE ROLE ${runtimeName} LOGIN PASSWORD 'task11-runtime-password';
       END IF;
     END $$`);
+    await pool.query(`DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${retentionName}') THEN
+        CREATE ROLE ${retentionName} LOGIN PASSWORD 'task11-retention-password';
+      END IF;
+    END $$`);
     await pool.query(`GRANT flowdoc_tree_runtime TO ${runtimeName}`);
-    runtime = new Client({connectionString: runtimeUrl()});
+    await pool.query(`GRANT flowdoc_tree_retention TO ${retentionName}`);
+    runtime = new Client({connectionString: roleUrl(runtimeName, 'task11-runtime-password')});
+    retention = new Client({connectionString: roleUrl(retentionName, 'task11-retention-password')});
     await runtime.connect();
+    await retention.connect();
   });
 
   afterAll(async () => {
     await runtime?.end().catch(() => undefined);
+    await retention?.end().catch(() => undefined);
+    for (const id of fixtureIds) {
+      await pool.query('DELETE FROM document_tree_content WHERE content_document_id=$1 OR tree_document_id=$1',[id]).catch(() => undefined);
+      await pool.query('DELETE FROM document_trees WHERE document_id=$1',[id]).catch(() => undefined);
+      await pool.query('DELETE FROM documents WHERE id=$1',[id]).catch(() => undefined);
+    }
     await pool.query(`REVOKE flowdoc_tree_runtime FROM ${runtimeName}`).catch(() => undefined);
+    await pool.query(`REVOKE flowdoc_tree_retention FROM ${retentionName}`).catch(() => undefined);
     await pool.query(`DROP ROLE IF EXISTS ${runtimeName}`).catch(() => undefined);
+    await pool.query(`DROP ROLE IF EXISTS ${retentionName}`).catch(() => undefined);
     await pool.end();
   });
 
@@ -44,8 +64,8 @@ describe.skipIf(!TEST_DATABASE_URL)('actual database roles and tamper-evident ac
     const client = runtime!;
     const appended = await client.query(
       `SELECT * FROM tree_security_ledger_append(
-        'privacy.test', NULL, NULL, 'actor-id', now(),
-        '{"requestHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'::jsonb)`,
+        'privacy.hold.created', NULL, NULL, 'actor-id', now(),
+        '{"holdId":"11111111-1111-4111-8111-111111111111","status":"active"}'::jsonb)`,
     );
     expect(appended.rows[0]?.entry_hash).toMatch(/^[a-f0-9]{64}$/);
     for (const sql of [
@@ -62,8 +82,41 @@ describe.skipIf(!TEST_DATABASE_URL)('actual database roles and tamper-evident ac
     await denied(() => client.query("INSERT INTO tree_security_ledger(event_type, actor_id, occurred_at, payload) VALUES ('forged', 'x', now(), '{}')"));
     await denied(() => client.query('SELECT tree_shred_document(NULL)'));
     await denied(() => client.query(`SELECT * FROM tree_security_ledger_append(
-      'privacy.test', NULL, NULL, 'actor-id', now(), '{"resourceKind":"secret target label"}'::jsonb)`));
+      'erasure.requested', NULL, NULL, 'actor-id', now(), '{"resourceKind":"secret target label"}'::jsonb)`));
     await assertCurrentTombstoneLedger();
+  });
+
+  it('denies direct destruction without database controls and leaves content intact', async () => {
+    const treeId = randomUUID();
+    const contentId = randomUUID();
+    fixtureIds.add(treeId);
+    fixtureIds.add(contentId);
+    for (const id of [treeId,contentId]) {
+      await pool.query("INSERT INTO documents(id,bucket,key,title) VALUES($1,'default',$2,'SQL control')",[id,`task11/${id}`]);
+    }
+    await pool.query('INSERT INTO document_trees(document_id) VALUES($1)',[treeId]);
+    await pool.query("INSERT INTO document_tree_content(content_document_id,tree_document_id,detached_at) VALUES($1,$2,now()-interval '100 days')",[contentId,treeId]);
+    await pool.query('DELETE FROM tree_retention_controls').catch(() => undefined);
+    await expect(retention!.query(
+      'SELECT tree_retention_destroy_content($1,now(),90,$2,$3)',
+      [contentId,'a'.repeat(64),'b'.repeat(64)],
+    )).rejects.toThrow(/purge|signoff|control|authorization/i);
+    expect((await pool.query('SELECT 1 FROM documents WHERE id=$1',[contentId])).rowCount).toBe(1);
+  });
+
+  it('rejects forged event types, non-UUID locators, stale time, and event-inconsistent payloads', async () => {
+    const validPayload = JSON.stringify({
+      erasureId: randomUUID(),requestHash: 'a'.repeat(64),resourceHmac: 'b'.repeat(64),status: 'pending',
+    });
+    const append = (eventType: string,treeId: string | null,time: string,payload = validPayload) => retention!.query(
+      `SELECT * FROM tree_security_ledger_append($1,$2,NULL,'actor-id',${time},$3::jsonb)`,
+      [eventType,treeId,payload],
+    );
+    await expect(append('privacy.forged',null,'now()')).rejects.toThrow(/event|input|payload/i);
+    await expect(append('erasure.requested','not-a-uuid','now()')).rejects.toThrow(/uuid|input|locator/i);
+    await expect(append('erasure.requested',null,"now()-interval '2 days'")).rejects.toThrow(/time|range|skew|input/i);
+    await expect(append('erasure.requested',null,'now()',JSON.stringify({...JSON.parse(validPayload),status:'complete'})))
+      .rejects.toThrow(/payload|status|input/i);
   });
 
   it('verifies the whole chain, exposes its head, and fails closed on payload tamper and gaps', async () => {
@@ -71,8 +124,8 @@ describe.skipIf(!TEST_DATABASE_URL)('actual database roles and tamper-evident ac
     try {
       await admin.query('BEGIN');
       await admin.query(`SELECT tree_security_ledger_touch_activity(
-        'privacy.test', 'tree-id', 'document-id', 'actor-id',
-        '{"requestHash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}'::jsonb)`);
+        'privacy.correction', NULL, NULL, 'actor-id',
+        '{"correctionId":"correction-id","previousEntryHash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}'::jsonb)`);
       await assertCurrentTombstoneLedger(admin);
       const valid = await verifiedTombstoneLedgerHead(admin);
       expect(valid).toMatch(/^[a-f0-9]{64}$/);
@@ -98,13 +151,31 @@ describe.skipIf(!TEST_DATABASE_URL)('actual database roles and tamper-evident ac
     }
   });
 
+  it('verifies the same UTC microsecond representation under a different session timezone', async () => {
+    const admin = await pool.connect();
+    try {
+      await admin.query('BEGIN');
+      await admin.query("SET LOCAL TIME ZONE 'UTC'");
+      await admin.query(`SELECT tree_security_ledger_touch_activity(
+        'privacy.correction',NULL,NULL,'actor-id',
+        '{"correctionId":"utc-correction","previousEntryHash":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}'::jsonb)`);
+      await assertCurrentTombstoneLedger(admin);
+      await admin.query("SET LOCAL TIME ZONE 'America/New_York'");
+      await assertCurrentTombstoneLedger(admin);
+      await admin.query('ROLLBACK');
+    } finally {
+      await admin.query('ROLLBACK').catch(() => undefined);
+      admin.release();
+    }
+  });
+
   it('appends semantic corrections without rewriting the original activity row', async () => {
     const result = await appendSecurityLedgerEntry({
       eventType: 'privacy.correction', treeDocumentId: null, documentId: null,
       actorId: 'privacy-admin', payload: {correctionId: 'correction-id', previousEntryHash: 'a'.repeat(64)},
     });
     expect(result.entryHash).toMatch(/^[a-f0-9]{64}$/);
-    const originals = await pool.query('SELECT actor_id FROM tree_security_ledger WHERE event_type = $1', ['privacy.test']);
+    const originals = await pool.query("SELECT actor_id FROM tree_security_ledger WHERE event_type='privacy.hold.created' AND payload->>'holdId'=$1", ['11111111-1111-4111-8111-111111111111']);
     expect(originals.rows.every((row) => row.actor_id === 'actor-id')).toBe(true);
   });
 });

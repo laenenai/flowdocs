@@ -15,6 +15,7 @@ import {readStoredState} from './document-store.js';
 import {publishDocumentLifecycleEvent} from './document-events.js';
 import {getInstanceState} from './instance.js';
 import {lifecycleNotifyFailures} from './metrics.js';
+import {operationalError} from './observability.js';
 import {FLOWDOC_STAGING_KEY_PREFIX} from './flowdoc/types.js';
 import {assertDocumentTemplateManifest} from './templates/types.js';
 import type {
@@ -486,11 +487,7 @@ export async function deleteDocumentRecord(
       kind: 'deleted',
     }).catch((error: unknown) => {
       lifecycleNotifyFailures.inc();
-      console.error(
-        `Could not publish the document lifecycle event for ${id} — ` +
-          `other instances' live rooms will be evicted by the reconciliation sweep:`,
-        errorMessage(error),
-      );
+      operationalError('DocumentEventFailed','hocuspocus:update');
     });
     return true;
   } catch (error) {

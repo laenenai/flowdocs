@@ -167,7 +167,7 @@ describe('redis heartbeat transport', () => {
     // left the fresh pair neither current nor disconnected. close()
     // only ever reaches the CURRENT pair, so every failed recycle
     // orphaned a reconnecting pub/sub pair that retried forever.
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const {connectClient, clients} = fakeFactory();
     const connect = vi.fn(() => {
       const client = connectClient();
@@ -211,7 +211,7 @@ describe('redis heartbeat transport', () => {
     // The same leak one step earlier: if the SECOND construction fails,
     // the FIRST fresh client was already armed — it must be closed too,
     // not orphaned half-built.
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const {connectClient, clients} = fakeFactory();
     let freshCount = 0;
     const connect = vi.fn(() => {
@@ -259,7 +259,7 @@ describe('redis heartbeat transport', () => {
   });
 
   it('swallows close errors on individual clients', () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const boom = {publish: vi.fn(), subscribe: vi.fn(), on: vi.fn(), disconnect: vi.fn(() => {
       throw new Error('already gone');
     })};
@@ -268,9 +268,6 @@ describe('redis heartbeat transport', () => {
       onReconnect: () => {},
     });
     expect(() => transport.close()).not.toThrow();
-    expect(console.error).toHaveBeenCalledWith(
-      'redis heartbeat transport: close failed',
-      expect.any(Error),
-    );
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('"errorCode":"RedisHealthFailed"'));
   });
 });

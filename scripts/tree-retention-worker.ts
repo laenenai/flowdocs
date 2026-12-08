@@ -1,6 +1,6 @@
 import {pathToFileURL} from 'node:url';
 
-import {pool} from '../packages/server/src/db-pool.js';
+import {assertRetentionDatabaseRole,pool,retentionPool} from '../packages/server/src/db-pool.js';
 import {readLifecycleDays,retentionPurgeAuthorized,runTreeRetention} from '../packages/server/src/tree/lifecycle.js';
 
 export async function main(): Promise<void> {
@@ -8,6 +8,7 @@ export async function main(): Promise<void> {
   const days = readLifecycleDays(process.env);
   const dryRun = !execute || process.argv.includes('--dry-run') || !retentionPurgeAuthorized(process.env,days);
   try {
+    await assertRetentionDatabaseRole();
     const result = await runTreeRetention({now: new Date(),dryRun});
     // Explicitly bounded operational output: no receipt/resource hashes or IDs.
     console.log(JSON.stringify({candidates: result.candidates,batches: result.batches,
@@ -16,7 +17,7 @@ export async function main(): Promise<void> {
     console.error(JSON.stringify({result: 'failure',errorCode: 'TreeRetentionFailed'}));
     process.exitCode = 1;
   } finally {
-    await pool.end();
+    await Promise.all([pool.end(),retentionPool.end()]);
   }
 }
 

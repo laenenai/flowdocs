@@ -85,6 +85,43 @@ describe('createHttpCommentsAdapter', () => {
     ]);
   });
 
+  it('follows every thread and reply cursor instead of silently truncating comments', async () => {
+    const threads = Array.from({length: 51},(_, index) => ({...thread,id: `thread-${index}`,replies: []}));
+    const replies = Array.from({length: 101},(_, index) => ({
+      id: `reply-${index}`,threadId: 'thread-0',body: `Reply ${index}`,
+      author: {id: 'bob',name: 'Bob'},createdAt: thread.createdAt,
+    }));
+    const calls: string[] = [];
+    const controller = new AbortController();
+    const adapter = createHttpCommentsAdapter({
+      baseUrl: 'https://comments.example.com',
+      fetch: (async (input: RequestInfo | URL,init?: RequestInit) => {
+        const url = new URL(String(input));
+        calls.push(`${url.pathname}?${url.searchParams.toString()}`);
+        expect(init?.signal).toBe(controller.signal);
+        if (url.pathname.endsWith('/comments/thread-0/replies')) {
+          expect(url.searchParams.get('cursor')).toBe('100');
+          return json({replies: replies.slice(100),nextCursor: null});
+        }
+        const cursor = Number(url.searchParams.get('cursor') ?? 0);
+        const page = threads.slice(cursor,cursor+50).map((item) => item.id === 'thread-0' && cursor === 0
+          ? {...item,replies: replies.slice(0,100),nextReplyCursor: 100}
+          : item);
+        return json({threads: page,nextCursor: cursor+50 < threads.length ? cursor+50 : null});
+      }) as typeof fetch,
+    });
+
+    const result = await adapter.list('doc-1',controller.signal);
+    expect(result.map((item) => item.id)).toEqual(threads.map((item) => item.id));
+    expect(result[0]?.replies.map((item) => item.id)).toEqual(replies.map((item) => item.id));
+    expect(result.every((item) => !('nextReplyCursor' in item))).toBe(true);
+    expect(calls).toEqual([
+      '/api/documents/doc-1/comments?',
+      '/api/documents/doc-1/comments?cursor=50',
+      '/api/documents/doc-1/comments/thread-0/replies?cursor=100',
+    ]);
+  });
+
   it('sends image anchor fields and an empty quote for image threads', async () => {
     let createdBody: unknown;
     const imageThread: CommentThread = {

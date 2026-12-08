@@ -2,7 +2,7 @@ import {createHmac, randomUUID} from 'node:crypto';
 import {Redis} from 'ioredis';
 import {afterAll, describe, expect, it} from 'vitest';
 
-import {createSharedRateLimiter} from './distributed-rate-limit.js';
+import {createSharedRateLimiter,sharedRateLimiter} from './distributed-rate-limit.js';
 
 const secret = Buffer.alloc(32, 7);
 const redis = new Redis(process.env.REDIS_URL ?? 'redis://127.0.0.1:6379', {lazyConnect: true, maxRetriesPerRequest: 1});
@@ -39,6 +39,21 @@ describe('shared fixed-window abuse limits', () => {
     if (documentId !== undefined) {
       expect(await second.take({bucket, principal, documentId: 'another-document', limit})).toBe(true);
       expect(await second.take({bucket, principal: 'another-principal', documentId, limit})).toBe(true);
+    }
+  });
+
+  it('rejects the local Redis bypass in production',async () => {
+    const previous = {node: process.env.NODE_ENV,disabled: process.env.TREE_RATE_LIMIT_REDIS_DISABLED,key: process.env.TREE_PRIVACY_HMAC_KEY};
+    try {
+      process.env.NODE_ENV = 'production';
+      process.env.TREE_RATE_LIMIT_REDIS_DISABLED = 'true';
+      process.env.TREE_PRIVACY_HMAC_KEY = Buffer.alloc(32,8).toString('base64url');
+      await expect(sharedRateLimiter().take({bucket: 'search',principal: 'production-proof',documentId: randomUUID(),limit: 60}))
+        .rejects.toThrow(/development-only/i);
+    } finally {
+      for (const [name,value] of [['NODE_ENV',previous.node],['TREE_RATE_LIMIT_REDIS_DISABLED',previous.disabled],['TREE_PRIVACY_HMAC_KEY',previous.key]] as const) {
+        if (value === undefined) delete process.env[name]; else process.env[name] = value;
+      }
     }
   });
 });

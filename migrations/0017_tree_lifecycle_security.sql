@@ -15,6 +15,9 @@ $roles$;
 
 ALTER TABLE document_tree_content ADD COLUMN IF NOT EXISTS detached_at timestamptz;
 ALTER TABLE document_trees ADD COLUMN IF NOT EXISTS closed_at timestamptz;
+-- Template blueprints used to forbid shared section content. Finite lifecycle
+-- needs the actual reference count, not a uniqueness side channel.
+DROP INDEX IF EXISTS document_nodes_content_document_unique_idx;
 
 CREATE TABLE IF NOT EXISTS tree_legal_holds (
   id uuid PRIMARY KEY,
@@ -80,6 +83,10 @@ CREATE TABLE IF NOT EXISTS tree_retention_receipts (
   ledger_head_hash text NOT NULL CHECK (ledger_head_hash ~ '^[a-f0-9]{64}$'),
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE tree_retention_receipts ADD COLUMN IF NOT EXISTS retention_class text NOT NULL DEFAULT 'content';
+ALTER TABLE tree_retention_receipts DROP CONSTRAINT IF EXISTS tree_retention_receipts_class_check;
+ALTER TABLE tree_retention_receipts ADD CONSTRAINT tree_retention_receipts_class_check
+  CHECK (retention_class IN ('content','activity','logs','metrics','backups','support'));
 
 -- Registered external/hot/derived copies carry identifiers only. Their bytes
 -- remain in the owning encrypted artifact store; erasure destroys key material
@@ -87,15 +94,56 @@ CREATE TABLE IF NOT EXISTS tree_retention_receipts (
 CREATE TABLE IF NOT EXISTS tree_artifact_copies (
   id text PRIMARY KEY,
   copy_kind text NOT NULL CHECK (copy_kind IN
-    ('comment','reply','asset','rendition','translation','descriptor','anchor','search','cache','export','staging','support','backup','log','metric')),
+    ('snapshot','version','comment','reply','asset','rendition','translation','descriptor','anchor','search','cache','export','staging','support','backup','log','metric')),
   target_document_id text,
+  tree_document_id text,
+  owner_artifact_id text,
   retention_class text NOT NULL CHECK (retention_class IN ('content','activity','logs','metrics','backups','support')),
+  blocks_content boolean NOT NULL DEFAULT true,
   available boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
   removed_at timestamptz
 );
 CREATE INDEX IF NOT EXISTS tree_artifact_retention_idx ON tree_artifact_copies(retention_class,created_at) WHERE available;
 CREATE INDEX IF NOT EXISTS tree_artifact_target_idx ON tree_artifact_copies(target_document_id) WHERE available;
+
+CREATE OR REPLACE FUNCTION tree_register_artifact(
+  p_id text,p_copy_kind text,p_target_document_id text,p_retention_class text,
+  p_owner_artifact_id text DEFAULT NULL,p_blocks_content boolean DEFAULT true,
+  p_created_at timestamptz DEFAULT now()
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
+DECLARE v_tree text;
+BEGIN
+  IF p_id IS NULL OR length(p_id) < 1 OR length(p_id) > 512 OR p_owner_artifact_id IS NOT NULL AND length(p_owner_artifact_id) > 512
+     OR p_copy_kind NOT IN ('snapshot','version','comment','reply','asset','rendition','translation','descriptor','anchor','search','cache','export','staging','support','backup','log','metric')
+     OR p_retention_class NOT IN ('content','activity','logs','metrics','backups','support')
+     OR p_target_document_id IS NOT NULL AND p_target_document_id !~ '^[A-Za-z0-9_-]{1,200}$'
+     OR p_blocks_content IS NULL OR p_created_at IS NULL THEN
+    RAISE EXCEPTION 'invalid artifact registration';
+  END IF;
+  IF p_target_document_id IS NOT NULL THEN
+    SELECT c.tree_document_id INTO v_tree FROM document_tree_content c WHERE c.content_document_id=p_target_document_id;
+  END IF;
+  INSERT INTO tree_artifact_copies(id,copy_kind,target_document_id,tree_document_id,owner_artifact_id,
+    retention_class,blocks_content,available,created_at,removed_at)
+  VALUES(p_id,p_copy_kind,p_target_document_id,v_tree,p_owner_artifact_id,p_retention_class,p_blocks_content,true,p_created_at,NULL)
+  ON CONFLICT(id) DO UPDATE SET target_document_id=excluded.target_document_id,
+    tree_document_id=excluded.tree_document_id,owner_artifact_id=excluded.owner_artifact_id,
+    retention_class=excluded.retention_class,blocks_content=excluded.blocks_content;
+END
+$fn$;
+
+-- Only the runtime/operator path may publish deployment authorization. The
+-- retention role can read this indirectly inside the locked destructor but
+-- cannot grant itself permission to shred.
+CREATE TABLE IF NOT EXISTS tree_retention_controls (
+  singleton integer PRIMARY KEY CHECK (singleton = 1),
+  purge_enabled boolean NOT NULL DEFAULT false,
+  schedule_id text NOT NULL DEFAULT '',
+  authorized_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO tree_retention_controls(singleton,purge_enabled,schedule_id)
+VALUES(1,false,'') ON CONFLICT(singleton) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS tree_security_ledger (
   seq bigint PRIMARY KEY CHECK (seq > 0),
@@ -117,8 +165,8 @@ CREATE TABLE IF NOT EXISTS tree_security_ledger_state (
 INSERT INTO tree_security_ledger_state(singleton,seq,head_hash)
 VALUES(1,0,repeat('0',64)) ON CONFLICT(singleton) DO NOTHING;
 
--- Each key is fixed by the producing module. Values are only IDs, hashes,
--- enumerations, and small counts; no text/config/signature/token is accepted.
+-- Closed event schemas are part of the security boundary: role membership
+-- alone never permits arbitrary security semantics or arbitrary locators.
 CREATE OR REPLACE FUNCTION tree_security_ledger_append(
   p_event_type text,p_tree_document_id text,p_document_id text,p_actor_id text,
   p_occurred_at timestamptz,p_payload jsonb
@@ -131,24 +179,61 @@ DECLARE
   v_seq bigint;
   v_key text;
   v_value jsonb;
+  v_required text[];
+  v_allowed text[];
+  v_expected_status text;
+  v_uuid text := '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
+  v_time text;
 BEGIN
   IF current_user <> session_user AND NOT pg_has_role(session_user,'flowdoc_tree_runtime','MEMBER')
      AND NOT pg_has_role(session_user,'flowdoc_tree_retention','MEMBER') THEN
     RAISE EXCEPTION 'ledger caller role denied';
   END IF;
-  IF p_event_type IS NULL OR p_event_type !~ '^[a-z][a-z0-9.-]{1,63}$'
+  IF p_event_type NOT IN ('erasure.requested','erasure.approved','privacy.hold.created',
+       'privacy.hold.released','privacy.correction','retention.run','retention.erased',
+       'grants.approved','migration.applied','tree.acl.changed','tree.policy.changed')
      OR p_actor_id IS NULL OR length(p_actor_id) > 200 OR p_actor_id = ''
-     OR p_occurred_at IS NULL OR p_payload IS NULL OR jsonb_typeof(p_payload) <> 'object'
-     OR octet_length(p_payload::text) > 4096 THEN
-    RAISE EXCEPTION 'invalid ledger input';
+     OR p_occurred_at IS NULL OR p_occurred_at < now()-interval '24 hours'
+     OR p_occurred_at > now()+interval '5 minutes'
+     OR p_payload IS NULL OR jsonb_typeof(p_payload) <> 'object'
+     OR octet_length(p_payload::text) > 4096
+     OR (p_tree_document_id IS NOT NULL AND p_tree_document_id !~ v_uuid)
+     OR (p_document_id IS NOT NULL AND p_document_id !~ v_uuid) THEN
+    RAISE EXCEPTION 'invalid ledger input, UUID, event type, or time range';
+  END IF;
+  CASE p_event_type
+    WHEN 'erasure.requested' THEN
+      v_required := ARRAY['erasureId','requestHash','resourceHmac','status']; v_expected_status := 'pending';
+    WHEN 'erasure.approved' THEN
+      v_required := ARRAY['erasureId','receiptHash','resourceHmac','status']; v_expected_status := 'complete';
+    WHEN 'privacy.hold.created' THEN
+      v_required := ARRAY['holdId','status']; v_expected_status := 'active';
+    WHEN 'privacy.hold.released' THEN
+      v_required := ARRAY['holdId','status']; v_expected_status := 'released';
+    WHEN 'privacy.correction' THEN
+      v_required := ARRAY['correctionId','previousEntryHash'];
+      v_allowed := ARRAY['correctionId','previousEntryHash','previousLedgerHash'];
+    WHEN 'retention.run' THEN
+      v_required := ARRAY['receiptHash','scheduleId','candidateCount','batchCount','status'];
+    WHEN 'retention.erased' THEN
+      v_required := ARRAY['receiptHash','resourceHmac','status']; v_expected_status := 'erased';
+    ELSE
+      v_required := ARRAY['status']; v_allowed := ARRAY['planHash','diffHash','manifestHash','status'];
+      v_expected_status := 'complete';
+  END CASE;
+  v_allowed := coalesce(v_allowed,v_required);
+  IF EXISTS(SELECT 1 FROM jsonb_object_keys(p_payload) k WHERE k <> ALL(v_allowed))
+     OR EXISTS(SELECT 1 FROM unnest(v_required) k WHERE NOT p_payload ? k) THEN
+    RAISE EXCEPTION 'invalid ledger payload schema for event type';
+  END IF;
+  IF v_expected_status IS NOT NULL AND p_payload->>'status' <> v_expected_status THEN
+    RAISE EXCEPTION 'invalid ledger payload status';
+  END IF;
+  IF p_event_type='retention.run' AND p_payload->>'status' NOT IN ('dry-run','complete') THEN
+    RAISE EXCEPTION 'invalid retention ledger status';
   END IF;
   FOR v_key,v_value IN SELECT key,value FROM jsonb_each(p_payload) LOOP
-    IF v_key NOT IN ('receiptHash','requestHash','planHash','diffHash','manifestHash',
-       'resourceKind','resourceHmac','status','scheduleId','candidateCount','batchCount',
-       'correctionId','previousEntryHash','previousLedgerHash','holdId','erasureId') THEN
-      RAISE EXCEPTION 'invalid ledger payload key';
-    END IF;
-    IF jsonb_typeof(v_value) NOT IN ('string','number','boolean','null') THEN
+    IF jsonb_typeof(v_value) NOT IN ('string','number') THEN
       RAISE EXCEPTION 'invalid ledger payload value';
     END IF;
     IF jsonb_typeof(v_value) = 'string' AND
@@ -160,37 +245,35 @@ BEGIN
        (jsonb_typeof(v_value)<>'string' OR v_value #>> '{}' !~ '^[a-f0-9]{64}$') THEN
       RAISE EXCEPTION 'invalid ledger hash';
     END IF;
-    IF v_key='resourceKind' AND (jsonb_typeof(v_value)<>'string' OR
-       v_value #>> '{}' NOT IN ('tree-content','comment','asset','export','support-bundle')) THEN
-      RAISE EXCEPTION 'invalid ledger resource kind';
+    IF v_key IN ('holdId','erasureId') AND
+       (jsonb_typeof(v_value)<>'string' OR v_value #>> '{}' !~ v_uuid) THEN
+      RAISE EXCEPTION 'invalid ledger UUID payload';
     END IF;
-    IF v_key='status' AND (jsonb_typeof(v_value)<>'string' OR
-       v_value #>> '{}' NOT IN ('pending','complete','dry-run','erased','active','released')) THEN
-      RAISE EXCEPTION 'invalid ledger status';
-    END IF;
-    IF v_key='scheduleId' AND (jsonb_typeof(v_value)<>'string' OR
-       v_value #>> '{}' !~ '^tree-v1:[0-9:]+$') THEN
-      RAISE EXCEPTION 'invalid ledger schedule';
-    END IF;
-    IF v_key IN ('candidateCount','batchCount') AND
-       (jsonb_typeof(v_value)<>'number' OR v_value #>> '{}' !~ '^(0|[1-9][0-9]{0,5})$') THEN
-      RAISE EXCEPTION 'invalid ledger count';
-    END IF;
-    IF v_key IN ('correctionId','holdId','erasureId') AND
+    IF v_key='correctionId' AND
        (jsonb_typeof(v_value)<>'string' OR v_value #>> '{}' !~ '^[A-Za-z0-9-]{1,128}$') THEN
       RAISE EXCEPTION 'invalid ledger identifier';
     END IF;
+    IF v_key='scheduleId' AND (jsonb_typeof(v_value)<>'string' OR
+       v_value #>> '{}' !~ '^tree-v1:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}$') THEN
+      RAISE EXCEPTION 'invalid ledger schedule';
+    END IF;
+    IF v_key IN ('candidateCount','batchCount') AND
+       (jsonb_typeof(v_value)<>'number' OR v_value #>> '{}' !~ '^(0|[1-9][0-9]{0,5})$'
+        OR (v_key='batchCount' AND (v_value #>> '{}')::integer > 100)) THEN
+      RAISE EXCEPTION 'invalid ledger count';
+    END IF;
   END LOOP;
-  LOCK TABLE tree_security_ledger IN ACCESS EXCLUSIVE MODE;
-  LOCK TABLE tree_security_ledger_state IN ACCESS EXCLUSIVE MODE;
+  -- The controlled head row is the append serialization point. Table-wide
+  -- ACCESS EXCLUSIVE locks are unnecessary and can deadlock against erasure.
   SELECT s.seq,s.head_hash INTO v_previous FROM tree_security_ledger_state s WHERE singleton=1 FOR UPDATE;
   SELECT COALESCE(max(l.seq),0) INTO v_seq FROM tree_security_ledger l;
   IF v_seq <> v_previous.seq THEN RAISE EXCEPTION 'ledger head mismatch'; END IF;
   v_seq := v_seq + 1;
   v_payload_hash := encode(sha256(convert_to(p_payload::text,'UTF8')),'hex');
+  v_time := to_char(p_occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"');
   v_hash := encode(sha256(convert_to(concat_ws(E'\x1f',v_seq::text,v_previous.head_hash,
     v_payload_hash,p_event_type,coalesce(p_tree_document_id,''),coalesce(p_document_id,''),
-    p_actor_id,p_occurred_at::text),'UTF8')),'hex');
+    p_actor_id,v_time),'UTF8')),'hex');
   INSERT INTO tree_security_ledger(seq,prev_hash,entry_hash,payload_hash,event_type,
     tree_document_id,document_id,actor_id,occurred_at,payload)
   VALUES(v_seq,v_previous.head_hash,v_hash,v_payload_hash,p_event_type,
@@ -227,17 +310,22 @@ BEGIN
 END
 $triggers$;
 
-CREATE OR REPLACE FUNCTION tree_mark_detached_content() RETURNS trigger LANGUAGE plpgsql AS $fn$
+CREATE OR REPLACE FUNCTION tree_mark_detached_content() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
 BEGIN
   IF TG_OP IN ('DELETE','UPDATE') AND old.content_document_id IS NOT NULL THEN
-    UPDATE document_tree_content SET detached_at=coalesce(detached_at,now())
-      WHERE content_document_id=old.content_document_id;
+    UPDATE document_tree_content c SET detached_at=CASE
+      WHEN EXISTS(SELECT 1 FROM document_nodes n WHERE n.content_document_id=old.content_document_id)
+        THEN NULL ELSE coalesce(c.detached_at,now()) END
+      WHERE c.content_document_id=old.content_document_id;
   END IF;
   IF TG_OP IN ('INSERT','UPDATE') AND new.content_document_id IS NOT NULL THEN
     UPDATE document_tree_content SET detached_at=NULL WHERE content_document_id=new.content_document_id;
   END IF;
-  IF TG_OP='DELETE' THEN INSERT INTO tree_artifact_copies(id,copy_kind,target_document_id,retention_class)
-    VALUES('node:'||old.id,'descriptor',old.content_document_id,'content') ON CONFLICT(id) DO NOTHING;
+  IF TG_OP IN ('INSERT','DELETE') THEN
+    PERFORM tree_register_artifact('node:'||coalesce(new.id,old.id),'descriptor',
+      coalesce(new.content_document_id,old.content_document_id),'content',coalesce(new.id,old.id),false,
+      coalesce(new.created_at,old.created_at));
   END IF;
   RETURN coalesce(new,old);
 END
@@ -245,6 +333,108 @@ $fn$;
 DROP TRIGGER IF EXISTS document_nodes_lifecycle ON document_nodes;
 CREATE TRIGGER document_nodes_lifecycle AFTER INSERT OR UPDATE OF content_document_id OR DELETE ON document_nodes
 FOR EACH ROW EXECUTE FUNCTION tree_mark_detached_content();
+
+CREATE OR REPLACE FUNCTION tree_artifact_row_insert() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
+DECLARE v_target text; v_created timestamptz; v_node jsonb;
+BEGIN
+  CASE TG_TABLE_NAME
+    WHEN 'document_versions' THEN
+      PERFORM tree_register_artifact('version:'||new.id,'version',new.document_id,'activity',new.id::text,true,new.created_at);
+    WHEN 'comment_threads' THEN
+      PERFORM tree_register_artifact('comment:'||new.id,'comment',new.document_id,'activity',new.id,true,new.created_at);
+      IF new.anchor_kind='image' AND new.asset_id IS NOT NULL THEN
+        PERFORM tree_register_artifact('anchor:'||new.id,'anchor',new.document_id,'content',new.asset_id,false,new.created_at);
+      END IF;
+    WHEN 'comment_replies' THEN
+      SELECT t.document_id INTO v_target FROM comment_threads t WHERE t.id=new.thread_id;
+      PERFORM tree_register_artifact('reply:'||new.id,'reply',v_target,'activity',new.id,true,new.created_at);
+    WHEN 'document_assets' THEN
+      PERFORM tree_register_artifact('asset:'||new.id,'asset',new.document_id,'content',new.id,true,new.created_at);
+    WHEN 'document_asset_variants' THEN
+      SELECT a.document_id INTO v_target FROM document_assets a WHERE a.id=new.asset_id;
+      PERFORM tree_register_artifact('rendition:'||new.asset_id||':'||new.variant,'rendition',v_target,'content',new.asset_id,true,new.created_at);
+    WHEN 'document_translations' THEN
+      PERFORM tree_register_artifact('translation:'||new.document_id||':'||new.language,'translation',new.document_id,'content',new.language,true,new.updated_at);
+    WHEN 'flowdoc_imports' THEN
+      IF new.document_id IS NOT NULL THEN
+        PERFORM tree_register_artifact('staging:'||new.id,'staging',new.document_id,'content',new.id,true,new.created_at);
+      END IF;
+    ELSE
+      RAISE EXCEPTION 'unsupported artifact trigger table';
+  END CASE;
+  RETURN new;
+END
+$fn$;
+
+CREATE OR REPLACE FUNCTION tree_artifact_row_delete() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
+DECLARE v_ids text[] := ARRAY[]::text[];
+BEGIN
+  CASE TG_TABLE_NAME
+    WHEN 'document_versions' THEN v_ids := ARRAY['version:'||old.id];
+    WHEN 'comment_threads' THEN v_ids := ARRAY['comment:'||old.id,'anchor:'||old.id];
+    WHEN 'comment_replies' THEN v_ids := ARRAY['reply:'||old.id];
+    WHEN 'document_assets' THEN v_ids := ARRAY['asset:'||old.id];
+    WHEN 'document_asset_variants' THEN v_ids := ARRAY['rendition:'||old.asset_id||':'||old.variant];
+    WHEN 'document_translations' THEN v_ids := ARRAY['translation:'||old.document_id||':'||old.language];
+    ELSE RAISE EXCEPTION 'unsupported artifact delete trigger table';
+  END CASE;
+  UPDATE tree_artifact_copies SET available=false,removed_at=now() WHERE id=ANY(v_ids) AND available;
+  RETURN old;
+END
+$fn$;
+
+CREATE OR REPLACE FUNCTION tree_snapshot_artifact_insert() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
+DECLARE v_node jsonb;
+BEGIN
+  FOR v_node IN SELECT value FROM jsonb_array_elements(coalesce(new.snapshot->'nodes','[]'::jsonb)) LOOP
+    IF v_node->>'contentDocumentId' IS NOT NULL THEN
+      PERFORM tree_register_artifact('snapshot:'||new.document_id||':'||new.tree_version||':'||(v_node->>'contentDocumentId'),
+        'snapshot',v_node->>'contentDocumentId','activity',new.document_id||':'||new.tree_version,true,new.created_at);
+    END IF;
+  END LOOP;
+  RETURN new;
+END
+$fn$;
+
+DO $artifact_triggers$
+DECLARE table_name text;
+BEGIN
+  FOREACH table_name IN ARRAY ARRAY['document_versions','comment_threads','comment_replies',
+    'document_assets','document_asset_variants','document_translations','flowdoc_imports'] LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS tree_artifact_insert ON %I',table_name);
+    EXECUTE format('CREATE TRIGGER tree_artifact_insert AFTER INSERT ON %I FOR EACH ROW EXECUTE FUNCTION tree_artifact_row_insert()',table_name);
+  END LOOP;
+  FOREACH table_name IN ARRAY ARRAY['document_versions','comment_threads','comment_replies',
+    'document_assets','document_asset_variants','document_translations'] LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS tree_artifact_delete ON %I',table_name);
+    EXECUTE format('CREATE TRIGGER tree_artifact_delete AFTER DELETE ON %I FOR EACH ROW EXECUTE FUNCTION tree_artifact_row_delete()',table_name);
+  END LOOP;
+END
+$artifact_triggers$;
+DROP TRIGGER IF EXISTS tree_artifact_insert ON document_tree_snapshots;
+CREATE TRIGGER tree_artifact_insert AFTER INSERT ON document_tree_snapshots
+FOR EACH ROW EXECUTE FUNCTION tree_snapshot_artifact_insert();
+
+-- Backfill references for existing artifacts without making erased copies live.
+SELECT tree_register_artifact('version:'||id,'version',document_id,'activity',id::text,true,created_at) FROM document_versions;
+SELECT tree_register_artifact('comment:'||id,'comment',document_id,'activity',id,true,created_at) FROM comment_threads;
+SELECT tree_register_artifact('anchor:'||id,'anchor',document_id,'content',asset_id,false,created_at)
+  FROM comment_threads WHERE anchor_kind='image' AND asset_id IS NOT NULL;
+SELECT tree_register_artifact('reply:'||r.id,'reply',t.document_id,'activity',r.id,true,r.created_at)
+  FROM comment_replies r JOIN comment_threads t ON t.id=r.thread_id;
+SELECT tree_register_artifact('asset:'||id,'asset',document_id,'content',id,true,created_at) FROM document_assets;
+SELECT tree_register_artifact('rendition:'||v.asset_id||':'||v.variant,'rendition',a.document_id,'content',v.asset_id,true,v.created_at)
+  FROM document_asset_variants v JOIN document_assets a ON a.id=v.asset_id;
+SELECT tree_register_artifact('translation:'||document_id||':'||language,'translation',document_id,'content',language,true,updated_at) FROM document_translations;
+SELECT tree_register_artifact('staging:'||id,'staging',document_id,'content',id,true,created_at)
+  FROM flowdoc_imports WHERE document_id IS NOT NULL;
+SELECT tree_register_artifact('snapshot:'||s.document_id||':'||s.tree_version||':'||(n.value->>'contentDocumentId'),
+  'snapshot',n.value->>'contentDocumentId','activity',s.document_id||':'||s.tree_version,true,s.created_at)
+  FROM document_tree_snapshots s CROSS JOIN LATERAL jsonb_array_elements(coalesce(s.snapshot->'nodes','[]'::jsonb)) n(value)
+  WHERE n.value->>'contentDocumentId' IS NOT NULL;
 
 CREATE OR REPLACE FUNCTION tree_shred_document(p_document_id text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
@@ -268,11 +458,119 @@ BEGIN
 END
 $fn$;
 
+CREATE OR REPLACE FUNCTION tree_retire_artifact(p_id text,p_now timestamptz) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
+DECLARE v_copy record; v_controls record;
+BEGIN
+  IF current_user <> session_user AND NOT pg_has_role(session_user,'flowdoc_tree_retention','MEMBER') THEN
+    RAISE EXCEPTION 'retention caller role denied';
+  END IF;
+  SELECT * INTO v_controls FROM tree_retention_controls WHERE singleton=1 FOR UPDATE;
+  IF NOT FOUND OR NOT v_controls.purge_enabled
+     OR v_controls.schedule_id !~ '^tree-v1:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}$' THEN
+    RAISE EXCEPTION 'retention purge control and exact schedule signoff required';
+  END IF;
+  -- Resolve without locking, then lock the parent before the registry row.
+  -- Privacy erasure uses this same parent->child artifact order.
+  SELECT * INTO v_copy FROM tree_artifact_copies WHERE id=p_id AND available;
+  IF NOT FOUND THEN RETURN; END IF;
+  IF v_copy.target_document_id IS NOT NULL THEN
+    PERFORM 1 FROM documents WHERE id=v_copy.target_document_id FOR UPDATE;
+  END IF;
+  SELECT * INTO v_copy FROM tree_artifact_copies WHERE id=p_id AND available FOR UPDATE;
+  IF NOT FOUND THEN RETURN; END IF;
+  IF EXISTS(SELECT 1 FROM tree_legal_holds h WHERE h.released_at IS NULL AND
+    ((h.scope_kind='document' AND h.scope_id=v_copy.target_document_id)
+      OR (h.scope_kind='tree' AND h.scope_id=v_copy.tree_document_id)
+      OR (h.scope_kind='backup' AND v_copy.retention_class='backups' AND h.scope_id IN (v_copy.id,v_copy.target_document_id,v_copy.tree_document_id))
+      OR (h.scope_kind='log' AND v_copy.retention_class='logs' AND h.scope_id IN (v_copy.id,v_copy.target_document_id,v_copy.tree_document_id)))) THEN
+    RAISE EXCEPTION 'retention legal hold changed';
+  END IF;
+  CASE v_copy.copy_kind
+    WHEN 'comment' THEN DELETE FROM comment_threads WHERE id=v_copy.owner_artifact_id AND document_id=v_copy.target_document_id;
+    WHEN 'reply' THEN DELETE FROM comment_replies WHERE id=v_copy.owner_artifact_id;
+    WHEN 'asset' THEN
+      DELETE FROM document_asset_variants WHERE asset_id=v_copy.owner_artifact_id;
+      DELETE FROM document_assets WHERE id=v_copy.owner_artifact_id AND document_id=v_copy.target_document_id;
+    WHEN 'rendition' THEN
+      DELETE FROM document_asset_variants WHERE asset_id=v_copy.owner_artifact_id
+        AND variant=split_part(v_copy.id,':',3);
+    WHEN 'translation' THEN
+      DELETE FROM document_translations WHERE document_id=v_copy.target_document_id AND language=v_copy.owner_artifact_id;
+    WHEN 'version' THEN
+      DELETE FROM document_versions WHERE id::text=v_copy.owner_artifact_id AND document_id=v_copy.target_document_id;
+    WHEN 'snapshot' THEN
+      DELETE FROM document_tree_snapshots WHERE document_id=split_part(v_copy.owner_artifact_id,':',1)
+        AND tree_version::text=split_part(v_copy.owner_artifact_id,':',2);
+    ELSE NULL;
+  END CASE;
+  UPDATE tree_artifact_copies SET available=false,removed_at=p_now WHERE id=p_id;
+END
+$fn$;
+
+CREATE OR REPLACE FUNCTION tree_expire_tree_activity(p_now timestamptz,p_days integer,p_limit integer) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
+DECLARE v_controls record; v_count integer := 0; v_events integer := 0;
+BEGIN
+  IF current_user <> session_user AND NOT pg_has_role(session_user,'flowdoc_tree_retention','MEMBER') THEN
+    RAISE EXCEPTION 'retention caller role denied';
+  END IF;
+  IF p_days NOT BETWEEN 1 AND 3650 OR p_limit NOT BETWEEN 0 AND 100 THEN RAISE EXCEPTION 'invalid activity retention input'; END IF;
+  SELECT * INTO v_controls FROM tree_retention_controls WHERE singleton=1 FOR UPDATE;
+  IF NOT FOUND OR NOT v_controls.purge_enabled
+     OR split_part(v_controls.schedule_id,':',3)::integer <> p_days THEN
+    RAISE EXCEPTION 'retention purge control and exact activity signoff required';
+  END IF;
+  WITH doomed AS (
+    SELECT e.ctid FROM document_tree_events e JOIN document_trees t ON t.document_id=e.document_id
+    WHERE t.closed_at IS NOT NULL AND t.closed_at <= p_now-(p_days||' days')::interval
+      AND e.created_at < p_now-(p_days||' days')::interval
+      AND NOT EXISTS(SELECT 1 FROM tree_legal_holds h WHERE h.released_at IS NULL
+        AND h.scope_kind IN ('tree','log') AND h.scope_id=t.document_id)
+    ORDER BY e.created_at,e.id LIMIT p_limit
+  ), deleted AS (
+    DELETE FROM document_tree_events e USING doomed d WHERE e.ctid=d.ctid RETURNING 1
+  ) SELECT count(*) INTO v_events FROM deleted;
+  v_count := v_events;
+  WITH doomed AS (
+    SELECT s.ctid FROM document_tree_snapshots s JOIN document_trees t ON t.document_id=s.document_id
+    WHERE t.closed_at IS NOT NULL AND t.closed_at <= p_now-(p_days||' days')::interval
+      AND s.created_at < p_now-(p_days||' days')::interval
+      AND NOT EXISTS(SELECT 1 FROM tree_legal_holds h WHERE h.released_at IS NULL
+        AND h.scope_kind IN ('tree','log') AND h.scope_id=t.document_id)
+    ORDER BY s.created_at,s.document_id,s.tree_version LIMIT p_limit-v_count
+  ), deleted AS (
+    DELETE FROM document_tree_snapshots s USING doomed d WHERE s.ctid=d.ctid RETURNING 1
+  ) SELECT count(*) INTO v_count FROM deleted;
+  RETURN v_events+v_count;
+END
+$fn$;
+
+CREATE OR REPLACE FUNCTION tree_retention_set_controls(
+  p_purge_enabled boolean,p_schedule_id text,p_now timestamptz
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
+BEGIN
+  IF current_user <> session_user AND NOT pg_has_role(session_user,'flowdoc_tree_runtime','MEMBER') THEN
+    RAISE EXCEPTION 'retention operator role denied';
+  END IF;
+  IF p_purge_enabled IS NULL OR p_now IS NULL OR p_schedule_id IS NULL
+     OR (p_purge_enabled AND p_schedule_id !~ '^tree-v1:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}$')
+     OR (NOT p_purge_enabled AND p_schedule_id <> '') THEN
+    RAISE EXCEPTION 'invalid retention operator controls';
+  END IF;
+  INSERT INTO tree_retention_controls(singleton,purge_enabled,schedule_id,authorized_at)
+  VALUES(1,p_purge_enabled,p_schedule_id,p_now)
+  ON CONFLICT(singleton) DO UPDATE SET purge_enabled=excluded.purge_enabled,
+    schedule_id=excluded.schedule_id,authorized_at=excluded.authorized_at;
+END
+$fn$;
+
 CREATE OR REPLACE FUNCTION tree_retention_destroy_content(
   p_content_document_id text,p_now timestamptz,p_content_days integer,
   p_locator_hash text,p_receipt_hash text
 ) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
 DECLARE v_tree text; v_detached timestamptz; v_requester text := 'retention-service';
+  v_controls record;
 BEGIN
   IF current_user <> session_user AND NOT pg_has_role(session_user,'flowdoc_tree_retention','MEMBER') THEN
     RAISE EXCEPTION 'retention caller role denied';
@@ -280,6 +578,12 @@ BEGIN
   IF p_content_days NOT BETWEEN 1 AND 365 OR p_content_document_id !~* '^[0-9a-f-]{36}$'
      OR p_locator_hash !~ '^[a-f0-9]{64}$' OR p_receipt_hash !~ '^[a-f0-9]{64}$' THEN
     RAISE EXCEPTION 'invalid retention input';
+  END IF;
+  SELECT * INTO v_controls FROM tree_retention_controls WHERE singleton=1 FOR UPDATE;
+  IF NOT FOUND OR NOT v_controls.purge_enabled
+     OR v_controls.schedule_id !~ '^tree-v1:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}:[1-9][0-9]{0,3}$'
+     OR split_part(v_controls.schedule_id,':',2)::integer <> p_content_days THEN
+    RAISE EXCEPTION 'retention purge control and exact schedule signoff required';
   END IF;
   SELECT c.tree_document_id,c.detached_at INTO v_tree,v_detached FROM document_tree_content c
     WHERE c.content_document_id=p_content_document_id FOR UPDATE;
@@ -307,7 +611,7 @@ $fn$;
 CREATE OR REPLACE FUNCTION tree_privacy_approve_erasure(
   p_erasure_id uuid,p_admin_id text,p_expected_hash text,p_locator_hash text,p_receipt_hash text
 ) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
-DECLARE r record; v_tree text; v_document text;
+DECLARE r record; v_tree text; v_document text; v_copy record;
 BEGIN
   IF current_user <> session_user AND NOT pg_has_role(session_user,'flowdoc_tree_retention','MEMBER') THEN
     RAISE EXCEPTION 'privacy caller role denied';
@@ -327,7 +631,28 @@ BEGIN
   END IF;
   v_document := CASE WHEN r.resource_kind IN ('comment','asset') THEN split_part(r.resource_locator,'/',1)
     WHEN r.resource_kind='tree-content' THEN r.resource_locator ELSE NULL END;
-  SELECT c.tree_document_id INTO v_tree FROM document_tree_content c WHERE c.content_document_id=v_document;
+  IF r.resource_kind IN ('export','support-bundle') THEN
+    SELECT * INTO v_copy FROM tree_artifact_copies WHERE id=r.resource_locator
+      AND copy_kind=CASE r.resource_kind WHEN 'export' THEN 'export' ELSE 'support' END AND available;
+    IF NOT FOUND THEN RAISE EXCEPTION 'erasure resource ownership mismatch'; END IF;
+    v_document := v_copy.target_document_id;
+    v_tree := v_copy.tree_document_id;
+  END IF;
+  -- The locator's document is an ownership claim, never proof of ownership.
+  -- Prove the exact parent before any tombstone or child deletion occurs.
+  IF r.resource_kind='comment' AND NOT EXISTS(
+    SELECT 1 FROM comment_threads t WHERE t.id=split_part(r.resource_locator,'/',2)
+      AND t.document_id=v_document) THEN
+    RAISE EXCEPTION 'erasure resource ownership mismatch';
+  END IF;
+  IF r.resource_kind='asset' AND NOT EXISTS(
+    SELECT 1 FROM document_assets a WHERE a.id=split_part(r.resource_locator,'/',2)
+      AND a.document_id=v_document) THEN
+    RAISE EXCEPTION 'erasure resource ownership mismatch';
+  END IF;
+  IF v_tree IS NULL THEN
+    SELECT c.tree_document_id INTO v_tree FROM document_tree_content c WHERE c.content_document_id=v_document;
+  END IF;
   PERFORM 1 FROM documents WHERE id IN (v_document,v_tree) ORDER BY id FOR UPDATE;
   IF EXISTS(SELECT 1 FROM tree_legal_holds h WHERE h.released_at IS NULL AND true AND
     ((h.scope_kind='document' AND h.scope_id=v_document) OR (h.scope_kind='tree' AND h.scope_id=v_tree))) THEN
@@ -340,10 +665,12 @@ BEGIN
     r.created_at,now(),p_receipt_hash);
   IF r.resource_kind='tree-content' THEN PERFORM tree_shred_document(v_document);
   ELSIF r.resource_kind='comment' THEN
-    DELETE FROM comment_replies WHERE thread_id=split_part(r.resource_locator,'/',2);
+    DELETE FROM comment_replies cr USING comment_threads t
+      WHERE cr.thread_id=t.id AND t.id=split_part(r.resource_locator,'/',2) AND t.document_id=v_document;
     DELETE FROM comment_threads WHERE id=split_part(r.resource_locator,'/',2) AND document_id=v_document;
   ELSIF r.resource_kind='asset' THEN
-    DELETE FROM document_asset_variants WHERE asset_id=split_part(r.resource_locator,'/',2);
+    DELETE FROM document_asset_variants v USING document_assets a
+      WHERE v.asset_id=a.id AND a.id=split_part(r.resource_locator,'/',2) AND a.document_id=v_document;
     DELETE FROM document_assets WHERE id=split_part(r.resource_locator,'/',2) AND document_id=v_document;
   ELSE
     UPDATE tree_artifact_copies SET available=false,removed_at=now()
@@ -356,18 +683,50 @@ BEGIN
 END
 $fn$;
 
+-- Role-group grants are installed by migrations; production operators only
+-- create LOGIN users and grant membership (scripts/provision-tree-role-membership.sql).
+-- Sensitive tables are deliberately absent from these broad grants.
+DO $app_grants$
+DECLARE table_name text;
+BEGIN
+  FOR table_name IN
+    SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='public' AND c.relkind='r' AND c.relname NOT IN
+      ('schema_migrations','tree_security_ledger','tree_security_ledger_state','tree_tombstones',
+       'tree_activity_corrections','tree_retention_receipts','tree_legal_holds','tree_erasure_requests',
+       'tree_artifact_copies','tree_retention_controls')
+  LOOP
+    EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE %I TO flowdoc_tree_runtime',table_name);
+    EXECUTE format('GRANT SELECT ON TABLE %I TO flowdoc_tree_retention',table_name);
+  END LOOP;
+END
+$app_grants$;
+GRANT USAGE ON SCHEMA public TO flowdoc_tree_runtime,flowdoc_tree_retention;
+GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO flowdoc_tree_runtime;
+
 REVOKE ALL ON tree_security_ledger,tree_security_ledger_state,tree_tombstones,
-  tree_activity_corrections,tree_retention_receipts FROM PUBLIC,flowdoc_tree_runtime,flowdoc_tree_retention;
+  tree_activity_corrections,tree_retention_receipts,tree_retention_controls
+  FROM PUBLIC,flowdoc_tree_runtime,flowdoc_tree_retention;
 REVOKE UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES ON document_tree_events,document_tree_snapshots
   FROM flowdoc_tree_runtime,flowdoc_tree_retention;
 GRANT SELECT,INSERT ON document_tree_events,document_tree_snapshots TO flowdoc_tree_runtime;
 GRANT SELECT ON tree_security_ledger,tree_security_ledger_state,tree_tombstones,
   tree_activity_corrections,tree_retention_receipts TO flowdoc_tree_runtime,flowdoc_tree_retention;
 GRANT INSERT ON tree_activity_corrections,tree_retention_receipts TO flowdoc_tree_runtime;
-GRANT SELECT,INSERT ON tree_legal_holds,tree_erasure_requests TO flowdoc_tree_runtime;
-GRANT ALL ON tree_legal_holds,tree_erasure_requests,tree_artifact_copies TO flowdoc_tree_retention;
+GRANT INSERT ON tree_retention_receipts TO flowdoc_tree_retention;
+GRANT SELECT,INSERT,UPDATE ON tree_legal_holds TO flowdoc_tree_runtime;
+GRANT SELECT,INSERT ON tree_erasure_requests TO flowdoc_tree_runtime;
+GRANT SELECT ON tree_legal_holds,tree_erasure_requests,tree_artifact_copies TO flowdoc_tree_retention;
 GRANT SELECT ON tree_artifact_copies TO flowdoc_tree_runtime;
+REVOKE ALL ON FUNCTION tree_register_artifact(text,text,text,text,text,boolean,timestamptz)
+  FROM PUBLIC,flowdoc_tree_runtime,flowdoc_tree_retention;
+GRANT EXECUTE ON FUNCTION tree_register_artifact(text,text,text,text,text,boolean,timestamptz) TO flowdoc_tree_runtime;
 REVOKE ALL ON FUNCTION tree_shred_document(text) FROM PUBLIC,flowdoc_tree_runtime,flowdoc_tree_retention;
+REVOKE ALL ON FUNCTION tree_retire_artifact(text,timestamptz),tree_expire_tree_activity(timestamptz,integer,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION tree_retire_artifact(text,timestamptz),tree_expire_tree_activity(timestamptz,integer,integer) TO flowdoc_tree_retention;
+REVOKE ALL ON FUNCTION tree_retention_set_controls(boolean,text,timestamptz)
+  FROM PUBLIC,flowdoc_tree_runtime,flowdoc_tree_retention;
+GRANT EXECUTE ON FUNCTION tree_retention_set_controls(boolean,text,timestamptz) TO flowdoc_tree_runtime;
 REVOKE ALL ON FUNCTION tree_security_ledger_append(text,text,text,text,timestamptz,jsonb),
   tree_security_ledger_touch_activity(text,text,text,text,jsonb),
   tree_retention_destroy_content(text,timestamptz,integer,text,text),

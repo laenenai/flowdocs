@@ -16,6 +16,7 @@
  */
 
 import type {Request, Response} from 'express';
+import {operationalError} from './observability.js';
 import {Counter, Gauge, Histogram, Registry} from 'prom-client';
 
 import {getInstanceState} from './instance.js';
@@ -265,7 +266,7 @@ export function metricsHandler(_req: Request, res: Response): void {
       res.end(body);
     })
     .catch((error: unknown) => {
-      console.error('Could not collect metrics', error);
+      operationalError('MetricsCollectionFailed','/metrics');
       res.status(500).end('Could not collect metrics');
     });
 }

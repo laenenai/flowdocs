@@ -1,5 +1,24 @@
 import type {ComponentType} from 'react';
 
+export type HostOrigin = {origin: string; routeIds: readonly string[]};
+
+/** Only static HTTPS origins (or loopback in explicit development) become navigation URLs. */
+export function fixedHostRoute(
+  routeId: string,allowedOrigins: readonly HostOrigin[],development = false,
+): string | null {
+  if (!/^[a-z][a-z0-9-]{0,63}$/.test(routeId)) return null;
+  for (const allowed of allowedOrigins) {
+    let origin: URL;
+    try { origin = new URL(allowed.origin); } catch { return null; }
+    if (!allowed.routeIds.includes(routeId) || origin.username !== '' || origin.password !== '' ||
+      origin.pathname !== '/' || origin.search !== '' || origin.hash !== '') return null;
+    const loopback = development && origin.protocol === 'http:' && ['127.0.0.1','localhost','[::1]'].includes(origin.hostname);
+    if (origin.protocol !== 'https:' && !loopback) return null;
+    if (development || !loopback) return `${origin.origin}/sections/${routeId}`;
+  }
+  return null;
+}
+
 /** Only a host-issued opaque ref and explicitly author-written display text are stored. */
 export type HostAnchorPayload = {
   anchorType: string;
@@ -11,6 +30,8 @@ export type HostAnchorPayload = {
 export type HostAnchorResolution = {
   /** A bounded route identifier chosen by the host's fixed route allowlist. */
   routeId: string;
+  /** Computed locally from allowedOrigins; never returned by a target service. */
+  url?: string | null;
 };
 
 export type HostAnchorRenderProps = {
@@ -41,6 +62,10 @@ export type HostAnchorConfig = {
   }) => Promise<HostAnchorResolution | null>;
   /** Static route IDs allowed from resolve; defaults to ['section']. */
   allowedRouteIds?: string[];
+  /** Static navigation origins. No origin means route-only rendering without navigation. */
+  allowedOrigins?: readonly HostOrigin[];
+  /** Loopback HTTP is accepted only when this is explicitly true. */
+  development?: boolean;
 };
 
 export const DEFAULT_HOST_ANCHOR_MAX_REF_LENGTH = 64;

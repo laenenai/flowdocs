@@ -1155,6 +1155,22 @@
         }
       }
     },
+    "/api/documents/{id}/search": {
+      "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
+      "get": {
+        "tags": ["Documents"],
+        "summary": "Search document blocks",
+        "operationId": "searchDocumentBlocks",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"name": "q", "in": "query", "required": true, "schema": {"type": "string", "minLength": 1, "maxLength": 200}}],
+        "responses": {
+          "200": {"description": "Up to 100 case-insensitive block-text matches", "content": {"application/json": {"schema": {"type": "object", "required": ["matches"], "properties": {"matches": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/BlockSummary"}}}}}}},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "429": {"description": "Shared per-principal/document search budget exhausted"}
+        }
+      }
+    },
     "/api/documents/{id}/comments": {
       "parameters": [
         {
@@ -1167,6 +1183,7 @@
         ],
         "summary": "List comment threads",
         "operationId": "listComments",
+        "parameters": [{"name": "cursor", "in": "query", "required": false, "description": "Zero-based cursor returned by the preceding page.", "schema": {"type": "integer", "minimum": 0}}],
         "security": [
           {
             "bearerAuth": []
@@ -1242,6 +1259,18 @@
           "$ref": "#/components/parameters/ThreadId"
         }
       ],
+      "get": {
+        "tags": ["Comments"],
+        "summary": "List replies to a comment thread",
+        "operationId": "listCommentReplies",
+        "parameters": [{"name": "cursor", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 0}}],
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {"description": "A bounded page of replies", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RepliesResponse"}}}},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "403": {"$ref": "#/components/responses/Forbidden"}
+        }
+      },
       "post": {
         "tags": [
           "Comments"
@@ -4201,21 +4230,33 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "nextReplyCursor": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "description": "Cursor for the next 100 replies; present only on paginated thread-list results."
           }
         }
       },
       "ThreadsResponse": {
         "type": "object",
-        "required": [
-          "threads"
-        ],
+        "required": ["threads", "nextCursor"],
         "properties": {
           "threads": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CommentThread"
             }
-          }
+          },
+          "nextCursor": {"type": ["integer", "null"], "minimum": 0}
+        }
+      },
+      "RepliesResponse": {
+        "type": "object",
+        "required": ["replies", "nextCursor"],
+        "properties": {
+          "replies": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/CommentReply"}},
+          "nextCursor": {"type": ["integer", "null"], "minimum": 0}
         }
       },
       "ThreadResponse": {

@@ -7,10 +7,13 @@ import {afterAll, describe, expect, it} from 'vitest';
 
 import {signDevToken} from '../auth-dev.js';
 import type {AccessClaims} from '../auth-types.js';
-import {pool} from '../db-pool.js';
+import {pool,retentionPool} from '../db-pool.js';
 import {HttpError} from '../types.js';
 import {mountPrivacyRoutes} from './privacy-routes.js';
+import {approveErasure,createLegalHold,releaseLegalHold} from './privacy.js';
 import {deleteTreeFixtures} from './test-fixtures.js';
+
+const daysForTest = 10 * 86_400_000;
 
 type TestResponse = {status: number; body: any};
 class TestRequest {
@@ -66,7 +69,7 @@ async function fixture(): Promise<{treeId: string; contentId: string; claims: Ac
 }
 
 describe.skipIf(!TEST_DATABASE_URL)('privacy routes and independent erasure control', () => {
-  afterAll(async () => { await pool.end(); });
+  afterAll(async () => { await Promise.all([pool.end(),retentionPool.end()]); });
 
   it('requires an owner and an independent admin, idempotently tombstones before shredding, and exposes no target text', async () => {
     const {treeId, contentId, claims, token} = await fixture();
@@ -96,8 +99,110 @@ describe.skipIf(!TEST_DATABASE_URL)('privacy routes and independent erasure cont
     expect(tombstone.rows[0]?.receipt_hash).toBe(approved.body.receiptHash);
     const approvedReplay = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).send({expectedRequestHash: requestHash});
     expect(approvedReplay.body.receiptHash).toBe(approved.body.receiptHash);
+    const completedRequestReplay = await request(server).post('/api/privacy/erasures').set('Authorization', `Bearer ${token}`).send(body);
+    expect(completedRequestReplay.body.status).toBe('complete');
+    await expect(approveErasure({
+      erasureId,administrator: {id: 'different-privacy-service',name: 'Other service'},expectedRequestHash: requestHash,
+    })).rejects.toMatchObject({status: 409,code: 'ErasureApprovalReplayConflict'});
+    await pool.query('DELETE FROM tree_tombstones WHERE locator_hash=(SELECT locator_hash FROM tree_erasure_requests WHERE id=$1)', [erasureId]);
     await pool.query('DELETE FROM tree_erasure_requests WHERE id=$1', [erasureId]);
     await deleteTreeFixtures([treeId,contentId]);
+  });
+
+  it('rejects a comment locator whose thread belongs to another document without deleting victim replies', async () => {
+    const owner = await fixture();
+    const victim = await fixture();
+    const server = app();
+    const threadId = randomUUID();
+    const replyId = randomUUID();
+    let erasureId: string | undefined;
+    try {
+      await pool.query(`INSERT INTO comment_threads(id,document_id,quote,body,author_id,author_name)
+        VALUES($1,$2,'quote','victim','author','Author')`,[threadId,victim.contentId]);
+      await pool.query(`INSERT INTO comment_replies(id,thread_id,body,author_id,author_name)
+        VALUES($1,$2,'victim reply','author','Author')`,[replyId,threadId]);
+      const created = await request(server).post('/api/privacy/erasures').set('Authorization',`Bearer ${owner.token}`).send({
+        resourceKind: 'comment',resourceLocator: `${owner.contentId}/${threadId}`,idempotencyKey: randomUUID(),reasonCode: 'owner-request',
+      });
+      erasureId = created.body.erasureId;
+      const approved = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).send({expectedRequestHash: created.body.requestHash});
+      expect(approved.status).toBe(409);
+      expect(approved.body.code).toBe('ErasureResourceOwnershipMismatch');
+      expect((await pool.query('SELECT 1 FROM comment_replies WHERE id=$1',[replyId])).rowCount).toBe(1);
+      expect((await pool.query('SELECT 1 FROM comment_threads WHERE id=$1',[threadId])).rowCount).toBe(1);
+      expect((await pool.query('SELECT 1 FROM tree_tombstones WHERE locator_hash=(SELECT locator_hash FROM tree_erasure_requests WHERE id=$1)',[erasureId])).rowCount).toBe(0);
+    } finally {
+      if (erasureId !== undefined) await pool.query('DELETE FROM tree_erasure_requests WHERE id=$1',[erasureId]);
+      await pool.query('DELETE FROM comment_replies WHERE id=$1',[replyId]);
+      await pool.query('DELETE FROM comment_threads WHERE id=$1',[threadId]);
+      await deleteTreeFixtures([owner.treeId,owner.contentId,victim.treeId,victim.contentId]);
+    }
+  });
+
+  it('rejects an asset locator from another document without deleting victim renditions', async () => {
+    const owner = await fixture();
+    const victim = await fixture();
+    const server = app();
+    const assetId = randomUUID();
+    let erasureId: string | undefined;
+    try {
+      await pool.query(`INSERT INTO document_assets(id,document_id,storage_key,mime_type,byte_size,sha256,width,height,key_version,provider,nonce,tag)
+        VALUES($1,$2,'victim','image/png',1,$3,1,1,1,'local',decode('00','hex'),decode('00','hex'))`,
+        [assetId,victim.contentId,'a'.repeat(64)]);
+      await pool.query(`INSERT INTO document_asset_variants(asset_id,variant,storage_key,mime_type,byte_size,sha256,width,height,encryption,wrapped_dek,key_version,provider,nonce,tag)
+        VALUES($1,'thumb','victim-thumb','image/png',1,$2,1,1,'app-aes-gcm-v1','wrapped',1,'local',decode('00','hex'),decode('00','hex'))`,
+        [assetId,'b'.repeat(64)]);
+      const created = await request(server).post('/api/privacy/erasures').set('Authorization',`Bearer ${owner.token}`).send({
+        resourceKind: 'asset',resourceLocator: `${owner.contentId}/${assetId}`,idempotencyKey: randomUUID(),reasonCode: 'owner-request',
+      });
+      erasureId = created.body.erasureId;
+      const approved = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).send({expectedRequestHash: created.body.requestHash});
+      expect(approved.status).toBe(409);
+      expect(approved.body.code).toBe('ErasureResourceOwnershipMismatch');
+      expect((await pool.query('SELECT 1 FROM document_asset_variants WHERE asset_id=$1',[assetId])).rowCount).toBe(1);
+      expect((await pool.query('SELECT 1 FROM document_assets WHERE id=$1',[assetId])).rowCount).toBe(1);
+    } finally {
+      if (erasureId !== undefined) await pool.query('DELETE FROM tree_erasure_requests WHERE id=$1',[erasureId]);
+      await pool.query('DELETE FROM document_asset_variants WHERE asset_id=$1',[assetId]);
+      await pool.query('DELETE FROM document_assets WHERE id=$1',[assetId]);
+      await deleteTreeFixtures([owner.treeId,owner.contentId,victim.treeId,victim.contentId]);
+    }
+  });
+
+  it('evaluates the registered copy target hold and shreds its availability on approval', async () => {
+    const owner = await fixture();
+    const server = app();
+    const copyId = `export-${'e'.repeat(64)}`;
+    let erasureId: string | undefined;
+    let holdId: string | undefined;
+    try {
+      await pool.query('SELECT tree_register_artifact($1,$2,$3,$4,$5,$6,now())',
+        [copyId,'export',owner.contentId,'backups',owner.contentId,false]);
+      const hold = await createLegalHold({scopeKind: 'document',scopeId: owner.contentId,reasonCode: 'litigation',authority: 'privacy-service',
+        creator: {id: 'hold-service',name: 'Hold service'},reviewAfter: new Date(Date.now()+daysForTest)});
+      holdId = hold.holdId;
+      const created = await request(server).post('/api/privacy/erasures').set('Authorization',`Bearer ${owner.token}`).send({
+        resourceKind: 'export',resourceLocator: copyId,idempotencyKey: randomUUID(),reasonCode: 'owner-request',
+      });
+      erasureId = created.body.erasureId;
+      const blocked = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).send({expectedRequestHash: created.body.requestHash});
+      expect(blocked.status).toBe(409);
+      expect(blocked.body.code).toBe('PrivacyLegalHold');
+      expect((await pool.query('SELECT available FROM tree_artifact_copies WHERE id=$1',[copyId])).rows[0]?.available).toBe(true);
+      await releaseLegalHold({holdId,administrator: {id: 'hold-service',name: 'Hold service'}});
+      holdId = undefined;
+      const approved = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).send({expectedRequestHash: created.body.requestHash});
+      expect(approved.status).toBe(200);
+      expect((await pool.query('SELECT available FROM tree_artifact_copies WHERE id=$1',[copyId])).rows[0]?.available).toBe(false);
+    } finally {
+      if (holdId !== undefined) await releaseLegalHold({holdId,administrator: {id: 'hold-service',name: 'Hold service'}}).catch(() => undefined);
+      if (erasureId !== undefined) {
+        await pool.query('DELETE FROM tree_tombstones WHERE locator_hash=(SELECT locator_hash FROM tree_erasure_requests WHERE id=$1)',[erasureId]);
+        await pool.query('DELETE FROM tree_erasure_requests WHERE id=$1',[erasureId]);
+      }
+      await pool.query('DELETE FROM tree_artifact_copies WHERE id=$1',[copyId]);
+      await deleteTreeFixtures([owner.treeId,owner.contentId]);
+    }
   });
 
   it('rejects actor-only dual-role, bad locator/reason/replay, and service-only hold validation', async () => {

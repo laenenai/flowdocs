@@ -1,7 +1,7 @@
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 
 import type {AccessClaims,Actor} from '../auth-types.js';
-import {pool} from '../db-pool.js';
+import {pool,retentionPool} from '../db-pool.js';
 import {HttpError} from '../types.js';
 import {toTreeClaims,isReservedTreeOwner} from './claims.js';
 import {invalidateTreeAfterCommit} from './connection-invalidator.js';
@@ -66,16 +66,26 @@ export async function requestErasure(input: {
   idempotencyKey: string;
   reasonCode: string;
   claims: AccessClaims;
-}): Promise<{erasureId: string; status: 'pending'}> {
+}): Promise<{erasureId: string; status: 'pending' | 'complete'}> {
   if (!KINDS.has(input.resourceKind)) bad();
   const resourceLocator = locator(input.resourceKind,input.resourceLocator);
   if (!SAFE_ID.test(input.idempotencyKey) || !REASONS.has(input.reasonCode)) bad();
   if (!input.claims.actor.id || input.claims.expiresAt !== undefined && input.claims.expiresAt <= Date.now()) {
     throw new HttpError(401,'Invalid or expired access token');
   }
-  await assertOwner(input.claims,input.resourceKind,resourceLocator);
   const locatorHash = privacyHmac(`locator\0${input.resourceKind}\0${resourceLocator}`);
   const requestHash = privacyHmac(`request\0${input.resourceKind}\0${locatorHash}\0${input.reasonCode}\0${input.claims.actor.id}`);
+  // A completed resource is intentionally gone, so an idempotent replay must
+  // be answered before trying to re-resolve ownership of that resource.
+  const replay = await pool.query<{id: string;request_hash: string;status: 'pending' | 'complete'}>(
+    'SELECT id,request_hash,status FROM tree_erasure_requests WHERE requested_by=$1 AND idempotency_key=$2',
+    [input.claims.actor.id,input.idempotencyKey],
+  );
+  if (replay.rows[0] !== undefined) {
+    if (!hashEqual(replay.rows[0].request_hash,requestHash)) throw new HttpError(409,'Idempotency replay conflicts with the original request','ErasureReplayConflict');
+    return {erasureId: replay.rows[0].id,status: replay.rows[0].status};
+  }
+  await assertOwner(input.claims,input.resourceKind,resourceLocator);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -87,7 +97,7 @@ export async function requestErasure(input: {
     if (previous.rows[0] !== undefined) {
       if (!hashEqual(previous.rows[0].request_hash,requestHash)) throw new HttpError(409,'Idempotency replay conflicts with the original request','ErasureReplayConflict');
       await client.query('COMMIT');
-      return {erasureId: previous.rows[0].id,status: 'pending'};
+      return {erasureId: previous.rows[0].id,status: previous.rows[0].status};
     }
     const erasureId = randomUUID();
     await client.query(
@@ -130,7 +140,7 @@ export async function approveErasure(input: {
   if (row.requested_by === input.administrator.id) throw new HttpError(403,'An independent privacy administrator is required','IndependentApprovalRequired');
   if (!hashEqual(row.request_hash,input.expectedRequestHash)) throw new HttpError(409,'The reviewed erasure request has changed','ErasureRequestHashConflict');
   const receiptHash = privacyHmac(`erasure-receipt\0${input.erasureId}\0${input.expectedRequestHash}\0${input.administrator.id}`);
-  const client = await pool.connect();
+  const client = await retentionPool.connect();
   let treeId: string | null = null;
   try {
     await client.query('BEGIN');
@@ -150,6 +160,8 @@ export async function approveErasure(input: {
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
     const message = error instanceof Error ? error.message : '';
+    if (/ownership mismatch/.test(message)) throw new HttpError(409,'The resource does not belong to the locator document','ErasureResourceOwnershipMismatch');
+    if (/approval conflict/.test(message)) throw new HttpError(409,'The completed erasure was approved by another administrator','ErasureApprovalReplayConflict');
     if (/independent approval|request hash/.test(message)) throw new HttpError(409,'The reviewed erasure request has changed','ErasureRequestHashConflict');
     if (/legal hold/.test(message)) throw new HttpError(409,'A legal hold blocks erasure','PrivacyLegalHold');
     throw error;

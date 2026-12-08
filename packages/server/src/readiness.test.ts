@@ -101,4 +101,15 @@ describe('readiness', () => {
         'Default tree template acme/custom-tree@1.2.3 is unavailable: no published deployment-scoped row',
     });
   });
+
+  it('fails API and websocket readiness when the actual database roles are not restricted',async () => {
+    const readiness = createReadiness({
+      instance: createInstanceState({id: 'i-1',dc: 'dc1'}),
+      postgres: async () => true,redis: async () => true,migrations: async () => true,
+      databaseRoles: async () => false,
+    });
+    expect((await readiness.api()).checks.databaseRoles).toEqual({ok: false});
+    expect((await readiness.api()).ready).toBe(false);
+    expect((await readiness.websocket()).ready).toBe(false);
+  });
 });

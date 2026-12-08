@@ -165,6 +165,8 @@ vi.mock('./comments-db.js', () => ({
   createCommentThread: vi.fn(),
   deleteCommentThread: vi.fn(),
   listCommentThreads: vi.fn(async () => []),
+  listCommentThreadPage: vi.fn(async () => ({items: [],nextCursor: null})),
+  listCommentReplyPage: vi.fn(async () => ({items: [],nextCursor: null})),
   setCommentResolved: vi.fn(),
 }));
 

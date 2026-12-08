@@ -52,7 +52,7 @@ describe('reconcileRoomsAtFenceRecovery', () => {
   });
 
   it('keeps a room whose flush fails — unsaved state is never dropped', async () => {
-    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const failing = room('doc-stuck', {
       flush: async () => {
         throw new Error('postgres still down');
@@ -65,14 +65,11 @@ describe('reconcileRoomsAtFenceRecovery', () => {
     expect(result).toEqual({evicted: ['doc-ok'], kept: ['doc-stuck']});
     expect(failing.unload).not.toHaveBeenCalled();
     expect(healthy.unload).toHaveBeenCalled();
-    expect(error).toHaveBeenCalledWith(
-      expect.stringContaining('doc-stuck'),
-      expect.any(Error),
-    );
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('"errorCode":"RoomReconciliationFailed"'));
   });
 
   it('keeps a room whose unload fails and continues with the rest', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const stuck = room('doc-unload-stuck', {
       unload: async () => {
         throw new Error('unload rejected');

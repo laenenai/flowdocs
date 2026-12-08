@@ -1,4 +1,5 @@
 import {HttpError} from '../types.js';
+import {operationalError} from '../observability.js';
 
 const CONNECTION_LIFETIME_MS = 15 * 60 * 1_000;
 const DEFAULT_RECONCILIATION_MS = 30_000;
@@ -197,7 +198,7 @@ export function createTreeRoomInvalidator(deps: {
           paused = false;
         } catch (error) {
           pause();
-          console.error('tree rooms: reconciliation failed; admission remains paused', error);
+          operationalError('TreeReconciliationFailed','hocuspocus:update');
           throw error;
         }
       })();
