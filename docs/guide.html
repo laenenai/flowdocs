@@ -6041,9 +6041,17 @@ The scripts derive their listeners and all API/BFF/collaboration/callback URLs
 from <code>APP_API_PORT</code> (3000), <code>APP_COLLAB_PORT</code> (1234), <code>APP_WS_HEALTH_PORT</code>
 (1235), <code>APP_BFF_PORT</code> (8088), and <code>APP_WEB_PORT</code> (5173). These values override
 the fixed URLs inherited from <code>.env.app</code>; e2e-only settings such as its token
-TTL and signing-key file are preserved. <code>app:e2e</code> instead defaults to the
-isolated set 3100, 1334, 1335, 8188, and 5273. Caller-provided <code>APP_*</code> values
-win, although a custom web callback must also be registered in Dex.</p>
+TTL and signing-key file are preserved. Put overrides in <code>.env.app</code> rather than
+inline so the ordinary command stays <code>mise run app:dev</code>:</p>
+<div class="code-block"><pre><code class="language-dotenv">APP_API_PORT=3100
+APP_COLLAB_PORT=1334
+APP_WS_HEALTH_PORT=1335
+APP_BFF_PORT=8188
+APP_WEB_PORT=5273
+</code></pre></div>
+<p><code>app:e2e</code> instead defaults to the same isolated set 3100, 1334, 1335, 8188, and
+5273. Caller-provided <code>APP_*</code> values win, although a custom web callback must
+also be registered in Dex.</p>
 <p>It starts Dex with:</p>
 <div class="code-block"><pre><code class="language-bash">docker compose --profile app up -d dex   # alias: mise run app:dex-up
 </code></pre></div>

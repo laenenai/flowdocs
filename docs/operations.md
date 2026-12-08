@@ -62,9 +62,20 @@ The scripts derive their listeners and all API/BFF/collaboration/callback URLs
 from `APP_API_PORT` (3000), `APP_COLLAB_PORT` (1234), `APP_WS_HEALTH_PORT`
 (1235), `APP_BFF_PORT` (8088), and `APP_WEB_PORT` (5173). These values override
 the fixed URLs inherited from `.env.app`; e2e-only settings such as its token
-TTL and signing-key file are preserved. `app:e2e` instead defaults to the
-isolated set 3100, 1334, 1335, 8188, and 5273. Caller-provided `APP_*` values
-win, although a custom web callback must also be registered in Dex.
+TTL and signing-key file are preserved. Put overrides in `.env.app` rather than
+inline so the ordinary command stays `mise run app:dev`:
+
+```dotenv
+APP_API_PORT=3100
+APP_COLLAB_PORT=1334
+APP_WS_HEALTH_PORT=1335
+APP_BFF_PORT=8188
+APP_WEB_PORT=5273
+```
+
+`app:e2e` instead defaults to the same isolated set 3100, 1334, 1335, 8188, and
+5273. Caller-provided `APP_*` values win, although a custom web callback must
+also be registered in Dex.
 
 It starts Dex with:
 
