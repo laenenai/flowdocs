@@ -54,6 +54,14 @@ const CLOSE_TIMEOUT_MS = 20_000;
 
 const runId = `${new Date().toISOString()} ${randomUUID().slice(0, 8)}`;
 let shuttingDown = false;
+// The dev mint endpoint enforces 10 mints/minute per client key. This proof
+// mints a handful of per-instance/per-role tokens, so present each mint as a
+// distinct synthetic client; the limiter itself stays enforced. Harness-only.
+let mintClients = 0;
+function nextMintClient() {
+  mintClients += 1;
+  return `10.${(mintClients >>> 16) & 0xff}.${(mintClients >>> 8) & 0xff}.${mintClients & 0xff}`;
+}
 
 function log(line) {
   console.log(line);
@@ -207,7 +215,7 @@ function auth(token) {
 async function devToken(instance, bucket, role, name, trees = []) {
   const body = await api(instance, '/api/dev/token', {
     method: 'POST',
-    headers: {'content-type': 'application/json'},
+    headers: {'content-type': 'application/json', 'x-forwarded-for': nextMintClient()},
     body: JSON.stringify({
       bucket, prefix: '', role, name,
       ...(trees.length === 0 ? {} : {
@@ -246,7 +254,10 @@ async function waitFor(label, read, predicate, timeoutMs) {
 async function startStack() {
   log(`# tree multi-instance e2e ${runId}`);
   await mkdir(path.dirname(PORT_OVERRIDE), {recursive: true});
-  await writeFile(PORT_OVERRIDE, `services:\n${[1, 2, 3].map((n) => `  server-${n}:\n    ports: !override\n      - "${PORT_BASE + n}:3000"\n      - "${PORT_BASE + 132 + n * 2}:1234"\n      - "${PORT_BASE + 232 + n * 2}:1235"`).join('\n')}\n`);
+  // Publish only on host loopback: the dev-auth instances are intentionally
+  // isolated to this machine, and the in-container listeners bind 0.0.0.0
+  // (docker-compose.multi.yml) so the published ports actually forward.
+  await writeFile(PORT_OVERRIDE, `services:\n${[1, 2, 3].map((n) => `  server-${n}:\n    ports: !override\n      - "127.0.0.1:${PORT_BASE + n}:3000"\n      - "127.0.0.1:${PORT_BASE + 132 + n * 2}:1234"\n      - "127.0.0.1:${PORT_BASE + 232 + n * 2}:1235"`).join('\n')}\n`);
   try {
     await compose(['down', '-v', '--remove-orphans'], {stdio: 'ignore'});
   } catch {

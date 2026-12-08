@@ -48,6 +48,19 @@ x-server-env: &server-env
   REDIS_URL: redis://redis:6379
   # Local stack only; production requires AUTH_MODE=jwt.
   AUTH_MODE: dev
+  # The harnesses reach each instance through its published host port and
+  # through the shared Docker network. In dev auth mode the server otherwise
+  # binds the API and collaboration listeners to loopback *inside* the
+  # container (see packages/server/src/env.ts), so Docker's published-port
+  # proxy accepts the host connection and immediately resets it: the in-
+  # container probe works but no host/peer client can connect. Bind the
+  # listeners to the container interface and acknowledge the explicit
+  # containment override that dev auth requires for a non-loopback bind.
+  # This stack is an isolated local proof stack, never a production
+  # deployment (production uses AUTH_MODE=jwt and defaults to 0.0.0.0).
+  ALLOW_UNSAFE_PUBLIC_DEV_AUTH: "true"
+  API_BIND_HOST: "0.0.0.0"
+  COLLAB_BIND_HOST: "0.0.0.0"
   # Local stack convenience: races between the three instances are
   # serialized by the migration runner's Postgres advisory lock.
   AUTO_MIGRATE: "true"

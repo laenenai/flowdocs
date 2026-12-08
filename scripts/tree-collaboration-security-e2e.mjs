@@ -33,9 +33,46 @@ const LIMIT_256K = 262_144;
 const LIMIT_16M = 16 * 1024 * 1024;
 const tokens = new Set();
 let shuttingDown = false;
+// The dev mint endpoint enforces 10 mints/minute per client key (the first
+// X-Forwarded-For hop, or the socket address). This proof legitimately mints
+// several tokens per scenario (one per room and one per mutation), so give
+// each mint its own synthetic client key. The limiter stays fully enforced;
+// this only models the distinct callers an ingress would present. It is
+// harness-only and does not alter the token or any assertion.
+let mintClients = 0;
+function nextMintClient() {
+  mintClients += 1;
+  return `10.${(mintClients >>> 16) & 0xff}.${(mintClients >>> 8) & 0xff}.${mintClients & 0xff}`;
+}
 
 function log(line) { console.log(line); }
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+
+// Collaboration writes are limited to 60/minute per actor+document. A real
+// 16 MiB document cannot be built in one window with <=256 KiB frames, so the
+// proof paces its own writes across windows instead of disabling the limiter.
+// The counter is keyed by document exactly like the server key, and every
+// admitted room for a document shares it.
+const WRITE_WINDOW_MS = 60_000;
+const WRITE_SAFE_PER_WINDOW = 50;
+const writeBudgets = new Map();
+async function awaitWriteBudget(documentId) {
+  for (;;) {
+    const window = Math.floor(Date.now() / WRITE_WINDOW_MS);
+    const row = writeBudgets.get(documentId);
+    if (row === undefined || row.window !== window) {
+      writeBudgets.set(documentId, {window, count: 1});
+      return;
+    }
+    if (row.count < WRITE_SAFE_PER_WINDOW) {
+      row.count += 1;
+      return;
+    }
+    const waitMs = (window + 1) * WRITE_WINDOW_MS - Date.now() + 750;
+    log(`write budget: pacing ${documentId.slice(0, 8)} for ${Math.ceil(waitMs / 1000)}s (60/min limiter stays enforced)`);
+    await sleep(waitMs);
+  }
+}
 function literal(value) { return `'${String(value).replaceAll("'", "''")}'`; }
 function withTimeout(promise, ms, label) {
   let timer;
@@ -107,7 +144,7 @@ async function waitFor(label, read, predicate = Boolean, timeoutMs = 30_000) {
 async function devToken(instance, treeId, role = 'owner', documentId) {
   const body = await api(instance, '/api/dev/token', {
     method: 'POST',
-    headers: {'content-type': 'application/json'},
+    headers: {'content-type': 'application/json', 'x-forwarded-for': nextMintClient()},
     body: JSON.stringify({
       bucket: 'default', prefix: '', role, name: 'Security proof',
       treeGrants: [{treeId, bucket: 'default', prefix: '', role}],
@@ -245,6 +282,7 @@ class RawRoom {
     return withTimeout(closed, timeoutMs, 'room close');
   }
   async sendUpdate(update, expectOpen = true) {
+    await awaitWriteBudget(this.documentId);
     this.socket.send(new OutgoingMessage(this.documentId).createSyncMessage().writeUpdate(update).toUint8Array());
     const open = await this.nextAck();
     if (expectOpen && !open) throw new Error('valid update closed the room');
@@ -945,7 +983,10 @@ async function proveWireAndDocumentLimits(tree) {
 async function startStack() {
   log('# collaboration security e2e (two real instances)');
   await mkdir(path.dirname(PORT_OVERRIDE), {recursive: true});
-  await writeFile(PORT_OVERRIDE, `services:\n${[1, 2, 3].map((n) => `  server-${n}:\n    ports: !override\n      - "${PORT_BASE + n}:3000"\n      - "${PORT_BASE + 132 + n * 2}:1234"\n      - "${PORT_BASE + 232 + n * 2}:1235"`).join('\n')}\n`);
+  // Publish only on host loopback: the dev-auth instances are intentionally
+  // isolated to this machine, and the in-container listeners bind 0.0.0.0
+  // (docker-compose.multi.yml) so the published ports actually forward.
+  await writeFile(PORT_OVERRIDE, `services:\n${[1, 2, 3].map((n) => `  server-${n}:\n    ports: !override\n      - "127.0.0.1:${PORT_BASE + n}:3000"\n      - "127.0.0.1:${PORT_BASE + 132 + n * 2}:1234"\n      - "127.0.0.1:${PORT_BASE + 232 + n * 2}:1235"`).join('\n')}\n`);
   await compose(['down', '-v', '--remove-orphans']).catch(() => undefined);
   await compose(['up', '-d', '--build', '--wait', '--wait-timeout', '300']);
   for (const instance of INSTANCES) {

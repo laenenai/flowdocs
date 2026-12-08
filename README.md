@@ -219,6 +219,15 @@ The load harness accepts `LOAD_CLIENTS`, `LOAD_RAMP_SECONDS`,
 (staging); see the
 [multi-instance operations runbook](docs/runbooks/multi-instance-operations.md).
 
+The multi-instance proof stack sets `API_BIND_HOST=0.0.0.0`,
+`COLLAB_BIND_HOST=0.0.0.0`, and the isolated-stack-only
+`ALLOW_UNSAFE_PUBLIC_DEV_AUTH=true`. Without those, dev auth makes each server
+listen only on loopback *inside* its container, so Docker's published-port
+proxy accepts a host connection and resets it even though `/api/ready` works
+in-container. The harnesses publish their ports on `127.0.0.1` only; the
+containment override never applies to production, which uses `AUTH_MODE=jwt`
+and binds `0.0.0.0` by default.
+
 `npm run e2e` is self-contained. It starts an isolated Docker Compose project
 (`lexical-e2e`) with Postgres on `5435`, OpenBao on `8201`, and SeaweedFS S3 on
 `8333`, starts the API on `3100` and web on `5273`, runs the browser suite, and
