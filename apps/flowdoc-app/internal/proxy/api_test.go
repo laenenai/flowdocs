@@ -327,6 +327,44 @@ func TestProxyJoinsUpstreamBasePath(t *testing.T) {
 	}
 }
 
+// TestProxyForwardedForWithoutPort pins the portless RemoteAddr path:
+// ReverseProxy appends the observed client IP only when it can split a
+// host:port pair out of RemoteAddr, so for a portless address the
+// Director must supply the address itself — with the brackets stripped
+// from a bare IPv6 literal, and a forged browser value overwritten, not
+// appended.
+func TestProxyForwardedForWithoutPort(t *testing.T) {
+	for _, test := range []struct {
+		remoteAddr string
+		want       string
+	}{
+		{remoteAddr: "203.0.113.7", want: "203.0.113.7"},
+		{remoteAddr: "[2001:db8::1]", want: "2001:db8::1"},
+	} {
+		t.Run(test.remoteAddr, func(t *testing.T) {
+			api, upstream := startFakeAPI(t, "")
+			handler := NewAPIProxy(upstream, mintingTokens)
+
+			request := httptest.NewRequest(http.MethodGet, "/api/documents", nil)
+			request.RemoteAddr = test.remoteAddr
+			request.Header.Set("X-Forwarded-For", "1.2.3.4")
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+			}
+			calls, seen := api.snapshot()
+			if calls != 1 {
+				t.Fatalf("upstream calls = %d, want 1", calls)
+			}
+			if values := seen.header.Values("X-Forwarded-For"); len(values) != 1 || values[0] != test.want {
+				t.Errorf("upstream X-Forwarded-For = %q, want exactly [%q] and no 1.2.3.4", values, test.want)
+			}
+		})
+	}
+}
+
 // TestProxyStreams checks the proxy flushes as it forwards: the first
 // chunk must reach the browser while the upstream is still holding the
 // second one back, which only a proxy that flushes immediately can do.

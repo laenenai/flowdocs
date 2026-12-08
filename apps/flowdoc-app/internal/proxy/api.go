@@ -10,9 +10,11 @@ package proxy
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 )
 
 // ErrUnauthenticated is what a TokenSource returns when the browser
@@ -94,15 +96,36 @@ func NewAPIProxy(upstream *url.URL, tokenSource TokenSource) http.Handler {
 		// so deleting it here is what leaves exactly one value: the
 		// address the BFF saw in RemoteAddr, IPv6 included (the
 		// appended value is net.SplitHostPort's host part, brackets
-		// dropped). Should RemoteAddr ever carry no port, no
-		// X-Forwarded-For is set at all — nothing, rather than a
-		// value a browser could have influenced.
+		// dropped).
 		for _, header := range forwardingHeaders {
 			req.Header.Del(header)
+		}
+		// That append only happens when RemoteAddr is a host:port
+		// pair; net.SplitHostPort fails on a portless address and
+		// ReverseProxy then leaves X-Forwarded-For unset. The upstream
+		// still asks for the observed client IP, so the Director
+		// supplies it from the unsplit address: as-is for a portless
+		// IPv4 or hostname, brackets off a bare IPv6 literal. An empty
+		// RemoteAddr names no client at all and stays unset — nothing,
+		// rather than a value a browser could have influenced.
+		if _, _, err := net.SplitHostPort(req.RemoteAddr); err != nil && req.RemoteAddr != "" {
+			req.Header.Set("X-Forwarded-For", unbracket(req.RemoteAddr))
 		}
 	}
 	reverse.FlushInterval = -1
 	return apiProxy{tokens: tokenSource, reverse: reverse}
+}
+
+// unbracket strips the enclosing brackets from a bracketed IPv6
+// literal ("[2001:db8::1]" becomes "2001:db8::1"), so an X-Forwarded-For
+// the Director mints from a portless RemoteAddr is a bare address like
+// the one ReverseProxy's own append produces. Every other address — a
+// portless IPv4, a hostname, a bare IPv6 — passes through unchanged.
+func unbracket(addr string) string {
+	if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
+		return addr[1 : len(addr)-1]
+	}
+	return addr
 }
 
 // ServeHTTP mints the request's API token, then hands the request to
