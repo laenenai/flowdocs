@@ -92,10 +92,10 @@ the surface is a source editor, not a guided form builder.
   package and are npm workspaces. Their API clients and styles are separate.
 - `flowdoc` is the packaging precedent: ESM, `tsup`, declarations, a CSS export,
   `files: ["dist"]`, `prepack`, and `publishConfig.access: public`.
-- The v3 branch predates the Go showcase (`apps/flowdoc-app`), and
-  `github/main` does not contain schema 3. Merging them now conflicts in seven
-  editor/collaboration files unrelated to authoring, so the delivery is split
-  rather than dragging those conflicts into this work.
+- The v3 branch merged `github/main` at `66d79ed`, so it now contains both
+  schema 3 and the Go showcase (`apps/flowdoc-app`). `main` still does not
+  contain schema 3. This feature branch includes that merge, so both apps are
+  available in one worktree.
 - `POST /api/templates/validate` and `POST /api/templates` will be discovered
   by `openapi.test.ts`, so `docs/openapi.json` must document both.
 - The global `/api` limiter is 600 capacity / 100 per second. YAML parsing is
@@ -151,23 +151,20 @@ for external consumers.
 
 ## Delivery sequencing
 
-The component and the server API are the stable seams, so the work splits into
-two shippable parts:
+The component and the server API are the stable seams, so the work is split
+into two plans that execute **in the same v3-based worktree**:
 
-1. **Core (this branch, based on `feat/template-tree-authoring`).** The two
-   server routes, the published `flowdoc-template-authoring` package, sandbox
-   integration, OpenAPI/docs, packaging, and release wiring. This is working,
-   testable software on the v3 branch.
-2. **Go showcase (separate plan/PR, based on `main`).** Add `/templates/new`
-   and the Documents-page entry to `apps/flowdoc-app/web`, consuming the
-   published package. It needs no Go code and no v3 internals; it only needs
-   the package and a running server with the two endpoints. It can land after
-   v3 merges, or against main with the v3 server running for the e2e.
+1. **Core.** The two server routes, the published `flowdoc-template-authoring`
+   package, sandbox integration, OpenAPI/docs, packaging, and release wiring.
+   This is working, testable software on its own.
+2. **Go showcase.** Add `/templates/new` and the Documents-page entry to
+   `apps/flowdoc-app/web`, consuming the package, then add the Playwright
+   proof. It needs no Go code and runs after the core package exists in the
+   workspace.
 
-Do not merge `main` into the v3 branch just to reach `apps/flowdoc-app`: that
-merge conflicts in editor/collaboration files (`TreePage`, `EditablePlugin`,
-`useCollaborationSession`, `collab`, and friends) that this feature does not
-touch. The second plan is intentionally small and independent.
+Both plans touch the same branch and run sequentially. The second is small and
+independent, but it no longer needs a main-based worktree: the v3 branch already
+contains the Go app via `66d79ed`.
 
 ## Design
 
@@ -640,17 +637,18 @@ Pure helpers live in `src/model.ts` and are tested without a DOM:
 - No server-side drafts; publishing is atomic and immutable.
 - Host-backed section types remain unavailable until a trusted host registry is
   wired into the authoring path.
-- Work happens in an isolated worktree branched from
-  `feat/template-tree-authoring` for the core; the Go-showcase wiring is a
-  separate small plan based on `main`, so both merge cleanly.
+- Work happens in one isolated worktree branched from
+  `feat/template-tree-authoring` after its `66d79ed` merge with `github/main`.
+  The core and Go-showcase plans execute sequentially in that worktree.
 
 ## Size
 
-This is a multi-part project delivered as two plans: (1) two server routes and
-their auth rule, a new published React package with build/pack/release wiring
-and tests, sandbox integration, docs, and (2) a small Go-showcase integration
-that consumes the package. It adds one workspace package and lockfile entries,
-but no external runtime dependency, migration, or Go code.
+This is a multi-part project delivered as two plans in the same v3 worktree:
+(1) two server routes and their auth rule, a new published React package with
+build/pack/release wiring and tests, sandbox integration, and docs, and (2) a
+small Go-showcase integration that consumes the package. It adds one workspace
+package and lockfile entries, but no external runtime dependency, migration, or
+Go code.
 
 ## Left to the builder
 

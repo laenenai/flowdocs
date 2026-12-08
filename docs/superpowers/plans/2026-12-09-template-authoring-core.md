@@ -14,7 +14,7 @@
 
 - **No new external runtime dependency.** Server uses existing modules; the package has no runtime dependencies and React is a peer (`>=18`).
 - **No migration.** The `templates` table already supports publish.
-- **No Go code and no `apps/flowdoc-app` change in this plan.** That is the separate Go-showcase plan.
+- **No Go code and no `apps/flowdoc-app` change in this plan.** That is the second plan in the same worktree.
 - **No second validation path.** Both routes call `loadTemplateSource` then `parseTemplateManifest`; schema-3 keeps `DENY_ALL_TREE_HOSTS`.
 - **Source limit:** raw `source` is at most `256 * 1024` UTF-8 bytes.
 - **Error cardinality:** the parser is fail-fast; `errors` contains at most one entry.
@@ -1257,7 +1257,7 @@ git commit -m "docs(template-authoring): add package release and clean-app check
 
 ## Self-Review
 
-- **Spec coverage:** server validate/publish, auth rule, package, sandbox app, release wiring, docs, and tests are each owned by a task. The Go showcase is intentionally the separate plan named in the spec.
+- **Spec coverage:** server validate/publish, auth rule, package, sandbox app, release wiring, docs, and tests are each owned by a task. The Go showcase is the second plan in this worktree.
 - **Type consistency:** `TemplateSourceFormat`, `TemplateSourceError`, `TemplateValidationResult`, `PublishedTemplate`, and `TemplateAuthoringClient` are defined once in Task 3 and consumed by Tasks 4–6. Route codes match the client error extraction.
 - **Error contract:** validate uses `200 {valid:false}`; publish uses `422 details.errors`; both 409 classes have distinct codes.
 - **Review Focus tests:** hostile YAML (Task 1), 256 KiB (Task 1), auth matrix (Task 2), conflict mapping (Task 2), stale validation (Tasks 2 and 5).
