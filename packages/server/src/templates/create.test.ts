@@ -371,6 +371,20 @@ describe('createDocumentFromTemplate', () => {
     expect(mocks.connect).not.toHaveBeenCalled();
   });
 
+  it('refuses schema-3 records before document persistence effects', async () => {
+    const tree = template({
+      ...MANIFEST,
+      schema: 3,
+      kind: 'tree',
+    } as unknown as DocumentTemplateManifest);
+
+    await expect(callCreate(buildTemplateState(MANIFEST), tree)).rejects.toThrow(
+      /not document templates/i,
+    );
+    expect(mocks.createDocumentKey).not.toHaveBeenCalled();
+    expect(mocks.connect).not.toHaveBeenCalled();
+  });
+
   it('rolls back the whole insert when a section row fails', async () => {
     let sectionInserts = 0;
     const {client, statements} = makeClient((sql) => {

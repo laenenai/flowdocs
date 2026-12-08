@@ -15,6 +15,7 @@ import {publishDocumentLifecycleEvent} from './document-events.js';
 import {getInstanceState} from './instance.js';
 import {lifecycleNotifyFailures} from './metrics.js';
 import {FLOWDOC_STAGING_KEY_PREFIX} from './flowdoc/types.js';
+import {assertDocumentTemplateManifest} from './templates/types.js';
 import type {
   TemplateBlockInstance,
   TemplateRecord,
@@ -203,9 +204,10 @@ function templateVersionStamp(template: TemplateRecord): {
   workflowVersion: number | null;
   digestVersion: number;
 } {
-  const schemaVersion = template.manifest.schema;
+  const manifest = assertDocumentTemplateManifest(template.manifest);
+  const schemaVersion = manifest.schema;
   if (schemaVersion === 2) {
-    const workflow = template.manifest.workflow;
+    const workflow = manifest.workflow;
     if (workflow === undefined) {
       throw new Error(
         `Schema-2 template ${template.templateId}@${template.version} has no workflow`,

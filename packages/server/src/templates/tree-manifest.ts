@@ -682,6 +682,7 @@ function parsePolicy(
 
 function completePolicy(
   baseline: TreeAuthoringPolicy,
+  sourcePath: string,
   ...overrides: Array<Partial<TreeAuthoringPolicy> | undefined>
 ): TreeAuthoringPolicy {
   const merged = Object.assign({}, baseline, ...overrides) as TreeAuthoringPolicy;
@@ -689,7 +690,7 @@ function completePolicy(
     merged.maxChildren !== null &&
     merged.minChildren > merged.maxChildren
   ) {
-    fail('$.authoring.minChildren', 'effective minChildren must not exceed maxChildren');
+    fail(childPath(sourcePath, 'minChildren'), 'effective minChildren must not exceed maxChildren');
   }
   return merged;
 }
@@ -849,6 +850,7 @@ function effectivePlacementPolicies(
     });
     const effective = completePolicy(
       baseline,
+      childPath(node.path, 'authoring'),
       typePolicies.get(node.type),
       rawPolicy,
     );
@@ -916,27 +918,37 @@ function assertReachableTypes(
 ): void {
   const allTypes = [...types.keys()];
   const reachable = new Set<string>();
-  const typeQueue: string[] = [];
+  const typeDrivenQueue: string[] = [];
   const placementQueue: PlacementNode[] = [root];
   const processedPlacements = new Set<PlacementNode>();
-  const admit = (key: string) => {
-    if (!reachable.has(key)) {
-      reachable.add(key);
-      typeQueue.push(key);
-    }
+  const processedTypeDriven = new Set<string>();
+  const admitStatic = (key: string) => {
+    reachable.add(key);
   };
-  while (typeQueue.length > 0 || placementQueue.length > 0) {
+  const admitTypeDriven = (key: string) => {
+    // Required identity belongs to a static placement and cannot be created
+    // from a type-driven add. Optional types recurse using their own defaults.
+    if (typePolicies.get(key)?.presence === 'required') return;
+    reachable.add(key);
+    if (!processedTypeDriven.has(key)) typeDrivenQueue.push(key);
+  };
+  while (typeDrivenQueue.length > 0 || placementQueue.length > 0) {
     const node = placementQueue.shift();
     if (node !== undefined) {
       if (processedPlacements.has(node)) continue;
       processedPlacements.add(node);
-      admit(node.type);
+      admitStatic(node.type);
       placementQueue.push(...node.children);
-      for (const key of addedTypes(placementPolicies.get(node)!, allTypes)) admit(key);
+      for (const key of addedTypes(placementPolicies.get(node)!, allTypes)) {
+        admitTypeDriven(key);
+      }
     }
-    const type = typeQueue.shift();
-    if (type !== undefined) {
-      for (const key of addedTypes(typePolicies.get(type)!, allTypes)) admit(key);
+    const type = typeDrivenQueue.shift();
+    if (type !== undefined && !processedTypeDriven.has(type)) {
+      processedTypeDriven.add(type);
+      for (const key of addedTypes(typePolicies.get(type)!, allTypes)) {
+        admitTypeDriven(key);
+      }
     }
   }
   for (const key of allTypes) {
@@ -1077,7 +1089,10 @@ export function parseTreeTemplateManifest(
       placement: false,
     });
     validateAddTargets(override, type.path, types);
-    typePolicies.set(key, completePolicy(baseline, override));
+    typePolicies.set(
+      key,
+      completePolicy(baseline, childPath(type.path, 'authoring'), override),
+    );
   }
   const placementPolicies = effectivePlacementPolicies(root, baseline, typePolicies);
   for (const [node, policy] of placementPolicies) {

@@ -148,6 +148,17 @@ function expectDispatchPath(value: unknown, path: string) {
   throw new Error('expected manifest dispatch to reject');
 }
 
+function expectSourcePath(source: string, path: string) {
+  try {
+    loadTemplateSource(source, 'tree.yaml');
+  } catch (error) {
+    expect(error).toBeInstanceOf(TemplateValidationError);
+    expect((error as TemplateValidationError).path).toBe(path);
+    return;
+  }
+  throw new Error('expected template source to reject');
+}
+
 function chain(depth: number): TreeTemplateManifest {
   const value = manifest();
   let parent = value.tree.root;
@@ -296,6 +307,68 @@ describe('canonical schema-3 tree manifests', () => {
     expectPath(initial, '$.tree.root.children[0].authoring.initial');
   });
 
+  it('rejects mandatory nested ACL, policy, descriptor, and migration omissions', () => {
+    for (const field of ['label', 'capabilities'] as const) {
+      const value = input();
+      delete (value.acl as Record<string, Record<string, unknown>>).owner[field];
+      expectPath(value, `$.acl.owner.${field}`);
+    }
+
+    const typeLabel = input();
+    delete (typeLabel.sectionTypes as Record<string, Record<string, unknown>>).document.label;
+    expectPath(typeLabel, '$.sectionTypes.document.label');
+
+    for (const target of ['template', 'root'] as const) {
+      for (const flag of ['reorder', 'reparent'] as const) {
+        const value = input();
+        const policy =
+          target === 'template'
+            ? (value.authoring as Record<string, unknown>)
+            : ((value.tree as Record<string, unknown>).root as Record<string, unknown>)
+                .authoring as Record<string, unknown>;
+        delete (policy.movable as Record<string, unknown>)[flag];
+        expectPath(
+          value,
+          target === 'template'
+            ? `$.authoring.movable.${flag}`
+            : `$.tree.root.authoring.movable.${flag}`,
+        );
+      }
+    }
+
+    for (const field of ['id', 'version'] as const) {
+      const value = withRootChildren([requiredChild()]);
+      value.tree.root.children![0]!.content = {
+        kind: 'document',
+        template: {id: 'acme/narrative', version: '1.0.0'},
+      };
+      const template = value.tree.root.children![0]!.content as {
+        kind: 'document';
+        template: Record<string, unknown>;
+      };
+      delete template.template[field];
+      expectPath(value, `$.tree.root.children[0].content.template.${field}`);
+    }
+
+    for (const field of ['hostType', 'hostConfig', 'hostTypes'] as const) {
+      const value = hostManifest();
+      if (field === 'hostTypes') {
+        delete value.sectionTypes.work.hostTypes;
+      } else {
+        delete (value.sectionTypes.work.content as unknown as Record<string, unknown>)[field];
+      }
+      const parent = field === 'hostTypes' ? '$.sectionTypes.work' : '$.sectionTypes.work.content';
+      expectPath(value, `${parent}.${field}`);
+    }
+
+    for (const field of ['rootPlacement', 'sectionType'] as const) {
+      const value = manifest();
+      value.legacyMigration = {rootPlacement: 'root', sectionType: 'document'};
+      delete (value.legacyMigration as Record<string, unknown>)[field];
+      expectPath(value, `$.legacyMigration.${field}`);
+    }
+  });
+
   it.each([
     'extends',
     'source',
@@ -358,8 +431,8 @@ describe('canonical schema-3 tree manifests', () => {
         return '$.sectionTypes.document.acl.owner';
       },
       (value: TreeTemplateManifest) => {
-        value.tree.root.acl = {owner: [...OWNER], viewer: ['manage_tree']};
-        return '$.tree.root.acl.viewer[0]';
+        value.tree.root.acl = {owner: ['read']};
+        return '$.tree.root.acl.owner';
       },
     ];
     for (const check of levels) {
@@ -370,6 +443,9 @@ describe('canonical schema-3 tree manifests', () => {
     const missingOwner = manifest();
     missingOwner.sectionTypes.document.acl = {viewer: ['read']};
     expectPath(missingOwner, '$.sectionTypes.document.acl.owner');
+    const missingPlacementOwner = manifest();
+    missingPlacementOwner.tree.root.acl = {viewer: ['read']};
+    expectPath(missingPlacementOwner, '$.tree.root.acl.owner');
   });
 
   it('rejects non-owner manage_tree at every ACL level', () => {
@@ -398,6 +474,11 @@ describe('canonical schema-3 tree manifests', () => {
     const root = (cyclic.tree as Record<string, unknown>).root as Record<string, unknown>;
     root.children = [root];
     expect(rejection(cyclic).message).toMatch(/cycle/i);
+
+    expectSourcePath(
+      'schema: 3\nsectionTypes:\n  document: {}\n  document: {}\n',
+      '$.sectionTypes.document',
+    );
   });
 
   it('rejects missing/unknown types and unreachable declared types', () => {
@@ -417,6 +498,32 @@ describe('canonical schema-3 tree manifests', () => {
       content: {kind: 'document'},
     };
     expectPath(unreachable, '$.sectionTypes.unused');
+  });
+
+  it('does not bypass an effective placement override with type-default addChildren', () => {
+    const value = manifest();
+    value.tree.root.authoring!.addChildren = 'none';
+    value.sectionTypes.unused = {
+      label: {en: 'Unused'},
+      content: {kind: 'document'},
+    };
+    expectPath(value, '$.sectionTypes.unused');
+  });
+
+  it('keeps recursive type-driven add edges reachable', () => {
+    const value = manifest();
+    value.tree.root.authoring!.addChildren = ['first'];
+    value.sectionTypes.first = {
+      label: {en: 'First'},
+      content: {kind: 'document'},
+      authoring: {addChildren: ['second']},
+    };
+    value.sectionTypes.second = {
+      label: {en: 'Second'},
+      content: {kind: 'document'},
+      authoring: {addChildren: 'none'},
+    };
+    expect(parseTreeTemplateManifest(value)).toBeDefined();
   });
 
   it('rejects invalid policy values and immutable root relaxations', () => {
@@ -462,6 +569,25 @@ describe('canonical schema-3 tree manifests', () => {
     minMax.authoring.minChildren = 2;
     minMax.authoring.maxChildren = 1;
     expectPath(minMax, '$.authoring.minChildren');
+  });
+
+  it('reports effective policy conflicts at the authored type or placement', () => {
+    const typeConflict = manifest();
+    typeConflict.authoring.maxChildren = 1;
+    typeConflict.sectionTypes.document.authoring = {minChildren: 2};
+    expectPath(typeConflict, '$.sectionTypes.document.authoring.minChildren');
+
+    const placementConflict = withRootChildren([optionalChild()]);
+    placementConflict.sectionTypes.document.authoring = {minChildren: 2};
+    placementConflict.tree.root.children![0]!.authoring = {
+      presence: 'optional',
+      initial: 'included',
+      maxChildren: 1,
+    };
+    expectPath(
+      placementConflict,
+      '$.tree.root.children[0].authoring.minChildren',
+    );
   });
 
   it('rejects initial on required placements and required descendants of optional parents', () => {
