@@ -289,12 +289,31 @@ the manifest. `legacyMigration` explicitly identifies the root placement and
 section type used by the one-time backfill; it is not a live legacy policy.
 There is no separate baseline in server code.
 
-A deployment may set `defaultTreeTemplate: {id, version}` to another immutable
-published standalone tree-template version. The exact version is mandatory;
-configuration is **template identity**, not inline policy or a floating latest
-alias. When unset, new tree-creation flows select the built-in exact version.
-Existing ordinary non-tree documents created without a template are unchanged.
-A configured custom default must independently declare every required field.
+The deployment configuration surface is one environment/config value,
+`FLOWDOC_DEFAULT_TREE_TEMPLATE`, whose value is a compact JSON object with
+exactly two keys:
+
+```json
+{"id":"acme/project-brief","version":"1.0.0"}
+```
+
+The parsed internal field is named `defaultTreeTemplate`. Startup validation
+rejects malformed JSON, missing/extra keys, blank IDs, invalid SemVer, ranges,
+`latest`, and wildcard versions. When the variable is unset, the fallback is
+exactly `{"id":"flowdoc/default-tree","version":"1.0.0"}`. When it is set but
+invalid, startup/readiness fails; there is no secondary fallback. Before
+accepting creation traffic, the server resolves that exact deployment-visible
+registry row and requires status `published`, schema 3, `kind: "tree"`, a
+standalone manifest, and a valid canonical hash. A missing, deprecated, or
+wrong-kind configured default fails readiness.
+
+Configuration is **template identity**, not inline policy or a floating alias.
+Changing the configured ID/version is an explicit deployment change and affects
+only trees created after that change has loaded. Existing trees and clones keep
+their pins, and the publication of a newer version of the configured ID changes
+nothing until configuration names that version. Existing ordinary non-tree
+documents created without a template are unchanged. A configured custom default
+must independently declare every required field.
 
 **Clone-from-default is a one-time authoring copy.** An authoring
 CLI/service/publish workflow may copy the built-in's complete normalized
@@ -465,19 +484,22 @@ custom values must be stated in that custom manifest.
 | `presence` | `required` / `optional` | `optional` | Required static placements exist exactly once; optional ones may be absent or removed. |
 | `initial` | `included` / `omitted` | explicit on each optional static placement; the built-in has none and its required root omits it | Initial selection only, not lifetime presence. Forbidden on required placements. |
 | `removal` | `subtree` / `promote` / `forbid` | `subtree` | Remove the selected node/subtree, promote its direct children, or never remove it. |
-| `addChildren` | `any` / ordered section-type IDs / `none` | `any` | Which optional section types may be added or reparented directly beneath this node. |
+| `addChildren` | `any` / ordered section-type IDs / `none` | `any` | Which declared section types may be admitted directly beneath this node; new additions also require add eligibility. |
 | `minChildren` | non-negative integer | `0` | Minimum direct-child count after every ordinary mutation, apply, or restore. |
 | `maxChildren` | positive integer or `null` | `null` | Template-specific direct-child ceiling; global tree budget still applies. |
 | `renamable` | boolean | `true` | Whether an owner may change the label, including at creation. |
 | `movable.reorder` | boolean | `true` | Whether an owner may change order within the current parent. |
 | `movable.reparent` | boolean | `true` | Whether an owner may insert the subtree under another parent. |
 
-`addChildren: any` means every section type in the pinned manifest that is
-eligible for new type-driven instances, not arbitrary client-defined content.
-A type whose effective default `presence` is `required` is not eligible for an
-unbounded type-driven addition; required identity belongs to a unique static
-placement. A static omitted placement can be added by `placementKey` even when
-its type is not generally addable, provided the parent admits its type.
+`addChildren` names **type admission**, not a set of add buttons. `any` admits
+all declared section types for an existing-child move; an explicit list admits
+only those types; `none` admits no incoming child. For a new type-driven add,
+the type must also have effective `presence: optional`; required identity belongs
+to a unique static placement and cannot be duplicated. An existing required or
+other static node may still reparent by its `sectionTypeKey` when its own
+`movable.reparent` and the target's `addChildren` allow it. A static omitted
+optional placement can be added by `placementKey` when the parent admits its
+type, even if that type is not offered for general type-driven adds.
 
 Required nodes cannot be removed by ordinary commands. They **can** reorder or
 reparent when their effective `movable` flags allow it and all parent/count
@@ -547,7 +569,11 @@ and ACLs are derived rather than independently editable node state.
   "contentDocumentId": "doc-overview",
   "content": {
     "kind": "document",
-    "template": {"id": "acme/narrative", "version": "2.1.0"}
+    "template": {
+      "id": "acme/narrative",
+      "version": "2.1.0",
+      "manifestHash": "sha256:..."
+    }
   },
   "placementKey": "overview",
   "sectionTypeKey": "narrative"
@@ -566,9 +592,13 @@ ID map so the host can issue node-scoped grants. Non-owner responses expose
 provenance only for visible nodes.
 
 The content bond is stable for a live node ID. Switching document/host kind,
-changing host type, or rebinding a document requires a new node in an explicit
-upgrade plan. A nested document-template reference describes creation only;
-renaming/moving a node never reseeds or rekeys its content document.
+changing host type/config, rebinding a document, or changing nested-template
+provenance requires a new node in an explicit upgrade plan. An authored document
+descriptor names `{id, version}`; instantiation resolves that exact published
+record and stores `{id, version, manifestHash}` in the live descriptor. `null`
+means the content document was created empty without a nested document template.
+The reference describes creation as well as identity for restore validation;
+renaming/moving never reseeds, rekeys, upgrades, or resolves it through latest.
 
 ### 8. Document and host sections
 
@@ -648,6 +678,15 @@ type that can neither be instantiated nor subsequently added is an authoring
 error rather than dead policy. Security-relevant ACL/policy maps are not read
 until all validation succeeds.
 
+The v1 budgets are fixed constants, not deployment-tunable policy:
+`MAX_TREE_DEPTH = 16`, `MAX_TREE_SECTION_TYPES = 32`,
+`MAX_TREE_PLACEMENTS = 128` (recursive static definitions),
+`MAX_TREE_NODES = 128` (live nodes including root), and
+`MAX_TREE_ACL_ROLES = 50`. Publish checks the full placement graph, not only the
+initial include selection. Instantiation, add, apply, and restore enforce the
+live-node ceiling on the resulting graph. Role-claim limits remain the separate
+stricter token limits in the ACL model.
+
 An optional placement beneath an omitted ancestor is also omitted.
 Instantiation include/exclude lists are normalized before validation: naming a
 required or unknown key or the same key in both lists is an error; including an
@@ -656,24 +695,29 @@ an accepted idempotent selection, not a second node.
 
 Publishing never invokes a host backend. Published versions are immutable.
 Deprecation excludes a version from new-instance selection but not from an
-existing pin. A dedicated pinned-tree loader resolves exact ID, version, scope,
-and manifest hash with status `published` **or** `deprecated`; public “latest
-published” lookup is never a pinned loader. Registry versions referenced by
-pins must be retained.
+existing pin. A dedicated loader for tree and nested content-document pins
+resolves exact ID, version, scope, and manifest hash with status `published`
+**or** `deprecated`; public “latest published” lookup is never a pinned loader.
+Registry versions referenced by pins must be retained.
 
 ### 2. Instantiation transaction
 
 The existing bucket document-create route recognizes schema 3 and selects tree
-compilation. A create body with `kind: "tree"` also requests tree compilation;
-its `templateId`/`templateVersion` may be omitted. (An explicit schema-3 pin
-implies the same kind, and a schema-1/2 pin with `kind: "tree"` is a mismatch.)
-A default-constructed tree therefore needs no template fields. Omitting both
+compilation. A create body with `kind: "tree"` also requests tree compilation.
+When a request names any template, `templateId` and `templateVersion` are both
+mandatory and version must be exact SemVer. A bare `templateId` returns
+`422 TreeTemplateVersionRequired`; a version without ID, an unknown field, a
+version range, or `latest` returns `422 TreeTemplateReferenceInvalid`. The
+server never substitutes latest for an omitted explicit version. An explicit
+schema-3 pin implies tree kind; a schema-1/2 pin with `kind: "tree"` is a
+mismatch. A default-constructed tree omits both template fields; omitting both
 `kind` and template still creates an ordinary non-tree document as today.
 
 A tree-creation request without an explicit template resolves the configured
-`defaultTreeTemplate` (or the built-in exact identity when unset) before this
-transaction. That selection is recorded as the pin; it is not a runtime
-fallback. One database transaction:
+`defaultTreeTemplate` exact ID/version (or built-in fallback when unset) before
+this transaction. The selected exact `{id, version, manifestHash}` is recorded
+as the pin and returned in the response; it is not a runtime fallback. One
+transaction:
 
 1. Resolve the selected published standalone tree template and verify its own
    exact ID/version/manifest hash, resolve all nested document templates in
@@ -684,7 +728,9 @@ fallback. One database transaction:
 3. Create the tree container and one content document per included document
    placement, with tree-owner ownership and nested-template seeding.
 4. Write root-first nodes with resolved labels, contiguous positions, stable
-   IDs, content descriptors, and provenance.
+   IDs, content descriptors, and provenance. Each nested document descriptor
+   persists its resolved registry manifest hash beside ID/version; an
+   intentionally empty document persists `content.template: null`.
 5. Pin only `{templateId, templateVersion, manifestHash}` on the tree. Nested
    document pins remain on their own document rows; no source-template identity
    exists.
@@ -813,10 +859,47 @@ examples, effective ACLs, and audit snapshots contain only canonical tree names.
 **Grants are exact, not implied by another grant.** Within the selected ACL map,
 an omitted role receives no capabilities and an omitted capability is false.
 `edit` alone does not add `read` or `comment`; an editor must declare all three.
-There is no implicit base-role floor and no template-derived call through the
-legacy implication-expansion behavior. Parent capability intersection still
+There is no implicit base-role floor. Parent capability intersection still
 bounds children, so a visible/editable child also needs those capabilities on
 its ancestors.
+
+**Required resolver touchpoint.** The existing
+`packages/server/src/tree/visibility.ts:resolveNodeCapabilities` calls
+`expandCapabilities` while iterating grants, which adds `read` for
+`comment`/`edit`/`review` and `comment` for `edit`. It must not resolve schema-3
+standalone-template ACLs unchanged. Add a dedicated
+`resolveExactTemplateNodeCapabilities` in the tree visibility/policy layer that:
+
+- returns the reserved full owner set;
+- for non-owners, unions only capabilities literally present in the selected
+  map for the verified base/node roles, then intersects that set with the exact
+  parent set;
+- never calls `expandCapabilities`, normalizes aliases, or infers mode from a
+  capability name.
+
+`filterTree` receives the resolver/mode explicitly rather than defaulting to the
+legacy behavior, and callers pass that same mode through recursive visits. The
+tree projection in `tree/tree-db.ts` and the REST/Hocuspocus tree-content
+authorizers select exact mode from the schema-3 pin/migration state, not from
+request data. There is no mixed-mode tree in which an implied parent ACL is
+combined with an exact child ACL.
+
+Pre-migration legacy trees continue to call the existing implied resolver, so
+legacy `edit` keeps implying `read` and `comment`, and legacy
+`comment`/`review` keep implying `read` until their migration cutover closes
+access. Schema-1/2 **document-template** content policy likewise keeps its
+existing `write`-based behavior; there are no schema-1/2 schema versions of the
+new tree-manifest kind. A history snapshot's schema number does not select an
+ACL mode: after built-in migration, live nodes use the current schema-3 pin;
+old unpinned snapshots remain audit data and never become a live ACL fallback.
+
+Resolver unit tests pin both sides: schema-3 `[edit]` yields only edit and is
+outline-hidden without explicit read; schema-3 `[read, edit]` grants read but no
+comment; schema-3 `[comment]` and `[review]` alone yield no read; and reserved
+owner receives all. Parallel legacy fixtures retain `edit -> read+comment` and
+`comment`/`review -> read`. Tree-DB mode selection, parent intersections, direct
+REST, and Hocuspocus tests prove schema-3 cannot accidentally enter the implied
+path during reads, mutation authorization, or content admission.
 
 Top-level `acl` declares every role key and its default complete capability
 list. Section-type and placement ACL maps may reference only role keys declared
@@ -1004,6 +1087,10 @@ effective authoring policy plus server-computed action state:
     "movable": {"reorder": true, "reparent": true},
     "minChildren": 0,
     "maxChildren": 8,
+    "addChildren": {
+      "mode": "types",
+      "sectionTypeKeys": ["narrative", "work"]
+    },
     "addOptions": [
       {"sectionTypeKey": "narrative", "placementKey": null, "label": "Narrative"},
       {"sectionTypeKey": "work", "placementKey": "tasks", "label": "Tasks"}
@@ -1020,11 +1107,22 @@ effective authoring policy plus server-computed action state:
 }
 ```
 
+`addChildren` is normalized for **admitting existing or new direct children**:
+`mode` is `any`, `types`, or `none`, and `sectionTypeKeys` is the concrete list
+accepted at this version (`any` expands to all currently declared section types;
+`none` is empty). `addOptions` is narrower: it lists only legal **new**
+add operations after repeatable-type presence, optional-placement uniqueness,
+current parent/count/depth, and omitted-state checks. A required or already
+present static placement never appears in `addOptions`; an omitted optional
+static placement can appear alongside repeatable types. Node-level
+`sectionTypeKey`/`placementKey` identifies an existing drag source.
+
 The UI does not infer permissions from container role, duplicate manifests in
 JavaScript, or guess whether required descendants/counts make an action valid.
 It renders the returned policy and action state; the server remains the final
 authority. Non-owners receive only their content capabilities and no authoring
-menu.
+menu; the shared row model treats this absence as `removeReason: "not-owner"`
+without manufacturing any other policy values.
 
 ### Add child/sibling
 
@@ -1042,8 +1140,15 @@ repeatable types appear only when the current policy allows them.
   absent/read-only when `actions.rename` is false. Root rename follows the same
   returned policy.
 - **Drag:** a visible handle is enabled only when reorder or reparent is
-  possible. Same-parent drops reorder; cross-parent drops reparent. Drop targets
-  use the exact source `movable` and target admission policy from the snapshot.
+  possible. Same-parent drops need only `movable.reorder` and do not re-evaluate
+  `addChildren`. A cross-parent target is offered only when the target's
+  normalized `addChildren.sectionTypeKeys` contains the source's
+  `sectionTypeKey`, source `actions.reparent` is true, and the snapshot's graph,
+  source/target counts, and depth make the move possible. This works for an
+  existing required/static node without requiring it in `addOptions`. A
+  `mode: "none"` target enables no add or cross-parent drop; existing children
+  remain legal and may still reorder within that parent when permitted. The
+  server repeats all checks under the row lock.
 - **Keyboard/menu:** the `…` menu provides Move up, Move down, Indent, Outdent,
   and a parent picker when applicable. These issue the same move command as
   drag. Indent/outdent targets are disabled when graph, type, count, or depth
@@ -1062,8 +1167,25 @@ client-selected mode:
 - required, root, `forbid`, or protected-descendant cases have no enabled delete
   action and show the server-provided reason where appropriate.
 
-After success, removed document editors/providers are unmounted; no host delete
-is called. Failures leave selection and labels unchanged.
+When `actions.remove` is true, `removeReason` is `null`. Otherwise the closed
+reason-token set and required UX are:
+
+| `removeReason` | UI behavior |
+| --- | --- |
+| `root` | Hide Delete for the root; other independently enabled add/rename actions remain available. Never send a root DELETE/move. |
+| `required` | Show a disabled Delete/lock affordance with “Required by this template.” |
+| `policy-forbidden` | Disable Delete with “Removal is forbidden by this template.” |
+| `required-descendant` | Disable subtree Delete and explain that a required descendant prevents it. |
+| `forbidden-descendant` | Disable subtree Delete and explain that a descendant has `removal: forbid`. |
+| `child-count` | Disable Delete when removal/promotion would violate source or destination `minChildren`/`maxChildren`. |
+| `invalid-promotion` | Disable a `promote` Delete when the parent cannot admit a direct child or promotion would exceed the depth limit. |
+| `not-owner` | Hide all structural controls (the server normally omits the whole authoring block for non-owners). Forged commands return `403 TreeForbidden`. |
+
+These are shared action-state tokens, not free-form explanations. Owner rows
+use the server's exact token; only the non-owner row adapter creates `not-owner`.
+Disabled/remove-hidden UI never submits a command or offers a client override of
+the declared removal mode. After success, removed document editors/providers are unmounted; no host
+delete is called. Failures leave selection and labels unchanged.
 
 ### Live updates and conflicts
 
@@ -1129,7 +1251,14 @@ unchanged and dual-read.
       "kind": "section",
       "label": "Overview",
       "contentDocumentId": "doc-overview",
-      "content": {"kind": "document", "template": null},
+      "content": {
+        "kind": "document",
+        "template": {
+          "id": "acme/narrative",
+          "version": "2.1.0",
+          "manifestHash": "sha256:..."
+        }
+      },
       "placementKey": "overview",
       "sectionTypeKey": "narrative",
       "authoring": {
@@ -1152,9 +1281,16 @@ unchanged and dual-read.
 ```
 
 `template`, `authoring`, and `acl` record what was effective **when this version
-was written**, for audit and diffs. They are not consulted as current policy or
-current grants. The parser/validator accepts schema 1 and 2, nullable document
-IDs only for host nodes, descriptor/provenance invariants, and null-skipping
+was written**, for audit and diffs. Within each node's `content` descriptor,
+`content.template` records the exact nested document-template provenance
+`{id, version, manifestHash}` used to seed that content document. It is `null`
+only for a deliberately empty, non-nested-templated document. The parser requires
+all three fields when non-null; a bare ID/version historical value is not a valid
+schema-2 content bond. These provenance values are content identity, not the tree
+policy/ACL authority.
+
+The parser/validator accepts snapshot schemas 1 and 2, nullable document IDs only
+for host nodes, descriptor/provenance invariants, and null-skipping
 content-document uniqueness checks. Web version detail accepts both schemas.
 
 A snapshot records no host query results, host ACL decisions, or section body.
@@ -1205,14 +1341,33 @@ an old pin:
    existing current section type. If a restored node's type or placement no
    longer exists, restore fails `409 TreeRestorePolicyConflict` naming safe
    owner-only details. Historical policy is never used as a substitute.
-4. **Validate the final graph.** Root identity and content bond remain stable;
-   current required placements occur exactly once; optional uniqueness,
-   document ownership, parent admission, min/max children, depth/budget, and
-   content kind/nested descriptor compatibility pass. `addChildren` admission
-   is required for type-driven or non-blueprint parent relationships. Current
-   `removal: forbid` nodes cannot be omitted. Restore is one explicit history
-   operation, so `movable` and `renamable` govern later commands rather than
-   blocking reconstruction of an otherwise valid final graph.
+4. **Validate the final graph and every content bond.** Root identity and
+   content bond remain stable; current required placements occur exactly once;
+   optional uniqueness, document ownership, parent admission, min/max children,
+   depth/budget, and content kind/nested descriptor compatibility pass.
+   `addChildren` admission is required for type-driven or non-blueprint parent
+   relationships. Current `removal: forbid` nodes cannot be omitted. Restore is
+   one explicit history operation, so `movable` and `renamable` govern later
+   commands rather than blocking reconstruction of an otherwise valid final
+   graph. Descriptor validation is exact:
+   - for each surviving node ID, compare historical and current
+     `contentDocumentId` plus canonical `content` descriptor. Document template
+     equality compares ID, version, manifest hash, and the `null` versus
+     non-null choice; host comparison includes host type, config, and role
+     expectations. Any difference returns `409 TreeRestoreContentBondConflict`;
+   - for every target node, require its descriptor to equal the current pinned
+     placement/type content contract after resolving that contract's declared
+     nested document version to its immutable registry hash. An older nested
+     version/hash cannot ride back in beneath a newer content contract;
+   - for each re-added document node, load the retained content document and
+     verify that its recorded nested-template ID/version and registry manifest
+     hash equal the target descriptor, or that both sides are null. Deprecated
+     exact nested pins remain loadable. A missing document uses the existing
+     missing-content error; an unavailable nested registry definition returns
+     `TreeRestoreTemplateUnavailable`; a mismatch uses
+     `TreeRestoreContentBondConflict`.
+   No comparison resolves latest, upgrades/reseeds a document, or rewrites a
+   descriptor to make restore succeed. All failures occur before any write.
 5. **Derive ACLs anew.** Every restored node selects its complete ACL map from
    the current pinned placement/type/template default. Surviving-node ACLs are
    not preserved as per-node exceptions, and re-added nodes do not receive either
@@ -1313,14 +1468,20 @@ GET  /api/templates/:id/versions/:version
 POST /api/buckets/:bucket/documents
 ```
 
-Template summaries branch by manifest kind. A create body with `kind: "tree"`
-and no explicit template selects the deployment-configured default identity
-(the built-in exact version when unconfigured); omitting `kind` and template
-retains ordinary non-tree document creation. Tree creation accepts optional
-`includePlacements`/`excludePlacements` using the selection rules above and
-returns the ordinary summary plus `treeVersion`, `rootId`, selected standalone
-`template` identity, and owner-only placement map. Tree-only lists on a
-document template are validation errors.
+Template summaries branch by manifest kind. Explicit tree creation requires
+both `templateId` and exact `templateVersion`; a bare ID fails with
+`TreeTemplateVersionRequired`, and `latest`/ranges/a version without ID fail with
+`TreeTemplateReferenceInvalid`. A create body with `kind: "tree"` and neither
+template field selects the configured default's exact ID/version (the built-in
+exact version when unconfigured). Omitting `kind` and both template fields
+retains ordinary non-tree document creation.
+
+Tree creation accepts optional `includePlacements`/`excludePlacements` using the
+selection rules above and returns the ordinary summary plus `treeVersion`,
+`rootId`, the selected standalone `template: {id, version, manifestHash}`, and
+owner-only placement map. Tree-only lists on a document template are validation
+errors. A later configured-default ID/version change does not alter this
+response's pin or any existing tree.
 
 ### Current tree and authoring mutations
 
@@ -1402,13 +1563,27 @@ Representative deterministic errors are:
 | Parent does not admit type | `409 TreeChildTypeDenied` |
 | Add not enabled on parent/type | `409 TreeAddDenied` |
 | Source/target child bounds | `409 TreeChildBoundsViolation` |
-| Static placement present, required, unknown, or type mismatch | `409 TreePlacementConflict` or `422 TreeTemplateReferenceInvalid` |
+| Valid placement is present/already claimed, or required placement is submitted for ordinary add | `409 TreePlacementConflict` |
+| Unknown/malformed placement/type reference, or supplied placement type mismatches its declaration | `422 TreeTemplateReferenceInvalid` |
+| Explicit template ID has no exact version | `422 TreeTemplateVersionRequired` |
 | Unknown parent/node | `404 TreeNotFound` (after owner check) |
 | Cycle, depth, malformed position | `422 TreeCycle`, `TreeDepth`, `TreeInvalidPosition` |
 | Missing current pin/hash mismatch | `409 TreeTemplateUnavailable` |
 | Policy-invalid restore | `409 TreeRestorePolicyConflict` |
+| Surviving/re-added content identity or nested-template pin differs | `409 TreeRestoreContentBondConflict` |
 | Pre-migration snapshot lacks current provenance | `409 TreeRestoreProvenanceRequired` |
 | Missing retained content on restore | `409 TreeRestoreMissingContent` |
+| Migration has not successfully committed | `503 TreeMigrationRequired` plus `Retry-After` |
+
+`TreePlacementConflict` means the request identifies a real pinned placement but
+current live state or operation type conflicts: it is already instantiated,
+claimed by another live node, or required and therefore unavailable for ordinary
+add-by-owner. `TreeTemplateReferenceInvalid` means request/reference resolution
+failed before policy: unknown placement/type key, a supplied `sectionTypeKey`
+that differs from the placement's declared type, a version without an ID,
+`latest`, a range, or other malformed reference. A known type/placement rejected
+because additions are disabled is `TreeAddDenied`; a known child type rejected by
+the target parent is `TreeChildTypeDenied`, not a reference error.
 
 Policy errors may include owner-safe `policyPath` and machine-readable reason;
 no route returns hidden details before authorization.
@@ -1484,9 +1659,26 @@ node ACLs. Each tree migration is one row-locked transaction:
 After commit, close that tree's content collaboration connections and emit safe
 tree resets so REST/Hocuspocus re-admission and web reads use the new mapping.
 The built-in permits owner add/rename/reorder/reparent/subtree removal, so Phase
-1a owner moves do not regress. Failed trees remain in maintenance/read-only
-cutover and are retried; readers never substitute an implicit default for a
-partly migrated tree.
+1a owner moves do not regress.
+
+Each tree carries a migration state `pending`, `running`, `complete`, or
+`failed`. Before cutover marks a tree pending, the legacy resolver keeps its
+current behavior. Once pending/running/failed, every new template-aware tree
+read, history/detail/restore, structural mutation, section-content REST request,
+and tree SSE subscribe returns `503 TreeMigrationRequired` with
+`Retry-After: 30` after the normal authentication/scope check. Out-of-scope IDs
+remain indistinguishable 404s; authenticated owner error details may include
+state and retry guidance, while non-owners receive no manifest/provenance data.
+There is no “read-only legacy access” inside this cutover gate.
+
+At cutover start, close that tree's collaboration connections. New Hocuspocus
+authentication rejects with the same retryable migration reason; clients
+reconnect after successful migration rather than retaining legacy or partially
+migrated ACLs. Internal service-only migration retry/readiness operations are
+not a public bypass. Ordinary non-tree documents and health endpoints are
+unaffected. A rollback or failed migration never substitutes the built-in,
+old ACL rows, or a partially written descriptor; retry is safe and idempotent.
+Only `complete` reopens normal routes.
 
 Old schema-1 snapshots remain owner-readable historical evidence and are never
 rewritten. They are not restore targets after migration because their nodes have
@@ -1552,6 +1744,12 @@ for current one-root invariants.
 - Unconfigured tree creation selects the built-in; configured creation selects
   exactly the configured standalone custom default; neither changes an existing
   pin or reads another tree template during instantiation.
+- Creation requires explicit ID plus exact version: bare IDs, version-only,
+  latest/ranges, and wrong-kind pins fail with their specified codes. Default
+  config JSON parsing/startup registry validation fails closed, unset config uses
+  only built-in `1.0.0`, and changing default config affects only later creates.
+- Exact budget-boundary tests pin 16 levels, 32 section types, 128 static
+  placements/live nodes, and 50 ACL roles on both valid and over-limit graphs.
 - Every mandatory-field omission fails: default/root policy, default ACL, owner,
   type content, placement key/type/children, optional `initial`, root, host
   allowlist/config. Optional-cosmetic omissions remain valid changes only to
@@ -1576,6 +1774,10 @@ for current one-root invariants.
   runtime owner lockout protection still resolves all capabilities.
 - Tree manifest `write` is an explicit publish error directing the author to
   `edit`; document manifests still use their separate `write` normalization.
+- `visibility.ts` exact/implied resolver tests cover schema-3 `[edit]`,
+  `[read, edit]`, comment-only, review-only, and owner cases alongside legacy
+  edit/comment/review implication fixtures, proving no schema-3 caller enters
+  `expandCapabilities` and parent modes cannot mix.
 - Strict `nodeRoles` parsing at every limit/type/control-character boundary,
   prototype-safety, fail-closed verification, and `toTreeClaims` propagation.
 - Deterministic upgrade plans including whole-map ACL/policy diffs; publication
@@ -1591,7 +1793,13 @@ owner/non-owner:
   and one version/event/snapshot; each denied cell returns the specified code
   and changes nothing;
 - same-parent reorder needs only reorder, cross-parent move needs reparent and
-  target admission, and required nodes can move only under those flags;
+  normalized target admission, required/static sources use their section type
+  without appearing in add options, and `none` targets reject adoption without
+  blocking legal existing-child reorder;
+- unknown placement/type and type mismatches return
+  `TreeTemplateReferenceInvalid`; present/required valid placements return
+  `TreePlacementConflict`; disabled additions and parent admission return their
+  distinct add/child-type codes;
 - subtree protection cannot be bypassed through an ancestor; promote preserves
   children and content while enforcing final parent/depth/count limits;
 - all mutations require owner/`manage_tree` and current `If-Match`, recheck
@@ -1614,6 +1822,10 @@ owner/non-owner:
   provenance/pin, appends exactly one version/event/`migration` snapshot per
   tree, resumes idempotently after induced failure, closes providers, and
   applies default rather than old node ACLs;
+- pending/running/failed migration trees return authenticated
+  `503 TreeMigrationRequired` with `Retry-After: 30` on tree/history/mutation/
+  section REST/SSE, out-of-scope calls stay 404, Hocuspocus rejects until
+  completion, and no implicit old/default ACL path reopens;
 - migrated owners retain add/rename/reorder/reparent/subtree behavior, old
   schema-1 history remains readable, and its restore fails explicitly for
   missing provenance while the new migration snapshot restores normally.
@@ -1639,12 +1851,19 @@ owner/non-owner:
 
 - Add/rename/move/subtree-remove/promote-remove versions and diffs have exact
   actor, IDs, old/new values, retained documents, and schema-2 audit policy/ACL.
+- Snapshot descriptors preserve nested `{id, version, manifestHash}`; a null
+  nested pin appears only for intentionally empty documents, and parser tests
+  reject a non-null pin missing any component.
 - Restore keeps the **current** pin, derives current ACLs for surviving and
   re-added nodes, never replays snapshot ACL/policy, preserves content bodies,
   and writes a new restore snapshot containing actual current audit values.
 - Restore rejects unknown restored section types/placements, missing content,
   invalid current parent admission/required presence/child bounds/forbid,
   unavailable current pin, and invalid host descriptors atomically.
+- Surviving-node differences in content ID, kind, nested ID, nested version,
+  nested manifest hash, null/non-null state, or host descriptor return
+  `TreeRestoreContentBondConflict`; re-added retained documents undergo the same
+  exact pin check, and no nested seeding/latest lookup/descriptor rewrite occurs.
 - A deprecated current pin restores; an unavailable old historical pin does not
   trigger policy replay; host denial does not block restore.
 - Schema-1 pre-migration restore returns `TreeRestoreProvenanceRequired` without
@@ -1655,9 +1874,13 @@ owner/non-owner:
 ### Web interaction and browser proof
 
 - Unit/component tests verify owner/non-owner affordances, every
-  `actions.*: false` state, no client policy recomputation, add option rendering,
-  inline rename keyboard behavior, drag and keyboard move parity, and
-  subtree/promote confirmation counts/copy.
+  `actions.*: false` state, no client policy recomputation, normalized
+  `addChildren` versus narrower add options, required/static cross-parent
+  admission, `none` targets, inline rename keyboard behavior, drag and keyboard
+  move parity, and subtree/promote confirmation counts/copy.
+- Every `removeReason` token has a disabled/hidden rendering and server-request
+  assertion; `null` appears only when removal is allowed, and non-owners never
+  receive or synthesize policy data beyond `not-owner`.
 - SSE create/rename/move/delete/template/restore refreshes preserve selection
   where valid, unmount vanished providers/renderers, and update read-only state.
 - **Browser proof:** as owner, add a document section and a host section, rename,
