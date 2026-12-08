@@ -23,6 +23,9 @@ const owner = {id: 'move-owner', name: 'Move Owner'};
 const treeIds: string[] = [];
 const ordinaryIds: string[] = [];
 const closeConnections = vi.fn();
+const historyRecord = vi.fn();
+const historyRecordCreated = vi.fn();
+const historyRecordSnapshot = vi.fn();
 let template: TemplateRecord;
 let server: http.Server;
 let baseUrl = '';
@@ -84,21 +87,52 @@ async function move(id: string, access: string, key = `moved/${run}/${randomUUID
   return request(`/api/documents/${id}/move`, access, {key});
 }
 
-async function unchangedRejection(id: string, response: Response, code: string, status: number) {
-  expect(response.status).toBe(status);
-  expect(await response.json()).toMatchObject({code});
+async function captureMoveState(id: string, treeId?: string) {
   const state = await pool.query<{
-    key: string; bucket: string; updated_at: Date;
-    moves: number; versions: number; events: number;
+    key: string; bucket: string; updated_at: Date; tree_version: number | null;
+    moves: number; versions: number; events: number; snapshots: number;
+    markers: number; bond_count: number;
   }>(
     `SELECT d.key, d.bucket, d.updated_at,
+       (SELECT tree_version FROM document_trees WHERE document_id = $2) AS tree_version,
        (SELECT count(*)::int FROM document_moves WHERE document_id = d.id) AS moves,
        (SELECT count(*)::int FROM document_versions WHERE document_id = d.id) AS versions,
-       (SELECT count(*)::int FROM document_tree_events WHERE document_id = d.id) AS events
+       (SELECT count(*)::int FROM document_tree_events WHERE document_id = $2) AS events,
+       (SELECT count(*)::int FROM document_tree_snapshots WHERE document_id = $2) AS snapshots,
+       (SELECT count(*)::int FROM document_tree_content WHERE content_document_id = d.id) AS markers,
+       (SELECT count(*)::int FROM document_nodes WHERE content_document_id = d.id) AS bond_count
      FROM documents d WHERE d.id = $1`,
-    [id],
+    [id, treeId ?? null],
   );
   return state.rows[0]!;
+}
+
+async function readRejectedMoveState(id: string, response: Response, code: string, status: number) {
+  expect(response.status).toBe(status);
+  expect(await response.json()).toMatchObject({code});
+  return captureMoveState(id);
+}
+
+async function assertNoDestinationAuthority(
+  sourceId: string,
+  treeId: string,
+  destination: string,
+): Promise<void> {
+  const destinationAccess = await token('owner', [grant(treeId, 'owner')]);
+  const lookup = await request(
+    `/api/buckets/default/documents/lookup?key=${encodeURIComponent(destination)}`,
+    destinationAccess,
+  );
+  expect(lookup.status).toBe(404);
+  const slash = destination.lastIndexOf('/');
+  const reconnectToken = await signDevToken({
+    bucket: 'default', prefix: slash === -1 ? '' : destination.slice(0, slash + 1),
+    documentId: sourceId, role: 'owner', treeGrants: [grant(treeId, 'owner')],
+  });
+  const {authorizeCollaborationConnection} = await import('../collab.js');
+  await expect(authorizeCollaborationConnection(
+    sourceId, reconnectToken, {readOnly: false},
+  )).rejects.toThrow('Document not found');
 }
 
 beforeAll(async () => {
@@ -106,7 +140,10 @@ beforeAll(async () => {
   template = await publishTemplate({manifest: manifest(), scope: 'deployment'});
   const app = createApi(
     {closeConnections} as never,
-    {recordCreated: vi.fn(), recordSnapshot: vi.fn()} as never,
+    {
+      record: historyRecord, recordCreated: historyRecordCreated,
+      recordSnapshot: historyRecordSnapshot,
+    } as never,
   );
   server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve, reject) => {
@@ -141,11 +178,13 @@ describe.skipIf(!TEST_DATABASE_URL)('generic document move prohibition', () => {
       'SELECT count(*)::int AS count FROM document_tree_events WHERE document_id = $1',
       [current.treeId],
     );
-    const before = await unchangedRejection(
+    const firstDestination = `before/${run}/${randomUUID()}`;
+    const before = await readRejectedMoveState(
       current.contentId,
-      await move(current.contentId, await token('owner', [grant(current.treeId, 'viewer')]), `before/${randomUUID()}`),
+      await move(current.contentId, await token('owner', [grant(current.treeId, 'viewer')]), firstDestination),
       'TreeForbidden', 403,
     );
+    await assertNoDestinationAuthority(current.contentId, current.treeId, firstDestination);
 
     for (const [grants, code, status] of [
       [[grant(current.treeId, 'editor', {nodeId: current.nodeId, documentId: current.contentId})], 'TreeForbidden', 403],
@@ -155,9 +194,10 @@ describe.skipIf(!TEST_DATABASE_URL)('generic document move prohibition', () => {
     ] as const) {
       const destination = `moved/${run}/${randomUUID()}`;
       const response = await move(current.contentId, await token('owner', grants as TreeGrant[] | undefined), destination);
-      const after = await unchangedRejection(current.contentId, response, code, status);
+      const after = await readRejectedMoveState(current.contentId, response, code, status);
       expect(after).toMatchObject({key: before.key, bucket: before.bucket, moves: 0, versions: before.versions, events: before.events});
       expect(after.updated_at).toEqual(before.updated_at);
+      await assertNoDestinationAuthority(current.contentId, current.treeId, destination);
     }
 
     for (const grants of [
@@ -173,18 +213,21 @@ describe.skipIf(!TEST_DATABASE_URL)('generic document move prohibition', () => {
       expect(response.status).toBe(403);
       expect(await response.json()).toMatchObject({code: 'TreeForbidden'});
     }
-    const containerOwner = await move(current.treeId, await token('owner', [grant(current.treeId, 'owner')]));
+    const containerDestination = `moved/${run}/${randomUUID()}`;
+    const containerBefore = await captureMoveState(current.treeId, current.treeId);
+    const containerOwner = await move(
+      current.treeId,
+      await token('owner', [grant(current.treeId, 'owner')]),
+      containerDestination,
+    );
     expect(containerOwner.status).toBe(409);
     expect(await containerOwner.json()).toMatchObject({code: 'TreeContainerMoveNotSupported'});
+    expect(await captureMoveState(current.treeId, current.treeId)).toEqual(containerBefore);
+    await assertNoDestinationAuthority(current.treeId, current.treeId, containerDestination);
     await expect(pool.query(
       'SELECT count(*)::int AS count FROM document_tree_events WHERE document_id = $1',
       [current.treeId],
     )).resolves.toMatchObject({rows: [{count: historyBefore.rows[0]!.count}]});
-    const destinationLookup = await request(
-      `/api/buckets/default/documents/lookup?key=${encodeURIComponent(`moved/${run}/missing`)}`,
-      await token('owner'),
-    );
-    expect(destinationLookup.status).toBe(404);
 
     const listingPath = `/api/buckets/default/documents?prefix=${encodeURIComponent(`move-policy/${run}/${current.treeId}`)}`;
     const withoutGrant = await request(listingPath, await token('owner'));
@@ -203,6 +246,9 @@ describe.skipIf(!TEST_DATABASE_URL)('generic document move prohibition', () => {
       [`moved/${run}/%`],
     )).resolves.toMatchObject({rows: [{count: 0}]});
     expect(closeConnections).not.toHaveBeenCalled();
+    expect(historyRecord).not.toHaveBeenCalled();
+    expect(historyRecordCreated).not.toHaveBeenCalled();
+    expect(historyRecordSnapshot).not.toHaveBeenCalled();
   });
 
   it('prohibits retained content and reserved namespace entry/lookup', async () => {
@@ -213,9 +259,21 @@ describe.skipIf(!TEST_DATABASE_URL)('generic document move prohibition', () => {
        WHERE document_id = $1`,
       [current.treeId],
     );
-    const retained = await move(current.contentId, await token('owner', [grant(current.treeId, 'owner')]));
+    closeConnections.mockClear();
+    const retainedDestination = `retained-target/${run}/${randomUUID()}`;
+    const retainedBefore = await captureMoveState(current.contentId, current.treeId);
+    const retained = await move(
+      current.contentId,
+      await token('owner', [grant(current.treeId, 'owner')]),
+      retainedDestination,
+    );
     expect(retained.status).toBe(409);
     expect(await retained.json()).toMatchObject({code: 'TreeContentMoveNotSupported'});
+    expect(await captureMoveState(current.contentId, current.treeId)).toEqual(retainedBefore);
+    await assertNoDestinationAuthority(current.contentId, current.treeId, retainedDestination);
+    expect(closeConnections).not.toHaveBeenCalled();
+    expect(historyRecord).not.toHaveBeenCalled();
+    expect(historyRecordSnapshot).not.toHaveBeenCalled();
 
     const reserved = `.flowdoc-tree/${randomUUID()}/${randomUUID()}`;
     const create = await request('/api/buckets/default/documents', await token('owner'), {
@@ -235,6 +293,14 @@ describe.skipIf(!TEST_DATABASE_URL)('generic document move prohibition', () => {
     ordinaryIds.push(id);
     await createDocumentRecord(id, 'default', `ordinary/${run}/${id}`, 'Ordinary', createInitialState());
     closeConnections.mockClear();
+    const reservedDestination = `.flowdoc-tree/${randomUUID()}/${randomUUID()}`;
+    const reservedBefore = await captureMoveState(id);
+    const reservedMove = await move(id, await token('owner'), reservedDestination);
+    expect(reservedMove.status).toBe(409);
+    expect(await reservedMove.json()).toMatchObject({code: 'TreeNamespaceReserved'});
+    expect(await captureMoveState(id)).toEqual(reservedBefore);
+    expect(closeConnections).not.toHaveBeenCalled();
+
     const destination = `ordinary-moved/${run}/${id}`;
     const response = await move(id, await token('owner', undefined, `ordinary/`), destination);
     // The destination is outside this deliberately narrow source token.

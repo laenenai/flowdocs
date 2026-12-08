@@ -1,6 +1,6 @@
 import {Database} from '@hocuspocus/extension-database';
 import type {ServerConfiguration} from '@hocuspocus/server';
-import type {Express, Request} from 'express';
+import type {Express, NextFunction, Request, RequestHandler, Response} from 'express';
 
 import type {Capability} from '../auth-types.js';
 import {env} from '../env.js';
@@ -17,9 +17,50 @@ export type TreeRouteCoverageEntry = {
 
 export class TreeAuthorizerCoverageIncomplete extends HttpError {
   constructor(detail = 'Tree authorizer route coverage is incomplete') {
-    super(403, detail, 'TreeAuthorizerCoverageIncomplete');
+    super(403, `${detail} (coverage v${TREE_ROUTE_COVERAGE_VERSION})`, 'TreeAuthorizerCoverageIncomplete');
     this.name = 'TreeAuthorizerCoverageIncomplete';
   }
+}
+
+const WRAPPER_BRAND = Symbol('flowdoc.tree-authorizer.wrapper');
+type WrapperBrand =
+  | {kind: 'rest'; version: number; guard: typeof assertRequestTreeCoverage}
+  | {kind: 'hook'; version: number; path: string};
+
+function brandOf(value: unknown): WrapperBrand | null {
+  if (typeof value !== 'function') return null;
+  return (value as {[WRAPPER_BRAND]?: WrapperBrand})[WRAPPER_BRAND] ?? null;
+}
+
+/** Couples runtime default-deny to the exact branded wrapper readiness inspects. */
+export function brandTreeRouteHandler(handler: RequestHandler): RequestHandler {
+  const wrapped: RequestHandler = (req, res, next) => {
+    try {
+      assertRequestTreeCoverage(req);
+    } catch (error) {
+      next(error);
+      return;
+    }
+    handler(req, res, next);
+  };
+  Object.defineProperty(wrapped, WRAPPER_BRAND, {
+    value: {kind: 'rest', version: TREE_ROUTE_COVERAGE_VERSION, guard: assertRequestTreeCoverage},
+  });
+  return wrapped;
+}
+
+/** Brand one structured collaboration hook; a no-op has no valid brand. */
+export function brandTreeHook<T extends (...args: any[]) => any>(path: string, handler: T): T {
+  const wrapped = ((...args: Parameters<T>) => handler(...args)) as T;
+  Object.defineProperty(wrapped, WRAPPER_BRAND, {
+    value: {kind: 'hook', version: TREE_ROUTE_COVERAGE_VERSION, path},
+  });
+  return wrapped;
+}
+
+function validHookBrand(handler: unknown, path: string): boolean {
+  const brand = brandOf(handler);
+  return brand?.kind === 'hook' && brand.version === TREE_ROUTE_COVERAGE_VERSION && brand.path === path;
 }
 
 function document(
@@ -135,16 +176,16 @@ export function hocuspocusTreeCoverage(
     ? true
     : actual.extensions?.some(
         (extension) => extension instanceof Database &&
-          typeof extension.configuration.fetch === 'function',
+          validHookBrand(extension.configuration.fetch, 'hocuspocus:read'),
       ) === true;
   const present = (hook: (typeof HOOK_PATHS)[number][0]): boolean => {
     if (actual === undefined) return true;
     switch (hook) {
-      case 'authenticate': return typeof actual.onAuthenticate === 'function';
-      case 'load': return typeof actual.onLoadDocument === 'function';
-      case 'update': return typeof actual.onChange === 'function';
-      case 'store': return typeof actual.onStoreDocument === 'function';
-      case 'disconnect': return typeof actual.onDisconnect === 'function';
+      case 'authenticate': return validHookBrand(actual.onAuthenticate, 'hocuspocus:authenticate');
+      case 'load': return validHookBrand(actual.onLoadDocument, 'hocuspocus:load');
+      case 'update': return validHookBrand(actual.onChange, 'hocuspocus:update');
+      case 'store': return validHookBrand(actual.onStoreDocument, 'hocuspocus:store');
+      case 'disconnect': return validHookBrand(actual.onDisconnect, 'hocuspocus:disconnect');
       case 'read': return hasDatabaseRead;
     }
   };
@@ -190,8 +231,12 @@ export function assertTreeAuthorizerCoverage(
 }
 
 type RouteLayer = {
-  route?: {path?: unknown; methods?: Record<string, boolean>};
-  handle?: {stack?: RouteLayer[]};
+  route?: {
+    path?: unknown;
+    methods?: Record<string, boolean>;
+    stack?: Array<{handle?: unknown}>;
+  };
+  handle?: {stack?: RouteLayer[]} | RequestHandler;
   stack?: RouteLayer[];
 };
 
@@ -210,6 +255,19 @@ export function actualTreeRouteCoverage(app: Express): TreeRouteCoverageEntry[] 
           for (const path of paths) {
             const route = key({method, path: String(path)});
             const entry = expected.get(route);
+            if (entry !== undefined && entry.capability !== 'public') {
+              const valid = layer.route.stack?.some((handler) => {
+                const brand = brandOf(handler.handle);
+                return brand?.kind === 'rest' &&
+                  brand.version === TREE_ROUTE_COVERAGE_VERSION &&
+                  brand.guard === assertRequestTreeCoverage;
+              }) === true;
+              if (!valid) {
+                throw new TreeAuthorizerCoverageIncomplete(
+                  `TreeAuthorizerCoverageIncomplete: unbranded ${route}`,
+                );
+              }
+            }
             // Preserve an unlisted row so readiness fails closed instead of
             // silently dropping it from the actual inventory.
             found.set(route, entry ?? {
@@ -219,7 +277,7 @@ export function actualTreeRouteCoverage(app: Express): TreeRouteCoverageEntry[] 
           }
         }
       }
-      walk(layer.stack ?? layer.handle?.stack);
+      walk(layer.stack ?? (layer.handle as {stack?: RouteLayer[]} | undefined)?.stack);
     }
   };
   walk(root?.stack);
@@ -234,4 +292,48 @@ export function assertRequestTreeCoverage(req: Request): void {
     (candidate) => candidate.method === req.method.toUpperCase() && candidate.path === path,
   );
   if (entry === undefined) throw new TreeAuthorizerCoverageIncomplete();
+}
+
+/** Binds the route's actual document id and capability to its inventory row. */
+export function assertRequestTreeAuthorization(
+  req: Request,
+  documentId: string,
+  capability: Capability,
+): void {
+  assertRequestTreeCoverage(req);
+  const path = `${req.baseUrl}${String((req as {route?: {path?: unknown}}).route?.path)}`;
+  const entry = TREE_ROUTE_COVERAGE.find(
+    (candidate) => candidate.method === req.method.toUpperCase() && candidate.path === path,
+  )!;
+  if (
+    entry.path !== '/api/events' &&
+    entry.documentIdFrom === 'id' &&
+    req.params.id !== documentId
+  ) {
+    throw new TreeAuthorizerCoverageIncomplete();
+  }
+  const nestedPolicyPaths = new Set([
+    'PUT /api/documents/:id/blocks/:blockId/markdown',
+    'DELETE /api/documents/:id/blocks/:blockId',
+    'POST /api/documents/:id/blocks/:blockId/restore',
+    'POST /api/documents/:id/blocks/:blockId/lock',
+    'POST /api/documents/:id/blocks/:blockId/approval',
+    'POST /api/documents/:id/comments/:threadId/replies',
+    'PATCH /api/documents/:id/comments/:threadId',
+    'DELETE /api/documents/:id/comments/:threadId',
+    'POST /api/documents/:id/comments/:threadId/blocking',
+  ]);
+  const nestedAssociation =
+    (req.method === 'POST' && path === '/api/documents/:id/blocks' && req.body?.afterBlockId) ||
+    (req.method === 'POST' && path === '/api/documents/:id/comments' && req.body?.blockId);
+  const baseReadForNamedPolicy =
+    capability === 'read' &&
+    (nestedPolicyPaths.has(`${req.method.toUpperCase()} ${path}`) || nestedAssociation);
+  const allowed =
+    entry.capability === 'tree-control' ||
+    entry.capability === capability ||
+    baseReadForNamedPolicy ||
+    (entry.path === '/api/documents/:id/export' &&
+      (capability === 'read' || capability === 'owner'));
+  if (!allowed) throw new TreeAuthorizerCoverageIncomplete();
 }

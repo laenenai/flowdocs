@@ -7,11 +7,13 @@ import express from 'express';
 import {afterAll, describe, expect, it, vi} from 'vitest';
 
 import {createApi} from '../api.js';
-import {createReadiness} from '../readiness.js';
+import {createReadiness, type Readiness} from '../readiness.js';
+import {buildCollaborationServerConfiguration} from '../collab.js';
 import {getInstanceState} from '../instance.js';
 import {
   actualTreeRouteCoverage,
   assertRequestTreeCoverage,
+  assertRequestTreeAuthorization,
   assertTreeAuthorizerCoverage,
   hocuspocusTreeCoverage,
 } from './route-coverage.js';
@@ -87,6 +89,87 @@ describe('actual Express route and hook coverage', () => {
     } finally {
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     }
+  });
+
+  it('fails a real second server readiness when an actual route wrapper is removed', async () => {
+    const collaboration = buildCollaborationServerConfiguration({record: vi.fn()} as never);
+    let readiness: Readiness;
+    const app = createApi({closeConnections: vi.fn()} as never, {} as never, {
+      treeHub: {} as never,
+      readiness: {api: () => readiness.api(), websocket: () => readiness.websocket()},
+    });
+    readiness = createReadiness({
+      instance: getInstanceState(), postgres: async () => true, redis: async () => true,
+      migrations: async () => true,
+      treeAuthorizerCoverage: async () => {
+        assertTreeAuthorizerCoverage([
+          ...actualTreeRouteCoverage(app),
+          ...hocuspocusTreeCoverage(collaboration),
+        ]);
+        return true;
+      },
+    });
+    // Replace the real matched comments handler with an unbranded handler on
+    // the production-equivalent router, not an invented route or source scan.
+    const root = (app as unknown as {router: {stack: Array<Record<string, any>>}}).router;
+    const layer = root.stack.find((candidate) => candidate.route?.path === '/api/documents/:id/comments' && candidate.route.methods.post);
+    expect(layer).toBeDefined();
+    if (layer === undefined) throw new Error('Real comments route layer missing');
+    layer.route.stack[layer.route.stack.length - 1].handle = (
+      _req: express.Request, res: express.Response,
+    ) => res.status(200).json({unwrapped: true});
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    readiness = readiness!;
+    try {
+      expect((await readiness.api()).checks.treeAuthorizerCoverage).toMatchObject({
+        ok: false, error: expect.stringContaining('TreeAuthorizerCoverageIncomplete'),
+      });
+      const response = await fetch(
+        `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ready`,
+      );
+      expect(response.status).toBe(503);
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it('default-denies a real route whose authorization capability was widened', () => {
+    const req = {
+      method: 'GET', baseUrl: '', params: {id: 'learned-document'},
+      route: {path: '/api/documents/:id'},
+    } as unknown as express.Request;
+    expect(() => assertRequestTreeAuthorization(req, 'learned-document', 'owner')).toThrow(
+      expect.objectContaining({code: 'TreeAuthorizerCoverageIncomplete'}),
+    );
+  });
+
+  it.each([
+    'onAuthenticate', 'onLoadDocument', 'onChange', 'onStoreDocument', 'onDisconnect',
+  ] as const)('fails coverage when %s becomes a no-op', (hook) => {
+    const base = buildCollaborationServerConfiguration({record: vi.fn()} as never);
+    const routes = actualTreeRouteCoverage(
+      createApi({closeConnections: vi.fn()} as never, {} as never, {treeHub: {} as never}),
+    );
+    const mutated = {...base, [hook]: async () => undefined};
+    expect(() => assertTreeAuthorizerCoverage([
+      ...routes, ...hocuspocusTreeCoverage(mutated),
+    ])).toThrow(expect.objectContaining({code: 'TreeAuthorizerCoverageIncomplete'}));
+  });
+
+  it('fails coverage when the database read hook becomes an unbranded no-op', () => {
+    const base = buildCollaborationServerConfiguration({record: vi.fn()} as never);
+    const database = base.extensions!.find((extension) =>
+      typeof extension === 'object' && extension !== null && 'configuration' in extension &&
+      typeof (extension as {configuration?: {fetch?: unknown}}).configuration?.fetch === 'function',
+    ) as {configuration: {fetch: () => Promise<null>}};
+    database.configuration.fetch = async () => null;
+    const routes = actualTreeRouteCoverage(
+      createApi({closeConnections: vi.fn()} as never, {} as never, {treeHub: {} as never}),
+    );
+    expect(() => assertTreeAuthorizerCoverage([
+      ...routes, ...hocuspocusTreeCoverage(base),
+    ])).toThrow(expect.objectContaining({code: 'TreeAuthorizerCoverageIncomplete'}));
   });
 });
 

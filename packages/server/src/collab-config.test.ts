@@ -42,6 +42,7 @@ vi.mock('./db.js', () => ({
 import {
   buildCollaborationServerConfiguration,
   canEditAnySection,
+  internalOperationContext,
   type PinnedTemplate,
 } from './collab.js';
 import {env} from './env.js';
@@ -51,6 +52,7 @@ import type {TreeTemplateManifest} from './templates/tree-manifest.js';
 import type {AccessClaims} from './auth-types.js';
 
 const REDIS_STUB = {priority: 1000};
+const INTERNAL_CONTEXT = internalOperationContext({id: 'server', name: 'Server'});
 
 function stubHistory(): HistoryRecorder {
   return {record: vi.fn()} as unknown as HistoryRecorder;
@@ -220,11 +222,15 @@ describe('collaboration server configuration', () => {
     const onChange = server.configuration.onChange!;
 
     await onChange({
+      context: INTERNAL_CONTEXT,
+      documentName: 'doc-1',
       transactionOrigin: {source: 'redis'},
     } as unknown as onChangePayload);
     expect(history.record).not.toHaveBeenCalled();
 
     await onChange({
+      context: INTERNAL_CONTEXT,
+      documentName: 'doc-1',
       transactionOrigin: {source: 'connection'},
     } as unknown as onChangePayload);
     expect(history.record).toHaveBeenCalledOnce();
@@ -238,6 +244,8 @@ describe('collaboration server configuration', () => {
     const server = buildServer(history);
 
     await server.configuration.onChange!({
+      context: INTERNAL_CONTEXT,
+      documentName: 'doc-1',
       transactionOrigin: undefined,
     } as unknown as onChangePayload);
     expect(history.record).toHaveBeenCalledOnce();
@@ -249,6 +257,7 @@ describe('collaboration server configuration', () => {
 
     await databaseExtension(server).configuration.store({
       documentName: 'doc-1',
+      lastContext: INTERNAL_CONTEXT,
       state,
     } as unknown as storePayload);
 
@@ -257,6 +266,20 @@ describe('collaboration server configuration', () => {
       state,
       instanceId: getInstanceState().id,
     });
+  });
+
+  it('denies arbitrary missing claims on load/update/store/disconnect and database I/O', async () => {
+    const history = stubHistory();
+    const server = buildServer(history);
+    const config = server.configuration;
+    await expect(config.onLoadDocument!({documentName: 'doc-1', context: null} as never)).rejects.toThrow('Authentication required');
+    await expect(config.onChange!({documentName: 'doc-1', context: {}} as never)).rejects.toThrow('Authentication required');
+    await expect(config.onStoreDocument!({documentName: 'doc-1', lastContext: {}} as never)).rejects.toThrow('Authentication required');
+    await expect(config.onDisconnect!({documentName: 'doc-1', context: undefined} as never)).rejects.toThrow('Authentication required');
+    await expect(databaseExtension(server).configuration.fetch({documentName: 'doc-1', context: null} as never)).rejects.toThrow('Authentication required');
+    await expect(databaseExtension(server).configuration.store({documentName: 'doc-1', lastContext: {user: {}}, state: Buffer.from([1])} as never)).rejects.toThrow('Authentication required');
+    expect(history.record).not.toHaveBeenCalled();
+    expect(mocks.storeDocumentRevision).not.toHaveBeenCalled();
   });
 
   it('does not admit schema-3 manifests to document-template collaboration policy', async () => {
@@ -283,6 +306,7 @@ describe('collaboration server configuration', () => {
 
     const fetched = await databaseExtension(server).configuration.fetch({
       documentName: 'doc-1',
+      context: INTERNAL_CONTEXT,
     } as unknown as fetchPayload);
 
     expect(mocks.getDocumentState).toHaveBeenCalledWith('doc-1');

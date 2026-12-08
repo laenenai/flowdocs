@@ -11,6 +11,7 @@ import type {TreeTemplatePin} from '../templates/default-tree.js';
 import {HttpError, NoSuchKeyError} from '../types.js';
 import {TREE_CONTENT_KEY_PREFIX} from '../bucket-listing.js';
 import {toTreeClaims, type TreeClaims as SelectedTreeClaims} from './claims.js';
+import {assertRequestTreeAuthorization} from './route-coverage.js';
 import {loadTreeEventHead, loadTreeRows} from './tree-db.js';
 import {filterTree, resolveNodeCapabilities} from './visibility.js';
 import {
@@ -305,12 +306,36 @@ export async function authorizeCurrentTreeContent(input: {
   return authorizeAttachedContent({...input, current});
 }
 
+/**
+ * Additional tree action check for helpers whose schema-1/2 named-role policy
+ * deliberately starts at document read. The existing document policy still
+ * decides the ordinary-document action; tree content must independently pass
+ * the requested capability before that policy is evaluated.
+ */
+export async function requireTreeContentCapability(
+  req: Request,
+  claims: AccessClaims,
+  documentId: string,
+  capability: Capability,
+): Promise<void> {
+  if ((req as {route?: unknown}).route !== undefined) {
+    assertRequestTreeAuthorization(req, documentId, capability);
+  }
+  const location = await getDocumentLocation(documentId);
+  if (location === null) throw new NoSuchKeyError();
+  assertClaimsAccess(claims, location, 'read');
+  await authorizeCurrentTreeContent({claims, documentId, location, capability});
+}
+
 /** The sole REST content-authorization path used by requireDocumentAccess. */
 export async function requireTreeContentAccess(
   req: Request,
   documentId: string,
   capability: Capability,
 ): Promise<AccessClaims> {
+  if ((req as {route?: unknown}).route !== undefined) {
+    assertRequestTreeAuthorization(req, documentId, capability);
+  }
   const claims = await authenticateRequest(req);
   const location = await getDocumentLocation(documentId);
   if (location === null) throw new NoSuchKeyError();

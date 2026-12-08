@@ -5,9 +5,27 @@ import type {Request} from 'express';
 
 import {DEV_ACTOR, getDevKeyPair} from './auth-dev.js';
 import {createJwtVerifier, type AccessTokenVerifier} from './auth-jwt.js';
-import type {AccessClaims, DocumentRole} from './auth-types.js';
+import type {AccessClaims, Actor, DocumentRole} from './auth-types.js';
 import {env} from './env.js';
 import {HttpError} from './types.js';
+
+const INTERNAL_OPERATION = Symbol('flowdoc.internal-operation');
+
+export type InternalOperationContext = {user: Actor};
+
+/** Marks a server-created direct-operation context; the symbol is never exported. */
+export function internalOperationContext(actor: Actor): InternalOperationContext {
+  const user = {...actor};
+  Object.defineProperty(user, INTERNAL_OPERATION, {value: true, enumerable: false});
+  return {user};
+}
+
+export function isInternalOperationContext(context: unknown): boolean {
+  if (context === null || typeof context !== 'object') return false;
+  const user = (context as {user?: unknown}).user;
+  return user !== null && typeof user === 'object' &&
+    (user as {[INTERNAL_OPERATION]?: boolean})[INTERNAL_OPERATION] === true;
+}
 
 /** Extracts a bearer credential without accepting identity from other headers. */
 export function extractBearerToken(req: Request): string | null {
@@ -21,7 +39,7 @@ export function extractBearerToken(req: Request): string | null {
 
 export function wildcardClaims(role: DocumentRole = 'owner'): AccessClaims {
   return {
-    actor: {...DEV_ACTOR},
+    actor: internalOperationContext(DEV_ACTOR).user,
     bucket: '',
     prefix: '',
     role,
@@ -65,7 +83,10 @@ function getVerifier(): Promise<AccessTokenVerifier> {
 }
 
 export async function verifyAccessToken(token: string): Promise<AccessClaims> {
-  return (await getVerifier())(token);
+  const claims = await (await getVerifier())(token);
+  // Verified actors can be forwarded by trusted REST services into a direct
+  // connection. The user still needs `access` on client-origin hook contexts.
+  return {...claims, actor: internalOperationContext(claims.actor).user};
 }
 
 export async function verifyRequestTokenOrThrow(token: string): Promise<AccessClaims> {

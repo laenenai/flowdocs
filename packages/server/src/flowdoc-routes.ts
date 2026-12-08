@@ -30,7 +30,7 @@ import {
   releaseFlowdocLease,
 } from './flowdoc/concurrency.js';
 import {FlowdocError} from './flowdoc/errors.js';
-import {assertRequestTreeCoverage} from './tree/route-coverage.js';
+import {brandTreeRouteHandler} from './tree/route-coverage.js';
 import {assertTreeDestinationNamespaceAllowed} from './tree/document-move-policy.js';
 import {exportFlowdoc} from './flowdoc/export-service.js';
 import {importFlowdoc} from './flowdoc/import-service.js';
@@ -52,15 +52,9 @@ const UUID_RE =
 function asyncRoute(
   handler: (req: Request, res: Response, next: NextFunction) => Promise<unknown>,
 ): RequestHandler {
-  return (req, res, next) => {
-    try {
-      assertRequestTreeCoverage(req);
-    } catch (error) {
-      next(error);
-      return;
-    }
+  return brandTreeRouteHandler((req, res, next) => {
     handler(req, res, next).catch(next);
-  };
+  });
 }
 
 class RetryableHttpError extends HttpError {

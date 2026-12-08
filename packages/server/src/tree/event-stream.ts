@@ -6,7 +6,7 @@ import {
   type AccessClaims,
 } from '../auth.js';
 import {HttpError} from '../types.js';
-import {assertRequestTreeCoverage} from './route-coverage.js';
+import {brandTreeRouteHandler} from './route-coverage.js';
 import type {
   TreeEventHub,
   TreeEventStreamMessage,
@@ -22,15 +22,9 @@ const DEFAULT_HEARTBEAT_MS = 15_000;
 function asyncRoute(
   handler: (req: Request, res: Response) => Promise<void>,
 ): RequestHandler {
-  return (req, res, next) => {
-    try {
-      assertRequestTreeCoverage(req);
-    } catch (error) {
-      next(error);
-      return;
-    }
+  return brandTreeRouteHandler((req, res, next) => {
     void handler(req, res).catch(next);
-  };
+  });
 }
 
 function headerValue(value: string | string[] | undefined): string | null {

@@ -14,6 +14,8 @@ import {
   type DocumentRole,
 } from './auth.js';
 import {getDocumentLocation, getDocumentState} from './db.js';
+import {isInternalOperationContext} from './auth-request.js';
+export {internalOperationContext} from './auth-request.js';
 import {pool} from './db-pool.js';
 import {storeDocumentRevision} from './document-persistence.js';
 import {env} from './env.js';
@@ -26,6 +28,7 @@ import {
   shouldRecordHistory,
 } from './redis-extension.js';
 import {authorizeCurrentTreeContent, TreeForbidden} from './tree/content-access.js';
+import {brandTreeHook} from './tree/route-coverage.js';
 import type {Capability} from './auth-types.js';
 import {effectiveCapabilities} from './templates/policy.js';
 import {assertDocumentTemplateManifest, type DocumentTemplateManifest} from './templates/types.js';
@@ -221,12 +224,14 @@ async function revalidateCollaborationContext(
   context: unknown,
   capability: Capability,
 ): Promise<void> {
-  // Server-internal DirectConnection work has no user context and inherits the
-  // already-authorized initiating operation. Every authenticated client context
-  // carries verified claims and is rechecked against the current DB bond.
-  if (context === null || typeof context !== 'object') return;
-  const access = (context as {access?: AccessClaims}).access;
-  if (access === undefined) return;
+  const access = context !== null && typeof context === 'object'
+    ? (context as {access?: AccessClaims}).access
+    : undefined;
+  // Authenticated contexts always revalidate, even though their verified actor
+  // may also be forwarded into trusted direct work. Only claim-free contexts
+  // may use the explicit internal-operation marker.
+  if (access === undefined && isInternalOperationContext(context)) return;
+  if (access === undefined) throw new Error('Authentication required');
   const location = await getDocumentLocation(documentName);
   if (location === null) throw new Error('Document not found');
   assertClaimsAccess(access, location, capability);
@@ -300,51 +305,51 @@ export function buildCollaborationServerConfiguration(
         return;
       }
     },
-    async onAuthenticate({documentName, token, connectionConfig}) {
+    onAuthenticate: brandTreeHook('hocuspocus:authenticate', async ({documentName, token, connectionConfig}) => {
       return authorizeCollaborationConnection(
         documentName,
         token,
         connectionConfig,
       );
-    },
-    async onLoadDocument({documentName, context}) {
+    }),
+    onLoadDocument: brandTreeHook('hocuspocus:load', async ({documentName, context}) => {
       await revalidateCollaborationContext(documentName, context, 'read');
-    },
-    async onStoreDocument({documentName, lastContext}) {
+    }),
+    onStoreDocument: brandTreeHook('hocuspocus:store', async ({documentName, lastContext}) => {
       await revalidateCollaborationContext(documentName, lastContext, 'write');
-    },
-    async onDisconnect({documentName, context}) {
+    }),
+    onDisconnect: brandTreeHook('hocuspocus:disconnect', async ({documentName, context}) => {
       await revalidateCollaborationContext(documentName, context, 'read');
-    },
-    async onChange(payload) {
+    }),
+    onChange: brandTreeHook('hocuspocus:update', async (payload) => {
       await revalidateCollaborationContext(payload.documentName, payload.context, 'write');
       // A redis-origin update was applied from a peer instance's publish.
       // The originating instance records the history entry; recording it
       // again here would duplicate the version row.
       if (!shouldRecordHistory(payload.transactionOrigin)) return;
       history.record(payload);
-    },
+    }),
     extensions: [
       // Before the Database extension: the Redis hook chain must wrap the
       // store, publishing local edits to every other instance. Its Redis
       // Redlock is disabled (lockTimeout: 0) — Postgres decides what stores.
       createRedisExtension(buildRedisConfig(env)),
       new Database({
-        fetch: async ({documentName, context}) => {
+        fetch: brandTreeHook('hocuspocus:read', async ({documentName, context}) => {
           await revalidateCollaborationContext(documentName, context, 'read');
           return getDocumentState(documentName);
-        },
+        }),
         // The debounced store delegates to the transactional revision
         // store: it takes the Postgres document lock, skips a stale state,
         // and merges a concurrent remote edit instead of overwriting it.
-        store: async ({documentName, state, lastContext}) => {
+        store: brandTreeHook('hocuspocus:store', async ({documentName, state, lastContext}) => {
           await revalidateCollaborationContext(documentName, lastContext, 'write');
           await storeDocumentRevision({
             documentId: documentName,
             state,
             instanceId: getInstanceState().id,
           });
-        },
+        }),
       }),
     ],
   };

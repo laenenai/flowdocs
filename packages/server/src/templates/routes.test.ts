@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   requireBlockAccess: vi.fn(),
   requireDocumentAccess: vi.fn(),
   requireThreadAccess: vi.fn(),
+  requireTreeContentCapability: vi.fn(),
   resolveScopeAccess: vi.fn(),
   returnDocument: vi.fn(),
   restoreDocumentBlock: vi.fn(),
@@ -30,6 +31,10 @@ vi.mock('../auth.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../auth.js')>()),
   requireDocumentAccess: mocks.requireDocumentAccess,
   resolveScopeAccess: mocks.resolveScopeAccess,
+}));
+vi.mock('../tree/content-access.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../tree/content-access.js')>()),
+  requireTreeContentCapability: mocks.requireTreeContentCapability,
 }));
 vi.mock('./access.js', () => ({
   requireBlockAccess: mocks.requireBlockAccess,
@@ -831,7 +836,7 @@ describe('POST /api/documents/:id/blocks/:blockId/lock', () => {
     },
   };
 
-  it('unlocks a readonly block with document read access', async () => {
+  it('unlocks a readonly block with document read and tree edit access', async () => {
     mocks.setBlockLock.mockResolvedValueOnce(LOCK);
 
     const response = await post(`${DOC}/blocks/block-purpose/lock`, {
@@ -845,6 +850,9 @@ describe('POST /api/documents/:id/blocks/:blockId/lock', () => {
       expect.anything(),
       '11111111-1111-4111-8111-111111111111',
       'read',
+    );
+    expect(mocks.requireTreeContentCapability).toHaveBeenCalledWith(
+      expect.anything(), claims(), '11111111-1111-4111-8111-111111111111', 'write',
     );
     expect(mocks.setBlockLock).toHaveBeenCalledWith({
       documentId: '11111111-1111-4111-8111-111111111111',
@@ -967,6 +975,9 @@ describe('POST review routes', () => {
       '11111111-1111-4111-8111-111111111111',
       'read',
     );
+    expect(mocks.requireTreeContentCapability).toHaveBeenCalledWith(
+      expect.anything(), claims(), '11111111-1111-4111-8111-111111111111', 'review',
+    );
     expect(mocks.recordBlockDecision).toHaveBeenCalledWith({
       documentId: '11111111-1111-4111-8111-111111111111',
       blockId: 'block-purpose',
@@ -978,7 +989,7 @@ describe('POST review routes', () => {
     });
   });
 
-  it('requires document read for approval even when the body forges a role', async () => {
+  it('requires document review via tree and nested policy even when the body forges a role', async () => {
     mocks.recordBlockDecision.mockResolvedValueOnce(SIGNOFF);
 
     const response = await post(`${DOC}/blocks/block-purpose/approval`, {
@@ -992,6 +1003,9 @@ describe('POST review routes', () => {
       expect.anything(),
       '11111111-1111-4111-8111-111111111111',
       'read',
+    );
+    expect(mocks.requireTreeContentCapability).toHaveBeenCalledWith(
+      expect.anything(), claims(), '11111111-1111-4111-8111-111111111111', 'review',
     );
   });
 

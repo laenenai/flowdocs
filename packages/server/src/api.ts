@@ -83,7 +83,7 @@ import {
   assertTreeDestinationNamespaceAllowed,
 } from './tree/document-move-policy.js';
 import {MemoryTreeEventBus, type TreeEventBus} from './tree/event-bus.js';
-import {assertRequestTreeCoverage} from './tree/route-coverage.js';
+import {brandTreeRouteHandler} from './tree/route-coverage.js';
 import {instantiateTree} from './tree/instantiate.js';
 import {mountTreeEventStream} from './tree/event-stream.js';
 import type {TreeEventHub} from './tree/event-hub.js';
@@ -140,15 +140,9 @@ const LANGUAGE_RE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
 function asyncRoute(
   handler: (req: Request, res: Response, next: NextFunction) => Promise<unknown>,
 ): RequestHandler {
-  return (req, res, next) => {
-    try {
-      assertRequestTreeCoverage(req);
-    } catch (error) {
-      next(error);
-      return;
-    }
+  return brandTreeRouteHandler((req, res, next) => {
     handler(req, res, next).catch(next);
-  };
+  });
 }
 
 const REQUEST_ID_HEADER = 'x-request-id';
