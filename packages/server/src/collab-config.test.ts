@@ -67,6 +67,7 @@ import {
   storeCollaborationHistoryRevision,
   type PinnedTemplate,
 } from './collab.js';
+import {isInternalOperationContext} from './auth-request.js';
 import {env} from './env.js';
 import type {HistoryRecorder} from './history.js';
 import {createSharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limit.js';
@@ -567,6 +568,103 @@ describe('collaboration server configuration', () => {
     const exact = await send([edit('e\u0301'.repeat(32_000)), edit('x'.repeat(1_536), 'node-b')]);
     expect(exact).toMatchObject({ok: true, operationId: 'replace-1'});
     expect(mocks.replacePlannedTextEdits).toHaveBeenCalledOnce();
+  });
+
+  it('revalidates a client context and fences a stale tree generation before Replace-All', async () => {
+    const invalidator = treeRooms();
+    const server = buildServer(stubHistory(), invalidator);
+    const sendStateless = vi.fn();
+    const context = {
+      user: {id: 'client', name: 'Client'},
+      role: 'editor',
+      access: {actor: {id: 'client', name: 'Client'}, bucket: 'default', prefix: '', role: 'editor'},
+      connectionId: 'client-connection',
+      treeId: 'tree-1',
+      treeEventSeq: 4,
+    };
+    expect(isInternalOperationContext(context)).toBe(false);
+    mocks.authorizeCurrentTreeContent.mockResolvedValue({
+      treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 5,
+    });
+
+    await expect(server.configuration.onStateless!({
+      documentName: 'doc-1',
+      document: new Y.Doc(),
+      connection: {context, sendStateless},
+      payload: JSON.stringify({
+        type: 'flowdoc.replace-all',
+        operationId: 'stale-generation',
+        edits: [{
+          nodeKey: 'node-a', blockId: 'block-a', textIndex: 0,
+          start: 0, end: 1, expected: 'x', replacement: 'y',
+        }],
+      }),
+    } as never)).rejects.toMatchObject({code: 'TreeGenerationChanged'});
+    expect(mocks.replacePlannedTextEdits).not.toHaveBeenCalled();
+    expect(sendStateless).not.toHaveBeenCalled();
+  });
+
+  it('revalidates a client context and fences a stale tree generation before applying an update', async () => {
+    const invalidator = treeRooms();
+    const server = buildServer(stubHistory(), invalidator);
+    const context = {
+      user: {id: 'client', name: 'Client'},
+      role: 'editor',
+      access: {actor: {id: 'client', name: 'Client'}, bucket: 'default', prefix: '', role: 'editor'},
+      connectionId: 'client-connection',
+      treeId: 'tree-1',
+      treeEventSeq: 4,
+    };
+    mocks.authorizeCurrentTreeContent.mockResolvedValue({
+      treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 5,
+    });
+    const sender = new Y.Doc();
+    sender.getText('body').insert(0, 'stale');
+    const update = new OutgoingMessage('doc-1')
+      .createSyncMessage()
+      .writeUpdate(Y.encodeStateAsUpdate(sender))
+      .toUint8Array();
+
+    await expect(server.configuration.beforeHandleMessage!({
+      documentName: 'doc-1',
+      document: new Y.Doc(),
+      context,
+      update,
+      connection: {context},
+    } as never)).rejects.toMatchObject({code: 'TreeGenerationChanged'});
+  });
+
+  it('returns a structured ReplacePayloadInvalid response for malformed replacement input', async () => {
+    const server = buildServer();
+    const sendStateless = vi.fn();
+    const context = {
+      user: {id: 'client', name: 'Client'},
+      role: 'editor',
+      access: {actor: {id: 'client', name: 'Client'}, bucket: 'default', prefix: '', role: 'editor'},
+      connectionId: 'client-connection',
+    };
+
+    await server.configuration.onStateless!({
+      documentName: 'doc-1',
+      document: new Y.Doc(),
+      connection: {context, sendStateless},
+      payload: JSON.stringify({
+        type: 'flowdoc.replace-all', operationId: 'malformed', edits: [],
+      }),
+    } as never);
+
+    expect(JSON.parse(sendStateless.mock.calls.at(-1)![0])).toMatchObject({
+      type: 'flowdoc.replace-all.result',
+      ok: false,
+      status: 400,
+      code: 'ReplacePayloadInvalid',
+    });
+    expect(mocks.replacePlannedTextEdits).not.toHaveBeenCalled();
+  });
+
+  it('keeps explicit internal operation contexts eligible for readiness probes', () => {
+    expect(isInternalOperationContext(INTERNAL_CONTEXT)).toBe(true);
+    expect(isInternalOperationContext({user: INTERNAL_CONTEXT.user})).toBe(false);
   });
 
   it('shares the Replace-All budget across two independent stateless serving configurations',async () => {

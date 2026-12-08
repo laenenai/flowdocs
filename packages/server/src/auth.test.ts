@@ -12,6 +12,12 @@ import {
   hasCapability,
   verifyAccessToken,
 } from './auth.js';
+import {
+  internalOperationContext,
+  isInternalOperationActor,
+  isInternalOperationContext,
+  wildcardClaims,
+} from './auth-request.js';
 import type {Capability, DocumentRole} from './auth-types.js';
 
 const ISSUER = 'https://app.example.test';
@@ -598,5 +604,38 @@ describe('dev tokens', () => {
         nodeRoles: {'node-overview': ['owner']},
       }),
     ).rejects.toThrow('Invalid node roles');
+  });
+});
+
+describe('internal operation marker', () => {
+  it('does not mark verified token or wildcard actors as internal', async () => {
+    const token = await signDevToken({
+      bucket: 'acme',
+      role: 'editor',
+      name: 'Alice',
+    });
+    const claims = await verifyAccessToken(token);
+    expect(isInternalOperationContext(claims)).toBe(false);
+    expect(isInternalOperationContext({user: claims.actor})).toBe(false);
+    expect(isInternalOperationActor(claims.actor)).toBe(false);
+
+    const wildcard = wildcardClaims();
+    expect(isInternalOperationContext(wildcard)).toBe(false);
+    expect(isInternalOperationContext({user: wildcard.actor})).toBe(false);
+    expect(isInternalOperationActor(wildcard.actor)).toBe(false);
+  });
+
+  it('marks only the exact context object created by the server helper', () => {
+    const internal = internalOperationContext({id: 'server', name: 'Server'});
+    expect(isInternalOperationContext(internal)).toBe(true);
+    expect(isInternalOperationActor(internal.user)).toBe(true);
+
+    // Identity, not a copyable/serializable property, is the marker.
+    expect(isInternalOperationContext({...internal})).toBe(false);
+    expect(isInternalOperationContext({user: {...internal.user}})).toBe(false);
+    expect(isInternalOperationActor({...internal.user})).toBe(false);
+    expect(isInternalOperationContext(
+      JSON.parse(JSON.stringify(internal)) as unknown,
+    )).toBe(false);
   });
 });

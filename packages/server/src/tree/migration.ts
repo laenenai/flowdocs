@@ -1,7 +1,7 @@
 import type {PoolClient} from 'pg';
 
 import type {Actor} from '../auth-types.js';
-import {isInternalOperationContext} from '../auth-request.js';
+import {isInternalOperationActor} from '../auth-request.js';
 import {pool} from '../db-pool.js';
 import {TREE_EVENT_CHANNEL} from './event-bus.js';
 import {invalidateTreeAfterCommit} from './connection-invalidator.js';
@@ -49,7 +49,7 @@ type RawNodeRow = {
 };
 
 function authenticatedMigrationService(actor: Actor): void {
-  if (actor.id !== 'service-account' || !isInternalOperationContext({user: actor})) {
+  if (actor.id !== 'service-account' || !isInternalOperationActor(actor)) {
     throw new Error('Authenticated internal migration service required');
   }
 }

@@ -497,12 +497,10 @@ function replacementOperation(payload: string): ReplacementOperation | null {
   return {operationId: candidate.operationId, edits};
 }
 
-type StatelessAuthorization = {operation: ReplacementOperation} | null;
-
 async function authorizeStatelessReplacement(
   payload: onStatelessPayload,
   options: CollaborationOptions,
-): Promise<StatelessAuthorization> {
+): Promise<void> {
   const context = payload.connection?.context as unknown;
   // The stateless extension is a shared transport surface. Require an
   // authenticated connection before using any protocol-specific payload; the
@@ -511,19 +509,18 @@ async function authorizeStatelessReplacement(
   if (!isInternalOperationContext(context)) {
     await revalidateCollaborationContext(payload.documentName, context, 'write', options.treeRooms);
   }
-  const operation = replacementOperation(payload.payload as string);
-  return operation === null ? null : {operation};
 }
 
 async function handleStatelessReplacement(
   payload: onStatelessPayload,
-  authorization: StatelessAuthorization,
   options: CollaborationOptions,
 ): Promise<void> {
   let operationId: string | undefined;
   try {
-    if (authorization === null) return;
-    const {operation} = authorization;
+    // Parsing stays inside the guarded path so a malformed replacement still
+    // receives the structured `flowdoc.replace-all.result` error response.
+    const operation = replacementOperation(payload.payload as string);
+    if (operation === null) return;
     operationId = operation.operationId;
     const context = payload.connection.context as CollaborationContext;
     const allowed = await (options.rateLimiter ?? sharedRateLimiter()).take({
@@ -722,7 +719,7 @@ export function buildCollaborationServerConfiguration(
       'hocuspocus:stateless',
       'write',
       (payload: onStatelessPayload) => authorizeStatelessReplacement(payload, options),
-      (payload, authorization) => handleStatelessReplacement(payload, authorization, options),
+      (payload: onStatelessPayload) => handleStatelessReplacement(payload, options),
     ),
     onAuthenticate: brandTreeHook(
       'hocuspocus:authenticate',

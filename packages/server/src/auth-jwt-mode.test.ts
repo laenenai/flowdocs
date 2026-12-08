@@ -4,7 +4,9 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 
 import type {Request} from 'express';
+import {OutgoingMessage} from '@hocuspocus/server';
 import {exportSPKI, generateKeyPair, SignJWT} from 'jose';
+import * as Y from 'yjs';
 import {
   afterAll,
   beforeAll,
@@ -42,6 +44,7 @@ const OTHER_DOCUMENT_ID = '22222222-2222-4222-8222-222222222222';
 const SERVICE_TOKEN = 'test-service-token';
 
 let auth: typeof import('./auth.js');
+let authRequest: typeof import('./auth-request.js');
 let collab: typeof import('./collab.js');
 let privateKey: CryptoKey;
 let tempDir: string;
@@ -68,6 +71,7 @@ beforeAll(async () => {
 
   vi.resetModules();
   auth = await import('./auth.js');
+  authRequest = await import('./auth-request.js');
   collab = await import('./collab.js');
 });
 
@@ -700,6 +704,93 @@ describe('Hocuspocus authorization', () => {
     expect(connectionConfig.readOnly).toBe(readOnly);
     expect(context.role).toBe(role);
     expect(context.user.name).toBe('Ada Lovelace');
+  });
+
+  it('does not mark an authorized client collaboration context as internal', async () => {
+    const token = await signToken({role: 'editor'});
+    const context = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID,
+      token,
+      {readOnly: false},
+      async () => locationOf(),
+      async () => null,
+    );
+
+    expect(authRequest.isInternalOperationContext(context)).toBe(false);
+    expect(authRequest.isInternalOperationContext({user: context.user})).toBe(false);
+  });
+
+  it('revalidates an expired client context before Replace-All', async () => {
+    const context = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID,
+      await signToken({role: 'editor'}),
+      {readOnly: false},
+      async () => locationOf(),
+      async () => null,
+    );
+    context.access = {...context.access, expiresAt: Date.now() - 1};
+    const configuration = collab.buildCollaborationServerConfiguration({record: vi.fn()} as never);
+    const sendStateless = vi.fn();
+
+    await expect(configuration.onStateless!({
+      documentName: DOCUMENT_ID,
+      document: new Y.Doc(),
+      connection: {context, sendStateless},
+      payload: JSON.stringify({
+        type: 'flowdoc.replace-all',
+        operationId: 'expired-connection',
+        edits: [{
+          nodeKey: 'node-a', blockId: 'block-a', textIndex: 0,
+          start: 0, end: 1, expected: 'x', replacement: 'y',
+        }],
+      }),
+    } as never)).rejects.toMatchObject({status: 401});
+    expect(sendStateless).not.toHaveBeenCalled();
+  });
+
+  it('revalidates an expired client context before applying a live update', async () => {
+    const context = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID,
+      await signToken({role: 'editor'}),
+      {readOnly: false},
+      async () => locationOf(),
+      async () => null,
+    );
+    context.access = {...context.access, expiresAt: Date.now() - 1};
+    const sender = new Y.Doc();
+    sender.getText('body').insert(0, 'x');
+    const update = new OutgoingMessage(DOCUMENT_ID)
+      .createSyncMessage()
+      .writeUpdate(Y.encodeStateAsUpdate(sender))
+      .toUint8Array();
+    const configuration = collab.buildCollaborationServerConfiguration({record: vi.fn()} as never);
+
+    await expect(configuration.beforeHandleMessage!({
+      documentName: DOCUMENT_ID,
+      document: new Y.Doc(),
+      context,
+      update,
+      connection: {context},
+    } as never)).rejects.toMatchObject({status: 401});
+  });
+
+  it('reauthenticates token sync instead of returning the previous client context', async () => {
+    const first = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID,
+      await signToken({role: 'editor'}),
+      {readOnly: false},
+      async () => locationOf(),
+      async () => null,
+    );
+    const configuration = collab.buildCollaborationServerConfiguration({record: vi.fn()} as never);
+
+    await expect(configuration.onTokenSync!({
+      documentName: DOCUMENT_ID,
+      token: 'not-a-valid-token',
+      connectionConfig: {readOnly: false},
+      socketId: 'same-connection',
+      connection: {context: first},
+    } as never)).rejects.toThrow(/invalid|expired|authentication/i);
   });
 
   it('creates a fresh bounded connection identity on every provider authentication', async () => {

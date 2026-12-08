@@ -5,7 +5,6 @@ import type {Request} from 'express';
 import {DEV_ACTOR} from './auth-dev.js';
 import {
   extractBearerToken,
-  internalOperationContext,
   verifyAccessToken,
   verifyRequestTokenOrThrow,
   wildcardClaims,
@@ -44,7 +43,8 @@ export const SERVICE_ACTOR: Actor = {
 };
 
 export function getDevUser(): Actor {
-  return internalOperationContext(DEV_ACTOR).user;
+  // A dev user is a normal client identity, not a server-created operation.
+  return {...DEV_ACTOR};
 }
 
 export function getAuthMode(): 'dev' | 'jwt' {
@@ -185,7 +185,7 @@ export async function resolveScopeAccess(
 
   if (token !== null && serviceTokensMatch(token, env.AUTH_SERVICE_TOKEN)) {
     return {
-      actor: internalOperationContext(SERVICE_ACTOR).user,
+      actor: {...SERVICE_ACTOR},
       admin: true,
       bucket: requestedBucket ?? 'default',
       prefix: '',

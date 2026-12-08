@@ -9,22 +9,36 @@ import type {AccessClaims, Actor, DocumentRole} from './auth-types.js';
 import {env} from './env.js';
 import {HttpError} from './types.js';
 
-const INTERNAL_OPERATION = Symbol('flowdoc.internal-operation');
+// Identity-based marker: only the exact objects created by
+// internalOperationContext are trusted. A verified token or dev wildcard actor
+// is a plain object, so no claim or clone can forge membership.
+const INTERNAL_OPERATION_CONTEXTS = new WeakSet<object>();
+const INTERNAL_OPERATION_ACTORS = new WeakSet<object>();
 
 export type InternalOperationContext = {user: Actor};
 
-/** Marks a server-created direct-operation context; the symbol is never exported. */
+/** Marks a server-created direct-operation context; the marker is never exported. */
 export function internalOperationContext(actor: Actor): InternalOperationContext {
   const user = {...actor};
-  Object.defineProperty(user, INTERNAL_OPERATION, {value: true, enumerable: false});
-  return {user};
+  const context: InternalOperationContext = {user};
+  INTERNAL_OPERATION_CONTEXTS.add(context);
+  INTERNAL_OPERATION_ACTORS.add(user);
+  return context;
 }
 
 export function isInternalOperationContext(context: unknown): boolean {
-  if (context === null || typeof context !== 'object') return false;
-  const user = (context as {user?: unknown}).user;
-  return user !== null && typeof user === 'object' &&
-    (user as {[INTERNAL_OPERATION]?: boolean})[INTERNAL_OPERATION] === true;
+  return context !== null && typeof context === 'object' &&
+    INTERNAL_OPERATION_CONTEXTS.has(context);
+}
+
+/**
+ * For server-only operational entry points (legacy migration) that authenticate
+ * an actor rather than a Hocuspocus connection context. The actor must be the
+ * exact object created by internalOperationContext, never a copied claim actor.
+ */
+export function isInternalOperationActor(actor: unknown): boolean {
+  return actor !== null && typeof actor === 'object' &&
+    INTERNAL_OPERATION_ACTORS.has(actor);
 }
 
 /** Extracts a bearer credential without accepting identity from other headers. */
@@ -39,7 +53,9 @@ export function extractBearerToken(req: Request): string | null {
 
 export function wildcardClaims(role: DocumentRole = 'owner'): AccessClaims {
   return {
-    actor: internalOperationContext(DEV_ACTOR).user,
+    // Dev wildcard connections are normal client connections: their actor is a
+    // plain claim actor and must revalidate like any other admission.
+    actor: {...DEV_ACTOR},
     bucket: '',
     prefix: '',
     role,
@@ -83,10 +99,10 @@ function getVerifier(): Promise<AccessTokenVerifier> {
 }
 
 export async function verifyAccessToken(token: string): Promise<AccessClaims> {
-  const claims = await (await getVerifier())(token);
-  // Verified actors can be forwarded by trusted REST services into a direct
-  // connection. The user still needs `access` on client-origin hook contexts.
-  return {...claims, actor: internalOperationContext(claims.actor).user};
+  // Return verified claims unchanged. A client-origin collaboration context is
+  // never an internal operation, even when a trusted REST service forwards the
+  // actor into a direct connection.
+  return (await getVerifier())(token);
 }
 
 export async function verifyRequestTokenOrThrow(token: string): Promise<AccessClaims> {
