@@ -771,8 +771,9 @@ Child document key/title policy is fixed:
   tree rename does not rewrite key or title, and the tree label is the displayed
   authority;
 - internal section documents are excluded from ordinary bucket listings and
-  user key allocation. Renaming/moving a tree container does not silently rekey
-  them;
+  user key allocation. Generic relocation of tree participants is forbidden in
+  v1, so section keys and grant locations cannot drift; renaming a container
+  alone does not silently rekey them;
 - the content document's creation history records the actual caller as actor,
   while ownership/`createdBy` is the tree owner. The tree event records the same
   creator as its history actor.
@@ -813,8 +814,8 @@ Templates change only by publishing a new immutable version of that standalone
 ID. Trees retain their exact old pin until an owner uses preview/apply for a
 target version of the same ID. Publishing, cloning, or deprecating either the
 default or a custom version never propagates a change. Changing template ID
-outside the one-time built-in legacy migration requires a later migration
-design.
+outside the non-widening legacy migration and its fresh-diff owner grant-review
+path (which can approve a custom template ID) requires a later migration design.
 
 1. **Preview:** resolve a target published version and deterministically
    reconcile current provenance. Return added/removed/moved/renamed/retyped
@@ -995,7 +996,15 @@ accepted as substitutes.
 own-property iteration, canonical tree role keys, UUID tree IDs, existing bucket
 and prefix validation, and the same strict role parser everywhere. Duplicate
 roles, control characters, wrong types, unknown base-role values, and excessive
-sizes fail verification closed. Per-grant `nodeRoles` limits are 64 node IDs,
+sizes fail verification closed. The reserved string `owner` is forbidden in every
+`nodeRoles` array, whether nested in a signed tree grant or in a legacy top-level
+assignment, and a node-role assignment containing it makes the whole token
+invalid. Only `treeGrants[].role = "owner"` can request the independent reserved
+tree-owner guard. A base viewer plus nested `owner` therefore remains viewer or
+fails token parsing, never a full owner, and no node assignment can manufacture
+tree-wide `manage_tree`. The dev parser runs the identical rejection path.
+
+Per-grant `nodeRoles` limits are 64 node IDs,
 32 role keys per node, 200 UTF-16 code units per node ID, and 16 KiB canonical
 JSON. A token has at most 8 tree grants and 64 KiB of canonical `treeGrants`.
 Top-level legacy `nodeRoles` remains meaningful only to the pre-migration legacy
@@ -1088,6 +1097,9 @@ incorrectly wrapped route; an unlisted runtime route defaults to deny. The
 required inventory includes:
 
 - document metadata/detail/access, rename/delete, and direct-document lookups;
+- generic document relocation `POST /api/documents/:id/move`, every
+  collection/by-key move alias, every source/destination namespace lookup used by
+  those variants, and reserved `.flowdoc-tree/<tree>/<node>` namespace handlers;
 - every direct Yjs/Hocuspocus authenticate, read/load, update/store, and
   disconnect/revalidation hook;
 - comments/threads/list/create, replies, resolve, delete, blocking review;
@@ -1100,6 +1112,39 @@ required inventory includes:
 - search/find/snippets/replace/replace-all and any cached result/index fan-out;
 - debug/development state/Yjs/cache/support-bundle routes and dev-token minting;
 - tree reads/SSE replay, host mounting paths, and live/browser-cache reset paths.
+
+**Generic document relocation is forbidden for tree participants in v1.** This
+is a product rejection, not a successful mutation with optional revocation:
+
+- For a tree container at `/api/documents/:id/move` or a collection/by-key alias,
+  the central move action loads the current tree classification and requires an
+  exact matching `treeGrants.role = "owner"` plus `manage_tree`, never a
+  bucket/document `owner` role or a viewer grant. Missing/wrong-prefix grants
+  return `403 TreeForbidden`; a valid tree owner then receives
+  `409 TreeContainerMoveNotSupported`.
+- For attached **or retained** tree content, the same action uses
+  `requireTreeContentAccess` with the owner/manage action and rejects with
+  `409 TreeContentMoveNotSupported`. A content-document owner plus tree viewer
+  fails the central owner/manage check instead. Direct content IDs and internal
+  node keys provide no bypass.
+- No move helper/alias copies the row, changes bucket/key, increments an epoch,
+  appends history, or touches a room when the target is a tree participant. The
+  rejected attempt therefore creates no stale-but-legitimate post-move access.
+  Ordinary non-tree documents retain their existing scoped relocation rules but
+  cannot enter `.flowdoc-tree/`: creating/moving into that reserved prefix
+  returns `409 TreeNamespaceReserved` after normal bucket-write authorization.
+- Collection listings always exclude all internal section documents, including
+  retained ones. Reserved-namespace collection/by-key metadata/content lookups
+  return 404; other generic lookup/list routes must filter or invoke the central
+  authorizer rather than reveal existence and then authorize a subsequent move.
+  Tree containers themselves appear only when their root/read projection is
+  visible through the selected matching tree grant. Cross-scope return codes do
+  not disclose an alternate bucket for a known document ID.
+- A later product requirement to relocate a tree container needs a new reviewed
+  design, not a loosened generic guard: it must be a tree generation mutation
+  under the tree row lock, append a durable event/snapshot, close every attached
+  content room on every instance after commit, and make reconciliation and late
+  stores observe that epoch. It is not implemented under the v1 ban.
 
 Development-only routes must still be wrapped or absent from production, not
 omitted because a caller is ostensibly local. One test starts a second server
@@ -1737,6 +1782,9 @@ Representative deterministic errors are:
 
 | Condition | Status/code |
 | --- | --- |
+| Generic tree-container relocation, after verified tree-owner grant | `409 TreeContainerMoveNotSupported` |
+| Generic attached/retained content relocation, after central owner/manage check | `409 TreeContentMoveNotSupported` |
+| Ordinary document create/move into tree-reserved namespace | `409 TreeNamespaceReserved` |
 | Root removal/move | `409 TreeRootMutation` |
 | Required removal or required final-state absence | `409 TreeRequiredPlacementViolation` |
 | Rename/reorder/reparent/remove forbidden by policy | `409 TreeRenameDenied`, `TreeMoveDenied`, or `TreeRemoveDenied` |
@@ -2267,7 +2315,9 @@ in addition to the central authorizer and adversarial security tests below.
   `expandCapabilities` and parent modes cannot mix.
 - Strict `treeGrants`/nested `nodeRoles` parsing at every limit/type/duplicate/
   control-character boundary, prototype-safety, fail-closed issuer/audience/exp
-  verification, and exact tree-ID/bucket/prefix `toTreeClaims` selection.
+  verification, and exact tree-ID/bucket/prefix `toTreeClaims` selection. Nested
+  and legacy-top-level `owner` assignments invalidate the whole token; a base
+  viewer plus nested `owner` never becomes full owner or gains `manage_tree`.
 - Deterministic upgrade plans including whole-map ACL/policy diffs; publication
   of unrelated/default/clone versions never changes the plan or current pin.
 
@@ -2370,6 +2420,40 @@ owner/non-owner:
   writes or ACL replay; the schema-2 migration baseline and later versions use
   the current built-in/custom pin normally.
 - Owner receives detailed restore event; non-owners receive only safe wake-ups.
+
+### Generic document relocation and node-role hardening tests
+
+- Two instances have attached rooms open, including related content-document
+  IDs not equal to the container ID. A whole-bucket/document `owner` plus tree
+  `viewer` receives `403 TreeForbidden` on every ID and by-key move alias; a
+  source-scoped tree owner attempting to move the container outside its signed
+  bucket/prefix instead reaches the product rule and receives
+  `409 TreeContainerMoveNotSupported`. Neither attempt copies rows, changes a
+  key, appends an event/version, or relocates/closes a room.
+- Direct section-content relocation, retained-content relocation, and moves into
+  `.flowdoc-tree/` are rejected after central authorization/namespace checks with
+  their specified codes. Content `owner` plus tree viewer never satisfies the
+  owner/manage action. Removing the generic wrapper from any alias causes
+  readiness to fail `TreeAuthorizerCoverageIncomplete`.
+- After an attempted destination move, destination-scoped lookup/reconnect has
+  no matching tree grant and denies instead of opening a room; a permitted
+  original-location reader keeps only the still-valid original grant. Stale
+  destination reads cannot infer that an internal document exists. A late
+  debounced store is accepted only if its original attachment and admitted
+  `treeVersion` are still valid and independently authorized. Follow the rejected
+  move with a real reparent/template change: queued writes from the old epoch on
+  either instance are rejected and their rooms close, proving no subsequent
+  namespace state can legitimize them.
+- Collection listings never include attached or retained internal content;
+  collection/by-key and reserved-namespace lookup returns 404 for those records,
+  with no destination bucket/key or hidden-node count leak. Tree containers are
+  included only after the selected tree grant permits root read. Ordinary
+  documents cannot enter the reserved namespace through create, collection,
+  move, or key aliases.
+- Verification rejects a base viewer token with nested `nodeRoles` containing
+  `owner`, including a legacy top-level assignment, and never synthesizes a full
+  owner or `manage_tree`. `treeGrants[].role = "owner"` remains the only signed
+  entry point to that reserved guard. Dev minting follows the same rejection.
 
 ### Shared security release-gate tests
 
@@ -2535,6 +2619,16 @@ depth after all server assertions pass.
     features. CI uses the committed lockfile through `npm ci`, a pinned
     toolchain, and vulnerability/license checks; any transitive update requires
     separate security review and an intentional lockfile-only change.
+18. Generic document relocation is covered at every ID/collection/by-key/reserved
+    alias and is forbidden for tree containers and attached/retained content in
+    v1. Container attempts require independent tree-owner `manage_tree`, content
+    attempts use central authorization, attempts emit no move event/key/room
+    change, listings exclude internal content, and any future relocation needs
+    the specified separately reviewed generation/invalidation design.
+19. Every `nodeRoles` parser rejects reserved `owner`; assignments cannot produce
+    full owner or `manage_tree`. Only an explicit signed tree-grant base owner
+    role activates the lockout guard, and migration ID changes happen only via
+    the non-widening migration/fresh-diff owner grant-review path.
 
 ## Risks
 
