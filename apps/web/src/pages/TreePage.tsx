@@ -6,6 +6,7 @@ import {
   type EditorStatus,
 } from 'flowdoc';
 import {
+  ApiError,
   createDevToken,
   createScopedDevToken,
   getAuthConfig,
@@ -131,6 +132,51 @@ export function TreePage() {
     setError(null);
     setLoadState('loading');
     const active = () => generationRef.current === generation;
+    const scopedRequests = new Map<string, number>();
+    type RecipientSession = {binding: Binding; token: string};
+    const replaceScopedProjection = (session: RecipientSession, projection: ProjectedDocumentTreeSnapshot): void => {
+      if (
+        projection.scope !== 'section' ||
+        projection.target?.nodeId !== session.binding.nodeId ||
+        projection.target.documentId !== session.binding.documentId
+      ) return;
+      setSnapshot((current) => {
+        if (current === null || current.scope !== 'section') return current;
+        const nodes = [
+          ...current.nodes.filter((node) => node.id !== session.binding.nodeId),
+          ...projection.nodes,
+        ];
+        const order = new Map(scoped?.bindings.map((binding, index) => [binding.nodeId, index]) ?? []);
+        nodes.sort((left, right) => (order.get(left.id) ?? 0) - (order.get(right.id) ?? 0));
+        return {...current, rootId: null, nodes};
+      });
+    };
+    const refreshScopedProjection = async (session: RecipientSession): Promise<void> => {
+      const request = (scopedRequests.get(session.binding.nodeId) ?? 0) + 1;
+      scopedRequests.set(session.binding.nodeId, request);
+      try {
+        const projection = await getProjectedDocumentTree(treeId, session.token);
+        if (active() && scopedRequests.get(session.binding.nodeId) === request) {
+          replaceScopedProjection(session, projection);
+          setError(null);
+        }
+      } catch (cause) {
+        if (!active() || scopedRequests.get(session.binding.nodeId) !== request) return;
+        if (cause instanceof ApiError && cause.status === 401) {
+          setReauthorizeRequest((value) => value + 1);
+        } else if (cause instanceof ApiError && (cause.status === 403 || cause.status === 404)) {
+          // A lost direct binding is just as revoked as an empty projection.
+          replaceScopedProjection(session, {
+            scope: 'section',
+            target: {treeId, ...session.binding},
+            rootId: null,
+            nodes: [],
+          });
+        } else {
+          setError(treeAuthoringErrorMessage(cause));
+        }
+      }
+    };
 
     void (async () => {
       if (treeId === '') {
@@ -147,6 +193,7 @@ export function TreePage() {
         const prefix = parameters.get('prefix') ?? '';
         const own = grant(treeId, bucket, prefix, 'owner');
         let next: ProjectedDocumentTreeSnapshot;
+        const recipients: RecipientSession[] = [];
         if (config.mode === 'dev' && scoped !== null) {
           const projections: ProjectedDocumentTreeSnapshot[] = [];
           for (const binding of scoped.bindings) {
@@ -154,7 +201,8 @@ export function TreePage() {
             const token = (await createScopedDevToken(bucket, prefix, scoped.role, user.name, [sectionGrant])).token;
             if (!active()) return;
             setApiAccessToken(token);
-            projections.push(await getProjectedDocumentTree(treeId));
+            recipients.push({binding, token});
+            projections.push(await getProjectedDocumentTree(treeId, token));
           }
           next = {
             scope: 'section', target: {treeId}, rootId: null,
@@ -211,6 +259,47 @@ export function TreePage() {
               if (active()) coalescer.push(message);
             },
           }).finally(() => coalescer.close());
+        } else {
+          // Recipient grants are single-binding for tree reads. Preserve one
+          // independent opaque cursor/coalescer per bound row; never let one
+          // recipient snapshot erase or impersonate another binding.
+          for (const recipient of recipients) {
+            const coalescer = createTreeEventCoalescer((messages) => {
+              if (!active()) return;
+              for (const message of messages) {
+                if (message.kind === 'reset' && message.snapshot.scope === 'section') {
+                  replaceScopedProjection(recipient, message.snapshot);
+                  setError(null);
+                }
+              }
+              if (messages.some((message) => message.kind === 'invalidate')) {
+                void refreshScopedProjection(recipient);
+              }
+            });
+            void subscribeTreeEvents({
+              documentIds: [treeId],
+              accessToken: recipient.token,
+              signal: streamController.signal,
+              onError(message) {
+                if (!active()) return;
+                setError(message);
+                if (/session expired/i.test(message)) {
+                  setReauthorizeRequest((value) => value + 1);
+                }
+              },
+              onReady() {
+                if (active()) void refreshScopedProjection(recipient);
+              },
+              onDisconnect() {
+                // Revoked bindings may be closed before another snapshot is
+                // deliverable. Re-read that exact grant to remove stale rows.
+                if (active()) void refreshScopedProjection(recipient);
+              },
+              onMessage(message) {
+                if (active()) coalescer.push(message);
+              },
+            }).finally(() => coalescer.close());
+          }
         }
       } catch (cause) {
         if (active()) {

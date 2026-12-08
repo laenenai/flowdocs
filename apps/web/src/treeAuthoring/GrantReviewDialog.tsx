@@ -78,11 +78,10 @@ export function GrantReviewDialog({
             I reviewed this exact target and every gain and loss.
           </label>
           <div className="tree-dialog-actions">
-            <button type="button" className="button" onClick={onCancel} disabled={busy}>Cancel</button>
+            <button type="button" className="button" autoFocus onClick={onCancel} disabled={busy}>Cancel</button>
             <button
               type="button"
               className="button button-primary"
-              autoFocus
               disabled={!reviewed || busy || error != null}
               onClick={() => onApprove({target: preview.target, diffHash: preview.diffHash, approve: true})}
             >

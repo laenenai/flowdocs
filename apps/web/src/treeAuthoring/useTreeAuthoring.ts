@@ -64,7 +64,7 @@ export function useTreeAuthoring(input: {
       const result = await mutation(baseVersion);
       if (epoch.current !== capturedEpoch) return null;
       await refreshRef.current();
-      return result;
+      return epoch.current === capturedEpoch ? result : null;
     } catch (cause) {
       if (epoch.current === capturedEpoch) {
         setError(treeAuthoringErrorMessage(cause));

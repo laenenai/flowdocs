@@ -311,6 +311,38 @@ describe('subscribeTreeEvents', () => {
     expect(messages.map((message) => message.eventSeq)).toEqual([5, 6]);
   });
 
+  it('uses explicit recipient credentials without substituting another binding token', async () => {
+    setApiAccessToken('other-recipient-token');
+    fetchMock.mockResolvedValueOnce(sseResponse([': ready\n\n']));
+    const controller = new AbortController();
+    const subscription = subscribeTreeEvents({
+      documentIds: [DOC_ID],
+      accessToken: 'bound-recipient-token',
+      onMessage: () => {},
+      signal: controller.signal,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(new Headers(lastFetchCall(0).init.headers).get('Authorization')).toBe('Bearer bound-recipient-token');
+    controller.abort();
+    await expect(subscription).resolves.toBeUndefined();
+  });
+
+  it('refreshes a recipient projection when the server closes its stream', async () => {
+    fetchMock.mockResolvedValueOnce(sseResponse([': ready\n\n']));
+    const controller = new AbortController();
+    const onDisconnect = vi.fn();
+    const subscription = subscribeTreeEvents({
+      documentIds: [DOC_ID],
+      onMessage: () => {},
+      onDisconnect,
+      signal: controller.signal,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+    controller.abort();
+    await expect(subscription).resolves.toBeUndefined();
+  });
+
   it('forwards the stream ready callback', async () => {
     fetchMock.mockResolvedValueOnce(sseResponse([': ready\n\n']));
 

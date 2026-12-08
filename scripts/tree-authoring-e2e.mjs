@@ -348,15 +348,19 @@ async function ownerFlow(browser, fixture) {
   await page.getByRole('textbox', {name: 'New label for Section'}).press('Escape');
   assert(await page.getByRole('button', {name: 'Rename Section'}).count() === 1, 'Escape committed a rename');
 
-  const renamed = page.locator('[data-node-id]', {hasText: 'Renamed in browser'}).first();
+  const renamed = page.locator('[data-node-id]').filter({
+    has: page.getByRole('button', {name: 'Renamed in browser', exact: true}),
+  });
+  // Residual: Playwright native dragTo emits no drop on this Chromium setup.
+  // Exercise the real browser handlers across committed drag state instead;
+  // the command still traverses HTTP policy checks and Postgres.
   const dropTarget = await page.locator(`[data-node-id="${fixture.nodes.second.id}"]`).elementHandle();
   const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
-  await page.getByRole('button', {name: 'Drag Renamed in browser'}).evaluate((handle, transfer) => {
+  await renamed.locator('.tree-outline-drag').evaluate((handle, transfer) => {
     handle.dispatchEvent(new DragEvent('dragstart', {bubbles: true, dataTransfer: transfer}));
   }, dataTransfer);
   await page.waitForTimeout(100);
   await dropTarget.evaluate((target, transfer) => {
-    // Dispatch over/drop after the start state has committed.
     target.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: transfer}));
     target.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: transfer}));
   }, dataTransfer);
@@ -420,19 +424,36 @@ async function scopedProof(browser, fixture) {
   const projectionHttp = await response(`/api/documents/${fixture.id}/tree`, {headers: auth(projectionTokenBody.token)});
   assert(projectionHttp.ok, `scoped projection HTTP ${projectionHttp.status}`);
   assert(projectionHttp.body.rootId === null && projectionHttp.body.nodes.length === 1, 'scoped projection included non-bound structure');
+  const second = fixture.nodes.second;
+  const secondDocumentId = fixture.documents.second.id;
   const page = await browser.newPage({extraHTTPHeaders: {'x-forwarded-for': `${RUN_ID}-scoped`}});
-  await page.goto(`${WEB}/tree/${fixture.id}?scoped=editor&bindings=${encodeURIComponent(`${visible.id}:${documentId}`)}`);
-  const scopedUi = await waitFor('scoped bound row', async () => ({
+  const bindings = `${visible.id}:${documentId},${second.id}:${secondDocumentId}`;
+  await page.goto(`${WEB}/tree/${fixture.id}?scoped=editor&bindings=${encodeURIComponent(bindings)}`);
+  const scopedUi = await waitFor('scoped bound rows', async () => ({
     count: await page.locator('[data-node-id]').count(),
     alerts: await page.locator('[role="alert"]').allTextContents(),
-  }), (state) => state.count === 1 || state.alerts.length > 0);
-  assert(scopedUi.count === 1, `scoped UI did not show its bound row: ${scopedUi.alerts.join(' ').slice(0, 240)}`);
+  }), (state) => state.count === 2 || state.alerts.length > 0);
+  assert(scopedUi.count === 2, `scoped UI did not show both bound rows: ${scopedUi.alerts.join(' ').slice(0, 240)}`);
   assert(await page.locator(`[data-node-id="${visible.id}"]`).count() === 1, 'bound row missing');
+  assert(await page.locator(`[data-node-id="${second.id}"]`).count() === 1, 'second bound row missing');
   assert(await page.getByText('Hidden secret', {exact: true}).count() === 0, 'hidden row leaked');
   assert(await page.locator('.tree-spike-version').count() === 0, 'scoped global version leaked');
   assert(await page.getByRole('button', {name: 'History'}).count() === 0, 'scoped history leaked');
   assert(await page.getByRole('combobox', {name: /Add child/}).count() === 0, 'scoped authoring controls leaked');
   assert(await page.getByRole('button', {name: /Rename/}).count() === 0, 'scoped rename controls leaked');
+
+  const liveOwnerToken = await ownerToken(fixture.id);
+  const beforeLive = await currentTree(fixture.id, liveOwnerToken);
+  const renamed = await mutation(fixture.id, liveOwnerToken, 'PATCH', `/tree/nodes/${visible.id}`, beforeLive.treeVersion, {label: 'Scoped live update'});
+  assert(renamed.status === 200, 'owner live-update fixture mutation failed');
+  await waitFor('recipient SSE live update', () => page.getByText('Scoped live update', {exact: true}).count(), (count) => count > 0);
+  const beforeRemoval = await currentTree(fixture.id, liveOwnerToken);
+  const removed = await mutation(fixture.id, liveOwnerToken, 'DELETE', `/tree/nodes/${second.id}`, beforeRemoval.treeVersion);
+  assert(removed.status === 200, 'owner revoked-row fixture deletion failed');
+  await waitFor('recipient SSE revoked-row drop', () => page.locator('[data-node-id]').count(), (count) => count === 1);
+  assert(await page.locator(`[data-node-id="${second.id}"]`).count() === 0, 'revoked row remained visible');
+  assert(await page.locator(`[data-node-id="${visible.id}"]`).count() === 1, 'binding refresh removed a sibling row');
+  assert(await page.locator(`[data-node-id="${visible.id}"]`).textContent().then((text) => text?.includes('Scoped live update')), 'sibling binding lost the live rename');
 
   const token = await devToken({treeId: fixture.id, role: 'viewer', binding: {nodeId: visible.id, documentId}});
   const forged = await mutation(fixture.id, token, 'PATCH', `/tree/nodes/${visible.id}`, 1, {label: 'forged'});
@@ -450,7 +471,7 @@ async function scopedProof(browser, fixture) {
   })}));
   const ownerContainerViewer = await mutation(fixture.id, contentOwnerTreeToken.token, 'PATCH', `/tree/nodes/${visible.id}`, currentOwnerProjection.treeVersion, {label: 'container owner escalation'});
   assert(ownerContainerViewer.status === 403, `document ownership supplied tree structural authority or an unexpected status: ${ownerContainerViewer.status} ${String(ownerContainerViewer.body?.code ?? '')}`);
-  log('PASS scoped visibility, independent content scope and forged-request denials');
+  log('PASS scoped live SSE, revoked-row drop, independent content scope and forged-request denials');
   await page.close();
 }
 

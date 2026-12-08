@@ -21,6 +21,7 @@ type TreeOutlineProps = {
   snapshot: ProjectedDocumentTreeSnapshot;
   selectedNodeId?: string | null;
   notice?: string | null;
+  noticeTone?: 'info' | 'error';
   busy?: boolean;
   onSelect?: (nodeId: string) => void;
   onAdd?: (input: AddTreeNodeRequest) => void;
@@ -144,11 +145,8 @@ const TreeRow = memo(function TreeRow({
       <div className="tree-outline-row-main">
         {canDrag ? (
           <span
-            role="button"
-            tabIndex={0}
             className="tree-outline-drag"
-            aria-label={`Drag ${node.label}`}
-            aria-disabled={busy}
+            aria-hidden="true"
             draggable={!busy}
             onDragStart={(event) => {
               if (busy) {
@@ -208,7 +206,7 @@ const TreeRow = memo(function TreeRow({
               ))}
             </select>
           ) : null}
-          {parent?.authoring !== undefined && parent.authoring.addOptions.length > 0 && node.parentId != null ? (
+          {parent?.authoring !== undefined && parent.authoring.actions.addChild && parent.authoring.addOptions.length > 0 && node.parentId != null ? (
             <select
               aria-label={`Add sibling to ${node.label}`}
               value=""
@@ -284,6 +282,7 @@ export function TreeOutline({
   snapshot,
   selectedNodeId = null,
   notice = null,
+  noticeTone = 'error',
   busy = false,
   onSelect = () => {},
   onAdd = () => {},
@@ -297,9 +296,13 @@ export function TreeOutline({
     <section className="tree-authoring-outline" aria-label="Outline">
       <h2>Outline</h2>
       <p className="tree-authoring-count" role="status" aria-live="polite">
-        {notice ?? `${rows.length} visible node${rows.length === 1 ? '' : 's'}`}
+        {notice !== null && noticeTone === 'info'
+          ? notice
+          : `${rows.length} visible node${rows.length === 1 ? '' : 's'}`}
       </p>
-      {notice !== null ? <p className="tree-authoring-notice" role="alert">{notice}</p> : null}
+      {notice !== null && noticeTone === 'error'
+        ? <p className="tree-authoring-notice" role="alert">{notice}</p>
+        : null}
       {rows.length === 0 ? <p>No bound sections are visible.</p> : (
         <ul className="tree-outline-list" aria-label="Outline sections">
           {rows.map((row) => (

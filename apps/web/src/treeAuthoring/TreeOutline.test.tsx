@@ -95,6 +95,35 @@ describe('TreeOutline SSR and accessible controls', () => {
     expect(html).toContain('too large');
     expect(html).toContain('stale');
     expect(html).toContain('offline');
+    expect(html.match(/Tree migration is required/g)).toHaveLength(1);
+    expect(html).toContain('3 visible nodes');
+  });
+
+  it('announces informational notices once through polite status', () => {
+    const html = renderToString(<TreeOutline snapshot={ownerSnapshot(defaultNodes())} notice="Outline synchronized." noticeTone="info" />);
+    expect(html).toContain('Outline synchronized.');
+    expect(html.match(/Outline synchronized\./g)).toHaveLength(1);
+    expect(html).not.toContain('role="alert"');
+  });
+
+  it('does not offer sibling creation from options when the parent denies addChild', () => {
+    const nodes = defaultNodes();
+    nodes[0] = node('root', null, 0, {
+      label: 'Root',
+      authoring: authoring({
+        actions: {addChild: false, rename: true, reorder: false, reparent: false, remove: false, removeReason: 'root'},
+      }),
+    });
+    const html = renderToString(<TreeOutline snapshot={ownerSnapshot(nodes)} selectedNodeId="child" />);
+    expect(html).not.toContain('Add sibling to Child');
+    expect(nodes[0]?.authoring?.addOptions).toHaveLength(1);
+  });
+
+  it('keeps native drag grips out of button semantics and tab order', () => {
+    const html = renderToString(<TreeOutline snapshot={ownerSnapshot(defaultNodes())} selectedNodeId="child" />);
+    expect(html).not.toContain('role="button" tabindex="0" class="tree-outline-drag"');
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).toContain('class="tree-outline-drag"');
   });
 });
 
@@ -211,6 +240,24 @@ describe('confirmation and migration review dialogs', () => {
     expect(onApprove).toHaveBeenCalledWith({target: preview.target, diffHash: 'diff-hash', approve: true});
   });
 
+  it('focuses an enabled control inside a reviewed grant dialog and wraps Tab both ways', () => {
+    const preview: MigrationGrantPreview = {
+      target: {id: 'flowdoc/default-tree', version: '1.0.0', manifestHash: 'hash'},
+      diffHash: 'diff-hash',
+      diff: {nodes: []},
+    };
+    render(<GrantReviewDialog preview={preview} onCancel={() => {}} onApprove={() => {}} />);
+    const dialog = screen.getByRole('dialog');
+    const cancel = screen.getByRole('button', {name: 'Cancel'});
+    const reviewed = screen.getByRole('checkbox', {name: /I reviewed this exact target/});
+    expect(document.activeElement).toBe(cancel);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(dialog, {key: 'Tab'});
+    expect(document.activeElement).toBe(reviewed);
+    fireEvent.keyDown(dialog, {key: 'Tab', shiftKey: true});
+    expect(document.activeElement).toBe(cancel);
+  });
+
   it('surfaces stale migration drift instead of approving an old diff', () => {
     const preview: MigrationGrantPreview = {target: {id: 'tree', version: '1.0.0', manifestHash: 'hash'}, diffHash: 'old', diff: {nodes: []}};
     render(<GrantReviewDialog preview={preview} error="The reviewed migration diff changed. Refresh and review again." onCancel={() => {}} onApprove={() => {}} />);
@@ -241,6 +288,33 @@ describe('useTreeAuthoring generation and preflight', () => {
     });
     expect(refresh).not.toHaveBeenCalled();
     expect(view.result.current.busy).toBe(false);
+  });
+
+  it('discards a create result when the generation changes while refresh is pending', async () => {
+    let resolveRefresh!: () => void;
+    vi.spyOn(api, 'addTreeNode').mockResolvedValue({
+      treeVersion: 5,
+      node: defaultNodes()[1]!,
+      nodes: [defaultNodes()[1]!],
+    });
+    const refresh = vi.fn(() => new Promise<void>((resolve) => { resolveRefresh = resolve; }));
+    const initial = ownerSnapshot(defaultNodes());
+    const view = renderHook(
+      ({generation}) => useTreeAuthoring({treeId: 'tree', snapshot: initial, generation, refresh}),
+      {initialProps: {generation: 0}},
+    );
+    let pending!: Promise<api.AddTreeNodeResult | null>;
+    await act(async () => {
+      pending = view.result.current.add({parentId: 'root', sectionTypeKey: 'document', placementKey: null, position: 2});
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    view.rerender({generation: 1});
+    await act(async () => {
+      resolveRefresh();
+      expect(await pending).toBeNull();
+    });
   });
 
   it('requests canonical reauthorization after an expired mutation token', async () => {

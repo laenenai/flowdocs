@@ -303,12 +303,16 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
  */
 export async function subscribeTreeEvents(input: {
   documentIds: string[];
+  /** Exact credentials for this recipient; never blind another binding's stream. */
+  accessToken?: string;
   onMessage: (message: TreeStreamMessage) => void;
   onReady?: () => void;
+  /** A revoked recipient may be closed without another snapshot. */
+  onDisconnect?: () => void;
   onError?: (message: string) => void;
   signal?: AbortSignal;
 }): Promise<void> {
-  const {documentIds, onMessage, onReady, onError, signal} = input;
+  const {documentIds, accessToken, onMessage, onReady, onDisconnect, onError, signal} = input;
   const documents = documentIds.join(',');
   let lastCursor: string | null = null;
   let retryDelayMs = INITIAL_RETRY_DELAY_MS;
@@ -319,7 +323,7 @@ export async function subscribeTreeEvents(input: {
       parameters.set('afterEventSeq', lastCursor);
     }
     const headers = new Headers();
-    const token = getApiAccessToken();
+    const token = accessToken ?? getApiAccessToken();
     if (token !== null) {
       headers.set('Authorization', `Bearer ${token}`);
     }
@@ -352,6 +356,7 @@ export async function subscribeTreeEvents(input: {
         signal,
         onReady,
       );
+      if (!signal?.aborted) onDisconnect?.();
       retryDelayMs = INITIAL_RETRY_DELAY_MS;
     } catch {
       if (signal?.aborted) {
