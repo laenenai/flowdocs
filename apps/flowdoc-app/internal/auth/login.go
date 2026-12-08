@@ -1,8 +1,8 @@
 // Package auth implements the BFF's login machinery. This file owns the
 // OIDC login transactions: the state, nonce, and PKCE verifier tied to
 // one in-flight login, kept server-side between the redirect to Dex and
-// the callback. The OIDC provider and the HTTP handlers land in later
-// tasks in this same package.
+// the callback. The OIDC provider lives in oidc.go, the identity mapping
+// in identity.go, and the /bff handlers in handlers.go.
 package auth
 
 import (
