@@ -1009,6 +1009,10 @@ account: <code>demo@flowdoc.local</code> / <code>flowdoc-demo</code> or <code>ad
 profile or incognito window to hold two sessions at once. Dex is at
 <a href="http://localhost:5556/dex" target="_blank" rel="noopener noreferrer">http://localhost:5556/dex</a> and the BFF at <a href="http://localhost:8088" target="_blank" rel="noopener noreferrer">http://localhost:8088</a>. Ctrl+C stops
 the three app process trees but leaves the shared Dex container running.</p>
+<p>The app start also publishes the bundled Vendor policy template
+(<code>templates/vendor-policy/1.0.0.yaml</code>) at deployment scope once migrations
+finish. The app&#39;s Documents page therefore has <strong>New from template</strong>, which
+offers the sectioned vendor-policy document in the gallery.</p>
 <p>The BFF intentionally uses an in-memory session store. Restarting it invalidates
 existing sessions and requires signing in again. The sandbox path (<code>npm run dev</code>) remains available, but stop its Vite server before using the real app (or
 vice versa), since both default to port 5173.</p>
@@ -6182,6 +6186,13 @@ seamless recovery or a durable-session design.</p>
 <code>mise run app:build</code> for <code>.data/flowdoc-app</code> with the SPA embedded via the
 <code>embedspa</code> build tag. The temporary <code>internal/webassets/dist</code> copy is removed
 after building and must not be committed.</p>
+<p>The app stack publishes <code>templates/vendor-policy/1.0.0.yaml</code> at deployment
+scope on start, immediately after <code>npm run db:migrate</code>. Publishing is
+idempotent for an identical manifest (<code>ON CONFLICT DO NOTHING</code>), and
+deployment-scoped templates are visible to every bucket&#39;s gallery. A publish
+failure is non-fatal: the stack logs a <code>[stack] template publish failed</code>
+warning and still starts, leaving the gallery empty with a hint to run
+<code>npm run templates:publish</code> from the repository root.</p>
 <h3 id="operations-encryption">Encryption<a class="anchor" href="#operations-encryption" aria-label="Link to this section">#</a></h3>
 <div class="table-wrap"><table>
 <thead>

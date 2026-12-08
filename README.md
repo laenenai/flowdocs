@@ -168,6 +168,11 @@ you configured), choose **Sign in with Dex**, and use either dev-only account:
 - `demo@flowdoc.local` / `flowdoc-demo`
 - `ada@flowdoc.local` / `flowdoc-ada`
 
+Startup publishes the bundled Vendor policy template
+(`templates/vendor-policy/1.0.0.yaml`) at deployment scope, so the Documents
+page offers it under **New from template** — a sectioned vendor-policy document
+ready to open and edit.
+
 Both accounts get the same demo bucket and role. To hold two sessions at once,
 use a separate browser profile or an incognito window for the second account;
 two tabs in the same profile share the session cookie. The BFF listens on

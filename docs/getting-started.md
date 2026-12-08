@@ -195,6 +195,11 @@ profile or incognito window to hold two sessions at once. Dex is at
 <http://localhost:5556/dex> and the BFF at <http://localhost:8088>. Ctrl+C stops
 the three app process trees but leaves the shared Dex container running.
 
+The app start also publishes the bundled Vendor policy template
+(`templates/vendor-policy/1.0.0.yaml`) at deployment scope once migrations
+finish. The app's Documents page therefore has **New from template**, which
+offers the sectioned vendor-policy document in the gallery.
+
 The BFF intentionally uses an in-memory session store. Restarting it invalidates
 existing sessions and requires signing in again. The sandbox path (`npm run
 dev`) remains available, but stop its Vite server before using the real app (or

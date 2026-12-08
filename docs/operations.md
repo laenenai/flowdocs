@@ -131,6 +131,14 @@ Use `mise run app:dev` (fallback `npm run app:dev`) for Vite development, and
 `embedspa` build tag. The temporary `internal/webassets/dist` copy is removed
 after building and must not be committed.
 
+The app stack publishes `templates/vendor-policy/1.0.0.yaml` at deployment
+scope on start, immediately after `npm run db:migrate`. Publishing is
+idempotent for an identical manifest (`ON CONFLICT DO NOTHING`), and
+deployment-scoped templates are visible to every bucket's gallery. A publish
+failure is non-fatal: the stack logs a `[stack] template publish failed`
+warning and still starts, leaving the gallery empty with a hint to run
+`npm run templates:publish` from the repository root.
+
 ### Encryption
 
 | Variable | Default | Notes |
