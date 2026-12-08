@@ -281,7 +281,7 @@ describe('HistoryRecorder.flush', () => {
 
   it('logs other store failures without throwing', async () => {
     const consoleError = vi
-      .spyOn(console, 'error')
+      .spyOn(console, 'log')
       .mockImplementation(() => undefined);
     const storeRevision = storeRevisionThrowing(new Error('database unavailable'));
     const recorder = new HistoryRecorder({storeRevision});

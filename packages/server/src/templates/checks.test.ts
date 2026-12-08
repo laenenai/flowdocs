@@ -5,7 +5,7 @@ import type {
   BlockProjection,
   TemplateBlockInstance,
   TemplateCheck,
-  TemplateManifest,
+  DocumentTemplateManifest,
 } from './types.js';
 
 function blockInstance(
@@ -53,7 +53,7 @@ function check(overrides: Partial<TemplateCheck> & {id: string}): TemplateCheck 
   } as TemplateCheck;
 }
 
-function manifest(checks: TemplateCheck[]): TemplateManifest {
+function manifest(checks: TemplateCheck[]): DocumentTemplateManifest {
   return {
     schema: 1,
     id: 'controlled-policy',

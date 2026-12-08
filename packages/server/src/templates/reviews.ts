@@ -23,9 +23,10 @@ import type {
   StatusEvent,
   StatusEventType,
   TemplateBlockInstance,
-  TemplateManifest,
+  DocumentTemplateManifest,
   WorkflowDefinition,
 } from './types.js';
+import {assertDocumentTemplateManifest} from './types.js';
 import {parsePinnedTemplateManifest} from './manifest.js';
 import {
   assertTransition,
@@ -140,7 +141,7 @@ type ReviewContext = {
   document: DocumentRow;
   templateId: string;
   templateVersion: string;
-  manifest: TemplateManifest;
+  manifest: DocumentTemplateManifest;
   /** The published manifest hash in force at accept time (policy hash). */
   manifestHash: string;
   workflow: WorkflowDefinition;
@@ -501,8 +502,8 @@ async function loadContext({
       'TemplateUnavailable',
     );
   }
-  const manifest: TemplateManifest = parsePinnedTemplateManifest(
-    templateRow.manifest,
+  const manifest: DocumentTemplateManifest = assertDocumentTemplateManifest(
+    parsePinnedTemplateManifest(templateRow.manifest),
   );
 
   const instances = blocksResult.rows.map(toInstance);

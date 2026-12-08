@@ -6,12 +6,11 @@ import {
   type AccessClaims,
 } from '../auth.js';
 import {HttpError} from '../types.js';
+import {brandTreeRouteHandler} from './route-coverage.js';
 import type {
   TreeEventHub,
   TreeEventStreamMessage,
 } from './event-hub.js';
-import type {TreeClaims} from './types.js';
-
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -21,9 +20,9 @@ const DEFAULT_HEARTBEAT_MS = 15_000;
 function asyncRoute(
   handler: (req: Request, res: Response) => Promise<void>,
 ): RequestHandler {
-  return (req, res, next) => {
+  return brandTreeRouteHandler((req, res, next) => {
     void handler(req, res).catch(next);
-  };
+  });
 }
 
 function headerValue(value: string | string[] | undefined): string | null {
@@ -75,7 +74,7 @@ function parseDocuments(req: Request): string[] {
   return ids.map(requireUuid);
 }
 
-function parseCursor(req: Request): number | null {
+function parseCursor(req: Request): string | null {
   const header = headerValue(req.headers['last-event-id']);
   const query = req.query.afterEventSeq;
   const queryValue = Array.isArray(query) ? query[0] : query;
@@ -85,33 +84,31 @@ function parseCursor(req: Request): number | null {
       : typeof queryValue === 'string'
         ? queryValue
         : null;
-  if (selected === null || selected.trim() === '') {
-    return null;
-  }
-  const raw = selected.trim();
+  return selected === null || selected.trim() === '' ? null : selected.trim();
+}
+
+function legacyCursor(raw: string | null): number | null {
+  if (raw === null) return null;
   if (!/^\d+$/.test(raw)) {
-    throw new HttpError(
-      400,
-      'Last-Event-ID must be a non-negative integer',
-      'InvalidRequest',
-    );
+    throw new HttpError(400, 'Last-Event-ID must be a non-negative integer', 'InvalidRequest');
   }
   const cursor = Number(raw);
   if (!Number.isSafeInteger(cursor)) {
-    throw new HttpError(
-      400,
-      'Last-Event-ID must be a non-negative integer',
-      'InvalidRequest',
-    );
+    throw new HttpError(400, 'Last-Event-ID must be a non-negative integer', 'InvalidRequest');
   }
   return cursor;
 }
 
-function toTreeClaims(claims: AccessClaims): TreeClaims {
-  return {role: claims.role};
-}
-
 function formatMessage(message: TreeEventStreamMessage): string {
+  if (message.type === 'recipient') {
+    return [
+      `event: ${message.delivery.type}`,
+      `id: ${message.delivery.cursor}`,
+      `data: ${JSON.stringify(message.delivery)}`,
+      '',
+      '',
+    ].join('\n');
+  }
   if (message.type === 'reset') {
     return [
       'event: tree.reset',
@@ -138,6 +135,23 @@ function formatMessage(message: TreeEventStreamMessage): string {
   ].join('\n');
 }
 
+export function allowTreeEventForRecipient(
+  message: TreeEventStreamMessage,
+  access: AccessClaims,
+  documentId: string,
+): boolean {
+  if (message.type !== 'event') return true;
+  const type = String(message.event.type);
+  if (type !== 'tree.migration.applied' && type !== 'tree.migration.grants.approved') {
+    return true;
+  }
+  if (access.wildcard === true) return true;
+  return access.treeGrants?.some((grant) =>
+    grant.treeId === documentId && grant.role === 'owner' &&
+    grant.nodeId === undefined && grant.documentId === undefined
+  ) === true;
+}
+
 export type TreeEventStreamDeps = {
   hub: TreeEventHub;
   heartbeatMs?: number;
@@ -160,13 +174,24 @@ export function mountTreeEventStream(
     '/api/events',
     asyncRoute(async (req, res) => {
       const documents = parseDocuments(req);
-      const cursor = parseCursor(req);
+      const rawCursor = parseCursor(req);
       const access = await Promise.all(
         documents.map((documentId) =>
           requireDocumentAccess(req, documentId, 'read'),
         ),
       );
       const primaryAccess = access[0]!;
+      const accessByDocument = new Map(
+        documents.map((documentId, index) => [documentId, access[index]!]),
+      );
+      const legacyOwner = access.every((recipient, index) => {
+        if (recipient.role !== 'owner') return false;
+        if (recipient.wildcard === true || recipient.treeGrants === undefined) return true;
+        return recipient.treeGrants.some((grant) =>
+          grant.treeId === documents[index] && grant.role === 'owner' &&
+          grant.nodeId === undefined && grant.documentId === undefined
+        );
+      });
 
       res.status(200);
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -205,12 +230,20 @@ export function mountTreeEventStream(
       subscription = await deps.hub.subscribe({
         documents,
         access: primaryAccess,
-        claims: toTreeClaims(primaryAccess),
-        lastEventSeq: cursor,
+        accessByDocument,
+        claims: legacyOwner ? {role: 'owner'} : {role: 'viewer'},
+        lastEventSeq: legacyOwner ? legacyCursor(rawCursor) : null,
+        recipientCursor: legacyOwner ? null : rawCursor,
         closeTransport,
         send(message) {
           if (res.writableEnded || res.destroyed) {
             return false;
+          }
+          const recipient = accessByDocument.get(message.documentId);
+          if (recipient === undefined || !allowTreeEventForRecipient(message, recipient, message.documentId)) {
+            // The event log cursor may advance, but owner-only audit payload and
+            // its diff hash never cross the recipient boundary.
+            return true;
           }
           const accepted = res.write(formatMessage(message));
           if (!accepted) {

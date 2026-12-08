@@ -11,6 +11,8 @@ import {
   resolveScopeAccess,
 } from '../auth.js';
 import {setCommentBlocking} from '../comments-db.js';
+import {brandTreeRouteHandler} from '../tree/route-coverage.js';
+import {requireTreeContentCapability} from '../tree/content-access.js';
 import {validateBucketName} from '../scope.js';
 import {HttpError} from '../types.js';
 import {requireBlockAccess, requireThreadAccess} from './access.js';
@@ -29,6 +31,7 @@ import {
 import type {
   LocalizedText,
   SignoffDecision,
+  TemplateManifest,
   TemplateRecord,
   TemplateScope,
 } from './types.js';
@@ -39,6 +42,8 @@ export type TemplateSummary = {
   version: string;
   scope: TemplateScope;
   label: LocalizedText;
+  /** Omitted for documents so schema-1/2 responses stay byte-compatible. */
+  kind?: 'tree';
   requiredCount: number;
   optionalCount: number;
 };
@@ -46,9 +51,9 @@ export type TemplateSummary = {
 function asyncRoute(
   handler: (req: Request, res: Response, next: NextFunction) => Promise<unknown>,
 ): RequestHandler {
-  return (req, res, next) => {
+  return brandTreeRouteHandler((req, res, next) => {
     handler(req, res, next).catch(next);
-  };
+  });
 }
 
 function pathParam(req: Request, name: string): string {
@@ -67,7 +72,36 @@ function commentThreadId(req: Request): string {
   return value;
 }
 
+function treePlacementCounts(
+  manifest: Extract<TemplateManifest, {schema: 3}>,
+): {requiredCount: number; optionalCount: number} {
+  let requiredCount = 0;
+  let optionalCount = 0;
+  const pending = [manifest.tree.root];
+  while (pending.length > 0) {
+    const placement = pending.pop()!;
+    const presence =
+      placement.authoring?.presence ??
+      manifest.sectionTypes[placement.type]?.authoring?.presence ??
+      manifest.authoring.presence;
+    if (presence === 'required') requiredCount += 1;
+    else optionalCount += 1;
+    pending.push(...placement.children);
+  }
+  return {requiredCount, optionalCount};
+}
+
 function summarize(record: TemplateRecord): TemplateSummary {
+  if (record.manifest.schema === 3) {
+    return {
+      id: record.templateId,
+      version: record.version,
+      scope: record.scope,
+      label: record.label,
+      kind: 'tree',
+      ...treePlacementCounts(record.manifest),
+    };
+  }
   const requiredCount = record.manifest.blocks.filter(
     (block) => block.required,
   ).length;
@@ -154,9 +188,8 @@ export function mountTemplateRoutes(
     asyncRoute(async (req, res) => {
       const documentId = pathParam(req, 'id');
       const blockId = pathParam(req, 'blockId');
-      // Reading the document is the floor; the service applies the section
-      // edit/override policy before it writes anything.
       const claims = await requireDocumentAccess(req, documentId, 'read');
+      await requireTreeContentCapability(req, claims, documentId, 'write');
       const locked = bodyRecord(req).locked;
       if (typeof locked !== 'boolean') {
         throw new HttpError(
@@ -182,9 +215,8 @@ export function mountTemplateRoutes(
     asyncRoute(async (req, res) => {
       const documentId = pathParam(req, 'id');
       const blockId = pathParam(req, 'blockId');
-      // Reading the document is the floor; `recordBlockDecision` resolves the
-      // block's live section and enforces section review.
       const claims = await requireDocumentAccess(req, documentId, 'read');
+      await requireTreeContentCapability(req, claims, documentId, 'review');
       const signoff = await recordBlockDecision({
         documentId,
         blockId,

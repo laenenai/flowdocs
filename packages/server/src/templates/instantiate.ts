@@ -26,10 +26,10 @@ import {bindHeadlessDocument, createHeadlessEditor} from '../editor.js';
 import {$createSectionNode, type SectionNode} from '../section-node.js';
 import {$walkDocumentBlocks} from '../section-walk.js';
 import type {
+  DocumentTemplateManifest,
   LocalizedText,
   TemplateBlock,
   TemplateBlockInstance,
-  TemplateManifest,
   TemplateSectionInstance,
 } from './types.js';
 
@@ -43,7 +43,7 @@ type PendingBlock = {
   manifestIndex: number;
 };
 
-function resolveLocale(manifest: TemplateManifest, locale?: string): string {
+function resolveLocale(manifest: DocumentTemplateManifest, locale?: string): string {
   if (locale !== undefined && locale !== '') {
     return locale;
   }
@@ -178,13 +178,16 @@ export function buildTemplateBlockNode(
  * seeds every block inside its `SectionNode`.
  */
 export function buildTemplateState(
-  manifest: TemplateManifest,
+  manifest: DocumentTemplateManifest,
   locale?: string,
 ): {
   state: Uint8Array;
   sections: TemplateSectionInstance[];
   blocks: TemplateBlockInstance[];
 } {
+  if ((manifest as unknown as {schema?: unknown}).schema === 3) {
+    throw new Error('Schema-3 trees are not document templates');
+  }
   const resolvedLocale = resolveLocale(manifest, locale);
   const defaultLocale = manifest.defaultLocale || FALLBACK_LOCALE;
 

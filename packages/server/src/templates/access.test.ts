@@ -14,6 +14,12 @@ import {requireBlockAccess, requireThreadAccess, threadAllows} from './access.js
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
   requireDocumentAccess: vi.fn(),
+  requireTreeContentCapability: vi.fn(),
+}));
+
+vi.mock('../tree/content-access.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../tree/content-access.js')>()),
+  requireTreeContentCapability: mocks.requireTreeContentCapability,
 }));
 
 vi.mock('../db-pool.js', () => ({
@@ -318,6 +324,17 @@ afterEach(async () => {
 });
 
 describe('requireBlockAccess', () => {
+  it('requires the mutation capability centrally before nested policy', async () => {
+    await seedLive();
+    currentClaims = BASE_EDITOR;
+    await requireBlockAccess(
+      request(), hocuspocus, DOCUMENT_ID, BLOCK_IDS.budget, 'write',
+    );
+    expect(mocks.requireTreeContentCapability).toHaveBeenCalledWith(
+      expect.anything(), currentClaims, DOCUMENT_ID, 'write',
+    );
+  });
+
   it('lets a section editor write their block and refuses another section', async () => {
     await seedLive();
     currentClaims = FINANCE_EDITOR;
@@ -431,6 +448,20 @@ describe('requireBlockAccess', () => {
 });
 
 describe('requireThreadAccess', () => {
+  it.each(['comment', 'review'] as const)(
+    'requires %s centrally before deciding the thread action',
+    async (capability) => {
+      await seedLive();
+      currentClaims = BASE_REVIEWER;
+      await requireThreadAccess(
+        request(), hocuspocus, DOCUMENT_ID, 'thread-finance', capability,
+      );
+      expect(mocks.requireTreeContentCapability).toHaveBeenCalledWith(
+        expect.anything(), currentClaims, DOCUMENT_ID, capability,
+      );
+    },
+  );
+
   it('scopes a block thread to the live section', async () => {
     await seedLive();
     currentClaims = FINANCE_EDITOR;

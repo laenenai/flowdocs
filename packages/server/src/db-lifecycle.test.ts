@@ -138,22 +138,16 @@ describe('deleteDocumentRecord', () => {
   it('keeps the committed delete when the notification publish fails, but never silently', async () => {
     const calls: string[] = [];
     const client = fakeClient({calls, failOn: 'pg_notify'});
-    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 
     const failuresBefore = await readNotifyFailureCount();
     await expect(deleteDocumentRecord('doc-1', client)).resolves.toBe(true);
 
     expect(calls).toContain('COMMIT');
     // The delete stays committed, but the failure is an alert signal: the
-    // error-level log names the reconciliation sweep that will evict the
-    // rooms which missed the notification, and the notify-failure metric
-    // ticks (bounded-label metric read below rather than a global count).
-    expect(error).toHaveBeenCalledWith(
-      expect.stringContaining(
-        'reconciliation sweep',
-      ),
-      'boom',
-    );
+    // The structured event is alertable without exposing the deleted document
+    // id or the raw notification error; the bounded-label metric also ticks.
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('"errorCode":"DocumentEventFailed"'));
     const failuresAfter = await readNotifyFailureCount();
     expect(failuresAfter).toBe(failuresBefore + 1);
   });

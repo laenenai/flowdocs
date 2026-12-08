@@ -1,6 +1,6 @@
 import type {InstanceState} from './instance.js';
 
-export type ReadinessCheck = {ok: boolean; error?: string};
+export type ReadinessCheck = {ok: boolean; error?: string; ledgerHeadHash?: string; retentionMode?: 'dry-run' | 'purge-signed-off'};
 
 export type ReadinessResult = {
   ready: boolean;
@@ -42,12 +42,27 @@ function probe(name: string, check: () => Promise<boolean>): NamedCheck {
  * API readiness does not require Redis because read-only API traffic does
  * not use it. WebSocket readiness does: without Redis fan-out an instance
  * cannot host live documents.
+ *
+ * `defaultTreeTemplate` fails both readiness results when the configured
+ * default tree template is missing, deprecated, wrong-kind, or
+ * hash-mismatched, so an instance whose default is unusable never re-enters
+ * the ingress pools. It is optional only so embedders that never serve tree
+ * creation (existing tests) can construct readiness; the production wiring
+ * in `index.ts` always supplies it.
  */
 export function createReadiness(input: {
   instance: InstanceState;
   postgres: () => Promise<boolean>;
   redis: () => Promise<boolean>;
   migrations: () => Promise<boolean>;
+  /** Production proves the API uses only runtime membership, never operator/retention escalation. */
+  databaseRoles?: () => Promise<boolean>;
+  defaultTreeTemplate?: () => Promise<boolean>;
+  /** Actual Express/Hocuspocus inventory; production wiring always supplies it. */
+  treeAuthorizerCoverage?: () => Promise<boolean>;
+  /** Full-chain verification; successful results expose only the verified head. */
+  tombstoneLedger?: () => Promise<string>;
+  retentionPurgeSignedOff?: () => boolean;
 }): Readiness {
   const draining: NamedCheck = {
     name: 'draining',
@@ -59,6 +74,26 @@ export function createReadiness(input: {
   const postgres = probe('postgres', input.postgres);
   const migrations = probe('migrations', input.migrations);
   const redis = probe('redis', input.redis);
+  const databaseRoles = input.databaseRoles === undefined ? null : probe('databaseRoles',input.databaseRoles);
+  const defaultTreeTemplate =
+    input.defaultTreeTemplate === undefined
+      ? null
+      : probe('defaultTreeTemplate', input.defaultTreeTemplate);
+  const treeAuthorizerCoverage =
+    input.treeAuthorizerCoverage === undefined
+      ? null
+      : probe('treeAuthorizerCoverage', input.treeAuthorizerCoverage);
+  const tombstoneLedger: NamedCheck | null = input.tombstoneLedger === undefined ? null : {
+    name: 'tombstoneLedger',
+    run: async () => {
+      try { return {ok: true, ledgerHeadHash: await input.tombstoneLedger!()}; }
+      catch { return {ok: false, error: 'TombstoneLedgerUnavailable'}; }
+    },
+  };
+  const retentionControl: NamedCheck = {
+    name: 'retentionControl',
+    run: async () => ({ok: true, retentionMode: input.retentionPurgeSignedOff?.() === true ? 'purge-signed-off' : 'dry-run'}),
+  };
 
   async function evaluate(checks: NamedCheck[]): Promise<ReadinessResult> {
     const entries = await Promise.all(
@@ -74,8 +109,29 @@ export function createReadiness(input: {
     };
   }
 
+  const apiChecks = [draining, postgres, migrations];
+  const websocketChecks = [draining, postgres, migrations, redis];
+  if (databaseRoles !== null) {
+    apiChecks.push(databaseRoles);
+    websocketChecks.push(databaseRoles);
+  }
+  if (defaultTreeTemplate !== null) {
+    apiChecks.push(defaultTreeTemplate);
+    websocketChecks.push(defaultTreeTemplate);
+  }
+  if (treeAuthorizerCoverage !== null) {
+    apiChecks.push(treeAuthorizerCoverage);
+    websocketChecks.push(treeAuthorizerCoverage);
+  }
+  if (tombstoneLedger !== null) {
+    apiChecks.push(tombstoneLedger);
+    websocketChecks.push(tombstoneLedger);
+    apiChecks.push(retentionControl);
+    websocketChecks.push(retentionControl);
+  }
+
   return {
-    api: () => evaluate([draining, postgres, migrations]),
-    websocket: () => evaluate([draining, postgres, migrations, redis]),
+    api: () => evaluate(apiChecks),
+    websocket: () => evaluate(websocketChecks),
   };
 }

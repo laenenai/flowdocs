@@ -31,6 +31,7 @@
  * dropped), never destroyed.
  */
 
+import {operationalError} from './observability.js';
 export type RecoveringRoom = {
   documentId: string;
   /** Persist the room's current state (merge-guarded). */
@@ -71,12 +72,7 @@ export async function reconcileRoomsAtFenceRecovery(
       evicted.push(room.documentId);
     } catch (error) {
       kept.push(room.documentId);
-      console.error(
-        `fence recovery: room ${room.documentId} could not be reconciled ` +
-          `— kept loaded (unsaved state is never dropped); the next ` +
-          `fence recovery retries`,
-        error,
-      );
+      operationalError('RoomReconciliationFailed','hocuspocus:update');
     }
   }
   return {evicted, kept};

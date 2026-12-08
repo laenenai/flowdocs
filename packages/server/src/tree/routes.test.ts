@@ -5,6 +5,10 @@ vi.mock('../auth.js', () => ({
   requireDocumentAccess: vi.fn(),
 }));
 
+vi.mock('../db.js', () => ({
+  getDocumentLocation: vi.fn(),
+}));
+
 vi.mock('./tree-db.js', () => ({
   loadFilteredTree: vi.fn(),
 }));
@@ -22,7 +26,18 @@ vi.mock('./restore.js', () => ({
   restoreTreeVersion: vi.fn(),
 }));
 
+vi.mock('./upgrade.js', () => ({
+  previewTreeTemplate: vi.fn(),
+  applyTreeTemplate: vi.fn(),
+}));
+
+vi.mock('./migration-grants.js', () => ({
+  previewMigrationGrantChange: vi.fn(),
+  approveMigrationGrantChange: vi.fn(),
+}));
+
 import {requireDocumentAccess} from '../auth.js';
+import {getDocumentLocation} from '../db.js';
 import {HttpError} from '../types.js';
 import {MemoryTreeEventBus} from './event-bus.js';
 import {
@@ -33,9 +48,14 @@ import {
 } from './history.js';
 import {moveNode} from './move.js';
 import {restoreTreeVersion} from './restore.js';
+import {applyTreeTemplate, previewTreeTemplate} from './upgrade.js';
+import {
+  approveMigrationGrantChange,
+  previewMigrationGrantChange,
+} from './migration-grants.js';
 import {mountTreeRoutes} from './routes.js';
 import {loadFilteredTree} from './tree-db.js';
-import type {TreeSnapshot} from './types.js';
+import type {ScopedTreeSnapshot, TreeSnapshot} from './types.js';
 
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
 const ROOT_ID = 'node-root';
@@ -113,8 +133,16 @@ beforeEach(() => {
   vi.mocked(listTreeHistory).mockReset();
   vi.mocked(loadTreeVersionDetail).mockReset();
   vi.mocked(restoreTreeVersion).mockReset();
+  vi.mocked(previewTreeTemplate).mockReset();
+  vi.mocked(applyTreeTemplate).mockReset();
+  vi.mocked(previewMigrationGrantChange).mockReset();
+  vi.mocked(approveMigrationGrantChange).mockReset();
+  vi.mocked(getDocumentLocation).mockReset();
+  vi.mocked(getDocumentLocation).mockResolvedValue({
+    id: DOCUMENT_ID, bucket: 'default', key: 'agreement',
+  });
   vi.mocked(requireDocumentAccess).mockResolvedValue({
-    role: 'owner',
+    role: 'owner', wildcard: true,
     actor: {id: 'actor-1', name: 'Owner'},
   } as never);
 });
@@ -172,6 +200,61 @@ describe('tree routes', () => {
     expect(owner.headers.get('etag')).not.toBe(viewer.headers.get('etag'));
   });
 
+  it('uses independent grants and returns a version-free scoped projection', async () => {
+    const access = {
+      role: 'owner',
+      actor: {id: 'content-owner', name: 'Content Owner'},
+      bucket: 'default',
+      prefix: '.flowdoc-tree/',
+      treeGrants: [{
+        treeId: DOCUMENT_ID,
+        bucket: 'default',
+        prefix: '',
+        role: 'viewer',
+        nodeId: CHILD_ID,
+        documentId: 'content-child',
+      }],
+    };
+    const scoped = {
+      scope: 'section',
+      documentId: DOCUMENT_ID,
+      rootId: null,
+      nodes: [{
+        id: CHILD_ID,
+        kind: 'section',
+        label: 'Appendix',
+        contentDocumentId: 'content-child',
+        content: {kind: 'document', template: null},
+        placementKey: 'appendix',
+        sectionTypeKey: 'document',
+        capabilities: {
+          read: true,
+          comment: false,
+          edit: false,
+          review: false,
+          manage_tree: false,
+        },
+      }],
+    } satisfies ScopedTreeSnapshot;
+    vi.mocked(requireDocumentAccess).mockResolvedValue(access as never);
+    vi.mocked(loadFilteredTree).mockResolvedValue(scoped);
+
+    const response = await request(`/api/documents/${DOCUMENT_ID}/tree`);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      scope: 'section', target: {treeId: DOCUMENT_ID, nodeId: CHILD_ID, documentId: 'content-child'},
+      rootId: null, nodes: scoped.nodes,
+    });
+    expect(response.headers.get('etag')).toMatch(/^"tree-recipient-[0-9a-f]{16}"$/);
+    expect(response.headers.get('etag')).not.toContain('tree-3-');
+    expect(vi.mocked(loadFilteredTree)).toHaveBeenCalledWith({
+      documentId: DOCUMENT_ID,
+      claims: {role: 'owner'},
+      accessClaims: access,
+    });
+  });
+
   it('returns 404 when the document has no tree', async () => {
     vi.mocked(loadFilteredTree).mockResolvedValue(null);
 
@@ -184,6 +267,8 @@ describe('tree routes', () => {
   it('moves a section with If-Match and returns the new version', async () => {
     vi.mocked(moveNode).mockResolvedValue({
       treeVersion: 4,
+      from: {parentId: ROOT_ID, position: 0},
+      to: {parentId: ROOT_ID, position: 1},
       node: {
         id: CHILD_ID,
         parentId: ROOT_ID,
@@ -222,6 +307,8 @@ describe('tree routes', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       treeVersion: 4,
+      from: {parentId: ROOT_ID, position: 0},
+      to: {parentId: ROOT_ID, position: 1},
       node: {
         id: CHILD_ID,
         parentId: ROOT_ID,
@@ -238,7 +325,7 @@ describe('tree routes', () => {
       position: 1,
       baseVersion: 3,
       actor: {id: 'actor-1', name: 'Owner'},
-      claims: {role: 'owner'},
+      claims: {role: 'owner', scope: 'tree-wide', binding: {}},
       bus,
     });
   });
@@ -283,6 +370,87 @@ describe('tree routes', () => {
 
     expect(response.status).toBe(422);
     expect(vi.mocked(moveNode)).not.toHaveBeenCalled();
+  });
+});
+
+describe('tree template upgrade routes', () => {
+  it('previews an exact version for the reserved tree owner', async () => {
+    vi.mocked(previewTreeTemplate).mockResolvedValue({target: {id: 'acme/tree', version: '1.1.0', manifestHash: 'sha256:target'}} as never);
+    const response = await request(`/api/documents/${DOCUMENT_ID}/tree/template/preview`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({templateVersion: '1.1.0'}),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({target: {id: 'acme/tree', version: '1.1.0', manifestHash: 'sha256:target'}});
+    expect(vi.mocked(previewTreeTemplate)).toHaveBeenCalledWith(expect.objectContaining({
+      documentId: DOCUMENT_ID, templateVersion: '1.1.0',
+      claims: expect.objectContaining({role: 'owner', scope: 'tree-wide'}),
+    }));
+  });
+
+  it('requires If-Match and applies the reviewed plan hash', async () => {
+    const path = `/api/documents/${DOCUMENT_ID}/tree/template/apply`;
+    const body = JSON.stringify({templateVersion: '1.1.0', planHash: 'sha256:plan'});
+    const missing = await request(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body});
+    expect(missing.status).toBe(428);
+    expect(vi.mocked(applyTreeTemplate)).not.toHaveBeenCalled();
+    vi.mocked(applyTreeTemplate).mockResolvedValue({treeVersion: 4, template: {id: 'acme/tree', version: '1.1.0', manifestHash: 'sha256:target'}});
+    const response = await request(path, {
+      method: 'POST', headers: {'Content-Type': 'application/json', 'If-Match': '"tree-3"'}, body,
+    });
+    expect(response.status).toBe(200);
+    expect(vi.mocked(applyTreeTemplate)).toHaveBeenCalledWith(expect.objectContaining({
+      documentId: DOCUMENT_ID, baseVersion: 3, templateVersion: '1.1.0', planHash: 'sha256:plan',
+    }));
+  });
+});
+
+describe('closed upgrade and migration request bodies', () => {
+  const target = {id: 'acme/tree', version: '1.1.0'};
+  const diffHash = 'a'.repeat(64);
+
+  it('rejects unknown fields on template preview', async () => {
+    const response = await request(`/api/documents/${DOCUMENT_ID}/tree/template/preview`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({templateVersion: '1.1.0', authority: 'owner'}),
+    });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({code: 'InvalidRequest'});
+    expect(vi.mocked(previewTreeTemplate)).not.toHaveBeenCalled();
+  });
+
+  it('rejects unknown fields on template apply', async () => {
+    const response = await request(`/api/documents/${DOCUMENT_ID}/tree/template/apply`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'If-Match': '"tree-3"'},
+      body: JSON.stringify({templateVersion: '1.1.0', planHash: 'sha256:plan', policy: {}}),
+    });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({code: 'InvalidRequest'});
+    expect(vi.mocked(applyTreeTemplate)).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['preview', {target, extra: true}, undefined],
+    ['preview', {target: {...target, extra: true}}, undefined],
+    ['approve', {target, diffHash, approve: true, extra: true}, '"tree-3"'],
+    ['approve', {target: {...target, extra: true}, diffHash, approve: true}, '"tree-3"'],
+  ] as const)('rejects unknown fields on migration grants %s body %#', async (action, body, ifMatch) => {
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/tree/migration/grants/${action}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(ifMatch === undefined ? {} : {'If-Match': ifMatch}),
+        },
+        body: JSON.stringify(body),
+      },
+    );
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({code: 'InvalidRequest'});
+    expect(vi.mocked(previewMigrationGrantChange)).not.toHaveBeenCalled();
+    expect(vi.mocked(approveMigrationGrantChange)).not.toHaveBeenCalled();
   });
 });
 
@@ -393,7 +561,10 @@ describe('tree history routes', () => {
           },
         ],
       },
-      diff: {added: [], removed: [], moved: [], renamed: []},
+      diff: {
+        added: [], removed: [], moved: [], renamed: [], contentChanged: [],
+        templateChanged: false, policyChanged: [], capabilitiesChanged: [],
+      },
     };
     vi.mocked(loadTreeVersionDetail).mockResolvedValue(detail);
 
@@ -482,7 +653,7 @@ describe('tree restore route', () => {
       version: 7,
       baseVersion: 43,
       actor: {id: 'actor-1', name: 'Owner'},
-      claims: {role: 'owner'},
+      claims: {role: 'owner', scope: 'tree-wide', binding: {}},
       bus,
     });
   });

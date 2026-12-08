@@ -35,8 +35,9 @@ import type {
   StatusEvent,
   StatusEventType,
   TemplateBlockInstance,
-  TemplateManifest,
+  DocumentTemplateManifest,
 } from './types.js';
+import {assertDocumentTemplateManifest} from './types.js';
 import {parsePinnedTemplateManifest} from './manifest.js';
 import {workflowForDocument} from './workflow.js';
 
@@ -429,7 +430,7 @@ export async function getRequirements({
   const templateId = document.template_id;
   const templateVersion = document.template_version;
 
-  let manifest: TemplateManifest | null = null;
+  let manifest: DocumentTemplateManifest | null = null;
   let templateLabel: LocalizedText = '';
   if ((templateId === null) !== (templateVersion === null)) {
     // A half-pinned identity cannot be evaluated; never silently drop checks.
@@ -454,7 +455,9 @@ export async function getRequirements({
         'TemplateUnavailable',
       );
     }
-    manifest = parsePinnedTemplateManifest(row.manifest);
+    manifest = assertDocumentTemplateManifest(
+      parsePinnedTemplateManifest(row.manifest),
+    );
     templateLabel = row.label as LocalizedText;
   }
 

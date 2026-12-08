@@ -31,7 +31,7 @@ import type {
   StatusEventType,
   TemplateBlockInstance,
   TemplateCheck,
-  TemplateManifest,
+  DocumentTemplateManifest,
 } from './types.js';
 
 const mocks = vi.hoisted(() => ({query: vi.fn()}));
@@ -56,7 +56,7 @@ const BLOCK_IDS = {
   removed: 'block-removed',
 } as const;
 
-function baseManifest(checks: TemplateCheck[] = []): TemplateManifest {
+function baseManifest(checks: TemplateCheck[] = []): DocumentTemplateManifest {
   return {
     schema: 1,
     id: 'controlled-policy',
@@ -135,7 +135,7 @@ const SECTIONED_BLOCK_IDS = {
   jurisdiction: 'block-jurisdiction',
 } as const;
 
-const SECTIONED_MANIFEST: TemplateManifest = {
+const SECTIONED_MANIFEST: DocumentTemplateManifest = {
   schema: 2,
   id: 'sectioned-policy',
   version: '2.0.0',
@@ -190,7 +190,7 @@ const SECTIONED_MANIFEST: TemplateManifest = {
     },
   ],
   checks: [],
-} as unknown as TemplateManifest;
+} as unknown as DocumentTemplateManifest;
 
 type LiveBlock =
   | {id: string; kind: 'heading'; text: string}
@@ -242,7 +242,7 @@ function baseLiveBlocks(overrides: {
   return blocks;
 }
 
-function blockInstances(manifest: TemplateManifest): TemplateBlockInstance[] {
+function blockInstances(manifest: DocumentTemplateManifest): TemplateBlockInstance[] {
   const ids: Record<string, string> = {
     purpose: BLOCK_IDS.purpose,
     scope: BLOCK_IDS.scope,
@@ -423,7 +423,7 @@ type DbState = {
     workflow_id: string | null;
     workflow_version: number | null;
   };
-  manifest: TemplateManifest | null;
+  manifest: DocumentTemplateManifest | null;
   templateLabel: unknown;
   templateHash: string;
   instances: TemplateBlockInstance[];
@@ -441,7 +441,7 @@ let currentDocumentId: string;
 let sequence: number;
 
 function resetState(
-  manifest: TemplateManifest | null = baseManifest(DEFAULT_CHECKS),
+  manifest: DocumentTemplateManifest | null = baseManifest(DEFAULT_CHECKS),
   digestVersion = 1,
 ) {
   sequence = 0;

@@ -1,26 +1,41 @@
+import {resolveExactTemplateNodeCapabilities} from '../templates/exact-acl.js';
+import type {TreeTemplateManifest} from '../templates/tree-manifest.js';
+import {getTreeAuthoringHint, type TreePolicyNode} from '../templates/tree-policy.js';
 import {
   expandCapabilities,
   TREE_CAPABILITIES,
   type NodeAcl,
+  type ScopedTreeSnapshot,
+  type ScopedVisibleTreeNode,
   type TreeCapability,
+  type TreeCapabilityDto,
   type TreeClaims,
   type TreeNodeRow,
   type TreeSnapshot,
+  type TreeWideTreeSnapshot,
   type VisibleTreeNode,
 } from './types.js';
 
 const ALL_CAPABILITIES = new Set<TreeCapability>(TREE_CAPABILITIES);
+
+type CanonicalProjectionClaims = TreeClaims & {
+  scope: 'tree-wide' | 'section';
+  binding: NonNullable<TreeClaims['binding']>;
+};
+
+function canonicalClaims(claims: TreeClaims): CanonicalProjectionClaims | null {
+  return claims.scope !== undefined && claims.binding !== undefined
+    ? (claims as CanonicalProjectionClaims)
+    : null;
+}
 
 function rolesForNode(claims: TreeClaims, nodeId: string): string[] {
   return [claims.role, ...(claims.nodeRoles?.[nodeId] ?? [])];
 }
 
 /**
- * Resolves the effective capabilities on one node.
- *
- * The parent capability set is an upper bound: a child can restrict further,
- * but it can never grant a capability the parent did not grant. The owner
- * bypass is deliberate: an owner who cannot see a node cannot administer it.
+ * Resolves legacy pre-cutover capabilities. Schema-3 resolution lives in
+ * `resolveExactTemplateNodeCapabilities`; never add implication expansion there.
  */
 export function resolveNodeCapabilities(input: {
   claims: TreeClaims;
@@ -59,22 +74,9 @@ function sortRows(rows: readonly TreeNodeRow[]): TreeNodeRow[] {
   });
 }
 
-/**
- * Projects the full tree into the caller's visible tree.
- *
- * Hidden nodes are removed with their whole subtree. Visible sibling
- * positions are reindexed from zero, so a removed node leaves no gap and no
- * position-based hint. The returned snapshot contains only visible IDs,
- * labels, and content-document pointers.
- */
-export function filterTree(input: {
-  documentId: string;
-  treeVersion: number;
-  rows: readonly TreeNodeRow[];
-  claims: TreeClaims;
-}): TreeSnapshot {
+function childMap(rows: readonly TreeNodeRow[]): Map<string | null, TreeNodeRow[]> {
   const children = new Map<string | null, TreeNodeRow[]>();
-  for (const row of input.rows) {
+  for (const row of rows) {
     const siblings = children.get(row.parentId) ?? [];
     siblings.push(row);
     children.set(row.parentId, siblings);
@@ -82,7 +84,59 @@ export function filterTree(input: {
   for (const siblings of children.values()) {
     siblings.splice(0, siblings.length, ...sortRows(siblings));
   }
+  return children;
+}
 
+function capabilityDto(capabilities: ReadonlySet<TreeCapability>): TreeCapabilityDto {
+  return Object.fromEntries(
+    TREE_CAPABILITIES.map((capability) => [capability, capabilities.has(capability)]),
+  ) as TreeCapabilityDto;
+}
+
+function exactDescriptor(
+  row: TreeNodeRow,
+  capabilities: ReadonlySet<TreeCapability>,
+  structure: {parentId: string | null; position: number},
+): VisibleTreeNode;
+function exactDescriptor(
+  row: TreeNodeRow,
+  capabilities: ReadonlySet<TreeCapability>,
+  structure: null,
+): ScopedVisibleTreeNode;
+function exactDescriptor(
+  row: TreeNodeRow,
+  capabilities: ReadonlySet<TreeCapability>,
+  structure: {parentId: string | null; position: number} | null,
+): VisibleTreeNode | ScopedVisibleTreeNode {
+  const descriptor: ScopedVisibleTreeNode = {
+    id: row.id,
+    kind: 'section',
+    label: row.label,
+    contentDocumentId: row.contentDocumentId,
+    ...(row.content === null || row.content === undefined
+      ? {}
+      : {content: structuredClone(row.content)}),
+    ...(row.placementKey === undefined ? {} : {placementKey: row.placementKey}),
+    ...(row.sectionTypeKey === undefined ? {} : {sectionTypeKey: row.sectionTypeKey}),
+    capabilities: capabilityDto(capabilities),
+  };
+  return structure === null ? descriptor : {...descriptor, ...structure};
+}
+
+function scopedResult(
+  documentId: string,
+  nodes: ScopedVisibleTreeNode[],
+): ScopedTreeSnapshot {
+  return {scope: 'section', documentId, rootId: null, nodes};
+}
+
+function filterLegacyTree(input: {
+  documentId: string;
+  treeVersion: number;
+  rows: readonly TreeNodeRow[];
+  claims: TreeClaims;
+}): TreeWideTreeSnapshot {
+  const children = childMap(input.rows);
   const nodes: VisibleTreeNode[] = [];
   let rootId: string | null = null;
 
@@ -98,20 +152,13 @@ export function filterTree(input: {
         nodeAcl: row.acl,
         parentCapabilities,
       });
-      if (!capabilities.has('read')) {
-        // A hidden node is a whole hidden subtree. Do not visit its children:
-        // a child can never be visible under an invisible parent.
-        continue;
-      }
-
-      if (parentId === null && rootId === null) {
-        rootId = row.id;
-      }
+      if (!capabilities.has('read')) continue;
+      if (parentId === null && rootId === null) rootId = row.id;
       nodes.push({
         id: row.id,
         parentId,
         position: visiblePosition,
-        kind: row.kind,
+        kind: 'section',
         label: row.label,
         contentDocumentId: row.contentDocumentId,
       });
@@ -121,12 +168,172 @@ export function filterTree(input: {
   };
 
   visit(null, ALL_CAPABILITIES);
-
   return {
     documentId: input.documentId,
     treeVersion: input.treeVersion,
     rootId,
     nodes,
+  };
+}
+
+function filterExactTreeWide(input: {
+  documentId: string;
+  treeVersion: number;
+  rows: readonly TreeNodeRow[];
+  claims: CanonicalProjectionClaims;
+}): TreeWideTreeSnapshot {
+  const children = childMap(input.rows);
+  const nodes: VisibleTreeNode[] = [];
+  let rootId: string | null = null;
+
+  const visit = (
+    parentId: string | null,
+    parentCapabilities: ReadonlySet<TreeCapability>,
+  ): void => {
+    let visiblePosition = 0;
+    for (const row of children.get(parentId) ?? []) {
+      const capabilities = resolveExactTemplateNodeCapabilities({
+        claims: input.claims,
+        nodeId: row.id,
+        nodeAcl: row.acl,
+        parentCapabilities,
+      });
+      if (!capabilities.has('read')) {
+        // Hidden descendants and their descriptors are never visited.
+        continue;
+      }
+      if (parentId === null && rootId === null) rootId = row.id;
+      nodes.push(exactDescriptor(row, capabilities, {
+        parentId,
+        position: visiblePosition,
+      }));
+      visiblePosition += 1;
+      visit(row.id, capabilities);
+    }
+  };
+
+  visit(null, ALL_CAPABILITIES);
+  return {
+    documentId: input.documentId,
+    treeVersion: input.treeVersion,
+    rootId,
+    nodes,
+  };
+}
+
+function filterExactScoped(input: {
+  documentId: string;
+  rows: readonly TreeNodeRow[];
+  claims: CanonicalProjectionClaims;
+}): ScopedTreeSnapshot {
+  const binding = input.claims.binding;
+  if (binding.nodeId === undefined || binding.documentId === undefined) {
+    return scopedResult(input.documentId, []);
+  }
+  const target = input.rows.find(
+    (row) =>
+      row.documentId === input.documentId &&
+      row.id === binding.nodeId &&
+      row.contentDocumentId === binding.documentId,
+  );
+  if (target === undefined) return scopedResult(input.documentId, []);
+
+  const byId = new Map(input.rows.map((row) => [row.id, row]));
+  const ancestors: TreeNodeRow[] = [];
+  const seen = new Set([target.id]);
+  let parentId = target.parentId;
+  while (parentId !== null) {
+    if (seen.has(parentId)) return scopedResult(input.documentId, []);
+    seen.add(parentId);
+    const ancestor = byId.get(parentId);
+    if (ancestor === undefined || ancestor.documentId !== input.documentId) {
+      return scopedResult(input.documentId, []);
+    }
+    ancestors.push(ancestor);
+    parentId = ancestor.parentId;
+  }
+  ancestors.reverse();
+
+  // Ancestors are base-role predicates only. Their caps bound the target but
+  // they are neither emitted nor treated as scoped grants themselves.
+  let parentCapabilities: ReadonlySet<TreeCapability> = ALL_CAPABILITIES;
+  for (const ancestor of ancestors) {
+    const capabilities = resolveExactTemplateNodeCapabilities({
+      claims: input.claims,
+      nodeId: ancestor.id,
+      nodeAcl: ancestor.acl,
+      parentCapabilities,
+      ancestorPredicate: true,
+    });
+    if (!capabilities.has('read')) return scopedResult(input.documentId, []);
+    parentCapabilities = capabilities;
+  }
+
+  const capabilities = resolveExactTemplateNodeCapabilities({
+    claims: input.claims,
+    nodeId: target.id,
+    nodeAcl: target.acl,
+    parentCapabilities,
+  });
+  if (!capabilities.has('read')) return scopedResult(input.documentId, []);
+  return scopedResult(input.documentId, [exactDescriptor(target, capabilities, null)]);
+}
+
+/**
+ * Projects rows under an explicitly selected ACL mode. Legacy implication and
+ * exact schema-3 behavior are never inferred from a request or snapshot schema.
+ */
+export function filterTree(input: {
+  documentId: string;
+  treeVersion: number;
+  rows: readonly TreeNodeRow[];
+  claims: TreeClaims;
+  capabilityMode: 'legacy-implied' | 'template-exact';
+}): TreeSnapshot {
+  if (input.capabilityMode === 'legacy-implied') return filterLegacyTree(input);
+  const claims = canonicalClaims(input.claims);
+  if (claims === null) {
+    return input.claims.scope === 'section'
+      ? scopedResult(input.documentId, [])
+      : {documentId: input.documentId, treeVersion: input.treeVersion, rootId: null, nodes: []};
+  }
+  return claims.scope === 'section'
+    ? filterExactScoped({...input, claims})
+    : filterExactTreeWide({...input, claims});
+}
+
+/**
+ * Adds owner-only hints after visibility filtering. Every hint is resolved
+ * against the complete current graph, while only already-visible rows receive
+ * a descriptor; scoped/non-owner callers never enter this projection.
+ */
+export function projectOwnerAuthoringHints(input: {
+  snapshot: TreeWideTreeSnapshot;
+  rows: readonly TreeNodeRow[];
+  manifest: TreeTemplateManifest;
+}): TreeWideTreeSnapshot {
+  const graph: TreePolicyNode[] = input.rows.map((row) => {
+    if (
+      row.content === null || row.content === undefined ||
+      row.sectionTypeKey === null || row.sectionTypeKey === undefined
+    ) {
+      throw new Error(`Pinned tree node ${row.id} has incomplete provenance`);
+    }
+    return {
+      id: row.id,
+      parentId: row.parentId,
+      position: row.position,
+      placementKey: row.placementKey ?? null,
+      sectionTypeKey: row.sectionTypeKey,
+      content: row.content,
+    };
+  });
+  return {
+    ...input.snapshot,
+    nodes: input.snapshot.nodes.map((node) => ({
+      ...node,
+      authoring: getTreeAuthoringHint(input.manifest, graph, node.id),
+    })),
   };
 }
 

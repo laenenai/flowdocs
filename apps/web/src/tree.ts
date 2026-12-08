@@ -1,11 +1,11 @@
 import type {
   DocumentRole,
-  DocumentTreeNode,
+  ProjectedTreeNode,
   TreeDiff,
   TreeHistoryPage,
 } from './api';
 
-export type OutlineRow = {node: DocumentTreeNode; depth: number};
+export type OutlineRow<Node = ProjectedTreeNode> = {node: Node; depth: number};
 
 /** Section content is writable only for roles granted the write capability. */
 export function canEditContent(role: DocumentRole): boolean {
@@ -29,18 +29,26 @@ export function appendHistoryPage(
 }
 
 /** Returns the visible tree in reading order, with ordered siblings and depth. */
-export function outlineRows(nodes: DocumentTreeNode[]): OutlineRow[] {
-  const byParent = new Map<string | null, DocumentTreeNode[]>();
+export function outlineRows<Node extends Pick<ProjectedTreeNode, 'id' | 'parentId' | 'position'>>(
+  nodes: Node[],
+): OutlineRow<Node>[] {
+  // Scoped recipient rows intentionally carry no graph coordinates. They are
+  // independent bound rows, never synthetic roots or imaginary siblings.
+  if (nodes.length > 0 && nodes.every((node) => node.parentId === undefined)) {
+    return nodes.map((node) => ({node, depth: 0}));
+  }
+  const byParent = new Map<string | null, Node[]>();
   for (const node of nodes) {
+    if (node.parentId === undefined) continue;
     const siblings = byParent.get(node.parentId) ?? [];
     siblings.push(node);
     byParent.set(node.parentId, siblings);
   }
   for (const siblings of byParent.values()) {
-    siblings.sort((left, right) => left.position - right.position);
+    siblings.sort((left, right) => (left.position ?? 0) - (right.position ?? 0));
   }
 
-  const rows: OutlineRow[] = [];
+  const rows: OutlineRow<Node>[] = [];
   const visit = (parentId: string | null, depth: number): void => {
     for (const node of byParent.get(parentId) ?? []) {
       rows.push({node, depth});
@@ -58,10 +66,14 @@ export function sectionAnchorId(nodeId: string): string {
 
 /** Keeps live-document tokens and identifies only newly visible documents. */
 export function planContentTokens(
-  nodes: DocumentTreeNode[],
+  nodes: ProjectedTreeNode[],
   current: Record<string, string>,
 ): {tokens: Record<string, string>; missingContentDocumentIds: string[]} {
-  const visible = new Set(nodes.map((node) => node.contentDocumentId));
+  const visible = new Set(
+    nodes
+      .map((node) => node.contentDocumentId)
+      .filter((documentId): documentId is string => documentId !== null),
+  );
   const tokens = Object.fromEntries(
     Object.entries(current).filter(([documentId]) => visible.has(documentId)),
   );
@@ -69,10 +81,17 @@ export function planContentTokens(
     ...new Set(
       nodes
         .map((node) => node.contentDocumentId)
+        .filter((documentId): documentId is string => documentId !== null)
         .filter((documentId) => current[documentId] === undefined),
     ),
   ];
   return {tokens, missingContentDocumentIds};
+}
+
+export function isTreeVersionRestoreAvailable(
+  version: {contentStatus?: 'erased'; activityStatus?: 'expired'},
+): boolean {
+  return version.contentStatus !== 'erased' && version.activityStatus !== 'expired';
 }
 
 export function versionMarks(diff: TreeDiff): {

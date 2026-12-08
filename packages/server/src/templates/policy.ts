@@ -15,7 +15,7 @@ import type {
   AccessClaims,
   DocumentRole,
 } from '../auth-types.js';
-import type {TemplateManifest} from './types.js';
+import type {DocumentTemplateManifest} from './types.js';
 
 /** The capabilities that can be granted per section. */
 export type SectionCapability = 'read' | 'comment' | 'write' | 'review';
@@ -119,7 +119,7 @@ function assignedTemplateRoles(
 export function templateRoleGrants(input: {
   claims: AccessClaims;
   templateId: string | null;
-  manifest: TemplateManifest | null;
+  manifest: DocumentTemplateManifest | null;
   sectionKey: string | null;
 }): SectionCapability[] {
   const {claims, manifest, sectionKey, templateId} = input;
@@ -175,7 +175,7 @@ export function templateRoleGrants(input: {
 export function effectiveCapabilities(input: {
   claims: AccessClaims;
   templateId: string | null;
-  manifest: TemplateManifest | null;
+  manifest: DocumentTemplateManifest | null;
   sectionKey: string | null;
   actorId: string;
   createdBy: string | null;
@@ -263,7 +263,7 @@ function holdsLockOverride(
 export function decideAction(input: {
   claims: AccessClaims;
   templateId: string | null;
-  manifest: TemplateManifest | null;
+  manifest: DocumentTemplateManifest | null;
   target: PolicyTarget;
   action: PolicyAction;
   actorId: string;

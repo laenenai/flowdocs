@@ -362,7 +362,7 @@ describe('redis heartbeat fence', () => {
 
   it('contains a rejected recycle and retries on the next cadence tick', async () => {
     vi.useFakeTimers();
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const {subscribe} = capturingSubscribe();
     const recycleTransport = vi.fn(async () => {
       throw new Error('connect exploded');
@@ -381,10 +381,7 @@ describe('redis heartbeat fence', () => {
     await vi.advanceTimersByTimeAsync(8000);
     expect(health.isHealthy()).toBe(false);
     expect(recycleTransport).toHaveBeenCalledTimes(1);
-    expect(console.error).toHaveBeenCalledWith(
-      'redis heartbeat: transport recycle failed',
-      expect.any(Error),
-    );
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('"errorCode":"RedisHealthFailed"'));
     // The failed recycle is contained: the fence keeps firing, and the
     // next cadence tick tries again.
     await vi.advanceTimersByTimeAsync(30_000);
@@ -394,7 +391,7 @@ describe('redis heartbeat fence', () => {
 
   it('contains a throwing onUnhealthy callback', async () => {
     vi.useFakeTimers();
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const {subscribe} = capturingSubscribe();
     const health = createRedisHeartbeat({
       instanceId: 'i-1',
@@ -412,10 +409,7 @@ describe('redis heartbeat fence', () => {
     // The timer survives the throwing callback: the next tick still runs.
     await vi.advanceTimersByTimeAsync(2000);
     expect(health.isHealthy()).toBe(false);
-    expect(console.error).toHaveBeenCalledWith(
-      'redis heartbeat: onUnhealthy callback failed',
-      expect.any(Error),
-    );
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('"errorCode":"RedisHealthFailed"'));
   });
 });
 
@@ -477,7 +471,7 @@ describe('fenceCollaborationConnections', () => {
   });
 
   it('keeps fencing the remaining sockets when one close throws', () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const socketA = {
       close: vi.fn(() => {
         throw new Error('socket bug');
@@ -506,6 +500,6 @@ describe('fenceCollaborationConnections', () => {
     expect(socketA.close).toHaveBeenCalledTimes(1);
     expect(socketB.close).toHaveBeenCalledWith(1013, 'redis heartbeat missed');
     expect(closed).toBe(1);
-    expect(console.error).toHaveBeenCalledTimes(2);
+    expect(console.log).toHaveBeenCalledTimes(2);
   });
 });

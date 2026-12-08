@@ -63,6 +63,10 @@
       "description": "Append-only versions and restore"
     },
     {
+      "name": "Privacy",
+      "description": "Independent erasure approval and legal holds; target locators are never returned in receipts"
+    },
+    {
       "name": "Review",
       "description": "Requirements checklist and the submit/accept/return lifecycle"
     },
@@ -154,6 +158,43 @@
             }
           }
         }
+      }
+    },
+    "/api/privacy/erasures": {
+      "post": {
+        "tags": ["Privacy"],
+        "summary": "Request erasure as the unbound tree-wide owner",
+        "operationId": "requestErasure",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["resourceKind", "resourceLocator", "idempotencyKey", "reasonCode"], "properties": {"resourceKind": {"type": "string", "enum": ["tree-content", "comment", "asset", "export", "support-bundle"]}, "resourceLocator": {"type": "string", "maxLength": 300}, "idempotencyKey": {"type": "string", "maxLength": 128}, "reasonCode": {"type": "string", "enum": ["owner-request", "privacy-request", "retention-expiry", "legal-erasure"]}}}}}},
+        "responses": {"202": {"description": "Pending independent approval; includes only erasure and request hashes"}, "400": {"$ref": "#/components/responses/BadRequest"}, "403": {"description": "Owner authority is required"}, "409": {"description": "Idempotent replay conflict"}, "422": {"description": "Invalid bounded reason or resource kind"}}
+      }
+    },
+    "/api/privacy/erasures/{erasureId}/approve": {
+      "post": {
+        "tags": ["Privacy"],
+        "summary": "Approve erasure as the independent privacy service",
+        "operationId": "approveErasure",
+        "parameters": [{"name": "erasureId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["expectedRequestHash"], "properties": {"expectedRequestHash": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}}}}},
+        "responses": {"200": {"description": "Erasure receipt and verified ledger head; never a target locator"}, "403": {"description": "Independent service approval is required"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"description": "Expected request changed or a legal hold blocks erasure"}}
+      }
+    },
+    "/api/privacy/holds": {
+      "post": {
+        "tags": ["Privacy"],
+        "summary": "Create a scoped legal hold (privacy service only)",
+        "operationId": "createPrivacyHold",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["scopeKind", "scopeId", "reasonCode", "authority", "reviewAfter"], "properties": {"scopeKind": {"type": "string", "enum": ["tree", "document", "backup", "log"]}, "scopeId": {"type": "string", "maxLength": 128}, "reasonCode": {"type": "string", "enum": ["litigation", "regulatory-investigation", "preservation-order"]}, "authority": {"type": "string", "maxLength": 128}, "reviewAfter": {"type": "string", "format": "date-time", "description": "At most ninety days in the future"}}}}}},
+        "responses": {"201": {"description": "Hold ID only"}, "403": {"description": "Privacy service required"}, "422": {"description": "Invalid bounded hold or review window"}}
+      }
+    },
+    "/api/privacy/holds/{holdId}": {
+      "delete": {
+        "tags": ["Privacy"],
+        "summary": "Release a legal hold and resume original deadlines (privacy service only)",
+        "operationId": "releasePrivacyHold",
+        "parameters": [{"name": "holdId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+        "responses": {"204": {"description": "Released"}, "403": {"description": "Privacy service required"}, "404": {"$ref": "#/components/responses/NotFound"}}
       }
     },
     "/api/dev/token": {
@@ -1114,6 +1155,22 @@
         }
       }
     },
+    "/api/documents/{id}/search": {
+      "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
+      "get": {
+        "tags": ["Documents"],
+        "summary": "Search document blocks",
+        "operationId": "searchDocumentBlocks",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"name": "q", "in": "query", "required": true, "schema": {"type": "string", "minLength": 1, "maxLength": 200}}],
+        "responses": {
+          "200": {"description": "Up to 100 case-insensitive block-text matches", "content": {"application/json": {"schema": {"type": "object", "required": ["matches"], "properties": {"matches": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/BlockSummary"}}}}}}},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "429": {"description": "Shared per-principal/document search budget exhausted"}
+        }
+      }
+    },
     "/api/documents/{id}/comments": {
       "parameters": [
         {
@@ -1126,6 +1183,7 @@
         ],
         "summary": "List comment threads",
         "operationId": "listComments",
+        "parameters": [{"name": "cursor", "in": "query", "required": false, "description": "Zero-based cursor returned by the preceding page.", "schema": {"type": "integer", "minimum": 0}}],
         "security": [
           {
             "bearerAuth": []
@@ -1201,6 +1259,18 @@
           "$ref": "#/components/parameters/ThreadId"
         }
       ],
+      "get": {
+        "tags": ["Comments"],
+        "summary": "List replies to a comment thread",
+        "operationId": "listCommentReplies",
+        "parameters": [{"name": "cursor", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 0}}],
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {"description": "A bounded page of replies", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RepliesResponse"}}}},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "403": {"$ref": "#/components/responses/Forbidden"}
+        }
+      },
       "post": {
         "tags": [
           "Comments"
@@ -2730,6 +2800,240 @@
         }
       }
     },
+    "/api/documents/{id}/tree/nodes/{nodeId}": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"name": "nodeId", "in": "path", "required": true, "schema": {"type": "string"}},
+        {"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^\\\"?tree-[0-9]+\\\"?$"}}
+      ],
+      "patch": {
+        "tags": ["Trees"],
+        "summary": "Rename a section under its current pinned policy",
+        "description": "Requires the unbound tree-wide owner with manage_tree. Only label is patchable; ACL, policy, content, configuration, and roles are never request fields. The operation repeats every policy and graph check under the tree row lock.",
+        "operationId": "renameTreeNode",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false, "required": ["label"],
+            "properties": {"label": {"type": "string", "minLength": 1, "maxLength": 256}}
+          }}}
+        },
+        "responses": {
+          "200": {"description": "New treeVersion and the unchanged content identity with its new display label"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "TreeVersionConflict or TreeRenameDenied; a required/root mutation or current pin failure where applicable"},
+          "422": {"description": "Malformed request or TreeTemplateReferenceInvalid"},
+          "428": {"description": "TreeVersionRequired: If-Match: \"tree-N\" is required"}
+        }
+      },
+      "delete": {
+        "tags": ["Trees"],
+        "summary": "Remove a section using its server-resolved removal policy",
+        "description": "Requires the unbound tree-wide owner with manage_tree. The pinned template alone selects subtree, promote, or forbid; clients cannot select a removal mode. Content documents are retained and ordinary content access remains denied after detachment.",
+        "operationId": "removeTreeNode",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": false,
+          "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {}}}}
+        },
+        "responses": {
+          "200": {"description": "New treeVersion, removal mode, removed/promoted node IDs, and retained content document IDs"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "TreeVersionConflict, TreeRootMutation, TreeRequiredPlacementViolation, TreeRemoveDenied, TreeChildBoundsViolation, or TreePromoteDenied with removeReason when applicable"},
+          "422": {"description": "Non-empty bodies, authority-bearing fields, or invalid references are rejected"},
+          "428": {"description": "TreeVersionRequired: If-Match: \"tree-N\" is required"}
+        }
+      }
+    },
+    "/api/documents/{id}/tree/nodes": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^\\\"?tree-[0-9]+\\\"?$"}}
+      ],
+      "post": {
+        "tags": ["Trees"],
+        "summary": "Add an optional section type or omitted static subtree",
+        "description": "Requires the unbound tree-wide owner with manage_tree and a current If-Match version. placementKey: null selects a repeatable type; a non-null key selects an absent optional static placement. Descriptor, ACL, policy, and ownership always come from the exact pin. A custom label is accepted only when effective renamable is true.",
+        "operationId": "addTreeNode",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false,
+            "required": ["parentId", "sectionTypeKey", "placementKey", "position"],
+            "properties": {
+              "parentId": {"type": "string"},
+              "sectionTypeKey": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$"},
+              "placementKey": {"type": ["string", "null"], "pattern": "^[a-z][a-z0-9-]{0,63}$"},
+              "position": {"type": "integer", "minimum": 0},
+              "label": {"type": "string", "minLength": 1, "maxLength": 256}
+            }
+          }}}
+        },
+        "responses": {
+          "201": {"description": "New treeVersion, normalized root node, all created descendants, and placementMap for a static subtree"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "TreeVersionConflict, TreeAddDenied, TreeChildTypeDenied, TreeChildBoundsViolation, TreePlacementConflict, TreeRenameDenied, or TreeTemplateUnavailable"},
+          "422": {"description": "TreeTemplateReferenceInvalid, TreeDepth, or TreeInvalidPosition"},
+          "428": {"description": "TreeVersionRequired: If-Match: \"tree-N\" is required"}
+        }
+      }
+    },
+    "/api/documents/{id}/tree/move": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^\\\"?tree-[0-9]+\\\"?$"}}
+      ],
+      "post": {
+        "tags": ["Trees"],
+        "summary": "Reorder or reparent a section subtree",
+        "description": "Requires the unbound tree-wide owner with manage_tree. The server distinguishes reorder from reparent using the old and new parents. Same-parent moves require only reorder admission; cross-parent moves also require reparent, target type admission, and all graph/count/depth checks. Positions are evaluated after excluding the moving node and high indexes clamp to the end.",
+        "operationId": "moveTreeNode",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false,
+            "required": ["nodeId", "parentId", "position"],
+            "properties": {
+              "nodeId": {"type": "string"},
+              "parentId": {"type": "string"},
+              "position": {"type": "integer", "minimum": 0}
+            }
+          }}}
+        },
+        "responses": {
+          "200": {"description": "TreeVersion, stable content-bearing node, and normalized from/to parent-position pairs; an allowed exact no-op returns the current version without an event"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "TreeVersionConflict, TreeRootMutation, TreeMoveDenied, TreeChildTypeDenied, TreeChildBoundsViolation, or TreeTemplateUnavailable"},
+          "422": {"description": "TreeCycle, TreeDepth, or TreeInvalidPosition"},
+          "428": {"description": "TreeVersionRequired: If-Match: \"tree-N\" is required"}
+        }
+      }
+    },
+    "/api/documents/{id}/tree/template/preview": {
+      "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
+      "post": {
+        "tags": ["Trees"],
+        "summary": "Preview an exact same-ID template upgrade",
+        "description": "Requires the unbound tree-wide owner. Resolves only a published exact version of the current template ID and returns deterministic operations, content consequences, whole-map policy/capability diffs, conflicts, and planHash. Preview and publication never change the current pin.",
+        "operationId": "previewTreeTemplateUpgrade",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false, "required": ["templateVersion"],
+            "properties": {"templateVersion": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"}}
+          }}}
+        },
+        "responses": {
+          "200": {"description": "Exact target pin and deterministic reviewed upgrade plan"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "TreeTemplateUnavailable or TreeTemplateUpgradeEmpty"}
+        }
+      }
+    },
+    "/api/documents/{id}/tree/template/apply": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^\\\"?tree-[0-9]+\\\"?$"}}
+      ],
+      "post": {
+        "tags": ["Trees"],
+        "summary": "Apply a reviewed exact same-ID template upgrade",
+        "description": "Requires the unbound tree-wide owner, current If-Match, exact version, and unchanged planHash. The server recomputes under the tree row lock; empty, conflicting, stale, drifted, and cross-ID plans never write. Surviving IDs/content bonds are stable and ACLs are re-derived in whole maps.",
+        "operationId": "applyTreeTemplateUpgrade",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false, "required": ["templateVersion", "planHash"],
+            "properties": {
+              "templateVersion": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"},
+              "planHash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+            }
+          }}}
+        },
+        "responses": {
+          "200": {"description": "New current-policy treeVersion and exact template pin"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "TreeVersionConflict, TreeTemplateUpgradePlanConflict, TreeTemplateUpgradeConflict, TreeTemplateUpgradeEmpty, or an unavailable pin"},
+          "428": {"description": "TreeVersionRequired: If-Match: \"tree-N\" is required"}
+        }
+      }
+    },
+    "/api/documents/{id}/tree/migration/grants/preview": {
+      "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
+      "post": {
+        "tags": ["Trees"],
+        "summary": "Preview an owner-only migration grant change",
+        "description": "Requires an unbound tree-wide owner grant with manage_tree. Returns the complete recomputed principal diff only to that owner; publication alone never changes the pin.",
+        "operationId": "previewTreeMigrationGrantChange",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false, "required": ["target"],
+            "properties": {"target": {"type": "object", "required": ["id", "version"], "properties": {"id": {"type": "string"}, "version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"}}}}
+          }}}
+        },
+        "responses": {
+          "200": {"description": "Exact target, effective-principal diff, and fresh SHA-256 diffHash"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "The tree is not in owner-only migration review or the target is unsafe"},
+          "503": {"description": "TreeMigrationRequired with Retry-After: 30, or TreeMigrationUnrepresentable requiring service repair"}
+        }
+      }
+    },
+    "/api/documents/{id}/tree/migration/grants/approve": {
+      "parameters": [
+        {"$ref": "#/components/parameters/DocumentId"},
+        {"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^\\\"?tree-[0-9]+\\\"?$"}}
+      ],
+      "post": {
+        "tags": ["Trees"],
+        "summary": "Approve a reviewed migration grant change",
+        "description": "Requires fresh affirmative consent, the current tree version, the unchanged target and diffHash, and an unbound tree-wide owner grant with manage_tree. Recomputes everything under the tree row lock.",
+        "operationId": "approveTreeMigrationGrantChange",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false, "required": ["target", "diffHash", "approve"],
+            "properties": {
+              "target": {"type": "object", "required": ["id", "version"], "properties": {"id": {"type": "string"}, "version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"}}},
+              "diffHash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+              "approve": {"type": "boolean", "const": true}
+            }
+          }}}
+        },
+        "responses": {
+          "200": {"description": "New treeVersion and selected exact template pin"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "TreeVersionConflict, TreeMigrationDiffConflict, or an unsafe target"},
+          "422": {"description": "Affirmative approval or a valid request is required"},
+          "428": {"description": "If-Match is required"},
+          "503": {"description": "TreeMigrationRequired with Retry-After: 30, or TreeMigrationUnrepresentable requiring service repair"}
+        }
+      }
+    },
     "/api/documents/{id}/blocks/{blockId}/lock": {
       "parameters": [
         {
@@ -3926,21 +4230,33 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "nextReplyCursor": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "description": "Cursor for the next 100 replies; present only on paginated thread-list results."
           }
         }
       },
       "ThreadsResponse": {
         "type": "object",
-        "required": [
-          "threads"
-        ],
+        "required": ["threads", "nextCursor"],
         "properties": {
           "threads": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CommentThread"
             }
-          }
+          },
+          "nextCursor": {"type": ["integer", "null"], "minimum": 0}
+        }
+      },
+      "RepliesResponse": {
+        "type": "object",
+        "required": ["replies", "nextCursor"],
+        "properties": {
+          "replies": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/CommentReply"}},
+          "nextCursor": {"type": ["integer", "null"], "minimum": 0}
         }
       },
       "ThreadResponse": {

@@ -31,6 +31,8 @@
  * the redis-blackhole / redis-failover chaos modes assert end to end
  * (documents resync, fan-out resumes, history stays deduplicated).
  */
+import {operationalError} from './observability.js';
+
 export type RedisHealth = {
   start(): void;
   stop(): Promise<void>;
@@ -83,7 +85,7 @@ export function fenceCollaborationConnections<C extends FencedConnection>(
       try {
         connection.close({code, reason});
       } catch (error) {
-        console.error('redis heartbeat: protocol close failed', error);
+        operationalError('RedisHealthFailed');
       }
       // Collected even when the protocol close threw: a connection whose
       // cleanup failed is exactly one whose socket must still die.
@@ -96,7 +98,7 @@ export function fenceCollaborationConnections<C extends FencedConnection>(
       socket.close(code, reason);
       closed += 1;
     } catch (error) {
-      console.error('redis heartbeat: socket close failed', error);
+      operationalError('RedisHealthFailed');
     }
   }
   return closed;
@@ -149,7 +151,7 @@ export function createRedisHeartbeat(input: {
       try {
         input.onRecovered?.();
       } catch (error) {
-        console.error('redis heartbeat: onRecovered callback failed', error);
+        operationalError('RedisHealthFailed');
       }
     }
   }
@@ -174,7 +176,7 @@ export function createRedisHeartbeat(input: {
       } catch (error) {
         // The fence must survive a broken callback: crashing the process
         // over its own error handling would defeat the fence's purpose.
-        console.error('redis heartbeat: onUnhealthy callback failed', error);
+        operationalError('RedisHealthFailed');
       }
       // The fence is down, so the transport is suspect. Connections can
       // sit established-but-dead through a whole outage (a blackholed
@@ -191,7 +193,7 @@ export function createRedisHeartbeat(input: {
         void input.recycleTransport().catch((error) => {
           // Contained: the old pair may still recover on its own, and the
           // next unhealthy tick retries the recycle.
-          console.error('redis heartbeat: transport recycle failed', error);
+          operationalError('RedisHealthFailed');
         });
       }
     }

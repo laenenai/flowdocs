@@ -26,7 +26,9 @@ import {
   FIND_CURRENT_HIGHLIGHT,
   FIND_MATCH_HIGHLIGHT,
   FindReplacePlugin,
+  type FindReplacePluginProps,
 } from './FindReplacePlugin';
+import {FIND_MAX_MATCHES, FIND_MAX_SCAN_BYTES} from './findMatches';
 import {SectionNode, $createSectionNode} from '../sections/SectionNode';
 import type {
   BlockPolicyMap,
@@ -91,11 +93,13 @@ function Harness({
   editorSections = {},
   blocks = {},
   readOnly = false,
+  provider,
 }: {
   seed: () => void;
   editorSections?: SectionPolicyMap;
   blocks?: BlockPolicyMap;
   readOnly?: boolean;
+  provider?: FindReplacePluginProps['provider'];
 }): JSX.Element {
   const [findOpen, setFindOpen] = useState(false);
   return (
@@ -125,11 +129,38 @@ function Harness({
         onClose={() => setFindOpen(false)}
         onOpen={() => setFindOpen(true)}
         open={findOpen}
+        provider={provider}
         readOnly={readOnly}
         sections={editorSections}
       />
     </LexicalComposer>
   );
+}
+
+function replacementProvider(failureMessage?: string) {
+  const listeners = new Set<(event: {payload: string}) => void>();
+  const provider = {
+    sendStateless: vi.fn((payload: string) => {
+      const request = JSON.parse(payload);
+      queueMicrotask(() => {
+        for (const listener of listeners) {
+          listener({payload: JSON.stringify({
+            type: 'flowdoc.replace-all.result', operationId: request.operationId,
+            ...(failureMessage === undefined
+              ? {ok: true, replaced: request.edits.length, stale: 0}
+              : {ok: false, message: failureMessage}),
+          })});
+        }
+      });
+    }),
+    on: vi.fn((_event: string, listener: (event: {payload: string}) => void) => {
+      listeners.add(listener);
+    }),
+    off: vi.fn((_event: string, listener: (event: {payload: string}) => void) => {
+      listeners.delete(listener);
+    }),
+  };
+  return provider;
 }
 
 function documentTexts(): string[] {
@@ -338,6 +369,55 @@ describe('find and replace', () => {
     expect(documentTexts()).toEqual(['Budget beta', 'Legal alpha']);
   });
 
+  it('sends replacements to the collaboration handler instead of mutating locally', async () => {
+    const provider = replacementProvider();
+    render(<Harness provider={provider} seed={flatSeed('Alpha alpha')} />);
+    await waitFor(() => expect(capturedEditor).not.toBeNull());
+    await search('alpha');
+    fireEvent.change(screen.getByLabelText('Replace with'), {
+      target: {value: 'beta'},
+    });
+    fireEvent.click(screen.getByRole('button', {name: 'Replace all'}));
+
+    await waitFor(() => expect(provider.sendStateless).toHaveBeenCalledOnce());
+    const request = JSON.parse(provider.sendStateless.mock.calls[0]![0]);
+    expect(request).toMatchObject({type: 'flowdoc.replace-all'});
+    expect(request.edits).toHaveLength(2);
+    await screen.findByText('Replaced 2');
+    expect(documentTexts()).toEqual(['Alpha alpha']);
+  });
+
+  it.each(['Replace', 'Replace all'])('maps collaboration failure details to closed actionable copy for %s', async (buttonName) => {
+    const provider = replacementProvider('Private server response with a document id');
+    render(<Harness provider={provider} seed={flatSeed('Alpha alpha')} />);
+    await waitFor(() => expect(capturedEditor).not.toBeNull());
+    await search('alpha');
+    await screen.findByText('1 of 2');
+    fireEvent.change(screen.getByLabelText('Replace with'), {
+      target: {value: 'beta'},
+    });
+    fireEvent.click(screen.getByRole('button', {name: buttonName}));
+
+    await waitFor(() => expect(document.body.textContent).toContain('Replacement failed; reload and try again.'));
+    expect(document.body.textContent).not.toContain('Private server response');
+    expect(document.body.textContent).not.toContain('document id');
+  });
+
+  it('aborts an over-limit replacement before transport or local mutation', async () => {
+    const provider = replacementProvider();
+    render(<Harness provider={provider} seed={flatSeed('Alpha')} />);
+    await waitFor(() => expect(capturedEditor).not.toBeNull());
+    await search('alpha');
+    fireEvent.change(screen.getByLabelText('Replace with'), {
+      target: {value: 'x'.repeat(65_537)},
+    });
+    fireEvent.click(screen.getByRole('button', {name: 'Replace all'}));
+
+    await screen.findByText('Replacement payload exceeds 64 KiB');
+    expect(provider.sendStateless).not.toHaveBeenCalled();
+    expect(documentTexts()).toEqual(['Alpha']);
+  });
+
   it('disables Replace on an ineligible match', async () => {
     render(
       <Harness editorSections={sections} seed={sectionSeed} />,
@@ -358,6 +438,107 @@ describe('find and replace', () => {
         .disabled,
     ).toBe(true);
     expect(documentTexts()).toEqual(['Budget alpha', 'Legal alpha']);
+  });
+});
+
+describe('find limits in the plugin', () => {
+  it('surfaces the scan limit and refuses to replace an over-sized document', async () => {
+    const provider = replacementProvider();
+    const text = 'a'.repeat(FIND_MAX_SCAN_BYTES + 1);
+    render(<Harness provider={provider} seed={flatSeed(text)} />);
+    await waitFor(() => expect(capturedEditor).not.toBeNull());
+    await search('a');
+
+    await screen.findByText(/2 MiB limit/);
+    expect(screen.getByText('0 of 0')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Replace with'), {
+      target: {value: 'b'},
+    });
+    const replaceAll = screen.getByRole('button', {
+      name: 'Replace all',
+    }) as HTMLButtonElement;
+    const replace = screen.getByRole('button', {
+      name: 'Replace',
+    }) as HTMLButtonElement;
+    expect(replaceAll.disabled).toBe(true);
+    expect(replace.disabled).toBe(true);
+    fireEvent.click(replaceAll);
+
+    expect(provider.sendStateless).not.toHaveBeenCalled();
+    expect(documentTexts()).toEqual([text]);
+  });
+
+  it('scans exactly 2 MiB and still replaces', async () => {
+    const text = `${'a'.repeat(FIND_MAX_SCAN_BYTES - 1)}z`;
+    render(<Harness seed={flatSeed(text)} />);
+    await waitFor(() => expect(capturedEditor).not.toBeNull());
+    await search('z');
+
+    await screen.findByText('1 of 1');
+    expect(screen.queryByText(/2 MiB limit/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Replace with'), {
+      target: {value: 'y'},
+    });
+    const replaceAll = screen.getByRole('button', {
+      name: 'Replace all',
+    }) as HTMLButtonElement;
+    expect(replaceAll.disabled).toBe(false);
+    fireEvent.click(replaceAll);
+
+    await waitFor(() =>
+      expect(documentTexts()).toEqual([
+        `${'a'.repeat(FIND_MAX_SCAN_BYTES - 1)}y`,
+      ]),
+    );
+  });
+
+  it('truncates at 2,000 and refuses to stage replacements', async () => {
+    const provider = replacementProvider();
+    const text = 'a'.repeat(FIND_MAX_MATCHES + 1);
+    render(<Harness provider={provider} seed={flatSeed(text)} />);
+    await waitFor(() => expect(capturedEditor).not.toBeNull());
+    await search('a');
+
+    await screen.findByText(`1 of ${FIND_MAX_MATCHES}+`);
+    await screen.findByText(/first 2,000 matches/);
+    fireEvent.change(screen.getByLabelText('Replace with'), {
+      target: {value: 'b'},
+    });
+    const replaceAll = screen.getByRole('button', {
+      name: 'Replace all',
+    }) as HTMLButtonElement;
+    const replace = screen.getByRole('button', {
+      name: 'Replace',
+    }) as HTMLButtonElement;
+    expect(replaceAll.disabled).toBe(true);
+    expect(replace.disabled).toBe(true);
+    fireEvent.click(replaceAll);
+
+    expect(provider.sendStateless).not.toHaveBeenCalled();
+    expect(documentTexts()).toEqual([text]);
+  });
+
+  it('allows Replace all at exactly 2,000 matches', async () => {
+    const text = 'a'.repeat(FIND_MAX_MATCHES);
+    render(<Harness seed={flatSeed(text)} />);
+    await waitFor(() => expect(capturedEditor).not.toBeNull());
+    await search('a');
+
+    await screen.findByText(`1 of ${FIND_MAX_MATCHES}`);
+    expect(screen.queryByText(/first 2,000 matches/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Replace with'), {
+      target: {value: 'b'},
+    });
+    const replaceAll = screen.getByRole('button', {
+      name: 'Replace all',
+    }) as HTMLButtonElement;
+    expect(replaceAll.disabled).toBe(false);
+    fireEvent.click(replaceAll);
+
+    await waitFor(() =>
+      expect(documentTexts()).toEqual(['b'.repeat(FIND_MAX_MATCHES)]),
+    );
+    await screen.findByText(`Replaced ${FIND_MAX_MATCHES}`);
   });
 });
 

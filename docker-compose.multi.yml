@@ -15,6 +15,11 @@
 #   server-2:  API 3002 | WS 1236 | WS health 1237
 #   server-3:  API 3003 | WS 1238 | WS health 1239
 #
+# The checked-in mappings bind 127.0.0.1: this is a local dev/proof stack with
+# dev auth, and the harnesses connect from the same machine. A remote or
+# multi-host run must add an explicit port override (as the tree proof scripts
+# do with their generated `!override` files) instead of loosening this stack.
+#
 # There is deliberately no ingress in this stack: the e2e harness hits the
 # instances directly, so the no-affinity routing claims (client B on
 # server-2 receives client A's edit from server-1, reconnects land anywhere)
@@ -48,6 +53,19 @@ x-server-env: &server-env
   REDIS_URL: redis://redis:6379
   # Local stack only; production requires AUTH_MODE=jwt.
   AUTH_MODE: dev
+  # The harnesses reach each instance through its published host port and
+  # through the shared Docker network. In dev auth mode the server otherwise
+  # binds the API and collaboration listeners to loopback *inside* the
+  # container (see packages/server/src/env.ts), so Docker's published-port
+  # proxy accepts the host connection and immediately resets it: the in-
+  # container probe works but no host/peer client can connect. Bind the
+  # listeners to the container interface and acknowledge the explicit
+  # containment override that dev auth requires for a non-loopback bind.
+  # This stack is an isolated local proof stack, never a production
+  # deployment (production uses AUTH_MODE=jwt and defaults to 0.0.0.0).
+  ALLOW_UNSAFE_PUBLIC_DEV_AUTH: "true"
+  API_BIND_HOST: "0.0.0.0"
+  COLLAB_BIND_HOST: "0.0.0.0"
   # Local stack convenience: races between the three instances are
   # serialized by the migration runner's Postgres advisory lock.
   AUTO_MIGRATE: "true"
@@ -96,9 +114,9 @@ services:
       <<: *server-env
       INSTANCE_ID: server-1
     ports:
-      - "3001:3000"
-      - "1234:1234"
-      - "1235:1235"
+      - "127.0.0.1:3001:3000"
+      - "127.0.0.1:1234:1234"
+      - "127.0.0.1:1235:1235"
     depends_on:
       db:
         condition: service_healthy
@@ -111,9 +129,9 @@ services:
       <<: *server-env
       INSTANCE_ID: server-2
     ports:
-      - "3002:3000"
-      - "1236:1234"
-      - "1237:1235"
+      - "127.0.0.1:3002:3000"
+      - "127.0.0.1:1236:1234"
+      - "127.0.0.1:1237:1235"
     depends_on:
       db:
         condition: service_healthy
@@ -126,9 +144,9 @@ services:
       <<: *server-env
       INSTANCE_ID: server-3
     ports:
-      - "3003:3000"
-      - "1238:1234"
-      - "1239:1235"
+      - "127.0.0.1:3003:3000"
+      - "127.0.0.1:1238:1234"
+      - "127.0.0.1:1239:1235"
     depends_on:
       db:
         condition: service_healthy

@@ -36,10 +36,17 @@ export type HostAnchorPayload = {
  * through the default client limits while still rejecting hostile payloads.
  */
 export const MAX_HOST_ANCHOR_TYPE_LENGTH = 256;
-export const MAX_HOST_ANCHOR_REF_LENGTH = 4096;
+export const MAX_HOST_ANCHOR_REF_LENGTH = 64;
 export const MAX_HOST_ANCHOR_LABEL_LENGTH = 4096;
 
 const CONTROL_OR_LINE_BREAK = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const OPAQUE_REF_RE = /^[A-Za-z0-9_-]{22,64}$/;
+
+export function isOpaqueHostRef(value: unknown): value is string {
+  if (typeof value !== 'string' || !OPAQUE_REF_RE.test(value)) return false;
+  const bytes = Buffer.from(value, 'base64url');
+  return bytes.byteLength >= 16 && bytes.toString('base64url') === value;
+}
 
 export type SerializedHostAnchorNode = Spread<
   {
@@ -88,7 +95,7 @@ export function normalizeHostAnchorPayload(input: {
   if (!isSafeIdentifier(anchorType, MAX_HOST_ANCHOR_TYPE_LENGTH)) {
     return null;
   }
-  if (!isSafeIdentifier(ref, MAX_HOST_ANCHOR_REF_LENGTH)) {
+  if (!isSafeIdentifier(ref, MAX_HOST_ANCHOR_REF_LENGTH) || !isOpaqueHostRef(ref)) {
     return null;
   }
   return {
@@ -212,10 +219,10 @@ export class HostAnchorNode extends DecoratorNode<null> {
       // A block-level fallback must be an element so it can live under root.
       if (readDisplay(serializedNode.display) === 'block') {
         const paragraph = $createParagraphNode();
-        paragraph.append($createTextNode(safeTextLabel(serializedNode.label)));
+        paragraph.append($createTextNode('Unavailable link'));
         return paragraph;
       }
-      return $createTextNode(safeTextLabel(serializedNode.label));
+      return $createTextNode('Unavailable link');
     }
     return $createHostAnchorNode(normalized);
   }
@@ -356,7 +363,7 @@ export function createHostAnchorNodeExtension(
     if (normalized === null) {
       // A hostile anchor must not become a live node or keep its ref in the
       // document. Preserve only the label as plain text.
-      return context.createText(label);
+      return context.createText('Unavailable link');
     }
     return $createHostAnchorNode(normalized);
   };
@@ -387,7 +394,7 @@ export function createHostAnchorNodeExtension(
         return $createHostAnchorNode(normalized);
       }
       const paragraph = $createParagraphNode();
-      paragraph.append(...context.createText(label));
+      paragraph.append(...context.createText('Unavailable link'));
       return paragraph;
     }
     return context.next();

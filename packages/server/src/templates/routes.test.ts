@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   requireBlockAccess: vi.fn(),
   requireDocumentAccess: vi.fn(),
   requireThreadAccess: vi.fn(),
+  requireTreeContentCapability: vi.fn(),
   resolveScopeAccess: vi.fn(),
   returnDocument: vi.fn(),
   restoreDocumentBlock: vi.fn(),
@@ -30,6 +31,10 @@ vi.mock('../auth.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../auth.js')>()),
   requireDocumentAccess: mocks.requireDocumentAccess,
   resolveScopeAccess: mocks.resolveScopeAccess,
+}));
+vi.mock('../tree/content-access.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../tree/content-access.js')>()),
+  requireTreeContentCapability: mocks.requireTreeContentCapability,
 }));
 vi.mock('./access.js', () => ({
   requireBlockAccess: mocks.requireBlockAccess,
@@ -67,6 +72,7 @@ import type {
   TemplateManifest,
   TemplateRecord,
 } from './types.js';
+import type {TreeTemplateManifest} from './tree-manifest.js';
 import {AccessDeniedError, HttpError, NoSuchKeyError} from '../types.js';
 
 const MANIFEST: TemplateManifest = {
@@ -100,6 +106,65 @@ const MANIFEST: TemplateManifest = {
     },
   ],
   checks: [],
+};
+
+const TREE_MANIFEST: TreeTemplateManifest = {
+  schema: 3,
+  kind: 'tree',
+  id: 'acme/tree',
+  version: '1.0.0',
+  defaultLocale: 'en',
+  label: {en: 'Tree'},
+  acl: {
+    owner: {
+      label: {en: 'Owner'},
+      capabilities: ['read', 'comment', 'edit', 'review', 'manage_tree'],
+    },
+  },
+  authoring: {
+    presence: 'optional',
+    removal: 'subtree',
+    addChildren: 'any',
+    minChildren: 0,
+    maxChildren: null,
+    renamable: true,
+    movable: {reorder: true, reparent: true},
+  },
+  sectionTypes: {
+    document: {label: {en: 'Document'}, content: {kind: 'document'}},
+  },
+  tree: {
+    root: {
+      key: 'root',
+      type: 'document',
+      label: {en: 'Tree'},
+      authoring: {
+        presence: 'required',
+        removal: 'forbid',
+        addChildren: 'any',
+        minChildren: 0,
+        maxChildren: null,
+        renamable: true,
+        movable: {reorder: false, reparent: false},
+      },
+      children: [
+        {
+          key: 'required',
+          type: 'document',
+          label: {en: 'Required'},
+          authoring: {presence: 'required'},
+          children: [],
+        },
+        {
+          key: 'optional',
+          type: 'document',
+          label: {en: 'Optional'},
+          authoring: {presence: 'optional', initial: 'included'},
+          children: [],
+        },
+      ],
+    },
+  },
 };
 
 function record(overrides: Partial<TemplateRecord> = {}): TemplateRecord {
@@ -325,6 +390,34 @@ describe('GET /api/templates', () => {
     });
     expect(mocks.listTemplates).toHaveBeenCalledWith({bucket: 'acme'});
     expect(mocks.resolveScopeAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('summarizes tree placements rather than inventing document blocks', async () => {
+    mocks.listTemplates.mockResolvedValueOnce([
+      record({
+        templateId: 'acme/tree',
+        label: TREE_MANIFEST.label,
+        manifest: TREE_MANIFEST,
+        schemaVersion: 3,
+      }),
+    ]);
+
+    const response = await get('/api/templates');
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      templates: [
+        {
+          id: 'acme/tree',
+          version: '1.0.0',
+          scope: 'bucket',
+          label: TREE_MANIFEST.label,
+          kind: 'tree',
+          requiredCount: 2,
+          optionalCount: 1,
+        },
+      ],
+    });
   });
 
   it('honours a bucket query for scope and admin callers', async () => {
@@ -743,7 +836,7 @@ describe('POST /api/documents/:id/blocks/:blockId/lock', () => {
     },
   };
 
-  it('unlocks a readonly block with document read access', async () => {
+  it('unlocks a readonly block with document read and tree edit access', async () => {
     mocks.setBlockLock.mockResolvedValueOnce(LOCK);
 
     const response = await post(`${DOC}/blocks/block-purpose/lock`, {
@@ -757,6 +850,9 @@ describe('POST /api/documents/:id/blocks/:blockId/lock', () => {
       expect.anything(),
       '11111111-1111-4111-8111-111111111111',
       'read',
+    );
+    expect(mocks.requireTreeContentCapability).toHaveBeenCalledWith(
+      expect.anything(), claims(), '11111111-1111-4111-8111-111111111111', 'write',
     );
     expect(mocks.setBlockLock).toHaveBeenCalledWith({
       documentId: '11111111-1111-4111-8111-111111111111',
@@ -879,6 +975,9 @@ describe('POST review routes', () => {
       '11111111-1111-4111-8111-111111111111',
       'read',
     );
+    expect(mocks.requireTreeContentCapability).toHaveBeenCalledWith(
+      expect.anything(), claims(), '11111111-1111-4111-8111-111111111111', 'review',
+    );
     expect(mocks.recordBlockDecision).toHaveBeenCalledWith({
       documentId: '11111111-1111-4111-8111-111111111111',
       blockId: 'block-purpose',
@@ -890,7 +989,7 @@ describe('POST review routes', () => {
     });
   });
 
-  it('requires document read for approval even when the body forges a role', async () => {
+  it('requires document review via tree and nested policy even when the body forges a role', async () => {
     mocks.recordBlockDecision.mockResolvedValueOnce(SIGNOFF);
 
     const response = await post(`${DOC}/blocks/block-purpose/approval`, {
@@ -904,6 +1003,9 @@ describe('POST review routes', () => {
       expect.anything(),
       '11111111-1111-4111-8111-111111111111',
       'read',
+    );
+    expect(mocks.requireTreeContentCapability).toHaveBeenCalledWith(
+      expect.anything(), claims(), '11111111-1111-4111-8111-111111111111', 'review',
     );
   });
 

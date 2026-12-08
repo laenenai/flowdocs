@@ -18,7 +18,9 @@ const mocks = vi.hoisted(() => {
         ? {createdAt: '2026-12-05T00:00:00.000Z', name}
         : null,
     ),
+    getExactTemplate: vi.fn(),
     getTemplate: vi.fn(),
+    instantiateTree: vi.fn(),
     latestPublishedVersion: vi.fn(),
     lookupDocument: vi.fn(async () => null),
     recordCreated: vi.fn(async () => undefined),
@@ -66,6 +68,8 @@ vi.mock('../comments-db.js', () => ({
   createCommentThread: vi.fn(),
   deleteCommentThread: vi.fn(),
   listCommentThreads: vi.fn(async () => []),
+  listCommentThreadPage: vi.fn(async () => ({items: [],nextCursor: null})),
+  listCommentReplyPage: vi.fn(async () => ({items: [],nextCursor: null})),
   setCommentResolved: vi.fn(),
 }));
 
@@ -92,8 +96,13 @@ vi.mock('../seed.js', () => ({
 }));
 
 vi.mock('../templates/db.js', () => ({
+  getExactTemplate: mocks.getExactTemplate,
   getTemplate: mocks.getTemplate,
   latestPublishedVersion: mocks.latestPublishedVersion,
+}));
+
+vi.mock('../tree/instantiate.js', () => ({
+  instantiateTree: mocks.instantiateTree,
 }));
 
 vi.mock('../translation-db.js', () => ({
@@ -104,7 +113,10 @@ vi.mock('../translation-db.js', () => ({
 
 vi.mock('../translation.js', () => ({translateDocument: vi.fn()}));
 
+import {DEFAULT_TREE_MANIFEST} from './default-tree.js';
+import {parseTreeTemplateManifest} from './tree-manifest.js';
 import type {TemplateManifest, TemplateRecord} from './types.js';
+import {templateManifestHash} from './validate.js';
 
 const ISSUER = 'https://app.example.test';
 const AUDIENCE = 'lexical-collab';
@@ -204,6 +216,38 @@ const SCHEMA2_MANIFEST: TemplateManifest = {
   checks: [],
 } as unknown as TemplateManifest;
 
+const TREE_MANIFEST = parseTreeTemplateManifest({
+  schema: 3,
+  kind: 'tree',
+  id: 'acme/tree',
+  version: '3.0.0',
+  defaultLocale: 'en',
+  label: 'Tree',
+  acl: {
+    owner: {
+      label: 'Owner',
+      capabilities: ['read', 'comment', 'edit', 'review', 'manage_tree'],
+    },
+  },
+  authoring: {
+    presence: 'optional', removal: 'subtree', addChildren: 'none',
+    minChildren: 0, maxChildren: null, renamable: true,
+    movable: {reorder: true, reparent: true},
+  },
+  sectionTypes: {document: {label: 'Document', content: {kind: 'document'}}},
+  tree: {
+    root: {
+      key: 'root', type: 'document', label: 'Root',
+      authoring: {
+        presence: 'required', removal: 'forbid', addChildren: 'none',
+        minChildren: 0, maxChildren: null, renamable: true,
+        movable: {reorder: false, reparent: false},
+      },
+      children: [],
+    },
+  },
+});
+
 function templateRecord(
   overrides: Partial<TemplateRecord> = {},
 ): TemplateRecord {
@@ -221,6 +265,23 @@ function templateRecord(
     createdAt: '2026-12-06T09:00:00.000Z',
     publishedAt: '2026-12-06T09:00:00.000Z',
     ...overrides,
+  };
+}
+
+function treeRecord(manifest = TREE_MANIFEST): TemplateRecord {
+  return {
+    templateId: manifest.id,
+    version: manifest.version,
+    scope: 'deployment',
+    bucket: null,
+    status: 'published',
+    label: manifest.label,
+    manifest,
+    manifestHash: templateManifestHash(manifest),
+    schemaVersion: 3,
+    createdBy: 'ops',
+    createdAt: '2026-12-06T09:00:00.000Z',
+    publishedAt: '2026-12-06T09:00:00.000Z',
   };
 }
 
@@ -291,6 +352,38 @@ beforeEach(() => {
   mocks.lookupDocument.mockResolvedValue(null);
   mocks.getTemplate.mockResolvedValue(templateRecord());
   mocks.latestPublishedVersion.mockResolvedValue(MANIFEST.version);
+  mocks.getExactTemplate.mockResolvedValue(treeRecord(DEFAULT_TREE_MANIFEST));
+  mocks.instantiateTree.mockImplementation(async ({
+    bucket,
+    id,
+    key,
+    template,
+    title,
+  }: {
+    bucket: string;
+    id: string;
+    key: string;
+    template: TemplateRecord;
+    title: string;
+  }) => ({
+    document: {
+      address: `${bucket}/${key}`,
+      bucket,
+      createdAt: '2026-12-06T10:00:00.000Z',
+      id,
+      key,
+      title,
+      updatedAt: '2026-12-06T10:00:00.000Z',
+    },
+    treeVersion: 1 as const,
+    rootId: 'root-node',
+    template: {
+      id: template.templateId,
+      version: template.version,
+      manifestHash: template.manifestHash,
+    },
+    placementMap: {root: 'root-node'},
+  }));
   mocks.createDocumentFromTemplate.mockImplementation(
     async ({
       bucket,
@@ -352,21 +445,19 @@ function jsonHeaders(value: string): Record<string, string> {
 }
 
 describe('POST documents from a template', () => {
-  it('resolves the latest published version and builds the seeded state', async () => {
+  it('uses an exact explicitly pinned document version and builds the seeded state', async () => {
     const response = await request('/api/buckets/acme/documents', {
       body: JSON.stringify({
         title: 'Controlled policy',
         templateId: 'controlled-policy',
+        templateVersion: MANIFEST.version,
       }),
       headers: jsonHeaders(await token()),
       method: 'POST',
     });
 
     expect(response.status).toBe(201);
-    expect(mocks.latestPublishedVersion).toHaveBeenCalledWith(
-      'controlled-policy',
-      {bucket: 'acme'},
-    );
+    expect(mocks.latestPublishedVersion).not.toHaveBeenCalled();
     expect(mocks.getTemplate).toHaveBeenCalledWith(
       'controlled-policy',
       MANIFEST.version,
@@ -447,6 +538,7 @@ describe('POST documents from a template', () => {
     const response = await request('/api/buckets/acme/documents', {
       body: JSON.stringify({
         templateId: 'controlled-policy',
+        templateVersion: MANIFEST.version,
         title: 'Cross bucket',
       }),
       headers: jsonHeaders(await token()),
@@ -459,27 +551,24 @@ describe('POST documents from a template', () => {
     expect(mocks.createDocumentRecord).not.toHaveBeenCalled();
   });
 
-  it('returns 404 when no published version is visible', async () => {
-    mocks.latestPublishedVersion.mockResolvedValueOnce(null);
-
+  it('requires an exact version whenever a template is named', async () => {
     const response = await request('/api/buckets/acme/documents', {
-      body: JSON.stringify({
-        templateId: 'controlled-policy',
-        title: 'Missing',
-      }),
+      body: JSON.stringify({templateId: 'controlled-policy', title: 'Missing'}),
       headers: jsonHeaders(await token()),
       method: 'POST',
     });
 
-    expect(response.status).toBe(404);
-    expect((await response.json()).code).toBe('TemplateNotFound');
+    expect(response.status).toBe(422);
+    expect((await response.json()).code).toBe('TreeTemplateVersionRequired');
     expect(mocks.getTemplate).not.toHaveBeenCalled();
+    expect(mocks.latestPublishedVersion).not.toHaveBeenCalled();
   });
 
   it('requires an author for a service-token template create', async () => {
     const missing = await request('/api/buckets/acme/documents', {
       body: JSON.stringify({
         templateId: 'controlled-policy',
+        templateVersion: MANIFEST.version,
         title: 'On behalf of',
       }),
       headers: jsonHeaders(SERVICE_TOKEN),
@@ -494,6 +583,7 @@ describe('POST documents from a template', () => {
       body: JSON.stringify({
         author: {id: 'user_456'},
         templateId: 'controlled-policy',
+        templateVersion: MANIFEST.version,
         title: 'On behalf of',
       }),
       headers: jsonHeaders(SERVICE_TOKEN),
@@ -507,6 +597,7 @@ describe('POST documents from a template', () => {
       body: JSON.stringify({
         author: {id: 'user_456', name: 'Grace Hopper'},
         templateId: 'controlled-policy',
+        templateVersion: MANIFEST.version,
         title: 'On behalf of',
       }),
       headers: jsonHeaders(SERVICE_TOKEN),
@@ -533,6 +624,7 @@ describe('POST documents from a template', () => {
       body: JSON.stringify({
         author: {id: 'mallory', name: 'Mallory'},
         templateId: 'controlled-policy',
+        templateVersion: MANIFEST.version,
         title: 'Ignored author',
       }),
       headers: jsonHeaders(await token()),
@@ -553,6 +645,7 @@ describe('POST documents from a template', () => {
       body: JSON.stringify({
         locale: 'ar',
         templateId: 'controlled-policy',
+        templateVersion: MANIFEST.version,
         title: 'Arabic',
       }),
       headers: jsonHeaders(await token()),
@@ -590,6 +683,7 @@ describe('POST documents from a template', () => {
     const response = await request('/api/buckets/acme/documents', {
       body: JSON.stringify({
         templateId: 'controlled-policy',
+        templateVersion: SCHEMA2_MANIFEST.version,
         title: 'Sectioned policy',
       }),
       headers: jsonHeaders(await token()),
@@ -621,6 +715,95 @@ describe('POST documents from a template', () => {
       ['assumptions', 'finance', false],
       ['jurisdiction', 'legal', false],
     ]);
+  });
+
+  it('selects the configured exact default only for kind tree', async () => {
+    const response = await request('/api/buckets/acme/documents', {
+      body: JSON.stringify({
+        kind: 'tree', title: 'Project',
+      }),
+      headers: jsonHeaders(await token('owner')),
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(201);
+    expect(mocks.getExactTemplate).toHaveBeenCalledWith(
+      DEFAULT_TREE_MANIFEST.id,
+      DEFAULT_TREE_MANIFEST.version,
+      {statuses: ['published'], db: undefined},
+    );
+    expect(mocks.instantiateTree).toHaveBeenCalledWith(expect.objectContaining({
+      template: treeRecord(DEFAULT_TREE_MANIFEST),
+      includePlacements: undefined,
+      owner: expect.objectContaining({id: 'user_123'}),
+      actor: expect.objectContaining({id: 'user_123'}),
+      bus: expect.anything(),
+    }));
+    expect(mocks.recordCreated).not.toHaveBeenCalled();
+    expect(mocks.createDocumentRecord).not.toHaveBeenCalled();
+    expect((await response.json()).placementMap).toEqual({root: 'root-node'});
+  });
+
+  it('lets an exact schema-3 pin imply tree kind and forwards selections and locale', async () => {
+    mocks.getTemplate.mockResolvedValueOnce(treeRecord());
+
+    const response = await request('/api/buckets/acme/documents', {
+      body: JSON.stringify({
+        templateId: TREE_MANIFEST.id,
+        templateVersion: TREE_MANIFEST.version,
+        title: 'Custom tree',
+        locale: 'ar',
+        includePlacements: ['notes'],
+        excludePlacements: ['appendix'],
+      }),
+      headers: jsonHeaders(await token('owner')),
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(201);
+    expect(mocks.latestPublishedVersion).not.toHaveBeenCalled();
+    expect(mocks.getTemplate).toHaveBeenCalledWith(
+      TREE_MANIFEST.id, TREE_MANIFEST.version, {bucket: 'acme'},
+    );
+    expect(mocks.instantiateTree).toHaveBeenCalledWith(expect.objectContaining({
+      template: treeRecord(), locale: 'ar',
+      includePlacements: ['notes'], excludePlacements: ['appendix'],
+    }));
+  });
+
+  it.each([
+    [{templateVersion: '1.0.0', title: 'Version only'}],
+    [{templateId: 'controlled-policy', templateVersion: 'latest', title: 'Latest'}],
+    [{templateId: 'controlled-policy', templateVersion: '^1.0.0', title: 'Range'}],
+    [{kind: 'document', title: 'Wrong kind'}],
+    [{kind: 'tree', templateId: 'controlled-policy', templateVersion: MANIFEST.version, title: 'Document mismatch'}],
+    [{templateId: 'controlled-policy', templateVersion: MANIFEST.version, includePlacements: ['notes'], title: 'Tree-only field'}],
+    [{templateId: 'controlled-policy', templateVersion: MANIFEST.version, excludePlacements: ['notes'], title: 'Tree-only exclude'}],
+  ])('rejects invalid create references %#', async (body) => {
+    const response = await request('/api/buckets/acme/documents', {
+      body: JSON.stringify(body),
+      headers: jsonHeaders(await token('owner')),
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(422);
+    expect((await response.json()).code).toBe('TreeTemplateReferenceInvalid');
+    expect(mocks.instantiateTree).not.toHaveBeenCalled();
+    expect(mocks.createDocumentRecord).not.toHaveBeenCalled();
+  });
+
+  it('rejects kind document for an explicit schema-3 pin', async () => {
+    mocks.getTemplate.mockResolvedValueOnce(treeRecord());
+    const response = await request('/api/buckets/acme/documents', {
+      body: JSON.stringify({
+        kind: 'document', templateId: TREE_MANIFEST.id,
+        templateVersion: TREE_MANIFEST.version, title: 'Wrong tree kind',
+      }),
+      headers: jsonHeaders(await token('owner')),
+      method: 'POST',
+    });
+    expect(response.status).toBe(422);
+    expect((await response.json()).code).toBe('TreeTemplateReferenceInvalid');
   });
 
   it('keeps the empty-document path when no template is requested', async () => {

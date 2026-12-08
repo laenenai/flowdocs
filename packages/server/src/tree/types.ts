@@ -7,6 +7,11 @@
  */
 
 import type {DocumentRole} from '../auth-types.js';
+import type {TreeContentBond} from '../templates/tree-compile.js';
+import type {TreeTemplatePin} from '../templates/default-tree.js';
+import type {TreeAuthoringHint} from '../templates/tree-policy.js';
+
+export type {TreeDiff, TreeSnapshotSource, TreeSnapshotState} from './snapshot.js';
 
 export const TREE_CAPABILITIES = [
   'read',
@@ -21,14 +26,20 @@ export type TreeCapability = (typeof TREE_CAPABILITIES)[number];
 /** Capability grants keyed by role key (base role or named template role). */
 export type NodeAcl = Record<string, TreeCapability[]>;
 
+export type TreeGrantBinding = {
+  nodeId?: string;
+  documentId?: string;
+};
+
+/**
+ * Projection claims. Pre-cutover calls provide only `role`/`nodeRoles`; exact
+ * schema-3 calls also carry the canonical scope and resolved current binding.
+ */
 export type TreeClaims = {
   role: DocumentRole;
-  /**
-   * Optional per-node named roles. The spike uses base roles; the shape is
-   * present so the node-role contract can be added without changing the
-   * projection.
-   */
   nodeRoles?: Record<string, string[]>;
+  scope?: 'tree-wide' | 'section';
+  binding?: TreeGrantBinding;
 };
 
 export type TreeNodeRow = {
@@ -38,25 +49,57 @@ export type TreeNodeRow = {
   position: number;
   kind: 'section';
   label: string;
-  contentDocumentId: string;
+  contentDocumentId: string | null;
+  /** NULL/undefined only for a pre-cutover legacy row. */
+  content?: TreeContentBond | null;
+  placementKey?: string | null;
+  sectionTypeKey?: string | null;
   acl: NodeAcl;
 };
 
-export type VisibleTreeNode = {
+export type TreeCapabilityDto = Record<TreeCapability, boolean>;
+
+export type VisibleTreeNodeDescriptor = {
   id: string;
-  parentId: string | null;
-  position: number;
   kind: 'section';
   label: string;
-  contentDocumentId: string;
+  contentDocumentId: string | null;
+  content?: TreeContentBond;
+  placementKey?: string | null;
+  sectionTypeKey?: string | null;
+  capabilities?: TreeCapabilityDto;
+  /** Present only on visible rows projected for the unbound tree-wide owner. */
+  authoring?: TreeAuthoringHint;
 };
 
-export type TreeSnapshot = {
+/** Legacy/tree-wide rows always retain their parent and visible position. */
+export type VisibleTreeNode = VisibleTreeNodeDescriptor & {
+  parentId: string | null;
+  position: number;
+};
+
+/** Scoped rows intentionally carry no parent or sibling-position structure. */
+export type ScopedVisibleTreeNode = VisibleTreeNodeDescriptor;
+
+export type TreeWideTreeSnapshot = {
+  /** Omitted in serialized legacy responses; present only as a type discriminant. */
+  scope?: 'tree-wide';
   documentId: string;
   treeVersion: number;
   rootId: string | null;
   nodes: VisibleTreeNode[];
 };
+
+export type ScopedTreeSnapshot = {
+  scope: 'section';
+  documentId: string;
+  /** A scoped projection can never carry a global tree version. */
+  treeVersion?: never;
+  rootId: null;
+  nodes: ScopedVisibleTreeNode[];
+};
+
+export type TreeSnapshot = TreeWideTreeSnapshot | ScopedTreeSnapshot;
 
 export type TreeEventType =
   | 'tree.node.created'
@@ -66,6 +109,10 @@ export type TreeEventType =
   | 'tree.node.visibility'
   | 'tree.node.acl'
   | 'tree.restored'
+  | 'tree.instantiated'
+  | 'tree.template.applied'
+  | 'tree.migration.applied'
+  | 'tree.migration.grants.approved'
   | 'tree.changed';
 
 export type TreeEvent = {
@@ -75,9 +122,19 @@ export type TreeEvent = {
   parentId?: string | null;
   position?: number;
   label?: string;
+  previousLabel?: string;
+  from?: {parentId: string | null; position: number};
+  to?: {parentId: string | null; position: number};
+  removal?: 'subtree' | 'promote';
+  removedNodeIds?: string[];
+  promotedNodeIds?: string[];
+  retainedContentDocumentIds?: string[];
   visible?: boolean;
   /** Snapshot sequence number a restore reconstructed the tree from. */
   restoredFrom?: number;
+  target?: TreeTemplatePin;
+  diffHash?: string;
+  planHash?: string;
   at: string;
 };
 

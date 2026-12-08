@@ -23,7 +23,8 @@ import {
   addCommentReply,
   createCommentThread,
   deleteCommentThread,
-  listCommentThreads,
+  listCommentReplyPage,
+  listCommentThreadPage,
   setCommentResolved,
 } from './comments-db.js';
 import {
@@ -40,7 +41,14 @@ import {signDevToken} from './auth-dev.js';
 import {
   parseTemplateRoleGrants,
   type TemplateRoleGrants,
+  type TreeGrant,
 } from './auth-types.js';
+import {
+  assertNoLegacyTreeGrantAliases,
+  parseNodeRoleGrants,
+  parseTreeGrants,
+  toTreeClaims as selectTreeClaims,
+} from './tree/claims.js';
 import {
   assertBucketExists,
   createBucket,
@@ -71,11 +79,22 @@ import {mountApiDocs} from './docs.js';
 import {env} from './env.js';
 import {mountFlowdocRoutes} from './flowdoc-routes.js';
 import {assertDocumentDeleteAllowed} from './tree/delete-policy.js';
+import {
+  assertGenericDocumentMoveAllowed,
+  assertTreeDestinationNamespaceAllowed,
+} from './tree/document-move-policy.js';
 import {MemoryTreeEventBus, type TreeEventBus} from './tree/event-bus.js';
+import {brandTreeRouteHandler} from './tree/route-coverage.js';
+import {instantiateTree} from './tree/instantiate.js';
 import {mountTreeEventStream} from './tree/event-stream.js';
 import type {TreeEventHub} from './tree/event-hub.js';
 import {mountTreeRoutes} from './tree/routes.js';
-import {isTreeContainer, isTreeContentDocument} from './tree/tree-db.js';
+import {mountPrivacyRoutes} from './tree/privacy-routes.js';
+import {sharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limit.js';
+import {boundedDocumentSearch, boundedSearchQuery} from './search.js';
+import {operationalLog} from './observability.js';
+import {assertSafeMetricLabels} from './metrics.js';
+import {isTreeContainer, isTreeContentDocument, loadFilteredTree} from './tree/tree-db.js';
 import {getVersion, listVersions} from './history-db.js';
 import type {HistoryRecorder} from './history.js';
 import type {InstanceState} from './instance.js';
@@ -84,6 +103,7 @@ import {metrics, metricsHandler} from './metrics.js';
 import {
   createRateLimitMiddleware,
   createTokenBucket,
+  requestClientKey,
 } from './rate-limit.js';
 import {
   deleteBlock,
@@ -103,10 +123,11 @@ import {
   requireThreadAccess,
   threadAllows,
 } from './templates/access.js';
-import {getTemplate, latestPublishedVersion} from './templates/db.js';
+import {getTemplate} from './templates/db.js';
+import {verifyDefaultTreeTemplate} from './templates/default-tree.js';
 import {buildTemplateState} from './templates/instantiate.js';
 import {mountTemplateRoutes} from './templates/routes.js';
-import type {TemplateRecord} from './templates/types.js';
+import {assertDocumentTemplateManifest, type TemplateRecord} from './templates/types.js';
 import {parseTemplateManifest} from './templates/validate.js';
 import {deleteTranslation, getTranslation, listTranslations} from './translation-db.js';
 import {translateDocument} from './translation.js';
@@ -126,9 +147,9 @@ const LANGUAGE_RE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
 function asyncRoute(
   handler: (req: Request, res: Response, next: NextFunction) => Promise<unknown>,
 ): RequestHandler {
-  return (req, res, next) => {
+  return brandTreeRouteHandler((req, res, next) => {
     handler(req, res, next).catch(next);
-  };
+  });
 }
 
 const REQUEST_ID_HEADER = 'x-request-id';
@@ -182,11 +203,13 @@ export function httpRequestMetrics(
 ): void {
   const done = metrics.httpRequestSeconds.startTimer();
   res.on('finish', () => {
-    done({
+    const labels = {
       method: req.method,
       route: routePattern(req),
       status: String(res.statusCode),
-    });
+    };
+    assertSafeMetricLabels(labels);
+    done(labels);
   });
   next();
 }
@@ -245,6 +268,27 @@ function pathParam(req: Request, name: string): string {
     throw new HttpError(400, `Invalid ${name}`);
   }
   return value;
+}
+
+function readCursor(value: unknown): number {
+  if (value === undefined) return 0;
+  if (typeof value !== 'string' || !/^(0|[1-9][0-9]{0,8})$/.test(value)) {
+    throw new HttpError(400,'Invalid pagination cursor','CommentCursorInvalid');
+  }
+  return Number(value);
+}
+
+async function abortableRequest<T>(req: Request,res: Response,work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  req.once('aborted',abort);
+  res.once('close',abort);
+  try {
+    return await work(controller.signal);
+  } finally {
+    req.removeListener('aborted',abort);
+    res.removeListener('close',abort);
+  }
 }
 
 function requireVersionId(value: string): number {
@@ -480,6 +524,32 @@ function readOptionalTemplateRoles(
   }
 }
 
+function assertCanonicalDevGrantClaims(body: unknown): void {
+  try {
+    assertNoLegacyTreeGrantAliases(body);
+  } catch {
+    throw new HttpError(400, 'Legacy scoped-tree grant aliases are not supported');
+  }
+}
+
+function readOptionalTreeGrants(value: unknown): TreeGrant[] | undefined {
+  try {
+    return parseTreeGrants(value);
+  } catch {
+    throw new HttpError(400, 'Invalid canonical treeGrants');
+  }
+}
+
+function readOptionalNodeRoles(
+  value: unknown,
+): Record<string, string[]> | undefined {
+  try {
+    return parseNodeRoleGrants(value);
+  } catch {
+    throw new HttpError(400, 'Invalid nodeRoles');
+  }
+}
+
 function readOptionalTemplateId(value: unknown): string | undefined {
   if (value === undefined || value === null || value === '') {
     return undefined;
@@ -506,6 +576,18 @@ function readOptionalTemplateVersion(value: unknown): string | undefined {
     throw new HttpError(400, 'templateVersion must be 1-64 characters');
   }
   return version;
+}
+
+function invalidTemplateReference(message: string): never {
+  throw new HttpError(422, message, 'TreeTemplateReferenceInvalid');
+}
+
+function readPlacementSelection(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string' || entry === '')) {
+    invalidTemplateReference('Placement selections must be arrays of non-empty placement keys');
+  }
+  return value as string[];
 }
 
 function readOptionalLocale(value: unknown): string | undefined {
@@ -557,6 +639,7 @@ function readServiceAuthor(value: unknown): {id: string; name: string} {
   return {id, name};
 }
 export type ApiOptions = {
+  rateLimiter?: SharedRateLimiter;
   readiness?: Readiness;
   instance?: InstanceState;
   treeBus?: TreeEventBus;
@@ -564,12 +647,36 @@ export type ApiOptions = {
   treeHub?: TreeEventHub;
 };
 
+function sharedRouteLimit(
+  bucket: 'comment' | 'search',limit: number,limiter: SharedRateLimiter,
+): RequestHandler {
+  return (req,res,next) => {
+    void (async () => {
+      let principal = `anonymous:${requestClientKey(req)}`;
+      try {
+        principal = (await resolveScopeAccess(req)).actor.id;
+      } catch {
+        // Rate limiting is not an alternate ACL gate. The route's established
+        // guard returns the same denial it returned before this middleware.
+      }
+      const allowed = await limiter.take({bucket,principal,documentId: pathParam(req,'id'),limit});
+      if (!allowed) {
+        res.setHeader('Retry-After','1');
+        res.status(429).json({code: 'TooManyRequests',error: 'Too many requests'});
+        return;
+      }
+      next();
+    })().catch(next);
+  };
+}
+
 export function createApi(
   hocuspocus: Hocuspocus,
   history: HistoryRecorder,
   options: ApiOptions = {},
 ): express.Express {
   const app = express();
+  const treeBus = options.treeBus ?? new MemoryTreeEventBus();
   app.use(
     cors({
       origin: env.CORS_ORIGIN,
@@ -582,6 +689,9 @@ export function createApi(
   // Duration tracking runs before the body parser too, so parse time is
   // included and parse errors are recorded (as `unmatched` routes).
   app.use(httpRequestMetrics);
+  // Dev minting has a tighter envelope than ordinary JSON. Registering it
+  // first makes body-parser skip this route in the generic 1 MiB parser below.
+  if (getAuthMode() === 'dev') app.use('/api/dev/token', express.json({limit: '16kb'}));
   app.use(express.json({limit: '1mb'}));
 
   // Operational metrics. Intentionally unauthenticated: the endpoint is
@@ -610,6 +720,9 @@ export function createApi(
   const expensiveEndpointLimiter = createRateLimitMiddleware({
     bucket: createTokenBucket({capacity: 10, refillPerSecond: 1}),
   });
+  const limiter = options.rateLimiter ?? sharedRateLimiter();
+  const commentRateLimit = sharedRouteLimit('comment',30,limiter);
+  const searchRateLimit = sharedRouteLimit('search',60,limiter);
 
   mountApiDocs(app);
 
@@ -627,6 +740,42 @@ export function createApi(
     }
   }
 
+  async function visibleCollectionDocuments(
+    scope: RequestScope,
+    documents: DocumentSummary[],
+  ): Promise<DocumentSummary[]> {
+    const visible: DocumentSummary[] = [];
+    for (const document of documents) {
+      let container: boolean;
+      try {
+        container = await isTreeContainer(document.id);
+      } catch (error) {
+        // Before tree tables exist no current tree projection can exist. This
+        // is not a grant/loader fallback for an existing confidential tree.
+        if ((error as {code?: string}).code !== '42P01') throw error;
+        container = false;
+      }
+      if (!container) {
+        visible.push(document);
+        continue;
+      }
+      if (scope.claims === undefined) continue;
+      const selected = selectTreeClaims(scope.claims, {
+        treeId: document.id,
+        bucket: document.bucket,
+        key: document.key,
+      });
+      if (selected === null) continue;
+      const snapshot = await loadFilteredTree({
+        documentId: document.id,
+        claims: selected,
+        accessClaims: scope.claims,
+      });
+      if (snapshot !== null && snapshot.rootId !== null) visible.push(document);
+    }
+    return visible;
+  }
+
   function scopedKey(prefix: string, title: string): string {
     const base = `${prefix}${slugify(title)}`;
     return validateKey(base);
@@ -638,16 +787,10 @@ export function createApi(
 
   async function resolveTemplateForCreate(
     templateId: string,
-    templateVersion: string | undefined,
+    templateVersion: string,
     bucket: string,
   ): Promise<TemplateRecord> {
-    const version =
-      templateVersion ??
-      (await latestPublishedVersion(templateId, {bucket}));
-    if (version === null) {
-      throw new HttpError(404, 'Template not found', 'TemplateNotFound');
-    }
-    const template = await getTemplate(templateId, version, {bucket});
+    const template = await getTemplate(templateId, templateVersion, {bucket});
     if (template === null) {
       throw new HttpError(404, 'Template not found', 'TemplateNotFound');
     }
@@ -666,17 +809,49 @@ export function createApi(
     const templateVersion = readOptionalTemplateVersion(
       req.body?.templateVersion,
     );
+    const kind = req.body?.kind as unknown;
+    if (kind !== undefined && kind !== 'tree') {
+      invalidTemplateReference('kind must be tree when supplied');
+    }
+    if (templateId !== undefined && templateVersion === undefined) {
+      throw new HttpError(
+        422,
+        'templateVersion is required whenever templateId is supplied',
+        'TreeTemplateVersionRequired',
+      );
+    }
+    if (templateId === undefined && templateVersion !== undefined) {
+      invalidTemplateReference('templateVersion requires templateId');
+    }
+    if (
+      templateVersion !== undefined &&
+      !/^\d+\.\d+\.\d+$/.test(templateVersion)
+    ) {
+      invalidTemplateReference('templateVersion must be exact SemVer');
+    }
+    const includePlacements = readPlacementSelection(req.body?.includePlacements);
+    const excludePlacements = readPlacementSelection(req.body?.excludePlacements);
+    let template = templateId === undefined
+      ? null
+      : await resolveTemplateForCreate(templateId, templateVersion!, bucket);
+    const explicitTree = template?.manifest.schema === 3;
+    const treeRequested = kind === 'tree' || explicitTree;
+    if (kind === 'tree' && template !== null && !explicitTree) {
+      invalidTemplateReference('A document template cannot create a tree');
+    }
+    if (!treeRequested && (includePlacements !== undefined || excludePlacements !== undefined)) {
+      invalidTemplateReference('Placement selections are valid only for tree creation');
+    }
+    if (treeRequested && template === null) {
+      template = await verifyDefaultTreeTemplate({ref: env.defaultTreeTemplate});
+    }
+    const author = scope.service && (templateId !== undefined || treeRequested)
+      ? readServiceAuthor(req.body?.author)
+      : {id: scope.actor.id, name: scope.actor.name};
     const locale = readOptionalLocale(req.body?.locale);
-    const author =
-      scope.service && templateId !== undefined
-        ? readServiceAuthor(req.body?.author)
-        : {id: scope.actor.id, name: scope.actor.name};
-    const template =
-      templateId === undefined
-        ? null
-        : await resolveTemplateForCreate(templateId, templateVersion, bucket);
-    const templateManifest =
-      template === null ? null : parseTemplateManifest(template.manifest);
+    const templateManifest = treeRequested || template === null
+      ? null
+      : assertDocumentTemplateManifest(parseTemplateManifest(template.manifest));
 
     const explicitKey =
       req.body?.key === undefined ? undefined : validateKey(req.body.key);
@@ -688,6 +863,7 @@ export function createApi(
     }
 
     let key = explicitKey ?? scopedKey(scope.prefix, title);
+    assertTreeDestinationNamespaceAllowed(key);
     let suffix = 1;
     if (explicitKey === undefined) {
       while ((await lookupDocument(bucket, key)) !== null) {
@@ -706,6 +882,21 @@ export function createApi(
       try {
         let state: Uint8Array;
         let document: DocumentSummary;
+        if (treeRequested && template !== null) {
+          return await instantiateTree({
+            id,
+            bucket,
+            key,
+            title,
+            owner: author,
+            actor: scope.actor,
+            template,
+            locale,
+            includePlacements,
+            excludePlacements,
+            bus: treeBus,
+          });
+        }
         if (template !== null && templateManifest !== null) {
           const built = buildTemplateState(templateManifest, locale);
           state = built.state;
@@ -781,9 +972,12 @@ export function createApi(
     app.post(
       '/api/dev/token',
       asyncRoute(async (req, res) => {
+        assertCanonicalDevGrantClaims(req.body);
         const role = readDocumentRole(req.body?.role);
         const name = readOptionalName(req.body?.name);
         const templateRoles = readOptionalTemplateRoles(req.body?.templateRoles);
+        const treeGrants = readOptionalTreeGrants(req.body?.treeGrants);
+        const nodeRoles = readOptionalNodeRoles(req.body?.nodeRoles);
         const hasDocument = req.body?.documentId !== undefined;
         const hasScope =
           req.body?.bucket !== undefined || req.body?.prefix !== undefined;
@@ -809,7 +1003,13 @@ export function createApi(
             prefix,
             role,
             ...(templateRoles === undefined ? {} : {templateRoles}),
+            ...(treeGrants === undefined ? {} : {treeGrants}),
+            ...(nodeRoles === undefined ? {} : {nodeRoles}),
           });
+          const allowed = await sharedRateLimiter().take({
+            bucket: 'mint', principal: requestClientKey(req), limit: 10,
+          });
+          if (!allowed) throw new HttpError(429, 'Too many requests', 'TooManyRequests');
           res.json({token});
           return;
         }
@@ -828,7 +1028,13 @@ export function createApi(
           prefix,
           role,
           ...(templateRoles === undefined ? {} : {templateRoles}),
+          ...(treeGrants === undefined ? {} : {treeGrants}),
+          ...(nodeRoles === undefined ? {} : {nodeRoles}),
         });
+        const allowed = await sharedRateLimiter().take({
+          bucket: 'mint', principal: requestClientKey(req), limit: 10,
+        });
+        if (!allowed) throw new HttpError(429, 'Too many requests', 'TooManyRequests');
         res.json({token});
       }),
     );
@@ -874,6 +1080,7 @@ export function createApi(
         throw new HttpError(400, 'key is required', 'InvalidKey');
       }
       const key = validateKey(rawKey);
+      if (key.startsWith('.flowdoc-tree/')) throw new NoSuchKeyError();
       assertBucketExists(await getBucket(bucket));
       requireScopeCapability(scope, 'read');
       if (!scopeContains(scope, {bucket, key})) {
@@ -883,7 +1090,9 @@ export function createApi(
       if (document === null) {
         throw new NoSuchKeyError();
       }
-      res.json(document);
+      const [visible] = await visibleCollectionDocuments(scope, [document]);
+      if (visible === undefined) throw new NoSuchKeyError();
+      res.json(visible);
     }),
   );
 
@@ -895,7 +1104,11 @@ export function createApi(
       assertBucketExists(await getBucket(bucket));
       requireScopeCapability(scope, 'read');
       const query = parseListQuery(req.query, scope);
-      res.json(await listBucketDocuments(scope, bucket, query));
+      const page = await listBucketDocuments(scope, bucket, query);
+      res.json({
+        ...page,
+        documents: await visibleCollectionDocuments(scope, page.documents),
+      });
     }),
   );
 
@@ -952,7 +1165,9 @@ export function createApi(
           prefix: scope.prefix,
           sort: 'updated',
         });
-        res.json({documents: page.documents});
+        res.json({
+          documents: await visibleCollectionDocuments(scope, page.documents),
+        });
       }),
     );
 
@@ -1005,6 +1220,12 @@ export function createApi(
         throw new AccessDeniedError('Destination is outside the token scope');
       }
       assertBucketExists(await getBucket(destination.bucket));
+      await assertGenericDocumentMoveAllowed({
+        req,
+        sourceDocumentId: id,
+        destinationBucket: destination.bucket,
+        destinationKey: destination.key,
+      });
 
       if (
         destination.bucket === source.bucket &&
@@ -1329,16 +1550,37 @@ export function createApi(
   );
 
   app.get(
+    '/api/documents/:id/search',
+    searchRateLimit,
+    asyncRoute(async (req,res) => {
+      const id = requireUuid(pathParam(req,'id'));
+      await requireDocumentAccess(req, id, 'read');
+      // Declared budgets: 512 normalized query bytes, 2 MiB scanned, 1 MiB
+      // projected result, and a two-second cooperative deadline. The response
+      // keeps its `{matches}` shape and the 100-match cap; an oversized result
+      // is truncated at a whole-match boundary (a lone oversized match is a
+      // closed error) rather than returning a misleading empty list.
+      const query = boundedSearchQuery(req.query.q);
+      const blocks = await listBlocks(hocuspocus,id);
+      const matches = await abortableRequest(req,res,(signal) =>
+        boundedDocumentSearch(blocks, query, {signal}));
+      res.json({matches});
+    }),
+  );
+
+  app.get(
     '/api/documents/:id/comments',
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       await requireDocumentAccess(req, id, 'read');
-      res.json({threads: await listCommentThreads(id)});
+      const page = await abortableRequest(req,res,(signal) => listCommentThreadPage(id,readCursor(req.query.cursor),{signal}));
+      res.json({threads: page.items,nextCursor: page.nextCursor});
     }),
   );
 
   app.post(
     '/api/documents/:id/comments',
+    commentRateLimit,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const blockId = readBlockAssociation(req.body?.blockId);
@@ -1410,8 +1652,20 @@ export function createApi(
     }),
   );
 
+  app.get(
+    '/api/documents/:id/comments/:threadId/replies',
+    asyncRoute(async (req,res) => {
+      const id = requireUuid(pathParam(req,'id'));
+      const threadId = requireCommentId(pathParam(req,'threadId'));
+      await requireDocumentAccess(req, id, 'read');
+      const page = await abortableRequest(req,res,(signal) => listCommentReplyPage(id,threadId,readCursor(req.query.cursor),{signal}));
+      res.json({replies: page.items,nextCursor: page.nextCursor});
+    }),
+  );
+
   app.post(
     '/api/documents/:id/comments/:threadId/replies',
+    commentRateLimit,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const threadId = requireCommentId(pathParam(req, 'threadId'));
@@ -1436,6 +1690,7 @@ export function createApi(
 
   app.patch(
     '/api/documents/:id/comments/:threadId',
+    commentRateLimit,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const threadId = requireCommentId(pathParam(req, 'threadId'));
@@ -1472,6 +1727,7 @@ export function createApi(
 
   app.delete(
     '/api/documents/:id/comments/:threadId',
+    commentRateLimit,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const threadId = requireCommentId(pathParam(req, 'threadId'));
@@ -1580,9 +1836,8 @@ export function createApi(
     expensiveRateLimit: expensiveEndpointLimiter,
   });
   mountTemplateRoutes(app, hocuspocus);
-  mountTreeRoutes(app, {
-    bus: options.treeBus ?? new MemoryTreeEventBus(),
-  });
+  mountTreeRoutes(app, {bus: treeBus});
+  mountPrivacyRoutes(app);
   if (options.treeHub !== undefined) {
     mountTreeEventStream(app, {hub: options.treeHub});
   }
@@ -1618,14 +1873,11 @@ export function createApi(
         res.status(404).json({error: 'Asset not found'});
         return;
       }
-      // The request id (stamped on the response) and the instance id tie
-      // the log line to what the client saw and which instance served it.
-      console.error(
-        `[instance=${getInstanceState().id} request=${
-          (req as RequestWithId).requestId ?? 'unassigned'
-        }] ${req.method} ${req.originalUrl} failed`,
-        error,
-      );
+      // Never serialize raw URLs, DB errors, request IDs, stacks or bodies.
+      operationalLog({
+        routeId: routePattern(req), statusClass: '5xx', result: 'failure',
+        errorCode: 'InternalError', latencyBucket: 'unknown',
+      });
       res.status(500).json({error: 'Internal server error'});
     },
   );

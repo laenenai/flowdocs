@@ -154,7 +154,7 @@ describe('postgres health monitor', () => {
 
   it('contains a throwing onUnhealthy callback without stopping the loop', async () => {
     vi.useFakeTimers();
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const fail = vi.fn(async () => {
       throw new Error('timeout');
     });
@@ -171,10 +171,7 @@ describe('postgres health monitor', () => {
     expect(health.isHealthy()).toBe(false);
     // The next tick still ran: the throwing callback did not kill the loop.
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(console.error).toHaveBeenCalledWith(
-      'postgres health: onUnhealthy callback failed',
-      expect.any(Error),
-    );
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('"errorCode":"PostgresHealthFailed"'));
     await health.stop();
   });
 });

@@ -155,6 +155,7 @@ export const importMocks = {
   insertImportedCommentThreads: vi.fn(),
   insertVersionAt: vi.fn(),
   recordFlowdocTransfer: vi.fn(),
+  assertBackupReturnAllowedBatch: vi.fn(),
 };
 
 export type MockImportDepsOptions = {

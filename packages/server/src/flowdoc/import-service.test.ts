@@ -45,6 +45,10 @@ vi.mock('./audit-db.js', async () => {
   const {importMocks} = await import('./import-service.test-helpers.js');
   return {recordFlowdocTransfer: importMocks.recordFlowdocTransfer};
 });
+vi.mock('../tree/activity-store.js', async () => {
+  const {importMocks} = await import('./import-service.test-helpers.js');
+  return {assertBackupReturnAllowedBatch: importMocks.assertBackupReturnAllowedBatch};
+});
 
 import {readStateAsJSON} from '../seed.js';
 import {AccessDeniedError} from '../types.js';
@@ -103,6 +107,35 @@ it('creates a new document with remapped ids and preserved block ids', async () 
   expect(deps.storeProcessedAsset).toHaveBeenCalledWith(result.document.id, expect.anything(), expect.objectContaining({assetId: deps.ids.asset}));
   expect(deps.insertImportedCommentThreads).toHaveBeenCalled();
   expect(deps.insertVersionAt).toHaveBeenCalledTimes(3); // 2 archived + 1 current
+});
+
+it.each(['tree-content','export','asset','comment'] as const)('rejects a tombstoned %s before any staging or media write',async (kind) => {
+  const deps = mockImportDeps();
+  deps.mocks.assertBackupReturnAllowedBatch.mockImplementation(async (inputs: Array<{resourceKind: string}>) => {
+    if (inputs.some((input) => input.resourceKind === kind)) throw new Error('BackupReturnTombstonedResource');
+  });
+  await expect(importFlowdoc(await makeImportBytes({profile: 'archive'}),importOptions(deps),ACTOR))
+    .rejects.toMatchObject({code: 'BackupReturnTombstonedResource'});
+  expect(deps.createDocumentRecord).not.toHaveBeenCalled();
+  expect(deps.storeProcessedAsset).not.toHaveBeenCalled();
+  expect(sql(deps.mocks.query.mock.calls).some((statement) => statement.includes('INSERT INTO flowdoc_imports'))).toBe(false);
+});
+
+it('checks the source comment thread locator, not the remapped destination id', async () => {
+  const deps = mockImportDeps();
+  await importFlowdoc(
+    await makeImportBytes({profile: 'archive'}),
+    importOptions(deps),
+    ACTOR,
+  );
+  expect(deps.mocks.assertBackupReturnAllowedBatch).toHaveBeenCalledTimes(1);
+  const admissions = deps.mocks.assertBackupReturnAllowedBatch.mock.calls[0]![0] as Array<{resourceKind: string;resourceLocator: string}>;
+  expect(admissions.filter((input) => input.resourceKind === 'comment')).toEqual([
+    {
+      resourceKind: 'comment',
+      resourceLocator: '11111111-1111-4111-8111-111111111111/c-1',
+    },
+  ]);
 });
 
 it('rolls back assets and the document when a later asset fails', async () => {
@@ -537,7 +570,7 @@ describe('idempotency', () => {
     deps.mocks.deleteDocumentRecord.mockRejectedValueOnce(
       new Error('delete failed'),
     );
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       await expect(
         importFlowdoc(
@@ -878,7 +911,7 @@ describe('failure accounting', () => {
     deps.mocks.recordFlowdocTransfer.mockRejectedValueOnce(
       new Error('audit unavailable'),
     );
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       await expect(
         importFlowdoc(await makeImportBytes({profile: 'archive'}), importOptions(deps), ACTOR),
@@ -894,7 +927,7 @@ describe('failure accounting', () => {
     const bytes = await makeImportBytes({profile: 'archive', assets: 2});
     const deps = mockImportDeps({failAssetAt: 2});
     deps.mocks.deleteAsset.mockRejectedValueOnce(new Error('asset cleanup failed'));
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       await expect(importFlowdoc(bytes, importOptions(deps), ACTOR))
         .rejects.toThrow(/storage/i);
@@ -1047,7 +1080,7 @@ describe('sweepStaleImports', () => {
       retryRows: [{id: row.id, document_id: row.document_id!, updated_at_text: UPDATED_AT_TEXT}],
     });
     deps.mocks.listAssets.mockRejectedValue(new Error('assets unavailable'));
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       const swept = await sweepStaleImports({now: SWEEP_NOW});
       // The claim won and was audited, but nothing was deleted.
@@ -1085,12 +1118,12 @@ describe('sweepStaleImports', () => {
       staleRows: [row],
       clearLosesFence: true,
     });
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       const swept = await sweepStaleImports({now: SWEEP_NOW});
       expect(swept).toBe(1);
       expect(deps.deleteDocumentRecord).toHaveBeenCalledWith(row.document_id);
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('changed while'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('"errorCode":"FlowdocSweepFailed"'));
     } finally {
       warn.mockRestore();
     }
@@ -1100,7 +1133,7 @@ describe('sweepStaleImports', () => {
     const rowA = staleRow({id: 'row-a', document_id: 'doc-a'});
     const rowB = staleRow({id: 'row-b', document_id: 'doc-b'});
     const deps = mockImportDeps({staleRows: [rowA, rowB], failClaimFor: 'row-a'});
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       const swept = await sweepStaleImports({now: SWEEP_NOW});
       // row-a's claim failed; row-b was still claimed, audited, cleaned.
@@ -1177,7 +1210,7 @@ describe('sweepStaleImports', () => {
     deps.mocks.deleteDocumentRecord.mockRejectedValueOnce(
       new Error('delete failed'),
     );
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       const swept = await sweepStaleImports({now: SWEEP_NOW});
       // The claim still won and was audited; the cleanup is retried.
@@ -1201,7 +1234,7 @@ describe('sweepStaleImports', () => {
       ],
     });
     deps.mocks.deleteDocumentRecord.mockRejectedValue(new Error('delete failed'));
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       const swept = await sweepStaleImports({now: SWEEP_NOW});
       expect(swept).toBe(1);
@@ -1224,7 +1257,7 @@ describe('sweepStaleImports', () => {
         {id: row.id, document_id: row.document_id!, updated_at_text: UPDATED_AT_TEXT},
       ],
     });
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       const swept = await sweepStaleImports({now: SWEEP_NOW});
       expect(swept).toBe(0);
@@ -1286,7 +1319,7 @@ describe('startFlowdocImportJanitor', () => {
 
   it('does not crash the process when a sweep fails', async () => {
     vi.useFakeTimers();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       const deps = mockImportDeps({staleRows: []});
       deps.mocks.query.mockRejectedValueOnce(new Error('db down'));

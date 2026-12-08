@@ -69,6 +69,8 @@ const mocks = vi.hoisted(() => {
       > => [],
     ),
     listCommentThreads: vi.fn(async (): Promise<unknown[]> => []),
+    listCommentThreadPage: vi.fn(async (): Promise<{items: unknown[]; nextCursor: number | null}> => ({items: [],nextCursor: null})),
+    listCommentReplyPage: vi.fn(async () => ({items: [],nextCursor: null})),
     listDocuments: vi.fn(async () => []),
     listTranslations: vi.fn(async () => []),
     listVersions: vi.fn(async () => []),
@@ -197,6 +199,8 @@ vi.mock('./comments-db.js', () => ({
   createCommentThread: mocks.createCommentThread,
   deleteCommentThread: mocks.deleteCommentThread,
   listCommentThreads: mocks.listCommentThreads,
+  listCommentThreadPage: mocks.listCommentThreadPage,
+  listCommentReplyPage: mocks.listCommentReplyPage,
   setCommentResolved: mocks.setCommentResolved,
 }));
 
@@ -668,7 +672,7 @@ describe('real HTTP auth boundaries', () => {
   });
 
   it('returns image anchors when listing threads', async () => {
-    mocks.listCommentThreads.mockResolvedValueOnce([
+    mocks.listCommentThreadPage.mockResolvedValueOnce({items: [
       {
         anchor: {assetId: ASSET_ID, kind: 'image', x: 0.1, y: 0.9},
         author: {id: 'user_123', name: 'Ada Lovelace'},
@@ -681,7 +685,7 @@ describe('real HTTP auth boundaries', () => {
         resolved: false,
         updatedAt: '2026-01-01T00:00:00.000Z',
       },
-    ]);
+    ],nextCursor: null});
 
     const response = await request(`/api/documents/${DOCUMENT_ID}/comments`, {
       headers: bearer(await token('viewer')),

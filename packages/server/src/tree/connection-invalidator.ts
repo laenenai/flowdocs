@@ -1,0 +1,272 @@
+import {HttpError} from '../types.js';
+import {operationalError} from '../observability.js';
+
+const CONNECTION_LIFETIME_MS = 15 * 60 * 1_000;
+const DEFAULT_RECONCILIATION_MS = 30_000;
+
+export type TreeRoomInvalidator = {
+  trackAdmission(input: {
+    treeId: string;
+    documentId: string;
+    connectionId: string;
+    expiresAt: number;
+    eventSeq: number;
+  }): void;
+  assertUpdateAllowed(connectionId: string, now?: number): void;
+  invalidateTree(treeId: string, eventSeq: number): Promise<void>;
+  reconcileNow(): Promise<void>;
+  close(): void;
+  /** Removes only this connection's timer during ordinary disconnect. */
+  releaseConnection(connectionId: string): void;
+  /** A lost wake-up channel is uncertainty, not permission to keep writing. */
+  setBusHealthy(healthy: boolean): void;
+  /** Raw-upgrade admission remains paused until reconciliation succeeds. */
+  admissionAllowed(): boolean;
+};
+
+export function createTreeRoomInvalidator(deps: {
+  closeConnections(documentId: string): void;
+  /** Production closes exactly one socket; tests may use the room fallback. */
+  closeConnection?(connectionId: string): void;
+  listTreeContentDocumentIds(treeId: string): Promise<string[]>;
+  loadTreeEventHead(treeId: string): Promise<number>;
+  now(): number;
+  reconciliationMs?: number;
+}): TreeRoomInvalidator {
+  type Admission = {
+    treeId: string;
+    documentId: string;
+    eventSeq: number;
+    deadline: number;
+    open: boolean;
+    timer: ReturnType<typeof setTimeout>;
+  };
+  const admissions = new Map<string, Admission>();
+  const knownTrees = new Set<string>();
+  const knownRooms = new Map<string, Set<string>>();
+  const durableHeads = new Map<string, number>();
+  let paused = false;
+  let closed = false;
+  let reconciling: Promise<void> | null = null;
+
+  function closeDocumentOnce(documentIds: Iterable<string>): void {
+    for (const documentId of new Set(documentIds)) {
+      deps.closeConnections(documentId);
+    }
+  }
+
+  function closeAdmissionConnection(connectionId: string): void {
+    if (deps.closeConnection !== undefined) deps.closeConnection(connectionId);
+  }
+
+  function generationError(): HttpError {
+    return new HttpError(409, 'The tree generation changed; reconnect required', 'TreeGenerationChanged');
+  }
+
+  function pausedError(): HttpError {
+    return new HttpError(503, 'Tree room admission is paused; reconciliation is required', 'TreeRoomReconciliationRequired');
+  }
+
+  function fenceAdmissions(treeId?: string): void {
+    for (const admission of admissions.values()) {
+      if (treeId !== undefined && admission.treeId !== treeId) continue;
+      admission.open = false;
+      clearTimeout(admission.timer);
+    }
+  }
+
+  function closeKnownTreeRooms(treeId?: string): void {
+    const rooms = new Set<string>();
+    for (const [knownTreeId, documentIds] of knownRooms) {
+      if (treeId === undefined || knownTreeId === treeId) {
+        for (const id of documentIds) rooms.add(id);
+      }
+    }
+    for (const admission of admissions.values()) {
+      if (treeId === undefined || admission.treeId === treeId) rooms.add(admission.documentId);
+    }
+    closeDocumentOnce(rooms);
+  }
+
+  function pause(treeId?: string): void {
+    paused = true;
+    fenceAdmissions(treeId);
+    closeKnownTreeRooms(treeId);
+  }
+
+  function rememberRooms(treeId: string, documentIds: readonly string[]): Set<string> {
+    const rooms = new Set(documentIds);
+    knownRooms.set(treeId, rooms);
+    return rooms;
+  }
+
+  const invalidator: TreeRoomInvalidator = {
+    trackAdmission(input) {
+      if (closed || paused) throw pausedError();
+      const now = deps.now();
+      if (!Number.isFinite(input.expiresAt)) {
+        throw new HttpError(401, 'Invalid or expired access token');
+      }
+      const knownHead = durableHeads.get(input.treeId);
+      if (input.treeId !== '' && knownHead !== undefined && input.eventSeq < knownHead) {
+        throw generationError();
+      }
+      if (input.treeId !== '') {
+        knownTrees.add(input.treeId);
+        if (knownHead === undefined) durableHeads.set(input.treeId, input.eventSeq);
+      }
+      invalidator.releaseConnection(input.connectionId);
+      const deadline = Math.min(input.expiresAt, now + CONNECTION_LIFETIME_MS);
+      const admission = {
+        treeId: input.treeId,
+        documentId: input.documentId,
+        eventSeq: input.eventSeq,
+        deadline,
+        open: deadline > now,
+        timer: setTimeout(() => {
+          const current = admissions.get(input.connectionId);
+          if (current === undefined || !current.open) return;
+          current.open = false;
+          // This timer belongs only to this connection. It never extends or
+          // cancels another token's deadline and never refreshes on activity.
+          closeAdmissionConnection(input.connectionId);
+          if (deps.closeConnection === undefined) deps.closeConnections(input.documentId);
+        }, Math.max(0, deadline - now)),
+      };
+      admission.timer.unref();
+      admissions.set(input.connectionId, admission);
+    },
+
+    assertUpdateAllowed(connectionId, now = deps.now()) {
+      if (paused) throw pausedError();
+      const admission = admissions.get(connectionId);
+      if (admission === undefined || !admission.open || now >= admission.deadline) {
+        throw new HttpError(401, 'The collaboration connection is closed or expired', 'CollaborationConnectionExpired');
+      }
+      const head = durableHeads.get(admission.treeId);
+      if (admission.treeId !== '' && head !== undefined && admission.eventSeq < head) {
+        admission.open = false;
+        throw generationError();
+      }
+    },
+
+    async invalidateTree(treeId, eventSeq) {
+      if (closed) return;
+      knownTrees.add(treeId);
+      try {
+        const [head, documentIds] = await Promise.all([
+          deps.loadTreeEventHead(treeId),
+          deps.listTreeContentDocumentIds(treeId),
+        ]);
+        if (!Number.isSafeInteger(head) || head < eventSeq) {
+          throw new Error('The durable tree head is behind its invalidation hint');
+        }
+        durableHeads.set(treeId, Math.max(head, durableHeads.get(treeId) ?? 0));
+        const rooms = rememberRooms(treeId, documentIds);
+        fenceAdmissions(treeId);
+        closeDocumentOnce(rooms);
+      } catch (error) {
+        pause(treeId);
+        throw error instanceof HttpError ? error : new HttpError(
+          503,
+          'Durable tree head/rooms could not verify the invalidation',
+          'TreeRoomReconciliationRequired',
+        );
+      }
+    },
+
+    reconcileNow() {
+      if (closed) return Promise.resolve();
+      if (reconciling !== null) return reconciling;
+      const wasPaused = paused;
+      const pass = (async () => {
+        try {
+          for (const treeId of knownTrees) {
+            const [head, documentIds] = await Promise.all([
+              deps.loadTreeEventHead(treeId),
+              deps.listTreeContentDocumentIds(treeId),
+            ]);
+            if (!Number.isSafeInteger(head)) throw new Error('Invalid durable tree head');
+            const previous = durableHeads.get(treeId);
+            const rooms = rememberRooms(treeId, documentIds);
+            if (wasPaused || (previous !== undefined && previous !== head)) {
+              fenceAdmissions(treeId);
+              closeDocumentOnce(rooms);
+            }
+            durableHeads.set(treeId, head);
+          }
+          paused = false;
+        } catch (error) {
+          pause();
+          operationalError('TreeReconciliationFailed','hocuspocus:update');
+          throw error;
+        }
+      })();
+      reconciling = pass;
+      // Clear only this pass, including a synchronously completed empty
+      // startup pass. A Promise executor can finish before this statement, so
+      // clearing inside that executor leaves a permanently cached no-op.
+      void pass.then(
+        () => { if (reconciling === pass) reconciling = null; },
+        () => { if (reconciling === pass) reconciling = null; },
+      );
+      return pass;
+    },
+
+    close() {
+      if (closed) return;
+      closed = true;
+      clearInterval(reconciliationTimer);
+      for (const admission of admissions.values()) clearTimeout(admission.timer);
+      admissions.clear();
+    },
+
+    releaseConnection(connectionId) {
+      const admission = admissions.get(connectionId);
+      if (admission === undefined) return;
+      clearTimeout(admission.timer);
+      admissions.delete(connectionId);
+    },
+
+    setBusHealthy(healthy) {
+      if (!healthy) pause();
+    },
+
+    admissionAllowed() {
+      return !closed && !paused;
+    },
+  };
+
+  const reconciliationTimer = setInterval(() => {
+    void invalidator.reconcileNow().catch(() => {
+      // The failed pass has already paused admission and closed known rooms.
+    });
+  }, deps.reconciliationMs ?? DEFAULT_RECONCILIATION_MS);
+  reconciliationTimer.unref();
+  return invalidator;
+}
+
+const registered = new Set<TreeRoomInvalidator>();
+
+/** Production registration; isolated unit invalidators stay unregistered. */
+export function registerTreeRoomInvalidator(invalidator: TreeRoomInvalidator): () => void {
+  registered.add(invalidator);
+  return () => registered.delete(invalidator);
+}
+
+/** Shared post-commit hook used by existing writers without widening route APIs. */
+export async function invalidateTreeRooms(treeId: string, eventSeq: number): Promise<void> {
+  await Promise.all([...registered].map((invalidator) => invalidator.invalidateTree(treeId, eventSeq)));
+}
+
+export async function invalidateTreeAfterCommit(
+  treeId: string,
+  eventSeq: number,
+  invalidator?: Pick<TreeRoomInvalidator, 'invalidateTree'>,
+): Promise<void> {
+  if (invalidator !== undefined) {
+    await invalidator.invalidateTree(treeId, eventSeq);
+    return;
+  }
+  await invalidateTreeRooms(treeId, eventSeq);
+}

@@ -30,12 +30,15 @@ import {
   releaseFlowdocLease,
 } from './flowdoc/concurrency.js';
 import {FlowdocError} from './flowdoc/errors.js';
+import {brandTreeRouteHandler} from './tree/route-coverage.js';
+import {assertTreeDestinationNamespaceAllowed} from './tree/document-move-policy.js';
 import {exportFlowdoc} from './flowdoc/export-service.js';
 import {importFlowdoc} from './flowdoc/import-service.js';
 import {FLOWDOC_FORMAT_VERSION, type FlowdocProfile} from './flowdoc/types.js';
 import type {HistoryRecorder} from './history.js';
 import {scopeContains, slugify, validateBucketName, validateKey} from './scope.js';
 import {AccessDeniedError, HttpError} from './types.js';
+import {operationalError,operationalLog} from './observability.js';
 
 const QUOTA_WINDOW_MS = 60 * 60 * 1000;
 const IMPORT_QUOTA = 10;
@@ -50,9 +53,9 @@ const UUID_RE =
 function asyncRoute(
   handler: (req: Request, res: Response, next: NextFunction) => Promise<unknown>,
 ): RequestHandler {
-  return (req, res, next) => {
+  return brandTreeRouteHandler((req, res, next) => {
     handler(req, res, next).catch(next);
-  };
+  });
 }
 
 class RetryableHttpError extends HttpError {
@@ -329,7 +332,7 @@ function requestLifecycle(
         leaseId = null;
         void releaseFlowdocLease(direction, acquiredLeaseId).catch(
           (error: unknown) => {
-            console.warn('Could not release a FlowDoc concurrency lease:', error);
+            operationalError('FlowdocLeaseReleaseFailed');
           },
         );
       }
@@ -469,6 +472,7 @@ function contentDisposition(filename: string): string {
 function allocateKeyFor(scope: RequestScope, bucket: string) {
   return async (title: string): Promise<string> => {
     const base = validateKey(`${scope.prefix}${slugify(title)}`);
+    assertTreeDestinationNamespaceAllowed(base);
     let key = base;
     let suffix = 1;
     while ((await lookupDocument(bucket, key)) !== null) {
@@ -542,7 +546,7 @@ function flowdocErrorHandler(
     });
     return;
   }
-  console.error(error);
+  operationalLog({statusClass: '5xx',result: 'failure',errorCode: 'InternalError',latencyBucket: 'unknown'});
   res.status(500).json({code: 'InternalError', error: 'Internal server error'});
 }
 
@@ -719,6 +723,9 @@ export function mountFlowdocRoutes(
       }
       const key = readField(body, 'key');
       const validatedKey = key === undefined ? undefined : validateKey(key);
+      if (validatedKey !== undefined) {
+        assertTreeDestinationNamespaceAllowed(validatedKey);
+      }
       if (
         validatedKey !== undefined &&
         !scope.admin &&

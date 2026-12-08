@@ -6,18 +6,29 @@
 
 import {Database} from '@hocuspocus/extension-database';
 import {
+  OutgoingMessage,
   Server,
   type fetchPayload,
   type onChangePayload,
   type storePayload,
 } from '@hocuspocus/server';
+import {EventEmitter} from 'node:events';
+import {createHmac} from 'node:crypto';
+import {writeVarUint, writeVarUint8Array} from 'lib0/encoding';
+
 import {beforeEach, describe, expect, it, vi} from 'vitest';
+import * as Y from 'yjs';
 
 const mocks = vi.hoisted(() => ({
   createRedisExtension: vi.fn(),
   storeDocumentRevision: vi.fn(),
   getDocumentState: vi.fn(),
   getDocumentLocation: vi.fn(),
+  authorizeCurrentTreeContent: vi.fn(),
+  replacePlannedTextEdits: vi.fn(),
+  trackAdmission: vi.fn(),
+  releaseConnection: vi.fn(),
+  assertUpdateAllowed: vi.fn(),
 }));
 
 // The real module is loaded so shouldRecordHistory/buildRedisConfig stay
@@ -39,6 +50,15 @@ vi.mock('./db.js', () => ({
   getDocumentLocation: mocks.getDocumentLocation,
 }));
 
+vi.mock('./tree/content-access.js', () => ({
+  authorizeCurrentTreeContent: mocks.authorizeCurrentTreeContent,
+  TreeForbidden: class TreeForbidden extends Error {},
+}));
+
+vi.mock('./markdown.js', () => ({
+  replacePlannedTextEdits: mocks.replacePlannedTextEdits,
+}));
+
 // Only the read-only section decision reaches the pool (through
 // loadPinnedTemplate). Returning no row keeps the document unpinned, so a
 // viewer stays read-only.
@@ -49,20 +69,51 @@ vi.mock('./db-pool.js', () => ({
 import {signDevToken} from './auth-dev.js';
 import {
   buildCollaborationServerConfiguration,
+  canEditAnySection,
+  internalOperationContext,
+  recordCollaborationHistory,
+  storeCollaborationHistoryRevision,
   TOKEN_SYNC_UNAUTHORIZED_REASON,
+  type PinnedTemplate,
 } from './collab.js';
+import {isInternalOperationContext} from './auth-request.js';
 import {env} from './env.js';
 import type {HistoryRecorder} from './history.js';
+import {createSharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limit.js';
 import {getInstanceState} from './instance.js';
+import type {TreeTemplateManifest} from './templates/tree-manifest.js';
+import type {AccessClaims} from './auth-types.js';
+import type {TreeRoomInvalidator} from './tree/connection-invalidator.js';
 
 const REDIS_STUB = {priority: 1000};
+const INTERNAL_CONTEXT = internalOperationContext({id: 'server', name: 'Server'});
 
 function stubHistory(): HistoryRecorder {
   return {record: vi.fn()} as unknown as HistoryRecorder;
 }
 
-function buildServer(history: HistoryRecorder = stubHistory()) {
-  return new Server(buildCollaborationServerConfiguration(history));
+function treeRooms(): TreeRoomInvalidator {
+  return {
+    trackAdmission: mocks.trackAdmission,
+    releaseConnection: mocks.releaseConnection,
+    assertUpdateAllowed: mocks.assertUpdateAllowed,
+    invalidateTree: vi.fn(),
+    reconcileNow: vi.fn(),
+    close: vi.fn(),
+    setBusHealthy: vi.fn(),
+    admissionAllowed: () => true,
+  };
+}
+
+function buildServer(
+  history: HistoryRecorder = stubHistory(),
+  invalidator?: TreeRoomInvalidator,
+  rateLimiter?: SharedRateLimiter,
+) {
+  return new Server(buildCollaborationServerConfiguration(history, {
+    ...(invalidator === undefined ? {} : {treeRooms: invalidator}),
+    ...(rateLimiter === undefined ? {} : {rateLimiter}),
+  }));
 }
 
 function databaseExtension(server: Server): Database {
@@ -80,6 +131,15 @@ beforeEach(() => {
   mocks.storeDocumentRevision.mockResolvedValue(undefined);
   mocks.getDocumentState.mockReset();
   mocks.getDocumentState.mockResolvedValue(null);
+  mocks.getDocumentLocation.mockReset();
+  mocks.getDocumentLocation.mockResolvedValue({id: 'doc-1', bucket: 'default', key: 'doc-1'});
+  mocks.authorizeCurrentTreeContent.mockReset();
+  mocks.authorizeCurrentTreeContent.mockResolvedValue(null);
+  mocks.replacePlannedTextEdits.mockReset();
+  mocks.replacePlannedTextEdits.mockResolvedValue({replaced: 1, stale: 0});
+  mocks.trackAdmission.mockReset();
+  mocks.releaseConnection.mockReset();
+  mocks.assertUpdateAllowed.mockReset();
 });
 
 describe('collaboration server configuration', () => {
@@ -146,7 +206,7 @@ describe('collaboration server configuration', () => {
     );
     const onUpgrade = server.configuration.onUpgrade!;
     const socket = {write: vi.fn(), destroy: vi.fn()};
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
     // The refusal answers the HTTP upgrade with a plain 503 and destroys
     // the socket: the client sees a retryable transport error (its own
@@ -168,11 +228,9 @@ describe('collaboration server configuration', () => {
       'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n',
     );
     expect(socket.destroy).toHaveBeenCalledOnce();
-    // The log names the dependency so operators (and the chaos harness)
-    // can see WHY the gate is refusing.
-    expect(log).toHaveBeenCalledWith(
-      'collaboration gate: refusing a new connection — postgres unavailable',
-    );
+    // The event stays structured and bounded; the raw dependency reason is
+    // not an operator-controlled log string.
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('"errorCode":"RateLimited"'));
     log.mockRestore();
   });
 
@@ -225,11 +283,15 @@ describe('collaboration server configuration', () => {
     const onChange = server.configuration.onChange!;
 
     await onChange({
+      context: INTERNAL_CONTEXT,
+      documentName: 'doc-1',
       transactionOrigin: {source: 'redis'},
     } as unknown as onChangePayload);
     expect(history.record).not.toHaveBeenCalled();
 
     await onChange({
+      context: INTERNAL_CONTEXT,
+      documentName: 'doc-1',
       transactionOrigin: {source: 'connection'},
     } as unknown as onChangePayload);
     expect(history.record).toHaveBeenCalledOnce();
@@ -243,6 +305,8 @@ describe('collaboration server configuration', () => {
     const server = buildServer(history);
 
     await server.configuration.onChange!({
+      context: INTERNAL_CONTEXT,
+      documentName: 'doc-1',
       transactionOrigin: undefined,
     } as unknown as onChangePayload);
     expect(history.record).toHaveBeenCalledOnce();
@@ -254,6 +318,7 @@ describe('collaboration server configuration', () => {
 
     await databaseExtension(server).configuration.store({
       documentName: 'doc-1',
+      lastContext: INTERNAL_CONTEXT,
       state,
     } as unknown as storePayload);
 
@@ -261,7 +326,448 @@ describe('collaboration server configuration', () => {
       documentId: 'doc-1',
       state,
       instanceId: getInstanceState().id,
+      beforeCommit: expect.any(Function),
     });
+  });
+
+  it('denies arbitrary missing claims on load/update/store/disconnect and database I/O', async () => {
+    const history = stubHistory();
+    const server = buildServer(history);
+    const config = server.configuration;
+    await expect(config.onLoadDocument!({documentName: 'doc-1', context: null} as never)).rejects.toThrow('Authentication required');
+    await expect(config.onChange!({documentName: 'doc-1', context: {}} as never)).rejects.toThrow('Authentication required');
+    await expect(config.onStoreDocument!({documentName: 'doc-1', lastContext: {}} as never)).rejects.toThrow('Authentication required');
+    await expect(config.onDisconnect!({documentName: 'doc-1', context: undefined} as never)).rejects.toThrow('Authentication required');
+    await expect(databaseExtension(server).configuration.fetch({documentName: 'doc-1', context: null} as never)).rejects.toThrow('Authentication required');
+    await expect(databaseExtension(server).configuration.store({documentName: 'doc-1', lastContext: {user: {}}, state: Buffer.from([1])} as never)).rejects.toThrow('Authentication required');
+    expect(history.record).not.toHaveBeenCalled();
+    expect(mocks.storeDocumentRevision).not.toHaveBeenCalled();
+  });
+
+  it('does not admit schema-3 manifests to document-template collaboration policy', async () => {
+    const tree = {schema: 3, kind: 'tree'} as TreeTemplateManifest;
+    if (false) {
+      // @ts-expect-error A pinned document policy may contain only schema 1/2.
+      const invalid: PinnedTemplate = {templateId: 'acme/tree', manifest: tree};
+      void invalid;
+    }
+    const claims = {
+      actor: {id: 'u1', name: 'User', color: '#000000'},
+      role: 'viewer',
+    } as AccessClaims;
+    const loader = async () =>
+      ({templateId: 'acme/tree', manifest: tree}) as unknown as PinnedTemplate;
+
+    await expect(canEditAnySection('doc-1', claims, loader)).resolves.toBe(false);
+  });
+
+  it('rejects hostile raw Yjs bytes before decode and bounds transport allocation', async () => {
+    const server = buildServer();
+    expect(server.configuration.websocketOptions).toMatchObject({
+      maxPayload: expect.any(Number),
+    });
+    expect(server.configuration.websocketOptions!.maxPayload).toBeLessThan(16 * 1024 * 1024);
+    const message = new OutgoingMessage('doc-1')
+      .createSyncMessage()
+      .writeUpdate(new Uint8Array(262_145))
+      .toUint8Array();
+    await expect(server.configuration.beforeHandleMessage!({
+      documentName: 'doc-1',
+      document: new Y.Doc(),
+      context: INTERNAL_CONTEXT,
+      update: message,
+      connection: {context: INTERNAL_CONTEXT},
+    } as never)).rejects.toMatchObject({status: 413, code: 'YjsUpdateTooLarge'});
+    const peerStyleMessage = new OutgoingMessage('doc-1').createSyncMessage();
+    writeVarUint(peerStyleMessage.encoder, 1);
+    writeVarUint8Array(peerStyleMessage.encoder, new Uint8Array(262_145));
+    await expect(server.configuration.beforeHandleMessage!({
+      documentName: 'doc-1', document: new Y.Doc(), context: INTERNAL_CONTEXT,
+      update: peerStyleMessage.toUint8Array(), connection: {context: INTERNAL_CONTEXT},
+    } as never)).rejects.toMatchObject({status: 413, code: 'YjsUpdateTooLarge'});
+    expect(mocks.storeDocumentRevision).not.toHaveBeenCalled();
+  });
+
+  it('authorizes read-only viewer sync traffic as read while still fencing it', async () => {
+    const server = buildServer();
+    const sender = new Y.Doc();
+    sender.getText('body').insert(0, 'viewer handshake state');
+    const bytes = new OutgoingMessage('doc-1')
+      .createSyncMessage()
+      .writeUpdate(Y.encodeStateAsUpdate(sender))
+      .toUint8Array();
+    const context = {
+      access: {
+        actor: {id: 'viewer', name: 'Viewer'}, bucket: 'default', prefix: '', role: 'viewer',
+        expiresAt: Date.now() + 60_000,
+      } satisfies AccessClaims,
+      user: {id: 'viewer', name: 'Viewer'}, role: 'viewer',
+    };
+
+    // Hocuspocus never applies a read-only connection's state, so its sync
+    // traffic is authorized as read instead of closing the viewer as an
+    // unauthorized writer.
+    await expect(server.configuration.beforeHandleMessage!({
+      documentName: 'doc-1', document: new Y.Doc(), context, update: bytes,
+      connection: {context, readOnly: true},
+    } as never)).resolves.toBeUndefined();
+
+    // The same bytes from a writable connection still require write.
+    await expect(server.configuration.beforeHandleMessage!({
+      documentName: 'doc-1', document: new Y.Doc(), context, update: bytes,
+      connection: {context, readOnly: false},
+    } as never)).rejects.toMatchObject({status: 403});
+
+    // The read downgrade does not weaken expiry.
+    const expired = {
+      ...context,
+      access: {...context.access, expiresAt: Date.now() - 1},
+    };
+    await expect(server.configuration.beforeHandleMessage!({
+      documentName: 'doc-1', document: new Y.Doc(), context: expired, update: bytes,
+      connection: {context: expired, readOnly: true},
+    } as never)).rejects.toMatchObject({status: 401});
+  });
+
+  it('stages a valid update on an isolated candidate before the shared document applies it', async () => {
+    const server = buildServer();
+    const original = new Y.Doc();
+    const sender = new Y.Doc();
+    sender.getText('body').insert(0, 'valid isolated update');
+    const update = Y.encodeStateAsUpdate(sender);
+    const message = new OutgoingMessage('doc-1').createSyncMessage().writeUpdate(update).toUint8Array();
+    const payload = {
+      documentName: 'doc-1', document: original, context: INTERNAL_CONTEXT,
+      update: message, connection: {context: INTERNAL_CONTEXT},
+    };
+    await server.configuration.beforeHandleMessage!(payload as never);
+    expect(original.getText('body').toString()).toBe('');
+    Y.applyUpdate(original, update);
+    await server.configuration.afterHandleMessage!(payload as never);
+    expect(original.getText('body').toString()).toBe('valid isolated update');
+  });
+
+  it('fences a late pre-revocation update and debounced store at the fresh tree generation', async () => {
+    const invalidator = treeRooms();
+    const history = stubHistory();
+    const server = buildServer(history, invalidator);
+    const context = {
+      access: {
+        actor: {id: 'actor', name: 'Actor'}, bucket: 'default', prefix: '', role: 'editor',
+        expiresAt: Date.now() + 60_000,
+      } satisfies AccessClaims,
+      user: {id: 'actor', name: 'Actor'}, role: 'editor', connectionId: 'connection-old',
+      treeId: 'tree-1', treeEventSeq: 4,
+    };
+    mocks.authorizeCurrentTreeContent.mockResolvedValue({
+      treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 5,
+    });
+
+    const closeConnections = vi.fn();
+    const documents = new Map([['doc-1', new Y.Doc()]]);
+    await expect(server.configuration.onChange!({
+      documentName: 'doc-1', context, update: new Uint8Array([0, 0]),
+      instance: {closeConnections, documents}, document: new Y.Doc(),
+      transactionOrigin: {source: 'connection'},
+    } as unknown as onChangePayload)).resolves.toBeUndefined();
+    expect(closeConnections).toHaveBeenCalledWith('doc-1');
+    expect(documents.has('doc-1')).toBe(false);
+    expect(history.record).not.toHaveBeenCalled();
+
+    await expect(server.configuration.onDisconnect!({
+      documentName: 'doc-1', context,
+    } as never)).resolves.toBeUndefined();
+    expect(mocks.releaseConnection).toHaveBeenCalledWith('connection-old');
+
+    context.treeEventSeq = 5;
+    mocks.authorizeCurrentTreeContent
+      .mockResolvedValueOnce({
+        treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 5,
+      })
+      .mockResolvedValueOnce({
+        treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 6,
+      });
+    await databaseExtension(server).configuration.store({
+      documentName: 'doc-1', lastContext: context, state: Buffer.from([0, 0]),
+    } as unknown as storePayload);
+    expect(mocks.storeDocumentRevision).toHaveBeenCalledOnce();
+    const storeInput = mocks.storeDocumentRevision.mock.calls[0]![0];
+    await expect(storeInput.beforeCommit()).rejects.toMatchObject({code: 'TreeGenerationChanged'});
+  });
+
+  it('closes instead of rejecting a claim-free history change on the live server', async () => {
+    const invalidator = treeRooms();
+    const history = stubHistory();
+    const server = buildServer(history, invalidator);
+    const closeConnections = vi.fn();
+    const documents = new Map([['doc-1', new Y.Doc()]]);
+
+    // Hocuspocus invokes onChange without awaiting it. A server-origin change
+    // arriving without a connection context (for example after an expired
+    // admission) must close the room, never reject into an unhandled promise
+    // that crashes the process for every hosted room.
+    await expect(server.configuration.onChange!({
+      documentName: 'doc-1',
+      context: undefined,
+      update: new Uint8Array([0, 0]),
+      instance: {closeConnections, documents},
+      document: new Y.Doc(),
+      transactionOrigin: {source: 'server'},
+    } as unknown as onChangePayload)).resolves.toBeUndefined();
+    expect(closeConnections).toHaveBeenCalledWith('doc-1');
+    expect(documents.has('doc-1')).toBe(false);
+    expect(history.record).not.toHaveBeenCalled();
+  });
+
+  it('fences a queued history flush at the update admission generation', async () => {
+    const history = stubHistory();
+    const invalidator = treeRooms();
+    const context = {
+      access: {
+        actor: {id: 'actor', name: 'Actor'}, bucket: 'default', prefix: '', role: 'editor',
+        expiresAt: Date.now() + 60_000,
+      } satisfies AccessClaims,
+      user: {id: 'actor', name: 'Actor'}, role: 'editor', connectionId: 'history-connection',
+      treeId: 'tree-1', treeEventSeq: 5,
+    };
+    recordCollaborationHistory(history, {
+      documentName: 'doc-1', document: new Y.Doc(), context,
+      transactionOrigin: {source: 'connection'},
+    } as unknown as onChangePayload, invalidator);
+    expect(history.record).toHaveBeenCalledOnce();
+
+    await storeCollaborationHistoryRevision({documentId: 'doc-1', state: new Uint8Array([0, 0]), instanceId: 'server-test'});
+    const storeInput = mocks.storeDocumentRevision.mock.calls[0]![0];
+    expect(storeInput.beforeCommit).toEqual(expect.any(Function));
+    mocks.authorizeCurrentTreeContent.mockResolvedValue({
+      treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 6,
+    });
+    await expect(storeInput.beforeCommit()).rejects.toMatchObject({code: 'TreeGenerationChanged'});
+  });
+
+  it('stages remote Redis updates before the shared document or receiver is touched', async () => {
+    const shared = new Y.Doc();
+    shared.getText('body').insert(0, 'x'.repeat(16 * 1024 * 1024 - 32));
+    const before = Y.encodeStateAsUpdate(shared);
+    expect(before.byteLength).toBeLessThan(16 * 1024 * 1024);
+    let receivedUpdate: Uint8Array<ArrayBufferLike> = new Uint8Array();
+    const extension = {
+      documents: new Map([['doc-1', shared]]),
+      instance: {documents: new Map([['doc-1', shared]])},
+      handleIncomingMessage: vi.fn(async (_channel: Buffer, _data: Buffer) => {
+        Y.applyUpdate(shared, receivedUpdate);
+      }),
+    };
+    const originalReceiver = extension.handleIncomingMessage;
+    const subscription = new EventEmitter();
+    Object.assign(extension, {sub: subscription});
+    // The real extension captures this callback in its constructor, before
+    // buildCollaborationServerConfiguration can install any wrappers.
+    subscription.on('messageBuffer', originalReceiver);
+    mocks.createRedisExtension.mockReturnValue(extension as never);
+    buildServer();
+
+    const sender = new Y.Doc();
+    sender.getText('body').insert(0, 'remote-overflow');
+    receivedUpdate = Y.encodeStateAsUpdate(sender);
+    const frame = new OutgoingMessage('doc-1').createSyncMessage().writeUpdate(receivedUpdate).toUint8Array();
+    const packet = Buffer.concat([Buffer.from([4]), Buffer.from('peer'), Buffer.from(frame)]);
+    subscription.emit('messageBuffer', Buffer.from('peer-channel'), packet);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(originalReceiver).not.toHaveBeenCalled();
+    expect(Y.encodeStateAsUpdate(shared)).toEqual(before);
+
+    // Reset the fixture itself to a small legal base for the independent
+    // later-delivery assertion; adding to the near-limit base must still fail.
+    shared.getText('body').delete(0, shared.getText('body').length);
+    shared.getText('body').insert(0, 'base');
+    const later = new Y.Doc();
+    later.getText('body').insert(0, 'later-valid');
+    receivedUpdate = Y.encodeStateAsUpdate(later);
+    const laterFrame = new OutgoingMessage('doc-1').createSyncMessage().writeUpdate(receivedUpdate).toUint8Array();
+    subscription.emit('messageBuffer', Buffer.from('peer-channel'), Buffer.concat([
+      Buffer.from([4]), Buffer.from('peer'), Buffer.from(laterFrame),
+    ]));
+    await vi.waitFor(() => expect(originalReceiver).toHaveBeenCalledOnce());
+    expect(shared.getText('body').toString()).toContain('later-valid');
+
+    // A room's initial peer reply can contain its whole legal document rather
+    // than a small incremental delta. It still passes isolated post-merge
+    // measurement, but is not an incremental 256 KiB client update.
+    const peerDocument = new Y.Doc();
+    peerDocument.getText('body').insert(0, 'z'.repeat(400_000));
+    const peerState = Y.encodeStateAsUpdate(peerDocument);
+    receivedUpdate = peerState;
+    const peerReply = new OutgoingMessage('doc-1').createSyncMessage();
+    writeVarUint(peerReply.encoder, 1);
+    writeVarUint8Array(peerReply.encoder, peerState);
+    subscription.emit('messageBuffer', Buffer.from('peer-channel'), Buffer.concat([
+      Buffer.from([4]), Buffer.from('peer'), Buffer.from(peerReply.toUint8Array()),
+    ]));
+    await vi.waitFor(() => expect(originalReceiver).toHaveBeenCalledTimes(2));
+    expect(shared.getText('body').toString()).toContain('z'.repeat(400_000));
+  },20_000);
+
+  it('enforces replacement aggregate bytes through the stateless mutation hook', async () => {
+    const server = buildServer();
+    const sendStateless = vi.fn();
+    const context = {
+      access: {actor: {id: 'actor', name: 'Actor'}, bucket: 'default', prefix: '', role: 'editor'},
+      user: {id: 'actor', name: 'Actor'}, role: 'editor', connectionId: 'replace-connection',
+    };
+    const send = async (edits: Array<Record<string, unknown>>) => {
+      await server.configuration.onStateless!({
+        documentName: 'doc-1', document: new Y.Doc(),
+        connection: {context, sendStateless},
+        payload: JSON.stringify({type: 'flowdoc.replace-all', operationId: 'replace-1', edits, estimatedBytes: 1}),
+      } as never);
+      const response = JSON.parse(sendStateless.mock.calls.at(-1)![0]);
+      return response;
+    };
+    const edit = (replacement: string, nodeKey = 'node-a') => ({
+      nodeKey, blockId: `block-${nodeKey}`, textIndex: 0,
+      start: 0, end: 1, expected: 'x', replacement,
+    });
+    await server.configuration.onStateless!({
+      documentName: 'doc-1', document: new Y.Doc(),
+      connection: {context, sendStateless}, payload: 'opaque-other-protocol',
+    } as never);
+    expect(sendStateless).not.toHaveBeenCalled();
+
+    const rejected = await send([edit('a'.repeat(40_000)), edit('b'.repeat(25_537), 'node-b')]);
+    expect(rejected).toMatchObject({ok: false, status: 413, code: 'ReplacePayloadTooLarge'});
+    expect(mocks.replacePlannedTextEdits).not.toHaveBeenCalled();
+
+    const exact = await send([edit('e\u0301'.repeat(32_000)), edit('x'.repeat(1_536), 'node-b')]);
+    expect(exact).toMatchObject({ok: true, operationId: 'replace-1'});
+    expect(mocks.replacePlannedTextEdits).toHaveBeenCalledOnce();
+  });
+
+  it('revalidates a client context and fences a stale tree generation before Replace-All', async () => {
+    const invalidator = treeRooms();
+    const server = buildServer(stubHistory(), invalidator);
+    const sendStateless = vi.fn();
+    const context = {
+      user: {id: 'client', name: 'Client'},
+      role: 'editor',
+      access: {actor: {id: 'client', name: 'Client'}, bucket: 'default', prefix: '', role: 'editor'},
+      connectionId: 'client-connection',
+      treeId: 'tree-1',
+      treeEventSeq: 4,
+    };
+    expect(isInternalOperationContext(context)).toBe(false);
+    mocks.authorizeCurrentTreeContent.mockResolvedValue({
+      treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 5,
+    });
+
+    await expect(server.configuration.onStateless!({
+      documentName: 'doc-1',
+      document: new Y.Doc(),
+      connection: {context, sendStateless},
+      payload: JSON.stringify({
+        type: 'flowdoc.replace-all',
+        operationId: 'stale-generation',
+        edits: [{
+          nodeKey: 'node-a', blockId: 'block-a', textIndex: 0,
+          start: 0, end: 1, expected: 'x', replacement: 'y',
+        }],
+      }),
+    } as never)).rejects.toMatchObject({code: 'TreeGenerationChanged'});
+    expect(mocks.replacePlannedTextEdits).not.toHaveBeenCalled();
+    expect(sendStateless).not.toHaveBeenCalled();
+  });
+
+  it('revalidates a client context and fences a stale tree generation before applying an update', async () => {
+    const invalidator = treeRooms();
+    const server = buildServer(stubHistory(), invalidator);
+    const context = {
+      user: {id: 'client', name: 'Client'},
+      role: 'editor',
+      access: {actor: {id: 'client', name: 'Client'}, bucket: 'default', prefix: '', role: 'editor'},
+      connectionId: 'client-connection',
+      treeId: 'tree-1',
+      treeEventSeq: 4,
+    };
+    mocks.authorizeCurrentTreeContent.mockResolvedValue({
+      treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 5,
+    });
+    const sender = new Y.Doc();
+    sender.getText('body').insert(0, 'stale');
+    const update = new OutgoingMessage('doc-1')
+      .createSyncMessage()
+      .writeUpdate(Y.encodeStateAsUpdate(sender))
+      .toUint8Array();
+
+    await expect(server.configuration.beforeHandleMessage!({
+      documentName: 'doc-1',
+      document: new Y.Doc(),
+      context,
+      update,
+      connection: {context},
+    } as never)).rejects.toMatchObject({code: 'TreeGenerationChanged'});
+  });
+
+  it('returns a structured ReplacePayloadInvalid response for malformed replacement input', async () => {
+    const server = buildServer();
+    const sendStateless = vi.fn();
+    const context = {
+      user: {id: 'client', name: 'Client'},
+      role: 'editor',
+      access: {actor: {id: 'client', name: 'Client'}, bucket: 'default', prefix: '', role: 'editor'},
+      connectionId: 'client-connection',
+    };
+
+    await server.configuration.onStateless!({
+      documentName: 'doc-1',
+      document: new Y.Doc(),
+      connection: {context, sendStateless},
+      payload: JSON.stringify({
+        type: 'flowdoc.replace-all', operationId: 'malformed', edits: [],
+      }),
+    } as never);
+
+    expect(JSON.parse(sendStateless.mock.calls.at(-1)![0])).toMatchObject({
+      type: 'flowdoc.replace-all.result',
+      ok: false,
+      status: 400,
+      code: 'ReplacePayloadInvalid',
+    });
+    expect(mocks.replacePlannedTextEdits).not.toHaveBeenCalled();
+  });
+
+  it('keeps explicit internal operation contexts eligible for readiness probes', () => {
+    expect(isInternalOperationContext(INTERNAL_CONTEXT)).toBe(true);
+    expect(isInternalOperationContext({user: INTERNAL_CONTEXT.user})).toBe(false);
+  });
+
+  it('shares the Replace-All budget across two independent stateless serving configurations',async () => {
+    const counts = new Map<string,number>();
+    const deps = {
+      increment: async (key: string) => { const value = (counts.get(key) ?? 0)+1; counts.set(key,value); return value; },
+      hmac: (value: string) => createHmac('sha256',Buffer.alloc(32,10)).update(value).digest('base64url'),
+    };
+    const first = buildServer(stubHistory(),undefined,createSharedRateLimiter(deps));
+    const second = buildServer(stubHistory(),undefined,createSharedRateLimiter(deps));
+    const sendStateless = vi.fn();
+    const context = {
+      access: {actor: {id: 'replace-limit-actor',name: 'Actor'},bucket: 'default',prefix: '',role: 'editor'},
+      user: {id: 'replace-limit-actor',name: 'Actor'},role: 'editor',connectionId: 'replace-limit-connection',
+    };
+    const edit = {nodeKey: 'node-a',blockId: 'block-a',textIndex: 0,start: 0,end: 1,expected: 'x',replacement: 'y'};
+    for (let index = 0; index < 5; index += 1) {
+      await (index % 2 === 0 ? first : second).configuration.onStateless!({
+        documentName: 'doc-1',document: new Y.Doc(),connection: {context,sendStateless},
+        payload: JSON.stringify({type: 'flowdoc.replace-all',operationId: `replace-${index}`,edits: [edit]}),
+      } as never);
+      expect(JSON.parse(sendStateless.mock.calls.at(-1)![0])).toMatchObject({ok: true});
+    }
+    await first.configuration.onStateless!({
+      documentName: 'doc-1',document: new Y.Doc(),connection: {context,sendStateless},
+      payload: JSON.stringify({type: 'flowdoc.replace-all',operationId: 'replace-denied',edits: [edit]}),
+    } as never);
+    expect(JSON.parse(sendStateless.mock.calls.at(-1)![0])).toMatchObject({ok: false,status: 429,code: 'TooManyRequests'});
+    expect(mocks.replacePlannedTextEdits).toHaveBeenCalledTimes(5);
   });
 
   it('fetches documents with the postgres read', async () => {
@@ -271,6 +777,7 @@ describe('collaboration server configuration', () => {
 
     const fetched = await databaseExtension(server).configuration.fetch({
       documentName: 'doc-1',
+      context: INTERNAL_CONTEXT,
     } as unknown as fetchPayload);
 
     expect(mocks.getDocumentState).toHaveBeenCalledWith('doc-1');

@@ -13,20 +13,68 @@ import {randomUUID} from 'node:crypto';
 import type {PoolClient} from 'pg';
 
 import type {Actor} from '../auth-types.js';
-import {buildTreeSnapshot, type TreeSnapshotState} from './snapshot.js';
+import type {TreeTemplatePin} from '../templates/default-tree.js';
+import {loadExactTreeTemplate} from '../templates/tree-loader.js';
+import type {TreeTemplateManifest} from '../templates/tree-manifest.js';
+import {
+  buildTreeSnapshot,
+  validateTreeSnapshot,
+  type TreeSnapshotSource,
+  type TreeSnapshotState,
+} from './snapshot.js';
 import {loadTreeRows} from './tree-db.js';
+import {appendSecurityLedgerEntry} from './activity-store.js';
 import type {TreeEvent} from './types.js';
 
-/** How a snapshot row came to exist. */
-export type TreeSnapshotSource = 'mutation' | 'backfill' | 'restore';
+export type {TreeSnapshotSource} from './snapshot.js';
 
-/** Builds the snapshot of the current rows without writing anything. */
+/** Builds the snapshot of current rows, resolving any live pin/policy afresh. */
 export async function buildCurrentTreeSnapshot(
   client: PoolClient,
   documentId: string,
+  current?: {
+    source?: TreeSnapshotSource;
+    template?: TreeTemplatePin;
+    manifest?: TreeTemplateManifest;
+  },
 ): Promise<TreeSnapshotState> {
+  let template = current?.template;
+  let manifest = current?.manifest;
+  if (template === undefined || manifest === undefined) {
+    const selected = await client.query<{
+      bucket: string;
+      template_id: string | null;
+      template_version: string | null;
+      template_manifest_hash: string | null;
+    }>(
+      `SELECT d.bucket, t.template_id, t.template_version, t.template_manifest_hash
+         FROM document_trees t JOIN documents d ON d.id = t.document_id
+        WHERE t.document_id = $1`,
+      [documentId],
+    );
+    const row = selected.rows[0];
+    if (row === undefined) throw new Error('Document tree not found');
+    if (row.template_id !== null) {
+      template = {
+        id: row.template_id,
+        version: row.template_version!,
+        manifestHash: row.template_manifest_hash!,
+      };
+      if (manifest === undefined) {
+        manifest = (await loadExactTreeTemplate({
+          pin: template, bucket: row.bucket, db: client, selection: 'existing-pin',
+        })).manifest;
+      }
+    }
+  }
   const rows = await loadTreeRows(documentId, client);
-  return buildTreeSnapshot(rows);
+  return template === undefined
+    ? buildTreeSnapshot(rows)
+    : buildTreeSnapshot(rows, {
+        source: current?.source ?? 'mutation',
+        template,
+        manifest: manifest!,
+      });
 }
 
 async function insertTreeSnapshot(
@@ -39,6 +87,13 @@ async function insertTreeSnapshot(
     actor?: Actor;
   },
 ): Promise<void> {
+  // Older callers may still supply the interim shape. Re-resolve the live pin
+  // and graph so every newly written templated row, including migration review,
+  // crosses one fail-closed schema-2 boundary without trusting stored ACLs.
+  const snapshot = input.snapshot.schema === 1
+    ? await buildCurrentTreeSnapshot(client, input.documentId, {source: input.source})
+    : input.snapshot;
+  validateTreeSnapshot(snapshot);
   await client.query(
     `INSERT INTO document_tree_snapshots
         (document_id, tree_version, source, snapshot, actor_id, actor_name)
@@ -48,7 +103,7 @@ async function insertTreeSnapshot(
       input.documentId,
       input.treeVersion,
       input.source,
-      JSON.stringify(input.snapshot),
+      JSON.stringify(snapshot),
       input.actor?.id ?? null,
       input.actor?.name ?? null,
     ],
@@ -69,7 +124,7 @@ export async function writeCurrentTreeSnapshot(
     actor?: Actor;
   },
 ): Promise<TreeSnapshotState> {
-  const snapshot = await buildCurrentTreeSnapshot(client, input.documentId);
+  const snapshot = await buildCurrentTreeSnapshot(client, input.documentId, {source: input.source});
   await insertTreeSnapshot(client, {...input, snapshot});
   return snapshot;
 }
@@ -92,6 +147,66 @@ export async function ensureTreeSnapshot(
  * event row's DB timestamp as an ISO string; publishing stays with the
  * caller.
  */
+export type NextTreeVersionResult = {
+  treeVersion: number;
+  eventSeq: number;
+  event: TreeEvent;
+};
+
+/**
+ * Advances exactly one locked tree version and writes its one event/snapshot.
+ * The optimistic version predicate is retained even though callers hold the
+ * row lock, making an accidental unlocked second writer fail closed.
+ */
+export async function writeNextTreeVersion(
+  client: PoolClient,
+  input: {
+    documentId: string;
+    currentVersion: number;
+    source: TreeSnapshotSource;
+    actor: Actor;
+    event: Omit<TreeEvent, 'treeVersion' | 'at'> & {at?: string};
+    snapshot: TreeSnapshotState;
+  },
+): Promise<NextTreeVersionResult> {
+  const updated = await client.query<{tree_version: string | number}>(
+    `UPDATE document_trees
+        SET tree_version = tree_version + 1, updated_at = now()
+      WHERE document_id = $1 AND tree_version = $2
+      RETURNING tree_version`,
+    [input.documentId, input.currentVersion],
+  );
+  const row = updated.rows[0];
+  if (row === undefined) {
+    throw new Error('The locked document tree version could not be advanced exactly once');
+  }
+  const treeVersion = Number(row.tree_version);
+  if (treeVersion !== input.currentVersion + 1) {
+    throw new Error('The document tree version advanced by more than one');
+  }
+  const audit = await writeTreeVersion(client, {
+    documentId: input.documentId,
+    treeVersion,
+    source: input.source,
+    actor: input.actor,
+    event: {
+      ...input.event,
+      treeVersion,
+      at: input.event.at ?? new Date().toISOString(),
+    },
+    snapshot: input.snapshot,
+  });
+  return {
+    treeVersion,
+    eventSeq: audit.eventSeq,
+    event: {
+      ...input.event,
+      treeVersion,
+      at: audit.createdAt,
+    },
+  };
+}
+
 export async function writeTreeVersion(
   client: PoolClient,
   input: {
@@ -126,6 +241,23 @@ export async function writeTreeVersion(
     ],
   );
   const row = inserted.rows[0]!;
+  const securityEvent = input.event.type === 'tree.migration.grants.approved' ? 'grants.approved'
+    : input.event.type === 'tree.migration.applied' ? 'migration.applied'
+      : input.event.type === 'tree.node.acl' ? 'tree.acl.changed'
+        : input.event.type === 'tree.node.visibility' ? 'tree.policy.changed' : null;
+  if (securityEvent !== null) {
+    await appendSecurityLedgerEntry({
+      eventType: securityEvent,treeDocumentId: input.documentId,
+      documentId: input.documentId,actorId: input.actor.id,
+      occurredAt: new Date(row.created_at),
+      payload: {
+        ...(input.event.diffHash === undefined ? {} : {diffHash: input.event.diffHash}),
+        ...(input.event.planHash === undefined ? {} : {planHash: input.event.planHash}),
+        ...(input.event.target?.manifestHash === undefined ? {} : {manifestHash: input.event.target.manifestHash}),
+        status: 'complete',
+      },
+    },client);
+  }
   await insertTreeSnapshot(client, {
     documentId: input.documentId,
     treeVersion: input.treeVersion,

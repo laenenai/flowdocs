@@ -7,13 +7,17 @@ import {
 } from './validate.js';
 import {TemplateValidationError} from './types.js';
 import type {
+  Schema1DocumentTemplateManifest,
+  Schema2DocumentTemplateManifest,
   TemplateBlock,
   TemplateCapability,
   TemplateGrantCapability,
-  TemplateManifest,
 } from './types.js';
 
-type ManifestInput = Omit<TemplateManifest, 'defaultLocale'> & {
+type ManifestInput = Omit<
+  Schema1DocumentTemplateManifest,
+  'defaultLocale'
+> & {
   defaultLocale?: string;
 };
 
@@ -107,12 +111,17 @@ function block(): TemplateBlock {
  * The fixture is raw manifest input: ACL capabilities here use the declared
  * vocabulary (`edit`), not the normalized grant vocabulary (`write`).
  */
-type Schema2Fixture = Omit<TemplateManifest, 'schema' | 'acl'> & {
+type Schema2Fixture = Omit<
+  Schema2DocumentTemplateManifest,
+  'schema' | 'acl' | 'sections' | 'workflow'
+> & {
   schema: 2;
+  workflow?: Schema2DocumentTemplateManifest['workflow'];
+  sections?: Schema2DocumentTemplateManifest['sections'];
   acl?: Record<
     string,
     {
-      label: TemplateManifest['label'];
+      label: Schema2DocumentTemplateManifest['label'];
       sections: Record<string, TemplateCapability | TemplateCapability[]>;
     }
   >;
@@ -196,7 +205,7 @@ function expectValidationError(
   throw new Error('expected parseTemplateManifest to reject the input');
 }
 
-function hashFixture(): TemplateManifest {
+function hashFixture(): Schema1DocumentTemplateManifest {
   return {
     schema: 1,
     id: 'controlled-policy',
@@ -395,7 +404,7 @@ describe('parseTemplateManifest', () => {
   });
 
   it('rejects unknown fields with a path-qualified error', () => {
-    const manifest = validManifest() as TemplateManifest & {
+    const manifest = validManifest() as Schema1DocumentTemplateManifest & {
       extra?: string;
     };
     manifest.extra = 'nope';
@@ -405,7 +414,7 @@ describe('parseTemplateManifest', () => {
   });
 
   it('rejects unknown block fields with a path-qualified error', () => {
-    const manifest = validManifest() as TemplateManifest;
+    const manifest = validManifest() as Schema1DocumentTemplateManifest;
     (manifest.blocks[0] as Record<string, unknown>).colour = 'red';
 
     const error = expectValidationError(manifest, /unknown field/i);
@@ -413,7 +422,7 @@ describe('parseTemplateManifest', () => {
   });
 
   it('rejects unknown check fields with a path-qualified error', () => {
-    const manifest = validManifest() as TemplateManifest;
+    const manifest = validManifest() as Schema1DocumentTemplateManifest;
     (manifest.checks[0] as Record<string, unknown>).timeout = 30_000;
 
     const error = expectValidationError(manifest, /unknown field/i);
@@ -421,7 +430,7 @@ describe('parseTemplateManifest', () => {
   });
 
   it('rejects unknown approval fields with a path-qualified error', () => {
-    const manifest = validManifest() as TemplateManifest;
+    const manifest = validManifest() as Schema1DocumentTemplateManifest;
     (manifest.approval as unknown as Record<string, unknown>).stages = 2;
 
     const error = expectValidationError(manifest, /unknown field/i);
@@ -429,7 +438,7 @@ describe('parseTemplateManifest', () => {
   });
 
   it('rejects unknown localized-text keys with a path-qualified error', () => {
-    const manifest = validManifest() as TemplateManifest;
+    const manifest = validManifest() as Schema1DocumentTemplateManifest;
     (manifest.label as Record<string, unknown>).fr = 'Politique';
 
     const error = expectValidationError(manifest, /unknown locale/i);
@@ -437,7 +446,7 @@ describe('parseTemplateManifest', () => {
   });
 
   it('rejects unknown table fields with a path-qualified error', () => {
-    const manifest = validManifest() as TemplateManifest;
+    const manifest = validManifest() as Schema1DocumentTemplateManifest;
     (manifest.blocks[2].table as Record<string, unknown>).widths = [1];
 
     const error = expectValidationError(manifest, /unknown field/i);
@@ -711,7 +720,7 @@ describe('parseTemplateManifest schema 2', () => {
   });
 
   it('rejects a schema-1 manifest with a block section', () => {
-    const manifest = validManifest() as TemplateManifest;
+    const manifest = validManifest() as Schema1DocumentTemplateManifest;
     (manifest.blocks[0] as TemplateBlock).section = 'finance';
 
     const error = expectValidationError(manifest, /unknown field/i);
@@ -724,7 +733,7 @@ describe('parseTemplateManifest schema 2', () => {
       acl: {
         'finance-reviewer': {label: 'Finance reviewer', sections: {finance: 'edit'}},
       },
-    });
+    }) as Schema2DocumentTemplateManifest;
 
     expect(parsed.acl?.['finance-reviewer'].sections.finance).toEqual([
       'read',
@@ -824,12 +833,12 @@ describe('templateManifestHash', () => {
     // Deliberately bypass parseTemplateManifest: parsing rebuilds objects in a
     // fixed order and would hide a canonicalizer that never sorts keys.
     const first = hashFixture();
-    const second = reverseKeys(first) as TemplateManifest;
+    const second = reverseKeys(first) as Schema1DocumentTemplateManifest;
 
     expect(canonicalJson(second)).toBe(canonicalJson(first));
     expect(templateManifestHash(second)).toBe(templateManifestHash(first));
 
-    const changed: TemplateManifest = {
+    const changed: Schema1DocumentTemplateManifest = {
       ...first,
       checks: first.checks.map((check, index) =>
         index === 0

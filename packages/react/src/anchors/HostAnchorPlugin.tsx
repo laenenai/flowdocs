@@ -92,6 +92,8 @@ function insertHostAnchor(
 export type HostAnchorPluginProps = {
   config?: HostAnchorConfig | null;
   readOnly?: boolean;
+  authorizationGeneration?: number;
+  authorizationToken?: string;
 };
 
 /**
@@ -102,10 +104,14 @@ export type HostAnchorPluginProps = {
 export function HostAnchorPlugin({
   config,
   readOnly = false,
+  authorizationGeneration = 0,
+  authorizationToken,
 }: HostAnchorPluginProps): JSX.Element | null {
   const [editor] = useLexicalComposerContext();
   const creatingRef = useRef(false);
   const mountedRef = useRef(true);
+  const epochRef = useRef({generation: authorizationGeneration,token: authorizationToken});
+  epochRef.current = {generation: authorizationGeneration,token: authorizationToken};
 
   useEffect(() => {
     mountedRef.current = true;
@@ -125,6 +131,7 @@ export function HostAnchorPlugin({
           return true;
         }
         creatingRef.current = true;
+        const requestEpoch = {...epochRef.current};
         const selectedText = editor.getEditorState().read(() => {
           const selection = $getSelection();
           if (!$isRangeSelection(selection) || selection.isCollapsed()) {
@@ -140,7 +147,9 @@ export function HostAnchorPlugin({
               : {defaultDisplay: display, selectedText},
           )
           .then((payload) => {
-            if (!mountedRef.current || payload === null) {
+            if (!mountedRef.current || payload === null ||
+              epochRef.current.generation !== requestEpoch.generation ||
+              epochRef.current.token !== requestEpoch.token) {
               return;
             }
             const validation = validateHostAnchorPayload(payload, config);
@@ -160,7 +169,7 @@ export function HostAnchorPlugin({
       },
       COMMAND_PRIORITY_EDITOR,
     );
-  }, [config, editor, readOnly]);
+  }, [authorizationGeneration,authorizationToken,config,editor,readOnly]);
 
   return null;
 }

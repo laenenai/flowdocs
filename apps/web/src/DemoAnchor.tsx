@@ -53,6 +53,7 @@ export function DemoAnchor({
   anchor,
   readOnly,
   remove,
+  resolution: hostResolution,
 }: HostAnchorRenderProps): JSX.Element {
   const [resolution, setResolution] = useState<Resolution>({
     status: 'loading',
@@ -154,8 +155,12 @@ export function DemoAnchor({
   const link = (
     <a
       className="demo-anchor-link"
-      href={item.href}
-      onClick={stopEvent}
+      href={hostResolution?.url ?? '#'}
+      aria-disabled={hostResolution?.url == null}
+      onClick={(event) => {
+        stopEvent(event);
+        if (hostResolution?.url == null) event.preventDefault();
+      }}
       rel="noreferrer noopener"
       target="_blank"
       title={`${item.title} — ${item.subtitle} (opens in a new tab)`}

@@ -4,7 +4,10 @@ import {TemplateValidationError} from './types.js';
 import type {
   CheckKind,
   CheckSeverity,
+  DocumentTemplateManifest,
   LocalizedText,
+  Schema1DocumentTemplateManifest,
+  Schema2DocumentTemplateManifest,
   TemplateAclRole,
   TemplateBlock,
   TemplateBlockType,
@@ -15,6 +18,8 @@ import type {
   TemplateSection,
   TemplateWorkflowRef,
 } from './types.js';
+import {parseTreeTemplateManifest} from './tree-manifest.js';
+import type {TreeTemplateManifest} from './tree-manifest.js';
 import {resolveWorkflow} from './workflow.js';
 
 const ROOT_PATH = '$';
@@ -264,7 +269,7 @@ function parseLocalizedText(value: unknown, path: string): LocalizedText {
 
 function parseApproval(
   value: unknown,
-): NonNullable<TemplateManifest['approval']> {
+): NonNullable<DocumentTemplateManifest['approval']> {
   const path = '$.approval';
   if (!isPlainObject(value)) {
     fail(path, 'approval must be an object');
@@ -945,7 +950,7 @@ function seedSatisfies(
  * correctly"; this answers "could a document created from it ever be
  * completed or unlocked". Every failure names the field to fix.
  */
-function lintPolicy(manifest: TemplateManifest): void {
+function lintPolicy(manifest: Schema2DocumentTemplateManifest): void {
   const sections = manifest.sections ?? [];
   const sectionByKey = new Map(sections.map((section) => [section.key, section]));
   const acl = manifest.acl ?? {};
@@ -1071,13 +1076,27 @@ function lintPolicy(manifest: TemplateManifest): void {
  * original v1 path byte for byte; schema 2 adds sections, ACL, a workflow
  * reference, and read-only seeds, then runs the policy lint.
  */
+export function parseTemplateManifest(input: {
+  schema: 3;
+  kind: 'tree';
+}): TreeTemplateManifest;
+export function parseTemplateManifest(input: {
+  schema: 1;
+}): Schema1DocumentTemplateManifest;
+export function parseTemplateManifest(input: {
+  schema: 2;
+}): Schema2DocumentTemplateManifest;
+export function parseTemplateManifest(input: unknown): TemplateManifest;
 export function parseTemplateManifest(input: unknown): TemplateManifest {
   if (!isPlainObject(input)) {
     fail(ROOT_PATH, 'manifest must be an object');
   }
 
+  if (input.schema === 3) {
+    return parseTreeTemplateManifest(input);
+  }
   if (input.schema !== 1 && input.schema !== 2) {
-    fail('$.schema', 'schema must be 1 or 2');
+    fail('$.schema', 'schema must be 1, 2, or 3');
   }
   const schema = input.schema;
   assertKnownFields(
@@ -1139,7 +1158,7 @@ export function parseTemplateManifest(input: unknown): TemplateManifest {
   const blocks = parseBlocks(input.blocks, 2);
   const checks = parseChecks(input.checks, blocks);
 
-  const manifest: TemplateManifest = {
+  const manifest: Schema2DocumentTemplateManifest = {
     schema: 2,
     id,
     version,

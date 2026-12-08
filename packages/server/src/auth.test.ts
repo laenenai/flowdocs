@@ -12,6 +12,12 @@ import {
   hasCapability,
   verifyAccessToken,
 } from './auth.js';
+import {
+  internalOperationContext,
+  isInternalOperationActor,
+  isInternalOperationContext,
+  wildcardClaims,
+} from './auth-request.js';
 import type {Capability, DocumentRole} from './auth-types.js';
 
 const ISSUER = 'https://app.example.test';
@@ -46,6 +52,11 @@ type TokenOverrides = {
   role?: string;
   subject?: string;
   templateRoles?: unknown;
+  treeGrants?: unknown;
+  nodeRoles?: unknown;
+  issuedAt?: number | string | null;
+  notBefore?: number | string | null;
+  extraClaims?: Record<string, unknown>;
 };
 
 async function signToken(overrides: TokenOverrides = {}): Promise<string> {
@@ -57,9 +68,26 @@ async function signToken(overrides: TokenOverrides = {}): Promise<string> {
   const claims: Record<string, unknown> = {
     color: '#2563eb',
     role: overrides.role ?? 'editor',
+    ...overrides.extraClaims,
   };
   if (overrides.templateRoles !== undefined) {
     claims.templateRoles = overrides.templateRoles;
+  }
+  if (overrides.treeGrants !== undefined) {
+    claims.treeGrants = overrides.treeGrants;
+  }
+  if (overrides.nodeRoles !== undefined) {
+    claims.nodeRoles = overrides.nodeRoles;
+  }
+  if (overrides.issuedAt !== undefined && typeof overrides.issuedAt !== 'number') {
+    if (overrides.issuedAt !== null) {
+      claims.iat = overrides.issuedAt;
+    }
+  }
+  if (overrides.notBefore !== undefined && typeof overrides.notBefore !== 'number') {
+    if (overrides.notBefore !== null) {
+      claims.nbf = overrides.notBefore;
+    }
   }
   if (overrides.bucket !== null) {
     claims.bucket = overrides.bucket ?? 'acme';
@@ -78,9 +106,17 @@ async function signToken(overrides: TokenOverrides = {}): Promise<string> {
     .setProtectedHeader({alg: 'EdDSA', typ: 'JWT'})
     .setSubject(overrides.subject ?? 'user_123')
     .setIssuer(overrides.issuer ?? ISSUER)
-    .setAudience(overrides.audience ?? AUDIENCE)
-    .setIssuedAt(now)
-    .setNotBefore(now - 1);
+    .setAudience(overrides.audience ?? AUDIENCE);
+  if (overrides.issuedAt !== null && typeof overrides.issuedAt !== 'string') {
+    token = token.setIssuedAt(
+      typeof overrides.issuedAt === 'number' ? overrides.issuedAt : now,
+    );
+  }
+  if (overrides.notBefore !== null && typeof overrides.notBefore !== 'string') {
+    token = token.setNotBefore(
+      typeof overrides.notBefore === 'number' ? overrides.notBefore : now - 1,
+    );
+  }
 
   if (overrides.expiresAt === null) {
     // Deliberately omit exp.
@@ -155,6 +191,69 @@ describe('createJwtVerifier', () => {
     const token = await signToken({expiresAt: null});
 
     await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
+  });
+
+  it('accepts a token with exactly a 15-minute issued lifetime', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signToken({issuedAt: now, expiresAt: now + 900});
+
+    await expect(verifier(token)).resolves.toMatchObject({role: 'editor'});
+  });
+
+  it('rejects a token whose issued lifetime exceeds 15 minutes', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signToken({issuedAt: now, expiresAt: now + 901});
+
+    await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
+  });
+
+  it('bounds a token without iat by its remaining expiry', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const valid = await signToken({
+      issuedAt: null,
+      notBefore: null,
+      expiresAt: now + 60,
+    });
+    const excessive = await signToken({
+      issuedAt: null,
+      notBefore: null,
+      expiresAt: now + 901,
+    });
+
+    await expect(verifier(valid)).resolves.toMatchObject({role: 'editor'});
+    await expect(verifier(excessive)).rejects.toBeInstanceOf(AccessTokenError);
+  });
+
+  it.each([
+    ['iat', {issuedAt: 'not-a-number'}],
+    ['nbf', {notBefore: 'not-a-number'}],
+  ] as const)('rejects a non-numeric %s claim', async (_label, overrides) => {
+    const token = await signToken(overrides);
+    await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
+  });
+
+  it('rejects a future iat that would shorten the apparent lifetime', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signToken({issuedAt: now + 60, expiresAt: now + 100});
+
+    await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
+  });
+
+  it('rejects expired claims at authorization revalidation', () => {
+    expect(() =>
+      assertClaimsAccess(
+        {
+          actor: {id: 'user_123', name: 'Ada Lovelace'},
+          bucket: 'acme',
+          documentId: DOCUMENT_ID,
+          prefix: 'contracts/',
+          role: 'owner',
+          expiresAt: Date.now() - 1,
+        },
+        {bucket: 'acme', id: DOCUMENT_ID, key: 'contracts/msa'},
+        'read',
+      ),
+    ).toThrow(expect.objectContaining({status: 401}));
   });
 
   it('rejects a token with the wrong audience', async () => {
@@ -320,6 +419,56 @@ describe('templateRoles claims', () => {
   });
 });
 
+describe('tree grants and legacy node roles', () => {
+  const treeGrants = [
+    {
+      treeId: '22222222-2222-4222-8222-222222222222',
+      bucket: 'acme',
+      prefix: 'projects/acme/',
+      role: 'viewer',
+      nodeId: 'node-overview',
+      documentId: 'doc-overview',
+      nodeRoles: {'node-overview': ['finance-reviewer']},
+    },
+  ];
+
+  it('verifies and preserves canonical tree grants', async () => {
+    const token = await signToken({treeGrants});
+
+    await expect(verifier(token)).resolves.toMatchObject({treeGrants});
+  });
+
+  it('keeps a valid legacy node role assignment available only as legacy claims', async () => {
+    const nodeRoles = {'node-overview': ['finance-reviewer']};
+    const token = await signToken({nodeRoles});
+
+    await expect(verifier(token)).resolves.toMatchObject({nodeRoles});
+  });
+
+  it.each([
+    ['a scoped owner', [{...treeGrants[0]!, role: 'owner'}]],
+    ['nested owner', [{...treeGrants[0]!, nodeRoles: {'node-overview': ['owner']}}]],
+    ['an alias', {treeGrant: treeGrants[0]}],
+    ['mixed scopes', [treeGrants[0], {...treeGrants[0]!, nodeId: undefined, documentId: undefined}]],
+  ])('rejects %s in treeGrants', async (_label, value) => {
+    const token = await signToken({treeGrants: value});
+    await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
+  });
+
+  it('rejects reserved owner in a legacy node role array', async () => {
+    const token = await signToken({nodeRoles: {'node-overview': ['owner']}});
+    await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
+  });
+
+  it.each(['treeGrant', 'scope', 'treeRole', 'contentDocumentIds'])(
+    'rejects the legacy top-level %s grant alias',
+    async (alias) => {
+      const token = await signToken({extraClaims: {[alias]: treeGrants[0]}});
+      await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
+    },
+  );
+});
+
 describe('role capability matrix', () => {
   const expected: Record<DocumentRole, Record<Capability, boolean>> = {
     viewer: {comment: false, owner: false, read: true, review: false, write: false},
@@ -411,5 +560,96 @@ describe('dev tokens', () => {
 
     const claims = await verifyAccessToken(token);
     expect(claims.templateRoles).toEqual(templateRoles);
+  });
+
+  it('round-trips canonical tree grants with a 15-minute issued lifetime', async () => {
+    const treeGrants = [
+      {
+        treeId: OTHER_DOCUMENT_ID,
+        bucket: 'acme',
+        prefix: 'projects/acme/',
+        role: 'viewer',
+        nodeId: 'node-overview',
+      },
+    ];
+    const token = await signDevToken({bucket: 'acme', role: 'owner', treeGrants});
+    const payload = JSON.parse(
+      Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8'),
+    ) as {exp: number; iat: number};
+
+    expect(payload.exp - payload.iat).toBe(900);
+    await expect(verifyAccessToken(token)).resolves.toMatchObject({treeGrants});
+  });
+
+  it('refuses to sign grants or legacy node roles that production rejects', async () => {
+    await expect(
+      signDevToken({
+        bucket: 'acme',
+        role: 'owner',
+        treeGrants: [
+          {
+            treeId: OTHER_DOCUMENT_ID,
+            bucket: 'acme',
+            prefix: '',
+            role: 'owner',
+            nodeId: 'node-overview',
+          },
+        ],
+      }),
+    ).rejects.toThrow('Invalid tree grants');
+    await expect(
+      signDevToken({
+        bucket: 'acme',
+        role: 'viewer',
+        nodeRoles: {'node-overview': ['owner']},
+      }),
+    ).rejects.toThrow('Invalid node roles');
+  });
+});
+
+describe('internal operation marker', () => {
+  it('does not mark verified token or wildcard actors as internal', async () => {
+    const token = await signDevToken({
+      bucket: 'acme',
+      role: 'editor',
+      name: 'Alice',
+    });
+    const claims = await verifyAccessToken(token);
+    expect(isInternalOperationContext(claims)).toBe(false);
+    expect(isInternalOperationContext({user: claims.actor})).toBe(false);
+    expect(isInternalOperationActor(claims.actor)).toBe(false);
+
+    const wildcard = wildcardClaims();
+    expect(isInternalOperationContext(wildcard)).toBe(false);
+    expect(isInternalOperationContext({user: wildcard.actor})).toBe(false);
+    expect(isInternalOperationActor(wildcard.actor)).toBe(false);
+  });
+
+  it('marks only the exact context object created by the server helper', () => {
+    const internal = internalOperationContext({id: 'server', name: 'Server'});
+    expect(isInternalOperationContext(internal)).toBe(true);
+    expect(isInternalOperationActor(internal.user)).toBe(true);
+
+    // Identity, not a copyable/serializable property, is the marker.
+    expect(isInternalOperationContext({...internal})).toBe(false);
+    expect(isInternalOperationContext({user: {...internal.user}})).toBe(false);
+    expect(isInternalOperationActor({...internal.user})).toBe(false);
+    expect(isInternalOperationContext(
+      JSON.parse(JSON.stringify(internal)) as unknown,
+    )).toBe(false);
+  });
+
+  it('keeps server-owned extras on the same identity-marked context', () => {
+    const internal = internalOperationContext(
+      {id: 'server', name: 'Server'},
+      {skipHistory: true},
+    );
+    expect(internal.skipHistory).toBe(true);
+    expect(internal.user).toMatchObject({id: 'server'});
+    expect(isInternalOperationContext(internal)).toBe(true);
+    expect(isInternalOperationActor(internal.user)).toBe(true);
+    // Extras do not weaken the marker: a copy is still not internal.
+    expect(isInternalOperationContext({...internal})).toBe(false);
+    expect(isInternalOperationContext({skipHistory: true, user: internal.user})).toBe(false);
   });
 });

@@ -23,6 +23,8 @@ const CORE_TAGS: ReadonlySet<string> = new Set([
 ]);
 
 const ROOT_PATH = '$';
+const MAX_TREE_SOURCE_BYTES = 256 * 1024;
+const MAX_TREE_YAML_DEPTH = 64;
 
 function fail(path: string, message: string): never {
   throw new TemplateValidationError(path, message);
@@ -147,6 +149,53 @@ function findDuplicateKeyPath(node: unknown, path: string): string | null {
   return null;
 }
 
+function sourceBytes(text: string): number {
+  return Buffer.byteLength(text.replace(/\r\n/g, '\n').normalize('NFC'), 'utf8');
+}
+
+function looksLikeTreeJson(text: string): boolean {
+  return /["']schema["']\s*:\s*3(?:\s*[,}])/.test(text);
+}
+
+function isTreeYamlDocument(contents: unknown): boolean {
+  if (!isMap(contents)) return false;
+  return contents.items.some(
+    (pair) =>
+      isScalar(pair.key) &&
+      pair.key.value === 'schema' &&
+      isScalar(pair.value) &&
+      pair.value.value === 3,
+  );
+}
+
+function assertTreeSourceSize(text: string): void {
+  if (sourceBytes(text) > MAX_TREE_SOURCE_BYTES) {
+    fail(ROOT_PATH, 'schema-3 source exceeds 262144 normalized UTF-8 bytes');
+  }
+}
+
+/** Depth counts nested YAML maps/sequences, with the document root at depth 1. */
+function assertTreeYamlDepth(node: unknown, path: string, depth = 1): void {
+  if (depth > MAX_TREE_YAML_DEPTH) {
+    fail(path, `schema-3 YAML exceeds depth ${MAX_TREE_YAML_DEPTH}`);
+  }
+  if (isMap(node)) {
+    for (const pair of node.items) {
+      if (isMap(pair.value) || isSeq(pair.value)) {
+        assertTreeYamlDepth(pair.value, childPath(path, isScalar(pair.key) ? String(pair.key.value) : 'key'), depth + 1);
+      }
+    }
+    return;
+  }
+  if (isSeq(node)) {
+    node.items.forEach((item, index) => {
+      if (isMap(item) || isSeq(item)) {
+        assertTreeYamlDepth(item, indexPath(path, index), depth + 1);
+      }
+    });
+  }
+}
+
 function parseYaml(text: string, filename: string): unknown {
   let document;
   try {
@@ -174,6 +223,13 @@ function parseYaml(text: string, filename: string): unknown {
     fail(path, `could not parse ${filename}: ${detail}`);
   }
 
+  if (isTreeYamlDocument(document.contents)) {
+    // The AST supplies the schema before aliases can be expanded or a deep JS
+    // object can be materialized. Legacy document-template parsing is unchanged.
+    assertTreeSourceSize(text);
+    assertTreeYamlDepth(document.contents, ROOT_PATH);
+  }
+
   assertPortable(document.contents, ROOT_PATH);
 
   const value = document.toJS() as unknown;
@@ -182,8 +238,13 @@ function parseYaml(text: string, filename: string): unknown {
 }
 
 function parseJson(text: string, filename: string): unknown {
+  // The common JSON spelling is rejected before JSON.parse allocates the value;
+  // the post-parse check also covers escaped/whitespace variants.
+  if (looksLikeTreeJson(text)) assertTreeSourceSize(text);
   try {
-    return JSON.parse(text) as unknown;
+    const value = JSON.parse(text) as unknown;
+    if (isPlainObject(value) && value.schema === 3) assertTreeSourceSize(text);
+    return value;
   } catch (error) {
     fail(
       ROOT_PATH,

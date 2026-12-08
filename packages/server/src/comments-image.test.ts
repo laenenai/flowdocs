@@ -1,12 +1,12 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 
-const mocks = vi.hoisted(() => ({query: vi.fn()}));
+const mocks = vi.hoisted(() => ({query: vi.fn(),connect: vi.fn(),release: vi.fn()}));
 
 vi.mock('./db.js', () => ({
-  pool: {query: mocks.query},
+  pool: {query: mocks.query,connect: mocks.connect},
 }));
 
-import {createCommentThread, listCommentThreads} from './comments-db.js';
+import {createCommentThread, listCommentReplyPage, listCommentThreadPage, listCommentThreads} from './comments-db.js';
 
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
 const ASSET_ID = '33333333-3333-4333-8333-333333333333';
@@ -34,6 +34,38 @@ function row(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   mocks.query.mockReset();
+  mocks.connect.mockReset();
+  mocks.connect.mockResolvedValue({query: mocks.query,release: mocks.release});
+});
+
+describe('comment cursor pages', () => {
+  it('reads 50 threads with a bounded look-ahead and reports the next cursor', async () => {
+    mocks.query.mockImplementation(async (sql: string) => ({rows: sql.includes('OFFSET $2')
+      ? Array.from({length: 51},(_, index) => row({id: `thread-${index}`}))
+      : []}));
+    const page = await listCommentThreadPage(DOCUMENT_ID,50);
+    expect(page.items).toHaveLength(50);
+    expect(page.nextCursor).toBe(100);
+    const [sql,params] = mocks.query.mock.calls.find((call) => String(call[0]).includes('OFFSET $2'))!;
+    expect(sql).toContain('OFFSET $2');
+    expect(sql).toContain('LIMIT 51');
+    expect(params).toEqual([DOCUMENT_ID,50]);
+  });
+
+  it('reads 100 replies with stable ordering and a separate next cursor', async () => {
+    mocks.query.mockImplementation(async (sql: string) => ({rows: sql.includes('OFFSET $3')
+      ? Array.from({length: 101},(_, index) => ({
+        id: `reply-${index}`,thread_id: 'thread-1',body: 'reply',author_id: 'user_1',author_name: 'Ada',author_color: null,created_at: new Date(),
+      }))
+      : []}));
+    const page = await listCommentReplyPage(DOCUMENT_ID,'thread-1',100);
+    expect(page.items).toHaveLength(100);
+    expect(page.nextCursor).toBe(200);
+    const [sql,params] = mocks.query.mock.calls.find((call) => String(call[0]).includes('OFFSET $3'))!;
+    expect(sql).toContain('JOIN comment_threads');
+    expect(sql).toContain('OFFSET $3');
+    expect(params).toEqual([DOCUMENT_ID,'thread-1',100]);
+  });
 });
 
 describe('comment anchor DB mapping', () => {

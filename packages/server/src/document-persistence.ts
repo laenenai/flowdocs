@@ -9,11 +9,14 @@ import {
 } from './history-db.js';
 import {metrics} from './metrics.js';
 import {readStoredState, writeStoredState} from './document-store.js';
+import {assertResultingDocumentWithinLimit} from './tree/collaboration-limits.js';
 
 export type StoreRevisionInput = {
   documentId: string;
   state: Uint8Array;
   instanceId: string;
+  /** Re-checks the live token/attachment/tree generation on the store lock. */
+  beforeCommit?: () => Promise<void>;
   history?: {
     actor: Actor;
     actors: Actor[];
@@ -106,7 +109,8 @@ export function createDocumentPersistence(
 ): DocumentPersistence {
   return {
     async storeRevision(input: StoreRevisionInput): Promise<StoredRevision> {
-      const {documentId, state, instanceId, history} = input;
+      const {documentId, state, instanceId, history, beforeCommit} = input;
+      assertResultingDocumentWithinLimit(state.byteLength);
       if (
         history !== undefined &&
         history.summary === undefined &&
@@ -132,7 +136,6 @@ export function createDocumentPersistence(
               // document remains a no-op rather than a resurrection.
               finalState = state;
               changed = true;
-              await deps.writeState({documentId, state, instanceId, client});
             } else {
               const relation = compareStates(read, state);
               if (relation === 'stored-dominates' || relation === 'equal') {
@@ -152,13 +155,21 @@ export function createDocumentPersistence(
                 finalState =
                   relation === 'concurrent' ? mergeStates(read, state) : state;
                 changed = true;
-                await deps.writeState({
-                  documentId,
-                  state: finalState,
-                  instanceId,
-                  client,
-                });
               }
+            }
+
+            // Measure the isolated final candidate before its first write or
+            // history append. Repeating the generation/authorization check on
+            // this same lock fences a store admitted before a tree mutation.
+            assertResultingDocumentWithinLimit(finalState.byteLength);
+            await beforeCommit?.();
+            if (changed) {
+              await deps.writeState({
+                documentId,
+                state: finalState,
+                instanceId,
+                client,
+              });
             }
 
             let historyVersionId: number | null = null;

@@ -3,6 +3,7 @@ import type {PoolClient} from 'pg';
 import * as Y from 'yjs';
 
 import {getDevUser, type Actor} from './auth.js';
+import {internalOperationContext} from './auth-request.js';
 import {
   DocumentLockTimeoutError,
   withAgentDocumentLock,
@@ -96,10 +97,14 @@ export async function withLiveDocument<T>(
   actor: Actor = getDevUser(),
   skipHistory = false,
 ): Promise<T> {
-  const connection = await hocuspocus.openDirectConnection(documentId, {
-    skipHistory,
-    user: actor,
-  });
+  const connection = await hocuspocus.openDirectConnection(
+    documentId,
+    // Server-owned direct work is the only claim-free operation context. Brand
+    // it explicitly: an unbranded `{skipHistory, user}` context is a normal
+    // client-looking context and is denied by the live hooks on its first
+    // mutation.
+    internalOperationContext(actor, {skipHistory}),
+  );
   const document = connection.document;
   if (!document) {
     // A failed load must not leak the direct connection.

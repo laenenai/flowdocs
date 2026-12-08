@@ -1,6 +1,7 @@
 import pg from 'pg';
 
 import {env} from './env.js';
+import {operationalError} from './observability.js';
 
 const {Pool} = pg;
 
@@ -10,8 +11,14 @@ const {Pool} = pg;
  * an import cycle.
  */
 export const pool = new Pool({
-  connectionString: env.DATABASE_URL,
+  connectionString: env.FLOWDOC_RUNTIME_DATABASE_URL,
   max: env.DB_POOL_MAX,
+});
+
+/** Controlled approval/destruction only; the API pool never needs this role. */
+export const retentionPool = new Pool({
+  connectionString: env.FLOWDOC_RETENTION_DATABASE_URL,
+  max: Math.max(1,Math.min(4,env.DB_POOL_MAX)),
 });
 
 // pg-pool re-emits errors for IDLE clients on the pool object, and Node
@@ -24,7 +31,31 @@ export const pool = new Pool({
 // fail closed in-process instead: pg-pool discards the dead client
 // itself, the error is logged, and the next checkout opens a fresh
 // connection (through the load balancer to the promoted primary).
-pool.on('error', (error: unknown) => {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error(`Postgres pool connection error (client discarded; continuing): ${message}`);
+pool.on('error', () => {
+  operationalError('RuntimeDatabaseDisconnected');
 });
+retentionPool.on('error', () => {
+  operationalError('RetentionDatabaseDisconnected');
+});
+
+export async function hasRestrictedRuntimeDatabaseRole(): Promise<boolean> {
+  if (env.NODE_ENV !== 'production') return true;
+  if (!env.FLOWDOC_DATABASE_ROLE_CONFIG_COMPLETE) return false;
+  const result = await pool.query<{runtime: boolean;retention: boolean}>(
+    `SELECT pg_has_role(session_user,'flowdoc_tree_runtime','MEMBER') AS runtime,
+      pg_has_role(session_user,'flowdoc_tree_retention','MEMBER') AS retention`,
+  );
+  return result.rows[0]?.runtime === true && result.rows[0]?.retention === false;
+}
+
+export async function assertRetentionDatabaseRole(): Promise<void> {
+  if (env.NODE_ENV !== 'production') return;
+  if (!env.FLOWDOC_DATABASE_ROLE_CONFIG_COMPLETE) throw new Error('Restricted retention database role is not configured');
+  const result = await retentionPool.query<{runtime: boolean;retention: boolean}>(
+    `SELECT pg_has_role(session_user,'flowdoc_tree_runtime','MEMBER') AS runtime,
+      pg_has_role(session_user,'flowdoc_tree_retention','MEMBER') AS retention`,
+  );
+  if (result.rows[0]?.retention !== true || result.rows[0]?.runtime !== false) {
+    throw new Error('Retention worker requires the restricted retention role only');
+  }
+}

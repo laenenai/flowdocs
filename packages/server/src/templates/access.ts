@@ -4,13 +4,14 @@ import type {Request} from 'express';
 import {requireDocumentAccess, type AccessClaims} from '../auth.js';
 import {pool} from '../db-pool.js';
 import {HttpError} from '../types.js';
+import {requireTreeContentCapability} from '../tree/content-access.js';
 import {
   decideAction,
   type PolicyDecision,
   type PolicyTarget,
 } from './policy.js';
 import {projectDocument} from './projection.js';
-import type {TemplateManifest} from './types.js';
+import {assertDocumentTemplateManifest, type DocumentTemplateManifest} from './types.js';
 import {parsePinnedTemplateManifest} from './manifest.js';
 
 /**
@@ -66,7 +67,7 @@ type ResolvedBlock = {
   readonly: boolean;
   locked: boolean;
   templateId: string | null;
-  manifest: TemplateManifest | null;
+  manifest: DocumentTemplateManifest | null;
   createdBy: string | null;
   target: PolicyTarget;
 };
@@ -88,7 +89,7 @@ async function loadDocument(documentId: string): Promise<DocumentRow> {
 async function loadManifest(
   templateId: string,
   templateVersion: string,
-): Promise<TemplateManifest> {
+): Promise<DocumentTemplateManifest> {
   const result = await pool.query<TemplateRow>(
     `SELECT manifest
        FROM templates
@@ -103,7 +104,7 @@ async function loadManifest(
       'TemplateUnavailable',
     );
   }
-  return parsePinnedTemplateManifest(row.manifest);
+  return assertDocumentTemplateManifest(parsePinnedTemplateManifest(row.manifest));
 }
 
 async function loadRegistryRow(
@@ -239,8 +240,8 @@ export async function requireBlockAccess(
   blockId: string,
   capability: BlockCapability,
 ): Promise<BlockAccess> {
-  // Scope and the base read floor are checked before any section policy.
   const claims = await requireDocumentAccess(req, documentId, 'read');
+  await requireTreeContentCapability(req, claims, documentId, capability);
   const resolved = await resolveBlock(hocuspocus, documentId, blockId);
   const decision = evaluateBlock(
     claims,
@@ -382,6 +383,7 @@ export async function requireThreadAccess(
   capability: BlockCapability,
 ): Promise<BlockAccess> {
   const claims = await requireDocumentAccess(req, documentId, 'read');
+  await requireTreeContentCapability(req, claims, documentId, capability);
   const {access, decision} = await resolveThreadAccess(
     claims,
     hocuspocus,

@@ -10,6 +10,7 @@ import {assertStorageConfigured} from './assets.js';
 import {assertClaimsAccess} from './auth.js';
 import {
   startCollaborationServer,
+  storeCollaborationHistoryRevision,
   type CollaborationGate,
 } from './collab.js';
 import {
@@ -17,6 +18,7 @@ import {
   clearDocumentKeyCache,
 } from './crypto.js';
 import {getDocumentLocation, pool} from './db.js';
+import {hasRestrictedRuntimeDatabaseRole} from './db-pool.js';
 import {startDocumentEventBridge} from './document-events.js';
 import {storeDocumentRevision} from './document-persistence.js';
 import {env} from './env.js';
@@ -24,6 +26,13 @@ import {reconcileRoomsAtFenceRecovery} from './fence-recovery.js';
 import {startFlowdocImportJanitor} from './flowdoc/import-service.js';
 import {HistoryRecorder} from './history.js';
 import {createInstanceState} from './instance.js';
+import {authorizeCurrentTreeContent} from './tree/content-access.js';
+import {
+  actualTreeRouteCoverage,
+  assertHocuspocusHookBehavior,
+  assertTreeAuthorizerCoverage,
+  hocuspocusTreeCoverage,
+} from './tree/route-coverage.js';
 import {PostgresTreeEventBus} from './tree/event-bus.js';
 import {createTreeEventHub} from './tree/event-hub.js';
 import {
@@ -42,6 +51,7 @@ import {
 } from './metrics.js';
 import {getMigrationStatus} from './migrations.js';
 import {prepareDatabase} from './migrations-startup.js';
+import {operationalError} from './observability.js';
 import {
   POSTGRES_FENCE_CLOSE_CODE,
   POSTGRES_FENCE_CLOSE_REASON,
@@ -61,6 +71,12 @@ import {
   createShutdown,
 } from './shutdown.js';
 import {startWsHealthServer} from './ws-health.js';
+import {verifiedTombstoneLedgerHead, privacyHmac} from './tree/activity-store.js';
+import {readLifecycleDays, retentionPurgeAuthorized} from './tree/lifecycle.js';
+import {
+  ensureBuiltInTreeTemplates,
+  verifyDefaultTreeTemplate,
+} from './templates/default-tree.js';
 
 // The heartbeat fence cadence. The instance echoes its own heartbeat every
 // 2s and trips after 3 silent intervals (6s) — inside the 8s window the HA
@@ -91,6 +107,9 @@ export async function main(): Promise<void> {
   // Fail closed before accepting traffic if the configured key provider or
   // object storage is invalid (for example local providers in production).
   assertEncryptionConfigured();
+  // Production requires a canonical, stable 32-byte base64url privacy key;
+  // development derives only from the existing local development key.
+  privacyHmac('tree-privacy-startup-check');
   await assertStorageConfigured();
   await prepareDatabase({
     allowPending: env.ALLOW_PENDING_MIGRATIONS,
@@ -99,7 +118,15 @@ export async function main(): Promise<void> {
     logger: (message) => console.log(message),
   });
 
-  const history = new HistoryRecorder({storeRevision: storeDocumentRevision});
+  // Publish the built-in schema-3 tree templates (the configured-default
+  // fallback and the owner-only legacy-migration target) deployment-scoped,
+  // idempotently, after migrations and before any creation or migration
+  // traffic can name them. An existing row whose hash differs from the
+  // built-in fails startup instead of being silently replaced.
+  await ensureBuiltInTreeTemplates();
+  console.log('Tree templates: built-in defaults published');
+
+  const history = new HistoryRecorder({storeRevision: storeCollaborationHistoryRevision});
 
   const instance = createInstanceState({
     id: env.INSTANCE_ID,
@@ -181,19 +208,10 @@ export async function main(): Promise<void> {
             ),
         });
         if (result.evicted.length > 0 || result.kept.length > 0) {
-          console.error(
-            `fence recovery: reconciled rooms that survived the fence by reload — ` +
-              `evicted ${JSON.stringify(result.evicted)}` +
-              (result.kept.length > 0
-                ? `; kept because the flush failed (retried on the next recovery): ${JSON.stringify(result.kept)}`
-                : ''),
-          );
+          operationalError('RoomReconciliationFailed','hocuspocus:update');
         }
-      } catch (error) {
-        console.error(
-          'fence recovery: room reconciliation pass failed',
-          error,
-        );
+      } catch {
+        operationalError('RoomReconciliationFailed','hocuspocus:update');
       } finally {
         roomReconciliationPasses -= 1;
       }
@@ -289,12 +307,10 @@ export async function main(): Promise<void> {
       // clients genuinely reconnect instead of lingering) and re-fires on
       // every silent tick, so a connection that slipped in during the
       // window is fenced on the next tick.
-      const closed = fenceCollaboration(REDIS_HEARTBEAT_ERROR);
+      fenceCollaboration(REDIS_HEARTBEAT_ERROR);
       if (redisReportedHealthy) {
         redisReportedHealthy = false;
-        console.error(
-          `Redis heartbeat: ${REDIS_HEARTBEAT_MISSES} missed — redis unhealthy, readiness off, closed ${closed} collaboration socket(s) with 1013`,
-        );
+        operationalError('RedisHealthFailed');
       }
     },
     onRecovered: () => {
@@ -325,11 +341,8 @@ export async function main(): Promise<void> {
     probeTimeoutMs: POSTGRES_PROBE_TIMEOUT_MS,
     onUnhealthy: () => {
       markPostgresDependency(false, POSTGRES_FENCE_CLOSE_REASON);
-      const closed = fenceCollaboration(POSTGRES_FENCE_CLOSE_REASON);
-      console.error(
-        `postgres health: fencing collaboration — closed ${closed} ` +
-          `collaboration socket(s) with ${POSTGRES_FENCE_CLOSE_CODE} (${POSTGRES_FENCE_CLOSE_REASON})`,
-      );
+      fenceCollaboration(POSTGRES_FENCE_CLOSE_REASON);
+      operationalError('PostgresHealthFailed');
     },
     onRecovered: () => {
       markPostgresDependency(true);
@@ -403,12 +416,10 @@ export async function main(): Promise<void> {
       collab.hocuspocus.closeConnections(event.documentId);
     },
     onReconnect: () => {
-      const closed = fenceCollaboration(
+      fenceCollaboration(
         'lifecycle listener reconnected — possible missed notifications',
       );
-      console.error(
-        `document events: listener reconnected — evicted every loaded room (${closed} socket(s) closed with 1013)`,
-      );
+      operationalError('DocumentListenerFailed');
       // The sweep runs immediately after the eviction wave so any room
       // that somehow survived is generation-checked at once.
       void reconciliation.sweepNow().catch(() => undefined);
@@ -421,9 +432,17 @@ export async function main(): Promise<void> {
   const treeBus = new PostgresTreeEventBus({
     connectionString: env.DATABASE_URL,
     onReconnect: () => {
+      console.log('tree events: wake-up channel reconnected; reconciling durably');
       // A listener reconnect may have missed wake-ups; replay from the
-      // durable event table for every local subscriber.
-      void treeHub.catchUp();
+      // durable event table and re-fence changed rooms before admission.
+      void Promise.all([treeHub.catchUp(), collab.treeRooms.reconcileNow()]).catch(() => undefined);
+    },
+    onStateChange: (up) => {
+      console.log(`tree events: wake-up channel ${up ? 'up' : 'down'}; ${up ? 'reconciling' : 'rooms fenced'}`);
+      if (!up) collab.treeRooms.setBusHealthy(false);
+      else void collab.treeRooms.reconcileNow().catch((error: unknown) => {
+        operationalError('TreeReconciliationFailed','/api/events');
+      });
     },
   });
   const treeHub = createTreeEventHub({
@@ -439,26 +458,41 @@ export async function main(): Promise<void> {
       }
       try {
         assertClaimsAccess(access, location, 'read');
+        await authorizeCurrentTreeContent({
+          claims: access,
+          documentId,
+          location,
+          capability: 'read',
+        });
         return true;
       } catch {
         return false;
       }
     },
   });
+  treeBus.subscribe((notification) => {
+    void collab.treeRooms.invalidateTree(notification.documentId, notification.eventSeq).catch(() => {
+      // Failure is fail-closed: the invalidator pauses admission until sweep.
+    });
+  });
   await treeHub.start();
 
+  let app: ReturnType<typeof createApi> | null = null;
   const readiness = createReadiness({
     instance,
     // The monitor IS the live probe (a bounded dedicated client); readiness
     // reads its state so an outage answers immediately instead of hanging
     // on dead pooled connections.
     postgres: async () => postgresMonitor.isHealthy(),
+    databaseRoles: hasRestrictedRuntimeDatabaseRole,
     migrations: async () => {
       const status = await getMigrationStatus({
         connectionString: env.DATABASE_URL,
       });
       return status.pending.length === 0 && status.drifted.length === 0;
     },
+    tombstoneLedger: verifiedTombstoneLedgerHead,
+    retentionPurgeSignedOff: () => retentionPurgeAuthorized(process.env, readLifecycleDays(process.env)),
     // The heartbeat is the real Redis subscription probe: readiness follows
     // the fence, and the dependency record is kept in sync (the transition
     // log lives in onRecovered, so a never-polled instance still logs it).
@@ -472,14 +506,30 @@ export async function main(): Promise<void> {
       markRedisDependency(heartbeat.isHealthy());
       return healthy;
     },
+    // Fail closed: a missing, deprecated, wrong-kind, or hash-mismatched
+    // configured default keeps the instance out of the ingress pools
+    // instead of falling back to latest or the built-in.
+    defaultTreeTemplate: async () => {
+      await verifyDefaultTreeTemplate({ref: env.defaultTreeTemplate});
+      return true;
+    },
+    treeAuthorizerCoverage: async () => {
+      if (app === null) throw new Error('TreeAuthorizerCoverageIncomplete');
+      assertTreeAuthorizerCoverage([
+        ...actualTreeRouteCoverage(app),
+        ...hocuspocusTreeCoverage(collab.configuration),
+      ]);
+      await assertHocuspocusHookBehavior(collab.configuration);
+      return true;
+    },
   });
-  const app = createApi(collab.hocuspocus, history, {
+  app = createApi(collab.hocuspocus, history, {
     readiness,
     instance,
     treeBus,
     treeHub,
   });
-  const httpServer: HttpServer = app.listen(env.API_PORT, () => {
+  const httpServer: HttpServer = app.listen(env.API_PORT, env.API_BIND_HOST, () => {
     console.log(`API        http://localhost:${env.API_PORT}`);
     console.log(`Hocuspocus ws://localhost:${env.COLLAB_PORT}`);
   });
@@ -569,8 +619,8 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  main().catch((error) => {
-    console.error(error);
+  main().catch(() => {
+    operationalError('InternalError');
     process.exit(1);
   });
 }

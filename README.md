@@ -282,9 +282,13 @@ npm run test:multi         # 3-instance Compose e2e (cross-instance sync)
 npm run test:chaos -- <mode> # kill-instance, drain, redis-blackhole,
                              # partition, redis-failover, postgres-failover
 npm run test:load          # 500-client load/soak (LOAD_* env)
+npm run test:tree-multi    # 3-instance tree SSE/replay/recovery proof
 npm run test:ingress       # ingress rate-limit harness
 npm run restore:s3         # S3 restore drill
 npm run pack:react         # dry-run the React package tarball
+node scripts/tree-security-release-checks.mjs # manifests, audit, and license gate
+RELEASE_BASE_REF=origin/main node scripts/tree-security-release-checks.mjs # explicit release base
+node --test scripts/tree-security-release-checks.test.mjs # offline gate self-checks
 ```
 
 `test:multi`, `test:chaos`, and `test:load` manage their own Compose stacks.
@@ -292,6 +296,20 @@ The load harness accepts `LOAD_CLIENTS`, `LOAD_RAMP_SECONDS`,
 `LOAD_STEADY_SECONDS`, `LOAD_SKIP_INSTANCES` (N-1), and `LOAD_BASE_URLS`
 (staging); see the
 [multi-instance operations runbook](docs/runbooks/multi-instance-operations.md).
+
+The multi-instance proof stack sets `API_BIND_HOST=0.0.0.0`,
+`COLLAB_BIND_HOST=0.0.0.0`, and the isolated-stack-only
+`ALLOW_UNSAFE_PUBLIC_DEV_AUTH=true`. Without those, dev auth makes each server
+listen only on loopback *inside* its container, so Docker's published-port
+proxy accepts a host connection and resets it even though `/api/ready` works
+in-container. The two tree proofs
+(`scripts/tree-collaboration-security-e2e.mjs` and
+`scripts/tree-multi-instance-e2e.mjs`) publish their ports on `127.0.0.1` only,
+and the base `docker-compose.multi.yml` also binds its host port mappings to
+loopback. A remote/multi-host run must supply its own explicit port override
+instead of loosening the checked-in stack. The containment override never
+applies to production, which uses `AUTH_MODE=jwt` and binds `0.0.0.0` by
+default.
 
 `npm run e2e` is self-contained. It starts an isolated Docker Compose project
 (`lexical-e2e`) with Postgres on `5435`, OpenBao on `8201`, and SeaweedFS S3 on
@@ -674,6 +692,25 @@ or re-locks a protected template block under the section edit/override policy.
 The server rejects stale digests and author self-approval. The MCP server talks
 only to the HTTP API, never to Postgres or the Yjs room directly.
 
+## Finite lifecycle and privacy
+
+Every tree lifecycle class has a finite retention window. Defaults (and maxima) are detached content 90 (365) days, activity 365 (3650), logs 30 (90), metrics 90 (365), backups 35 (90), and support bundles 7 (30). Configure the corresponding `TREE_*_RETENTION_DAYS` values in `.env`. A legal hold has a bounded scope, authority, reason, and `reviewAfter` within 90 days; releasing it resumes the original deadline rather than restarting the clock.
+
+**Destructive retention is dry-run by default, including when invoked without `--dry-run`.** It writes only candidates/receipts unless both `TREE_RETENTION_PURGE_ENABLED=true` and `TREE_RETENTION_SIGNOFF` match the schedule ID `tree-v1:<content>:<activity>:<logs>:<metrics>:<backups>:<support>` (default `tree-v1:90:365:30:90:35:7`). Missing or mismatched approval records a dry-run readiness signal and performs no deletes. Legal holds always override both flags.
+
+```sh
+npm run db:migrate
+./node_modules/.bin/tsx scripts/tree-retention-worker.ts --dry-run
+# Only after written approval sets both flags:
+./node_modules/.bin/tsx scripts/tree-retention-worker.ts --execute
+```
+
+Migration 0017 adds a hash-chained insert-only security ledger. Grants, migration, policy/ACL changes, retention, holds, and erasure append ID/hash-only records; ordinary authoring remains in the transactional activity store. Production configures `FLOWDOC_RUNTIME_DATABASE_URL` for the API and `FLOWDOC_RETENTION_DATABASE_URL` for controlled approval/worker operations; migration-table grants are provisioned by 0017 and LOGIN membership by `scripts/provision-tree-role-membership.sql`. Readiness rejects an administrator/shared-role API pool, and the worker verifies its retention-only role. Development fallback to `DATABASE_URL` logs an explicit warning. `/api/ready` includes the verified ledger head and `retentionControl` mode. Owner erasure requests (`POST /api/privacy/erasures`) require independent administrator approval (`POST /api/privacy/erasures/:erasureId/approve`). Holds are service-only (`POST /api/privacy/holds`, `DELETE /api/privacy/holds/:holdId`). Receipt responses include only receipt and ledger-head hashes, never target locators, text, host configuration, signatures, or tokens. The pinned template remains the only ACL source: there are no per-tree or per-site overrides.
+
+Production requires a stable canonical base64url 32-byte `TREE_PRIVACY_HMAC_KEY`. Dev auth is loopback-only by bind and socket peer checks; production never exposes the dev-token route or fallback. Dev minting is limited to 16 KiB and 10 tokens/minute/peer. Shared write/comment/search/Replace-All limits use expiring Redis HMAC keys per principal/document.
+
+`GET /api/documents/:id/search` enforces the declared budgets: a normalized 512-byte query, a 2 MiB scan, a 1 MiB projected JSON result, and a cooperative two-second deadline that yields between scan chunks. Over-budget query/scan and a lone oversized match return closed `SearchQueryTooLarge`/`SearchScanTooLarge`/`SearchResultTooLarge` errors (413); a deadline overrun returns `SearchTimeout` (503). The response keeps its `{matches}` shape and 100-match cap; a result that would exceed 1 MiB is truncated at the last whole match rather than returning a misleading partial block.
+
 ## API
 
 The full contract is in [`docs/API.md`](docs/API.md); the OpenAPI document is
@@ -812,9 +849,10 @@ lints the VM/Nomad artifacts. See the
 
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
-- `npm test` — 1,519 server tests (1,445 pass / 74 skipped without a live
-  `TEST_DATABASE_URL`), 192 React, 37 MCP, and 104 web tests; the skipped
-  server suites run when a disposable Postgres is available
+- `npm test` with `TEST_DATABASE_URL` — 2,262 server, 221 React, 37 MCP, and
+  174 web tests (2,694 total across 187 files), all passing with no skips;
+  template blueprint release evidence is recorded in
+  [`docs/superpowers/reviews/2026-12-08-template-tree-blueprints-security.md`](docs/superpowers/reviews/2026-12-08-template-tree-blueprints-security.md)
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
 - `npm run smoke:flowdoc` — real PNG + host-anchor setup, archive/content
   exports, new-id archive and comment-free content imports, byte-identical image
@@ -918,20 +956,28 @@ lints the VM/Nomad artifacts. See the
 
 Release/distribution follow-ups that are tracked but not yet closed:
 
-- [ ] **Record the `@sesamecare-oss/redlock` license exception.** The server
-      depends on `@sesamecare-oss/redlock@1.4.0` transitively through
-      `@hocuspocus/extension-redis`. Its package metadata says
-      `UNLICENSED`, while the published tarball also ships the upstream MIT
-      `LICENSE.md` (copyright 2015 Mike Marcacci). Decision: accept the risk
-      for distribution/publication on the basis that the package is an
-      unmodified transitive dependency and the Redlock path is disabled at
-      runtime (`lockTimeout: 0`; Postgres owns all locking). Record the
-      approver and date, and include the upstream MIT notice with release
-      artifacts. Revisit at the next major release or when upstream ships
-      properly licensed metadata. This is a recorded risk acceptance, not a
-      legal opinion.
-- [ ] Keep `lockTimeout: 0`; do not re-enable the Redis Redlock without a
-      new license and architecture review.
+- [x] **Resolve the `@sesamecare-oss/redlock` license finding.** The installed
+      package `@sesamecare-oss/redlock@1.4.0` declares `UNLICENSED` in
+      `package.json`, but its published tarball ships `LICENSE.md` containing
+      the MIT license (Copyright © 2015 Mike Marcacci). The checker now reads
+      conventional shipped license files when the package.json field is missing
+      or `UNLICENSED`, reports the metadata mismatch as a non-blocking warning,
+      and requires the attribution in `THIRD_PARTY_NOTICES.md`. The blocked
+      package rule was removed; no dependency replacement is needed. See
+      `scripts/security-license-allowlist.json` `metadataCorrections`.
+- [ ] Enforce the planned 2,000-match and 2 MiB search bounds before claiming
+      that release gate. The saturation probes returned 1,048,576 matches for
+      a 2 MiB repeated-character input and accepted a 2 MiB + 1 scan without
+      rejection. The exact-size query stayed within two seconds, but neither
+      hard cap held. See the template blueprint security evidence linked above.
+- [ ] Obtain legal confirmation for the two installed optional `@img/sharp`
+      packages covered by the scoped `LGPL-3.0-or-later` exception in
+      `scripts/security-license-allowlist.json`. The gate now blocks
+      `legal-pending`; the current entry is an explicit `accepted-risk` decision
+      by the product owner on 2026-12-09, remains visible in every
+      release-check run, and requires this legal follow-up.
+- [ ] Keep `lockTimeout: 0`; there is no current need for Redis distributed
+      locking, and enabling it should go through an architecture review.
 - [ ] Re-run the 2-hour soak on Linux staging. The local Docker Desktop run
       completed with 500/500 clients but tripped 484 host-wide `1013` fence
       closes, so the SLO gate did not pass on that environment.

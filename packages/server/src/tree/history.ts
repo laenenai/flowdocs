@@ -9,6 +9,10 @@
 
 import type {Actor} from '../auth-types.js';
 import {pool} from '../db-pool.js';
+import {selectExactNodeAcl} from '../templates/exact-acl.js';
+import {resolveTreeAuthoring} from '../templates/tree-policy.js';
+import {loadExactTreeTemplate} from '../templates/tree-loader.js';
+import type {TreeTemplatePin} from '../templates/default-tree.js';
 import {
   buildTreeSnapshot,
   diffTreeSnapshots,
@@ -19,6 +23,7 @@ import {
 import {loadTreeRows, type Queryable} from './tree-db.js';
 import type {TreeEvent, TreeEventType} from './types.js';
 import type {TreeSnapshotSource} from './version-writer.js';
+import {isTreeContentErased} from './activity-store.js';
 
 /** Page size when the caller does not ask for one; routes clamp to 1–100. */
 const DEFAULT_HISTORY_LIMIT = 50;
@@ -28,6 +33,7 @@ const FALLBACK_NODE_LABEL = 'A section';
 
 export type TreeHistoryVersion = {
   treeVersion: number;
+  contentStatus?: 'erased';
   source: TreeSnapshotSource;
   actor: Actor | null;
   createdAt: string;
@@ -43,6 +49,7 @@ export type TreeHistoryPage = {
 
 export type TreeVersionDetail = {
   treeVersion: number;
+  contentStatus?: 'erased';
   source: TreeSnapshotSource;
   actor: Actor | null;
   createdAt: string;
@@ -159,26 +166,89 @@ export async function listTreeHistory(input: {
   // The extra row, when present, only says another page exists.
   const rows = result.rows.slice(0, limit);
   const hasMore = result.rows.length > limit;
+  const erasedRows = await db.query<{document_id: string}>(
+    'SELECT document_id FROM tree_tombstones WHERE tree_document_id=$1 AND document_id IS NOT NULL',
+    [input.documentId],
+  ).catch((error: unknown) => {
+    if ((error as {code?: string}).code === '42P01') return {rows: []};
+    throw error;
+  });
+  const erased = new Set(erasedRows.rows.map((row) => row.document_id));
   return {
-    versions: rows.map((row) => ({
-      treeVersion: Number(row.tree_version),
-      source: row.source,
-      actor: toActor(row.actor_id, row.actor_name),
-      createdAt: new Date(row.created_at).toISOString(),
-      summary: summarizeTreeVersion({
+    versions: rows.map((row) => {
+      const rowErased = parseTreeSnapshot(row.snapshot).nodes.some(
+        (node) => node.contentDocumentId !== null && erased.has(node.contentDocumentId),
+      );
+      return {
+        treeVersion: Number(row.tree_version),
         source: row.source,
+        actor: toActor(row.actor_id, row.actor_name),
+        createdAt: new Date(row.created_at).toISOString(),
+        summary: rowErased ? 'Content erased' : summarizeTreeVersion({
+          source: row.source,
+          eventType: row.event_type,
+          payload: row.payload,
+          snapshot: parseTreeSnapshot(row.snapshot),
+        }),
         eventType: row.event_type,
-        payload: row.payload,
-        snapshot: parseTreeSnapshot(row.snapshot),
-      }),
-      eventType: row.event_type,
-      nodeId: row.payload?.nodeId ?? null,
-    })),
+        nodeId: row.payload?.nodeId ?? null,
+        ...(rowErased ? {contentStatus: 'erased' as const} : {}),
+      };
+    }),
     nextBeforeVersion:
       hasMore && rows.length > 0
         ? Number(rows[rows.length - 1]!.tree_version)
         : null,
   };
+}
+
+async function currentAudit(input: {
+  documentId: string;
+  target: TreeSnapshotState;
+  db: Queryable;
+}): Promise<{target: TreeSnapshotState; current: TreeSnapshotState}> {
+  const selected = await input.db.query<{
+    bucket: string; template_id: string | null; template_version: string | null;
+    template_manifest_hash: string | null;
+  }>(
+    `SELECT d.bucket, t.template_id, t.template_version, t.template_manifest_hash
+       FROM document_trees t JOIN documents d ON d.id = t.document_id
+      WHERE t.document_id = $1`,
+    [input.documentId],
+  );
+  const row = selected.rows[0];
+  if (row === undefined) throw new Error('Document tree not found');
+  const rows = await loadTreeRows(input.documentId, input.db);
+  if (row.template_id === null) {
+    return {target: input.target, current: buildTreeSnapshot(rows)};
+  }
+  const pin: TreeTemplatePin = {
+    id: row.template_id, version: row.template_version!, manifestHash: row.template_manifest_hash!,
+  };
+  const {manifest} = await loadExactTreeTemplate({
+    pin, bucket: row.bucket, db: input.db, selection: 'existing-pin',
+  });
+  const current = buildTreeSnapshot(rows, {source: 'mutation', template: pin, manifest});
+  if (input.target.schema !== 2) return {target: input.target, current};
+  const target: TreeSnapshotState = {
+    ...input.target,
+    template: pin,
+    nodes: input.target.nodes.map((node) => {
+      // Retired historical types remain readable audit entries. For every
+      // currently resolvable node the displayed authority is recomputed from
+      // the live manifest, never accepted from the historical row.
+      try {
+        return {
+          ...node,
+          authoring: resolveTreeAuthoring(manifest, node),
+          acl: selectExactNodeAcl(manifest, node),
+        };
+      } catch {
+        return node;
+      }
+    }),
+  };
+  return {target, current};
 }
 
 /**
@@ -205,13 +275,18 @@ export async function loadTreeVersionDetail(input: {
   }
 
   const target = parseTreeSnapshot(row.snapshot);
-  const current = buildTreeSnapshot(await loadTreeRows(input.documentId, db));
+  const audit = await currentAudit({documentId: input.documentId, target, db});
+  let erased = false;
+  for (const node of target.nodes) {
+    if (node.contentDocumentId !== null && await isTreeContentErased(node.contentDocumentId,db)) { erased = true; break; }
+  }
   return {
     treeVersion: Number(row.tree_version),
+    ...(erased ? {contentStatus: 'erased' as const} : {}),
     source: row.source,
     actor: toActor(row.actor_id, row.actor_name),
     createdAt: new Date(row.created_at).toISOString(),
-    snapshot: target,
-    diff: diffTreeSnapshots(current, target),
+    snapshot: audit.target,
+    diff: diffTreeSnapshots(audit.current, audit.target),
   };
 }

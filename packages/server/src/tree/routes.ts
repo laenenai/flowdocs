@@ -8,12 +8,19 @@ import {
   type AccessClaims,
 } from '../auth.js';
 import {HttpError} from '../types.js';
+import {getDocumentLocation} from '../db.js';
+import type {TreeHostRegistry} from '../templates/tree-manifest.js';
+import {brandTreeRouteHandler} from './route-coverage.js';
+import {toTreeClaims as selectCurrentTreeClaims, isReservedTreeOwner} from './claims.js';
+import {approveMigrationGrantChange, previewMigrationGrantChange} from './migration-grants.js';
 import type {TreeEventBus} from './event-bus.js';
 import {listTreeHistory, loadTreeVersionDetail} from './history.js';
-import {moveNode} from './move.js';
+import {mountTreeAuthoringRoutes} from './authoring-routes.js';
 import {restoreTreeVersion} from './restore.js';
 import {loadFilteredTree} from './tree-db.js';
 import type {TreeClaims, TreeSnapshot} from './types.js';
+import {applyTreeTemplate, previewTreeTemplate} from './upgrade.js';
+import {toRecipientTreeSnapshot, type RecipientTreeSnapshot} from './recipient-events.js';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -26,9 +33,9 @@ const MAX_HISTORY_LIMIT = 100;
 function asyncRoute(
   handler: (req: Request, res: Response) => Promise<void>,
 ): RequestHandler {
-  return (req, res, next) => {
+  return brandTreeRouteHandler((req, res, next) => {
     void handler(req, res).catch(next);
-  };
+  });
 }
 
 function pathParam(req: Request, name: string): string {
@@ -44,10 +51,6 @@ function requireUuid(value: string): string {
     throw new HttpError(400, 'Invalid document id', 'InvalidRequest');
   }
   return value;
-}
-
-function toTreeClaims(claims: AccessClaims): TreeClaims {
-  return {role: claims.role};
 }
 
 function headerValue(value: string | string[] | undefined): string | null {
@@ -77,15 +80,61 @@ function readString(value: unknown, field: string): string {
   return value;
 }
 
-function readPosition(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
-    throw new HttpError(
-      422,
-      'position must be a non-negative integer',
-      'InvalidRequest',
-    );
+/**
+ * The OpenAPI schemas declare additionalProperties: false. Reject any field the
+ * contract does not name so an undocumented authority-bearing property can
+ * never ride along with an otherwise valid body.
+ */
+function bodyFields(body: unknown, allowed: readonly string[]): Record<string, unknown> {
+  if (body === undefined || body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw new HttpError(422, 'A JSON object body is required', 'InvalidRequest');
+  }
+  const value = body as Record<string, unknown>;
+  for (const field of Object.keys(value)) {
+    if (!allowed.includes(field)) {
+      throw new HttpError(422, `Unknown or forbidden request field: ${field}`, 'InvalidRequest');
+    }
   }
   return value;
+}
+
+async function migrationReviewClaims(
+  documentId: string,
+  claims: AccessClaims,
+) {
+  const location = await getDocumentLocation(documentId);
+  if (location === null) throw new HttpError(404, 'Document tree not found', 'TreeNotFound');
+  const selected = selectCurrentTreeClaims(claims, {
+    treeId: documentId,
+    bucket: location.bucket,
+    key: location.key,
+  });
+  // Inventory classification is not authorization. Only the reserved unbound
+  // owner has manage_tree in the owner-only migration map.
+  if (selected === null || !isReservedTreeOwner(selected)) {
+    throw new HttpError(403, 'Only the unbound tree-wide owner may review migration grants', 'TreeForbidden');
+  }
+  return selected;
+}
+
+async function upgradeClaims(documentId: string, claims: AccessClaims) {
+  const location = await getDocumentLocation(documentId);
+  if (location === null) throw new HttpError(404, 'Document tree not found', 'TreeNotFound');
+  const selected = selectCurrentTreeClaims(claims, {
+    treeId: documentId, bucket: location.bucket, key: location.key,
+  });
+  if (selected === null || !isReservedTreeOwner(selected)) {
+    throw new HttpError(403, 'Only the unbound tree-wide owner may upgrade this tree', 'TreeForbidden');
+  }
+  return selected;
+}
+
+function readTarget(value: unknown): {id: string; version: string} {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new HttpError(422, 'target must contain exact id and version', 'TreeTemplateReferenceInvalid');
+  }
+  const target = bodyFields(value, ['id', 'version']);
+  return {id: readString(target.id, 'target.id'), version: readString(target.version, 'target.version')};
 }
 
 /**
@@ -142,20 +191,40 @@ function readRestoreVersion(value: unknown): number {
   return value;
 }
 
-function treeEtag(snapshot: TreeSnapshot): string {
-  // The same version produces different bodies for different callers, so the
-  // validator must cover the projection, not only the version.
-  const projection = createHash('sha256')
-    .update(JSON.stringify(snapshot))
-    .digest('hex')
-    .slice(0, 16);
-  return `"tree-${snapshot.treeVersion}-${projection}"`;
+function treeEtag(snapshot: TreeSnapshot | RecipientTreeSnapshot): string {
+  const projection = createHash('sha256').update(JSON.stringify(snapshot)).digest('hex').slice(0, 16);
+  if ('treeVersion' in snapshot && typeof snapshot.treeVersion === 'number') {
+    return `"tree-${snapshot.treeVersion}-${projection}"`;
+  }
+  return `"tree-recipient-${projection}"`;
+}
+
+function ownerProjection(access: AccessClaims, documentId: string): boolean {
+  if (access.role !== 'owner') return false;
+  if (access.wildcard === true || access.treeGrants === undefined) return true;
+  return access.treeGrants.some((grant) =>
+    grant.treeId === documentId && grant.role === 'owner' &&
+    grant.nodeId === undefined && grant.documentId === undefined
+  );
+}
+
+function recipientClaims(access: AccessClaims, snapshot: TreeSnapshot): TreeClaims {
+  if (snapshot.scope !== 'section') return {role: access.role};
+  const grant = access.treeGrants?.find((candidate) =>
+    candidate.treeId === snapshot.documentId && candidate.nodeId !== undefined && candidate.documentId !== undefined,
+  );
+  return grant === undefined ? {role: access.role} : {
+    role: access.role, scope: 'section',
+    binding: {nodeId: grant.nodeId, documentId: grant.documentId},
+  };
 }
 
 export function mountTreeRoutes(
   app: express.Express,
-  deps: {bus: TreeEventBus},
+  deps: {bus: TreeEventBus; hostRegistry?: TreeHostRegistry},
 ): void {
+  mountTreeAuthoringRoutes(app, deps);
+
   app.get(
     '/api/documents/:id/tree',
     asyncRoute(async (req, res) => {
@@ -163,13 +232,15 @@ export function mountTreeRoutes(
       const claims = await requireDocumentAccess(req, documentId, 'read');
       const snapshot = await loadFilteredTree({
         documentId,
-        claims: toTreeClaims(claims),
+        claims: {role: claims.role},
+        accessClaims: claims,
       });
       if (snapshot === null) {
         throw new HttpError(404, 'Document tree not found', 'TreeNotFound');
       }
+      const projected = ownerProjection(claims, documentId) ? snapshot : toRecipientTreeSnapshot(snapshot, recipientClaims(claims, snapshot));
 
-      const etag = treeEtag(snapshot);
+      const etag = treeEtag(projected);
       res.setHeader('ETag', etag);
       res.setHeader('Cache-Control', 'private, no-cache');
       res.setHeader('Vary', 'Authorization');
@@ -177,40 +248,85 @@ export function mountTreeRoutes(
         res.status(304).end();
         return;
       }
-      res.json(snapshot);
+      res.json(projected);
     }),
   );
 
   app.post(
-    '/api/documents/:id/tree/move',
+    '/api/documents/:id/tree/migration/grants/preview',
     asyncRoute(async (req, res) => {
       const documentId = requireUuid(pathParam(req, 'id'));
-      const claims = await requireDocumentAccess(req, documentId, 'read');
+      const access = await requireDocumentAccess(req, documentId, 'owner');
+      const claims = await migrationReviewClaims(documentId, access);
+      const body = bodyFields(req.body, ['target']);
+      res.json(await previewMigrationGrantChange({
+        documentId,
+        target: readTarget(body.target),
+        claims,
+      }));
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/tree/migration/grants/approve',
+    asyncRoute(async (req, res) => {
+      const documentId = requireUuid(pathParam(req, 'id'));
+      const access = await requireDocumentAccess(req, documentId, 'owner');
+      const claims = await migrationReviewClaims(documentId, access);
       const baseVersion = parseTreeVersion(req.headers['if-match']);
       if (baseVersion === null) {
-        throw new HttpError(
-          428,
-          'If-Match: "tree-<version>" is required',
-          'TreeVersionRequired',
-        );
+        throw new HttpError(428, 'If-Match: "tree-<version>" is required', 'TreeVersionRequired');
       }
-
-      const body = (req.body ?? {}) as Record<string, unknown>;
-      const result = await moveNode({
+      const body = bodyFields(req.body, ['target', 'diffHash', 'approve']);
+      if (body.approve !== true) {
+        throw new HttpError(422, 'Affirmative migration grant approval is required', 'TreeMigrationApprovalRequired');
+      }
+      res.json(await approveMigrationGrantChange({
         documentId,
-        nodeId: readString(body.nodeId, 'nodeId'),
-        parentId: readString(body.parentId, 'parentId'),
-        position: readPosition(body.position),
         baseVersion,
-        actor: claims.actor,
-        claims: toTreeClaims(claims),
+        actor: access.actor,
+        claims,
         bus: deps.bus,
-      });
+        target: readTarget(body.target),
+        diffHash: readString(body.diffHash, 'diffHash'),
+        approve: true,
+      }));
+    }),
+  );
 
-      res.json({
-        treeVersion: result.treeVersion,
-        node: result.node,
-      });
+  app.post(
+    '/api/documents/:id/tree/template/preview',
+    asyncRoute(async (req, res) => {
+      const documentId = requireUuid(pathParam(req, 'id'));
+      const access = await requireDocumentAccess(req, documentId, 'owner');
+      const claims = await upgradeClaims(documentId, access);
+      const body = bodyFields(req.body, ['templateVersion']);
+      res.json(await previewTreeTemplate({
+        documentId,
+        templateVersion: readString(body.templateVersion, 'templateVersion'),
+        claims,
+        ...(deps.hostRegistry === undefined ? {} : {hostRegistry: deps.hostRegistry}),
+      }));
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/tree/template/apply',
+    asyncRoute(async (req, res) => {
+      const documentId = requireUuid(pathParam(req, 'id'));
+      const access = await requireDocumentAccess(req, documentId, 'owner');
+      const claims = await upgradeClaims(documentId, access);
+      const baseVersion = parseTreeVersion(req.headers['if-match']);
+      if (baseVersion === null) {
+        throw new HttpError(428, 'If-Match: "tree-<version>" is required', 'TreeVersionRequired');
+      }
+      const body = bodyFields(req.body, ['templateVersion', 'planHash']);
+      res.json(await applyTreeTemplate({
+        documentId, baseVersion, actor: access.actor, claims, bus: deps.bus,
+        templateVersion: readString(body.templateVersion, 'templateVersion'),
+        planHash: readString(body.planHash, 'planHash'),
+        ...(deps.hostRegistry === undefined ? {} : {hostRegistry: deps.hostRegistry}),
+      }));
     }),
   );
 
@@ -220,7 +336,8 @@ export function mountTreeRoutes(
     '/api/documents/:id/tree/history',
     asyncRoute(async (req, res) => {
       const documentId = requireUuid(pathParam(req, 'id'));
-      await requireDocumentAccess(req, documentId, 'owner');
+      const access = await requireDocumentAccess(req, documentId, 'owner');
+      await upgradeClaims(documentId, access);
       res.json(
         await listTreeHistory({
           documentId,
@@ -237,7 +354,8 @@ export function mountTreeRoutes(
     '/api/documents/:id/tree/versions/:version',
     asyncRoute(async (req, res) => {
       const documentId = requireUuid(pathParam(req, 'id'));
-      await requireDocumentAccess(req, documentId, 'owner');
+      const access = await requireDocumentAccess(req, documentId, 'owner');
+      await upgradeClaims(documentId, access);
       const version = parsePositiveInteger(pathParam(req, 'version'), 'version');
       const detail = await loadTreeVersionDetail({documentId, version});
       if (detail === null) {
@@ -257,7 +375,8 @@ export function mountTreeRoutes(
     '/api/documents/:id/tree/restore',
     asyncRoute(async (req, res) => {
       const documentId = requireUuid(pathParam(req, 'id'));
-      const claims = await requireDocumentAccess(req, documentId, 'owner');
+      const access = await requireDocumentAccess(req, documentId, 'owner');
+      const claims = await upgradeClaims(documentId, access);
       const baseVersion = parseTreeVersion(req.headers['if-match']);
       if (baseVersion === null) {
         throw new HttpError(
@@ -273,9 +392,10 @@ export function mountTreeRoutes(
           documentId,
           version: readRestoreVersion(body.version),
           baseVersion,
-          actor: claims.actor,
-          claims: toTreeClaims(claims),
+          actor: access.actor,
+          claims,
           bus: deps.bus,
+          ...(deps.hostRegistry === undefined ? {} : {hostRegistry: deps.hostRegistry}),
         }),
       );
     }),

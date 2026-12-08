@@ -24,6 +24,7 @@ import type {PoolClient} from 'pg';
 import pg from 'pg';
 
 import {clearDocumentKeyCache} from './crypto.js';
+import {operationalError} from './observability.js';
 
 /** Fixed channel name from the plan; payloads are `{documentId, kind}` JSON. */
 const DOCUMENT_LIFECYCLE_CHANNEL = 'document_lifecycle';
@@ -91,13 +92,13 @@ export function createDocumentEventBridge(input: {
     }
     const event = parseDocumentLifecycleEvent(payload);
     if (event === null) {
-      console.warn('document events: ignoring a malformed lifecycle payload');
+      operationalError('DocumentEventFailed');
       return;
     }
     try {
       input.onEvent(event);
     } catch (error) {
-      console.error('document events: lifecycle handler failed', error);
+      operationalError('DocumentEventFailed');
     }
   };
 
@@ -201,11 +202,8 @@ function createLifecycleListener(
       });
       try {
         await client.connect();
-      } catch (error) {
-        console.warn(
-          `document events: could not open the lifecycle listener (attempt ${attempt}), retrying:`,
-          error,
-        );
+      } catch {
+        operationalError('DocumentListenerFailed');
         scheduleReconnect(attempt);
         return;
       }
@@ -221,9 +219,9 @@ function createLifecycleListener(
       });
       try {
         await client.query(`LISTEN ${DOCUMENT_LIFECYCLE_CHANNEL}`);
-      } catch (error) {
+      } catch {
         active = null;
-        console.warn('document events: LISTEN failed, retrying:', error);
+        operationalError('DocumentListenerFailed');
         void client.end().catch(() => undefined);
         scheduleReconnect(attempt);
         return;
@@ -238,16 +236,11 @@ function createLifecycleListener(
       hooks.onStateChange?.(true);
       if (isReconnect) {
         clearDocumentKeyCache();
-        console.warn(
-          'document events: listener reconnected — it may have missed lifecycle notifications; cleared the whole document key cache and evicting every live room',
-        );
+        operationalError('DocumentListenerFailed');
         try {
           hooks.onReconnect?.();
-        } catch (error) {
-          console.error(
-            'document events: onReconnect hook failed (rooms may be stale — see the reconciliation sweep)',
-            error,
-          );
+        } catch {
+          operationalError('DocumentListenerFailed');
         }
       }
       // Park here until the connection drops; a fresh curve restarts below.

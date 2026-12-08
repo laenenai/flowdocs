@@ -25,6 +25,7 @@
  * during an outage instead of hanging on a dead connection.
  */
 
+import {operationalError} from './observability.js';
 import pg from 'pg';
 
 import {postgresProbeFailures} from './metrics.js';
@@ -150,16 +151,10 @@ export function createPostgresHealthMonitor(input: {
         try {
           input.onUnhealthy();
         } catch (error) {
-          console.error(
-            'postgres health: onUnhealthy callback failed',
-            error,
-          );
+          operationalError('PostgresHealthFailed');
         }
         if (wasHealthy) {
-          console.error(
-            `postgres health: ${failures} consecutive probe failure(s) — ` +
-              `postgres unhealthy, collaboration fenced (${lastFailure})`,
-          );
+          operationalError('PostgresHealthFailed');
         }
       }
       return;
@@ -174,10 +169,7 @@ export function createPostgresHealthMonitor(input: {
         try {
           input.onRecovered();
         } catch (error) {
-          console.error(
-            'postgres health: onRecovered callback failed',
-            error,
-          );
+          operationalError('PostgresHealthFailed');
         }
         console.log(
           'postgres health: probe succeeded — postgres healthy, readiness re-admits the instance',

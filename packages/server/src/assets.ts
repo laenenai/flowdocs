@@ -45,6 +45,7 @@ import {
 import {getKeyProvider, unwrapKeyWithProvider} from './crypto.js';
 import {env} from './env.js';
 import {getStorageProvider} from './storage.js';
+import {operationalError} from './observability.js';
 
 const ASSET_DEK_BYTES = 32;
 const UUID_RE =
@@ -421,12 +422,7 @@ export async function storeProcessedAsset(
     await Promise.all(
       objects.map((object) =>
         storage.delete(object.storageKey).catch((cleanupError: unknown) => {
-          console.warn(
-            'Could not clean up an asset object after a failed upload:',
-            cleanupError instanceof Error
-              ? cleanupError.message
-              : cleanupError,
-          );
+          operationalError('StorageCleanupFailed');
         }),
       ),
     );
@@ -436,10 +432,7 @@ export async function storeProcessedAsset(
       claimFence.wrappedDek,
       claimFence.nonce,
     ).catch((cleanupError: unknown) => {
-      console.warn(
-        'Could not release asset claim after a failed upload:',
-        cleanupError instanceof Error ? cleanupError.message : cleanupError,
-      );
+      operationalError('AssetCleanupFailed');
     });
     throw error;
   }
@@ -623,10 +616,7 @@ export async function deleteAsset(
         .delete(storageKey)
         .catch((error) => {
           // The asset is already unusable; garbage collection can retry later.
-          console.warn(
-            'Could not delete asset object:',
-            error instanceof Error ? error.message : error,
-          );
+          operationalError('StorageCleanupFailed');
         }),
     ),
   );

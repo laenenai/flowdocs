@@ -69,7 +69,7 @@ function addAnchors(editor: LexicalEditor): void {
       paragraph.append(
         $createHostAnchorNode({
           anchorType: 'customer',
-          ref: 'customer-42',
+          ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
           label: 'Acme Corp',
           display: 'inline',
         }),
@@ -79,7 +79,7 @@ function addAnchors(editor: LexicalEditor): void {
       $getRoot().append(
         $createHostAnchorNode({
           anchorType: 'project',
-          ref: 'project-7',
+          ref: 'kM8sR3v1Q9wZ6yN4bV2cXA',
           label: 'Apollo',
           display: 'block',
         }),
@@ -120,7 +120,7 @@ describe('server host anchor headless twin', () => {
       type: HOST_ANCHOR_TYPE,
       version: HOST_ANCHOR_NODE_VERSION,
       anchorType: 'customer',
-      ref: 'customer-42',
+      ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
       label: 'Acme Corp',
       display: 'inline',
     });
@@ -128,7 +128,7 @@ describe('server host anchor headless twin', () => {
       type: HOST_ANCHOR_TYPE,
       version: HOST_ANCHOR_NODE_VERSION,
       anchorType: 'project',
-      ref: 'project-7',
+      ref: 'kM8sR3v1Q9wZ6yN4bV2cXA',
       label: 'Apollo',
       display: 'block',
     });
@@ -155,7 +155,7 @@ describe('server host anchor headless twin', () => {
           type: HOST_ANCHOR_TYPE,
           version: HOST_ANCHOR_NODE_VERSION,
           anchorType: 'customer',
-          ref: 'customer-42',
+          ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
           label: 'Acme Corp',
           display: 'inline',
         });
@@ -163,7 +163,7 @@ describe('server host anchor headless twin', () => {
           type: HOST_ANCHOR_TYPE,
           version: HOST_ANCHOR_NODE_VERSION,
           anchorType: 'project',
-          ref: 'project-7',
+          ref: 'kM8sR3v1Q9wZ6yN4bV2cXA',
           label: 'Apollo',
           display: 'block',
         });
@@ -181,7 +181,7 @@ describe('server host anchor headless twin', () => {
       () => {
         const original = $createHostAnchorNode({
           anchorType: 'ticket',
-          ref: 'ticket-9',
+          ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
           label: 'Bug report',
           display: 'block',
         });
@@ -190,7 +190,7 @@ describe('server host anchor headless twin', () => {
           type: HOST_ANCHOR_TYPE,
           version: HOST_ANCHOR_NODE_VERSION,
           anchorType: 'ticket',
-          ref: 'ticket-9',
+          ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
           label: 'Bug report',
           display: 'block',
         });
@@ -200,7 +200,7 @@ describe('server host anchor headless twin', () => {
           throw new Error('Expected a valid restored anchor.');
         }
         expect(restored.getAnchorType()).toBe('ticket');
-        expect(restored.getRef()).toBe('ticket-9');
+        expect(restored.getRef()).toBe('hJ7kQ2v9L0xYz3mP8rT5uA');
         expect(restored.getLabel()).toBe('Bug report');
         expect(restored.getDisplay()).toBe('block');
         expect(restored.isInline()).toBe(false);
@@ -249,7 +249,7 @@ describe('server host anchor headless twin', () => {
         const child = paragraph.getChildAtIndex(0);
         expect($isHostAnchorNode(child)).toBe(false);
         expect(child?.getType()).toBe('text');
-        expect(child?.getTextContent()).toBe('Unsafe imported label');
+        expect(child?.getTextContent()).toBe('Unavailable link');
       },
       {editor},
     );
@@ -294,7 +294,7 @@ describe('server host anchor headless twin', () => {
         const paragraph = $getRoot().getFirstChild() as ParagraphNode;
         const child = paragraph.getChildAtIndex(0);
         expect($isHostAnchorNode(child)).toBe(false);
-        expect(child?.getTextContent()).toBe('Control label');
+        expect(child?.getTextContent()).toBe('Unavailable link');
       },
       {editor},
     );
@@ -330,7 +330,7 @@ describe('server host anchor headless twin', () => {
       () => {
         const first = $getRoot().getFirstChild() as ParagraphNode;
         expect(first.getType()).toBe('paragraph');
-        expect(first.getTextContent()).toBe('Unsafe root label');
+        expect(first.getTextContent()).toBe('Unavailable link');
         expect($isHostAnchorNode(first)).toBe(false);
       },
       {editor},
@@ -340,11 +340,11 @@ describe('server host anchor headless twin', () => {
 
 describe('anchor URL helpers', () => {
   it('round-trips the internal anchor scheme', () => {
-    const url = anchorUrl('customer', 'ref with space');
+    const url = anchorUrl('customer', 'hJ7kQ2v9L0xYz3mP8rT5uA');
     expect(url.startsWith(ANCHOR_URL_PREFIX)).toBe(true);
     expect(parseAnchorUrl(url)).toEqual({
       anchorType: 'customer',
-      ref: 'ref with space',
+      ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
     });
   });
 
@@ -368,8 +368,8 @@ describe('host anchor Markdown', () => {
     expect(markdown).toContain('Acme Corp');
     expect(markdown).toContain('Apollo');
     expect(markdown).not.toContain('anchor:');
-    expect(markdown).not.toContain('customer-42');
-    expect(markdown).not.toContain('project-7');
+    expect(markdown).not.toContain('hJ7kQ2v9L0xYz3mP8rT5uA');
+    expect(markdown).not.toContain('kM8sR3v1Q9wZ6yN4bV2cXA');
   });
 
   it('exports inline links and block paragraphs when ANCHOR_EXPORT_REFS=true', () => {
@@ -378,8 +378,8 @@ describe('host anchor Markdown', () => {
     addAnchors(editor);
 
     const markdown = exportMarkdown(editor);
-    expect(markdown).toContain('[Acme Corp](anchor:customer:customer-42)');
-    expect(markdown).toContain(`${BLOCK_ANCHOR_MARKER}[Apollo](anchor:project:project-7)`);
+    expect(markdown).toContain('[Acme Corp](anchor:customer:hJ7kQ2v9L0xYz3mP8rT5uA)');
+    expect(markdown).toContain(`${BLOCK_ANCHOR_MARKER}[Apollo](anchor:project:kM8sR3v1Q9wZ6yN4bV2cXA)`);
   });
 
   it('reads ANCHOR_EXPORT_REFS=false through the same factory', () => {
@@ -394,7 +394,7 @@ describe('host anchor Markdown', () => {
     const editor = createTestEditor(
       createHostAnchorNodeExtension({exportRefs: true}),
     );
-    importMarkdown(editor, '[Inline label](anchor:customer:customer-9)');
+    importMarkdown(editor, '[Inline label](anchor:customer:hJ7kQ2v9L0xYz3mP8rT5uA)');
 
     const state = JSON.parse(json(editor)) as {
       root: {
@@ -406,7 +406,7 @@ describe('host anchor Markdown', () => {
         expect.objectContaining({
           type: HOST_ANCHOR_TYPE,
           anchorType: 'customer',
-          ref: 'customer-9',
+          ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
           label: 'Inline label',
           display: 'inline',
         }),
@@ -420,7 +420,7 @@ describe('host anchor Markdown', () => {
     );
     importMarkdown(
       editor,
-      `${BLOCK_ANCHOR_MARKER}[Block label](anchor:project:project-9)`,
+      `${BLOCK_ANCHOR_MARKER}[Block label](anchor:project:kM8sR3v1Q9wZ6yN4bV2cXA)`,
     );
 
     const state = JSON.parse(json(editor)) as {
@@ -430,7 +430,7 @@ describe('host anchor Markdown', () => {
     expect(state.root.children[0]).toMatchObject({
       type: HOST_ANCHOR_TYPE,
       anchorType: 'project',
-      ref: 'project-9',
+      ref: 'kM8sR3v1Q9wZ6yN4bV2cXA',
       label: 'Block label',
       display: 'block',
     });
@@ -442,7 +442,7 @@ describe('host anchor Markdown', () => {
     );
     importMarkdown(
       editor,
-      'Before [Inline label](anchor:customer:customer-2) after',
+      'Before [Inline label](anchor:customer:hJ7kQ2v9L0xYz3mP8rT5uA) after',
     );
 
     const state = JSON.parse(json(editor)) as {
@@ -455,7 +455,7 @@ describe('host anchor Markdown', () => {
         expect.objectContaining({
           type: HOST_ANCHOR_TYPE,
           anchorType: 'customer',
-          ref: 'customer-2',
+          ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
           label: 'Inline label',
           display: 'inline',
         }),
@@ -491,7 +491,7 @@ describe('host anchor Markdown', () => {
         expect.objectContaining({
           type: HOST_ANCHOR_TYPE,
           anchorType: 'project',
-          ref: 'project-7',
+          ref: 'kM8sR3v1Q9wZ6yN4bV2cXA',
           display: 'block',
         }),
       ]),
@@ -516,6 +516,7 @@ describe('host anchor Markdown', () => {
     const serialized = json(editor);
     expect(serialized).not.toContain(HOST_ANCHOR_TYPE);
     expect(serialized).not.toContain('aaaaaaaaaa');
-    expect(exportMarkdown(editor)).toContain('Hostile label');
+    expect(exportMarkdown(editor)).toContain('Unavailable link');
+    expect(exportMarkdown(editor)).not.toContain('Hostile label');
   });
 });

@@ -9,6 +9,7 @@ import {
   rollbackMigration,
   runMigrations,
 } from './migrations.js';
+import {operationalError} from './observability.js';
 
 loadEnv({quiet: true});
 loadEnv({
@@ -49,7 +50,7 @@ async function main(): Promise<number> {
       console.log(`  ${name}`);
     }
     if (status.drifted.length > 0) {
-      console.error(`Checksum drift: ${status.drifted.join(', ')}`);
+      operationalError('MigrationFailed');
       return 1;
     }
     return status.pending.length > 0 ? 1 : 0;
@@ -98,6 +99,6 @@ main()
     process.exitCode = code;
   })
   .catch((error: unknown) => {
-    console.error(error instanceof Error ? error.message : error);
+    operationalError('MigrationFailed');
     process.exitCode = 1;
   });

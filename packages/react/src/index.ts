@@ -85,13 +85,18 @@ export {SectionPolicyPlugin} from './sections/SectionPolicyPlugin';
 export type {SectionPolicyPluginProps} from './sections/SectionPolicyPlugin';
 export {
   applyTextEdits,
+  FIND_MAX_MATCHES,
+  FIND_MAX_SCAN_BYTES,
   findMatches,
+  FindLimitError,
   lockedBlockIds,
   planReplaceAll,
   resolveCurrentIndex,
 } from './find/findMatches';
 export type {
+  FindLimitErrorCode,
   FindMatch,
+  FindMatchesResult,
   FindOptions,
   FindSkipReason,
   FindTextSegment,

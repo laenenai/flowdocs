@@ -6,6 +6,7 @@
  */
 
 import type {PolicyReason} from './policy.js';
+import type {TreeTemplateManifest} from './tree-manifest.js';
 
 /** A string, or a map of the locales a template currently supports. */
 export type LocalizedText = string | {en?: string; ar?: string};
@@ -100,30 +101,52 @@ export type TemplateAclRole = {
 /** A pinned reference to a versioned workflow definition. */
 export type TemplateWorkflowRef = {id: string; version: number};
 
-/**
- * A single superset type for schema 1 and schema 2. The validator decides
- * which fields are legal for a given `schema`; keeping one type means existing
- * call sites keep compiling while schema 2 rolls out.
- */
-export type TemplateManifest = {
-  schema: 1 | 2;
+type DocumentTemplateManifestBase = {
   id: string;
   version: string;
   /** Resolved to `en` by the validator when omitted. */
   defaultLocale: string;
   label: LocalizedText;
   instructions?: LocalizedText;
-  /** Schema 1 only. */
-  approval?: TemplateApproval;
-  /** Schema 2 only. */
-  workflow?: TemplateWorkflowRef;
-  /** Schema 2 only. */
-  sections?: TemplateSection[];
-  /** Schema 2 only. */
-  acl?: Record<string, TemplateAclRole>;
   blocks: TemplateBlock[];
   checks: TemplateCheck[];
 };
+
+/** The canonical schema-1 document representation. */
+export type Schema1DocumentTemplateManifest = DocumentTemplateManifestBase & {
+  schema: 1;
+  approval: TemplateApproval;
+  workflow?: never;
+  sections?: never;
+  acl?: never;
+};
+
+/** The canonical schema-2 document representation. */
+export type Schema2DocumentTemplateManifest = DocumentTemplateManifestBase & {
+  schema: 2;
+  workflow: TemplateWorkflowRef;
+  sections: TemplateSection[];
+  acl?: Record<string, TemplateAclRole>;
+  approval?: never;
+};
+
+/** Schemas 1 and 2 are always document templates. */
+export type DocumentTemplateManifest =
+  | Schema1DocumentTemplateManifest
+  | Schema2DocumentTemplateManifest;
+
+/** Registry/storage identity spans documents and schema-3 tree blueprints. */
+export type TemplateManifest = DocumentTemplateManifest | TreeTemplateManifest;
+
+/** Defense in depth for stored rows entering a document-only workflow. */
+export function assertDocumentTemplateManifest(
+  manifest: TemplateManifest,
+): DocumentTemplateManifest {
+  if (manifest.schema === 3) {
+    throw new Error('Schema-3 tree manifests are not document templates');
+  }
+  return manifest;
+}
 
 export type WorkflowAction = 'submit' | 'accept' | 'return' | 'reopen';
 

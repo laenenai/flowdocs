@@ -22,7 +22,10 @@ import {
 
 import {
   applyTextEdits,
+  FIND_MAX_MATCHES,
+  FIND_MAX_SCAN_BYTES,
   findMatches,
+  FindLimitError,
   lockedBlockIds,
   planReplaceAll,
   resolveCurrentIndex,
@@ -30,6 +33,7 @@ import {
   type FindTextSegment,
   type TextEdit,
 } from './findMatches';
+import {runWithCollaborationPreflight} from '../collaboration-limits';
 import {
   $blockForNode,
   canEditSection,
@@ -43,6 +47,12 @@ import './find-replace.css';
 export const FIND_MATCH_HIGHLIGHT = 'lce-find-match';
 export const FIND_CURRENT_HIGHLIGHT = 'lce-find-current';
 
+export type CollaborationReplacementProvider = {
+  sendStateless(payload: string): void;
+  on(event: 'stateless', listener: (event: {payload: string}) => void): unknown;
+  off(event: 'stateless', listener: (event: {payload: string}) => void): unknown;
+};
+
 export type FindReplacePluginProps = {
   open: boolean;
   onOpen: () => void;
@@ -50,7 +60,68 @@ export type FindReplacePluginProps = {
   sections?: SectionPolicyMap;
   blocks?: BlockPolicyMap;
   readOnly?: boolean;
+  provider?: CollaborationReplacementProvider;
 };
+
+type ReplacementResponse = {
+  replaced: number;
+  stale: number;
+};
+
+function preflightTargets(edits: readonly TextEdit[]) {
+  return edits.map((edit, index) => ({
+    id: `${edit.nodeKey}:${edit.start}:${edit.end}:${index}`,
+    replacement: edit.replacement,
+  }));
+}
+
+function preflightError(code: 'ReplacePayloadTooLarge' | 'YjsUpdateTooLarge'): string {
+  return code === 'ReplacePayloadTooLarge'
+    ? 'Replacement payload exceeds 64 KiB'
+    : 'Yjs update exceeds 256 KiB';
+}
+
+function requestReplacement(
+  provider: CollaborationReplacementProvider,
+  edits: readonly TextEdit[],
+): Promise<ReplacementResponse> {
+  const operationId = globalThis.crypto?.randomUUID?.() ??
+    `replace-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      provider.off('stateless', onStateless);
+    };
+    const onStateless = ({payload}: {payload: string}) => {
+      let response: Record<string, unknown>;
+      try {
+        response = JSON.parse(payload) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (response.type !== 'flowdoc.replace-all.result' || response.operationId !== operationId) return;
+      cleanup();
+      if (response.ok === true && typeof response.replaced === 'number' && typeof response.stale === 'number') {
+        resolve({replaced: response.replaced, stale: response.stale});
+      } else {
+        reject(new Error(typeof response.message === 'string' ? response.message : 'Replacement failed'));
+      }
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('Replacement timed out; retry'));
+    }, 10_000);
+    provider.on('stateless', onStateless);
+    provider.sendStateless(JSON.stringify({
+      type: 'flowdoc.replace-all', operationId,
+      edits: edits.map((edit) => ({
+        nodeKey: edit.nodeKey, start: edit.start, end: edit.end,
+        expected: edit.expected, replacement: edit.replacement,
+        blockId: edit.blockId, textIndex: edit.blockTextIndex,
+      })),
+    }));
+  });
+}
 
 type RangeHighlightConstructor = new (...ranges: Range[]) => unknown;
 
@@ -63,6 +134,13 @@ type HighlightResult = 'css' | 'selection' | 'none';
 
 const NO_SECTIONS: SectionPolicyMap = {};
 const NO_BLOCKS: BlockPolicyMap = {};
+
+const SCAN_LIMIT_MESSAGE = `Search text exceeds the ${
+  FIND_MAX_SCAN_BYTES / (1024 * 1024)
+} MiB limit; narrow the document to search.`;
+const MATCH_LIMIT_MESSAGE = `Showing the first ${FIND_MAX_MATCHES.toLocaleString(
+  'en-US',
+)} matches; refine the search to replace.`;
 
 function highlightRegistry(): HighlightRegistry | null {
   const css = (globalThis as {CSS?: {highlights?: HighlightRegistry}}).CSS;
@@ -201,10 +279,16 @@ export function applyFindHighlights(
 
 function $collectSegments(): FindTextSegment[] {
   const segments: FindTextSegment[] = [];
+  const ordinals = new Map<string, number>();
   for (const node of $getRoot().getAllTextNodes()) {
     const block = $blockForNode(node);
+    const blockId = block === null ? null : $getBlockId(block);
+    const ordinalKey = blockId ?? '<root>';
+    const blockTextIndex = ordinals.get(ordinalKey) ?? 0;
+    ordinals.set(ordinalKey, blockTextIndex + 1);
     segments.push({
-      blockId: block === null ? null : $getBlockId(block),
+      blockId,
+      blockTextIndex,
       nodeKey: node.getKey(),
       sectionKey: sectionForNode(node),
       text: node.getTextContent(),
@@ -271,8 +355,8 @@ function replaceAllStatus(
 
 /**
  * Search and replace over the live document. The plugin owns no document
- * state: the query, replacement, and open state are React state. Replacements
- * run inside `editor.update`, so Lexical history records them normally.
+ * state: the query, replacement, and open state are React state. Collaboration
+ * replacements run on the server; standalone editors retain `editor.update`.
  */
 export function FindReplacePlugin({
   open,
@@ -281,6 +365,7 @@ export function FindReplacePlugin({
   sections = NO_SECTIONS,
   blocks = NO_BLOCKS,
   readOnly = false,
+  provider,
 }: FindReplacePluginProps): JSX.Element | null {
   const [editor] = useLexicalComposerContext();
   const [query, setQuery] = useState('');
@@ -288,6 +373,8 @@ export function FindReplacePlugin({
   const [matchCase, setMatchCase] = useState(false);
   const [matches, setMatches] = useState<FindMatch[]>([]);
   const [currentIndex, setCurrentIndex] = useState(-1);
+  const [truncated, setTruncated] = useState(false);
+  const [limitNotice, setLimitNotice] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const queryInputRef = useRef<HTMLInputElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -300,15 +387,34 @@ export function FindReplacePlugin({
       previousMatchRef.current = null;
       setMatches([]);
       setCurrentIndex(-1);
+      setTruncated(false);
+      setLimitNotice(null);
       return;
     }
     const segments = editor.getEditorState().read(() => $collectSegments());
-    const next = findMatches(segments, query, {
-      blocks,
-      matchCase,
-      readOnly,
-      sections,
-    });
+    let next: FindMatch[];
+    try {
+      const result = findMatches(segments, query, {
+        blocks,
+        matchCase,
+        readOnly,
+        sections,
+      });
+      next = result.matches;
+      setTruncated(result.truncated);
+      setLimitNotice(result.truncated ? MATCH_LIMIT_MESSAGE : null);
+    } catch (error) {
+      if (!(error instanceof FindLimitError)) {
+        throw error;
+      }
+      // The client cap is an early abort; the server remains authoritative.
+      previousMatchRef.current = null;
+      setMatches([]);
+      setCurrentIndex(-1);
+      setTruncated(false);
+      setLimitNotice(SCAN_LIMIT_MESSAGE);
+      return;
+    }
     const index = resolveCurrentIndex(previousMatchRef.current, next);
     previousMatchRef.current = index === -1 ? null : next[index] ?? null;
     setMatches(next);
@@ -404,11 +510,13 @@ export function FindReplacePlugin({
   const editorReadOnly = readOnly || !editor.isEditable();
   const canReplaceCurrent =
     !editorReadOnly &&
+    !truncated &&
     currentMatch !== null &&
     currentMatch.eligible &&
     replacement !== '';
   const canReplaceAll =
     !editorReadOnly &&
+    !truncated &&
     matches.length > 0 &&
     replacement !== '';
 
@@ -483,8 +591,38 @@ export function FindReplacePlugin({
     [currentIndex, matches.length, selectMatch],
   );
 
-  const replaceCurrent = useCallback(() => {
+  const replaceCurrent = useCallback(async () => {
+    if (truncated) {
+      setStatus(MATCH_LIMIT_MESSAGE);
+      return;
+    }
     if (currentMatch === null || replacement === '' || editorReadOnly) {
+      return;
+    }
+    const edit = {
+      blockId: currentMatch.blockId,
+      blockTextIndex: currentMatch.blockTextIndex,
+      nodeKey: currentMatch.nodeKey,
+      start: currentMatch.start,
+      end: currentMatch.end,
+      expected: currentMatch.text,
+      replacement,
+    };
+    const preflight = runWithCollaborationPreflight(
+      preflightTargets([edit]),
+      () => [edit],
+    );
+    if (!preflight.ok) {
+      setStatus(preflightError(preflight.code));
+      return;
+    }
+    if (provider !== undefined) {
+      try {
+        const response = await requestReplacement(provider, preflight.result);
+        setStatus(response.replaced === 1 ? 'Replaced 1' : 'The document changed; search again.');
+      } catch (error) {
+        setStatus('Replacement failed; reload and try again.');
+      }
       return;
     }
     const result: {value: 'replaced' | 'policy' | 'stale'} = {value: 'stale'};
@@ -532,11 +670,17 @@ export function FindReplacePlugin({
     currentMatch,
     editor,
     editorReadOnly,
+    provider,
     replacement,
     sections,
+    truncated,
   ]);
 
-  const replaceAll = useCallback(() => {
+  const replaceAll = useCallback(async () => {
+    if (truncated) {
+      setStatus(MATCH_LIMIT_MESSAGE);
+      return;
+    }
     if (replacement === '' || editorReadOnly) {
       setStatus('Enter replacement text.');
       return;
@@ -546,6 +690,23 @@ export function FindReplacePlugin({
       setStatus(
         replaceAllStatus(0, plan.policySkipped, 0),
       );
+      return;
+    }
+    const preflight = runWithCollaborationPreflight(
+      preflightTargets(plan.edits),
+      () => plan.edits,
+    );
+    if (!preflight.ok) {
+      setStatus(preflightError(preflight.code));
+      return;
+    }
+    if (provider !== undefined) {
+      try {
+        const result = await requestReplacement(provider, preflight.result);
+        setStatus(replaceAllStatus(result.replaced, plan.policySkipped, result.stale));
+      } catch (error) {
+        setStatus('Replacement failed; reload and try again.');
+      }
       return;
     }
 
@@ -576,7 +737,16 @@ export function FindReplacePlugin({
     );
 
     setStatus(replaceAllStatus(replaced, policySkipped, stale));
-  }, [blocks, editor, editorReadOnly, matches, replacement, sections]);
+  }, [
+    blocks,
+    editor,
+    editorReadOnly,
+    matches,
+    provider,
+    replacement,
+    sections,
+    truncated,
+  ]);
 
   const onQueryKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'Enter') {
@@ -611,7 +781,9 @@ export function FindReplacePlugin({
   const count =
     matches.length === 0
       ? '0 of 0'
-      : `${Math.max(currentIndex + 1, 1)} of ${matches.length}`;
+      : `${Math.max(currentIndex + 1, 1)} of ${matches.length}${
+          truncated ? '+' : ''
+        }`;
   const replaceDisabledReason =
     currentMatch !== null && !currentMatch.eligible
       ? 'This match is in a locked or read-only section.'
@@ -634,6 +806,7 @@ export function FindReplacePlugin({
             onChange={(event) => {
               setQuery(event.target.value);
               setStatus(null);
+              setLimitNotice(null);
             }}
             onKeyDown={onQueryKeyDown}
             placeholder="Find"
@@ -728,6 +901,16 @@ export function FindReplacePlugin({
           </button>
         </div>
       )}
+
+      {limitNotice !== null ? (
+        <p
+          aria-live="polite"
+          className="lce-find-status lce-find-status--limit"
+          role="status"
+        >
+          {limitNotice}
+        </p>
+      ) : null}
 
       {status !== null ? (
         <p aria-live="polite" className="lce-find-status" role="status">

@@ -7,7 +7,14 @@ import {
   type Actor,
   type DocumentRole,
   type TemplateRoleGrants,
+  type TreeGrant,
 } from './auth-types.js';
+import {
+  assertNoLegacyTreeGrantAliases,
+  parseNodeRoleGrants,
+  parseTreeGrants,
+  TREE_GRANT_LIMITS,
+} from './tree/claims.js';
 import {
   validateBucketName,
   validateTokenPrefix,
@@ -79,11 +86,33 @@ function readScopeString(
   return value;
 }
 
-function toAccessClaims(payload: Record<string, unknown>): AccessClaims {
+function toAccessClaims(
+  payload: Record<string, unknown>,
+  clockToleranceSeconds: number,
+): AccessClaims {
   // `jwtVerify` validates iss/aud/exp/nbf and the signature. Our contract also
   // requires these scope and identity claims. Fail closed when any of them are
   // missing or malformed; there is no compatibility window for flat tokens.
-  if (typeof payload.exp !== 'number') {
+  if (
+    typeof payload.exp !== 'number' ||
+    !Number.isFinite(payload.exp) ||
+    (payload.nbf !== undefined &&
+      (typeof payload.nbf !== 'number' || !Number.isFinite(payload.nbf))) ||
+    (payload.iat !== undefined &&
+      (typeof payload.iat !== 'number' || !Number.isFinite(payload.iat)))
+  ) {
+    throw new AccessTokenError();
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  const lifetimeStart = payload.iat ?? now;
+  if (
+    typeof lifetimeStart !== 'number' ||
+    lifetimeStart > now + clockToleranceSeconds ||
+    payload.exp < lifetimeStart ||
+    payload.exp - lifetimeStart > TREE_GRANT_LIMITS.maxTokenSeconds ||
+    payload.exp - now > TREE_GRANT_LIMITS.maxTokenSeconds
+  ) {
     throw new AccessTokenError();
   }
 
@@ -118,8 +147,13 @@ function toAccessClaims(payload: Record<string, unknown>): AccessClaims {
   };
 
   let templateRoles: TemplateRoleGrants | undefined;
+  let treeGrants: TreeGrant[] | undefined;
+  let nodeRoles: Record<string, string[]> | undefined;
   try {
+    assertNoLegacyTreeGrantAliases(payload);
     templateRoles = parseTemplateRoleGrants(payload.templateRoles);
+    treeGrants = parseTreeGrants(payload.treeGrants);
+    nodeRoles = parseNodeRoleGrants(payload.nodeRoles);
   } catch {
     // A malformed grant is an invalid token, never silently ignored: an
     // attacker could otherwise rely on partial parsing.
@@ -134,6 +168,8 @@ function toAccessClaims(payload: Record<string, unknown>): AccessClaims {
     prefix,
     role: role as DocumentRole,
     ...(templateRoles === undefined ? {} : {templateRoles}),
+    ...(treeGrants === undefined ? {} : {treeGrants}),
+    ...(nodeRoles === undefined ? {} : {nodeRoles}),
   };
 }
 
@@ -161,7 +197,10 @@ export function createJwtVerifier(
         clockTolerance: options.clockToleranceSeconds ?? 5,
         issuer: options.issuer,
       });
-      return toAccessClaims(payload as Record<string, unknown>);
+      return toAccessClaims(
+        payload as Record<string, unknown>,
+        options.clockToleranceSeconds ?? 5,
+      );
     } catch (error) {
       if (error instanceof AccessTokenError) {
         throw error;

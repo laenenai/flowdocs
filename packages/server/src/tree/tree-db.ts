@@ -1,6 +1,16 @@
 import type {Pool, PoolClient} from 'pg';
 
+import type {AccessClaims} from '../auth-types.js';
 import {pool} from '../db-pool.js';
+import type {TreeContentBond} from '../templates/tree-compile.js';
+import type {TreeTemplatePin} from '../templates/default-tree.js';
+import {selectExactNodeAcl} from '../templates/exact-acl.js';
+import {loadExactTreeTemplate} from '../templates/tree-loader.js';
+import {
+  isReservedTreeOwner,
+  toTreeClaims as selectTreeClaims,
+  type TreeClaims as CanonicalTreeClaims,
+} from './claims.js';
 import {
   TREE_CAPABILITIES,
   type NodeAcl,
@@ -11,7 +21,8 @@ import {
   type TreeNodeRow,
   type TreeSnapshot,
 } from './types.js';
-import {filterTree} from './visibility.js';
+import {filterTree, projectOwnerAuthoringHints} from './visibility.js';
+import {assertTreeMigrationReady} from './migration-gate.js';
 
 type Db = Pick<Pool, 'query'>;
 
@@ -25,7 +36,10 @@ type NodeRow = {
   position: number;
   kind: string;
   label: string;
-  content_document_id: string;
+  content_document_id: string | null;
+  content?: unknown;
+  placement_key?: string | null;
+  section_type_key?: string | null;
   acl: unknown;
 };
 
@@ -48,9 +62,56 @@ function parseNodeAcl(value: unknown): NodeAcl {
   return acl;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseContentBond(value: unknown): TreeContentBond | null {
+  if (value === null || value === undefined) return null;
+  if (!isRecord(value)) throw new Error('Unsupported document node content bond');
+  if (value.kind === 'document') {
+    let template: TreeTemplatePin | null = null;
+    if (value.template !== null) {
+      if (
+        !isRecord(value.template) ||
+        typeof value.template.id !== 'string' || value.template.id === '' ||
+        typeof value.template.version !== 'string' || value.template.version === '' ||
+        typeof value.template.manifestHash !== 'string' || value.template.manifestHash === ''
+      ) {
+        throw new Error('Invalid nested document-template provenance');
+      }
+      template = {
+        id: value.template.id,
+        version: value.template.version,
+        manifestHash: value.template.manifestHash,
+      };
+    }
+    return {kind: 'document', template};
+  }
+  if (
+    value.kind === 'host' &&
+    typeof value.hostType === 'string' &&
+    isRecord(value.hostConfig)
+  ) {
+    const expectations = value.hostRoleExpectations;
+    if (expectations !== undefined && !isRecord(expectations)) {
+      throw new Error('Invalid host role expectations');
+    }
+    return structuredClone(value) as unknown as TreeContentBond;
+  }
+  throw new Error('Unsupported document node content bond');
+}
+
 function toTreeNodeRow(row: NodeRow): TreeNodeRow {
   if (row.kind !== 'section') {
     throw new Error(`Unsupported document node kind: ${row.kind}`);
+  }
+  const content = parseContentBond(row.content);
+  if (
+    (content?.kind === 'document' && row.content_document_id === null) ||
+    (content?.kind === 'host' && row.content_document_id !== null)
+  ) {
+    throw new Error('Document node content pointer does not match its content bond');
   }
   return {
     id: row.id,
@@ -60,6 +121,9 @@ function toTreeNodeRow(row: NodeRow): TreeNodeRow {
     kind: 'section',
     label: row.label,
     contentDocumentId: row.content_document_id,
+    content,
+    placementKey: row.placement_key ?? null,
+    sectionTypeKey: row.section_type_key ?? null,
     acl: parseNodeAcl(row.acl),
   };
 }
@@ -70,7 +134,7 @@ export async function loadTreeRows(
 ): Promise<TreeNodeRow[]> {
   const result = await db.query<NodeRow>(
     `SELECT id, document_id, parent_id, position, kind, label,
-            content_document_id, acl
+            content_document_id, content, placement_key, section_type_key, acl
        FROM document_nodes
       WHERE document_id = $1
       ORDER BY parent_id NULLS FIRST, position ASC, id ASC`,
@@ -96,23 +160,142 @@ export async function loadTreeVersion(
   return Number(row.tree_version);
 }
 
+type CurrentTreeState = {
+  treeVersion: number;
+  bucket: string;
+  key: string;
+  pin: TreeTemplatePin | null;
+};
+
+type CurrentTreeStateRow = {
+  tree_version: string | number;
+  bucket: string;
+  key: string;
+  template_id: string | null;
+  template_version: string | null;
+  template_manifest_hash: string | null;
+};
+
+async function loadCurrentTreeState(
+  documentId: string,
+  db: Queryable,
+): Promise<CurrentTreeState | null> {
+  const result = await db.query<CurrentTreeStateRow>(
+    `SELECT t.tree_version, d.bucket, d.key,
+            t.template_id, t.template_version, t.template_manifest_hash
+       FROM document_trees t
+       JOIN documents d ON d.id = t.document_id
+      WHERE t.document_id = $1`,
+    [documentId],
+  );
+  const row = result.rows[0];
+  if (row === undefined) return null;
+  const pin =
+    row.template_id === null
+      ? null
+      : {
+          id: row.template_id,
+          version: row.template_version!,
+          manifestHash: row.template_manifest_hash!,
+        };
+  return {
+    treeVersion: Number(row.tree_version),
+    bucket: row.bucket,
+    key: row.key,
+    pin,
+  };
+}
+
+async function exactClaims(input: {
+  documentId: string;
+  state: CurrentTreeState;
+  rows: readonly TreeNodeRow[];
+  claims: TreeClaims;
+  accessClaims?: AccessClaims;
+}): Promise<CanonicalTreeClaims | null> {
+  if (input.accessClaims === undefined) {
+    return input.claims.scope !== undefined && input.claims.binding !== undefined
+      ? (input.claims as CanonicalTreeClaims)
+      : null;
+  }
+
+  const resource = {
+    treeId: input.documentId,
+    bucket: input.state.bucket,
+    key: input.state.key,
+  };
+  const treeWide = selectTreeClaims(input.accessClaims, resource);
+  if (treeWide !== null) return treeWide;
+
+  // A scoped tree response has one bound target. N-section tokens remain valid
+  // for direct content access (Task 6) but cannot select a single tree response.
+  const selected: CanonicalTreeClaims[] = [];
+  for (const row of input.rows) {
+    if (row.contentDocumentId === null) continue;
+    const claims = selectTreeClaims(input.accessClaims, {
+      ...resource,
+      nodeId: row.id,
+      documentId: row.contentDocumentId,
+    });
+    if (claims !== null) selected.push(claims);
+    if (selected.length > 1) return null;
+  }
+  return selected[0] ?? null;
+}
+
 export async function loadFilteredTree(input: {
   documentId: string;
   claims: TreeClaims;
+  /** Verified token grants used only when a current schema-3 pin requires them. */
+  accessClaims?: AccessClaims;
   db?: Queryable;
 }): Promise<TreeSnapshot | null> {
   const db = input.db ?? pool;
-  const treeVersion = await loadTreeVersion(input.documentId, db);
-  if (treeVersion === null) {
-    return null;
-  }
+  await assertTreeMigrationReady(input.documentId, db);
+  const state = await loadCurrentTreeState(input.documentId, db);
+  if (state === null) return null;
   const rows = await loadTreeRows(input.documentId, db);
-  return filterTree({
-    documentId: input.documentId,
-    treeVersion,
-    rows,
-    claims: input.claims,
+
+  if (state.pin === null) {
+    return filterTree({
+      documentId: input.documentId,
+      treeVersion: state.treeVersion,
+      rows,
+      claims: input.claims,
+      capabilityMode: 'legacy-implied',
+    });
+  }
+
+  const {manifest} = await loadExactTreeTemplate({
+    pin: state.pin,
+    bucket: state.bucket,
+    db,
+    selection: 'existing-pin',
   });
+  const selectedRows = rows.map((row) => {
+    if (row.sectionTypeKey === null || row.sectionTypeKey === undefined) {
+      throw new Error(`Pinned tree node ${row.id} has no section type`);
+    }
+    return {
+      ...row,
+      acl: selectExactNodeAcl(manifest, {
+        sectionTypeKey: row.sectionTypeKey,
+        placementKey: row.placementKey ?? null,
+      }),
+    };
+  });
+  const claims = await exactClaims({...input, state, rows});
+  if (claims === null) return null;
+  const snapshot = filterTree({
+    documentId: input.documentId,
+    treeVersion: state.treeVersion,
+    rows: selectedRows,
+    claims,
+    capabilityMode: 'template-exact',
+  });
+  return snapshot.scope !== 'section' && isReservedTreeOwner(claims)
+    ? projectOwnerAuthoringHints({snapshot, rows: selectedRows, manifest})
+    : snapshot;
 }
 
 type EventRow = {
@@ -195,15 +378,40 @@ export async function isTreeContainer(
   return (result.rowCount ?? 0) > 0;
 }
 
-/** True when the document is the content document of a tree section. */
+/** Every current and permanently retained collaboration room owned by a tree. */
+export async function listTreeContentDocumentIds(
+  treeId: string,
+  db: Db = pool,
+): Promise<string[]> {
+  const result = await db.query<{content_document_id: string}>(
+    `SELECT content_document_id
+       FROM document_nodes
+      WHERE document_id = $1 AND content_document_id IS NOT NULL
+      UNION
+      SELECT content_document_id
+        FROM document_tree_content
+       WHERE tree_document_id = $1
+      ORDER BY 1 ASC`,
+    [treeId],
+  );
+  return result.rows.map((row) => row.content_document_id);
+}
+
+/** True for attached or permanently retained tree content; neither may use ordinary deletion. */
 export async function isTreeContentDocument(
   documentId: string,
   db: Db = pool,
 ): Promise<boolean> {
   const result = await db.query(
-    `SELECT 1
-       FROM document_nodes
-      WHERE content_document_id = $1
+    `SELECT 1 FROM (
+       SELECT 1 AS present
+         FROM document_nodes
+        WHERE content_document_id = $1
+       UNION ALL
+       SELECT 1 AS present
+         FROM document_tree_content
+        WHERE content_document_id = $1
+     ) tree_content
       LIMIT 1`,
     [documentId],
   );

@@ -290,7 +290,7 @@ describe('createShutdown', () => {
   });
 
   it('exits 1 through the watchdog when a close step stalls', async () => {
-    const error = vi.spyOn(console, 'error').mockImplementation(
+    const error = vi.spyOn(console, 'log').mockImplementation(
       () => undefined,
     );
     const order: string[] = [];
@@ -307,13 +307,11 @@ describe('createShutdown', () => {
 
     expect(order).toEqual(['drain', 'delay', 'http-close', 'exit']);
     expect(exits).toEqual([1]);
-    expect(error).toHaveBeenCalledWith(
-      'SIGTERM: shutdown did not complete within 20ms — exiting',
-    );
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('"errorCode":"ShutdownFailed"'));
   });
 
   it('exits 1 when a teardown step fails', async () => {
-    const error = vi.spyOn(console, 'error').mockImplementation(
+    const error = vi.spyOn(console, 'log').mockImplementation(
       () => undefined,
     );
     const order: string[] = [];
@@ -335,9 +333,6 @@ describe('createShutdown', () => {
       'exit',
     ]);
     expect(exits).toEqual([1]);
-    expect(error).toHaveBeenCalledWith(
-      'SIGTERM: shutdown step failed — exiting',
-      expect.any(Error),
-    );
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('"errorCode":"ShutdownFailed"'));
   });
 });

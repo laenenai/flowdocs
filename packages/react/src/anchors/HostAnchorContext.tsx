@@ -1,47 +1,48 @@
-import {createContext, useContext, type JSX, type ReactNode} from 'react';
+import {createContext,useContext,useRef,type JSX,type ReactNode} from 'react';
 import type {HostAnchorConfig} from './types';
 
 export type HostAnchorContextValue = {
   config: HostAnchorConfig | null;
   readOnly: boolean;
+  authorizationGeneration: number;
+  /** Monotonic purge epoch; token strings never enter resolved state. */
+  authorizationEpoch: number;
 };
 
 const HostAnchorContext = createContext<HostAnchorContextValue>({
-  config: null,
-  readOnly: false,
+  config: null,readOnly: false,authorizationGeneration: 0,authorizationEpoch: 0,
 });
 
 export type HostAnchorProviderProps = {
-  /** The host anchor integration. Omit it to render labels only. */
   config?: HostAnchorConfig | null;
-  /** Host-level read-only flag passed through to every anchor renderer. */
   readOnly?: boolean;
+  authorizationGeneration?: number;
+  authorizationToken?: string;
   children: ReactNode;
 };
 
-/**
- * Makes the host anchor renderer and creation flow available to anchor
- * decorator nodes. A missing provider is a supported state: documents with
- * anchors still open and show their stored labels.
- */
 export function HostAnchorProvider({
-  config,
-  readOnly = false,
-  children,
+  config,readOnly = false,authorizationGeneration = 0,authorizationToken,children,
 }: HostAnchorProviderProps): JSX.Element {
+  const previousToken = useRef(authorizationToken);
+  const tokenVersion = useRef(0);
+  if (previousToken.current !== authorizationToken) {
+    previousToken.current = authorizationToken;
+    tokenVersion.current += 1;
+  }
   return (
-    <HostAnchorContext.Provider value={{config: config ?? null, readOnly}}>
+    <HostAnchorContext.Provider value={{
+      config: config ?? null,readOnly,authorizationGeneration,
+      authorizationEpoch: authorizationGeneration * 1000003 + tokenVersion.current,
+    }}>
       {children}
     </HostAnchorContext.Provider>
   );
 }
 
-/** Full anchor context, including the host-level read-only flag. */
 export function useHostAnchorContext(): HostAnchorContextValue {
   return useContext(HostAnchorContext);
 }
-
-/** Returns the host anchor config, or `null` when the host did not supply one. */
 export function useHostAnchorConfig(): HostAnchorConfig | null {
   return useContext(HostAnchorContext).config;
 }

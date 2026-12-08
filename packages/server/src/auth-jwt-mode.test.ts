@@ -4,7 +4,9 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 
 import type {Request} from 'express';
+import {OutgoingMessage} from '@hocuspocus/server';
 import {exportSPKI, generateKeyPair, SignJWT} from 'jose';
+import * as Y from 'yjs';
 import {
   afterAll,
   beforeAll,
@@ -19,7 +21,7 @@ import type {
   Capability,
   DocumentRole,
 } from './auth-types.js';
-import type {TemplateManifest} from './templates/types.js';
+import type {DocumentTemplateManifest} from './templates/types.js';
 
 // Authorization helpers call documentExists after the token and capability
 // checks. Mock it so these tests stay focused on security boundaries and do
@@ -42,6 +44,7 @@ const OTHER_DOCUMENT_ID = '22222222-2222-4222-8222-222222222222';
 const SERVICE_TOKEN = 'test-service-token';
 
 let auth: typeof import('./auth.js');
+let authRequest: typeof import('./auth-request.js');
 let collab: typeof import('./collab.js');
 let privateKey: CryptoKey;
 let tempDir: string;
@@ -68,6 +71,7 @@ beforeAll(async () => {
 
   vi.resetModules();
   auth = await import('./auth.js');
+  authRequest = await import('./auth-request.js');
   collab = await import('./collab.js');
 });
 
@@ -496,8 +500,10 @@ describe('api.ts route capability audit', () => {
       ['GET /api/documents/:id/translations/:language', 'read'],
       ['POST /api/documents/:id/translations/:language', 'write'],
       ['DELETE /api/documents/:id/translations/:language', 'write'],
+      ['GET /api/documents/:id/search', 'read'],
       ['GET /api/documents/:id/comments', 'read'],
       ['POST /api/documents/:id/comments', 'comment'],
+      ['GET /api/documents/:id/comments/:threadId/replies', 'read'],
       ['POST /api/documents/:id/comments/:threadId/replies', 'comment'],
       ['PATCH /api/documents/:id/comments/:threadId', 'comment'],
       ['DELETE /api/documents/:id/comments/:threadId', 'comment'],
@@ -576,7 +582,7 @@ describe('api.ts route capability audit', () => {
 });
 
 describe('Hocuspocus authorization', () => {
-  const sectionManifest: TemplateManifest = {
+  const sectionManifest: DocumentTemplateManifest = {
     schema: 2,
     id: 'controlled-policy',
     version: '2.0.0',
@@ -698,6 +704,135 @@ describe('Hocuspocus authorization', () => {
     expect(connectionConfig.readOnly).toBe(readOnly);
     expect(context.role).toBe(role);
     expect(context.user.name).toBe('Ada Lovelace');
+  });
+
+  it('does not mark an authorized client collaboration context as internal', async () => {
+    const token = await signToken({role: 'editor'});
+    const context = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID,
+      token,
+      {readOnly: false},
+      async () => locationOf(),
+      async () => null,
+    );
+
+    expect(authRequest.isInternalOperationContext(context)).toBe(false);
+    expect(authRequest.isInternalOperationContext({user: context.user})).toBe(false);
+  });
+
+  it('revalidates an expired client context before Replace-All', async () => {
+    const context = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID,
+      await signToken({role: 'editor'}),
+      {readOnly: false},
+      async () => locationOf(),
+      async () => null,
+    );
+    context.access = {...context.access, expiresAt: Date.now() - 1};
+    const configuration = collab.buildCollaborationServerConfiguration({record: vi.fn()} as never);
+    const sendStateless = vi.fn();
+
+    await expect(configuration.onStateless!({
+      documentName: DOCUMENT_ID,
+      document: new Y.Doc(),
+      connection: {context, sendStateless},
+      payload: JSON.stringify({
+        type: 'flowdoc.replace-all',
+        operationId: 'expired-connection',
+        edits: [{
+          nodeKey: 'node-a', blockId: 'block-a', textIndex: 0,
+          start: 0, end: 1, expected: 'x', replacement: 'y',
+        }],
+      }),
+    } as never)).rejects.toMatchObject({status: 401});
+    expect(sendStateless).not.toHaveBeenCalled();
+  });
+
+  it('revalidates an expired client context before applying a live update', async () => {
+    const context = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID,
+      await signToken({role: 'editor'}),
+      {readOnly: false},
+      async () => locationOf(),
+      async () => null,
+    );
+    context.access = {...context.access, expiresAt: Date.now() - 1};
+    const sender = new Y.Doc();
+    sender.getText('body').insert(0, 'x');
+    const update = new OutgoingMessage(DOCUMENT_ID)
+      .createSyncMessage()
+      .writeUpdate(Y.encodeStateAsUpdate(sender))
+      .toUint8Array();
+    const configuration = collab.buildCollaborationServerConfiguration({record: vi.fn()} as never);
+
+    await expect(configuration.beforeHandleMessage!({
+      documentName: DOCUMENT_ID,
+      document: new Y.Doc(),
+      context,
+      update,
+      connection: {context},
+    } as never)).rejects.toMatchObject({status: 401});
+  });
+
+  it('reauthenticates token sync instead of returning the previous client context', async () => {
+    const first = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID,
+      await signToken({role: 'editor'}),
+      {readOnly: false},
+      async () => locationOf(),
+      async () => null,
+    );
+    const configuration = collab.buildCollaborationServerConfiguration({record: vi.fn()} as never);
+
+    await expect(configuration.onTokenSync!({
+      documentName: DOCUMENT_ID,
+      token: 'not-a-valid-token',
+      connectionConfig: {readOnly: false},
+      socketId: 'same-connection',
+      connection: {context: first},
+    } as never)).rejects.toMatchObject({
+      // The client distinguishes a rejected refresh by this reason, so the
+      // generic reauthorization error is reported in the structured shape.
+      reason: collab.TOKEN_SYNC_UNAUTHORIZED_REASON,
+      code: 4401,
+    });
+  });
+
+  it('creates a fresh bounded connection identity on every provider authentication', async () => {
+    const token = await signToken({expiresAt: Math.floor(Date.now() / 1000) + 900});
+    const configA = {readOnly: false};
+    const configB = {readOnly: false};
+    const first = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID, token, configA, async () => locationOf(), async () => null,
+    );
+    const second = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID, token, configB, async () => locationOf(), async () => null,
+    );
+    expect(first.connectionId).toEqual(expect.any(String));
+    expect(second.connectionId).toEqual(expect.any(String));
+    expect(second.connectionId).not.toBe(first.connectionId);
+    expect(first.connectionDeadline).toBeLessThanOrEqual(first.admittedAt + 900_000);
+    expect(first.connectionDeadline).toBe(first.access.expiresAt);
+  });
+
+  it('does not extend the hard connection lifetime during same-socket token sync', async () => {
+    const admittedAt = Date.now() - 5 * 60 * 1_000;
+    const first = await collab.authorizeCollaborationConnection(
+      DOCUMENT_ID, await signToken({expiresAt: Math.floor(Date.now() / 1000) + 900}),
+      {readOnly: false}, async () => locationOf(), async () => null,
+      {now: () => admittedAt},
+    );
+    const configuration = collab.buildCollaborationServerConfiguration({record: vi.fn()} as never);
+    const refreshed = await configuration.onTokenSync!({
+      documentName: DOCUMENT_ID,
+      token: await signToken({expiresAt: Math.floor(Date.now() / 1000) + 900}),
+      connectionConfig: {readOnly: false},
+      socketId: 'same-connection',
+      connection: {context: first},
+    } as never);
+    expect(refreshed.admittedAt).toBe(admittedAt);
+    expect(refreshed.connectionDeadline).toBe(first.connectionDeadline);
+    expect(refreshed.connectionDeadline).toBeLessThan(Date.now() + 900_000);
   });
 
   it('grants a writable connection to a viewer with a section write grant', async () => {

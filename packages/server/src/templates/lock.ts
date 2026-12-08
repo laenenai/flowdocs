@@ -16,7 +16,7 @@ import {
   type PolicyDecision,
   type PolicyTarget,
 } from './policy.js';
-import type {TemplateManifest} from './types.js';
+import {assertDocumentTemplateManifest, type DocumentTemplateManifest} from './types.js';
 import {parsePinnedTemplateManifest} from './manifest.js';
 
 /**
@@ -153,7 +153,7 @@ async function loadDocument(documentId: string): Promise<DocumentRow> {
 async function loadManifest(
   templateId: string,
   templateVersion: string,
-): Promise<TemplateManifest> {
+): Promise<DocumentTemplateManifest> {
   const result = await pool.query<TemplateRow>(
     `SELECT manifest
        FROM templates
@@ -168,7 +168,7 @@ async function loadManifest(
       'TemplateUnavailable',
     );
   }
-  return parsePinnedTemplateManifest(row.manifest);
+  return assertDocumentTemplateManifest(parsePinnedTemplateManifest(row.manifest));
 }
 
 async function loadRegistryRow(
@@ -238,7 +238,7 @@ async function liveSectionKey(
 }
 
 function overrideRolesFor(
-  manifest: TemplateManifest,
+  manifest: DocumentTemplateManifest,
   sectionKey: string | null,
   overrides: Map<string, string[] | null>,
 ): string[] | null {

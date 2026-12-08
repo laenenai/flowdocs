@@ -55,6 +55,8 @@ export type CollaborativeEditorProps = {
    * any REST bearer token it uses.
    */
   refreshAccessToken?: () => Promise<string | null | undefined>;
+  /** Local monotonic authorization epoch; no editor remount is performed. */
+  authorizationGeneration?: number;
   /** Placeholder shown while the document is empty. */
   placeholder?: string;
   /** Extra class name(s) applied to the package's outer element. */

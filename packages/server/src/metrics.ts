@@ -16,6 +16,7 @@
  */
 
 import type {Request, Response} from 'express';
+import {operationalError} from './observability.js';
 import {Counter, Gauge, Histogram, Registry} from 'prom-client';
 
 import {getInstanceState} from './instance.js';
@@ -117,11 +118,32 @@ const httpRequestSeconds = new Histogram({
   registers: [registry],
 });
 
+export const treeAuthoringMutations = new Counter({
+  name: 'flowdoc_tree_authoring_mutations_total',
+  help: 'Committed policy-aware tree authoring commands, by operation and outcome.',
+  // Only add/rename/remove/move and success are used. No tree, actor, policy,
+  // grant, content, reference, or error value is ever a label.
+  labelNames: ['operation', 'outcome'],
+  registers: [registry],
+});
+
 /**
  * The fixed metrics surface Task 13 produces. The extra Redis counters
  * below live in the same registry but outside this object, keeping the
  * documented shape exact.
  */
+/** Rejects identifiers, hashes, URLs, and user-controlled metric dimensions. */
+export function assertSafeMetricLabels(labels: Record<string, string>): void {
+  const allowed = new Set(['method','route','status','operation','outcome','client','dependency','result']);
+  for (const [name,value] of Object.entries(labels)) {
+    if (!allowed.has(name) || !/^[A-Za-z0-9_:./*?=&-]{1,128}$/.test(value) ||
+      /[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i.test(value) ||
+      /(?:[a-f0-9]{32,}|[A-Za-z0-9_-]{22,})/.test(value)) {
+      throw new Error('Unsafe metric label cardinality');
+    }
+  }
+}
+
 export const metrics: {
   registry: Registry;
   wsConnections: Gauge;
@@ -131,6 +153,7 @@ export const metrics: {
   storeLockWaitSeconds: Histogram;
   historyFlushSeconds: Histogram;
   httpRequestSeconds: Histogram;
+  treeAuthoringMutations: Counter;
 } = {
   registry,
   wsConnections,
@@ -140,6 +163,7 @@ export const metrics: {
   storeLockWaitSeconds,
   historyFlushSeconds,
   httpRequestSeconds,
+  treeAuthoringMutations,
 };
 
 /** Redis publish outcomes: `delivered` or `error` — a fixed pair. */
@@ -213,6 +237,20 @@ export const lifecycleNotifyFailures = new Counter({
   registers: [registry],
 });
 
+/** Migration outcomes only: no tree, principal, capability, or diff labels. */
+export const treeMigrations = new Counter({
+  name: 'flowdoc_tree_migrations_total',
+  help: 'Historical tree migration outcomes (equivalent, ownerOnly, alreadyComplete, failed, unrepresentable).',
+  labelNames: ['outcome'],
+  registers: [registry],
+});
+
+export const treeMigrationGrants = new Counter({
+  name: 'flowdoc_tree_migration_grants_total',
+  help: 'Owner-approved migration grant changes, without tree or principal labels.',
+  registers: [registry],
+});
+
 /**
  * Express handler that serves the registry in the Prometheus text format.
  *
@@ -228,7 +266,7 @@ export function metricsHandler(_req: Request, res: Response): void {
       res.end(body);
     })
     .catch((error: unknown) => {
-      console.error('Could not collect metrics', error);
+      operationalError('MetricsCollectionFailed','/metrics');
       res.status(500).end('Could not collect metrics');
     });
 }

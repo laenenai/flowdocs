@@ -25,7 +25,7 @@ describe('OpenAPI document', () => {
     expect(document.openapi).toBe('3.1.0');
 
     const sources = await Promise.all(
-      ['./api.ts', './flowdoc-routes.ts', './templates/routes.ts'].map((file) =>
+      ['./api.ts', './flowdoc-routes.ts', './templates/routes.ts', './tree/authoring-routes.ts'].map((file) =>
         readFile(new URL(file, import.meta.url), 'utf8'),
       ),
     );
@@ -95,6 +95,92 @@ describe('OpenAPI document', () => {
     expect(
       importOperation.responses?.['201']?.content?.['application/json']?.schema?.$ref,
     ).toBe('#/components/schemas/FlowdocImportResponse');
+  });
+
+  it('documents owner-only transactional authoring without authority-bearing body fields', async () => {
+    const document = await readDocument();
+    for (const [method, path] of [
+      ['post', '/api/documents/{id}/tree/nodes'],
+      ['patch', '/api/documents/{id}/tree/nodes/{nodeId}'],
+      ['delete', '/api/documents/{id}/tree/nodes/{nodeId}'],
+      ['post', '/api/documents/{id}/tree/move'],
+    ] as const) {
+      const pathParameters = (document.paths[path] as {parameters?: Array<{name?: string; in?: string; required?: boolean}>}).parameters;
+      const operation = document.paths[path]?.[method] as {
+        parameters?: Array<{name?: string; in?: string; required?: boolean}>;
+        requestBody?: {required?: boolean; content?: Record<string, {schema?: {additionalProperties?: boolean; properties?: Record<string, unknown>}}>};
+        responses?: Record<string, unknown>;
+      } | undefined;
+      expect(operation, path).toBeDefined();
+      expect(operation?.responses?.['403'], path).toBeDefined();
+      expect(operation?.responses?.['409'], path).toBeDefined();
+      expect(operation?.responses?.['428'], path).toBeDefined();
+      expect([...(pathParameters ?? []), ...(operation?.parameters ?? [])]).toEqual(expect.arrayContaining([
+        {name: 'If-Match', in: 'header', required: true, schema: {type: 'string', pattern: '^\\"?tree-[0-9]+\\"?$'}},
+      ]));
+      const schema = operation?.requestBody?.content?.['application/json']?.schema;
+      if (method === 'delete') {
+        expect(operation?.requestBody?.required).toBe(false);
+        continue;
+      }
+      expect(schema?.additionalProperties).toBe(false);
+      expect(schema?.properties).not.toHaveProperty('acl');
+      expect(schema?.properties).not.toHaveProperty('policy');
+      expect(schema?.properties).not.toHaveProperty('content');
+      expect(schema?.properties).not.toHaveProperty('role');
+      expect(schema?.properties).not.toHaveProperty('removal');
+    }
+  });
+
+  it('documents deterministic same-ID template preview and apply', async () => {
+    const document = await readDocument();
+    const preview = document.paths['/api/documents/{id}/tree/template/preview']?.post as {
+      requestBody?: {content?: Record<string, {schema?: {required?: string[]; additionalProperties?: boolean}}>};
+    } | undefined;
+    const applyPath = document.paths['/api/documents/{id}/tree/template/apply'] as {
+      parameters?: Array<{name?: string; required?: boolean}>;
+      post?: unknown;
+    };
+    const apply = applyPath?.post as {
+      parameters?: Array<{name?: string; required?: boolean}>;
+      requestBody?: {content?: Record<string, {schema?: {required?: string[]; additionalProperties?: boolean}}>};
+      responses?: Record<string, unknown>;
+    } | undefined;
+    expect(preview).toBeDefined();
+    expect(preview?.requestBody?.content?.['application/json']?.schema).toMatchObject({
+      required: ['templateVersion'], additionalProperties: false,
+    });
+    expect(apply).toBeDefined();
+    expect([...(applyPath?.parameters ?? []), ...(apply?.parameters ?? [])]).toEqual(expect.arrayContaining([
+      expect.objectContaining({name: 'If-Match', required: true}),
+    ]));
+    expect(apply?.requestBody?.content?.['application/json']?.schema).toMatchObject({
+      required: ['templateVersion', 'planHash'], additionalProperties: false,
+    });
+    expect(apply?.responses?.['409']).toBeDefined();
+    expect(apply?.responses?.['428']).toBeDefined();
+  });
+
+  it('documents owner-only migration grant preview and affirmative approval', async () => {
+    const document = await readDocument();
+    for (const action of ['preview', 'approve']) {
+      const path = `/api/documents/{id}/tree/migration/grants/${action}`;
+      const operation = document.paths[path]?.post as {
+        requestBody?: {content?: Record<string, {schema?: {required?: string[]; properties?: Record<string, unknown>}}>};
+        responses?: Record<string, unknown>;
+      } | undefined;
+      expect(operation, path).toBeDefined();
+      expect(operation?.responses?.['403']).toBeDefined();
+      expect(operation?.responses?.['503']).toBeDefined();
+      if (action === 'preview') {
+        expect(operation?.requestBody?.content?.['application/json']?.schema?.required).toEqual(['target']);
+      } else {
+        expect(operation?.requestBody?.content?.['application/json']?.schema).toMatchObject({
+          required: ['target', 'diffHash', 'approve'],
+          properties: {approve: {const: true}},
+        });
+      }
+    }
   });
 
   it('documents the template registry, requirements, and review lifecycle', async () => {
