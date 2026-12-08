@@ -342,6 +342,7 @@ export async function startAppStack(overrides = {}, {onUnexpectedExit} = {}) {
         {env},
       );
     } catch (error) {
+      if (stopping) throw error;
       console.warn(`[stack] template publish failed: ${error instanceof Error ? error.message : String(error)}`);
     }
 
