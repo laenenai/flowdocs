@@ -447,7 +447,7 @@ git commit -m "feat(app-web): add the requirements panel"
 
 **Interfaces:**
 - Consumes: `createDocumentFromTemplate`, `getAppConfig`, `getTemplate`, `listTemplates` from `../api/client`; `describeTemplateError`, `groupTemplateBlocks`, `templateBlockSummary`, `templateLabel`, `templateScopeLabel` from `../api/templates`; `DocumentSummary`, `TemplateDetail`, `TemplateSummary` from `../api/types`.
-- Produces: `TemplateGallery({ onClose, onCreated }: { onClose: () => void; onCreated: (document: DocumentSummary) => void })`, rendered as a modal dialog titled `"New from template"`.
+- Produces: `TemplateGallery({ onClose, onCreated }: { onClose: () => void; onCreated: (document: DocumentSummary) => void })`, rendered as a modal dialog with accessible name `"New from template"`. Its create form uses `<input id="template-document-title">`, a `<select>` labelled `"Locale"` with `en`/`ar`, and a submit button labelled `"Create document"` (the e2e proof selects these exact controls).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -467,7 +467,7 @@ Expected: FAIL — cannot resolve `./TemplateGallery`.
 
 - [ ] **Step 3: Implement the gallery**
 
-Modal with `role="dialog"` and `aria-labelledby`. Fetch `getAppConfig()` and `listTemplates(config.bucket)` in parallel. Cards are buttons; selecting one fetches `getTemplate(id, version)` and shows the detail preview (`groupTemplateBlocks` required/optional rows with instructions) plus the create form. `createDocumentFromTemplate({ bucket, title, templateId, templateVersion, locale })`, then `onCreated`. Use `describeTemplateError` for every failure. Add `.template-gallery-*` styles to `styles.css`, reusing the existing dialog/banner/card patterns.
+Modal with `role="dialog"` and `aria-labelledby`, whose accessible name is `"New from template"`. Fetch `getAppConfig()` and `listTemplates(config.bucket)` in parallel. Cards are buttons; selecting one fetches `getTemplate(id, version)` and shows the detail preview (`groupTemplateBlocks` required/optional rows with instructions) plus the create form (`#template-document-title`, `Locale` select, `Create document`). `createDocumentFromTemplate({ bucket, title, templateId, templateVersion, locale })`, then `onCreated`. Use `describeTemplateError` for every template failure and `"Could not load the app configuration."` when the config call fails. Add `.template-gallery-*` styles to `styles.css`, reusing the existing dialog/banner/card patterns.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
