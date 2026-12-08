@@ -32,6 +32,19 @@ function toError(value: unknown): Error {
  * With `socket`, the provider attaches to that page-owned shared websocket
  * instead of opening its own connection. The socket is never destroyed here;
  * the page-level hook that created it owns its lifetime.
+ *
+ * Provider construction is deferred by one macrotask and cancelled by the
+ * effect cleanup. React StrictMode mounts, discards, and re-mounts every
+ * component in development, so a provider built synchronously in the effect
+ * would be attached to the shared socket by the discarded mount and torn
+ * down by its cleanup while the replacement provider races it on the same
+ * socket. Deferring means the discarded mount's cleanup runs before anything
+ * is constructed. The session is `null` for that one tick; editors already
+ * render their loading state.
+ *
+ * The token is forwarded as a getter over a ref, so a token refresh updates
+ * what Hocuspocus reads on the next authentication without recreating the
+ * provider (or resyncing the document).
  */
 export function useCollaborationSession(
   documentId: string,
@@ -43,64 +56,80 @@ export function useCollaborationSession(
   const [session, setSession] = useState<CollaborationSession | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const onErrorRef = useRef(onError);
+  // The ref stores '' when no token is supplied: Hocuspocus types the token
+  // getter as `() => string`, and its runtime sends the same empty token for
+  // '' as it did for `undefined` (it normalizes with `token ?? ""`).
+  const tokenRef = useRef(token ?? '');
+  tokenRef.current = token ?? '';
 
   useEffect(() => {
     onErrorRef.current = onError;
   }, [onError]);
 
   useEffect(() => {
+    let cancelled = false;
     let created: CollaborationSession | null = null;
 
-    try {
-      const doc = new Y.Doc();
-      const awareness = new Awareness(doc);
-      let provider: HocuspocusProvider;
-
-      try {
-        if (socket != null) {
-          provider = new HocuspocusProvider({
-            awareness,
-            document: doc,
-            name: documentId,
-            token,
-            websocketProvider: socket,
-          });
-          // A provider built on a shared websocket does not manage the
-          // socket, so Hocuspocus does not attach it in the constructor.
-          // Attach explicitly; the socket's owner drives connect().
-          provider.attach();
-        } else {
-          provider = new HocuspocusProvider({
-            awareness,
-            document: doc,
-            name: documentId,
-            token,
-            url: collabUrl,
-          });
-        }
-      } catch (cause) {
-        // The provider was never created, so release the pieces we made.
-        awareness.destroy();
-        doc.destroy();
-        throw cause;
+    // One macrotask, cancelled by cleanup, so a discarded mount (StrictMode)
+    // or an unmount before the timer fires never constructs a provider.
+    const timer = setTimeout(() => {
+      if (cancelled) {
+        return;
       }
 
-      created = {
-        awareness,
-        doc,
-        lexicalProvider: provider as unknown as LexicalProvider,
-        provider,
-      };
-      setSession(created);
-      setError(null);
-    } catch (cause) {
-      const nextError = toError(cause);
-      setSession(null);
-      setError(nextError);
-      onErrorRef.current?.(nextError);
-    }
+      try {
+        const doc = new Y.Doc();
+        const awareness = new Awareness(doc);
+        let provider: HocuspocusProvider;
+
+        try {
+          if (socket != null) {
+            provider = new HocuspocusProvider({
+              awareness,
+              document: doc,
+              name: documentId,
+              token: () => tokenRef.current,
+              websocketProvider: socket,
+            });
+            // A provider built on a shared websocket does not manage the
+            // socket, so Hocuspocus does not attach it in the constructor.
+            // Attach explicitly; the socket's owner drives connect().
+            provider.attach();
+          } else {
+            provider = new HocuspocusProvider({
+              awareness,
+              document: doc,
+              name: documentId,
+              token: () => tokenRef.current,
+              url: collabUrl,
+            });
+          }
+        } catch (cause) {
+          // The provider was never created, so release the pieces we made.
+          awareness.destroy();
+          doc.destroy();
+          throw cause;
+        }
+
+        created = {
+          awareness,
+          doc,
+          lexicalProvider: provider as unknown as LexicalProvider,
+          provider,
+        };
+        setSession(created);
+        setError(null);
+      } catch (cause) {
+        const nextError = toError(cause);
+        setSession(null);
+        setError(nextError);
+        onErrorRef.current?.(nextError);
+      }
+    }, 0);
 
     return () => {
+      cancelled = true;
+      clearTimeout(timer);
       if (created !== null) {
         // provider.destroy() also tears down its awareness listeners; call
         // awareness.destroy() explicitly so the lifecycle is obvious and
@@ -108,9 +137,12 @@ export function useCollaborationSession(
         // socket is only detached here; its owner destroys it.
         created.provider.destroy();
         created.awareness.destroy();
+        // Never leave a destroyed session in state for the tick before the
+        // replacement provider exists; the editor renders a loading state.
+        setSession(null);
       }
     };
-  }, [collabUrl, documentId, socket, token]);
+  }, [collabUrl, documentId, socket]);
 
   return {error, session};
 }
