@@ -369,15 +369,39 @@ describe.skipIf(!TEST_DATABASE_URL)('transactional policy-aware tree authoring',
     await tree.bus.stop();
   });
 
-  it('fails closed for an unavailable or mismatched current pin without a fallback or writes', async () => {
+  it('fails closed for an unavailable outer pin and later same-ID/version hash mismatch without writes', async () => {
     const tree = await newTree();
-    const before = await counts(tree.documentId);
-    await pool.query(`UPDATE document_trees SET template_manifest_hash = 'broken-pin' WHERE document_id = $1`, [tree.documentId]);
-    await expect(addTreeNode({
-      ...tree.input(1), parentId: tree.created.rootId, sectionTypeKey: 'note', placementKey: null, position: 2,
-    })).rejects.toMatchObject({status: 409, code: 'TreeTemplateUnavailable'});
-    await pool.query(`UPDATE document_trees SET template_manifest_hash = $2 WHERE document_id = $1`, [tree.documentId, selected.manifestHash]);
-    await expectNoWrite(tree.documentId, before);
-    await tree.bus.stop();
+    try {
+      const before = await counts(tree.documentId);
+      await pool.query(`UPDATE document_trees SET template_manifest_hash = 'broken-pin' WHERE document_id = $1`, [tree.documentId]);
+      await expect(addTreeNode({
+        ...tree.input(1), parentId: tree.created.rootId, sectionTypeKey: 'note', placementKey: null, position: 2,
+      })).rejects.toMatchObject({status: 409, code: 'TreeTemplateUnavailable'});
+      await pool.query(`UPDATE document_trees SET template_manifest_hash = $2 WHERE document_id = $1`, [tree.documentId, selected.manifestHash]);
+      await expectNoWrite(tree.documentId, before);
+
+      const first = await addTreeNode({
+        ...tree.input(1), parentId: tree.created.rootId, sectionTypeKey: 'note', placementKey: null, position: 2,
+      });
+      const second = await addTreeNode({
+        ...tree.input(2), parentId: tree.created.rootId, sectionTypeKey: 'note', placementKey: null, position: 3,
+      });
+      expect(first.node.content).toEqual(second.node.content);
+      const beforeMismatch = await counts(tree.documentId);
+      await pool.query(
+        `UPDATE document_nodes
+            SET content = jsonb_set(content, '{template,manifestHash}', '"mismatched-hash"'::jsonb, true)
+          WHERE document_id = $1 AND id = $2`,
+        [tree.documentId, second.node.id],
+      );
+      // loadTreeRows orders these two by position, so the valid first row
+      // populates the cache before the same-ID/version mismatched row.
+      await expect(renameTreeNode({
+        ...tree.input(3), nodeId: tree.created.rootId, label: 'Must not commit',
+      })).rejects.toMatchObject({status: 409, code: 'TreeTemplateUnavailable'});
+      await expectNoWrite(tree.documentId, beforeMismatch);
+    } finally {
+      await tree.bus.stop();
+    }
   });
 });

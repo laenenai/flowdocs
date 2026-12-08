@@ -233,7 +233,9 @@ async function verifyExistingNestedPins(
   for (const row of locked.rows) {
     if (row.content?.kind !== 'document' || row.content.template === null) continue;
     const pin = row.content.template;
-    const key = `${pin.id}@${pin.version}`;
+    // Deduplicate lookups per exact immutable pin, never merely id/version:
+    // every distinct stored manifestHash must independently match the registry.
+    const key = `${pin.id}@${pin.version}@${pin.manifestHash}`;
     if (checked.has(key)) continue;
     checked.set(key, (async () => {
       let record: TemplateRecord | null;
