@@ -92,6 +92,10 @@ the surface is a source editor, not a guided form builder.
   package and are npm workspaces. Their API clients and styles are separate.
 - `flowdoc` is the packaging precedent: ESM, `tsup`, declarations, a CSS export,
   `files: ["dist"]`, `prepack`, and `publishConfig.access: public`.
+- The v3 branch predates the Go showcase (`apps/flowdoc-app`), and
+  `github/main` does not contain schema 3. Merging them now conflicts in seven
+  editor/collaboration files unrelated to authoring, so the delivery is split
+  rather than dragging those conflicts into this work.
 - `POST /api/templates/validate` and `POST /api/templates` will be discovered
   by `openapi.test.ts`, so `docs/openapi.json` must document both.
 - The global `/api` limiter is 600 capacity / 100 per second. YAML parsing is
@@ -144,6 +148,26 @@ templates.
 The package is intentionally headless about transport: it takes a
 `TemplateAuthoringClient`. It also ships an optional fetch-based HTTP adapter
 for external consumers.
+
+## Delivery sequencing
+
+The component and the server API are the stable seams, so the work splits into
+two shippable parts:
+
+1. **Core (this branch, based on `feat/template-tree-authoring`).** The two
+   server routes, the published `flowdoc-template-authoring` package, sandbox
+   integration, OpenAPI/docs, packaging, and release wiring. This is working,
+   testable software on the v3 branch.
+2. **Go showcase (separate plan/PR, based on `main`).** Add `/templates/new`
+   and the Documents-page entry to `apps/flowdoc-app/web`, consuming the
+   published package. It needs no Go code and no v3 internals; it only needs
+   the package and a running server with the two endpoints. It can land after
+   v3 merges, or against main with the v3 server running for the e2e.
+
+Do not merge `main` into the v3 branch just to reach `apps/flowdoc-app`: that
+merge conflicts in editor/collaboration files (`TreePage`, `EditablePlugin`,
+`useCollaborationSession`, `collab`, and friends) that this feature does not
+touch. The second plan is intentionally small and independent.
 
 ## Design
 
@@ -617,14 +641,16 @@ Pure helpers live in `src/model.ts` and are tested without a DOM:
 - Host-backed section types remain unavailable until a trusted host registry is
   wired into the authoring path.
 - Work happens in an isolated worktree branched from
-  `feat/template-tree-authoring`, so it merges cleanly after v3 lands.
+  `feat/template-tree-authoring` for the core; the Go-showcase wiring is a
+  separate small plan based on `main`, so both merge cleanly.
 
 ## Size
 
-This is a multi-part project: two server routes and their auth rule, a new
-published React package with build/pack/release wiring and tests, two app
-integrations, docs, and a showcase e2e. It adds one workspace package and
-lockfile entries, but no external runtime dependency, migration, or Go code.
+This is a multi-part project delivered as two plans: (1) two server routes and
+their auth rule, a new published React package with build/pack/release wiring
+and tests, sandbox integration, docs, and (2) a small Go-showcase integration
+that consumes the package. It adds one workspace package and lockfile entries,
+but no external runtime dependency, migration, or Go code.
 
 ## Left to the builder
 
