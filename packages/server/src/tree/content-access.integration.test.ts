@@ -38,7 +38,8 @@ function manifest() {
     acl: {
       owner: {label: 'Owner', capabilities: ['read', 'comment', 'edit', 'review', 'manage_tree']},
       viewer: {label: 'Viewer', capabilities: ['read']},
-      editor: {label: 'Editor', capabilities: ['read', 'comment', 'edit']},
+      editor: {label: 'Editor', capabilities: ['read', 'edit']},
+      commenter: {label: 'Commenter', capabilities: ['read', 'comment']},
       reviewer: {label: 'Reviewer', capabilities: ['read', 'comment', 'review']},
     },
     authoring: {
@@ -368,8 +369,14 @@ describe.skipIf(!TEST_DATABASE_URL)('central tree content authorization', () => 
     await rejected(requireThreadAccess(
       await requestFor('viewer'), {} as never, target.documentId, thread.id, 'review',
     ));
-    await expect(requireThreadAccess(
+    await rejected(requireThreadAccess(
       await requestFor('editor'), {} as never, target.documentId, thread.id, 'comment',
+    ));
+    await expect(requireThreadAccess(
+      await requestFor('commenter'), {} as never, target.documentId, thread.id, 'comment',
+    )).resolves.toMatchObject({documentId: target.documentId, claims: {role: 'owner'}});
+    await expect(requireThreadAccess(
+      await requestFor('owner'), {} as never, target.documentId, thread.id, 'comment',
     )).resolves.toMatchObject({documentId: target.documentId, claims: {role: 'owner'}});
     await expect(requireThreadAccess(
       await requestFor('reviewer'), {} as never, target.documentId, thread.id, 'review',
@@ -427,6 +434,8 @@ describe.skipIf(!TEST_DATABASE_URL)('central tree content authorization', () => 
     });
     const viewer = await token('viewer');
     const editor = await token('editor');
+    const commenter = await token('commenter');
+    const treeOwner = await token('owner');
     const call = (path: string, access: string, method = 'GET', body?: unknown) => {
       const binary = Buffer.isBuffer(body);
       return fetch(`${base}${path}`, {
@@ -440,7 +449,7 @@ describe.skipIf(!TEST_DATABASE_URL)('central tree content authorization', () => 
     };
 
     try {
-      const created = await call(`/api/documents/${target.documentId}/comments`, editor, 'POST', {
+      const created = await call(`/api/documents/${target.documentId}/comments`, commenter, 'POST', {
         quote: 'anchor target', body: 'editor comment',
       });
       expect(created.status).toBe(201);
@@ -451,7 +460,15 @@ describe.skipIf(!TEST_DATABASE_URL)('central tree content authorization', () => 
       )).resolves.toMatchObject({status: 403});
       await expect(call(
         `/api/documents/${target.documentId}/comments/${learnedThread}/replies`,
-        editor, 'POST', {body: 'editor reply'},
+        editor, 'POST', {body: 'editor without comment cannot reply'},
+      )).resolves.toMatchObject({status: 403});
+      await expect(call(
+        `/api/documents/${target.documentId}/comments/${learnedThread}/replies`,
+        commenter, 'POST', {body: 'comment-only reply'},
+      )).resolves.toMatchObject({status: 201});
+      await expect(call(
+        `/api/documents/${target.documentId}/comments/${learnedThread}/replies`,
+        treeOwner, 'POST', {body: 'tree owner reply'},
       )).resolves.toMatchObject({status: 201});
 
       const png = Buffer.from(

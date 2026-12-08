@@ -305,51 +305,82 @@ export function buildCollaborationServerConfiguration(
         return;
       }
     },
-    onAuthenticate: brandTreeHook('hocuspocus:authenticate', async ({documentName, token, connectionConfig}) => {
-      return authorizeCollaborationConnection(
-        documentName,
-        token,
-        connectionConfig,
-      );
-    }),
-    onLoadDocument: brandTreeHook('hocuspocus:load', async ({documentName, context}) => {
-      await revalidateCollaborationContext(documentName, context, 'read');
-    }),
-    onStoreDocument: brandTreeHook('hocuspocus:store', async ({documentName, lastContext}) => {
-      await revalidateCollaborationContext(documentName, lastContext, 'write');
-    }),
-    onDisconnect: brandTreeHook('hocuspocus:disconnect', async ({documentName, context}) => {
-      await revalidateCollaborationContext(documentName, context, 'read');
-    }),
-    onChange: brandTreeHook('hocuspocus:update', async (payload) => {
-      await revalidateCollaborationContext(payload.documentName, payload.context, 'write');
-      // A redis-origin update was applied from a peer instance's publish.
-      // The originating instance records the history entry; recording it
-      // again here would duplicate the version row.
-      if (!shouldRecordHistory(payload.transactionOrigin)) return;
-      history.record(payload);
-    }),
+    onAuthenticate: brandTreeHook(
+      'hocuspocus:authenticate',
+      'read',
+      async ({documentName, token, connectionConfig, context}) => {
+        if (isInternalOperationContext(context)) return context as CollaborationContext;
+        return authorizeCollaborationConnection(documentName, token, connectionConfig);
+      },
+      (_payload, authorization) => authorization,
+    ),
+    onLoadDocument: brandTreeHook(
+      'hocuspocus:load',
+      'read',
+      async ({documentName, context}) => {
+        await revalidateCollaborationContext(documentName, context, 'read');
+      },
+      () => undefined,
+    ),
+    onStoreDocument: brandTreeHook(
+      'hocuspocus:store',
+      'write',
+      async ({documentName, lastContext}) => {
+        await revalidateCollaborationContext(documentName, lastContext, 'write');
+      },
+      () => undefined,
+    ),
+    onDisconnect: brandTreeHook(
+      'hocuspocus:disconnect',
+      'read',
+      async ({documentName, context}) => {
+        await revalidateCollaborationContext(documentName, context, 'read');
+      },
+      () => undefined,
+    ),
+    onChange: brandTreeHook(
+      'hocuspocus:update',
+      'write',
+      async (payload) => {
+        await revalidateCollaborationContext(payload.documentName, payload.context, 'write');
+      },
+      (payload) => {
+        // A redis-origin update was applied from a peer instance's publish.
+        if (!shouldRecordHistory(payload.transactionOrigin)) return;
+        history.record(payload);
+      },
+    ),
     extensions: [
       // Before the Database extension: the Redis hook chain must wrap the
       // store, publishing local edits to every other instance. Its Redis
       // Redlock is disabled (lockTimeout: 0) — Postgres decides what stores.
       createRedisExtension(buildRedisConfig(env)),
       new Database({
-        fetch: brandTreeHook('hocuspocus:read', async ({documentName, context}) => {
-          await revalidateCollaborationContext(documentName, context, 'read');
-          return getDocumentState(documentName);
-        }),
+        fetch: brandTreeHook(
+          'hocuspocus:read',
+          'read',
+          async ({documentName, context}) => {
+            await revalidateCollaborationContext(documentName, context, 'read');
+          },
+          ({documentName}) => getDocumentState(documentName),
+        ),
         // The debounced store delegates to the transactional revision
         // store: it takes the Postgres document lock, skips a stale state,
         // and merges a concurrent remote edit instead of overwriting it.
-        store: brandTreeHook('hocuspocus:store', async ({documentName, state, lastContext}) => {
-          await revalidateCollaborationContext(documentName, lastContext, 'write');
-          await storeDocumentRevision({
-            documentId: documentName,
-            state,
-            instanceId: getInstanceState().id,
-          });
-        }),
+        store: brandTreeHook(
+          'hocuspocus:store',
+          'write',
+          async ({documentName, lastContext}) => {
+            await revalidateCollaborationContext(documentName, lastContext, 'write');
+          },
+          async ({documentName, state}) => {
+            await storeDocumentRevision({
+              documentId: documentName,
+              state,
+              instanceId: getInstanceState().id,
+            });
+          },
+        ),
       }),
     ],
   };

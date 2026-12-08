@@ -12,6 +12,9 @@ import {buildCollaborationServerConfiguration} from '../collab.js';
 import {getInstanceState} from '../instance.js';
 import {
   actualTreeRouteCoverage,
+  assertHocuspocusHookBehavior,
+  brandTreeHook,
+  probeTreeHook,
   assertRequestTreeCoverage,
   assertRequestTreeAuthorization,
   assertTreeAuthorizerCoverage,
@@ -106,6 +109,7 @@ describe('actual Express route and hook coverage', () => {
           ...actualTreeRouteCoverage(app),
           ...hocuspocusTreeCoverage(collaboration),
         ]);
+        await assertHocuspocusHookBehavior(collaboration);
         return true;
       },
     });
@@ -170,6 +174,42 @@ describe('actual Express route and hook coverage', () => {
     expect(() => assertTreeAuthorizerCoverage([
       ...routes, ...hocuspocusTreeCoverage(base),
     ])).toThrow(expect.objectContaining({code: 'TreeAuthorizerCoverageIncomplete'}));
+  });
+
+  it('authorizes inside a branded no-op and behaviorally verifies allowed delegation', async () => {
+    const authorize = async (payload: {context?: unknown}) => {
+      if (payload.context === null) throw new Error('denied test context');
+      return payload.context;
+    };
+    const hook = brandTreeHook('hocuspocus:store', 'write', authorize, () => undefined);
+    await expect(hook({context: null})).rejects.toThrow('denied test context');
+    await expect(probeTreeHook(hook)).resolves.toEqual({denied: true, delegated: true});
+  });
+
+  it('rejects a branded hook whose declared capability no longer matches inventory', async () => {
+    const base = buildCollaborationServerConfiguration({record: vi.fn()} as never);
+    const authorize = async (payload: {context?: unknown}) => {
+      if (payload.context === null) throw new Error('denied test context');
+      return payload.context;
+    };
+    const wrong = brandTreeHook('hocuspocus:store', 'read',
+      async (payload: {context?: unknown; lastContext?: unknown}) => authorize(payload),
+      () => undefined,
+    );
+    const routes = actualTreeRouteCoverage(
+      createApi({closeConnections: vi.fn()} as never, {} as never, {treeHub: {} as never}),
+    );
+    expect(() => assertTreeAuthorizerCoverage([
+      ...routes, ...hocuspocusTreeCoverage({...base, onStoreDocument: wrong}),
+    ])).toThrow(expect.objectContaining({code: 'TreeAuthorizerCoverageIncomplete'}));
+    await expect(assertHocuspocusHookBehavior({...base, onStoreDocument: wrong})).rejects.toMatchObject({
+      code: 'TreeAuthorizerCoverageIncomplete',
+    });
+  });
+
+  it('behaviorally checks every production hook with denied and allowed contexts', async () => {
+    const base = buildCollaborationServerConfiguration({record: vi.fn()} as never);
+    await expect(assertHocuspocusHookBehavior(base)).resolves.toBeUndefined();
   });
 });
 

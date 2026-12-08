@@ -27,6 +27,7 @@ import {createInstanceState} from './instance.js';
 import {authorizeCurrentTreeContent} from './tree/content-access.js';
 import {
   actualTreeRouteCoverage,
+  assertHocuspocusHookBehavior,
   assertTreeAuthorizerCoverage,
   hocuspocusTreeCoverage,
 } from './tree/route-coverage.js';
@@ -510,6 +511,7 @@ export async function main(): Promise<void> {
         ...actualTreeRouteCoverage(app),
         ...hocuspocusTreeCoverage(collab.configuration),
       ]);
+      await assertHocuspocusHookBehavior(collab.configuration);
       return true;
     },
   });
