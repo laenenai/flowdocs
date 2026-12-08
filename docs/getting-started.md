@@ -10,7 +10,8 @@ repository root.
 | --- | --- |
 | Node.js **22 or newer** | The workspace declares `"engines": {"node": ">=22"}`. |
 | npm 10+ | Workspaces, `npm run <script> -- <args>`, and lockfile installs. |
-| Docker with Compose | The local Postgres 16 container. You can use your own Postgres instead. |
+| Docker with Compose | The local Postgres 16 container and the real app's Dex sidecar. You can use your own Postgres instead. |
+| Go **1.27** | Building and running the real app's Go BFF. Not needed for the sandbox alone. |
 | `openssl` | Generating a local 32-byte encryption key. |
 | A modern browser | The sandbox and editor are browser-only. |
 
@@ -23,7 +24,7 @@ checked-in `mise.toml`.
 npm install
 ```
 
-The repository is an npm workspace with four packages:
+The repository is an npm workspace with five packages:
 
 | Path | Package | Role |
 | --- | --- | --- |
@@ -31,6 +32,7 @@ The repository is an npm workspace with four packages:
 | `packages/react` | `flowdoc` | Reusable `<CollaborativeEditor>` and related components |
 | `packages/mcp` | `@lexical-collab/mcp` | stdio MCP server backed by the HTTP API |
 | `apps/web` | `@lexical-collab/web` | Vite sandbox that consumes the React package |
+| `apps/flowdoc-app/web` | `@flowdoc/app-web` | Real Vite/React application; its Go BFF lives in the parent directory |
 
 ## 2. Create the local environment
 
@@ -162,6 +164,46 @@ restart is never masked by a healthy process. Readiness is separate:
 curl -s http://localhost:3000/api/ready
 curl -s http://localhost:1235/ws/ready
 ```
+
+### Real app alternative: Dex + Go BFF
+
+The real app uses the same API, Hocuspocus, Postgres, and Redis services but
+puts a Go backend-for-frontend between the browser and FlowDoc. The browser
+uses same-origin `/bff/*` and `/api/*` requests. The BFF performs the OIDC code
+flow with Dex, stores the session server-side, proxies REST requests with a
+server-minted token, and issues per-document collaboration tokens. The Node
+server verifies those tokens against the BFF's
+`/.well-known/jwks.json` endpoint.
+
+For this workspace, start the showcase Postgres at `127.0.0.1:55432` (database
+`flowdoc_showcase`) and Redis at `127.0.0.1:6379` first. Unlike `mise run dev`,
+the real-app command does not start the Compose `db`/`redis` services. Go 1.27
+and Docker are required; Node 22/npm 10 remain required for the API and SPA.
+
+```bash
+cp .env.example .env         # if not already created above
+cp .env.app.example .env.app # scripts also auto-copy this when missing
+mise run app:dev             # fallback: npm run app:dev
+```
+
+The command checks Postgres/Redis, starts Dex with the Compose `app` profile,
+waits up to 30 seconds for discovery, migrates the database, and starts the API,
+BFF, and Vite. Open <http://localhost:5173> and sign in with either dev-only
+account: `demo@flowdoc.local` / `flowdoc-demo` or `ada@flowdoc.local` /
+`flowdoc-ada`. Both get the same demo bucket and role. Use a separate browser
+profile or incognito window to hold two sessions at once. Dex is at
+<http://localhost:5556/dex> and the BFF at <http://localhost:8088>. Ctrl+C stops
+the three app process trees but leaves the shared Dex container running.
+
+The app start also publishes the bundled Vendor policy template
+(`templates/vendor-policy/1.0.0.yaml`) at deployment scope once migrations
+finish. The app's Documents page therefore has **New from template**, which
+offers the sectioned vendor-policy document in the gallery.
+
+The BFF intentionally uses an in-memory session store. Restarting it invalidates
+existing sessions and requires signing in again. The sandbox path (`npm run
+dev`) remains available, but stop its Vite server before using the real app (or
+vice versa), since both default to port 5173.
 
 ## 5. Create your first document
 

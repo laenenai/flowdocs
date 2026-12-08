@@ -4,7 +4,8 @@
   "type": "module",
   "workspaces": [
     "packages/*",
-    "apps/*"
+    "apps/*",
+    "apps/flowdoc-app/web"
   ],
   "scripts": {
     "dev": "concurrently -k -n server,web -c blue,green \"npm:dev:server\" \"npm:dev:web\"",
@@ -49,7 +50,11 @@
     "restore:s3": "node scripts/restore-s3-assets.mjs",
     "pack:react": "npm pack -w flowdoc --dry-run",
     "test:tree-multi": "node scripts/tree-multi-instance-e2e.mjs",
-    "test:tree-socket": "node scripts/tree-shared-socket-spike.mjs"
+    "test:tree-socket": "node scripts/tree-shared-socket-spike.mjs",
+    "app:dev": "node scripts/app-dev.mjs",
+    "app:build": "node scripts/app-build.mjs",
+    "app:go:test": "cd apps/flowdoc-app && go test ./...",
+    "app:e2e": "node scripts/app-e2e.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

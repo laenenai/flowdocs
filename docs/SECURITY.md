@@ -21,6 +21,42 @@ Not protected against:
 
 That is the normal boundary for a server-side translation and agent product.
 
+## Real app identity: Dex + Go BFF
+
+The example application uses Dex as its OIDC identity provider. The Go BFF runs
+the authorization-code flow with PKCE, state, and nonce validation, then stores
+the verified identity and Dex tokens in a server-side session. The browser
+receives only a random session identifier in an `HttpOnly`, `SameSite=Lax`
+cookie. Local HTTP uses `BFF_SECURE_COOKIES=false`; HTTPS deployments must set
+it to `true`, choose a strong session TTL, and keep the callback/origin URLs in
+sync. The OIDC transaction state is held in a separate short-lived HTTP-only
+cookie and consumed once.
+
+The SPA never handles a Dex token or an `AUTH_SERVICE_TOKEN`. Same-origin API
+requests and collaboration-token requests authenticate to the BFF with the
+session cookie. The BFF then signs short-lived Ed25519 FlowDoc JWTs containing
+the expected issuer/audience and the demo bucket/document role scope. REST
+proxy requests carry those tokens upstream; the editor obtains a per-document
+token from `/bff/collab-token` and proactively refreshes it before expiry. The
+Node API and Hocuspocus verify the signature through the BFF's public
+`/.well-known/jwks.json` endpoint and enforce issuer, audience, expiry, scope,
+and document claims. Only the public JWKS leaves the BFF. Its private signing
+key file must be protected; deleting or rotating it invalidates tokens signed
+with the old key and makes the Node verifier resolve the new JWKS key.
+
+The showcase's authorizer grants the configured demo bucket/role to Dex's two
+static users (`demo@flowdoc.local` and `ada@flowdoc.local`). Those users, their
+passwords, the shared demo role mapping, `BFF_ALLOW_EPHEMERAL_KEY=true`, and
+`AUTH_SERVICE_TOKEN=dev-service-token` are development-only conveniences, not a
+production identity or authorization system. Replace them with a real IdP,
+per-user authorization, persistent protected signing material, and strong
+service credentials.
+
+BFF sessions and in-flight login transactions are intentionally memory-only.
+A restart drops every session, even if its browser cookie has not expired;
+users must sign in again. There is no seamless restart recovery or shared
+session store in this example.
+
 ## 1. Document access tokens
 
 The host backend mints a short-lived JWT scoped to one bucket, one
@@ -100,26 +136,28 @@ consequences follow:
 
 - A live collaboration session can outlast the JWT's `exp`; the socket stays
   authorized while it remains connected.
-- Role, scope, and `templateRoles` changes take effect only on a new
-  connection. Revoking access is not an immediate mid-session action; close the
-  connection to force re-authentication (moving a document does this
-  automatically).
+- Role, scope, and `templateRoles` changes take effect only at the next
+  authentication: a new connection or an in-place token sync. Revoking access is
+  not an immediate mid-session action; close the connection to force
+  re-authentication (moving a document does this automatically).
 - REST calls are verified per request, so after `exp` they return `401` even
   while the collaboration socket still works.
 
-There is no built-in token-refresh timer. When a connection closes after
-`exp`, the provider reconnects with the token it was given; if that token has
-expired, the server rejects it and the client reports an authentication
-failure. The host must mint a fresh token before expiry and pass it as a new
-`accessToken`. The editor treats a changed token as a new session: it destroys
-and recreates the provider and local Y.Doc, reconnects, and resyncs content
-from the server. Update the host's REST bearer token at the same time.
+The editor does not run its own refresh timer, but token refresh is supported
+in place. Pass a `refreshAccessToken` callback that returns a freshly minted
+JWT. When the server rejects a token, the editor calls it and sends the new
+token over the live Hocuspocus connection (`provider.sendToken()`); the server
+re-verifies it in the `onTokenSync` hook and updates the connection's claims
+and read-only state. No provider or Y.Doc is recreated, so unsynced local
+edits survive and the document is not resynced.
 
-Hocuspocus 4.9 supports server-initiated token sync
-(`connection.requestToken()`), which could refresh a connection in place
-without recreating the provider. FlowDoc does not call it and resolves
-`accessToken` to a static string, so seamless mid-session refresh is not
-implemented at this revision.
+A changed `accessToken` prop is also sent over the live connection; it no
+longer recreates the provider. Hosts should still refresh proactively (the
+sandbox re-mints its one-hour dev token every 30 minutes) and update the REST
+bearer token at the same time. If no `refreshAccessToken` callback is supplied,
+a reconnect after `exp` fails as before, and the host must recover by supplying
+a new `accessToken` or remounting the editor. The retry loop is bounded, so an
+invalid token cannot mint new JWTs indefinitely.
 
 Schema changes are versioned SQL migrations. `AUTO_MIGRATE` defaults true outside
 production; production deploys run `npm run db:migrate` first. Migration

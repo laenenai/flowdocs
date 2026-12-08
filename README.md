@@ -71,6 +71,7 @@ verifies it is current in CI. The MCP manifest/docs are generated with
 | `packages/react` | Reusable `<CollaborativeEditor>` (Lexical + Yjs + Hocuspocus) |
 | `packages/mcp` | stdio MCP server for agents, backed by the HTTP API |
 | `apps/web` | Vite sandbox app that consumes the React package |
+| `apps/flowdoc-app` | Go OIDC/session/token BFF plus the real Vite/React app in `web/` |
 
 Core choices:
 
@@ -116,6 +117,77 @@ Core choices:
   `AUTO_MIGRATE` startup gate
 - Postgres 16 in Docker; `documents` for Yjs snapshots and addresses,
   `document_versions` for history, `schema_migrations` for schema state
+
+## Run the real app
+
+The real app adds a Vite/React application and a Go BFF in front of the same
+FlowDoc API and collaboration server. Dex provides OIDC identity; the BFF owns
+the browser session and mints short-lived bucket-scoped tokens for `/api` and
+document-scoped tokens for Hocuspocus.
+
+Prerequisites are Node.js 22/npm 10, Go 1.27, Docker with Compose, the showcase
+Postgres at `127.0.0.1:55432` (database `flowdoc_showcase`), and Redis at
+`127.0.0.1:6379`. The app command checks Postgres and Redis but deliberately
+does **not** start the Compose `db` or `redis` services. It starts the shared
+Dex sidecar itself. Prepare the normal `.env` for settings such as the local
+encryption key, then create the app overrides:
+
+```bash
+mise install                 # or install Node 22 yourself
+cp .env.example .env         # set ENCRYPTION_DEV_KEY for local encryption
+cp .env.app.example .env.app # local only; scripts auto-copy it if omitted
+mise run app:dev
+```
+
+Without `mise`, use `npm run app:dev`. Startup checks dependencies, waits for
+Dex discovery on `localhost:5556`, runs migrations, and starts the Node API,
+Go BFF, and app Vite server. Development defaults to ports `3000`, `1234`,
+`1235`, `8088`, and `5173`; the `APP_API_PORT`, `APP_COLLAB_PORT`,
+`APP_WS_HEALTH_PORT`, `APP_BFF_PORT`, and `APP_WEB_PORT` environment variables
+derive a different set when needed. Put those overrides in `.env.app` so
+`mise run app:dev` picks them up without an inline environment:
+
+```dotenv
+# .env.app — optional, when the defaults are already in use
+APP_API_PORT=3100
+APP_COLLAB_PORT=1334
+APP_WS_HEALTH_PORT=1335
+APP_BFF_PORT=8188
+APP_WEB_PORT=5273
+```
+
+The scripts refuse to take over another process. `app:e2e` defaults to the
+isolated ports `3100`, `1334`, `1335`, `8188`, and `5273`, so an ordinary
+development stack can remain running. A non-default web port must also be
+registered as a Dex redirect URI (`http://localhost:<port>/bff/callback`);
+the isolated `5273` callback is already in `docker/dex/config.yaml`.
+
+Open the app URL (`http://localhost:5173` by default, or the `APP_WEB_PORT`
+you configured), choose **Sign in with Dex**, and use either dev-only account:
+
+- `demo@flowdoc.local` / `flowdoc-demo`
+- `ada@flowdoc.local` / `flowdoc-ada`
+
+Startup publishes the bundled Vendor policy template
+(`templates/vendor-policy/1.0.0.yaml`) at deployment scope, so the Documents
+page offers it under **New from template** — a sectioned vendor-policy document
+ready to open and edit.
+
+Both accounts get the same demo bucket and role. To hold two sessions at once,
+use a separate browser profile or an incognito window for the second account;
+two tabs in the same profile share the session cookie. The BFF listens on
+`8088` by default and publishes its public signing key at
+`http://localhost:8088/.well-known/jwks.json`. Ctrl+C stops the Node, BFF, and
+Vite children; the shared Dex container remains running.
+
+BFF sessions and in-flight logins are in memory. A BFF restart therefore
+requires a fresh login; it is not a seamless session recovery. Keep
+`BFF_SIGNING_KEY_FILE` persistent in normal development if outstanding tokens
+should survive a restart.
+
+The original unauthenticated-development sandbox is still available with
+`npm run dev` (or the Compose-backed `mise run dev`) as described below. Run only
+one of the two Vite apps at a time because both use port 5173.
 
 ## Quick start
 
@@ -166,9 +238,13 @@ containers.
 ## Scripts
 
 ```bash
-npm run dev          # server + Vite
+npm run dev          # sandbox: server + Vite
 npm run dev:server   # server only
-npm run dev:web      # Vite only
+npm run dev:web      # sandbox Vite only
+npm run app:dev      # real app: Dex + server + Go BFF + Vite
+npm run app:build    # build the embedded-SPA Go binary in .data/
+npm run app:go:test  # test the Go BFF
+npm run app:e2e     # managed Dex/login/refresh/restart/two-tab proof
 npm run up           # Postgres + Redis, waits for healthy
 npm run down         # stop dependency containers
 npm run db:up        # alias for npm run up
@@ -817,9 +893,12 @@ lints the VM/Nomad artifacts. See the
   actor and role from verified claims.
 - Access tokens are verified when a collaboration connection is established,
   not continuously. A live socket can outlast the JWT, while REST calls start
-  returning `401` at `exp`; reconnecting after expiry fails until the host
-  supplies a fresh `accessToken`. Seamless mid-session token refresh is not
-  implemented.
+  returning `401` at `exp`. In-place refresh is implemented: pass a
+  `refreshAccessToken` callback and the editor mints a fresh JWT and sends it
+  over the live connection when the server rejects the token, keeping unsynced
+  edits and avoiding a resync. A changed `accessToken` is also sent over the
+  live connection rather than recreating the provider. The reported status is
+  `connecting`, `connected`, `disconnected`, or `unauthorized`.
 - Block locks are audited soft controls, not a confidentiality boundary. Yjs
   is client-authoritative and every reader receives the whole document; the
   server enforces lock state on content routes, and unlocks are append-only

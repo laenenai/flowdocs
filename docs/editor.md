@@ -28,10 +28,11 @@ If your bundler needs an explicit entry, import `flowdoc/styles.css`.
 | `documentId` | `string` | yes | — | Hocuspocus room name. Use the FlowDoc document UUID. |
 | `collabUrl` | `string` | yes | — | WebSocket URL of the Hocuspocus server, for example `ws://localhost:1234` or `wss://collab.example.com`. |
 | `user` | `CollaborativeUser` | yes | — | `{id?, name, color}`. `id` is the stable actor id for history attribution and defaults to `name`. `color` drives the presence chip and remote cursor. |
-| `accessToken` | `string` | no | dev fallback | Signed document-scoped JWT sent to Hocuspocus as the provider token. Production hosts must supply it. In `AUTH_MODE=dev` an omitted token falls back to the dev actor. |
+| `accessToken` | `string` | no | dev fallback | Signed document-scoped JWT sent to Hocuspocus as the provider token. Production hosts must supply it. In `AUTH_MODE=dev` an omitted token falls back to the dev actor. A changed value is sent over the live connection. |
+| `refreshAccessToken` | `() => Promise<string \| null \| undefined>` | no | — | Called when the server rejects the collaboration token (expired or revoked). Return a freshly minted JWT; the editor re-authenticates over the live connection without recreating the provider or resyncing the document. Retries are bounded. |
 | `placeholder` | `string` | no | `"Start writing…"` | Shown while the document is empty. |
 | `className` | `string` | no | — | Extra class name(s) on the package's outer element. |
-| `onStatusChange` | `(status: EditorStatus) => void` | no | — | Called when the connection status changes: `connecting`, `connected`, or `disconnected`. |
+| `onStatusChange` | `(status: EditorStatus) => void` | no | — | Called when the connection status changes: `connecting`, `connected`, `disconnected`, or `unauthorized`. |
 | `onError` | `(error: Error) => void` | no | — | Connection and provider errors. |
 | `onDocumentChange` | `() => void` | no | — | Called 800 ms after the last **content** change. Selection-only updates are ignored. Useful for refreshing derived data such as a translation. |
 | `readOnly` | `boolean` | no | `false` | Host-level view-only flag. Hides anchor/image insertion and passes `readOnly` to host anchor renderers. The server remains the enforcement point. |
@@ -42,18 +43,33 @@ If your bundler needs an explicit entry, import `flowdoc/styles.css`.
 
 ### Token lifetime
 
-`accessToken` is verified when the collaboration connection is established. It
-is not re-checked on a timer, so an open editor keeps the role and section
-grants it connected with until the socket closes. REST calls made by the host
-are verified separately and start returning `401` when the JWT expires.
+`accessToken` is verified when the collaboration connection is established. An
+open connection keeps the role and section grants it authenticated with; REST
+calls made by the host are verified separately and start returning `401` when
+the JWT expires. The editor does not run its own refresh timer, but it refreshes
+a rejected token in place:
 
-The editor does not refresh tokens. Mint a new token before expiry, pass it as
-a new `accessToken`, and update the bearer token used by any REST adapter. A
-changed value creates a new provider and Y.Doc and reconnects; it is not an
-in-place token swap. A reconnect reuses the token it was given, so a reconnect
-after expiry fails until the host supplies a fresh one.
+- Pass a `refreshAccessToken` callback that mints a fresh JWT. When the server
+  rejects the token, the editor calls it and sends the result over the live
+  Hocuspocus connection (`provider.sendToken()`). The server re-verifies it in
+  its `onTokenSync` hook and updates the connection's claims and read-only
+  state. The provider and Y.Doc are not recreated, so unsynced local edits
+  survive and the document is not resynced.
+- A changed `accessToken` prop is also sent over the live connection instead of
+  recreating the provider. Update the bearer token used by any REST adapter at
+  the same time.
 
-Seamless in-place refresh through Hocuspocus token sync is not implemented. See
+Refresh attempts are bounded, so a permanently invalid token cannot mint JWTs
+forever. If the server rejects the refreshed token during token sync, the editor
+treats that close as an authentication failure, shows `unauthorized`, restarts
+the sync handshake after the next successful authentication, and retries within
+the same bound instead of leaving the badge at `connecting`. Hosts should still
+refresh proactively; the sandbox re-mints its one-hour dev token every 30
+minutes. If no `refreshAccessToken` callback is supplied, a reconnect after
+expiry fails until the host supplies a new `accessToken`.
+
+While the token is rejected, the connection badge reports `unauthorized`
+(“Authentication failed”) even if the socket is still open and retrying. See
 [Security — Token lifetime and refresh](SECURITY.md#token-lifetime-and-refresh).
 
 ### Optional integrations
@@ -483,8 +499,11 @@ readers.
 ### Presence and connection status
 
 The editor shows remote presence chips, remote cursors, and a connection badge.
-`onStatusChange` reports `connecting`, `connected`, or `disconnected`;
-`onError` reports provider errors.
+`onStatusChange` reports `connecting`, `connected`, `disconnected`, or
+`unauthorized`; `onError` reports provider errors. `connected` means the socket
+is open, the provider authenticated, and the first sync completed;
+`unauthorized` means the server rejected the token and the badge reads
+“Authentication failed”.
 
 ## Applying section and lock policy
 

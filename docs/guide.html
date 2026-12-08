@@ -454,6 +454,7 @@ tbody tr:nth-child(even) { background: #fafbfc; }
 <div class="nav-page">
   <a class="nav-page-link" href="#security">Security and encryption design</a>
   <div class="nav-sub"><a class="nav-sub-link" href="#security-threat-model">Threat model</a>
+<a class="nav-sub-link" href="#security-real-app-identity-dex-go-bff">Real app identity: Dex + Go BFF</a>
 <a class="nav-sub-link" href="#security-1-document-access-tokens">1. Document access tokens</a>
 <a class="nav-sub-link" href="#security-2-role-capabilities">2. Role capabilities</a>
 <a class="nav-sub-link" href="#security-3-openbao-without-kubernetes">3. OpenBao without Kubernetes</a>
@@ -799,7 +800,11 @@ repository root.</p>
 </tr>
 <tr>
 <td>Docker with Compose</td>
-<td>The local Postgres 16 container. You can use your own Postgres instead.</td>
+<td>The local Postgres 16 container and the real app&#39;s Dex sidecar. You can use your own Postgres instead.</td>
+</tr>
+<tr>
+<td>Go <strong>1.27</strong></td>
+<td>Building and running the real app&#39;s Go BFF. Not needed for the sandbox alone.</td>
 </tr>
 <tr>
 <td><code>openssl</code></td>
@@ -815,7 +820,7 @@ checked-in <code>mise.toml</code>.</p>
 <h2 id="getting-started-1-install">1. Install<a class="anchor" href="#getting-started-1-install" aria-label="Link to this section">#</a></h2>
 <div class="code-block"><pre><code class="language-bash">npm install
 </code></pre></div>
-<p>The repository is an npm workspace with four packages:</p>
+<p>The repository is an npm workspace with five packages:</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -843,6 +848,11 @@ checked-in <code>mise.toml</code>.</p>
 <td><code>apps/web</code></td>
 <td><code>@lexical-collab/web</code></td>
 <td>Vite sandbox that consumes the React package</td>
+</tr>
+<tr>
+<td><code>apps/flowdoc-app/web</code></td>
+<td><code>@flowdoc/app-web</code></td>
+<td>Real Vite/React application; its Go BFF lives in the parent directory</td>
 </tr>
 </tbody></table></div>
 <h2 id="getting-started-2-create-the-local-environment">2. Create the local environment<a class="anchor" href="#getting-started-2-create-the-local-environment" aria-label="Link to this section">#</a></h2>
@@ -975,6 +985,37 @@ because live rooms cannot be hosted without fan-out.</li>
 <div class="code-block"><pre><code class="language-bash">curl -s http://localhost:3000/api/ready
 curl -s http://localhost:1235/ws/ready
 </code></pre></div>
+<h3 id="getting-started-real-app-alternative-dex-go-bff">Real app alternative: Dex + Go BFF<a class="anchor" href="#getting-started-real-app-alternative-dex-go-bff" aria-label="Link to this section">#</a></h3>
+<p>The real app uses the same API, Hocuspocus, Postgres, and Redis services but
+puts a Go backend-for-frontend between the browser and FlowDoc. The browser
+uses same-origin <code>/bff/*</code> and <code>/api/*</code> requests. The BFF performs the OIDC code
+flow with Dex, stores the session server-side, proxies REST requests with a
+server-minted token, and issues per-document collaboration tokens. The Node
+server verifies those tokens against the BFF&#39;s
+<code>/.well-known/jwks.json</code> endpoint.</p>
+<p>For this workspace, start the showcase Postgres at <code>127.0.0.1:55432</code> (database
+<code>flowdoc_showcase</code>) and Redis at <code>127.0.0.1:6379</code> first. Unlike <code>mise run dev</code>,
+the real-app command does not start the Compose <code>db</code>/<code>redis</code> services. Go 1.27
+and Docker are required; Node 22/npm 10 remain required for the API and SPA.</p>
+<div class="code-block"><pre><code class="language-bash">cp .env.example .env         # if not already created above
+cp .env.app.example .env.app # scripts also auto-copy this when missing
+mise run app:dev             # fallback: npm run app:dev
+</code></pre></div>
+<p>The command checks Postgres/Redis, starts Dex with the Compose <code>app</code> profile,
+waits up to 30 seconds for discovery, migrates the database, and starts the API,
+BFF, and Vite. Open <a href="http://localhost:5173" target="_blank" rel="noopener noreferrer">http://localhost:5173</a> and sign in with either dev-only
+account: <code>demo@flowdoc.local</code> / <code>flowdoc-demo</code> or <code>ada@flowdoc.local</code> /
+<code>flowdoc-ada</code>. Both get the same demo bucket and role. Use a separate browser
+profile or incognito window to hold two sessions at once. Dex is at
+<a href="http://localhost:5556/dex" target="_blank" rel="noopener noreferrer">http://localhost:5556/dex</a> and the BFF at <a href="http://localhost:8088" target="_blank" rel="noopener noreferrer">http://localhost:8088</a>. Ctrl+C stops
+the three app process trees but leaves the shared Dex container running.</p>
+<p>The app start also publishes the bundled Vendor policy template
+(<code>templates/vendor-policy/1.0.0.yaml</code>) at deployment scope once migrations
+finish. The app&#39;s Documents page therefore has <strong>New from template</strong>, which
+offers the sectioned vendor-policy document in the gallery.</p>
+<p>The BFF intentionally uses an in-memory session store. Restarting it invalidates
+existing sessions and requires signing in again. The sandbox path (<code>npm run dev</code>) remains available, but stop its Vite server before using the real app (or
+vice versa), since both default to port 5173.</p>
 <h2 id="getting-started-5-create-your-first-document">5. Create your first document<a class="anchor" href="#getting-started-5-create-your-first-document" aria-label="Link to this section">#</a></h2>
 <h3 id="getting-started-in-the-sandbox">In the sandbox<a class="anchor" href="#getting-started-in-the-sandbox" aria-label="Link to this section">#</a></h3>
 <ol>
@@ -2790,7 +2831,14 @@ If your bundler needs an explicit entry, import <code>flowdoc/styles.css</code>.
 <td><code>string</code></td>
 <td>no</td>
 <td>dev fallback</td>
-<td>Signed document-scoped JWT sent to Hocuspocus as the provider token. Production hosts must supply it. In <code>AUTH_MODE=dev</code> an omitted token falls back to the dev actor.</td>
+<td>Signed document-scoped JWT sent to Hocuspocus as the provider token. Production hosts must supply it. In <code>AUTH_MODE=dev</code> an omitted token falls back to the dev actor. A changed value is sent over the live connection.</td>
+</tr>
+<tr>
+<td><code>refreshAccessToken</code></td>
+<td><code>() =&gt; Promise&lt;string | null | undefined&gt;</code></td>
+<td>no</td>
+<td>—</td>
+<td>Called when the server rejects the collaboration token (expired or revoked). Return a freshly minted JWT; the editor re-authenticates over the live connection without recreating the provider or resyncing the document. Retries are bounded.</td>
 </tr>
 <tr>
 <td><code>placeholder</code></td>
@@ -2811,7 +2859,7 @@ If your bundler needs an explicit entry, import <code>flowdoc/styles.css</code>.
 <td><code>(status: EditorStatus) =&gt; void</code></td>
 <td>no</td>
 <td>—</td>
-<td>Called when the connection status changes: <code>connecting</code>, <code>connected</code>, or <code>disconnected</code>.</td>
+<td>Called when the connection status changes: <code>connecting</code>, <code>connected</code>, <code>disconnected</code>, or <code>unauthorized</code>.</td>
 </tr>
 <tr>
 <td><code>onError</code></td>
@@ -2864,16 +2912,32 @@ If your bundler needs an explicit entry, import <code>flowdoc/styles.css</code>.
 </tr>
 </tbody></table></div>
 <h3 id="editor-token-lifetime">Token lifetime<a class="anchor" href="#editor-token-lifetime" aria-label="Link to this section">#</a></h3>
-<p><code>accessToken</code> is verified when the collaboration connection is established. It
-is not re-checked on a timer, so an open editor keeps the role and section
-grants it connected with until the socket closes. REST calls made by the host
-are verified separately and start returning <code>401</code> when the JWT expires.</p>
-<p>The editor does not refresh tokens. Mint a new token before expiry, pass it as
-a new <code>accessToken</code>, and update the bearer token used by any REST adapter. A
-changed value creates a new provider and Y.Doc and reconnects; it is not an
-in-place token swap. A reconnect reuses the token it was given, so a reconnect
-after expiry fails until the host supplies a fresh one.</p>
-<p>Seamless in-place refresh through Hocuspocus token sync is not implemented. See
+<p><code>accessToken</code> is verified when the collaboration connection is established. An
+open connection keeps the role and section grants it authenticated with; REST
+calls made by the host are verified separately and start returning <code>401</code> when
+the JWT expires. The editor does not run its own refresh timer, but it refreshes
+a rejected token in place:</p>
+<ul>
+<li>Pass a <code>refreshAccessToken</code> callback that mints a fresh JWT. When the server
+rejects the token, the editor calls it and sends the result over the live
+Hocuspocus connection (<code>provider.sendToken()</code>). The server re-verifies it in
+its <code>onTokenSync</code> hook and updates the connection&#39;s claims and read-only
+state. The provider and Y.Doc are not recreated, so unsynced local edits
+survive and the document is not resynced.</li>
+<li>A changed <code>accessToken</code> prop is also sent over the live connection instead of
+recreating the provider. Update the bearer token used by any REST adapter at
+the same time.</li>
+</ul>
+<p>Refresh attempts are bounded, so a permanently invalid token cannot mint JWTs
+forever. If the server rejects the refreshed token during token sync, the editor
+treats that close as an authentication failure, shows <code>unauthorized</code>, restarts
+the sync handshake after the next successful authentication, and retries within
+the same bound instead of leaving the badge at <code>connecting</code>. Hosts should still
+refresh proactively; the sandbox re-mints its one-hour dev token every 30
+minutes. If no <code>refreshAccessToken</code> callback is supplied, a reconnect after
+expiry fails until the host supplies a new <code>accessToken</code>.</p>
+<p>While the token is rejected, the connection badge reports <code>unauthorized</code>
+(“Authentication failed”) even if the socket is still open and retrying. See
 <a href="#security-token-lifetime-and-refresh">Security — Token lifetime and refresh</a>.</p>
 <h3 id="editor-optional-integrations">Optional integrations<a class="anchor" href="#editor-optional-integrations" aria-label="Link to this section">#</a></h3>
 <div class="table-wrap"><table>
@@ -3356,8 +3420,11 @@ access tokens or decrypted asset bytes and is not rendered for production
 readers.</p>
 <h3 id="editor-presence-and-connection-status">Presence and connection status<a class="anchor" href="#editor-presence-and-connection-status" aria-label="Link to this section">#</a></h3>
 <p>The editor shows remote presence chips, remote cursors, and a connection badge.
-<code>onStatusChange</code> reports <code>connecting</code>, <code>connected</code>, or <code>disconnected</code>;
-<code>onError</code> reports provider errors.</p>
+<code>onStatusChange</code> reports <code>connecting</code>, <code>connected</code>, <code>disconnected</code>, or
+<code>unauthorized</code>; <code>onError</code> reports provider errors. <code>connected</code> means the socket
+is open, the provider authenticated, and the first sync completed;
+<code>unauthorized</code> means the server rejected the token and the badge reads
+“Authentication failed”.</p>
 <h2 id="editor-applying-section-and-lock-policy">Applying section and lock policy<a class="anchor" href="#editor-applying-section-and-lock-policy" aria-label="Link to this section">#</a></h2>
 <p>The server projection is the source; the editor props are a UX slice. Map the
 projection once:</p>
@@ -3483,10 +3550,12 @@ A token for one document cannot open another.</p>
 <p>Base roles: <code>viewer</code>, <code>commenter</code>, <code>editor</code>, <code>reviewer</code>, <code>owner</code>. Template
 <code>acl</code> roles are carried in <code>templateRoles</code> and can only add section grants. See
 <a href="#concepts-roles-and-capabilities">Concepts — Roles and capabilities</a>.</p>
-<p>Tokens are verified per REST request and once per Hocuspocus connection. An
-open WebSocket is not re-verified when the JWT expires, so a host running long
-sessions must refresh the token before expiry and replace the editor&#39;s
-<code>accessToken</code>. See
+<p>Tokens are verified per REST request and each time a Hocuspocus connection
+authenticates (initially and on in-place token sync). An open WebSocket is not
+re-verified merely because the JWT expires, so a host running long sessions
+should refresh before expiry. Pass <code>refreshAccessToken</code> so the editor can mint a
+fresh JWT and send it over the live connection, or replace <code>accessToken</code> (which
+is also sent in place). See
 <a href="#security-token-lifetime-and-refresh">Security — Token lifetime and refresh</a>.</p>
 <p>JWT configuration:</p>
 <div class="code-block"><pre><code class="language-dotenv">AUTH_MODE=jwt
@@ -5964,6 +6033,166 @@ live in <a href="https://github.com/laenenai/flowdocs/blob/main/packages/server/
 <td>Disable the deprecated flat <code>/api/documents</code> collection aliases.</td>
 </tr>
 </tbody></table></div>
+<h3 id="operations-real-app-dex-and-the-go-bff">Real app: Dex and the Go BFF<a class="anchor" href="#operations-real-app-dex-and-the-go-bff" aria-label="Link to this section">#</a></h3>
+<p>The real app reads <a href="https://github.com/laenenai/flowdocs/blob/main/.env.app.example" target="_blank" rel="noopener noreferrer"><code>.env.app.example</code></a> over the normal
+process environment. <code>app:dev</code> and <code>app:e2e</code> copy it to the gitignored <code>.env.app</code>
+when that file is missing. In this workspace it points the Node services at the
+showcase database and cache:</p>
+<div class="code-block"><pre><code class="language-dotenv">DATABASE_URL=postgres://lexical@127.0.0.1:55432/flowdoc_showcase
+REDIS_URL=redis://127.0.0.1:6379
+</code></pre></div>
+<p>Do not start the Compose <code>db</code>/<code>redis</code> services for this setup; <code>app:dev</code> checks
+these existing listeners and fails with a startup hint if either is unavailable.
+The scripts derive their listeners and all API/BFF/collaboration/callback URLs
+from <code>APP_API_PORT</code> (3000), <code>APP_COLLAB_PORT</code> (1234), <code>APP_WS_HEALTH_PORT</code>
+(1235), <code>APP_BFF_PORT</code> (8088), and <code>APP_WEB_PORT</code> (5173). These values override
+the fixed URLs inherited from <code>.env.app</code>; e2e-only settings such as its token
+TTL and signing-key file are preserved. Put overrides in <code>.env.app</code> rather than
+inline so the ordinary command stays <code>mise run app:dev</code>:</p>
+<div class="code-block"><pre><code class="language-dotenv">APP_API_PORT=3100
+APP_COLLAB_PORT=1334
+APP_WS_HEALTH_PORT=1335
+APP_BFF_PORT=8188
+APP_WEB_PORT=5273
+</code></pre></div>
+<p><code>app:e2e</code> instead defaults to the same isolated set 3100, 1334, 1335, 8188, and
+5273. Caller-provided <code>APP_*</code> values win, although a custom web callback must
+also be registered in Dex.</p>
+<p>It starts Dex with:</p>
+<div class="code-block"><pre><code class="language-bash">docker compose --profile app up -d dex   # alias: mise run app:dex-up
+</code></pre></div>
+<p>The managed app startup adds <code>--force-recreate</code> so Dex reloads its mounted OIDC
+client configuration. The checked-in client accepts callbacks on 5173, 5273,
+and 8088.</p>
+<p>The Node API uses <code>AUTH_MODE=jwt</code>, <code>AUTH_ISSUER=http://localhost:8088</code>,
+<code>AUTH_AUDIENCE=flowdoc</code>, and
+<code>AUTH_JWKS_URL=http://localhost:8088/.well-known/jwks.json</code>. It lazily resolves
+new signing keys from the BFF. <code>AUTH_SERVICE_TOKEN=dev-service-token</code> is a
+<strong>development-only placeholder</strong> required to keep the flat <code>/api/documents</code>
+list/create routes enabled; the BFF never sends it and instead mints scoped
+user tokens. Set a real independent service credential outside this demo.</p>
+<p>The BFF environment is:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Real-app default</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>BFF_ADDR</code></td>
+<td><code>:8088</code></td>
+<td>Go HTTP listen address.</td>
+</tr>
+<tr>
+<td><code>BFF_PUBLIC_URL</code></td>
+<td><code>http://localhost:8088</code></td>
+<td>Externally reachable BFF origin.</td>
+</tr>
+<tr>
+<td><code>BFF_ENV</code></td>
+<td><code>development</code></td>
+<td>Local environment label in the example.</td>
+</tr>
+<tr>
+<td><code>BFF_COOKIE_NAME</code></td>
+<td><code>flowdoc_sid</code></td>
+<td>HTTP-only session cookie name.</td>
+</tr>
+<tr>
+<td><code>BFF_SECURE_COOKIES</code></td>
+<td><code>false</code></td>
+<td>Set true behind HTTPS outside local development.</td>
+</tr>
+<tr>
+<td><code>BFF_SESSION_TTL</code></td>
+<td><code>8h</code></td>
+<td>Server-side session and cookie lifetime.</td>
+</tr>
+<tr>
+<td><code>BFF_SIGNING_KEY_FILE</code></td>
+<td><code>../../.data/flowdoc-app-signing-key.pem</code></td>
+<td>Ed25519 private key, relative to <code>apps/flowdoc-app</code>. Keep it persistent to preserve token verification across restarts.</td>
+</tr>
+<tr>
+<td><code>BFF_ALLOW_EPHEMERAL_KEY</code></td>
+<td><code>true</code></td>
+<td>Demo-only key creation: a missing key file is generated with mode 0600. Use provisioned key material and set false outside development.</td>
+</tr>
+<tr>
+<td><code>OIDC_ISSUER</code></td>
+<td><code>http://localhost:5556/dex</code></td>
+<td>Dex discovery/issuer URL. Startup discovery is bounded to 30 seconds.</td>
+</tr>
+<tr>
+<td><code>OIDC_CLIENT_ID</code></td>
+<td><code>flowdoc-web</code></td>
+<td>Public OIDC client registered in <code>docker/dex/config.yaml</code>.</td>
+</tr>
+<tr>
+<td><code>OIDC_CLIENT_SECRET</code></td>
+<td>empty</td>
+<td>Empty for this public PKCE client.</td>
+</tr>
+<tr>
+<td><code>OIDC_REDIRECT_URL</code></td>
+<td><code>http://localhost:5173/bff/callback</code></td>
+<td>Vite callback; <code>8088/bff/callback</code> is also registered for the embedded SPA.</td>
+</tr>
+<tr>
+<td><code>OIDC_SCOPES</code></td>
+<td><code>openid,profile,email,offline_access</code></td>
+<td>Requested Dex scopes.</td>
+</tr>
+<tr>
+<td><code>FLOWDOC_ISSUER</code> / <code>FLOWDOC_AUDIENCE</code></td>
+<td><code>http://localhost:8088</code> / <code>flowdoc</code></td>
+<td>Claims signed into downstream FlowDoc tokens; align with <code>AUTH_ISSUER</code>/<code>AUTH_AUDIENCE</code>.</td>
+</tr>
+<tr>
+<td><code>FLOWDOC_TOKEN_TTL</code></td>
+<td><code>5m</code></td>
+<td>Short downstream-token lifetime. The managed e2e uses 90 seconds to exercise scheduled refresh.</td>
+</tr>
+<tr>
+<td><code>FLOWDOC_WEB_DIR</code></td>
+<td><code>web/dist</code></td>
+<td>SPA directory served by non-embedded builds; ignored by <code>-tags embedspa</code>, which serves the embedded assets.</td>
+</tr>
+<tr>
+<td><code>API_UPSTREAM</code></td>
+<td><code>http://localhost:3000</code></td>
+<td>Node REST API upstream for the authenticated BFF proxy.</td>
+</tr>
+<tr>
+<td><code>COLLAB_URL</code></td>
+<td><code>ws://localhost:1234</code></td>
+<td>Browser-facing Hocuspocus URL.</td>
+</tr>
+<tr>
+<td><code>FLOWDOC_DEMO_BUCKET</code> / <code>FLOWDOC_DEMO_ROLE</code></td>
+<td><code>default</code> / <code>owner</code></td>
+<td>Demo authorizer scope; not a production authorization model.</td>
+</tr>
+</tbody></table></div>
+<p>The BFF has <code>/healthz</code> for liveness and <code>/.well-known/jwks.json</code> for the public
+verification key. Browser REST and collaboration credentials are never supplied
+by the caller: the session cookie authenticates the BFF, which exchanges it for
+a scoped token. Sessions and in-flight OIDC logins are memory-only, so a BFF
+restart requires a fresh Dex login. This is deliberate in the showcase, not
+seamless recovery or a durable-session design.</p>
+<p>Use <code>mise run app:dev</code> (fallback <code>npm run app:dev</code>) for Vite development, and
+<code>mise run app:build</code> for <code>.data/flowdoc-app</code> with the SPA embedded via the
+<code>embedspa</code> build tag. The temporary <code>internal/webassets/dist</code> copy is removed
+after building and must not be committed.</p>
+<p>The app stack publishes <code>templates/vendor-policy/1.0.0.yaml</code> at deployment
+scope on start, immediately after <code>npm run db:migrate</code>. Publishing is
+idempotent for an identical manifest (<code>ON CONFLICT DO NOTHING</code>), and
+deployment-scoped templates are visible to every bucket&#39;s gallery. A publish
+failure is non-fatal: the stack logs a <code>[stack] template publish failed</code>
+warning and still starts, leaving the gallery empty with a hint to run
+<code>npm run templates:publish</code> from the repository root.</p>
 <h3 id="operations-encryption">Encryption<a class="anchor" href="#operations-encryption" aria-label="Link to this section">#</a></h3>
 <div class="table-wrap"><table>
 <thead>
@@ -6353,7 +6582,24 @@ npm run smoke:flowdoc
 npm run smoke:mcp
 npm run smoke:translation
 </code></pre></div>
-<p>The self-contained browser suite starts an isolated stack:</p>
+<p>The real app has a separate managed proof:</p>
+<div class="code-block"><pre><code class="language-bash">mise run app:test   # Go BFF + @flowdoc/app-web tests
+mise run app:e2e    # starts and always stops Node/BFF/Vite children
+</code></pre></div>
+<p><code>app:e2e</code> defaults to isolated ports 3100, 1334, 1335, 8188, and 5273, and
+fails instead of stopping an unrelated process if one is busy.
+It uses a dedicated temporary signing key and a 90-second FlowDoc token TTL.
+The Playwright proof covers Dex login,
+document creation, two-tab live sync, a scheduled in-place token refresh, and a
+second edit. It then stops the BFF, deletes only its e2e key, restarts with a
+new key, performs a fresh login in the same browser context, reopens the same
+document in two tabs, and requires a third edit to synchronize. Acceptance of
+the newly signed REST/collaboration tokens proves the Node server&#39;s JWKS
+refetch. The e2e deliberately does <strong>not</strong> claim old sessions survive a BFF
+restart. Browser failures print both pages&#39; observed text. Postgres, Redis, and
+Dex are shared infrastructure; the script leaves them running and removes only
+processes and the key file it owns.</p>
+<p>The original self-contained browser suite starts an isolated stack:</p>
 <div class="code-block"><pre><code class="language-bash">npm run e2e
 </code></pre></div>
 <p>It uses a separate Docker Compose project (<code>lexical-e2e</code>) with Postgres on
@@ -6404,6 +6650,37 @@ OpenBao-backed envelope encryption, and encrypted image assets.</p>
 <li>traffic analysis / metadata leakage</li>
 </ul>
 <p>That is the normal boundary for a server-side translation and agent product.</p>
+<h2 id="security-real-app-identity-dex-go-bff">Real app identity: Dex + Go BFF<a class="anchor" href="#security-real-app-identity-dex-go-bff" aria-label="Link to this section">#</a></h2>
+<p>The example application uses Dex as its OIDC identity provider. The Go BFF runs
+the authorization-code flow with PKCE, state, and nonce validation, then stores
+the verified identity and Dex tokens in a server-side session. The browser
+receives only a random session identifier in an <code>HttpOnly</code>, <code>SameSite=Lax</code>
+cookie. Local HTTP uses <code>BFF_SECURE_COOKIES=false</code>; HTTPS deployments must set
+it to <code>true</code>, choose a strong session TTL, and keep the callback/origin URLs in
+sync. The OIDC transaction state is held in a separate short-lived HTTP-only
+cookie and consumed once.</p>
+<p>The SPA never handles a Dex token or an <code>AUTH_SERVICE_TOKEN</code>. Same-origin API
+requests and collaboration-token requests authenticate to the BFF with the
+session cookie. The BFF then signs short-lived Ed25519 FlowDoc JWTs containing
+the expected issuer/audience and the demo bucket/document role scope. REST
+proxy requests carry those tokens upstream; the editor obtains a per-document
+token from <code>/bff/collab-token</code> and proactively refreshes it before expiry. The
+Node API and Hocuspocus verify the signature through the BFF&#39;s public
+<code>/.well-known/jwks.json</code> endpoint and enforce issuer, audience, expiry, scope,
+and document claims. Only the public JWKS leaves the BFF. Its private signing
+key file must be protected; deleting or rotating it invalidates tokens signed
+with the old key and makes the Node verifier resolve the new JWKS key.</p>
+<p>The showcase&#39;s authorizer grants the configured demo bucket/role to Dex&#39;s two
+static users (<code>demo@flowdoc.local</code> and <code>ada@flowdoc.local</code>). Those users, their
+passwords, the shared demo role mapping, <code>BFF_ALLOW_EPHEMERAL_KEY=true</code>, and
+<code>AUTH_SERVICE_TOKEN=dev-service-token</code> are development-only conveniences, not a
+production identity or authorization system. Replace them with a real IdP,
+per-user authorization, persistent protected signing material, and strong
+service credentials.</p>
+<p>BFF sessions and in-flight login transactions are intentionally memory-only.
+A restart drops every session, even if its browser cookie has not expired;
+users must sign in again. There is no seamless restart recovery or shared
+session store in this example.</p>
 <h2 id="security-1-document-access-tokens">1. Document access tokens<a class="anchor" href="#security-1-document-access-tokens" aria-label="Link to this section">#</a></h2>
 <p>The host backend mints a short-lived JWT scoped to one bucket, one
 folder-boundary prefix, and a role. An optional <code>doc</code> narrows it to one
@@ -6471,25 +6748,27 @@ consequences follow:</p>
 <ul>
 <li>A live collaboration session can outlast the JWT&#39;s <code>exp</code>; the socket stays
 authorized while it remains connected.</li>
-<li>Role, scope, and <code>templateRoles</code> changes take effect only on a new
-connection. Revoking access is not an immediate mid-session action; close the
-connection to force re-authentication (moving a document does this
-automatically).</li>
+<li>Role, scope, and <code>templateRoles</code> changes take effect only at the next
+authentication: a new connection or an in-place token sync. Revoking access is
+not an immediate mid-session action; close the connection to force
+re-authentication (moving a document does this automatically).</li>
 <li>REST calls are verified per request, so after <code>exp</code> they return <code>401</code> even
 while the collaboration socket still works.</li>
 </ul>
-<p>There is no built-in token-refresh timer. When a connection closes after
-<code>exp</code>, the provider reconnects with the token it was given; if that token has
-expired, the server rejects it and the client reports an authentication
-failure. The host must mint a fresh token before expiry and pass it as a new
-<code>accessToken</code>. The editor treats a changed token as a new session: it destroys
-and recreates the provider and local Y.Doc, reconnects, and resyncs content
-from the server. Update the host&#39;s REST bearer token at the same time.</p>
-<p>Hocuspocus 4.9 supports server-initiated token sync
-(<code>connection.requestToken()</code>), which could refresh a connection in place
-without recreating the provider. FlowDoc does not call it and resolves
-<code>accessToken</code> to a static string, so seamless mid-session refresh is not
-implemented at this revision.</p>
+<p>The editor does not run its own refresh timer, but token refresh is supported
+in place. Pass a <code>refreshAccessToken</code> callback that returns a freshly minted
+JWT. When the server rejects a token, the editor calls it and sends the new
+token over the live Hocuspocus connection (<code>provider.sendToken()</code>); the server
+re-verifies it in the <code>onTokenSync</code> hook and updates the connection&#39;s claims
+and read-only state. No provider or Y.Doc is recreated, so unsynced local
+edits survive and the document is not resynced.</p>
+<p>A changed <code>accessToken</code> prop is also sent over the live connection; it no
+longer recreates the provider. Hosts should still refresh proactively (the
+sandbox re-mints its one-hour dev token every 30 minutes) and update the REST
+bearer token at the same time. If no <code>refreshAccessToken</code> callback is supplied,
+a reconnect after <code>exp</code> fails as before, and the host must recover by supplying
+a new <code>accessToken</code> or remounting the editor. The retry loop is bounded, so an
+invalid token cannot mint new JWTs indefinitely.</p>
 <p>Schema changes are versioned SQL migrations. <code>AUTO_MIGRATE</code> defaults true outside
 production; production deploys run <code>npm run db:migrate</code> first. Migration
 checksums, an advisory lock, and a startup pending-schema check prevent an

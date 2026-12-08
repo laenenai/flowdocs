@@ -1,0 +1,440 @@
+package httpserver
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/proxy"
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/session"
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/token"
+)
+
+// tokenSourceFixture wires the source the way main.go does: the real
+// memory store, the real issuer, and a live session — only the clock
+// and the cookie are the tests' own.
+type tokenSourceFixture struct {
+	sessions *session.MemoryStore
+	issuer   *token.Issuer
+	public   any
+	session  session.Session
+	// now is the clock the source reads; nil means time.Now.
+	now func() time.Time
+}
+
+// newTokenSourceFixture creates the fixture with one live session.
+func newTokenSourceFixture(t *testing.T) *tokenSourceFixture {
+	t.Helper()
+	issuer, publicKey := newTestIssuer(t)
+	sessions := session.NewMemoryStore(testSessionTTL)
+	created, err := sessions.Create(session.Session{
+		Identity: token.Identity{
+			ID:    "u1",
+			Name:  "Ada",
+			Email: "ada@example.com",
+			Color: "#2563eb",
+		},
+	})
+	if err != nil {
+		t.Fatalf("sessions.Create error = %v, want nil", err)
+	}
+	return &tokenSourceFixture{
+		sessions: sessions,
+		issuer:   issuer,
+		public:   publicKey,
+		session:  created,
+	}
+}
+
+// source returns the token source for bucket and role, reading the
+// default flowdoc_sid cookie and the fixture's clock.
+func (f *tokenSourceFixture) source(bucket, role string) proxy.TokenSource {
+	return NewSessionTokenSource(f.sessions, f.issuer, "", bucket, role, f.now)
+}
+
+// get calls the source with the fixture session's cookie.
+func (f *tokenSourceFixture) get(source proxy.TokenSource) (string, error) {
+	r := httptest.NewRequest(http.MethodGet, "/api/documents", nil)
+	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+	return source(context.Background(), r)
+}
+
+// minted scopes the fixture's identity into a token the source could
+// never produce: a different bucket and role. String equality with it
+// is therefore proof of reuse — any token the source signs for its own
+// scope carries different claims and can never equal it, even in the
+// same second (identical iat and exp truncate to the same second, but
+// the claims still differ). The cached session keeps its own
+// timestamps: the store's Update replaces the whole record, and a
+// zero ExpiresAt would expire the session on the spot.
+func (f *tokenSourceFixture) minted(t *testing.T, expires time.Time) string {
+	t.Helper()
+	signed, _, err := f.issuer.Sign(f.session.Identity, token.Scope{
+		Bucket: "cached-bucket",
+		Prefix: "",
+		Role:   token.RoleViewer,
+	})
+	if err != nil {
+		t.Fatalf("issuer.Sign error = %v, want nil", err)
+	}
+	sess := f.session
+	sess.APIToken = signed
+	sess.APIExpiry = expires
+	if err := f.sessions.Update(sess); err != nil {
+		t.Fatalf("sessions.Update error = %v, want nil", err)
+	}
+	return signed
+}
+
+// verifyToken parses got the way the FlowDoc API does, against the
+// issuer's public key, and returns its claims — so the tests assert
+// what the upstream will actually see.
+func verifyToken(t *testing.T, f *tokenSourceFixture, got string) *token.Claims {
+	t.Helper()
+	claims := &token.Claims{}
+	parsed, err := jwt.ParseWithClaims(
+		got,
+		claims,
+		func(*jwt.Token) (any, error) { return f.public, nil },
+		jwt.WithValidMethods([]string{"EdDSA"}),
+		jwt.WithIssuer("https://flowdoc.test"),
+		jwt.WithAudience("flowdoc"),
+		jwt.WithExpirationRequired(),
+	)
+	if err != nil {
+		t.Fatalf("ParseWithClaims error = %v, want nil", err)
+	}
+	if !parsed.Valid {
+		t.Fatal("the minted token does not verify against the issuer's public key")
+	}
+	return claims
+}
+
+// TestTokenSourceRequiresACookie pins the anonymous path: no cookie,
+// no session, no token — and the error is the sentinel the proxy
+// answers with a 401 that never reaches the upstream.
+func TestTokenSourceRequiresACookie(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	source := f.source("default", token.RoleOwner)
+
+	r := httptest.NewRequest(http.MethodGet, "/api/documents", nil)
+	got, err := source(context.Background(), r)
+
+	if err == nil {
+		t.Fatalf("error = nil, want ErrUnauthenticated; token = %q", got)
+	}
+	if !errors.Is(err, proxy.ErrUnauthenticated) {
+		t.Errorf("error = %v, want proxy.ErrUnauthenticated", err)
+	}
+	if got != "" {
+		t.Errorf("token = %q, want empty", got)
+	}
+}
+
+// TestTokenSourceRefusesUnknownAndExpiredSessions pins that an
+// unknown cookie value and a session the store already considers
+// expired answer the same sentinel: the browser learns only that it is
+// unauthenticated, never which sessions exist.
+func TestTokenSourceRefusesUnknownAndExpiredSessions(t *testing.T) {
+	// An unknown ID: the store answers ErrNotFound.
+	f := newTokenSourceFixture(t)
+	source := f.source("default", token.RoleOwner)
+	r := httptest.NewRequest(http.MethodGet, "/api/documents", nil)
+	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: "no-such-session"})
+	if _, err := source(context.Background(), r); !errors.Is(err, proxy.ErrUnauthenticated) {
+		t.Errorf("unknown session: error = %v, want proxy.ErrUnauthenticated", err)
+	}
+
+	// A negative TTL expires the session the moment it is created: the
+	// store itself answers ErrNotFound on Get, the way any store whose
+	// janitor ran mid-request would.
+	expired := session.NewMemoryStore(-time.Minute)
+	created, err := expired.Create(session.Session{})
+	if err != nil {
+		t.Fatalf("expired.Create error = %v, want nil", err)
+	}
+	expiredSource := NewSessionTokenSource(expired, f.issuer, "", "default", token.RoleOwner, nil)
+	r = httptest.NewRequest(http.MethodGet, "/api/documents", nil)
+	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: created.ID})
+	if _, err := expiredSource(context.Background(), r); !errors.Is(err, proxy.ErrUnauthenticated) {
+		t.Errorf("expired session: error = %v, want proxy.ErrUnauthenticated", err)
+	}
+}
+
+// TestTokenSourceMintsAndCachesToken pins the mint itself: a fresh
+// session gets a bucket-scoped token whose claims name the session's
+// user, and the token lands in the session's cache for the next
+// request to reuse.
+func TestTokenSourceMintsAndCachesToken(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	source := f.source("default", token.RoleOwner)
+
+	got, err := f.get(source)
+	if err != nil {
+		t.Fatalf("source error = %v, want nil", err)
+	}
+	if got == "" {
+		t.Fatal("source returned an empty token for a live session")
+	}
+
+	// What the upstream will see: the session's user in a bucket-wide
+	// owner scope.
+	claims := verifyToken(t, f, got)
+	if claims.Subject != "u1" {
+		t.Errorf("sub = %q, want u1", claims.Subject)
+	}
+	if claims.Name != "Ada" {
+		t.Errorf("name = %q, want Ada", claims.Name)
+	}
+	if claims.Bucket != "default" {
+		t.Errorf("bucket = %q, want default", claims.Bucket)
+	}
+	if claims.Prefix != "" {
+		t.Errorf("prefix = %q, want the whole bucket", claims.Prefix)
+	}
+	if claims.Role != token.RoleOwner {
+		t.Errorf("role = %q, want owner", claims.Role)
+	}
+
+	// The cache: the token and its expiry are stored, and nothing else
+	// about the session moved — Update replaces the whole record, so
+	// the timestamps must survive the mint unchanged.
+	stored, err := f.sessions.Get(f.session.ID)
+	if err != nil {
+		t.Fatalf("sessions.Get error = %v, want nil", err)
+	}
+	if stored.APIToken != got {
+		t.Errorf("session APIToken = %q, want the minted token", stored.APIToken)
+	}
+	if stored.APIExpiry.IsZero() {
+		t.Error("session APIExpiry is zero, want the token's expiry")
+	}
+	if !stored.APIExpiry.After(time.Now()) {
+		t.Errorf("session APIExpiry = %v, want in the future", stored.APIExpiry)
+	}
+	if !stored.CreatedAt.Equal(f.session.CreatedAt) {
+		t.Errorf("session CreatedAt = %v, want the store's %v", stored.CreatedAt, f.session.CreatedAt)
+	}
+	if !stored.ExpiresAt.Equal(f.session.ExpiresAt) {
+		t.Errorf("session ExpiresAt = %v, want the store's %v", stored.ExpiresAt, f.session.ExpiresAt)
+	}
+}
+
+// TestTokenSourceReusesCachedToken pins the reuse: a cached token with
+// more than a minute of life comes back untouched. The cached token
+// was signed for a different bucket and role, so equality with it is
+// proof the source signed nothing.
+func TestTokenSourceReusesCachedToken(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	cached := f.minted(t, time.Now().Add(5*time.Minute))
+	source := f.source("default", token.RoleOwner)
+
+	got, err := f.get(source)
+	if err != nil {
+		t.Fatalf("source error = %v, want nil", err)
+	}
+	if got != cached {
+		t.Errorf("token = %q, want the cached %q", got, cached)
+	}
+
+	// The cache survives the request untouched.
+	stored, err := f.sessions.Get(f.session.ID)
+	if err != nil {
+		t.Fatalf("sessions.Get error = %v, want nil", err)
+	}
+	if stored.APIToken != cached {
+		t.Errorf("session APIToken = %q, want the cache left alone", stored.APIToken)
+	}
+}
+
+// TestTokenSourceRemintsAnExpiringToken pins the other half of the
+// cache rule: a token inside its last minute is spent, and the source
+// signs a fresh one — proven by the change, since the cached token was
+// signed for a different scope the source would never reproduce.
+func TestTokenSourceRemintsAnExpiringToken(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	cached := f.minted(t, time.Now().Add(30*time.Second))
+	source := f.source("default", token.RoleOwner)
+
+	got, err := f.get(source)
+	if err != nil {
+		t.Fatalf("source error = %v, want nil", err)
+	}
+	if got == cached {
+		t.Fatalf("token = the cached %q, want a fresh mint", got)
+	}
+
+	// The fresh token carries the source's own scope, not the cached
+	// one's, and replaces the cache.
+	claims := verifyToken(t, f, got)
+	if claims.Bucket != "default" || claims.Role != token.RoleOwner {
+		t.Errorf("claims bucket/role = %q/%q, want default/owner", claims.Bucket, claims.Role)
+	}
+	stored, err := f.sessions.Get(f.session.ID)
+	if err != nil {
+		t.Fatalf("sessions.Get error = %v, want nil", err)
+	}
+	if stored.APIToken != got {
+		t.Errorf("session APIToken = %q, want the freshly minted token", stored.APIToken)
+	}
+}
+
+// TestTokenSourceReuseWindow pins the window's edge with a frozen
+// clock: strictly more than a minute of life means reuse, a minute or
+// less means a fresh mint. The cached value is an opaque string, so
+// equality with it proves reuse without any signature to collide with.
+func TestTokenSourceReuseWindow(t *testing.T) {
+	frozen := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	const window = 60 * time.Second
+	for _, table := range []struct {
+		name  string
+		toGo  time.Duration
+		reuse bool
+	}{
+		{"just over the window", window + time.Nanosecond, true},
+		{"exactly the window", window, false},
+		{"just inside the window", window - time.Nanosecond, false},
+	} {
+		t.Run(table.name, func(t *testing.T) {
+			f := newTokenSourceFixture(t)
+			f.now = func() time.Time { return frozen }
+			cached := f.minted(t, frozen.Add(table.toGo))
+			source := f.source("default", token.RoleOwner)
+
+			got, err := f.get(source)
+			if err != nil {
+				t.Fatalf("source error = %v, want nil", err)
+			}
+			if table.reuse && got != cached {
+				t.Errorf("token = %q, want the cached token reused", got)
+			}
+			if !table.reuse && got == cached {
+				t.Errorf("token = the cached %q, want a fresh mint", got)
+			}
+		})
+	}
+}
+
+// updateFailingStore wraps the real memory store but fails Update,
+// which is what a store whose session expired between the source's Get
+// and its Update looks like.
+type updateFailingStore struct {
+	sessions session.Store
+	err      error
+}
+
+func (s updateFailingStore) Create(sess session.Session) (session.Session, error) {
+	return s.sessions.Create(sess)
+}
+
+func (s updateFailingStore) Get(id string) (session.Session, error) {
+	return s.sessions.Get(id)
+}
+
+func (s updateFailingStore) Update(session.Session) error { return s.err }
+
+func (s updateFailingStore) Delete(id string) error { return s.sessions.Delete(id) }
+
+// Compile-time proof that the fake satisfies the interface the source
+// depends on.
+var _ session.Store = updateFailingStore{}
+
+// TestTokenSourceUpdateFailureIsUnauthenticated pins the race the
+// ruling names: a session that expires after the Get but before the
+// Update — the Update answers ErrNotFound — is an unauthenticated
+// browser, so the proxy answers 401, not 500.
+func TestTokenSourceUpdateFailureIsUnauthenticated(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	sessions := updateFailingStore{sessions: f.sessions, err: session.ErrNotFound}
+	source := NewSessionTokenSource(sessions, f.issuer, "", "default", token.RoleOwner, nil)
+
+	_, err := f.get(source)
+
+	if err == nil {
+		t.Fatal("error = nil, want ErrUnauthenticated")
+	}
+	if !errors.Is(err, proxy.ErrUnauthenticated) {
+		t.Errorf("error = %v, want proxy.ErrUnauthenticated", err)
+	}
+}
+
+// TestTokenSourceSigningFailureIsNotUnauthenticated pins that a
+// signing failure is the server's own fault: the browser is not
+// anonymous, so the proxy must answer 500, never 401. The failure is
+// forced with a bucket the signer refuses — the shape a
+// misconfiguration produces.
+func TestTokenSourceSigningFailureIsNotUnauthenticated(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	source := f.source("Not-A-Bucket", token.RoleOwner)
+
+	got, err := f.get(source)
+
+	if err == nil {
+		t.Fatalf("error = nil, want a signing failure; token = %q", got)
+	}
+	if errors.Is(err, proxy.ErrUnauthenticated) {
+		t.Errorf("error = %v, want a signing failure the proxy answers 500 with", err)
+	}
+	if got != "" {
+		t.Errorf("token = %q, want empty", got)
+	}
+}
+
+// TestTokenSourceConcurrentFirstRequestsAreRaceFree pins the review
+// finding: the source built with an empty cookie name — the supported
+// default-cookie configuration — must resolve the default once, before
+// the closure exists, because a per-request write to a captured
+// variable is a data race the moment two first requests run at once.
+// The requests are anonymous, the cheapest path that reaches the
+// captured name from every goroutine, and every one must answer the
+// unauthenticated sentinel. Meaningful under go test -race.
+func TestTokenSourceConcurrentFirstRequestsAreRaceFree(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	source := NewSessionTokenSource(f.sessions, f.issuer, "", "default", token.RoleOwner, nil)
+
+	const callers = 32
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := httptest.NewRequest(http.MethodGet, "/api/documents", nil)
+			got, err := source(context.Background(), r)
+			if !errors.Is(err, proxy.ErrUnauthenticated) {
+				t.Errorf("error = %v, want proxy.ErrUnauthenticated", err)
+			}
+			if got != "" {
+				t.Errorf("token = %q, want empty", got)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// TestTokenSourceReadsTheConfiguredCookieName pins that the cookie
+// name is the caller's: a source built for a custom name ignores the
+// default flowdoc_sid cookie entirely.
+func TestTokenSourceReadsTheConfiguredCookieName(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	source := NewSessionTokenSource(f.sessions, f.issuer, "my_sid", "default", token.RoleOwner, nil)
+
+	// The default cookie is ignored.
+	r := httptest.NewRequest(http.MethodGet, "/api/documents", nil)
+	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+	if _, err := source(context.Background(), r); !errors.Is(err, proxy.ErrUnauthenticated) {
+		t.Errorf("default cookie: error = %v, want proxy.ErrUnauthenticated", err)
+	}
+
+	// The configured cookie works.
+	r = httptest.NewRequest(http.MethodGet, "/api/documents", nil)
+	r.AddCookie(&http.Cookie{Name: "my_sid", Value: f.session.ID})
+	if _, err := source(context.Background(), r); err != nil {
+		t.Errorf("configured cookie: error = %v, want nil", err)
+	}
+}

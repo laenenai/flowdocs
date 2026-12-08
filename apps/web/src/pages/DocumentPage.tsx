@@ -21,6 +21,7 @@ import {
   setApiAccessToken,
   updateDocumentMarkdown,
   uploadDocumentAsset,
+  type AuthMode,
   type DocumentSummary,
   type FlowdocProfile,
 } from '../api';
@@ -76,6 +77,13 @@ const collabUrl = import.meta.env.VITE_COLLAB_URL?.trim() || DEFAULT_COLLAB_URL;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 /**
+ * The sandbox mints one-hour dev tokens. Refresh well before expiry so a
+ * healthy session never reaches the auth-failure path; the editor also
+ * recovers on demand if the server restarts and invalidates the keypair.
+ */
+const DEV_TOKEN_REFRESH_MS = 30 * 60 * 1000;
+
+/**
  * Demo people directory. A real host resolves this from its own user service;
  * FlowDoc only ever receives the opaque id and the label shown in the chip.
  */
@@ -126,6 +134,7 @@ const STATUS_LABEL: Record<EditorStatus, string> = {
   connecting: 'Connecting',
   connected: 'Connected',
   disconnected: 'Disconnected',
+  unauthorized: 'Authentication failed',
 };
 
 function markdownFilename(title: string): string {
@@ -159,11 +168,53 @@ export function DocumentPage() {
   const { user, setName } = useLocalUser();
 
   const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [authMode, setAuthMode] = useState<AuthMode | null>(null);
   const userNameRef = useRef(user.name);
 
   useEffect(() => {
     userNameRef.current = user.name;
   }, [user.name]);
+
+  /**
+   * Re-mints the sandbox token. Passed to the editor so a rejected token
+   * (for example after a dev-server restart changes the signing keypair) is
+   * refreshed and re-authenticated in place instead of stranding the room.
+   */
+  const refreshAccessToken = useCallback(async (): Promise<
+    string | undefined
+  > => {
+    if (authMode !== 'dev' || id === undefined) {
+      return undefined;
+    }
+    const {token} = await createDevToken(id, 'owner', userNameRef.current);
+    setAccessToken(token);
+    setApiAccessToken(token);
+    return token;
+  }, [authMode, id]);
+
+  useEffect(() => {
+    if (authMode !== 'dev' || id === undefined || accessToken === null) {
+      return;
+    }
+    const refresh = () => {
+      void refreshAccessToken().catch((error: unknown) => {
+        setEditorError(
+          `Could not refresh the access token. ${getErrorMessage(error)}`,
+        );
+      });
+    };
+    const timer = window.setInterval(refresh, DEV_TOKEN_REFRESH_MS);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refresh();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [accessToken, authMode, id, refreshAccessToken]);
 
   const authHeaders = useMemo(
     () =>
@@ -361,6 +412,7 @@ export function DocumentPage() {
     setEditorError(null);
     setSideBySide(false);
     setAccessToken(null);
+    setAuthMode(null);
     setApiAccessToken(null);
     // Any open FlowDoc panel belongs to the previous document.
     setFlowdocPanelOpen(false);
@@ -395,6 +447,7 @@ export function DocumentPage() {
           return;
         }
 
+        setAuthMode(config.mode);
         setAccessToken(token);
         setApiAccessToken(token);
 
@@ -1006,6 +1059,7 @@ export function DocumentPage() {
                   documentId={doc.id}
                   collabUrl={collabUrl}
                   accessToken={accessToken ?? undefined}
+                  refreshAccessToken={refreshAccessToken}
                   assets={assets}
                   anchors={anchors}
                   blocks={blockPolicies}
@@ -1029,6 +1083,7 @@ export function DocumentPage() {
                   documentId={doc.id}
                   collabUrl={collabUrl}
                   accessToken={accessToken ?? undefined}
+                  refreshAccessToken={refreshAccessToken}
                   assets={assets}
                   anchors={anchors}
                   blocks={blockPolicies}
