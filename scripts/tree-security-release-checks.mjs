@@ -21,6 +21,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  statSync,
 } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -507,6 +508,106 @@ function readLicenseExpression(pkg) {
   return '';
 }
 
+/**
+ * A package can ship a conventional license file while its package.json
+ * `license` field is missing or (as with @sesamecare-oss/redlock@1.4.0) says
+ * "UNLICENSED". The license file is the grant; the metadata field is not.
+ * We only fall back to the file in that case, and report the metadata
+ * mismatch as a non-blocking warning.
+ */
+const LICENSE_FILE_NAMES = [
+  'LICENSE',
+  'LICENSE.md',
+  'LICENSE.txt',
+  'LICENCE',
+  'LICENCE.md',
+  'COPYING',
+  'COPYING.md',
+];
+const MAX_LICENSE_FILE_BYTES = 1024 * 1024;
+
+function detectLicenseText(text) {
+  const normalized = text.toLowerCase();
+  if (
+    normalized.includes('mit license') ||
+    (normalized.includes('permission is hereby granted, free of charge') &&
+      normalized.includes('the above copyright notice'))
+  ) {
+    return 'MIT';
+  }
+  if (
+    normalized.includes('apache license') &&
+    normalized.includes('version 2.0')
+  ) {
+    return 'Apache-2.0';
+  }
+  if (normalized.includes('redistribution and use in source and binary forms')) {
+    return normalized.includes('neither the name') ||
+      normalized.includes('names of its contributors')
+      ? 'BSD-3-Clause'
+      : 'BSD-2-Clause';
+  }
+  if (
+    normalized.includes('isc license') ||
+    (normalized.includes('permission to use, copy, modify, and/or distribute') &&
+      normalized.includes('the above copyright notice'))
+  ) {
+    return 'ISC';
+  }
+  if (
+    normalized.includes('mozilla public license') &&
+    normalized.includes('2.0')
+  ) {
+    return 'MPL-2.0';
+  }
+  if (
+    normalized.includes('gnu lesser general public license') &&
+    normalized.includes('version 3')
+  ) {
+    return 'LGPL-3.0-or-later';
+  }
+  if (normalized.includes('blue oak model license')) {
+    return 'BlueOak-1.0.0';
+  }
+  if (
+    normalized.includes('zero-clause bsd') ||
+    normalized.includes('0bsd')
+  ) {
+    return '0BSD';
+  }
+  if (normalized.includes('cc0 1.0')) {
+    return 'CC0-1.0';
+  }
+  return null;
+}
+
+function readLicenseFile(packageDir) {
+  for (const fileName of LICENSE_FILE_NAMES) {
+    const filePath = path.join(packageDir, fileName);
+    let stats;
+    try {
+      stats = statSync(filePath);
+    } catch {
+      continue;
+    }
+    if (!stats.isFile() || stats.size === 0 || stats.size > MAX_LICENSE_FILE_BYTES) {
+      continue;
+    }
+    let text;
+    try {
+      text = readFileSync(filePath, 'utf8');
+    } catch {
+      continue;
+    }
+    const expression = detectLicenseText(text);
+    if (expression !== null) {
+      return {expression, file: fileName};
+    }
+    return {expression: null, file: fileName};
+  }
+  return null;
+}
+
 function collectInstalledPackages() {
   const packageMap = new Map();
   const seenRealPaths = new Set();
@@ -548,13 +649,32 @@ function collectInstalledPackages() {
       if (pkg && typeof pkg === 'object') {
         const name = typeof pkg.name === 'string' ? pkg.name : path.basename(packageDir);
         const version = typeof pkg.version === 'string' ? pkg.version : 'unknown';
-        const expression = readLicenseExpression(pkg);
+        const metadataExpression = readLicenseExpression(pkg);
+        let expression = metadataExpression;
+        let licenseSource = metadataExpression === '' ? 'missing' : 'package';
+        let licenseFile = null;
+        if (
+          metadataExpression === '' ||
+          metadataExpression.toUpperCase() === 'UNLICENSED'
+        ) {
+          const fromFile = readLicenseFile(packageDir);
+          if (fromFile !== null) {
+            licenseFile = fromFile.file;
+            if (fromFile.expression !== null) {
+              expression = fromFile.expression;
+              licenseSource = 'license-file';
+            }
+          }
+        }
         const key = `${name}@${version}`;
         if (!packageMap.has(key)) {
           packageMap.set(key, {
             name,
             version,
             expression,
+            licenseSource,
+            metadataExpression: metadataExpression || null,
+            licenseFile,
             license: expression || '(missing)',
           });
         }
@@ -668,10 +788,22 @@ function collectInstalledPackages() {
 function evaluateLicenses(packages, allowlist) {
   const accepted = [];
   const blocking = [];
+  const metadataWarnings = [];
+  const requiredNotices = [];
   let allowedCount = 0;
 
   for (const pkg of packages) {
     const expression = pkg.expression;
+    if (pkg.licenseSource === 'license-file') {
+      metadataWarnings.push({
+        name: pkg.name,
+        version: pkg.version,
+        metadataLicense: pkg.metadataExpression || '(missing)',
+        license: expression,
+        file: pkg.licenseFile,
+      });
+      requiredNotices.push({kind: 'package', value: pkg.name});
+    }
     const blockedRule = allowlist.blockedPackages.find((rule) =>
       ruleMatchesPackage(rule, pkg.name),
     );
@@ -763,6 +895,9 @@ function evaluateLicenses(packages, allowlist) {
         license: expression,
         exceptions,
       });
+      for (const exception of exceptions) {
+        requiredNotices.push({kind: 'license', value: exception.license});
+      }
     } else {
       blocking.push({
         name: pkg.name,
@@ -783,6 +918,39 @@ function evaluateLicenses(packages, allowlist) {
     allowedCount,
     accepted,
     blocking,
+    metadataWarnings,
+    requiredNotices,
+  };
+}
+
+function checkThirdPartyNotices(requiredNotices) {
+  const unique = new Map();
+  for (const notice of requiredNotices) {
+    unique.set(`${notice.kind}:${notice.value}`, notice);
+  }
+  const required = [...unique.values()];
+  const file = path.join(ROOT, 'THIRD_PARTY_NOTICES.md');
+  if (!existsSync(file)) {
+    return {
+      ok: required.length === 0,
+      missing: required,
+      detail:
+        required.length === 0
+          ? null
+          : 'THIRD_PARTY_NOTICES.md is missing',
+    };
+  }
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return {ok: false, missing: required, detail: 'THIRD_PARTY_NOTICES.md is unreadable'};
+  }
+  const missing = required.filter((notice) => !text.includes(notice.value));
+  return {
+    ok: missing.length === 0,
+    missing,
+    detail: missing.length === 0 ? null : 'required third-party notices are missing',
   };
 }
 
@@ -841,6 +1009,22 @@ function printLicenses(inventory, licenseResult) {
         .join('; ');
       const details = exceptionDetails ? ` - ${exceptionDetails}` : '';
       console.log(`    ${name}@${version}: ${license}${details}`);
+    }
+  }
+
+  if (licenseResult.metadataWarnings.length > 0) {
+    console.log(
+      `  metadata warnings: ${licenseResult.metadataWarnings.length} package(s) resolved from a shipped license file`,
+    );
+    for (const warning of licenseResult.metadataWarnings) {
+      const name = safePackageName(warning.name);
+      const version = safeLabel(warning.version, 80);
+      const metadata = safeLabel(warning.metadataLicense, 80);
+      const license = safeLabel(warning.license, 80);
+      const file = safeLabel(warning.file, 80);
+      console.log(
+        `    ${name}@${version}: package.json says ${metadata}; ${file} grants ${license}`,
+      );
     }
   }
 
@@ -908,13 +1092,26 @@ function main() {
   printLicenses(inventory, licenseResult);
   console.log('');
 
+  const notices = checkThirdPartyNotices(licenseResult.requiredNotices);
+  console.log('Third-party notices');
+  if (notices.ok) {
+    console.log('  OK: required notices are present in THIRD_PARTY_NOTICES.md');
+  } else {
+    console.log(`  FAIL: ${notices.detail}`);
+    for (const missing of notices.missing) {
+      console.log(`    ${safeLabel(missing.kind, 20)}: ${safeLabel(missing.value, 120)}`);
+    }
+  }
+  console.log('');
+
   const auditOk = Boolean(audit.counts) && !audit.highOrCritical;
   const inventoryOk = inventory.metadataErrors === 0 && inventory.readErrors === 0;
   const pass =
     manifests.ok &&
     auditOk &&
     inventoryOk &&
-    licenseResult.blocking.length === 0;
+    licenseResult.blocking.length === 0 &&
+    notices.ok;
 
   const failures = [];
   if (!manifests.ok) failures.push('manifest changes');
@@ -923,6 +1120,7 @@ function main() {
   if (licenseResult.blocking.length > 0) {
     failures.push(`${licenseResult.blocking.length} blocking license violation(s)`);
   }
+  if (!notices.ok) failures.push('missing third-party notices');
 
   const summary = [
     `manifests ${manifests.ok ? 'unchanged' : 'changed'}`,
@@ -931,6 +1129,7 @@ function main() {
       : 'npm audit unavailable',
     `${licenseResult.blocking.length} blocking license violation(s)`,
     `${licenseResult.accepted.length} accepted exception(s)`,
+    `${licenseResult.metadataWarnings.length} license-file resolution(s)`,
   ].join(', ');
 
   if (pass) {

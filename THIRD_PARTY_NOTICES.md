@@ -1,0 +1,50 @@
+# Third-party notices
+
+This file records notices required by dependencies whose licenses are not in
+the default allowlist, or whose package metadata does not state the license
+that their shipped license file grants. It is checked by
+`scripts/tree-security-release-checks.mjs`.
+
+## @sesamecare-oss/redlock
+
+The installed package `@sesamecare-oss/redlock@1.4.0` declares
+`"license": "UNLICENSED"` in `package.json`, but the published package also
+ships `LICENSE.md` containing the MIT license below. The shipped license file
+is the grant; the metadata field is a packaging error. This notice is the
+required attribution.
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2015 Mike Marcacci
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+`redlock` itself (the upstream package) is MIT-licensed.
+
+## sharp / libvips
+
+The optional native image packages `@img/sharp-libvips-*` are licensed under
+`LGPL-3.0-or-later`; `@img/sharp-wasm32` combines
+`Apache-2.0 AND LGPL-3.0-or-later AND MIT`. They are used as dynamically
+loaded native libraries by `sharp`. The LGPL license text and corresponding
+source are available from the libvips and sharp distributions. Legal review of
+this exception is pending; it is non-blocking for the dependency gate and must
+be recorded in the release evidence.

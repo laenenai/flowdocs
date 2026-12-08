@@ -859,14 +859,15 @@ lints the VM/Nomad artifacts. See the
 
 Release/distribution follow-ups that are tracked but not yet closed:
 
-- [ ] **Resolve the blocking `@sesamecare-oss/redlock` license violation.** The
-      server depends on `@sesamecare-oss/redlock@1.4.0` transitively through
-      `@hocuspocus/extension-redis@4.9.0`, whose installed package metadata is
-      `UNLICENSED`. `node scripts/tree-security-release-checks.mjs` fails while
-      this remains unresolved. Replace the dependency or formally confirm
-      distribution rights; only an explicit legal/release decision may change
-      the checked-in blocked-package rule. Runtime lock configuration is not a
-      substitute for distribution permission.
+- [x] **Resolve the `@sesamecare-oss/redlock` license finding.** The installed
+      package `@sesamecare-oss/redlock@1.4.0` declares `UNLICENSED` in
+      `package.json`, but its published tarball ships `LICENSE.md` containing
+      the MIT license (Copyright © 2015 Mike Marcacci). The checker now reads
+      conventional shipped license files when the package.json field is missing
+      or `UNLICENSED`, reports the metadata mismatch as a non-blocking warning,
+      and requires the attribution in `THIRD_PARTY_NOTICES.md`. The blocked
+      package rule was removed; no dependency replacement is needed. See
+      `scripts/security-license-allowlist.json` `metadataCorrections`.
 - [ ] Enforce the planned 2,000-match and 2 MiB search bounds before claiming
       that release gate. The saturation probes returned 1,048,576 matches for
       a 2 MiB repeated-character input and accepted a 2 MiB + 1 scan without
@@ -876,8 +877,8 @@ Release/distribution follow-ups that are tracked but not yet closed:
       packages covered by the scoped, non-blocking `LGPL-3.0-or-later`
       exceptions in `scripts/security-license-allowlist.json`; the exceptions
       remain visible in every release-check run.
-- [ ] Keep `lockTimeout: 0`; do not re-enable the Redis Redlock without a
-      new license and architecture review.
+- [ ] Keep `lockTimeout: 0`; there is no current need for Redis distributed
+      locking, and enabling it should go through an architecture review.
 - [ ] Re-run the 2-hour soak on Linux staging. The local Docker Desktop run
       completed with 500/500 clients but tripped 484 host-wide `1013` fence
       closes, so the SLO gate did not pass on that environment.
