@@ -2742,7 +2742,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
         `INSERT INTO templates
            (template_id, version, scope, bucket, status, label, manifest,
             manifest_hash, schema_version, created_by, published_at)
-         VALUES ($1, $2, 'bucket', $3, 'published', $4, $5, 'bad', 3,
+         VALUES ($1, $2, 'bucket', $3, 'published', $4, $5, 'bad', 4,
                  'task12-ops', now())`,
         [
           SCHEMA3_TEMPLATE_ID,
@@ -2751,7 +2751,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
           JSON.stringify({en: 'Future schema template'}),
           JSON.stringify({
             id: SCHEMA3_TEMPLATE_ID,
-            schema: 3,
+            schema: 4,
             version: TEMPLATE_VERSION,
           }),
         ],
