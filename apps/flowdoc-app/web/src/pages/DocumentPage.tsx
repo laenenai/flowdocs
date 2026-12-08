@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CollaborativeEditor, type EditorStatus } from 'flowdoc';
+import { CollaborativeEditor, type AssetsConfig, type EditorStatus } from 'flowdoc';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import {
   ApiError,
+  fetchDocumentAsset,
   getAppConfig,
   getDocument,
   getDocumentAccess,
+  uploadDocumentAsset,
   type AppConfig,
   type DocumentRole,
   type DocumentSummary,
@@ -15,6 +17,9 @@ import { RequirementsPanel } from '../components/RequirementsPanel';
 import { useCollabToken } from '../hooks/useCollabToken';
 import { useRequirements } from '../hooks/useRequirements';
 import { blockPolicies, sectionPolicies } from '../requirements/policies';
+
+/** Client-side image cap; the server enforces the authoritative limit. */
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 const STATUS_LABEL: Record<EditorStatus, string> = {
   connecting: 'Connecting',
@@ -119,6 +124,16 @@ function DocumentWorkspace({ id, user }: { id: string; user: SessionUser }) {
   );
   const readOnly =
     loaded?.role === 'viewer' || loaded?.role === 'commenter';
+
+  const assets = useMemo<AssetsConfig>(
+    () => ({
+      maxBytes: MAX_IMAGE_BYTES,
+      upload: (file) => uploadDocumentAsset(id, file),
+      fetch: (assetId, variant, signal) =>
+        fetchDocumentAsset(id, assetId, variant, signal),
+    }),
+    [id],
+  );
 
   const currentPath = location.pathname + location.search + location.hash;
   const unauthorized =
@@ -230,6 +245,7 @@ function DocumentWorkspace({ id, user }: { id: string; user: SessionUser }) {
               placeholder="Start writing…"
               className="app-collaborative-editor"
               readOnly={readOnly}
+              assets={assets}
               sections={sectionPolicyMap}
               blocks={blockPolicyMap}
             />
