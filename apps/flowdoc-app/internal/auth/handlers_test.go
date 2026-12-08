@@ -495,6 +495,39 @@ func TestCallbackReportsProviderFailures(t *testing.T) {
 	}
 }
 
+func TestCallbackRejectsSubjectlessIdentity(t *testing.T) {
+	// The provider contract requires a verified identity with a subject,
+	// but the handler still refuses to mint a session without one: the
+	// subject becomes the session's token.Identity.ID, and no downstream
+	// FlowDoc token can be signed for an empty ID, so such a session
+	// would be authenticated yet unusable.
+	for name, identity := range map[string]*Identity{
+		"empty subject":   {Subject: ""},
+		"blank subject":   {Subject: "   "},
+		"absent identity": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			provider := &fakeProvider{
+				tokens:   &TokenSet{IDToken: "id-token"},
+				identity: identity,
+			}
+			f := newHandlerFixture(provider, true)
+			tx := newLoginTransaction(t, "/")
+			if err := f.logins.Create(tx); err != nil {
+				t.Fatalf("Create error = %v, want nil", err)
+			}
+
+			w := doCallback(f.h, tx, "code-1")
+			if w.Code != http.StatusUnauthorized {
+				t.Errorf("status = %d, want %d like any other verification failure", w.Code, http.StatusUnauthorized)
+			}
+			if responseCookie(t, w, "flowdoc_sid") != nil {
+				t.Error("Callback set a session cookie for a subjectless identity")
+			}
+		})
+	}
+}
+
 func TestSessionReturnsUser(t *testing.T) {
 	f := newHandlerFixture(&fakeProvider{}, true)
 

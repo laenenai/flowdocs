@@ -86,6 +86,65 @@ func TestWaitForProviderStopsOnContextCancel(t *testing.T) {
 	}
 }
 
+func TestWaitForProviderReturnsParentCancellationEvenOnSuccess(t *testing.T) {
+	// A caller that already walked away must get its cancellation back,
+	// even though the constructor would have succeeded: nothing is built
+	// for a caller that is gone.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	attempts := 0
+	got, err := WaitForProvider(ctx, time.Minute, time.Millisecond, func(context.Context) (Provider, error) {
+		attempts++
+		return &fakeProvider{}, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled from the parent", err)
+	}
+	if got != nil {
+		t.Error("WaitForProvider returned a provider although the parent was cancelled")
+	}
+	if attempts != 0 {
+		t.Errorf("constructor called %d times, want 0: the parent was already cancelled", attempts)
+	}
+}
+
+func TestWaitForProviderReportsParentDeadlineAsItsOwn(t *testing.T) {
+	// A parent deadline must surface as the parent's error, not be
+	// mistaken for this function's own timeout (which would answer with
+	// the last constructor error and hide who gave up).
+	sentinel := errors.New("dex is unreachable")
+	parent, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+
+	_, err := WaitForProvider(parent, time.Minute, time.Millisecond, func(context.Context) (Provider, error) {
+		return nil, sentinel
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error = %v, want context.DeadlineExceeded from the parent", err)
+	}
+	if errors.Is(err, sentinel) {
+		t.Error("the constructor error masked the parent's deadline")
+	}
+}
+
+func TestWaitForProviderNonPositiveTimeoutAttemptsOnce(t *testing.T) {
+	// A non-positive timeout still performs exactly one attempt: the
+	// answer is that attempt's error, never a retry and never a bare
+	// deadline without an attempt.
+	attempts := 0
+	_, err := WaitForProvider(context.Background(), 0, time.Millisecond, func(context.Context) (Provider, error) {
+		attempts++
+		return nil, errors.New("dex is still booting")
+	})
+	if attempts != 1 {
+		t.Errorf("constructor called %d times, want exactly one attempt", attempts)
+	}
+	if err == nil {
+		t.Error("WaitForProvider error = nil, want the single attempt's error")
+	}
+}
+
 // serveJSON writes a JSON response for the fake issuer.
 func serveJSON(w http.ResponseWriter, payload any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -292,6 +351,33 @@ func TestOIDCProviderDiscoversAndVerifiesIDTokens(t *testing.T) {
 	}
 	if _, err := provider.VerifyIDToken(ctx, otherAudience, nonce); err == nil {
 		t.Error("VerifyIDToken accepted a token for another audience")
+	}
+	// A token without a usable subject names nobody: OIDC requires sub,
+	// and a session minted from an empty one could never be signed for
+	// downstream. The claim omitted entirely...
+	omittedSub := idTokenClaims(server.URL)
+	delete(omittedSub, "sub")
+	subless, err := signIDToken(private, kid, omittedSub)
+	if err != nil {
+		t.Fatalf("sign id token error = %v, want nil", err)
+	}
+	if _, err := provider.VerifyIDToken(ctx, subless, nonce); err == nil {
+		t.Error("VerifyIDToken accepted a token whose sub claim is omitted")
+	}
+	// ...and the claim present but empty or whitespace.
+	for name, sub := range map[string]string{
+		"empty subject":      "",
+		"whitespace subject": "   ",
+	} {
+		t.Run(name, func(t *testing.T) {
+			signed, err := signIDToken(private, kid, withClaim(idTokenClaims(server.URL), "sub", sub))
+			if err != nil {
+				t.Fatalf("sign id token error = %v, want nil", err)
+			}
+			if _, err := provider.VerifyIDToken(ctx, signed, nonce); err == nil {
+				t.Errorf("VerifyIDToken accepted a token with %s", name)
+			}
+		})
 	}
 	// An expired token is refused, signature or not.
 	expired, err := signIDToken(private, kid, withClaim(idTokenClaims(server.URL), "exp", time.Now().Add(-2*time.Hour).Unix()))

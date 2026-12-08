@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -24,8 +25,9 @@ type Provider interface {
 	// verifier, for the token set.
 	Exchange(ctx context.Context, code, codeVerifier string) (*TokenSet, error)
 	// VerifyIDToken checks the raw ID token's signature, issuer, and
-	// audience, and that its nonce claim matches expectedNonce, then
-	// returns the identity it vouches for.
+	// audience, that its nonce claim matches expectedNonce, and that it
+	// carries a usable subject, then returns the identity it vouches
+	// for.
 	VerifyIDToken(ctx context.Context, rawIDToken, expectedNonce string) (*Identity, error)
 }
 
@@ -121,7 +123,9 @@ func (p *OIDCProvider) Exchange(ctx context.Context, code, codeVerifier string) 
 // JWKS, then issuer, audience, and expiry — and requires the nonce claim
 // to match the one stored in the login transaction, which is what binds
 // the token to this browser's login and blocks a token minted for another
-// session. On success it returns the identity the token vouches for.
+// session. It also requires a usable subject: OIDC mandates sub, and a
+// token without one names nobody the session could be for. On success it
+// returns the identity the token vouches for.
 func (p *OIDCProvider) VerifyIDToken(ctx context.Context, rawIDToken, expectedNonce string) (*Identity, error) {
 	idToken, err := p.verifier.Verify(ctx, rawIDToken)
 	if err != nil {
@@ -132,6 +136,13 @@ func (p *OIDCProvider) VerifyIDToken(ctx context.Context, rawIDToken, expectedNo
 	// claim means the token was not minted for this login.
 	if idToken.Nonce == "" || idToken.Nonce != expectedNonce {
 		return nil, errors.New("oidc: id token nonce does not match the login transaction")
+	}
+	// An empty or whitespace-only subject cannot become the session's
+	// identity ID: the session would be authenticated yet unusable,
+	// because no downstream FlowDoc token can be signed for an empty ID.
+	// Rejecting it here keeps the breakage at the login that caused it.
+	if strings.TrimSpace(idToken.Subject) == "" {
+		return nil, errors.New("oidc: id token carries no usable subject")
 	}
 	var claims struct {
 		Name  string `json:"name"`
@@ -148,40 +159,86 @@ func (p *OIDCProvider) VerifyIDToken(ctx context.Context, rawIDToken, expectedNo
 }
 
 // WaitForProvider retries provider construction until it succeeds, the
-// timeout passes, or ctx is cancelled. Dex and the BFF start together in
-// the dev stack, and discovery can reach the issuer a moment before it
-// listens, so the BFF retries instead of refusing to boot. The first
-// attempt happens immediately; interval spaces out the rest. When the
-// wait times out, the last constructor error is returned — "context
-// deadline exceeded" would hide why discovery kept failing — while a
-// caller that cancelled the wait gets its cancellation back. A
-// non-positive timeout still allows exactly one attempt.
+// timeout passes, or the caller's context ends. Dex and the BFF start
+// together in the dev stack, and discovery can reach the issuer a moment
+// before it listens, so the BFF retries instead of refusing to boot.
+//
+// The caller's context is kept apart from this function's own timeout:
+// the constructor gets a context bounded by both, but a caller that
+// cancelled — or whose deadline arrived — gets its own error back, even
+// when the constructor had just succeeded, because nothing should be
+// built for a caller that is gone. When this function's own timeout
+// fires with the caller still waiting, the last constructor error is
+// returned — "context deadline exceeded" would hide why discovery kept
+// failing — and context.DeadlineExceeded only when no attempt produced
+// an error. The first attempt happens immediately, even for a
+// non-positive timeout; interval spaces out the rest, and once the
+// deadline has fired no further attempt is made.
 func WaitForProvider(ctx context.Context, timeout, interval time.Duration, newProvider func(context.Context) (Provider, error)) (Provider, error) {
 	if interval <= 0 {
 		interval = time.Second
 	}
-	// The deadline bounds the whole wait, constructor calls included, so
-	// a hanging discovery cannot stretch the startup window.
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	// parent is the caller's context, watched separately so its
+	// cancellation or deadline can never be answered as if it were this
+	// function's own timeout; attemptCtx is what the constructor gets,
+	// bounded by both.
+	parent := ctx
+	attemptCtx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	var lastErr error
+	// endWait answers what to return when the wait must end without a
+	// provider: the caller's error if its context ended, otherwise the
+	// last constructor error — or the bare deadline when nothing failed.
+	endWait := func() (Provider, error) {
+		if err := parent.Err(); err != nil {
+			return nil, err
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, context.DeadlineExceeded
+	}
+
+	// The first attempt is unconditional; attempted marks every later
+	// iteration, which must not start once the deadline has fired.
+	attempted := false
 	for {
-		provider, err := newProvider(ctx)
+		// The caller's context is checked before every attempt: no work
+		// is started for a caller that is already gone.
+		if err := parent.Err(); err != nil {
+			return nil, err
+		}
+		if attempted && attemptCtx.Err() != nil {
+			return endWait()
+		}
+		provider, err := newProvider(attemptCtx)
+		attempted = true
+		// ...and after every attempt, so a success that raced with the
+		// caller walking away is still discarded.
+		if err := parent.Err(); err != nil {
+			return nil, err
+		}
 		if err == nil {
-			return provider, nil
+			if provider != nil {
+				return provider, nil
+			}
+			// A constructor that "succeeds" without a provider is a bug
+			// in the constructor; treat it as a failed attempt rather
+			// than answering the caller with (nil, nil).
+			err = errors.New("oidc: provider constructor returned no provider")
 		}
 		lastErr = err
 
 		select {
-		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.Canceled) {
-				return nil, ctx.Err()
-			}
-			return nil, lastErr
+		case <-attemptCtx.Done():
+			// attemptCtx also ends with the parent, so let endWait tell
+			// the two apart: the caller's error wins; only a live caller
+			// means the wait's own timeout fired.
+			return endWait()
 		case <-ticker.C:
 		}
 	}

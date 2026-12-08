@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/session"
@@ -106,6 +107,15 @@ func (h Handlers) Callback(w http.ResponseWriter, r *http.Request) {
 	identity, err := h.Provider.VerifyIDToken(r.Context(), tokens.IDToken, tx.Nonce)
 	if err != nil {
 		// The ID token does not check out, so nothing in it is trusted.
+		http.Error(w, "the login could not be verified", http.StatusUnauthorized)
+		return
+	}
+	// The provider contract promises a verified identity with a subject;
+	// the handler enforces it anyway, so a different Provider
+	// implementation cannot mint a session no downstream FlowDoc token
+	// could ever be signed for. The same 401 answers it: which check
+	// failed is not the browser's business.
+	if identity == nil || strings.TrimSpace(identity.Subject) == "" {
 		http.Error(w, "the login could not be verified", http.StatusUnauthorized)
 		return
 	}
