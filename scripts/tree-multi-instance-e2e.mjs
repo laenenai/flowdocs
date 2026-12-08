@@ -17,7 +17,10 @@
  *   5. stopping the stream's host instance and reconnecting to another one
  *      replays a move committed while it was down (catch-up works);
  *   6. the filtered snapshot on the second instance has contiguous positions
- *      and no hidden fields.
+ *      and no hidden fields;
+ *   7. owner history returns the seeded baseline and subsequent moves; and
+ *   8. restoring the baseline propagates the old structure to all instances,
+ *      with owner-only restore details on SSE.
  *
  * Dev tokens are signed per instance, so a token is always requested from the
  * instance that will verify it. The SSE reader is a small fetch/SSE parser:
@@ -521,6 +524,27 @@ async function moveNode(instance, input) {
   return response.body;
 }
 
+async function restoreTree(instance, input, token) {
+  const response = await fetchJson(
+    `${instance.api}/api/documents/${input.documentId}/tree/restore`,
+    {
+      method: 'POST',
+      headers: {
+        ...auth(token),
+        'content-type': 'application/json',
+        'if-match': `"tree-${input.baseVersion}"`,
+      },
+      body: JSON.stringify({version: input.version}),
+    },
+  );
+  if (response.status !== 200) {
+    throw new Error(
+      `RESTORE ${instance.name} ${input.documentId} -> ${response.status} ${JSON.stringify(response.body)}`,
+    );
+  }
+  return response.body;
+}
+
 function assertVisibleSnapshot(snapshot, tree, label) {
   const ids = snapshot.nodes.map((node) => node.id);
   if (
@@ -625,6 +649,35 @@ function assertVisibleMove(message, tree, expectedPosition) {
   }
   if (!Number.isInteger(message.id) || message.id <= 0) {
     throw new Error(`SSE id is not an event_seq: ${JSON.stringify(message.id)}`);
+  }
+}
+
+function assertSeededSnapshot(snapshot, seeded, label) {
+  if (snapshot.schema !== undefined && snapshot.schema !== 1) {
+    throw new Error(`${label}: unexpected schema ${snapshot.schema}`);
+  }
+  // The owner tree route omits ACLs while version detail includes them, and
+  // SQL row order differs from the route's pre-order. Compare by stable id;
+  // parent links and positions still prove the exact seeded structure.
+  const structure = (value) => ({
+    rootId: value.rootId,
+    nodes: value.nodes
+      .map((node) => ({
+        id: node.id,
+        parentId: node.parentId,
+        position: node.position,
+        kind: node.kind,
+        label: node.label,
+        contentDocumentId: node.contentDocumentId,
+      }))
+      .sort((left, right) => left.id.localeCompare(right.id)),
+  });
+  const actual = structure(snapshot);
+  const expected = structure(seeded);
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error(
+      `${label}: restored snapshot differs from the seed: ${JSON.stringify({expected, actual})}`,
+    );
   }
 }
 
@@ -894,6 +947,173 @@ async function main() {
       log(
         'missed publish: ok (periodic catch-up delivered a change committed without a bus wake-up)',
       );
+
+      // 7. Read the baseline created by tree A's first move on another
+      // instance. Later move/rename rows make this more than a no-op diff.
+      await compose([
+        'up',
+        '-d',
+        '--wait',
+        '--wait-timeout',
+        '300',
+        'server-2',
+      ]);
+      await waitFor(
+        'server-2 readiness after failover',
+        () => fetchJson(`${SERVER_2.api}/api/ready`),
+        ({ok, body}) => ok && body?.ready === true,
+        READY_TIMEOUT_MS,
+      );
+
+      const historyToken = await devToken(
+        SERVER_3,
+        bucket,
+        'owner',
+        'Tree history owner',
+      );
+      const history = await api(
+        SERVER_3,
+        `/api/documents/${treeA.documentId}/tree/history`,
+        {headers: auth(historyToken)},
+      );
+      if (!Array.isArray(history.versions)) {
+        throw new Error(`history returned no versions: ${JSON.stringify(history)}`);
+      }
+      const versions = history.versions.map((version) => version.treeVersion);
+      for (let index = 1; index < versions.length; index += 1) {
+        if (versions[index - 1] <= versions[index]) {
+          throw new Error(`history is not newest first: ${JSON.stringify(versions)}`);
+        }
+      }
+      const baselineVersion = 1;
+      const moveVersion = 2;
+      const baseline = history.versions.find(
+        (version) => version.treeVersion === baselineVersion,
+      );
+      const move = history.versions.find(
+        (version) => version.treeVersion === moveVersion,
+      );
+      if (
+        baseline?.source !== 'backfill' ||
+        move?.eventType !== 'tree.node.moved' ||
+        versions.indexOf(moveVersion) >= versions.indexOf(baselineVersion)
+      ) {
+        throw new Error(
+          `history is missing the baseline or first move: ${JSON.stringify(history)}`,
+        );
+      }
+
+      const detail = await api(
+        SERVER_3,
+        `/api/documents/${treeA.documentId}/tree/versions/${baselineVersion}`,
+        {headers: auth(historyToken)},
+      );
+      assertSeededSnapshot(detail.snapshot, ownerA, 'baseline version detail');
+      const expectedDiff = {
+        added: [],
+        removed: [],
+        moved: [treeA.visibleId, treeA.hiddenId].sort(),
+        renamed: [treeA.visibleId],
+      };
+      if (JSON.stringify(detail.diff) !== JSON.stringify(expectedDiff)) {
+        throw new Error(
+          `baseline diff is not current -> target: ${JSON.stringify({expected: expectedDiff, actual: detail.diff})}`,
+        );
+      }
+      log(
+        `owner history: ok (server-3 returned baseline ${baselineVersion} and move ${moveVersion}, newest first)`,
+      );
+
+      // 8. Restore on server-1, read on server-2, and keep both roles' open
+      // streams on different instances to prove the projection and delivery.
+      const restoreToken = await devToken(
+        SERVER_1,
+        bucket,
+        'owner',
+        'Tree restore owner',
+      );
+      const ownerToken = await devToken(
+        SERVER_2,
+        bucket,
+        'owner',
+        'Tree restore subscriber',
+      );
+      const current = await loadTree(
+        SERVER_3,
+        treeA.documentId,
+        historyToken,
+      );
+      const ownerStream = await openStream(SERVER_2, ownerToken, [
+        treeA.documentId,
+      ]);
+      try {
+        const restored = await restoreTree(
+          SERVER_1,
+          {
+            documentId: treeA.documentId,
+            version: baselineVersion,
+            baseVersion: current.treeVersion,
+          },
+          restoreToken,
+        );
+        if (
+          restored.treeVersion !== current.treeVersion + 1 ||
+          restored.restoredFrom !== baselineVersion ||
+          restored.noop !== false
+        ) {
+          throw new Error(`unexpected restore result: ${JSON.stringify(restored)}`);
+        }
+
+        const restoredTree = await loadTree(
+          SERVER_2,
+          treeA.documentId,
+          ownerToken,
+        );
+        if (restoredTree.treeVersion !== restored.treeVersion) {
+          throw new Error(
+            `server-2 restored version ${restoredTree.treeVersion}, expected ${restored.treeVersion}`,
+          );
+        }
+        assertSeededSnapshot(restoredTree, ownerA, 'server-2 restored tree');
+
+        const [ownerMessage, viewerMessage] = await Promise.all([
+          waitForDocument(
+            ownerStream,
+            treeA.documentId,
+            'owner restore event',
+            SSE_TIMEOUT_MS,
+          ),
+          waitForDocument(
+            catchUp,
+            treeA.documentId,
+            'viewer restore event',
+            SSE_TIMEOUT_MS,
+          ),
+        ]);
+        const ownerEvent = ownerMessage.data.event;
+        if (
+          ownerEvent.type !== 'tree.restored' ||
+          ownerEvent.restoredFrom !== baselineVersion
+        ) {
+          throw new Error(
+            `owner restore event mismatch: ${JSON.stringify(ownerMessage)}`,
+          );
+        }
+        const viewerWire = JSON.stringify(viewerMessage);
+        if (
+          viewerMessage.data.event.type !== 'tree.changed' ||
+          viewerWire.includes('restoredFrom')
+        ) {
+          throw new Error(
+            `viewer restore event leaked history or had the wrong type: ${viewerWire}`,
+          );
+        }
+        log(
+          'cross-instance restore: ok (server-1 restored, server-2 reads the seed; owner tree.restored, viewer leak-free tree.changed)',
+        );
+      } finally {
+        ownerStream.close();
+      }
     } finally {
       catchUp.close();
     }

@@ -139,6 +139,13 @@ a missing or out-of-scope key.
 | GET | `/api/documents/:id/history?limit=100` | – | `{ versions: HistoryVersionSummary[] }` |
 | GET | `/api/documents/:id/history/:versionId` | – | `{ version: HistoryVersionDetail }` |
 | POST | `/api/documents/:id/history/:versionId/restore` | – | `{ ok: true }` |
+| GET | `/api/documents/:id/access` | – | `{ role: DocumentRole }` |
+| GET | `/api/documents/:id/tree/history?limit=50&beforeVersion=42` | – | `{ versions, nextBeforeVersion }` |
+| GET | `/api/documents/:id/tree/versions/:version` | – | `{ treeVersion, source, actor, createdAt, snapshot, diff }` |
+| POST | `/api/documents/:id/tree/restore` | `{ version: number }` + `If-Match: "tree-N"` | `{ treeVersion, restoredFrom, noop }` |
+
+Tree history and restore are owner-only. Restore is append-only and does not
+restore ACLs. Deleting a tree container returns `409 TreeContainerDeleteNotSupported`.
 
 The flat collection routes are deprecated single-bucket aliases. A scope token
 uses its own bucket and prefix; the service token or dev wildcard uses

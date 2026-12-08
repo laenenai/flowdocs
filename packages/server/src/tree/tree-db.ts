@@ -1,4 +1,4 @@
-import type {Pool} from 'pg';
+import type {Pool, PoolClient} from 'pg';
 
 import {pool} from '../db-pool.js';
 import {
@@ -14,6 +14,9 @@ import {
 import {filterTree} from './visibility.js';
 
 type Db = Pick<Pool, 'query'>;
+
+/** Anything that can run a query: the shared pool or a transaction client. */
+export type Queryable = Pick<PoolClient, 'query'>;
 
 type NodeRow = {
   id: string;
@@ -63,7 +66,7 @@ function toTreeNodeRow(row: NodeRow): TreeNodeRow {
 
 export async function loadTreeRows(
   documentId: string,
-  db: Db = pool,
+  db: Queryable = pool,
 ): Promise<TreeNodeRow[]> {
   const result = await db.query<NodeRow>(
     `SELECT id, document_id, parent_id, position, kind, label,
@@ -78,7 +81,7 @@ export async function loadTreeRows(
 
 export async function loadTreeVersion(
   documentId: string,
-  db: Db = pool,
+  db: Queryable = pool,
 ): Promise<number | null> {
   const result = await db.query<{tree_version: string | number}>(
     `SELECT tree_version
@@ -96,7 +99,7 @@ export async function loadTreeVersion(
 export async function loadFilteredTree(input: {
   documentId: string;
   claims: TreeClaims;
-  db?: Db;
+  db?: Queryable;
 }): Promise<TreeSnapshot | null> {
   const db = input.db ?? pool;
   const treeVersion = await loadTreeVersion(input.documentId, db);
@@ -175,6 +178,21 @@ export async function loadTreeEventFloor(
     [documentIds],
   );
   return Number(result.rows[0]?.floor ?? 0);
+}
+
+/** True when the document is the container of a tree structure. */
+export async function isTreeContainer(
+  documentId: string,
+  db: Queryable = pool,
+): Promise<boolean> {
+  const result = await db.query(
+    `SELECT 1
+       FROM document_trees
+      WHERE document_id = $1
+      LIMIT 1`,
+    [documentId],
+  );
+  return (result.rowCount ?? 0) > 0;
 }
 
 /** True when the document is the content document of a tree section. */

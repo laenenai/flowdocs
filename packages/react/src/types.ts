@@ -3,6 +3,7 @@ import type {AssetsConfig} from './assets/types';
 import type {CommandsConfig} from './commands/types';
 import type {MentionsConfig} from './mentions/types';
 import type {HostAnchorConfig} from './anchors/types';
+import type {CollaborationSocket} from './collaborationSocket';
 import type {
   BlockPolicyMap,
   SectionPolicyMap,
@@ -102,6 +103,13 @@ export type CollaborativeEditorProps = {
    * Omit for flat schema-1 documents, where the base `readOnly` flag applies.
    */
   sections?: SectionPolicyMap;
+  /**
+   * Optional shared websocket from `useCollaborationSocket`. When provided,
+   * this editor's provider attaches to that socket instead of opening its own
+   * connection, letting a page with several editors share one websocket. The
+   * socket must not be destroyed by the editor.
+   */
+  collaborationSocket?: CollaborationSocket;
   /**
    * Live block lock and instruction state from the requirements projection.
    * Only meaningful with `sections`; it lets the editor refuse edits inside a

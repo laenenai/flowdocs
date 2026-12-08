@@ -9,12 +9,19 @@ import {
 } from '../auth.js';
 import {HttpError} from '../types.js';
 import type {TreeEventBus} from './event-bus.js';
+import {listTreeHistory, loadTreeVersionDetail} from './history.js';
 import {moveNode} from './move.js';
+import {restoreTreeVersion} from './restore.js';
 import {loadFilteredTree} from './tree-db.js';
 import type {TreeClaims, TreeSnapshot} from './types.js';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/** History page size when the caller does not ask for one. */
+const DEFAULT_HISTORY_LIMIT = 50;
+/** Upper bound for a requested history page. */
+const MAX_HISTORY_LIMIT = 100;
 
 function asyncRoute(
   handler: (req: Request, res: Response) => Promise<void>,
@@ -75,6 +82,60 @@ function readPosition(value: unknown): number {
     throw new HttpError(
       422,
       'position must be a non-negative integer',
+      'InvalidRequest',
+    );
+  }
+  return value;
+}
+
+/**
+ * Accepts only a decimal integer string: `1.5`, `0x10`, `1e3`, repeated
+ * query parameters (arrays), and empty input are all rejected instead of
+ * relying on `Number`'s coercions.
+ */
+function parsePositiveInteger(raw: unknown, field: string): number {
+  const parsed =
+    typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new HttpError(
+      400,
+      `${field} must be a positive integer`,
+      'InvalidRequest',
+    );
+  }
+  return parsed;
+}
+
+function parseHistoryLimit(raw: unknown): number {
+  if (raw === undefined) {
+    return DEFAULT_HISTORY_LIMIT;
+  }
+  const limit = parsePositiveInteger(raw, 'limit');
+  if (limit > MAX_HISTORY_LIMIT) {
+    throw new HttpError(
+      400,
+      `limit must be an integer between 1 and ${MAX_HISTORY_LIMIT}`,
+      'InvalidRequest',
+    );
+  }
+  return limit;
+}
+
+function parseBeforeVersion(raw: unknown): number | undefined {
+  return raw === undefined
+    ? undefined
+    : parsePositiveInteger(raw, 'beforeVersion');
+}
+
+function readRestoreVersion(value: unknown): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value <= 0
+  ) {
+    throw new HttpError(
+      422,
+      'version must be a positive integer',
       'InvalidRequest',
     );
   }
@@ -150,6 +211,73 @@ export function mountTreeRoutes(
         treeVersion: result.treeVersion,
         node: result.node,
       });
+    }),
+  );
+
+  // Owner-only structure history: the list names every node, including
+  // deleted and hidden ones, so it must never reach a non-owner.
+  app.get(
+    '/api/documents/:id/tree/history',
+    asyncRoute(async (req, res) => {
+      const documentId = requireUuid(pathParam(req, 'id'));
+      await requireDocumentAccess(req, documentId, 'owner');
+      res.json(
+        await listTreeHistory({
+          documentId,
+          limit: parseHistoryLimit(req.query.limit),
+          beforeVersion: parseBeforeVersion(req.query.beforeVersion),
+        }),
+      );
+    }),
+  );
+
+  // Owner-only version detail: the frozen snapshot and its diff also expose
+  // hidden and deleted nodes.
+  app.get(
+    '/api/documents/:id/tree/versions/:version',
+    asyncRoute(async (req, res) => {
+      const documentId = requireUuid(pathParam(req, 'id'));
+      await requireDocumentAccess(req, documentId, 'owner');
+      const version = parsePositiveInteger(pathParam(req, 'version'), 'version');
+      const detail = await loadTreeVersionDetail({documentId, version});
+      if (detail === null) {
+        throw new HttpError(
+          404,
+          `Tree version not found: ${version}`,
+          'TreeVersionNotFound',
+        );
+      }
+      res.json(detail);
+    }),
+  );
+
+  // Owner-only restore: rewrites the live structure from a recorded version
+  // under the same optimistic-concurrency contract as the move route.
+  app.post(
+    '/api/documents/:id/tree/restore',
+    asyncRoute(async (req, res) => {
+      const documentId = requireUuid(pathParam(req, 'id'));
+      const claims = await requireDocumentAccess(req, documentId, 'owner');
+      const baseVersion = parseTreeVersion(req.headers['if-match']);
+      if (baseVersion === null) {
+        throw new HttpError(
+          428,
+          'If-Match: "tree-<version>" is required',
+          'TreeVersionRequired',
+        );
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      res.json(
+        await restoreTreeVersion({
+          documentId,
+          version: readRestoreVersion(body.version),
+          baseVersion,
+          actor: claims.actor,
+          claims: toTreeClaims(claims),
+          bus: deps.bus,
+        }),
+      );
     }),
   );
 }

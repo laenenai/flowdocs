@@ -4344,7 +4344,33 @@ a missing or out-of-scope key.</p>
 <td>–</td>
 <td><code>{ ok: true }</code></td>
 </tr>
+<tr>
+<td>GET</td>
+<td><code>/api/documents/:id/access</code></td>
+<td>–</td>
+<td><code>{ role: DocumentRole }</code></td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/api/documents/:id/tree/history?limit=50&amp;beforeVersion=42</code></td>
+<td>–</td>
+<td><code>{ versions, nextBeforeVersion }</code></td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/api/documents/:id/tree/versions/:version</code></td>
+<td>–</td>
+<td><code>{ treeVersion, source, actor, createdAt, snapshot, diff }</code></td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/api/documents/:id/tree/restore</code></td>
+<td><code>{ version: number }</code> + <code>If-Match: &quot;tree-N&quot;</code></td>
+<td><code>{ treeVersion, restoredFrom, noop }</code></td>
+</tr>
 </tbody></table></div>
+<p>Tree history and restore are owner-only. Restore is append-only and does not
+restore ACLs. Deleting a tree container returns <code>409 TreeContainerDeleteNotSupported</code>.</p>
 <p>The flat collection routes are deprecated single-bucket aliases. A scope token
 uses its own bucket and prefix; the service token or dev wildcard uses
 <code>default</code> unless <code>?bucket=</code> is supplied. They never cross a bucket on their

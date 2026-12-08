@@ -20,6 +20,7 @@ import {
   loadTreeEvents,
 } from './tree-db.js';
 import {createTree} from './tree-db.js';
+import {deleteTreeFixtures} from './test-fixtures.js';
 import type {TreeEvent} from './types.js';
 
 const AT = '2026-12-08T00:00:00.000Z';
@@ -180,9 +181,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree event store', () => {
       expect(await loadTreeEventFloor([docA, docB])).toBe(a1);
       expect(await loadTreeEventFloor([])).toBe(0);
     } finally {
-      await pool.query('DELETE FROM documents WHERE id = ANY($1::text[])', [
-        documentIds,
-      ]);
+      await deleteTreeFixtures(documentIds);
     }
   });
 });

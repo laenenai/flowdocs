@@ -5,13 +5,19 @@ import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {
   resolveProviderToken,
 } from './CollaborativeEditor';
+import type {CollaborationSocket} from './collaborationSocket';
 import {useCollaborationSession} from './useCollaborationSession';
 
 const providerMock = vi.hoisted(() => {
   type ProviderOptions = {
+    name?: string;
     token?: string;
+    url?: string;
+    websocketProvider?: unknown;
   };
   type ProviderInstance = {
+    attach: ReturnType<typeof vi.fn>;
+    connect: ReturnType<typeof vi.fn>;
     destroy: ReturnType<typeof vi.fn>;
     options: ProviderOptions;
   };
@@ -20,6 +26,8 @@ const providerMock = vi.hoisted(() => {
 
   class MockHocuspocusProvider {
     readonly options: ProviderOptions;
+    readonly attach = vi.fn();
+    readonly connect = vi.fn();
     readonly destroy = vi.fn();
 
     constructor(options: ProviderOptions) {
@@ -82,6 +90,76 @@ describe('useCollaborationSession token forwarding', () => {
     expect(providerMock.instances).toHaveLength(1);
     expect(providerMock.instances[0]?.options).toHaveProperty('token');
     expect(providerMock.instances[0]?.options.token).toBeUndefined();
+  });
+});
+
+describe('useCollaborationSession shared socket', () => {
+  beforeEach(() => {
+    providerMock.instances.length = 0;
+  });
+
+  it('attaches a provider to the supplied socket without connecting it', () => {
+    const socket = {connect: vi.fn()} as unknown as CollaborationSocket;
+    const {unmount} = renderHook(() =>
+      useCollaborationSession(
+        'doc-1',
+        'ws://collab.test',
+        'jwt-token-1',
+        undefined,
+        socket,
+      ),
+    );
+
+    expect(providerMock.instances).toHaveLength(1);
+    const provider = providerMock.instances[0];
+    expect(provider?.options.name).toBe('doc-1');
+    expect(provider?.options.token).toBe('jwt-token-1');
+    expect(provider?.options.url).toBeUndefined();
+    expect(provider?.options.websocketProvider).toBe(socket);
+    expect(provider?.attach).toHaveBeenCalledTimes(1);
+    // The page's socket hook owns connecting; the session hook must not.
+    expect(provider?.connect).not.toHaveBeenCalled();
+    expect(socket.connect).not.toHaveBeenCalled();
+
+    unmount();
+    expect(provider?.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the URL-based provider when no socket is supplied', () => {
+    const {unmount} = renderHook(() =>
+      useCollaborationSession('doc-1', 'ws://collab.test', 'jwt-token-1'),
+    );
+
+    expect(providerMock.instances).toHaveLength(1);
+    const provider = providerMock.instances[0];
+    expect(provider?.options.url).toBe('ws://collab.test');
+    expect(provider?.options.name).toBe('doc-1');
+    expect(provider?.options.websocketProvider).toBeUndefined();
+    expect(provider?.attach).not.toHaveBeenCalled();
+
+    unmount();
+    expect(provider?.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the URL-based provider when the socket is null', () => {
+    const {unmount} = renderHook(() =>
+      useCollaborationSession(
+        'doc-1',
+        'ws://collab.test',
+        'jwt-token-1',
+        undefined,
+        null,
+      ),
+    );
+
+    expect(providerMock.instances).toHaveLength(1);
+    const provider = providerMock.instances[0];
+    expect(provider?.options.url).toBe('ws://collab.test');
+    expect(provider?.options.websocketProvider).toBeUndefined();
+    expect(provider?.attach).not.toHaveBeenCalled();
+
+    unmount();
+    expect(provider?.destroy).toHaveBeenCalledTimes(1);
   });
 });
 

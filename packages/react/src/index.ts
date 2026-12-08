@@ -6,6 +6,8 @@ export type {
   EditorStatus,
 } from './types';
 export {CollaborativeEditor} from './CollaborativeEditor';
+export {useCollaborationSocket} from './collaborationSocket';
+export type {CollaborationSocket} from './collaborationSocket';
 export {AssetsProvider, useAssets} from './assets/AssetsContext';
 export type {AssetsProviderProps} from './assets/AssetsContext';
 export {

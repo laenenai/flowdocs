@@ -23,6 +23,7 @@ import {
   loadTreeRows,
   loadTreeVersion,
 } from './tree-db.js';
+import {deleteTreeFixtures} from './test-fixtures.js';
 import type {NodeAcl} from './types.js';
 
 const READ_EDIT: NodeAcl = {viewer: ['read'], editor: ['read', 'edit']};
@@ -174,9 +175,7 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
         appendixId,
       ]);
     } finally {
-      await pool.query('DELETE FROM documents WHERE id = ANY($1::text[])', [
-        documentIds,
-      ]);
+      await deleteTreeFixtures(documentIds);
     }
   });
 });

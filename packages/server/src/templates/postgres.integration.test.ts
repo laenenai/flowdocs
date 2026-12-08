@@ -3047,7 +3047,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
       };
 
       const firstRun = await runMigrations(options);
-      expect(firstRun.applied).toHaveLength(14);
+      expect(firstRun.applied).toHaveLength(15);
       expect(firstRun.applied).toContain('0009_comment_blocking_events.sql');
       expect(firstRun.applied).toContain('0010_lifecycle_sequences.sql');
       expect(firstRun.applied).toContain('0011_template_sections.sql');
@@ -3056,12 +3056,12 @@ describe.skipIf(!TEST_DATABASE_URL)(
       const status = await getMigrationStatus(options);
       expect(status.pending).toEqual([]);
       expect(status.drifted).toEqual([]);
-      expect(status.applied).toHaveLength(14);
+      expect(status.applied).toHaveLength(15);
 
       // A second run is a no-op: every file is already recorded.
       const secondRun = await runMigrations(options);
       expect(secondRun.applied).toEqual([]);
-      expect(secondRun.alreadyApplied).toHaveLength(14);
+      expect(secondRun.alreadyApplied).toHaveLength(15);
 
       await migrationAdmin!.query(`SET search_path TO "${schema}"`);
       const tableBefore = await migrationAdmin!.query<{exists: boolean}>(
@@ -3079,6 +3079,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
 
       const rolledBack = await rollbackMigration(10, options);
       expect(rolledBack.reverted).toEqual([
+        '0015_document_tree_history.sql',
         '0014_document_tree_event_seq.sql',
         '0013_document_tree.sql',
         '0012_multi_instance.sql',
@@ -3125,6 +3126,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
         '0012_multi_instance.sql',
         '0013_document_tree.sql',
         '0014_document_tree_event_seq.sql',
+        '0015_document_tree_history.sql',
       ]);
 
       const reapplied = await runMigrations(options);
@@ -3135,6 +3137,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
         '0012_multi_instance.sql',
         '0013_document_tree.sql',
         '0014_document_tree_event_seq.sql',
+        '0015_document_tree_history.sql',
       ]);
       const tableRestored = await migrationAdmin!.query<{exists: boolean}>(
         `SELECT to_regclass('comment_blocking_events') IS NOT NULL AS exists`,
@@ -3220,17 +3223,18 @@ describe.skipIf(!TEST_DATABASE_URL)(
         for (let cycle = 1; cycle <= 2; cycle += 1) {
           const applied = await runMigrations(scratchOptions);
           if (cycle === 1) {
-            expect(applied.applied).toHaveLength(14);
+            expect(applied.applied).toHaveLength(15);
             expect(applied.applied).toContain('0011_template_sections.sql');
             expect(applied.alreadyApplied).toEqual([]);
           } else {
-            // The first rollback removed 0011–0014, so the second cycle
-            // applies those four on top of the ten earlier migrations.
+            // The first rollback removed 0011–0015, so the second cycle
+            // applies those five on top of the ten earlier migrations.
             expect(applied.applied).toEqual([
               '0011_template_sections.sql',
               '0012_multi_instance.sql',
               '0013_document_tree.sql',
               '0014_document_tree_event_seq.sql',
+              '0015_document_tree_history.sql',
             ]);
             expect(applied.alreadyApplied).toHaveLength(10);
           }
@@ -3238,6 +3242,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
 
           const rolledBack = await rollbackMigration(11, scratchOptions);
           expect(rolledBack.reverted).toEqual([
+            '0015_document_tree_history.sql',
             '0014_document_tree_event_seq.sql',
             '0013_document_tree.sql',
             '0012_multi_instance.sql',
@@ -3251,6 +3256,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
             '0012_multi_instance.sql',
             '0013_document_tree.sql',
             '0014_document_tree_event_seq.sql',
+            '0015_document_tree_history.sql',
           ]);
           expect(status.applied).toHaveLength(10);
           expect(status.drifted).toEqual([]);

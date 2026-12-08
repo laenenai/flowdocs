@@ -145,7 +145,19 @@ export function setApiAccessToken(token: string | null): void {
   apiAccessToken = token;
 }
 
-function apiUrl(path: string): string {
+/**
+ * The token the tab currently authenticates with. Callers that cannot use
+ * `request()` — the SSE stream — still need the same bearer token.
+ */
+export function getApiAccessToken(): string | null {
+  return apiAccessToken;
+}
+
+/**
+ * Maps an `/api/...` path onto the configured API origin. Exported for the
+ * non-JSON callers (the SSE stream) that build their own fetch.
+ */
+export function apiUrl(path: string): string {
   if (!apiBase) {
     return path;
   }
@@ -536,6 +548,102 @@ export function getDocumentTree(
     accessToken === undefined
       ? undefined
       : {headers: {Authorization: `Bearer ${accessToken}`}},
+  );
+}
+
+/** The role the caller's token grants; the tree page gates its owner-only surfaces on it. */
+export function getDocumentAccess(id: string): Promise<{role: DocumentRole}> {
+  return request<{role: DocumentRole}>(
+    `/api/documents/${encodeURIComponent(id)}/access`,
+  );
+}
+
+// Tree history (owner-only)
+
+export type TreeActor = {id: string; name: string};
+
+export type TreeSnapshotNode = DocumentTreeNode & {
+  acl: Record<string, string[]>;
+};
+
+export type TreeDiff = {
+  added: string[];
+  removed: string[];
+  moved: string[];
+  renamed: string[];
+};
+
+export type TreeHistoryVersion = {
+  treeVersion: number;
+  source: 'mutation' | 'backfill' | 'restore';
+  actor: TreeActor | null;
+  createdAt: string;
+  summary: string;
+  eventType: string | null;
+  nodeId: string | null;
+};
+
+export type TreeHistoryPage = {
+  versions: TreeHistoryVersion[];
+  nextBeforeVersion: number | null;
+};
+
+export type TreeVersionDetail = {
+  treeVersion: number;
+  source: 'mutation' | 'backfill' | 'restore';
+  actor: TreeActor | null;
+  createdAt: string;
+  snapshot: {schema: 1; rootId: string; nodes: TreeSnapshotNode[]};
+  diff: TreeDiff;
+};
+
+/** Records versions of one tree, newest first, a page at a time. */
+export function listTreeHistory(
+  id: string,
+  options: {limit?: number; beforeVersion?: number} = {},
+): Promise<TreeHistoryPage> {
+  const parameters = new URLSearchParams();
+  if (options.limit !== undefined) {
+    parameters.set('limit', String(options.limit));
+  }
+  if (options.beforeVersion !== undefined) {
+    parameters.set('beforeVersion', String(options.beforeVersion));
+  }
+  const query = parameters.size > 0 ? `?${parameters.toString()}` : '';
+  return request<TreeHistoryPage>(
+    `/api/documents/${encodeURIComponent(id)}/tree/history${query}`,
+  );
+}
+
+/** One recorded version: its exact frozen snapshot and the diff to it. */
+export function getTreeVersion(
+  id: string,
+  version: number,
+): Promise<TreeVersionDetail> {
+  return request<TreeVersionDetail>(
+    `/api/documents/${encodeURIComponent(id)}/tree/versions/${encodeURIComponent(
+      String(version),
+    )}`,
+  );
+}
+
+/**
+ * Restores a recorded version as a new tree version. `baseVersion` is the
+ * tree version the caller last saw; the server rejects a stale base with a
+ * 409, so concurrent edits never silently lose work.
+ */
+export function restoreTreeVersion(
+  id: string,
+  version: number,
+  baseVersion: number,
+): Promise<{treeVersion: number; restoredFrom: number; noop: boolean}> {
+  return request<{treeVersion: number; restoredFrom: number; noop: boolean}>(
+    `/api/documents/${encodeURIComponent(id)}/tree/restore`,
+    {
+      method: 'POST',
+      body: JSON.stringify({version}),
+      headers: {'If-Match': `"tree-${baseVersion}"`},
+    },
   );
 }
 

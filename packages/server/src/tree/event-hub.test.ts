@@ -227,6 +227,86 @@ describe('createTreeEventHub', () => {
     await hub.stop();
   });
 
+  it('delivers tree.restored to owners and tree.changed to non-owners', async () => {
+    const restoredEvent: TreeEvent = {
+      type: 'tree.restored',
+      treeVersion: 5,
+      restoredFrom: 2,
+      at: AT,
+    };
+    const {hub, rows} = harness({
+      rows: [],
+      snapshots: {[DOC_A]: snapshot(DOC_A, 5, [ROOT_A, CHILD_A])},
+    });
+    await hub.start();
+    const ownerMessages = await collect(hub, {
+      documents: [DOC_A],
+      lastEventSeq: null,
+      access: {...ACCESS, role: 'owner'},
+    });
+    const viewerMessages = await collect(hub, {
+      documents: [DOC_A],
+      lastEventSeq: null,
+    });
+
+    rows.push(row(1, DOC_A, 5, restoredEvent));
+    await hub.handleNotification({
+      documentId: DOC_A,
+      eventSeq: 1,
+      treeVersion: 5,
+    });
+
+    expect(ownerMessages).toHaveLength(1);
+    expect(ownerMessages[0]).toMatchObject({
+      type: 'event',
+      eventSeq: 1,
+      documentId: DOC_A,
+      treeVersion: 5,
+      event: {type: 'tree.restored', treeVersion: 5, restoredFrom: 2},
+    });
+
+    expect(viewerMessages).toHaveLength(1);
+    expect(viewerMessages[0]).toMatchObject({
+      type: 'event',
+      eventSeq: 1,
+      documentId: DOC_A,
+      treeVersion: 5,
+      event: {type: 'tree.changed', treeVersion: 5, at: AT},
+    });
+    const wire = JSON.stringify(viewerMessages);
+    expect(wire).not.toContain('restoredFrom');
+    expect(wire).not.toContain('tree.restored');
+    await hub.stop();
+  });
+
+  it('filters restore metadata from non-owner replay', async () => {
+    const restoredEvent: TreeEvent = {
+      type: 'tree.restored',
+      treeVersion: 5,
+      restoredFrom: 2,
+      at: AT,
+    };
+    const {hub} = harness({
+      rows: [row(1, DOC_A, 5, restoredEvent)],
+      snapshots: {[DOC_A]: snapshot(DOC_A, 5, [ROOT_A, CHILD_A])},
+    });
+
+    const messages = await collect(hub, {
+      documents: [DOC_A],
+      lastEventSeq: 0,
+    });
+
+    expect(messages).toHaveLength(1);
+    const message = messages[0]!;
+    expect(
+      message.type === 'reset' || message.event.type === 'tree.changed',
+    ).toBe(true);
+    const wire = JSON.stringify(messages);
+    expect(wire).not.toContain('restoredFrom');
+    expect(wire).not.toContain('tree.restored');
+    await hub.stop();
+  });
+
   it('sends tree.reset when the cursor is older than retention', async () => {
     const {hub, loadEvents} = harness({
       rows: [row(10, DOC_A, 4, moved(4, CHILD_A, 1))],

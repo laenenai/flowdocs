@@ -478,6 +478,7 @@ describe('api.ts route capability audit', () => {
   it('every /api/documents/:id route enforces its expected capability', async () => {
     const expected = new Map<string, Capability>([
       ['GET /api/documents/:id', 'read'],
+      ['GET /api/documents/:id/access', 'read'],
       ['PATCH /api/documents/:id', 'owner'],
       ['DELETE /api/documents/:id', 'owner'],
       ['POST /api/documents/:id/assets', 'write'],

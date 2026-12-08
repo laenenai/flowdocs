@@ -373,6 +373,47 @@
         }
       }
     },
+    "/api/documents/{id}/access": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Documents"
+        ],
+        "summary": "Get document access role",
+        "description": "Returns the role granted by the caller's token for this document. Requires read access.",
+        "operationId": "getDocumentAccess",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Caller access role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentAccessResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/api/documents/{id}/export": {
       "parameters": [
         {
@@ -3260,6 +3301,27 @@
         "properties": {
           "token": {
             "type": "string"
+          }
+        }
+      },
+      "DocumentRole": {
+        "type": "string",
+        "enum": [
+          "viewer",
+          "commenter",
+          "editor",
+          "reviewer",
+          "owner"
+        ]
+      },
+      "DocumentAccessResponse": {
+        "type": "object",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/DocumentRole"
           }
         }
       },

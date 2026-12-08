@@ -1,8 +1,9 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { DocumentsPage } from './pages/DocumentsPage';
-import { DocumentPage } from './pages/DocumentPage';
+import { DocumentRoute } from './DocumentRoute';
 import { TemplatesPage } from './pages/TemplatesPage';
 import { TreeSpikePage } from './pages/TreeSpikePage';
+import { TreePage } from './pages/TreePage';
 
 export default function App() {
   return (
@@ -13,7 +14,8 @@ export default function App() {
         {import.meta.env.DEV ? (
           <Route path="/dev/tree-spike" element={<TreeSpikePage />} />
         ) : null}
-        <Route path="/doc/:id" element={<DocumentPage />} />
+        <Route path="/tree/:id" element={<TreePage />} />
+        <Route path="/doc/:id" element={<DocumentRoute />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>

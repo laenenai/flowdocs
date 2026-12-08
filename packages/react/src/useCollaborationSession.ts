@@ -3,6 +3,7 @@ import type {Provider as LexicalProvider} from '@lexical/yjs';
 import {useEffect, useRef, useState} from 'react';
 import {Awareness} from 'y-protocols/awareness';
 import * as Y from 'yjs';
+import type {CollaborationSocket} from './collaborationSocket';
 
 export type CollaborationSession = {
   doc: Y.Doc;
@@ -27,12 +28,17 @@ function toError(value: unknown): Error {
  * document. `token` is the signed document access token passed to Hocuspocus;
  * omit it only in dev mode. They are destroyed together when the document (or
  * component) unmounts.
+ *
+ * With `socket`, the provider attaches to that page-owned shared websocket
+ * instead of opening its own connection. The socket is never destroyed here;
+ * the page-level hook that created it owns its lifetime.
  */
 export function useCollaborationSession(
   documentId: string,
   collabUrl: string,
   token?: string,
   onError?: (error: Error) => void,
+  socket?: CollaborationSocket | null,
 ): {session: CollaborationSession | null; error: Error | null} {
   const [session, setSession] = useState<CollaborationSession | null>(null);
   const [error, setError] = useState<Error | null>(null);
@@ -51,13 +57,27 @@ export function useCollaborationSession(
       let provider: HocuspocusProvider;
 
       try {
-        provider = new HocuspocusProvider({
-          awareness,
-          document: doc,
-          name: documentId,
-          token,
-          url: collabUrl,
-        });
+        if (socket != null) {
+          provider = new HocuspocusProvider({
+            awareness,
+            document: doc,
+            name: documentId,
+            token,
+            websocketProvider: socket,
+          });
+          // A provider built on a shared websocket does not manage the
+          // socket, so Hocuspocus does not attach it in the constructor.
+          // Attach explicitly; the socket's owner drives connect().
+          provider.attach();
+        } else {
+          provider = new HocuspocusProvider({
+            awareness,
+            document: doc,
+            name: documentId,
+            token,
+            url: collabUrl,
+          });
+        }
       } catch (cause) {
         // The provider was never created, so release the pieces we made.
         awareness.destroy();
@@ -84,12 +104,13 @@ export function useCollaborationSession(
       if (created !== null) {
         // provider.destroy() also tears down its awareness listeners; call
         // awareness.destroy() explicitly so the lifecycle is obvious and
-        // complete even if that implementation detail changes.
+        // complete even if that implementation detail changes. A shared
+        // socket is only detached here; its owner destroys it.
         created.provider.destroy();
         created.awareness.destroy();
       }
     };
-  }, [collabUrl, documentId, token]);
+  }, [collabUrl, documentId, socket, token]);
 
   return {error, session};
 }
