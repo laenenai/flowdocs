@@ -341,14 +341,6 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history schema', () => {
   });
 
   it('accepts each deliberate snapshot source and keeps pre-cutover NULL legacy state', async () => {
-    for (const state of ['pending', 'running', 'complete', 'failed', 'unrepresentable']) {
-      const result = await pool.query(
-        `SELECT $1::text AS state
-         WHERE $1 IN ('pending', 'running', 'complete', 'failed', 'unrepresentable')`,
-        [state],
-      );
-      expect(result.rows[0]?.state).toBe(state);
-    }
     const container = randomUUID();
     const client = await pool.connect();
     try {
@@ -358,6 +350,18 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history schema', () => {
         [container, `blueprint/${container}`],
       );
       await client.query('INSERT INTO document_trees (document_id) VALUES ($1)', [container]);
+      for (const state of ['pending', 'running', 'complete', 'failed', 'unrepresentable']) {
+        const result = await client.query<{migration_state: string}>(
+          `UPDATE document_trees SET migration_state = $2
+            WHERE document_id = $1 RETURNING migration_state`,
+          [container, state],
+        );
+        expect(result.rows[0]?.migration_state).toBe(state);
+      }
+      await client.query(
+        `UPDATE document_trees SET migration_state = NULL WHERE document_id = $1`,
+        [container],
+      );
       await client.query(
         `INSERT INTO document_tree_snapshots
           (document_id, tree_version, source, snapshot)

@@ -3,11 +3,15 @@
 import {TEST_DATABASE_URL} from '../flowdoc/postgres-integration-env.js';
 
 import {randomUUID} from 'node:crypto';
+import type {AddressInfo} from 'node:net';
 
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 
+import {createApi} from '../api.js';
+import {signDevToken} from '../auth-dev.js';
 import {listDocuments, pool} from '../db.js';
 import {publishTemplate} from '../templates/db.js';
+import {ensureBuiltInTreeTemplates} from '../templates/default-tree.js';
 import {
   parseTreeTemplateManifest,
   type TreeHostRegistry,
@@ -245,6 +249,75 @@ describe.skipIf(!TEST_DATABASE_URL)('instantiateTree integration', () => {
     const ordinary = await listDocuments();
     expect(ordinary.some((entry) => entry.id === result.document.id)).toBe(true);
     expect(ordinary.some((entry) => entry.id === rows[0]?.contentDocumentId)).toBe(false);
+  });
+
+  it('creates the default selection through unmocked HTTP and the real compiler', async () => {
+    const builtIns = await ensureBuiltInTreeTemplates();
+    const {bus} = await startedBus();
+    const app = createApi(
+      {closeConnections: vi.fn()} as never,
+      {recordCreated: vi.fn()} as never,
+      {treeBus: bus},
+    );
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve, reject) => {
+      server.once('listening', resolve);
+      server.once('error', reject);
+    });
+    try {
+      const address = server.address() as AddressInfo;
+      const token = await signDevToken({
+        bucket: 'default', prefix: '', role: 'owner', name: 'Tree HTTP Owner',
+      });
+      const response = await fetch(
+        `http://127.0.0.1:${address.port}/api/buckets/default/documents`,
+        {
+          method: 'POST',
+          headers: {authorization: `Bearer ${token}`, 'content-type': 'application/json'},
+          body: JSON.stringify({kind: 'tree', title: `HTTP tree ${run}`}),
+        },
+      );
+      const body = await response.json() as {
+        document: {id: string};
+        rootId: string;
+        treeVersion: number;
+        template: {id: string; version: string; manifestHash: string};
+        placementMap: Record<string, string>;
+      };
+      expect(response.status, JSON.stringify(body)).toBe(201);
+      treeIds.push(body.document.id);
+      expect(body.treeVersion).toBe(1);
+      expect(body.template).toEqual({
+        id: builtIns.defaultTree.templateId,
+        version: builtIns.defaultTree.version,
+        manifestHash: builtIns.defaultTree.manifestHash,
+      });
+      expect(body.placementMap).toEqual({root: body.rootId});
+
+      const rows = await loadTreeRows(body.document.id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        id: body.rootId,
+        parentId: null,
+        content: {kind: 'document', template: null},
+        placementKey: 'root',
+        sectionTypeKey: 'document',
+      });
+      expect(rows[0]?.contentDocumentId).toEqual(expect.any(String));
+      const content = await pool.query(
+        `SELECT key, created_by FROM documents WHERE id = $1`,
+        [rows[0]!.contentDocumentId],
+      );
+      expect(content.rows[0]).toEqual({
+        key: `.flowdoc-tree/${body.document.id}/${body.rootId}`,
+        created_by: 'dev:Tree HTTP Owner',
+      });
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+      await bus.stop();
+    }
   });
 
   it('normalizes optional selections before any reserved-key writes', async () => {

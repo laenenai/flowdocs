@@ -87,7 +87,6 @@ function selectedPlacements(
   }
 
   const placements = new Map<string, TreePlacement>();
-  const policies = new Map<TreePlacement, TreePlacement['authoring']>();
   const seenObjects = new Set<TreePlacement>();
   const visit = (
     placement: TreePlacement,
@@ -107,7 +106,6 @@ function selectedPlacements(
     }
     seenObjects.add(placement);
     placements.set(placement.key, placement);
-    policies.set(placement, placement.authoring);
     const nextAncestors = new Set(ancestors);
     nextAncestors.add(placement);
     for (const child of placement.children) visit(child, nextAncestors);

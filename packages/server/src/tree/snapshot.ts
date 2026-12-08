@@ -43,6 +43,35 @@ function invalidSnapshot(): HttpError {
   return new HttpError(409, 'The recorded tree snapshot is invalid', 'TreeSnapshotInvalid');
 }
 
+function validContentBondForPointer(
+  contentDocumentId: string | null,
+  content: TreeContentBond | null | undefined,
+): boolean {
+  if (contentDocumentId === null) {
+    if (!isPlainObject(content) || content.kind !== 'host') return false;
+    if (typeof content.hostType !== 'string' || content.hostType.trim() === '') return false;
+    if (!isPlainObject(content.hostConfig)) return false;
+    const expectations = content.hostRoleExpectations;
+    if (expectations === undefined) return true;
+    if (!isPlainObject(expectations)) return false;
+    return (['read', 'edit'] as const).every((key) => {
+      const roles = expectations[key];
+      return roles === undefined || (
+        Array.isArray(roles) && roles.every((role) => typeof role === 'string' && role !== '')
+      );
+    });
+  }
+  if (content === null || content === undefined) return true; // legacy schema-1 row
+  if (!isPlainObject(content) || content.kind !== 'document' || !('template' in content)) {
+    return false;
+  }
+  if (content.template === null) return true;
+  return isPlainObject(content.template) &&
+    typeof content.template.id === 'string' && content.template.id !== '' &&
+    typeof content.template.version === 'string' && content.template.version !== '' &&
+    typeof content.template.manifestHash === 'string' && content.template.manifestHash !== '';
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -138,12 +167,7 @@ export function validateTreeSnapshot(snapshot: TreeSnapshotState): void {
     if (node.contentDocumentId !== null && typeof node.contentDocumentId !== 'string') {
       throw invalidSnapshot();
     }
-    if (
-      (node.content !== undefined && node.content !== null &&
-        node.content.kind !== 'document' && node.content.kind !== 'host') ||
-      (node.contentDocumentId === null && node.content?.kind !== 'host') ||
-      (node.content?.kind === 'host' && node.contentDocumentId !== null)
-    ) {
+    if (!validContentBondForPointer(node.contentDocumentId, node.content)) {
       throw invalidSnapshot();
     }
     if (node.contentDocumentId !== null) {

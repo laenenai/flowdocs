@@ -718,7 +718,7 @@ describe('POST documents from a template', () => {
   it('selects the configured exact default only for kind tree', async () => {
     const response = await request('/api/buckets/acme/documents', {
       body: JSON.stringify({
-        kind: 'tree', title: 'Project', includePlacements: ['root'],
+        kind: 'tree', title: 'Project',
       }),
       headers: jsonHeaders(await token('owner')),
       method: 'POST',
@@ -732,7 +732,7 @@ describe('POST documents from a template', () => {
     );
     expect(mocks.instantiateTree).toHaveBeenCalledWith(expect.objectContaining({
       template: treeRecord(DEFAULT_TREE_MANIFEST),
-      includePlacements: ['root'],
+      includePlacements: undefined,
       owner: expect.objectContaining({id: 'user_123'}),
       actor: expect.objectContaining({id: 'user_123'}),
       bus: expect.anything(),

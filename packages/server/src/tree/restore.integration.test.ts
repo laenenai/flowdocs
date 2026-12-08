@@ -578,6 +578,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
           WHERE document_id = $1 AND tree_version = $2`,
         [fixture.documentId, 1, JSON.stringify(invalidTarget)],
       );
+      const beforeUnrepresentable = await captureState(fixture.documentId);
       await expect(restore(fixture, {baseVersion: 3})).rejects.toMatchObject({
         status: 409, code: 'TreeSnapshotInvalid',
       });
@@ -585,6 +586,47 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
       expect((await loadTreeRows(fixture.documentId)).find((row) => row.id === hostId)).toMatchObject({
         contentDocumentId: null, content: hostBond,
       });
+      expect(await captureState(fixture.documentId)).toEqual(beforeUnrepresentable);
+
+      // `kind` alone is not a host descriptor: hostType and a hostConfig object
+      // are required before this can be restored into readable storage.
+      invalidHost.content = {kind: 'host'} as never;
+      await pool.query(
+        `UPDATE document_tree_snapshots SET snapshot = $3::jsonb
+          WHERE document_id = $1 AND tree_version = $2`,
+        [fixture.documentId, 1, JSON.stringify(invalidTarget)],
+      );
+      const beforeMalformedHost = await captureState(fixture.documentId);
+      await expect(restore(fixture, {baseVersion: 3})).rejects.toMatchObject({
+        status: 409, code: 'TreeSnapshotInvalid',
+      });
+      expect(await captureState(fixture.documentId)).toEqual(beforeMalformedHost);
+    });
+  });
+
+  it('rejects malformed document descriptors before any restore mutation', async () => {
+    await withMovedTree(async (fixture) => {
+      const recorded = await pool.query<{snapshot: TreeSnapshotState}>(
+        `SELECT snapshot FROM document_tree_snapshots
+          WHERE document_id = $1 AND tree_version = 1`,
+        [fixture.documentId],
+      );
+      const target = recorded.rows[0]!.snapshot;
+      const root = target.nodes.find((node) => node.id === fixture.rootId)!;
+      root.content = {
+        kind: 'document', template: {id: 'acme/nested'},
+      } as never;
+      await pool.query(
+        `UPDATE document_tree_snapshots SET snapshot = $3::jsonb
+          WHERE document_id = $1 AND tree_version = $2`,
+        [fixture.documentId, 1, JSON.stringify(target)],
+      );
+      const before = await captureState(fixture.documentId);
+
+      await expect(restore(fixture)).rejects.toMatchObject({
+        status: 409, code: 'TreeSnapshotInvalid',
+      });
+      expect(await captureState(fixture.documentId)).toEqual(before);
     });
   });
 
