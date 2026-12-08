@@ -1,7 +1,8 @@
 // @vitest-environment node
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {setApiAccessToken} from './api';
+import {setApiAccessToken, type DocumentTreeSnapshot} from './api';
 import {
+  createTreeEventCoalescer,
   decodeTreeStreamFrame,
   readTreeEventStream,
   subscribeTreeEvents,
@@ -20,7 +21,7 @@ const MOVED_EVENT = {
   at: '2026-12-08T10:00:00.000Z',
 };
 
-const SNAPSHOT = {
+const SNAPSHOT: DocumentTreeSnapshot = {
   documentId: DOC_ID,
   treeVersion: 8,
   rootId: 'node-1',
@@ -132,6 +133,45 @@ describe('decodeTreeStreamFrame', () => {
 
   it('ignores frames with an unknown event name', () => {
     expect(decodeTreeStreamFrame(`event: tree.future\ndata: ${eventData(7)}`)).toBeNull();
+  });
+
+  it('decodes an opaque recipient invalidation without exposing a numeric cursor', () => {
+    const cursor = 'opaque_recipient-bound.cursor';
+    expect(decodeTreeStreamFrame(`event: tree.invalidated\nid: ${cursor}\ndata: ${JSON.stringify({type: 'tree.invalidated', cursor})}`)).toEqual({
+      kind: 'invalidate', eventSeq: 0, cursor, documentId: null, treeVersion: null,
+    });
+  });
+
+  it('decodes a fresh scoped recipient snapshot and keeps rootId null', () => {
+    const cursor = 'opaque_cursor';
+    const projection = {
+      scope: 'section',
+      target: {treeId: DOC_ID, nodeId: 'bound', documentId: 'internal'},
+      rootId: null,
+      nodes: [{id: 'bound', kind: 'section', label: 'Bound', contentDocumentId: 'internal', capabilities: {read: true, comment: false, edit: false, review: false, manage_tree: false}}],
+    };
+    expect(decodeTreeStreamFrame(`event: tree.snapshot\nid: ${cursor}\ndata: ${JSON.stringify({type: 'tree.snapshot', cursor, snapshot: projection})}`)).toEqual({
+      kind: 'reset', eventSeq: 0, cursor, documentId: DOC_ID, treeVersion: null, snapshot: projection,
+    });
+  });
+});
+
+describe('createTreeEventCoalescer', () => {
+  afterEach(() => vi.useRealTimers());
+  it('coalesces bursts for 250 ms and lets a reset supersede pending events', () => {
+    vi.useFakeTimers();
+    const flush = vi.fn();
+    const coalescer = createTreeEventCoalescer(flush);
+    coalescer.push({kind: 'event', eventSeq: 1, documentId: DOC_ID, treeVersion: 1, event: MOVED_EVENT});
+    coalescer.push({kind: 'reset', eventSeq: 2, documentId: DOC_ID, treeVersion: 2, snapshot: SNAPSHOT});
+    coalescer.push({kind: 'event', eventSeq: 3, documentId: DOC_ID, treeVersion: 3, event: MOVED_EVENT});
+    vi.advanceTimersByTime(249);
+    expect(flush).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(flush.mock.calls[0]?.[0].map((message: TreeStreamMessage) => message.eventSeq)).toEqual([2, 3]);
+    coalescer.close();
+    vi.useRealTimers();
   });
 });
 
@@ -312,6 +352,39 @@ describe('subscribeTreeEvents', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(wasCanceled()).toBe(true);
+  });
+
+  it('resumes an opaque cursor and falls back to a fresh snapshot after a rejected cursor', async () => {
+    fetchMock
+      .mockResolvedValueOnce(sseResponse(['event: tree.invalidated\nid: opaque_cursor\ndata: {"type":"tree.invalidated","cursor":"opaque_cursor"}\n\n']))
+      .mockResolvedValueOnce(new Response(JSON.stringify({code: 'InvalidRequest'}), {status: 400}))
+      .mockResolvedValueOnce(sseResponse([': ready\n\n']));
+    const controller = new AbortController();
+    const errors: string[] = [];
+    const subscription = subscribeTreeEvents({
+      documentIds: [DOC_ID], onMessage: () => {}, onError: (message) => errors.push(message), signal: controller.signal,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(lastFetchCall(1).url).toContain('afterEventSeq=opaque_cursor');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(lastFetchCall(2).url).toBe(`/api/events?documents=${DOC_ID}`);
+    expect(errors.join(' ')).toHaveLength(0);
+    controller.abort();
+    await expect(subscription).resolves.toBeUndefined();
+  });
+
+  it('bounds reconnect errors without leaking response detail', async () => {
+    fetchMock.mockResolvedValue(new Response('secret bearer content '.repeat(100), {status: 503}));
+    const controller = new AbortController();
+    const errors: string[] = [];
+    const subscription = subscribeTreeEvents({documentIds: [DOC_ID], onMessage: () => {}, onError: (message) => errors.push(message), signal: controller.signal});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(errors[0]).toMatch(/ reconnecting/i);
+    expect(errors[0]!.length).toBeLessThan(200);
+    expect(errors[0]).not.toContain('secret');
+    controller.abort();
+    await expect(subscription).resolves.toBeUndefined();
   });
 
   it('backs off between failed connections up to five seconds', async () => {

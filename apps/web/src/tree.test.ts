@@ -1,9 +1,10 @@
 // @vitest-environment node
 import {describe, expect, it} from 'vitest';
-import type {DocumentTreeNode, TreeDiff, TreeHistoryPage} from './api.js';
+import type {ProjectedTreeNode, TreeDiff, TreeHistoryPage} from './api.js';
 import {
   appendHistoryPage,
   canEditContent,
+  isTreeVersionRestoreAvailable,
   outlineRows,
   planContentTokens,
   versionMarks,
@@ -13,7 +14,7 @@ function node(
   id: string,
   parentId: string | null,
   position: number,
-): DocumentTreeNode {
+): ProjectedTreeNode {
   return {
     id,
     parentId,
@@ -96,9 +97,31 @@ describe('outlineRows', () => {
       'child-first',
     ]);
   });
+
+  it('renders scoped recipient rows flat without inventing parents or positions', () => {
+    const bound = {...node('bound', null, 0), contentDocumentId: 'internal'} as ProjectedTreeNode;
+    delete bound.parentId;
+    delete bound.position;
+    const rows = outlineRows([bound]);
+    expect(rows).toEqual([{node: bound, depth: 0}]);
+  });
 });
 
 describe('planContentTokens', () => {
+  it('discards revoked document tokens and never requests nullable host content', () => {
+    const planned = planContentTokens([
+      {...node('host', null, 0), contentDocumentId: null},
+      node('visible', null, 1),
+    ], {
+      'content-visible': 'keep',
+      'content-revoked': 'discard',
+    });
+    expect(planned).toEqual({
+      tokens: {'content-visible': 'keep'},
+      missingContentDocumentIds: [],
+    });
+  });
+
   it('preserves visible tokens and only requests missing visible documents', () => {
     const current = {
       'content-root-first': 'root-token',
@@ -123,6 +146,14 @@ describe('planContentTokens', () => {
       'content-child-first': 'child-token',
       'content-hidden': 'hidden-token',
     });
+  });
+});
+
+describe('history lifecycle', () => {
+  it('offers no restore for erased content or expired activity', () => {
+    expect(isTreeVersionRestoreAvailable({...historyVersion(8), contentStatus: 'erased'})).toBe(false);
+    expect(isTreeVersionRestoreAvailable({...historyVersion(8), activityStatus: 'expired'})).toBe(false);
+    expect(isTreeVersionRestoreAvailable(historyVersion(8))).toBe(true);
   });
 });
 

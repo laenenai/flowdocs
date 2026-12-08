@@ -33,6 +33,47 @@ export type DocumentSummary = {
   updatedAt: string;
 };
 
+export type TreeCapability = 'read' | 'comment' | 'edit' | 'review' | 'manage_tree';
+export type TreeCapabilities = Record<TreeCapability, boolean>;
+export type TreeLocalizedText = string | Record<string, string>;
+export type TreeTemplateRef = {id: string; version: string};
+export type TreeTemplatePin = TreeTemplateRef & {manifestHash: string};
+export type TreeContentBond =
+  | {kind: 'document'; template: TreeTemplatePin | null}
+  | {
+      kind: 'host';
+      hostType: string;
+      hostConfig: Record<string, unknown>;
+      hostRoleExpectations?: {read?: string[]; edit?: string[]};
+    };
+export type TreeRemoveReason =
+  | 'root' | 'required' | 'policy-forbidden' | 'required-descendant'
+  | 'forbidden-descendant' | 'child-count' | 'invalid-promotion' | 'not-owner';
+export type TreeNodeActions = {
+  addChild: boolean;
+  rename: boolean;
+  reorder: boolean;
+  reparent: boolean;
+  remove: boolean;
+  removeReason: TreeRemoveReason | null;
+};
+export type TreeAddOption = {
+  sectionTypeKey: string;
+  placementKey: string | null;
+  label: TreeLocalizedText;
+};
+export type TreeAuthoringHint = {
+  presence: 'required' | 'optional';
+  removal: 'subtree' | 'promote' | 'forbid';
+  minChildren: number;
+  maxChildren: number | null;
+  renamable: boolean;
+  movable: {reorder: boolean; reparent: boolean};
+  addChildren: {mode: 'any' | 'types' | 'none'; sectionTypeKeys: string[]};
+  addOptions: TreeAddOption[];
+  actions: TreeNodeActions;
+};
+
 export type DocumentTreeNode = {
   id: string;
   parentId: string | null;
@@ -42,11 +83,37 @@ export type DocumentTreeNode = {
   contentDocumentId: string;
 };
 
+/** Legacy tree page contract retained for pre-template consumers. */
 export type DocumentTreeSnapshot = {
   documentId: string;
   treeVersion: number;
   rootId: string | null;
   nodes: DocumentTreeNode[];
+};
+
+/** Current owner/recipient projection, including scoped and nullable host rows. */
+export type ProjectedTreeNode = Omit<
+  DocumentTreeNode,
+  'parentId' | 'position' | 'contentDocumentId'
+> & {
+  /** Scoped recipient rows deliberately omit structural coordinates. */
+  parentId?: string | null;
+  position?: number;
+  contentDocumentId: string | null;
+  content?: TreeContentBond;
+  placementKey?: string | null;
+  sectionTypeKey?: string;
+  capabilities?: TreeCapabilities;
+  /** Returned only to the unbound tree-wide owner. */
+  authoring?: TreeAuthoringHint;
+};
+export type ProjectedDocumentTreeSnapshot = {
+  documentId?: string;
+  scope?: 'tree-wide' | 'section';
+  target?: {treeId: string; nodeId?: string; documentId?: string};
+  treeVersion?: number;
+  rootId: string | null;
+  nodes: ProjectedTreeNode[];
 };
 
 export type BucketSummary = {
@@ -109,6 +176,16 @@ export type AuthConfig = { mode: AuthMode };
 export type DocumentRole = 'viewer' | 'commenter' | 'editor' | 'owner';
 
 export type DevTokenResponse = { token: string };
+
+export type TreeGrant = {
+  treeId: string;
+  bucket: string;
+  prefix: string;
+  role: DocumentRole;
+  nodeRoles?: Record<string, string[]>;
+  nodeId?: string;
+  documentId?: string;
+};
 
 export type HealthResponse = { ok: true };
 
@@ -272,10 +349,30 @@ export function createDevToken(
   documentId: string,
   role: DocumentRole = 'owner',
   name?: string,
+  options: {treeGrants?: TreeGrant[]} = {},
 ): Promise<DevTokenResponse> {
   return request<DevTokenResponse>('/api/dev/token', {
     method: 'POST',
-    body: JSON.stringify({documentId, role, name}),
+    body: JSON.stringify({
+      documentId,
+      role,
+      name,
+      ...(options.treeGrants === undefined ? {} : {treeGrants: options.treeGrants}),
+    }),
+  });
+}
+
+/** Dev-only tree projection token: no document narrowing, exact grants only. */
+export function createScopedDevToken(
+  bucket: string,
+  prefix: string,
+  role: DocumentRole,
+  name: string,
+  treeGrants: TreeGrant[],
+): Promise<DevTokenResponse> {
+  return request<DevTokenResponse>('/api/dev/token', {
+    method: 'POST',
+    body: JSON.stringify({bucket, prefix, role, name, treeGrants}),
   });
 }
 
@@ -551,7 +648,19 @@ export function getDocumentTree(
   );
 }
 
-/** The role the caller's token grants; the tree page gates its owner-only surfaces on it. */
+export function getProjectedDocumentTree(
+  id: string,
+  accessToken?: string,
+): Promise<ProjectedDocumentTreeSnapshot> {
+  return request<ProjectedDocumentTreeSnapshot>(
+    `/api/documents/${encodeURIComponent(id)}/tree`,
+    accessToken === undefined
+      ? undefined
+      : {headers: {Authorization: `Bearer ${accessToken}`}},
+  );
+}
+
+/** The role the caller's token grants; legacy pages may display it as metadata only. */
 export function getDocumentAccess(id: string): Promise<{role: DocumentRole}> {
   return request<{role: DocumentRole}>(
     `/api/documents/${encodeURIComponent(id)}/access`,
@@ -571,16 +680,23 @@ export type TreeDiff = {
   removed: string[];
   moved: string[];
   renamed: string[];
+  contentChanged?: string[];
+  templateChanged?: boolean;
+  policyChanged?: string[];
+  capabilitiesChanged?: string[];
 };
 
 export type TreeHistoryVersion = {
   treeVersion: number;
-  source: 'mutation' | 'backfill' | 'restore';
+  source: 'mutation' | 'backfill' | 'restore' | 'instantiate' | 'migration';
   actor: TreeActor | null;
   createdAt: string;
   summary: string;
   eventType: string | null;
   nodeId: string | null;
+  contentStatus?: 'erased';
+  activityStatus?: 'expired';
+  expiresAt?: string;
 };
 
 export type TreeHistoryPage = {
@@ -590,10 +706,29 @@ export type TreeHistoryPage = {
 
 export type TreeVersionDetail = {
   treeVersion: number;
-  source: 'mutation' | 'backfill' | 'restore';
+  contentStatus?: 'erased';
+  activityStatus?: 'expired';
+  expiresAt?: string;
+  source: 'mutation' | 'backfill' | 'restore' | 'instantiate' | 'migration';
   actor: TreeActor | null;
   createdAt: string;
-  snapshot: {schema: 1; rootId: string; nodes: TreeSnapshotNode[]};
+  snapshot:
+    | {schema: 1; rootId: string; nodes: TreeSnapshotNode[]}
+    | {
+        schema: 2;
+        source: 'mutation' | 'backfill' | 'restore' | 'instantiate' | 'migration';
+        template: TreeTemplatePin;
+        policySource: 'pinned-template';
+        rootId: string;
+        nodes: Array<TreeSnapshotNode & {
+          content: TreeContentBond;
+          placementKey: string | null;
+          sectionTypeKey: string;
+          authoring: Omit<TreeAuthoringHint, 'addChildren' | 'addOptions' | 'actions'> & {
+            addChildren: 'any' | 'none' | string[];
+          };
+        }>;
+      };
   diff: TreeDiff;
 };
 
@@ -644,6 +779,124 @@ export function restoreTreeVersion(
       body: JSON.stringify({version}),
       headers: {'If-Match': `"tree-${baseVersion}"`},
     },
+  );
+}
+
+export type AddTreeNodeRequest = {
+  parentId: string;
+  sectionTypeKey: string;
+  placementKey: string | null;
+  position: number;
+  label?: string;
+};
+export type AddTreeNodeResult = {
+  treeVersion: number;
+  node: ProjectedTreeNode;
+  nodes: ProjectedTreeNode[];
+  placementMap?: Record<string, string>;
+};
+export type RenameTreeNodeResult = {treeVersion: number; node: ProjectedTreeNode};
+export type MoveTreeNodeRequest = {nodeId: string; parentId: string; position: number};
+export type MoveTreeNodeResult = {
+  treeVersion: number;
+  node: ProjectedTreeNode;
+  from: {parentId: string | null; position: number};
+  to: {parentId: string | null; position: number};
+};
+export type RemoveTreeNodeResult = {
+  treeVersion: number;
+  removal: 'subtree' | 'promote';
+  removedNodeIds: string[];
+  promotedNodeIds: string[];
+  retainedContentDocumentIds: string[];
+};
+export type MigrationPrincipalDiff = {
+  nodeId: string;
+  principal: string;
+  old: TreeCapability[];
+  next: TreeCapability[];
+  oldVisible: boolean;
+  nextVisible: boolean;
+  gained: TreeCapability[];
+  lost: TreeCapability[];
+};
+export type MigrationGrantPreview = {
+  target: TreeTemplatePin;
+  diff: {nodes: MigrationPrincipalDiff[]};
+  diffHash: string;
+};
+
+function treeMutationInit(baseVersion: number, body: unknown, method = 'POST'): RequestInit {
+  return {
+    method,
+    headers: {'If-Match': `"tree-${baseVersion}"`},
+    body: JSON.stringify(body),
+  };
+}
+
+export function addTreeNode(
+  id: string,
+  input: AddTreeNodeRequest,
+  baseVersion: number,
+): Promise<AddTreeNodeResult> {
+  return request<AddTreeNodeResult>(
+    `/api/documents/${encodeURIComponent(id)}/tree/nodes`,
+    treeMutationInit(baseVersion, input),
+  );
+}
+
+export function renameTreeNode(
+  id: string,
+  nodeId: string,
+  label: string,
+  baseVersion: number,
+): Promise<RenameTreeNodeResult> {
+  return request<RenameTreeNodeResult>(
+    `/api/documents/${encodeURIComponent(id)}/tree/nodes/${encodeURIComponent(nodeId)}`,
+    treeMutationInit(baseVersion, {label}, 'PATCH'),
+  );
+}
+
+export function moveTreeNode(
+  id: string,
+  input: MoveTreeNodeRequest,
+  baseVersion: number,
+): Promise<MoveTreeNodeResult> {
+  return request<MoveTreeNodeResult>(
+    `/api/documents/${encodeURIComponent(id)}/tree/move`,
+    treeMutationInit(baseVersion, input),
+  );
+}
+
+export function removeTreeNode(
+  id: string,
+  nodeId: string,
+  baseVersion: number,
+): Promise<RemoveTreeNodeResult> {
+  return request<RemoveTreeNodeResult>(
+    `/api/documents/${encodeURIComponent(id)}/tree/nodes/${encodeURIComponent(nodeId)}`,
+    treeMutationInit(baseVersion, {}, 'DELETE'),
+  );
+}
+
+export function previewMigrationGrantChange(
+  id: string,
+  target: TreeTemplateRef,
+): Promise<MigrationGrantPreview> {
+  return request<MigrationGrantPreview>(
+    `/api/documents/${encodeURIComponent(id)}/tree/migration/grants/preview`,
+    {method: 'POST', body: JSON.stringify({target})},
+  );
+}
+
+export function approveMigrationGrantChange(
+  id: string,
+  input: {target: TreeTemplateRef; diffHash: string; approve: true},
+  baseVersion: number,
+): Promise<{treeVersion: number; template: TreeTemplatePin}> {
+  return request<{treeVersion: number; template: TreeTemplatePin}>(
+    `/api/documents/${encodeURIComponent(id)}/tree/migration/grants/approve`,
+    treeMutationInit(baseVersion, input),
   );
 }
 

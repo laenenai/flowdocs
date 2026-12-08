@@ -9,7 +9,7 @@
  * adds reconnects with a resumable `afterEventSeq` cursor.
  */
 
-import {apiUrl, getApiAccessToken, type DocumentTreeSnapshot} from './api';
+import {apiUrl, getApiAccessToken, type ProjectedDocumentTreeSnapshot} from './api';
 
 export type TreeEventPayload = {
   type: string;
@@ -23,8 +23,9 @@ export type TreeEventPayload = {
 };
 
 export type TreeStreamMessage =
-  | {kind: 'event'; eventSeq: number; documentId: string; treeVersion: number; event: TreeEventPayload}
-  | {kind: 'reset'; eventSeq: number; documentId: string; treeVersion: number; snapshot: DocumentTreeSnapshot};
+  | {kind: 'event'; eventSeq: number; cursor?: string; documentId: string; treeVersion: number; event: TreeEventPayload}
+  | {kind: 'reset'; eventSeq: number; cursor?: string; documentId: string; treeVersion: number | null; snapshot: ProjectedDocumentTreeSnapshot}
+  | {kind: 'invalidate'; eventSeq: 0; cursor: string; documentId: null; treeVersion: null};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -65,7 +66,7 @@ export function decodeTreeStreamFrame(frame: string): TreeStreamMessage | null {
     // Other field names are ignored, per the SSE dispatch rules.
   }
 
-  if (id === null || !/^\d+$/.test(id)) {
+  if (id === null || id.length === 0 || id.length > 512) {
     // Without an id the reader could not resume; only comments omit it.
     return null;
   }
@@ -83,6 +84,34 @@ export function decodeTreeStreamFrame(frame: string): TreeStreamMessage | null {
     return null;
   }
 
+  if (eventName === 'tree.invalidated') {
+    const cursor = typeof payload.cursor === 'string' ? payload.cursor : id;
+    return {
+      kind: 'invalidate',
+      eventSeq: 0,
+      cursor,
+      documentId: null,
+      treeVersion: null,
+    };
+  }
+  if (eventName === 'tree.snapshot') {
+    if (!isRecord(payload.snapshot) || !isRecord(payload.snapshot.target)) {
+      return null;
+    }
+    const treeId = payload.snapshot.target.treeId;
+    if (typeof treeId !== 'string') return null;
+    const cursor = typeof payload.cursor === 'string' ? payload.cursor : id;
+    return {
+      kind: 'reset',
+      eventSeq: 0,
+      cursor,
+      documentId: treeId,
+      treeVersion: null,
+      snapshot: payload.snapshot as ProjectedDocumentTreeSnapshot,
+    };
+  }
+
+  if (!/^\d+$/.test(id)) return null;
   const eventSeq = Number(id);
   if (!Number.isSafeInteger(eventSeq)) {
     return null;
@@ -101,7 +130,7 @@ export function decodeTreeStreamFrame(frame: string): TreeStreamMessage | null {
       eventSeq,
       documentId,
       treeVersion,
-      snapshot: payload.snapshot as DocumentTreeSnapshot,
+      snapshot: payload.snapshot as ProjectedDocumentTreeSnapshot,
     };
   }
 
@@ -218,6 +247,34 @@ export async function readTreeEventStream(
   }
 }
 
+/** Coalesces a live burst for 250 ms; fresh snapshots supersede stale events. */
+export function createTreeEventCoalescer(
+  onFlush: (messages: TreeStreamMessage[]) => void,
+): {push(message: TreeStreamMessage): void; close(): void} {
+  let pending: TreeStreamMessage[] = [];
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const flush = (): void => {
+    timer = null;
+    if (pending.length === 0) return;
+    const messages = pending;
+    pending = [];
+    onFlush(messages);
+  };
+  return {
+    push(message) {
+      if (message.kind === 'reset') pending = [];
+      pending.push(message);
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(flush, 250);
+    },
+    close() {
+      pending = [];
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+    },
+  };
+}
+
 const INITIAL_RETRY_DELAY_MS = 500;
 const MAX_RETRY_DELAY_MS = 5_000;
 
@@ -248,17 +305,18 @@ export async function subscribeTreeEvents(input: {
   documentIds: string[];
   onMessage: (message: TreeStreamMessage) => void;
   onReady?: () => void;
+  onError?: (message: string) => void;
   signal?: AbortSignal;
 }): Promise<void> {
-  const {documentIds, onMessage, onReady, signal} = input;
+  const {documentIds, onMessage, onReady, onError, signal} = input;
   const documents = documentIds.join(',');
-  let lastEventSeq: number | null = null;
+  let lastCursor: string | null = null;
   let retryDelayMs = INITIAL_RETRY_DELAY_MS;
 
   while (!signal?.aborted) {
     const parameters = new URLSearchParams({documents});
-    if (lastEventSeq !== null) {
-      parameters.set('afterEventSeq', String(lastEventSeq));
+    if (lastCursor !== null) {
+      parameters.set('afterEventSeq', lastCursor);
     }
     const headers = new Headers();
     const token = getApiAccessToken();
@@ -273,14 +331,22 @@ export async function subscribeTreeEvents(input: {
       });
       if (!response.ok) {
         response.body?.cancel().catch(() => {});
-        throw new Error(
-          `The event stream request failed with status ${response.status}.`,
-        );
+        // An opaque cursor is process-local and expiring. Unknown/rejected
+        // cursors deliberately restart with no cursor for a fresh projection.
+        if ((response.status === 400 || response.status === 410) && lastCursor !== null) {
+          lastCursor = null;
+        } else if (response.status === 401) {
+          lastCursor = null;
+          onError?.('Your session expired; reconnecting for a fresh snapshot.');
+        } else {
+          onError?.(`Live updates interrupted; reconnecting (status ${response.status}).`.slice(0, 160));
+        }
+        throw new Error('event stream reconnect');
       }
       await readTreeEventStream(
         response,
         (message) => {
-          lastEventSeq = message.eventSeq;
+          lastCursor = message.cursor ?? String(message.eventSeq);
           onMessage(message);
         },
         signal,

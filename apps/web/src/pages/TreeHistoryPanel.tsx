@@ -6,17 +6,17 @@ import {
   getTreeVersion,
   listTreeHistory,
   restoreTreeVersion,
-  type DocumentTreeSnapshot,
+  type ProjectedDocumentTreeSnapshot,
   type TreeHistoryVersion,
   type TreeVersionDetail,
 } from '../api';
 import {formatRelativeTime} from '../time';
-import {appendHistoryPage, outlineRows, versionMarks} from '../tree';
+import {appendHistoryPage, isTreeVersionRestoreAvailable, outlineRows, versionMarks} from '../tree';
 
 type Props = {
   treeId: string;
   currentVersion: number;
-  currentSnapshot: DocumentTreeSnapshot;
+  currentSnapshot: ProjectedDocumentTreeSnapshot;
   open: boolean;
   onClose: () => void;
   onRestored: () => void;
@@ -71,6 +71,7 @@ export function TreeHistoryPanel({
   const selectionRequestRef = useRef(0);
   const historyRequestRef = useRef(0);
   const mountedRef = useRef(true);
+  const dialogRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -169,12 +170,12 @@ export function TreeHistoryPanel({
   }
 
   async function restore() {
-    if (detail === null || restoring) {
+    if (detail === null || restoring || !isTreeVersionRestoreAvailable(detail)) {
       return;
     }
     const version = detail.treeVersion;
     const confirmed = window.confirm(
-      `Restore structure from version ${version}? This changes section order, hierarchy, and labels. Section content and permissions are not changed. Sections that are re-added start with no access for non-owners.`,
+      `Restore structure from version ${version}? Structure, order, and labels will change. Section content is preserved; the current template and current permissions remain in force. Re-added historical sections remain unavailable to non-owners. Erased content is never restored.`,
     );
     if (!confirmed) {
       return;
@@ -219,6 +220,21 @@ export function TreeHistoryPanel({
     if (event.key === 'Escape' && !restoring) {
       event.preventDefault();
       onClose();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const focusable = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), a[href], input:not([disabled]), [tabindex="0"]',
+    ) ?? []);
+    if (focusable.length === 0) return;
+    const first = focusable[0]!;
+    const last = focusable[focusable.length - 1]!;
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
     }
   }
 
@@ -227,6 +243,7 @@ export function TreeHistoryPanel({
   }
 
   const marks = detail === null ? null : versionMarks(detail.diff);
+  const unavailable = detail !== null && !isTreeVersionRestoreAvailable(detail);
   const currentById = new Map(
     currentSnapshot.nodes.map((node) => [node.id, node]),
   );
@@ -243,6 +260,7 @@ export function TreeHistoryPanel({
       onKeyDown={handleKeyDown}
     >
       <section
+        ref={dialogRef}
         id="tree-history-panel"
         className="tree-history-panel"
         role="dialog"
@@ -339,14 +357,20 @@ export function TreeHistoryPanel({
                     </strong>
                     <span>{detail.source}</span>
                   </div>
-                  <button
-                    type="button"
-                    className="button button-primary tree-history-restore"
-                    onClick={() => void restore()}
-                    disabled={restoring}
-                  >
-                    {restoring ? 'Restoring…' : 'Restore this version'}
-                  </button>
+                  {unavailable ? (
+                    <span className="tree-history-content-erased" role="status">
+                      {detail.contentStatus === 'erased' ? 'Content erased' : 'Activity expired'} — no restore is available.
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="button button-primary tree-history-restore"
+                      onClick={() => void restore()}
+                      disabled={restoring}
+                    >
+                      {restoring ? 'Restoring…' : 'Restore this version'}
+                    </button>
+                  )}
                 </div>
 
                 <ol className="tree-history-outline" aria-label="Historical outline">
@@ -370,12 +394,14 @@ export function TreeHistoryPanel({
                           ) : null}
                         </span>
                       </div>
-                      <Link
-                        className="tree-history-content-link"
-                        to={`/doc/${node.contentDocumentId}`}
-                      >
-                        Open current content
-                      </Link>
+                      {unavailable || node.contentDocumentId === null ? null : (
+                        <Link
+                          className="tree-history-content-link"
+                          to={`/doc/${node.contentDocumentId}`}
+                        >
+                          Open current content
+                        </Link>
+                      )}
                     </li>
                   ))}
                 </ol>
