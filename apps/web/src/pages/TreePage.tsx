@@ -16,7 +16,12 @@ import {
   type DocumentRole,
   type DocumentTreeSnapshot,
 } from '../api';
-import {canEditContent, outlineRows, planContentTokens} from '../tree';
+import {
+  canEditContent,
+  outlineRows,
+  planContentTokens,
+  sectionAnchorId,
+} from '../tree';
 import {subscribeTreeEvents} from '../tree-events';
 import {useLocalUser} from '../useLocalUser';
 import {TreeHistoryPanel} from './TreeHistoryPanel';
@@ -219,8 +224,56 @@ export function TreePage() {
     historyButtonRef.current?.focus();
   }, []);
 
+  // The outline links navigate by hash, so the hash is the current section.
+  const [currentHash, setCurrentHash] = useState('');
+  const pendingHashRef = useRef<string | null>(null);
+  useEffect(() => {
+    const readHash = () => {
+      const hash = window.location.hash;
+      pendingHashRef.current = hash === '' ? null : hash;
+      setCurrentHash(hash);
+    };
+    readHash();
+    window.addEventListener('hashchange', readHash);
+    return () => window.removeEventListener('hashchange', readHash);
+  }, []);
+
   const rows = snapshot === null ? [] : outlineRows(snapshot.nodes);
   const sections = snapshot?.nodes ?? [];
+
+  useEffect(() => {
+    const hash = pendingHashRef.current;
+    if (hash === null || hash !== currentHash) {
+      return;
+    }
+    const target = document.getElementById(hash.slice(1));
+    if (target !== null) {
+      target.scrollIntoView();
+      const box = target.getBoundingClientRect();
+      const scrollMarginTop = Number.parseFloat(
+        window.getComputedStyle(target).scrollMarginTop,
+      );
+      const editorsReady = sections.every((section) =>
+        document
+          .getElementById(sectionAnchorId(section.id))
+          ?.querySelector('[contenteditable]'),
+      );
+      const atDocumentEnd =
+        window.scrollY >=
+        document.documentElement.scrollHeight - window.innerHeight - 1;
+      if (
+        (window.scrollY === 0 && box.top >= 0 && box.top < window.innerHeight) ||
+        (editorsReady &&
+          (box.top <= scrollMarginTop + 1 ||
+            (atDocumentEnd && box.top >= 0 && box.top < window.innerHeight)))
+      ) {
+        // Editors can grow after their section first mounts. Keep retrying
+        // until the scroll really reaches the target, then leave later
+        // snapshots (and the reader's own scrolling) alone.
+        pendingHashRef.current = null;
+      }
+    }
+  });
 
   return (
     <main className="page tree-spike-page">
@@ -286,7 +339,17 @@ export function TreePage() {
                   className="tree-spike-node"
                   style={{paddingLeft: `${depth * 16}px`}}
                 >
-                  <span className="tree-spike-node-label">{node.label}</span>
+                  <a
+                    className="tree-spike-node-label"
+                    href={`#${sectionAnchorId(node.id)}`}
+                    aria-current={
+                      currentHash === `#${sectionAnchorId(node.id)}`
+                        ? 'true'
+                        : undefined
+                    }
+                  >
+                    {node.label}
+                  </a>
                   <span className="tree-spike-node-position">
                     #{node.position}
                   </span>
@@ -303,7 +366,11 @@ export function TreePage() {
             ) : null}
             {socket !== null
               ? sections.map((section) => (
-                  <section key={section.id} className="tree-spike-section">
+                  <section
+                    key={section.id}
+                    id={sectionAnchorId(section.id)}
+                    className="tree-spike-section"
+                  >
                     <header>
                       <div>
                         <h2>{section.label}</h2>

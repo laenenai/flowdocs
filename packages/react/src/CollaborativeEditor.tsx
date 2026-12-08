@@ -17,6 +17,7 @@ import {
 import {BlockGutter} from './BlockGutter';
 import {ConnectionBadge} from './ConnectionBadge';
 import {DebugPanel} from './DebugPanel';
+import {EditablePlugin} from './EditablePlugin';
 import {FindReplacePlugin} from './find/FindReplacePlugin';
 import {FloatingToolbar} from './FloatingToolbar';
 import {AssetsProvider} from './assets/AssetsContext';
@@ -740,7 +741,7 @@ function CollaborativeEditorInstance(
     onError,
     onStatusChange,
     placeholder,
-    readOnly,
+    readOnly = false,
     sections,
     showBlockGutter,
     user,
@@ -789,6 +790,7 @@ function CollaborativeEditorInstance(
               contentEditable={null}
               extension={collaborativeEditorExtension}
             >
+              <EditablePlugin readOnly={readOnly} />
               <EditorWorkspace
                 anchors={anchors}
                 assets={assets}
