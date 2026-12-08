@@ -147,6 +147,11 @@ func TestSignRejectsEmptyIdentity(t *testing.T) {
 		"blank name":          {ID: "u1", Name: "  "},
 		"id over 200 bytes":   {ID: strings.Repeat("u", 201), Name: "Ada"},
 		"name over 200 bytes": {ID: "u1", Name: strings.Repeat("n", 201)},
+		// JavaScript trim() strips U+FEFF, so a BOM-only identity is empty
+		// to the verifier even though strings.TrimSpace keeps it.
+		"only BOM id":                   {ID: "\uFEFF", Name: "Ada"},
+		"only BOM name":                 {ID: "u1", Name: "\uFEFF"},
+		"only JavaScript whitespace id": {ID: "\uFEFF\u00A0\u2028", Name: "Ada"},
 	}
 	for name, identity := range identities {
 		t.Run(name, func(t *testing.T) {
@@ -159,6 +164,118 @@ func TestSignRejectsEmptyIdentity(t *testing.T) {
 			}
 			if !expiresAt.IsZero() {
 				t.Errorf("Sign returned an expiry alongside the error")
+			}
+		})
+	}
+}
+
+func TestSignTrimsIdentityLikeJavaScript(t *testing.T) {
+	issuer, publicKey := newTestIssuer(t)
+
+	cases := []struct {
+		name     string
+		identity Identity
+		wantID   string
+		wantName string
+	}{
+		{
+			name:     "space padding",
+			identity: Identity{ID: " u1 ", Name: " Ada "},
+			wantID:   "u1",
+			wantName: "Ada",
+		},
+		{
+			name:     "no-break space padding",
+			identity: Identity{ID: "\u00A0u1\u00A0", Name: "\u00A0Ada\u00A0"},
+			wantID:   "u1",
+			wantName: "Ada",
+		},
+		{
+			name:     "byte order mark padding",
+			identity: Identity{ID: "\uFEFFu1\uFEFF", Name: "\uFEFFAda\uFEFF"},
+			wantID:   "u1",
+			wantName: "Ada",
+		},
+		{
+			name:     "mixed JavaScript whitespace padding",
+			identity: Identity{ID: "\uFEFF\u00A0\u3000u1\u2028\u2003", Name: "\u1680Ada\u205F\u2029"},
+			wantID:   "u1",
+			wantName: "Ada",
+		},
+		{
+			// U+0085 is whitespace to Go's strings.TrimSpace but not to
+			// JavaScript trim(): the verifier keeps it, so it is signed
+			// as-is rather than stripped here.
+			name:     "next line padding is kept",
+			identity: Identity{ID: "\u0085u1\u0085", Name: "\u0085Ada\u0085"},
+			wantID:   "\u0085u1\u0085",
+			wantName: "\u0085Ada\u0085",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			signed, _, err := issuer.Sign(tc.identity, Scope{Bucket: "default", Role: RoleEditor})
+			if err != nil {
+				t.Fatalf("Sign error = %v, want nil", err)
+			}
+
+			claims := &Claims{}
+			parsed, err := jwt.ParseWithClaims(
+				signed,
+				claims,
+				func(*jwt.Token) (any, error) { return publicKey, nil },
+				jwt.WithValidMethods([]string{"EdDSA"}),
+			)
+			if err != nil {
+				t.Fatalf("ParseWithClaims error = %v, want nil", err)
+			}
+			if !parsed.Valid {
+				t.Fatal("parsed token is invalid")
+			}
+			if claims.Subject != tc.wantID {
+				t.Errorf("sub = %q, want %q", claims.Subject, tc.wantID)
+			}
+			if claims.Name != tc.wantName {
+				t.Errorf("name = %q, want %q", claims.Name, tc.wantName)
+			}
+		})
+	}
+}
+
+func TestSignRejectsInvalidUTF8(t *testing.T) {
+	issuer, _ := newTestIssuer(t)
+
+	// A lone 0xff byte is never valid UTF-8. The long prefix is 1023 raw
+	// bytes, so it passes every pre-existing check, but encoding/json
+	// replaces each bad byte with the 3-byte U+FFFD: the claim the server
+	// decodes is 1027 bytes, past the 1024-byte limit Node enforces after
+	// normalization, so the token would be rejected there.
+	invalid := "\xff"
+	expandingPrefix := strings.Repeat("a", 1019) + "/" + invalid + invalid + "/"
+
+	cases := []struct {
+		name     string
+		identity Identity
+		scope    Scope
+	}{
+		{"id", Identity{ID: "u" + invalid + "1", Name: "Ada"}, Scope{Bucket: "default", Role: RoleEditor}},
+		{"name", Identity{ID: "u1", Name: "Ada" + invalid}, Scope{Bucket: "default", Role: RoleEditor}},
+		{"color", Identity{ID: "u1", Name: "Ada", Color: "#2563eb" + invalid}, Scope{Bucket: "default", Role: RoleEditor}},
+		{"prefix", Identity{ID: "u1", Name: "Ada"}, Scope{Bucket: "default", Role: RoleEditor, Prefix: "contracts" + invalid + "/"}},
+		{"document id", Identity{ID: "u1", Name: "Ada"}, Scope{Bucket: "default", Role: RoleEditor, DocumentID: "doc-1" + invalid}},
+		{"prefix that would expand past the byte limit", Identity{ID: "u1", Name: "Ada"}, Scope{Bucket: "default", Role: RoleEditor, Prefix: expandingPrefix}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			signed, expiresAt, err := issuer.Sign(tc.identity, tc.scope)
+			if err == nil {
+				t.Error("Sign error = nil, want an error")
+			}
+			if signed != "" {
+				t.Error("Sign returned a token alongside the error")
+			}
+			if !expiresAt.IsZero() {
+				t.Error("Sign returned an expiry alongside the error")
 			}
 		})
 	}
