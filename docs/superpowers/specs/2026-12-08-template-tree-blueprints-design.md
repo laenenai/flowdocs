@@ -2303,10 +2303,49 @@ possible and use UTF-8 byte length after normalization. Fixed v1 bounds are:
 | Host descriptor/config | 16 KiB JSON, depth 8, opaque ref 64 base64url characters plus trusted validator limits |
 | Comment/reply body | Existing 5,000 UTF-16 code units and 20 KiB UTF-8; quote 2,000 units and 8 KiB |
 | Search query / replacement / snippet | 512 bytes / 16 KiB / 512 bytes; early stop at 2,000 matches and 1 MiB result projection |
+| Aggregate inserted/replacement text per Replace All or mutation | 64 KiB total UTF-8 bytes after normalization across all targeted sections; chunking, match counts, or separate replacements do not reset the per-operation budget. |
+| Encoded Yjs update per section | 256 KiB binary update bytes per section/message, measured on the actual received update before decode/apply, not an estimate inferred from text or JSON size. |
+| Resulting live content document after merge | 16 MiB encoded state bytes using the same encoding used by revision persistence; measure the post-merge result, not the incoming request body or compressed transfer size. |
 | External error body / owner-policy detail | 256 bytes generic error / 4 KiB authorized path detail, without rejected values |
 | JSON API response | 4 MiB via streaming precheck; no full projection built before the result cap |
 | Single asset/rendition | 10 MiB each with fixed validated media type and existing asset parsing limits |
 | FlowDoc export / support bundle | 64 MiB / 16 MiB with explicit over-limit failure, never a silent partial dump |
+
+The three collaboration limits have distinct mandatory enforcement stages:
+
+1. **Client preflight before staging.** Before Replace All or a mutation is
+   staged, the client computes normalized UTF-8 aggregate inserted/replacement
+   text across all targets and the expected encoded update sizes. It does not
+   stage, schedule, poll additional targets, or emit an update when the total
+   exceeds 64 KiB or 256 KiB per section. This is UX and early-abort only, never
+   an authorization or measurement authority. Hidden/disposed targets do no work.
+2. **Independent server admission before expensive work.** The central
+   authorizer, attachment/generation checks, and byte guards run before Yjs
+   decoding, Lexical projection, history work, fan-out, or revision persistence.
+   The server measures the received 256 KiB update and the full 64 KiB aggregate
+   itself, rejecting `413 YjsUpdateTooLarge` or `413 ReplacePayloadTooLarge`.
+   A hostile client can send no alternate `estimatedBytes` claim to bypass them.
+   Early admission does not allow compressed/base64 overhead multiplication and
+   must use an already bounded connection/request envelope before buffer
+   allocation.
+3. **Post-merge resulting-state validation.** Under the existing document
+   revision/room serialization lock, the server stages the update on an isolated
+   candidate derived from the current committed document revision, merges it,
+   and measures the resulting encoded live state using revision-persistence
+   encoding. If it exceeds 16 MiB, return `409 DocumentSizeLimitExceeded` before
+   publish/broadcast/history/index/cache/revision writes. The shared live Yjs
+   document, its prior valid revision, and other actors' subsequent valid work
+   are not mutated. Debounced/remote-origin store paths repeat this check so a
+   late merge cannot bypass it. Below the limit, commit once and continue normal
+   authorization and revision behavior. Over-limit Replace All mutates no earlier
+   target because its aggregate is rejected before staging; rejection of an
+   individual post-merge overflow corrupts no target document.
+
+The generic 4 MiB JSON/response limit, 60 writes/minute rate limit,
+FlowDoc import/export ceilings, and HTTP body envelopes address different attack
+surfaces. None substitutes for the 64 KiB aggregate, 256 KiB encoded-update, or
+16 MiB post-merge content-state check, and no lower-level library default is
+asserted without these release tests.
 
 Comment threads paginate at 50 per page and replies at 100 per page; there is no
 unbounded “all comments plus all replies” route. Query pages and response byte
@@ -2608,6 +2647,19 @@ comment/anchor/search work, not optional post-rollout hardening:
    oversized replacements and payloads reject at admission, stale/cancelled
    jobs do no late writes, and per-principal/document rates hold across
    instances, not just per IP.
+    **Collaboration payload proof.** A hostile raw client bypassing browser
+    estimates and legitimate-size claims is rejected before expensive decode/
+    staging; an encoded update over 256 KiB returns `413 YjsUpdateTooLarge`;
+    aggregate replacements over 64 KiB return `413 ReplacePayloadTooLarge`,
+    including chunks that fit smaller limits individually. A near-limit document
+    crossed to 16 MiB + 1 byte after merging several under-limit updates returns
+    `409 DocumentSizeLimitExceeded` and remains byte-for-byte at its prior valid
+    revision with no partial live mutation, broadcast, history, cache/index
+    update, or late debounced store. Valid under-limit updates, including exact
+    64 KiB/256 KiB boundaries and a post-merge result exactly 16 MiB, commit once
+    and remain readable/merged without false rejection. These prove that JSON
+    response, write-rate, and FlowDoc import limits cannot substitute for wire
+    and post-merge checks.
 10. **Reproducible supply chain.** CI performs a clean `npm ci` using the
     committed lockfile and pinned toolchain, verifies no unexpected package or
     transitive lockfile changes, and reports vulnerability/license results.
@@ -2720,6 +2772,12 @@ depth after all server assertions pass.
     scope forms, attachment-conflict and duplicate/bin-size rejection, exact
     section selection, and non-owner scoped roles; N-section providers and all
     negative tests use that same contract.
+21. Live collaboration admission enforces 64 KiB aggregate inserted/replacement
+    text, 256 KiB encoded Yjs updates per section, and 16 MiB resulting live
+    documents after merge. Client preflight is defense in depth; independent
+    pre-decode server admission and post-merge persistence guards are mandatory.
+    Hostile-size/oversize/under-limit/result-integrity tests prove that JSON,
+    rate, and FlowDoc import limits are not substitutes.
 
 ## Risks
 
