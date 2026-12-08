@@ -17,8 +17,17 @@ async function increment(keyHmac: string, ttlSeconds: number): Promise<number> {
 }
 const deps = {increment, hmac: (value: string) => createHmac('sha256', secret).update(value).digest('base64url')};
 
-describe('shared fixed-window abuse limits', () => {
+// Redis is the production transport and CI starts one. Keep the suite
+// runnable without it by skipping only the shared-store cases; the
+// production-bypass guard below never touches Redis.
+const redisAvailable = await redis.connect().then(() => true).catch(() => false);
+
+describe.skipIf(!redisAvailable)('shared fixed-window abuse limits', () => {
   afterAll(async () => {
+    if (!redisAvailable) {
+      redis.disconnect();
+      return;
+    }
     const keys = await redis.keys(`${prefix}*`);
     if (keys.length > 0) await redis.del(...keys);
     await redis.quit();
@@ -41,7 +50,9 @@ describe('shared fixed-window abuse limits', () => {
       expect(await second.take({bucket, principal: 'another-principal', documentId, limit})).toBe(true);
     }
   });
+});
 
+describe('production rate-limit guard', () => {
   it('rejects the local Redis bypass in production',async () => {
     const previous = {node: process.env.NODE_ENV,disabled: process.env.TREE_RATE_LIMIT_REDIS_DISABLED,key: process.env.TREE_PRIVACY_HMAC_KEY};
     try {

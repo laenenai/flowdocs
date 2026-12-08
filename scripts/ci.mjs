@@ -111,7 +111,7 @@ async function stopServer(child) {
 }
 
 try {
-  compose('--profile', 'e2e', 'up', '-d', '--wait', 'db-e2e');
+  compose('--profile', 'e2e', 'up', '-d', '--wait', 'db-e2e', 'redis');
   run('npm', ['run', 'db:migrate']);
   run('npm', ['run', 'db:migrate:status']);
   // Malformed template YAML must fail the gate before anything is published.

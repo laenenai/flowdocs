@@ -113,8 +113,10 @@ describe('TreePage content and authoring integration', () => {
       ...Array.from({length: 127}, (_, index) => node(`n-${index}`, 'root', index)),
     ]);
     const view = renderPage();
-    await screen.findByTestId('section-editor');
-    await waitFor(() => expect(treeEvents.onReady).toBeTypeOf('function'));
+    // 128 rows plus the token-mint effect is heavy under a loaded CI runner;
+    // keep the assertion but allow enough time for the first editor mount.
+    await screen.findByTestId('section-editor', {}, {timeout: 10_000});
+    await waitFor(() => expect(treeEvents.onReady).toBeTypeOf('function'), {timeout: 10_000});
     const beforeRows = Array.from(view.container.querySelectorAll('[data-node-id]'));
     const beforeEditor = view.container.querySelector('.editor-card');
     expect(beforeRows).toHaveLength(128);
@@ -129,7 +131,7 @@ describe('TreePage content and authoring integration', () => {
       treeEvents.onReady!();
       await Promise.resolve();
     });
-    await screen.findByText('tree v5');
+    await screen.findByText('tree v5', {}, {timeout: 10_000});
 
     const afterRows = Array.from(view.container.querySelectorAll('[data-node-id]'));
     expect(afterRows).toHaveLength(128);
