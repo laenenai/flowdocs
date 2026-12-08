@@ -16,7 +16,12 @@ import {
   type DocumentRole,
   type DocumentTreeSnapshot,
 } from '../api';
-import {canEditContent, outlineRows, planContentTokens} from '../tree';
+import {
+  canEditContent,
+  outlineRows,
+  planContentTokens,
+  sectionAnchorId,
+} from '../tree';
 import {subscribeTreeEvents} from '../tree-events';
 import {useLocalUser} from '../useLocalUser';
 import {TreeHistoryPanel} from './TreeHistoryPanel';
@@ -219,6 +224,17 @@ export function TreePage() {
     historyButtonRef.current?.focus();
   }, []);
 
+  // The outline links navigate by hash, so the hash is the current section.
+  const [currentHash, setCurrentHash] = useState('');
+  useEffect(() => {
+    const readHash = () => {
+      setCurrentHash(window.location.hash);
+    };
+    readHash();
+    window.addEventListener('hashchange', readHash);
+    return () => window.removeEventListener('hashchange', readHash);
+  }, []);
+
   const rows = snapshot === null ? [] : outlineRows(snapshot.nodes);
   const sections = snapshot?.nodes ?? [];
 
@@ -286,7 +302,17 @@ export function TreePage() {
                   className="tree-spike-node"
                   style={{paddingLeft: `${depth * 16}px`}}
                 >
-                  <span className="tree-spike-node-label">{node.label}</span>
+                  <a
+                    className="tree-spike-node-label"
+                    href={`#${sectionAnchorId(node.id)}`}
+                    aria-current={
+                      currentHash === `#${sectionAnchorId(node.id)}`
+                        ? 'true'
+                        : undefined
+                    }
+                  >
+                    {node.label}
+                  </a>
                   <span className="tree-spike-node-position">
                     #{node.position}
                   </span>
@@ -303,7 +329,11 @@ export function TreePage() {
             ) : null}
             {socket !== null
               ? sections.map((section) => (
-                  <section key={section.id} className="tree-spike-section">
+                  <section
+                    key={section.id}
+                    id={sectionAnchorId(section.id)}
+                    className="tree-spike-section"
+                  >
                     <header>
                       <div>
                         <h2>{section.label}</h2>
