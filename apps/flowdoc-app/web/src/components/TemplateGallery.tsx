@@ -105,7 +105,7 @@ function TemplatePreview({ detail }: { detail: TemplateDetail }) {
 
       {sections.length > 0 ? (
         <div className="template-gallery-group">
-          <h3>Sections</h3>
+          <h3>Sections ({sections.length})</h3>
           <TemplateSectionChips sections={sections} />
         </div>
       ) : null}
@@ -352,8 +352,11 @@ export function TemplateGallery({ onClose, onCreated }: TemplateGalleryProps) {
               <p className="template-gallery-empty-title">No templates yet</p>
               <p className="template-gallery-empty-hint">
                 No published templates are visible in this bucket. Run{' '}
-                <code>npm run templates:publish</code> from the repository
-                root to publish the bundled template.
+                <code>
+                  npm run templates:publish -- templates/vendor-policy/1.0.0.yaml
+                  --scope deployment
+                </code>{' '}
+                from the repository root to publish the bundled template.
               </p>
             </div>
           ) : null}

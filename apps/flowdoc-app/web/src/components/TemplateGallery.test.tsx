@@ -170,7 +170,11 @@ describe('TemplateGallery', () => {
     renderGallery();
 
     expect(await screen.findByText('No templates yet')).toBeTruthy();
-    expect(screen.getByText('npm run templates:publish')).toBeTruthy();
+    expect(
+      screen.getByText(
+        'npm run templates:publish -- templates/vendor-policy/1.0.0.yaml --scope deployment',
+      ),
+    ).toBeTruthy();
   });
 
   it('shows the mapped load error with a retry that refetches', async () => {
@@ -213,6 +217,7 @@ describe('TemplateGallery', () => {
     expect(getTemplateMock).toHaveBeenCalledWith('vendor-policy', '1.0.0');
     expect(await screen.findByText('Finance')).toBeTruthy();
     expect(screen.getByText('Legal')).toBeTruthy();
+    expect(screen.getByText('Sections (2)')).toBeTruthy();
     expect(
       screen.getByText('Complete every required section before submitting.'),
     ).toBeTruthy();

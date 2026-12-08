@@ -26,7 +26,8 @@ export type UseRequirementsResult = {
  * Owns the one requirements projection for a document page. It fetches on
  * document change, polls while the tab is visible, refreshes on focus, and
  * discards any response whose document or request is no longer current so an
- * unmount can never set state.
+ * unmount can never set state. Whichever request is current when it settles
+ * also clears `loading`, so a superseded initial fetch cannot strand it.
  */
 export function useRequirements(
   documentId: string | null | undefined,
@@ -75,6 +76,16 @@ export function useRequirements(
           setError(describeRequirementsError(cause));
         }
         throw cause;
+      } finally {
+        // Whichever request is still current when it settles owns the
+        // loading flag, so a superseded initial fetch can never strand it.
+        if (
+          mountedRef.current &&
+          requestRef.current === requestId &&
+          documentRef.current === targetId
+        ) {
+          setLoading(false);
+        }
       }
     },
     [],
@@ -95,17 +106,7 @@ export function useRequirements(
     setError(null);
     setLoading(true);
 
-    void fetchProjection(documentId, requestId)
-      .catch(() => undefined)
-      .finally(() => {
-        if (
-          mountedRef.current &&
-          requestRef.current === requestId &&
-          documentRef.current === documentId
-        ) {
-          setLoading(false);
-        }
-      });
+    void fetchProjection(documentId, requestId).catch(() => undefined);
   }, [documentId, enabled, fetchProjection]);
 
   const refresh = useCallback(async (): Promise<void> => {

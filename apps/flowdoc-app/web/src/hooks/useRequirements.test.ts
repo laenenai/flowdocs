@@ -201,6 +201,53 @@ describe('useRequirements', () => {
     });
   });
 
+  it('clears loading when a superseding fetch settles even if the initial one never does', async () => {
+    let resolveInitial!: (value: RequirementsProjection) => void;
+    getRequirementsMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<RequirementsProjection>((resolve) => {
+            resolveInitial = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(projection('ready', 'digest-b'));
+
+    const { result } = renderHook(() => useRequirements('doc-1'));
+    expect(result.current.loading).toBe(true);
+
+    // Focus starts a second request before the initial one settles; the
+    // second request supersedes it.
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+    });
+    expect(getRequirementsMock).toHaveBeenCalledTimes(2);
+
+    // The focus request settles while the initial one is still pending:
+    // it owns the loading flag, so the flag clears and its projection is
+    // shown (the panel's Refresh/Try again depends on this).
+    await flush();
+    expect(result.current.loading).toBe(false);
+    expect(result.current.projection).toMatchObject({
+      status: 'ready',
+      manifestDigest: 'digest-b',
+    });
+    expect(result.current.error).toBeNull();
+
+    // The initial request settles late; it must not overwrite anything.
+    await act(async () => {
+      resolveInitial(projection('draft', 'digest-a'));
+      await Promise.resolve();
+    });
+
+    expect(result.current.projection).toMatchObject({
+      status: 'ready',
+      manifestDigest: 'digest-b',
+    });
+    expect(result.current.loading).toBe(false);
+    expect(result.current.error).toBeNull();
+  });
+
   it('refresh() re-fetches and rejects when the call fails', async () => {
     const failure = new ApiError(404, undefined);
     getRequirementsMock
