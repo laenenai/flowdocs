@@ -47,7 +47,10 @@ vi.mock('./db-pool.js', () => ({
 }));
 
 import {signDevToken} from './auth-dev.js';
-import {buildCollaborationServerConfiguration} from './collab.js';
+import {
+  buildCollaborationServerConfiguration,
+  TOKEN_SYNC_UNAUTHORIZED_REASON,
+} from './collab.js';
 import {env} from './env.js';
 import type {HistoryRecorder} from './history.js';
 import {getInstanceState} from './instance.js';
@@ -326,16 +329,28 @@ describe('collaboration token sync', () => {
     expect(connection.readOnly).toBe(true);
   });
 
-  it('rejects an invalid refreshed token', async () => {
+  it('rejects an invalid refreshed token and fails closed', async () => {
     const server = buildServer();
+    const connection = {context: {}, readOnly: false};
+    const connectionConfig = {readOnly: false};
+
+    // Pin the literal: the client package duplicates it to recognise the
+    // document-connection close Hocuspocus derives from this error.
+    expect(TOKEN_SYNC_UNAUTHORIZED_REASON).toBe('token-sync-unauthorized');
 
     await expect(
       server.configuration.onTokenSync!({
-        connection: {context: {}, readOnly: false},
-        connectionConfig: {readOnly: false},
+        connection,
+        connectionConfig,
         documentName,
         token: 'not-a-jwt',
       } as never),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({
+      code: 4401,
+      reason: TOKEN_SYNC_UNAUTHORIZED_REASON,
+    });
+
+    expect(connectionConfig.readOnly).toBe(true);
+    expect(connection.readOnly).toBe(true);
   });
 });

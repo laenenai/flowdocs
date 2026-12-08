@@ -60,10 +60,13 @@ a rejected token in place:
   the same time.
 
 Refresh attempts are bounded, so a permanently invalid token cannot mint JWTs
-forever. Hosts should still refresh proactively; the sandbox re-mints its
-one-hour dev token every 30 minutes. If no `refreshAccessToken` callback is
-supplied, a reconnect after expiry fails until the host supplies a new
-`accessToken`.
+forever. If the server rejects the refreshed token during token sync, the editor
+treats that close as an authentication failure, shows `unauthorized`, restarts
+the sync handshake after the next successful authentication, and retries within
+the same bound instead of leaving the badge at `connecting`. Hosts should still
+refresh proactively; the sandbox re-mints its one-hour dev token every 30
+minutes. If no `refreshAccessToken` callback is supplied, a reconnect after
+expiry fails until the host supplies a new `accessToken`.
 
 While the token is rejected, the connection badge reports `unauthorized`
 (“Authentication failed”) even if the socket is still open and retrying. See

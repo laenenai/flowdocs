@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
+import {isTokenSyncUnauthorizedClose} from './tokenSyncClose';
 import type {CollaborationSession} from './useCollaborationSession';
 import type {CollaborativeUser, EditorStatus} from './types';
 
@@ -127,6 +128,19 @@ export function useProviderStatus(
     }: {
       event?: {code?: number; reason?: string};
     }) => {
+      // A rejected in-place token sync arrives as an ordinary-looking close
+      // (code 1000) carrying the server's reason. It is an authentication
+      // failure, not a benign shutdown, so surface it as `unauthorized`.
+      if (isTokenSyncUnauthorizedClose(event)) {
+        authFailedRef.current = true;
+        update();
+        onErrorRef.current?.(
+          new Error(
+            'Collaboration authentication failed: the refreshed token was rejected.',
+          ),
+        );
+        return;
+      }
       // The provider clears isAuthenticated/isSynced before forwarding close,
       // so recompute instead of leaving a stale "Connected" badge.
       update();

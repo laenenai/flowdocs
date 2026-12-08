@@ -29,6 +29,7 @@ const providerMock = vi.hoisted(() => {
     off: (event: string, listener: Listener) => void;
     on: (event: string, listener: Listener) => void;
     sendToken: ReturnType<typeof vi.fn>;
+    startSync: ReturnType<typeof vi.fn>;
     options: ProviderOptions;
     isAuthenticated: boolean;
     isSynced: boolean;
@@ -55,6 +56,7 @@ const providerMock = vi.hoisted(() => {
       socket?.detach?.(this);
     });
     readonly sendToken = vi.fn(async () => {});
+    readonly startSync = vi.fn();
     isAuthenticated = false;
     isSynced = false;
     private readonly listeners = new Map<string, Set<Listener>>();
@@ -287,6 +289,186 @@ describe('useCollaborationSession token forwarding', () => {
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
     expect(readToken(provider?.options.token)).toBe('jwt-token-2');
     expect(provider?.sendToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('restarts sync when a refreshed token authenticates the connection', async () => {
+    const socket = {
+      connect: vi.fn(),
+      status: 'connected',
+    } as unknown as CollaborationSocket;
+    const refreshAccessToken = vi.fn(async () => 'jwt-token-2');
+
+    renderHook(() =>
+      useCollaborationSession(
+        'doc-1',
+        'ws://collab.test',
+        'jwt-token-1',
+        undefined,
+        socket,
+        refreshAccessToken,
+      ),
+    );
+    flushProviderCreation();
+
+    const provider = providerMock.instances[0];
+
+    await act(async () => {
+      provider?.emit('authenticationFailed', {reason: 'expired'});
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(provider?.startSync).not.toHaveBeenCalled();
+
+    await act(async () => {
+      provider!.isSynced = false;
+      provider?.emit('authenticated', {scope: 'read-write'});
+    });
+
+    // The rejected first attempt discarded the queued SyncStepOne, so a
+    // successful in-place re-auth has to start the sync handshake itself.
+    expect(provider?.startSync).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not restart sync when the provider is already synced', async () => {
+    const socket = {
+      connect: vi.fn(),
+      status: 'connected',
+    } as unknown as CollaborationSocket;
+    const refreshAccessToken = vi.fn(async () => 'jwt-token-2');
+
+    renderHook(() =>
+      useCollaborationSession(
+        'doc-1',
+        'ws://collab.test',
+        'jwt-token-1',
+        undefined,
+        socket,
+        refreshAccessToken,
+      ),
+    );
+    flushProviderCreation();
+
+    const provider = providerMock.instances[0];
+
+    await act(async () => {
+      provider?.emit('authenticationFailed', {reason: 'expired'});
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      provider!.isSynced = true;
+      provider?.emit('authenticated', {scope: 'read-write'});
+    });
+
+    expect(provider?.startSync).not.toHaveBeenCalled();
+  });
+
+  it('does not start an extra sync after a plain initial authentication', async () => {
+    const socket = {
+      connect: vi.fn(),
+      status: 'connected',
+    } as unknown as CollaborationSocket;
+    const refreshAccessToken = vi.fn(async () => 'jwt-token-2');
+
+    renderHook(() =>
+      useCollaborationSession(
+        'doc-1',
+        'ws://collab.test',
+        'jwt-token-1',
+        undefined,
+        socket,
+        refreshAccessToken,
+      ),
+    );
+    flushProviderCreation();
+
+    const provider = providerMock.instances[0];
+
+    await act(async () => {
+      provider!.isSynced = false;
+      provider?.emit('authenticated', {scope: 'read-write'});
+    });
+
+    // Hocuspocus's onOpen already sent SyncStepOne for a normal connection.
+    expect(refreshAccessToken).not.toHaveBeenCalled();
+    expect(provider?.startSync).not.toHaveBeenCalled();
+  });
+
+  it('recovers when the server rejects a refreshed token sync', async () => {
+    const socket = {
+      connect: vi.fn(),
+      status: 'connected',
+    } as unknown as CollaborationSocket;
+    const refreshAccessToken = vi.fn(async () => 'jwt-token-2');
+
+    renderHook(() =>
+      useCollaborationSession(
+        'doc-1',
+        'ws://collab.test',
+        'jwt-token-1',
+        undefined,
+        socket,
+        refreshAccessToken,
+      ),
+    );
+    flushProviderCreation();
+
+    const provider = providerMock.instances[0];
+
+    await act(async () => {
+      provider?.emit('close', {
+        event: {code: 1000, reason: 'token-sync-unauthorized'},
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(readToken(provider?.options.token)).toBe('jwt-token-2');
+    expect(provider?.sendToken).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      provider!.isSynced = false;
+      provider?.emit('authenticated', {scope: 'read-write'});
+    });
+
+    // The rejection closed the document connection, so re-auth alone is not
+    // enough: the client must send SyncStepOne again.
+    expect(provider?.startSync).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not refresh on an ordinary benign close', async () => {
+    const socket = {
+      connect: vi.fn(),
+      status: 'connected',
+    } as unknown as CollaborationSocket;
+    const refreshAccessToken = vi.fn(async () => 'jwt-token-2');
+
+    renderHook(() =>
+      useCollaborationSession(
+        'doc-1',
+        'ws://collab.test',
+        'jwt-token-1',
+        undefined,
+        socket,
+        refreshAccessToken,
+      ),
+    );
+    flushProviderCreation();
+
+    const provider = providerMock.instances[0];
+
+    await act(async () => {
+      provider?.emit('close', {
+        event: {code: 1000, reason: 'provider_initiated'},
+      });
+      await Promise.resolve();
+    });
+
+    expect(refreshAccessToken).not.toHaveBeenCalled();
+    expect(provider?.sendToken).not.toHaveBeenCalled();
   });
 
   it('stops refreshing after repeated authentication failures', async () => {

@@ -4,6 +4,7 @@ import {useEffect, useRef, useState} from 'react';
 import {Awareness} from 'y-protocols/awareness';
 import * as Y from 'yjs';
 import type {CollaborationSocket} from './collaborationSocket';
+import {isTokenSyncUnauthorizedClose} from './tokenSyncClose';
 
 export type CollaborationSession = {
   doc: Y.Doc;
@@ -96,6 +97,11 @@ export function useCollaborationSession(
   // here so the prop-change effect does not send it twice.
   const lastSentTokenRef = useRef<string | null>(null);
   const authFailureCountRef = useRef(0);
+  // Set when a rejected token starts a refresh. Hocuspocus's `onOpen` already
+  // runs the initial sync handshake, but a recovery on an existing socket (or
+  // after the server closed the document connection) does not, so the next
+  // `authenticated` must send SyncStepOne itself.
+  const needsSyncAfterRefreshRef = useRef(false);
 
   useEffect(() => {
     onErrorRef.current = onError;
@@ -218,9 +224,9 @@ export function useCollaborationSession(
     });
   }, [session, token]);
 
-  // Recover from an expired/revoked token without making the host recreate
-  // the editor: ask for a fresh token and send it on the live socket. The
-  // attempt cap keeps a permanently invalid token from minting forever.
+  // Recover from an expired/revoked or rejected token without making the host
+  // recreate the editor: ask for a fresh token and send it on the live socket.
+  // The attempt cap keeps a permanently invalid token from minting forever.
   useEffect(() => {
     if (session === null) {
       return;
@@ -228,7 +234,7 @@ export function useCollaborationSession(
     const {provider} = session;
     let cancelled = false;
 
-    const handleAuthenticationFailed = () => {
+    const recoverFromRejectedToken = () => {
       const refresh = refreshAccessTokenRef.current;
       if (
         refresh === undefined ||
@@ -237,6 +243,7 @@ export function useCollaborationSession(
         return;
       }
       authFailureCountRef.current += 1;
+      needsSyncAfterRefreshRef.current = true;
       void (async () => {
         try {
           const next = await refresh();
@@ -257,17 +264,47 @@ export function useCollaborationSession(
       })();
     };
 
+    const handleAuthenticationFailed = () => {
+      recoverFromRejectedToken();
+    };
+
+    // A rejected in-place token sync makes the server close the document
+    // connection (Hocuspocus sends a CLOSE message with code 1000 and our
+    // reason) rather than emitting `authenticationFailed`. Recover the same
+    // way; the later `authenticated` must also restart sync because the old
+    // document connection and its queued SyncStepOne are gone.
+    const handleClose = ({
+      event,
+    }: {
+      event?: {code?: number; reason?: string};
+    }) => {
+      if (isTokenSyncUnauthorizedClose(event)) {
+        recoverFromRejectedToken();
+      }
+    };
+
     const handleAuthenticated = () => {
       authFailureCountRef.current = 0;
+      if (!needsSyncAfterRefreshRef.current) {
+        return;
+      }
+      needsSyncAfterRefreshRef.current = false;
+      // A normal first connection already synced in Hocuspocus's `onOpen`;
+      // never send a redundant SyncStepOne.
+      if (!provider.isSynced) {
+        provider.startSync();
+      }
     };
 
     provider.on('authenticationFailed', handleAuthenticationFailed);
     provider.on('authenticated', handleAuthenticated);
+    provider.on('close', handleClose);
 
     return () => {
       cancelled = true;
       provider.off('authenticationFailed', handleAuthenticationFailed);
       provider.off('authenticated', handleAuthenticated);
+      provider.off('close', handleClose);
     };
   }, [session]);
 
