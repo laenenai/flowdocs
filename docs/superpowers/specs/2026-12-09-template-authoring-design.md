@@ -92,10 +92,9 @@ the surface is a source editor, not a guided form builder.
   package and are npm workspaces. Their API clients and styles are separate.
 - `flowdoc` is the packaging precedent: ESM, `tsup`, declarations, a CSS export,
   `files: ["dist"]`, `prepack`, and `publishConfig.access: public`.
-- The v3 branch merged `github/main` at `66d79ed`, so it now contains both
-  schema 3 and the Go showcase (`apps/flowdoc-app`). `main` still does not
-  contain schema 3. This feature branch includes that merge, so both apps are
-  available in one worktree.
+- v3 is merged to `github/main` at `0578e5c` (PR #13), so `main` now contains
+  both schema 3 and the Go showcase (`apps/flowdoc-app`). This feature branch is
+  based on that `main`.
 - `POST /api/templates/validate` and `POST /api/templates` will be discovered
   by `openapi.test.ts`, so `docs/openapi.json` must document both.
 - The global `/api` limiter is 600 capacity / 100 per second. YAML parsing is
@@ -152,7 +151,7 @@ for external consumers.
 ## Delivery sequencing
 
 The component and the server API are the stable seams, so the work is split
-into two plans that execute **in the same v3-based worktree**:
+into two plans that execute **in the same main-based worktree**:
 
 1. **Core.** The two server routes, the published `flowdoc-template-authoring`
    package, sandbox integration, OpenAPI/docs, packaging, and release wiring.
@@ -163,8 +162,8 @@ into two plans that execute **in the same v3-based worktree**:
    workspace.
 
 Both plans touch the same branch and run sequentially. The second is small and
-independent, but it no longer needs a main-based worktree: the v3 branch already
-contains the Go app via `66d79ed`.
+independent, but it no longer needs a separate worktree: `main` already contains
+the Go app alongside v3.
 
 ## Design
 
@@ -637,9 +636,9 @@ Pure helpers live in `src/model.ts` and are tested without a DOM:
 - No server-side drafts; publishing is atomic and immutable.
 - Host-backed section types remain unavailable until a trusted host registry is
   wired into the authoring path.
-- Work happens in one isolated worktree branched from
-  `feat/template-tree-authoring` after its `66d79ed` merge with `github/main`.
-  The core and Go-showcase plans execute sequentially in that worktree.
+- Work happens in one isolated worktree branched from `github/main` at
+  `0578e5c`, after v3 was merged. The core and Go-showcase plans execute
+  sequentially in that worktree.
 
 ## Size
 

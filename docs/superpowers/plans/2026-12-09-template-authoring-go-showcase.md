@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-09-template-authoring-design.md`
 
-**Prerequisite:** Execute this plan in the same v3-based worktree after the core plan, so `packages/template-authoring` exists and the server has the two routes. The v3 branch already contains the Go showcase (`apps/flowdoc-app`) via its `66d79ed` merge with `github/main`; no main-based worktree or npm publication is required.
+**Prerequisite:** Execute this plan in the same main-based worktree after the core plan, so `packages/template-authoring` exists and the server has the two routes. `main` already contains both schema 3 and the Go showcase (`apps/flowdoc-app`) via PR #13 (`0578e5c`); no separate worktree or npm publication is required.
 
 ## Global Constraints
 
