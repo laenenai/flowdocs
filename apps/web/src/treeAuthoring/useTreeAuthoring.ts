@@ -116,7 +116,8 @@ export function useTreeAuthoring(input: {
         id: target.id,
         version: target.version,
       });
-      if (epoch.current === capturedEpoch) setGrantPreview(result);
+      if (epoch.current !== capturedEpoch) return null;
+      setGrantPreview(result);
       return result;
     } catch (cause) {
       if (epoch.current === capturedEpoch) {
@@ -125,7 +126,7 @@ export function useTreeAuthoring(input: {
       }
       return null;
     } finally {
-      if (epoch.current === capturedEpoch) setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }, [treeId]);
 

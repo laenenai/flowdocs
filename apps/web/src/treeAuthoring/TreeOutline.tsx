@@ -134,7 +134,6 @@ const TreeRow = memo(function TreeRow({
     <li
       data-node-id={node.id}
       className={`tree-outline-row${selected ? ' is-selected' : ''}`}
-      aria-selected={selected}
       aria-level={depth + 1}
       style={{paddingInlineStart: `${depth * 16}px`}}
       onDragOver={(event) => {

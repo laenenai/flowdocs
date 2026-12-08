@@ -23,6 +23,26 @@ function toError(value: unknown): Error {
   return new Error('Unknown collaboration error');
 }
 
+function destroyAfterFailedAttach(
+  provider: HocuspocusProvider,
+  socket: CollaborationSocket,
+): void {
+  const providerMap = socket.configuration.providerMap;
+  const registeredProvider = providerMap.get(provider.effectiveName);
+  if (registeredProvider !== undefined && registeredProvider !== provider) {
+    // A failed duplicate-name provider must not detach the incumbent from the
+    // name-keyed map when its own socket listeners are released.
+    socket.configuration.providerMap = new Map();
+    try {
+      provider.destroy();
+    } finally {
+      socket.configuration.providerMap = providerMap;
+    }
+  } else {
+    provider.destroy();
+  }
+}
+
 /**
  * Creates one Y.Doc, Awareness instance, and HocuspocusProvider for a
  * document. `token` is the signed document access token passed to Hocuspocus;
@@ -54,7 +74,7 @@ export function useCollaborationSession(
     try {
       const doc = new Y.Doc();
       const awareness = new Awareness(doc);
-      let provider: HocuspocusProvider;
+      let provider: HocuspocusProvider | null = null;
 
       try {
         if (socket != null) {
@@ -79,7 +99,13 @@ export function useCollaborationSession(
           });
         }
       } catch (cause) {
-        // The provider was never created, so release the pieces we made.
+        if (provider !== null) {
+          if (socket != null) {
+            destroyAfterFailedAttach(provider, socket);
+          } else {
+            provider.destroy();
+          }
+        }
         awareness.destroy();
         doc.destroy();
         throw cause;

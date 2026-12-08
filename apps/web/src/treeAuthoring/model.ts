@@ -1,6 +1,5 @@
 import {
   ApiError,
-  getErrorMessage,
   type DocumentRole,
   type ProjectedTreeNode,
   type ProjectedDocumentTreeSnapshot,
@@ -260,5 +259,5 @@ export function treeAuthoringErrorMessage(error: unknown): string {
   }
   if (error.status === 429) return 'Too many requests. Wait and try again.';
   if (error.status >= 500) return 'The outline service is unavailable. Try again later.';
-  return getErrorMessage(error).slice(0, 160);
+  return 'The outline could not be updated. Try again.';
 }

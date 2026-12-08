@@ -8,12 +8,13 @@ export function fixedHostRoute(
 ): string | null {
   if (!/^[a-z][a-z0-9-]{0,63}$/.test(routeId)) return null;
   for (const allowed of allowedOrigins) {
+    if (!allowed.routeIds.includes(routeId)) continue;
     let origin: URL;
-    try { origin = new URL(allowed.origin); } catch { return null; }
-    if (!allowed.routeIds.includes(routeId) || origin.username !== '' || origin.password !== '' ||
-      origin.pathname !== '/' || origin.search !== '' || origin.hash !== '') return null;
+    try { origin = new URL(allowed.origin); } catch { continue; }
+    if (origin.username !== '' || origin.password !== '' ||
+      origin.pathname !== '/' || origin.search !== '' || origin.hash !== '') continue;
     const loopback = development && origin.protocol === 'http:' && ['127.0.0.1','localhost','[::1]'].includes(origin.hostname);
-    if (origin.protocol !== 'https:' && !loopback) return null;
+    if (origin.protocol !== 'https:' && !loopback) continue;
     if (development || !loopback) return `${origin.origin}/sections/${routeId}`;
   }
   return null;

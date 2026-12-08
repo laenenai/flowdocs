@@ -621,7 +621,7 @@ export function FindReplacePlugin({
         const response = await requestReplacement(provider, preflight.result);
         setStatus(response.replaced === 1 ? 'Replaced 1' : 'The document changed; search again.');
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : 'Replacement failed');
+        setStatus('Replacement failed; reload and try again.');
       }
       return;
     }
@@ -705,7 +705,7 @@ export function FindReplacePlugin({
         const result = await requestReplacement(provider, preflight.result);
         setStatus(replaceAllStatus(result.replaced, plan.policySkipped, result.stale));
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : 'Replacement failed');
+        setStatus('Replacement failed; reload and try again.');
       }
       return;
     }

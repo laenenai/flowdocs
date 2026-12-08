@@ -51,6 +51,8 @@ describe('TreeOutline SSR and accessible controls', () => {
     nodes[1] = node('child', 'root', 0, {label: 'Locked', authoring: authoring({renamable: false, actions: {addChild: false, rename: false, reorder: false, reparent: false, remove: false, removeReason: 'policy-forbidden'}})});
     const html = renderToString(<TreeOutline snapshot={ownerSnapshot(nodes)} selectedNodeId="root" />);
     expect(html).toContain('aria-label="Outline"');
+    expect(html).toContain('aria-current="true"');
+    expect(html).not.toContain('aria-selected=');
     expect(html).toContain('Add child to Root');
     expect(html).toContain('Rename Root');
     expect(html).toContain('Move Second');
@@ -168,12 +170,13 @@ describe('TreeOutline interactions', () => {
   it('keeps 128 row DOM nodes keyed across refresh and preserves selection/scroll', () => {
     const many = [node('root', null), ...Array.from({length: 127}, (_, index) => node(`n-${index}`, 'root', index))];
     const view = render(<div data-testid="viewport"><TreeOutline snapshot={ownerSnapshot(many)} selectedNodeId="n-100" /></div>);
-    const before = view.container.querySelector('[data-node-id="n-100"]');
+    const before = Array.from(view.container.querySelectorAll('[data-node-id]'));
     const viewport = view.getByTestId('viewport');
     viewport.scrollTop = 456;
     view.rerender(<div data-testid="viewport"><TreeOutline snapshot={ownerSnapshot(many.map((entry) => ({...entry})))} selectedNodeId="n-100" /></div>);
-    expect(view.container.querySelectorAll('[data-node-id]')).toHaveLength(128);
-    expect(view.container.querySelector('[data-node-id="n-100"]')).toBe(before);
+    const after = Array.from(view.container.querySelectorAll('[data-node-id]'));
+    expect(after).toHaveLength(128);
+    after.forEach((row, index) => expect(row).toBe(before[index]));
     expect(viewport.scrollTop).toBe(456);
   });
 });
@@ -201,6 +204,50 @@ describe('confirmation and migration review dialogs', () => {
     expect(document.activeElement).toBe(remove);
     fireEvent.click(cancel);
     expect(document.activeElement).toBe(opener);
+  });
+
+  it('disables an open removal when refreshed server actions revoke permission', () => {
+    const onConfirm = vi.fn();
+    const view = render(<RemoveNodeDialog snapshot={ownerSnapshot(defaultNodes())} nodeId="child" onCancel={() => {}} onConfirm={onConfirm} />);
+    const revoked = defaultNodes();
+    revoked[1] = node('child', 'root', 0, {
+      label: 'Child',
+      authoring: authoring({actions: {addChild: true, rename: true, reorder: true, reparent: true, remove: false, removeReason: 'policy-forbidden'}}),
+    });
+    view.rerender(<RemoveNodeDialog snapshot={ownerSnapshot(revoked)} nodeId="child" onCancel={() => {}} onConfirm={onConfirm} />);
+
+    const confirm = screen.getByRole('button', {name: 'Remove section'}) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    expect(screen.getByText(/Removal is forbidden by this template/)).not.toBeNull();
+    fireEvent.click(confirm);
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('moves focus to the next surviving row after removal instead of a detached opener', () => {
+    function Harness() {
+      const [nodes, setNodes] = useState(defaultNodes());
+      const [open, setOpen] = useState(false);
+      return <>
+        <TreeOutline snapshot={ownerSnapshot(nodes)} selectedNodeId="child" onRemove={() => setOpen(true)} />
+        {open ? <RemoveNodeDialog
+          snapshot={ownerSnapshot(nodes)}
+          nodeId="child"
+          onCancel={() => setOpen(false)}
+          onConfirm={() => {
+            setNodes((current) => current.filter((entry) => entry.id !== 'child'));
+            setOpen(false);
+          }}
+        /> : null}
+      </>;
+    }
+    render(<Harness />);
+    const opener = screen.getByRole('button', {name: 'Delete Child'});
+    opener.focus();
+    fireEvent.click(opener);
+    fireEvent.click(screen.getByRole('button', {name: 'Remove section'}));
+
+    expect(screen.queryByRole('button', {name: 'Child'})).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', {name: 'Second'}));
   });
 
   it('explains subtree counts and finite retention and traps the initial focus', () => {
@@ -315,6 +362,35 @@ describe('useTreeAuthoring generation and preflight', () => {
       resolveRefresh();
       expect(await pending).toBeNull();
     });
+  });
+
+  it('clears stale grant-preview busy state without accepting its result', async () => {
+    const preview: MigrationGrantPreview = {
+      target: {id: 'tree', version: '1.0.0', manifestHash: 'hash'},
+      diffHash: 'stale',
+      diff: {nodes: []},
+    };
+    let resolvePreview!: (value: MigrationGrantPreview) => void;
+    vi.spyOn(api, 'previewMigrationGrantChange').mockReturnValue(new Promise((resolve) => { resolvePreview = resolve; }));
+    const initial = ownerSnapshot(defaultNodes());
+    const view = renderHook(
+      ({snapshot}) => useTreeAuthoring({treeId: 'tree', snapshot, generation: 0, refresh: vi.fn()}),
+      {initialProps: {snapshot: initial}},
+    );
+    let pending!: Promise<MigrationGrantPreview | null>;
+    await act(async () => {
+      pending = view.result.current.previewGrants({id: 'tree', version: '1.0.0'});
+      await Promise.resolve();
+    });
+    expect(view.result.current.busy).toBe(true);
+
+    view.rerender({snapshot: {...initial, treeVersion: 5}});
+    await act(async () => {
+      resolvePreview(preview);
+      expect(await pending).toBeNull();
+    });
+    expect(view.result.current.busy).toBe(false);
+    expect(view.result.current.grantPreview).toBeNull();
   });
 
   it('requests canonical reauthorization after an expired mutation token', async () => {

@@ -137,7 +137,7 @@ function Harness({
   );
 }
 
-function replacementProvider() {
+function replacementProvider(failureMessage?: string) {
   const listeners = new Set<(event: {payload: string}) => void>();
   const provider = {
     sendStateless: vi.fn((payload: string) => {
@@ -146,7 +146,9 @@ function replacementProvider() {
         for (const listener of listeners) {
           listener({payload: JSON.stringify({
             type: 'flowdoc.replace-all.result', operationId: request.operationId,
-            ok: true, replaced: request.edits.length, stale: 0,
+            ...(failureMessage === undefined
+              ? {ok: true, replaced: request.edits.length, stale: 0}
+              : {ok: false, message: failureMessage}),
           })});
         }
       });
@@ -383,6 +385,22 @@ describe('find and replace', () => {
     expect(request.edits).toHaveLength(2);
     await screen.findByText('Replaced 2');
     expect(documentTexts()).toEqual(['Alpha alpha']);
+  });
+
+  it.each(['Replace', 'Replace all'])('maps collaboration failure details to closed actionable copy for %s', async (buttonName) => {
+    const provider = replacementProvider('Private server response with a document id');
+    render(<Harness provider={provider} seed={flatSeed('Alpha alpha')} />);
+    await waitFor(() => expect(capturedEditor).not.toBeNull());
+    await search('alpha');
+    await screen.findByText('1 of 2');
+    fireEvent.change(screen.getByLabelText('Replace with'), {
+      target: {value: 'beta'},
+    });
+    fireEvent.click(screen.getByRole('button', {name: buttonName}));
+
+    await waitFor(() => expect(document.body.textContent).toContain('Replacement failed; reload and try again.'));
+    expect(document.body.textContent).not.toContain('Private server response');
+    expect(document.body.textContent).not.toContain('document id');
   });
 
   it('aborts an over-limit replacement before transport or local mutation', async () => {

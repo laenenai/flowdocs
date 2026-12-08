@@ -418,7 +418,7 @@ export function TreePage() {
               snapshot={snapshot}
               selectedNodeId={selectedNodeId}
               busy={authoring.busy}
-              notice={authoring.error}
+              notice={removeNodeId === null && !grantOpen ? authoring.error : null}
               onSelect={setSelectedNodeId}
               onAdd={(request) => void onAdd(request)}
               onRename={(nodeId, label) => void authoring.rename(nodeId, label)}

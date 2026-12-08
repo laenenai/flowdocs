@@ -5,18 +5,22 @@ import {
   type ReactNode,
 } from 'react';
 import type {ProjectedDocumentTreeSnapshot} from '../api';
+import {outlineRows} from '../tree';
+import {removeReasonCopy, treeRowActions} from './model';
 
 export function DialogFrame({
   titleId,
   title,
   onCancel,
   busy = false,
+  fallbackFocus,
   children,
 }: {
   titleId: string;
   title: string;
   onCancel: () => void;
   busy?: boolean;
+  fallbackFocus?: () => void;
   children: ReactNode;
 }) {
   const dialogRef = useRef<HTMLElement>(null);
@@ -27,7 +31,11 @@ export function DialogFrame({
     previousFocus.current = document.activeElement;
   }
   useEffect(() => () => {
-    if (previousFocus.current instanceof HTMLElement) previousFocus.current.focus();
+    if (previousFocus.current instanceof HTMLElement && previousFocus.current.isConnected) {
+      previousFocus.current.focus();
+    } else {
+      fallbackFocus?.();
+    }
   }, []);
 
   function onKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
@@ -102,8 +110,24 @@ export function RemoveNodeDialog({
   }
   const directChildren = snapshot.nodes.filter((candidate) => candidate.parentId === nodeId).length;
   const promote = node.authoring?.removal === 'promote';
+  const removeAllowed = treeRowActions(node).remove;
+  const removeDenial = removeReasonCopy(treeRowActions(node).removeReason);
+  const rows = outlineRows(snapshot.nodes);
+  const nodeIndex = rows.findIndex((row) => row.node.id === nodeId);
+  const survivingRowId = rows.slice(nodeIndex + 1).find((row) => !descendants.has(row.node.id))?.node.id
+    ?? rows.slice(0, nodeIndex).reverse().find((row) => !descendants.has(row.node.id))?.node.id;
   return (
-    <DialogFrame titleId="remove-node-title" title={`Remove “${node.label}”?`} onCancel={onCancel} busy={busy}>
+    <DialogFrame
+      titleId="remove-node-title"
+      title={`Remove “${node.label}”?`}
+      onCancel={onCancel}
+      busy={busy}
+      fallbackFocus={() => {
+        const row = Array.from(document.querySelectorAll<HTMLElement>('[data-node-id]'))
+          .find((candidate) => candidate.dataset.nodeId === survivingRowId);
+        row?.querySelector<HTMLElement>('.tree-outline-label')?.focus();
+      }}
+    >
       <p id="remove-node-description">
         {promote
           ? `Remove this section and move ${directChildren} direct child${directChildren === 1 ? '' : 'ren'} to its parent?`
@@ -113,16 +137,18 @@ export function RemoveNodeDialog({
         cannot be restored.
       </p>
       <p className="tree-dialog-warning">This structural removal cannot be undone by editing the outline.</p>
-      {error ? <p className="tree-dialog-error" role="alert">{error}</p> : null}
+      {error ?? (!removeAllowed ? removeDenial : null) ? (
+        <p className="tree-dialog-error" role="alert">{error ?? removeDenial}</p>
+      ) : null}
       <div className="tree-dialog-actions">
         <button type="button" className="button" onClick={onCancel} disabled={busy}>Cancel</button>
         <button
           type="button"
           className="button button-danger"
-          autoFocus
-          disabled={busy}
+          autoFocus={removeAllowed}
+          disabled={busy || !removeAllowed}
           aria-describedby="remove-node-description"
-          onClick={() => onConfirm(nodeId)}
+          onClick={() => removeAllowed && onConfirm(nodeId)}
         >
           {busy ? 'Removing…' : 'Remove section'}
         </button>

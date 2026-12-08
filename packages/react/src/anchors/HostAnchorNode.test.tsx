@@ -403,6 +403,15 @@ describe('HostAnchorNode', () => {
     expect(fixedHostRoute('section',[{origin: 'http://example.test',routeIds: ['section']}],true)).toBeNull();
   });
 
+  it('evaluates later origin allowlist entries after malformed and nonmatching entries', () => {
+    expect(fixedHostRoute('section', [
+      {origin: 'https://wrong-route.example.test', routeIds: ['other']},
+      {origin: 'not a URL', routeIds: ['section']},
+      {origin: 'http://insecure.example.test', routeIds: ['section']},
+      {origin: 'https://anchors.example.test', routeIds: ['section']},
+    ])).toBe('https://anchors.example.test/sections/section');
+  });
+
   it('renders the generic unavailable fallback when the host renderer throws', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
 

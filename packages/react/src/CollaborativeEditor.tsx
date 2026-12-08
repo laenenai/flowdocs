@@ -17,6 +17,7 @@ import {
 import {BlockGutter} from './BlockGutter';
 import {ConnectionBadge} from './ConnectionBadge';
 import {DebugPanel} from './DebugPanel';
+import {EditablePlugin} from './EditablePlugin';
 import {FindReplacePlugin} from './find/FindReplacePlugin';
 import {FloatingToolbar} from './FloatingToolbar';
 import {AssetsProvider} from './assets/AssetsContext';
@@ -620,6 +621,7 @@ function EditorWorkspace({
               className="lce-content"
               dir="auto"
               placeholder={<div className="lce-placeholder">{placeholder}</div>}
+              role="textbox"
             />
 
             <TableActionBar />
@@ -805,6 +807,7 @@ function CollaborativeEditorInstance(
               contentEditable={null}
               extension={collaborativeEditorExtension}
             >
+              <EditablePlugin readOnly={readOnly} />
               <EditorWorkspace
                 accessToken={accessToken}
                 authorizationGeneration={authorizationGeneration}

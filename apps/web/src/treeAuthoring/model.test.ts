@@ -174,6 +174,13 @@ describe('closed errors and byte preflight', () => {
     expect(treeAuthoringErrorMessage(error).length).toBeLessThan(300);
   });
 
+  it('does not expose unclassified server response details', () => {
+    const error = new ApiError(418, 'private token and document id', {message: 'sensitive response detail'});
+    expect(treeAuthoringErrorMessage(error)).toBe('The outline could not be updated. Try again.');
+    expect(treeAuthoringErrorMessage(error)).not.toContain('private token');
+    expect(treeAuthoringErrorMessage(error)).not.toContain('sensitive response detail');
+  });
+
   it('aborts over-byte labels before staging while accepting exact UTF-8 boundaries', () => {
     expect(preflightTreeLabel('x'.repeat(256))).toBeNull();
     expect(preflightTreeLabel('x'.repeat(257))).toMatch(/256/);
