@@ -19,7 +19,7 @@ import type {
   Capability,
   DocumentRole,
 } from './auth-types.js';
-import type {TemplateManifest} from './templates/types.js';
+import type {DocumentTemplateManifest} from './templates/types.js';
 
 // Authorization helpers call documentExists after the token and capability
 // checks. Mock it so these tests stay focused on security boundaries and do
@@ -576,7 +576,7 @@ describe('api.ts route capability audit', () => {
 });
 
 describe('Hocuspocus authorization', () => {
-  const sectionManifest: TemplateManifest = {
+  const sectionManifest: DocumentTemplateManifest = {
     schema: 2,
     id: 'controlled-policy',
     version: '2.0.0',

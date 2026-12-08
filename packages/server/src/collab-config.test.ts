@@ -39,10 +39,16 @@ vi.mock('./db.js', () => ({
   getDocumentLocation: mocks.getDocumentLocation,
 }));
 
-import {buildCollaborationServerConfiguration} from './collab.js';
+import {
+  buildCollaborationServerConfiguration,
+  canEditAnySection,
+  type PinnedTemplate,
+} from './collab.js';
 import {env} from './env.js';
 import type {HistoryRecorder} from './history.js';
 import {getInstanceState} from './instance.js';
+import type {TreeTemplateManifest} from './templates/tree-manifest.js';
+import type {AccessClaims} from './auth-types.js';
 
 const REDIS_STUB = {priority: 1000};
 
@@ -251,6 +257,23 @@ describe('collaboration server configuration', () => {
       state,
       instanceId: getInstanceState().id,
     });
+  });
+
+  it('does not admit schema-3 manifests to document-template collaboration policy', async () => {
+    const tree = {schema: 3, kind: 'tree'} as TreeTemplateManifest;
+    if (false) {
+      // @ts-expect-error A pinned document policy may contain only schema 1/2.
+      const invalid: PinnedTemplate = {templateId: 'acme/tree', manifest: tree};
+      void invalid;
+    }
+    const claims = {
+      actor: {id: 'u1', name: 'User', color: '#000000'},
+      role: 'viewer',
+    } as AccessClaims;
+    const loader = async () =>
+      ({templateId: 'acme/tree', manifest: tree}) as unknown as PinnedTemplate;
+
+    await expect(canEditAnySection('doc-1', claims, loader)).resolves.toBe(false);
   });
 
   it('fetches documents with the postgres read', async () => {

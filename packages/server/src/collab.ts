@@ -26,7 +26,7 @@ import {
 } from './redis-extension.js';
 import {inScope} from './scope.js';
 import {effectiveCapabilities} from './templates/policy.js';
-import type {TemplateManifest} from './templates/types.js';
+import {assertDocumentTemplateManifest, type DocumentTemplateManifest} from './templates/types.js';
 import {parseTemplateManifest} from './templates/validate.js';
 import type {DocumentLocation} from './types.js';
 
@@ -60,7 +60,7 @@ export type ConnectionReadOnlyConfig = {
 /** The template a document is pinned to, resolved to its validated manifest. */
 export type PinnedTemplate = {
   templateId: string;
-  manifest: TemplateManifest;
+  manifest: DocumentTemplateManifest;
 };
 
 /** Test seam: load the document's pinned template, or `null` if unavailable. */
@@ -102,7 +102,9 @@ export async function loadPinnedTemplate(
   }
   try {
     return {
-      manifest: parseTemplateManifest(row.manifest),
+      manifest: assertDocumentTemplateManifest(
+        parseTemplateManifest(row.manifest),
+      ),
       templateId: row.template_id,
     };
   } catch {

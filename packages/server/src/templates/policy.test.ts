@@ -8,7 +8,7 @@ import {
   type EffectiveCapabilities,
   type PolicyTarget,
 } from './policy.js';
-import type {TemplateManifest} from './types.js';
+import type {DocumentTemplateManifest} from './types.js';
 
 const TEMPLATE_ID = 'vendor-policy';
 
@@ -17,7 +17,7 @@ const TEMPLATE_ID = 'vendor-policy';
  * internal `write` vocabulary and already include the implied read/comment
  * capabilities.
  */
-const manifest: TemplateManifest = {
+const manifest: DocumentTemplateManifest = {
   schema: 2,
   id: TEMPLATE_ID,
   version: '2.0.0',

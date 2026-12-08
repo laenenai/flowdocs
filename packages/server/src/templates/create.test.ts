@@ -25,7 +25,12 @@ vi.mock('../crypto.js', async (importOriginal) => {
 import {createDocumentFromTemplate} from '../db.js';
 import {KeyAlreadyExistsError} from '../types.js';
 import {buildTemplateState} from './instantiate.js';
-import type {TemplateManifest, TemplateRecord} from './types.js';
+import type {
+  DocumentTemplateManifest,
+  Schema1DocumentTemplateManifest,
+  Schema2DocumentTemplateManifest,
+  TemplateRecord,
+} from './types.js';
 
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
 const DEK = Buffer.alloc(32, 7);
@@ -36,7 +41,7 @@ const BLOB = {
 };
 const CREATED_AT = new Date('2026-12-06T10:00:00.000Z');
 
-const MANIFEST: TemplateManifest = {
+const MANIFEST: Schema1DocumentTemplateManifest = {
   schema: 1,
   id: 'controlled-policy',
   version: '1.0.0',
@@ -64,7 +69,7 @@ const MANIFEST: TemplateManifest = {
 
 // Raw schema-2 fixture: ACL capabilities use the authoring vocabulary
 // (`edit`); `parseTemplateManifest` normalizes them to `write`.
-const SCHEMA2_MANIFEST: TemplateManifest = {
+const SCHEMA2_MANIFEST: Schema2DocumentTemplateManifest = {
   schema: 2,
   id: 'controlled-policy',
   version: '2.0.0',
@@ -123,9 +128,9 @@ const SCHEMA2_MANIFEST: TemplateManifest = {
     },
   ],
   checks: [],
-} as unknown as TemplateManifest;
+} as unknown as Schema2DocumentTemplateManifest;
 
-function template(manifest: TemplateManifest = MANIFEST): TemplateRecord {
+function template(manifest: DocumentTemplateManifest = MANIFEST): TemplateRecord {
   return {
     templateId: manifest.id,
     version: manifest.version,
@@ -354,7 +359,10 @@ describe('createDocumentFromTemplate', () => {
   });
 
   it('refuses a schema-2 template without a workflow before writing anything', async () => {
-    const broken = template({...SCHEMA2_MANIFEST, workflow: undefined});
+    const broken = template({
+      ...SCHEMA2_MANIFEST,
+      workflow: undefined,
+    } as unknown as DocumentTemplateManifest);
 
     await expect(
       callCreate(buildTemplateState(SCHEMA2_MANIFEST), broken),

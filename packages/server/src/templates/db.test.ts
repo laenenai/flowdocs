@@ -12,11 +12,14 @@ import {
   listTemplates,
   publishTemplate,
 } from './db.js';
-import type {TemplateManifest} from './types.js';
+import type {
+  Schema1DocumentTemplateManifest,
+  TemplateManifest,
+} from './types.js';
 import {templateManifestHash} from './validate.js';
 
 function manifest(
-  overrides: Partial<TemplateManifest> = {},
+  overrides: Partial<Schema1DocumentTemplateManifest> = {},
 ): TemplateManifest {
   return {
     schema: 1,

@@ -29,6 +29,7 @@ import {
 import type {
   LocalizedText,
   SignoffDecision,
+  TemplateManifest,
   TemplateRecord,
   TemplateScope,
 } from './types.js';
@@ -39,6 +40,8 @@ export type TemplateSummary = {
   version: string;
   scope: TemplateScope;
   label: LocalizedText;
+  /** Omitted for documents so schema-1/2 responses stay byte-compatible. */
+  kind?: 'tree';
   requiredCount: number;
   optionalCount: number;
 };
@@ -67,7 +70,36 @@ function commentThreadId(req: Request): string {
   return value;
 }
 
+function treePlacementCounts(
+  manifest: Extract<TemplateManifest, {schema: 3}>,
+): {requiredCount: number; optionalCount: number} {
+  let requiredCount = 0;
+  let optionalCount = 0;
+  const pending = [manifest.tree.root];
+  while (pending.length > 0) {
+    const placement = pending.pop()!;
+    const presence =
+      placement.authoring?.presence ??
+      manifest.sectionTypes[placement.type]?.authoring?.presence ??
+      manifest.authoring.presence;
+    if (presence === 'required') requiredCount += 1;
+    else optionalCount += 1;
+    pending.push(...placement.children);
+  }
+  return {requiredCount, optionalCount};
+}
+
 function summarize(record: TemplateRecord): TemplateSummary {
+  if (record.manifest.schema === 3) {
+    return {
+      id: record.templateId,
+      version: record.version,
+      scope: record.scope,
+      label: record.label,
+      kind: 'tree',
+      ...treePlacementCounts(record.manifest),
+    };
+  }
   const requiredCount = record.manifest.blocks.filter(
     (block) => block.required,
   ).length;

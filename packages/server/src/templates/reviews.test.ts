@@ -41,7 +41,7 @@ import type {
   StatusEvent,
   TemplateBlockInstance,
   TemplateCheck,
-  TemplateManifest,
+  DocumentTemplateManifest,
   WorkflowDefinition,
 } from './types.js';
 
@@ -115,7 +115,7 @@ const BLOCK_IDS = {
   jurisdiction: 'block-jurisdiction',
 } as const;
 
-function baseManifest(checks: TemplateCheck[] = []): TemplateManifest {
+function baseManifest(checks: TemplateCheck[] = []): DocumentTemplateManifest {
   return {
     schema: 1,
     id: 'controlled-policy',
@@ -206,7 +206,7 @@ const SECTIONED_MANIFEST = {
     },
   ],
   checks: [],
-} as unknown as TemplateManifest;
+} as unknown as DocumentTemplateManifest;
 
 type LiveBlock =
   | {id: string; kind: 'heading'; text: string}
@@ -245,7 +245,7 @@ function liveBlocks(overrides: {
   return blocks;
 }
 
-function blockInstances(manifest: TemplateManifest): TemplateBlockInstance[] {
+function blockInstances(manifest: DocumentTemplateManifest): TemplateBlockInstance[] {
   const ids: Record<string, string> = {
     purpose: BLOCK_IDS.purpose,
     scope: BLOCK_IDS.scope,
@@ -430,7 +430,7 @@ type DbState = {
     workflow_id: string | null;
     workflow_version: number | null;
   };
-  manifest: TemplateManifest | null;
+  manifest: DocumentTemplateManifest | null;
   templateHash: string;
   instances: TemplateBlockInstance[];
   sections: SectionRow[];
@@ -447,7 +447,7 @@ let currentDocumentId: string;
 let sequence: number;
 
 function resetState(
-  manifest: TemplateManifest | null = baseManifest(CHECKS),
+  manifest: DocumentTemplateManifest | null = baseManifest(CHECKS),
   digestVersion = 1,
 ) {
   sequence = 0;

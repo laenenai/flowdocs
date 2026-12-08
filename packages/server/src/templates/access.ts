@@ -10,7 +10,7 @@ import {
   type PolicyTarget,
 } from './policy.js';
 import {projectDocument} from './projection.js';
-import type {TemplateManifest} from './types.js';
+import {assertDocumentTemplateManifest, type DocumentTemplateManifest} from './types.js';
 import {parsePinnedTemplateManifest} from './manifest.js';
 
 /**
@@ -66,7 +66,7 @@ type ResolvedBlock = {
   readonly: boolean;
   locked: boolean;
   templateId: string | null;
-  manifest: TemplateManifest | null;
+  manifest: DocumentTemplateManifest | null;
   createdBy: string | null;
   target: PolicyTarget;
 };
@@ -88,7 +88,7 @@ async function loadDocument(documentId: string): Promise<DocumentRow> {
 async function loadManifest(
   templateId: string,
   templateVersion: string,
-): Promise<TemplateManifest> {
+): Promise<DocumentTemplateManifest> {
   const result = await pool.query<TemplateRow>(
     `SELECT manifest
        FROM templates
@@ -103,7 +103,7 @@ async function loadManifest(
       'TemplateUnavailable',
     );
   }
-  return parsePinnedTemplateManifest(row.manifest);
+  return assertDocumentTemplateManifest(parsePinnedTemplateManifest(row.manifest));
 }
 
 async function loadRegistryRow(

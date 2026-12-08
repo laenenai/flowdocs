@@ -320,4 +320,31 @@ describe('loadTemplateSource', () => {
     expectValidationError(() => loadTemplateSource('{', 'x.json'));
     expectValidationError(() => loadTemplateSource('schema: 2\n', 'x.txt'));
   });
+
+  it('bounds raw schema-3 YAML/JSON to 256 normalized UTF-8 KiB', () => {
+    const jsonAtLimit = `{"schema":3,"pad":"${'x'.repeat(256 * 1024 - 21)}"}`;
+    expect(Buffer.byteLength(jsonAtLimit, 'utf8')).toBe(256 * 1024);
+    expect(loadTemplateSource(jsonAtLimit, 'tree.json')).toEqual({
+      schema: 3,
+      pad: 'x'.repeat(256 * 1024 - 21),
+    });
+    expectValidationError(() =>
+      loadTemplateSource(`${jsonAtLimit.slice(0, -2)}x"}`, 'tree.json'),
+    );
+
+    const yaml = `schema: 3\npad: ${'é'.repeat(128)}\n`;
+    expect(Buffer.byteLength(yaml.normalize('NFC'), 'utf8')).toBeLessThan(256 * 1024);
+    expectValidationError(() =>
+      loadTemplateSource(`schema: 3\npad: "${'x'.repeat(256 * 1024)}"\n`, 'tree.yaml'),
+    );
+  });
+
+  it('allows schema-3 YAML depth 64 and rejects depth 65 before materialization', () => {
+    const yamlAtDepth = (depth: number) =>
+      `schema: 3\npad:\n${Array.from({length: depth - 2}, (_, index) =>
+        `${'  '.repeat(index + 1)}nested:\n`,
+      ).join('')}${'  '.repeat(depth - 1)}value: true\n`;
+    expect(loadTemplateSource(yamlAtDepth(64), 'tree.yaml')).toBeDefined();
+    expectValidationError(() => loadTemplateSource(yamlAtDepth(65), 'tree.yaml'));
+  });
 });

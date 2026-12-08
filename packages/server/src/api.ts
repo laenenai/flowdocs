@@ -106,7 +106,7 @@ import {
 import {getTemplate, latestPublishedVersion} from './templates/db.js';
 import {buildTemplateState} from './templates/instantiate.js';
 import {mountTemplateRoutes} from './templates/routes.js';
-import type {TemplateRecord} from './templates/types.js';
+import {assertDocumentTemplateManifest, type TemplateRecord} from './templates/types.js';
 import {parseTemplateManifest} from './templates/validate.js';
 import {deleteTranslation, getTranslation, listTranslations} from './translation-db.js';
 import {translateDocument} from './translation.js';
@@ -676,7 +676,11 @@ export function createApi(
         ? null
         : await resolveTemplateForCreate(templateId, templateVersion, bucket);
     const templateManifest =
-      template === null ? null : parseTemplateManifest(template.manifest);
+      template === null
+        ? null
+        : assertDocumentTemplateManifest(
+            parseTemplateManifest(template.manifest),
+          );
 
     const explicitKey =
       req.body?.key === undefined ? undefined : validateKey(req.body.key);

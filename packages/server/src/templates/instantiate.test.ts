@@ -3,11 +3,15 @@ import {describe, expect, it} from 'vitest';
 import {blocksFromYState} from '../markdown.js';
 import {readStateAsJSON} from '../seed.js';
 import {buildTemplateState} from './instantiate.js';
-import type {TemplateManifest} from './types.js';
+import type {
+  Schema1DocumentTemplateManifest,
+  Schema2DocumentTemplateManifest,
+} from './types.js';
+import type {TreeTemplateManifest} from './tree-manifest.js';
 
 function manifest(
-  overrides: Partial<TemplateManifest> = {},
-): TemplateManifest {
+  overrides: Partial<Schema1DocumentTemplateManifest> = {},
+): Schema1DocumentTemplateManifest {
   return {
     schema: 1,
     id: 'controlled-policy',
@@ -59,7 +63,7 @@ function manifest(
   };
 }
 
-function schema2Fixture(): TemplateManifest {
+function schema2Fixture(): Schema2DocumentTemplateManifest {
   return {
     schema: 2,
     id: 'controlled-policy',
@@ -135,6 +139,15 @@ function textOf(node: SerializedNode): string {
 }
 
 describe('buildTemplateState', () => {
+  it('excludes schema-3 trees at both the type and runtime boundaries', () => {
+    const tree = {schema: 3, kind: 'tree'} as TreeTemplateManifest;
+    if (false) {
+      // @ts-expect-error Schema-3 trees must use the tree compiler, not block seeding.
+      buildTemplateState(tree);
+    }
+    expect(() => buildTemplateState(tree as never)).toThrow(/document template/i);
+  });
+
   it('seeds manifest blocks in order with their node types', () => {
     const {state} = buildTemplateState(manifest());
     const nodes = children(state);
@@ -356,7 +369,7 @@ describe('buildTemplateState', () => {
   });
 
   it('returns schema-2 rows in manifest order when sections interleave', () => {
-    const value: TemplateManifest = {
+    const value: Schema2DocumentTemplateManifest = {
       ...schema2Fixture(),
       blocks: [
         {

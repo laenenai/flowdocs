@@ -14,7 +14,7 @@ import {withDocumentLock} from '../locks.js';
 import {$isSectionNode} from '../section-node.js';
 import {HttpError} from '../types.js';
 import {buildTemplateBlockNode} from './instantiate.js';
-import type {TemplateManifest} from './types.js';
+import {assertDocumentTemplateManifest, type DocumentTemplateManifest} from './types.js';
 import {parsePinnedTemplateManifest} from './manifest.js';
 
 type RestoreInput = {
@@ -103,8 +103,8 @@ export async function restoreDocumentBlock({
       'TemplateUnavailable',
     );
   }
-  const manifest: TemplateManifest = parsePinnedTemplateManifest(
-    templateRow.manifest,
+  const manifest: DocumentTemplateManifest = assertDocumentTemplateManifest(
+    parsePinnedTemplateManifest(templateRow.manifest),
   );
   const templateBlock = manifest.blocks.find(
     (block) => block.key === target.position_key,

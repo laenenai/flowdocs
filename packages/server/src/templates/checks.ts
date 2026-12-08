@@ -7,7 +7,7 @@ import type {
   ProjectedTable,
   TemplateBlockInstance,
   TemplateCheck,
-  TemplateManifest,
+  DocumentTemplateManifest,
 } from './types.js';
 
 /**
@@ -205,7 +205,7 @@ export const CHECK_REGISTRY: Readonly<Record<CheckKind, RegisteredCheck>> = {
  * manifest order so the UI is stable between requests.
  */
 export function evaluateChecks(
-  manifest: TemplateManifest,
+  manifest: DocumentTemplateManifest,
   blocks: readonly TemplateBlockInstance[],
   projections: readonly BlockProjection[],
 ): CheckResult[] {
