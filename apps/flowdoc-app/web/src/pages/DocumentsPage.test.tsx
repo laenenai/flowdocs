@@ -10,6 +10,40 @@ import {
 } from '../api/client';
 import { DocumentsPage } from './DocumentsPage';
 
+// The gallery is a separate unit with its own tests; here it is a stub that
+// exposes its two callbacks as buttons.
+vi.mock('../components/TemplateGallery', () => ({
+  TemplateGallery: ({
+    onClose,
+    onCreated,
+  }: {
+    onClose: () => void;
+    onCreated: (document: DocumentSummary) => void;
+  }) => (
+    <div data-testid="template-gallery">
+      <button
+        type="button"
+        onClick={() =>
+          onCreated({
+            id: 'template-doc',
+            bucket: 'demo-bucket',
+            key: 'docs/template-doc',
+            address: 'demo-bucket / docs/template-doc',
+            title: 'From a template',
+            createdAt: '2026-12-08T09:00:00Z',
+            updatedAt: '2026-12-08T10:00:00Z',
+          })
+        }
+      >
+        Created
+      </button>
+      <button type="button" onClick={onClose}>
+        Close
+      </button>
+    </div>
+  ),
+}));
+
 // Only the two calls the page makes are swapped out; everything else
 // (ApiError, types, the other wrappers) stays real so the mocks can throw
 // genuine ApiError instances.
@@ -202,5 +236,71 @@ describe('DocumentsPage create', () => {
     expect(alert.textContent).toContain('Enter a title');
     expect(createDocumentMock).not.toHaveBeenCalled();
     expect(screen.queryByTestId('document-page')).toBeNull();
+  });
+});
+
+describe('DocumentsPage template gallery', () => {
+  it('is closed on mount and leaves the blank document form in place', async () => {
+    listDocumentsMock.mockResolvedValue([]);
+    createDocumentMock.mockResolvedValue(document('new-id', 'Fresh ideas'));
+
+    renderDocumentsPage();
+
+    expect(screen.queryByTestId('template-gallery')).toBeNull();
+
+    fireEvent.change(await screen.findByLabelText('Title'), {
+      target: { value: 'Fresh ideas' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'New document' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('document-page').textContent).toBe(
+        '/doc/new-id',
+      );
+    });
+    expect(createDocumentMock).toHaveBeenCalledWith('Fresh ideas');
+  });
+
+  it('opens the gallery when "New from template" is clicked', async () => {
+    listDocumentsMock.mockResolvedValue([]);
+
+    renderDocumentsPage();
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'New from template' }),
+    );
+
+    expect(screen.getByTestId('template-gallery')).toBeTruthy();
+  });
+
+  it('navigates to the created document when the gallery reports one', async () => {
+    listDocumentsMock.mockResolvedValue([]);
+
+    renderDocumentsPage();
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'New from template' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Created' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('document-page').textContent).toBe(
+        '/doc/template-doc',
+      );
+    });
+    expect(createDocumentMock).not.toHaveBeenCalled();
+  });
+
+  it('hides the gallery when it is closed', async () => {
+    listDocumentsMock.mockResolvedValue([]);
+
+    renderDocumentsPage();
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'New from template' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    expect(screen.queryByTestId('template-gallery')).toBeNull();
   });
 });

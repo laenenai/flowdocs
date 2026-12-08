@@ -6,6 +6,7 @@ import {
   listDocuments,
   type DocumentSummary,
 } from '../api/client';
+import { TemplateGallery } from '../components/TemplateGallery';
 
 /** Pulls the server's own message out of an ApiError body when it has one. */
 function serverMessage(body: unknown): string | null {
@@ -45,6 +46,7 @@ export function DocumentsPage() {
   const [titleDraft, setTitleDraft] = useState('');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [galleryOpen, setGalleryOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -95,13 +97,29 @@ export function DocumentsPage() {
           <h1>Documents</h1>
           <p className="muted">Open a document or start a new one.</p>
         </div>
-        {documents !== null && documents.length > 0 ? (
-          <span className="count-pill">
-            {documents.length}{' '}
-            {documents.length === 1 ? 'document' : 'documents'}
-          </span>
-        ) : null}
+        <div className="page-heading-actions">
+          {documents !== null && documents.length > 0 ? (
+            <span className="count-pill">
+              {documents.length}{' '}
+              {documents.length === 1 ? 'document' : 'documents'}
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className="button"
+            onClick={() => setGalleryOpen(true)}
+          >
+            New from template
+          </button>
+        </div>
       </div>
+
+      {galleryOpen ? (
+        <TemplateGallery
+          onClose={() => setGalleryOpen(false)}
+          onCreated={(document) => navigate(`/doc/${document.id}`)}
+        />
+      ) : null}
 
       <form
         className="new-document-form"
