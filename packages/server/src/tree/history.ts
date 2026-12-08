@@ -23,6 +23,7 @@ import {
 import {loadTreeRows, type Queryable} from './tree-db.js';
 import type {TreeEvent, TreeEventType} from './types.js';
 import type {TreeSnapshotSource} from './version-writer.js';
+import {isTreeContentErased} from './activity-store.js';
 
 /** Page size when the caller does not ask for one; routes clamp to 1–100. */
 const DEFAULT_HISTORY_LIMIT = 50;
@@ -32,6 +33,7 @@ const FALLBACK_NODE_LABEL = 'A section';
 
 export type TreeHistoryVersion = {
   treeVersion: number;
+  contentStatus?: 'erased';
   source: TreeSnapshotSource;
   actor: Actor | null;
   createdAt: string;
@@ -47,6 +49,7 @@ export type TreeHistoryPage = {
 
 export type TreeVersionDetail = {
   treeVersion: number;
+  contentStatus?: 'erased';
   source: TreeSnapshotSource;
   actor: Actor | null;
   createdAt: string;
@@ -163,21 +166,35 @@ export async function listTreeHistory(input: {
   // The extra row, when present, only says another page exists.
   const rows = result.rows.slice(0, limit);
   const hasMore = result.rows.length > limit;
+  const erasedRows = await db.query<{document_id: string}>(
+    'SELECT document_id FROM tree_tombstones WHERE tree_document_id=$1 AND document_id IS NOT NULL',
+    [input.documentId],
+  ).catch((error: unknown) => {
+    if ((error as {code?: string}).code === '42P01') return {rows: []};
+    throw error;
+  });
+  const erased = new Set(erasedRows.rows.map((row) => row.document_id));
   return {
-    versions: rows.map((row) => ({
-      treeVersion: Number(row.tree_version),
-      source: row.source,
-      actor: toActor(row.actor_id, row.actor_name),
-      createdAt: new Date(row.created_at).toISOString(),
-      summary: summarizeTreeVersion({
+    versions: rows.map((row) => {
+      const rowErased = parseTreeSnapshot(row.snapshot).nodes.some(
+        (node) => node.contentDocumentId !== null && erased.has(node.contentDocumentId),
+      );
+      return {
+        treeVersion: Number(row.tree_version),
         source: row.source,
+        actor: toActor(row.actor_id, row.actor_name),
+        createdAt: new Date(row.created_at).toISOString(),
+        summary: rowErased ? 'Content erased' : summarizeTreeVersion({
+          source: row.source,
+          eventType: row.event_type,
+          payload: row.payload,
+          snapshot: parseTreeSnapshot(row.snapshot),
+        }),
         eventType: row.event_type,
-        payload: row.payload,
-        snapshot: parseTreeSnapshot(row.snapshot),
-      }),
-      eventType: row.event_type,
-      nodeId: row.payload?.nodeId ?? null,
-    })),
+        nodeId: row.payload?.nodeId ?? null,
+        ...(rowErased ? {contentStatus: 'erased' as const} : {}),
+      };
+    }),
     nextBeforeVersion:
       hasMore && rows.length > 0
         ? Number(rows[rows.length - 1]!.tree_version)
@@ -259,8 +276,13 @@ export async function loadTreeVersionDetail(input: {
 
   const target = parseTreeSnapshot(row.snapshot);
   const audit = await currentAudit({documentId: input.documentId, target, db});
+  let erased = false;
+  for (const node of target.nodes) {
+    if (node.contentDocumentId !== null && await isTreeContentErased(node.contentDocumentId,db)) { erased = true; break; }
+  }
   return {
     treeVersion: Number(row.tree_version),
+    ...(erased ? {contentStatus: 'erased' as const} : {}),
     source: row.source,
     actor: toActor(row.actor_id, row.actor_name),
     createdAt: new Date(row.created_at).toISOString(),

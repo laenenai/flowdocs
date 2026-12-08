@@ -203,6 +203,10 @@ const ALWAYS_DOCUMENT_ROUTES: TreeRouteCoverageEntry[] = [
 ];
 
 const ALWAYS_COLLECTION_ROUTES: TreeRouteCoverageEntry[] = [
+  {method: 'POST', path: '/api/privacy/erasures', documentIdFrom: 'body', capability: 'tree-control'},
+  {method: 'POST', path: '/api/privacy/erasures/:erasureId/approve', documentIdFrom: 'body', capability: 'tree-control'},
+  {method: 'POST', path: '/api/privacy/holds', documentIdFrom: 'body', capability: 'tree-control'},
+  {method: 'DELETE', path: '/api/privacy/holds/:holdId', documentIdFrom: 'body', capability: 'tree-control'},
   collection('GET', '/api/buckets'),
   collection('POST', '/api/buckets'),
   collection('GET', '/api/buckets/:bucket/documents/lookup'),

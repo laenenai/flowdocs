@@ -33,6 +33,8 @@ import {
 import {loadTreeRows} from './tree-db.js';
 import type {TreeClaims, TreeEvent, TreeNodeRow} from './types.js';
 import {writeNextTreeVersion} from './version-writer.js';
+import {isTreeContentErased} from './activity-store.js';
+import {readLifecycleDays} from './lifecycle.js';
 
 export type RestoreTreeInput = {
   documentId: string;
@@ -219,12 +221,16 @@ export async function restoreTreeVersion(input: RestoreTreeInput): Promise<Resto
       });
     }
 
-    const recorded = await client.query<{snapshot: unknown}>(
-      `SELECT snapshot FROM document_tree_snapshots WHERE document_id = $1 AND tree_version = $2`,
+    const recorded = await client.query<{snapshot: unknown;created_at: Date | string}>(
+      `SELECT snapshot,created_at FROM document_tree_snapshots WHERE document_id = $1 AND tree_version = $2`,
       [input.documentId, input.version],
     );
     if (recorded.rows[0] === undefined) {
       throw new HttpError(404, `Tree version not found: ${input.version}`, 'TreeVersionNotFound');
+    }
+    const activityDays = readLifecycleDays(process.env).activity;
+    if (new Date(recorded.rows[0].created_at).getTime() + activityDays * 86_400_000 <= Date.now()) {
+      throw new HttpError(409,'The recorded tree activity has expired','TreeHistoryExpired');
     }
     const parsed = parseTreeSnapshot(recorded.rows[0].snapshot);
     if (parsed.schema !== 2) {
@@ -291,14 +297,14 @@ export async function restoreTreeVersion(input: RestoreTreeInput): Promise<Resto
 
     const contentDocumentIds = [...new Set(target.nodes.map((node) => node.contentDocumentId)
       .filter((id): id is string => id !== null))].sort();
-    const erased = input.isContentErased ?? (async () => false);
+    const erased = input.isContentErased ?? isTreeContentErased;
     const erasedIds: string[] = [];
     for (const id of contentDocumentIds) {
       if (await erased(id)) erasedIds.push(id);
     }
     if (erasedIds.length > 0) {
       throw new HttpError(409, 'Some restore content has been erased', 'TreeRestoreContentErased', {
-        contentDocumentIds: erasedIds,
+        erasedContentCount: erasedIds.length,
       });
     }
 

@@ -18,16 +18,18 @@ import {
 import {
   Component,
   useCallback,
+  useEffect,
+  useState,
   type JSX,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react';
 import {useHostAnchorContext} from './HostAnchorContext';
 import {
-  DEFAULT_HOST_ANCHOR_MAX_LABEL_LENGTH,
   validateHostAnchorPayload,
   type HostAnchorConfig,
   type HostAnchorPayload,
+  type HostAnchorResolution,
 } from './types';
 
 export const HOST_ANCHOR_TYPE = 'host-anchor';
@@ -101,13 +103,10 @@ function HostAnchorLabel({
   );
 }
 
-function safeLabel(
-  label: unknown,
-  config: HostAnchorConfig | null,
-): string {
-  const maxLength =
-    config?.maxLabelLength ?? DEFAULT_HOST_ANCHOR_MAX_LABEL_LENGTH;
-  return readString(label).slice(0, Math.max(0, maxLength));
+function safeLabel(label: unknown): string {
+  // Stored labels are never an authorization fallback. Valid author text is
+  // available only inside the trusted host payload, not in failure chrome.
+  return typeof label === 'string' && label.length > 0 ? 'Linked section' : 'Linked section';
 }
 
 function $rootChild(node: LexicalNode): LexicalNode | null {
@@ -203,7 +202,9 @@ function HostAnchorDecorator({
   payload: HostAnchorPayload;
 }): JSX.Element {
   const [editor] = useLexicalComposerContext();
-  const {config, readOnly: hostReadOnly} = useHostAnchorContext();
+  const {
+    config,readOnly: hostReadOnly,authorizationGeneration,authorizationEpoch,
+  } = useHostAnchorContext();
   const editable = useLexicalEditable();
   const [isSelected, setSelected] = useLexicalNodeSelection(nodeKey);
   const Renderer = config?.render ?? null;
@@ -211,7 +212,34 @@ function HostAnchorDecorator({
   // renderer sees the payload, not only in the create/update flow.
   const validation = validateHostAnchorPayload(payload, config ?? {});
   const anchor = validation.ok ? validation.anchor : null;
-  const label = safeLabel(payload.label, config);
+  const label = safeLabel(payload.label);
+  const [resolved,setResolved] = useState<{key: string; value: HostAnchorResolution | null}>({key: '',value: null});
+  const resolve = config?.resolve;
+  const allowedRouteIds = config?.allowedRouteIds;
+  const ref = anchor?.ref;
+  const epoch = `${authorizationEpoch}\u0000${ref ?? ''}`;
+
+  useEffect(() => {
+    if (resolve === undefined || ref === undefined) {
+      setResolved({key: epoch,value: null});
+      return undefined;
+    }
+    const controller = new AbortController();
+    void resolve({ref,generation: authorizationGeneration,signal: controller.signal}).then((resolution) => {
+      const allowed = resolution !== null && /^[a-z][a-z0-9-]{0,63}$/.test(resolution.routeId) &&
+        (allowedRouteIds ?? ['section']).includes(resolution.routeId);
+      if (!controller.signal.aborted) setResolved({key: epoch,value: allowed ? resolution : null});
+    }).catch(() => {
+      if (!controller.signal.aborted) setResolved({key: epoch,value: null});
+    });
+    return () => {
+      controller.abort();
+      // Drop route/target references and result closures at every epoch change.
+      setResolved({key: '',value: null});
+    };
+  }, [allowedRouteIds,authorizationGeneration,epoch,ref,resolve]);
+  const resolution = resolved.key === epoch ? resolved.value : null;
+  const awaitingResolution = anchor !== null && resolve !== undefined && resolved.key !== epoch;
 
   const update = useCallback(
     (next: HostAnchorPayload) => {
@@ -241,12 +269,13 @@ function HostAnchorDecorator({
   const fallback = (
     <HostAnchorLabel
       className="lce-host-anchor-fallback"
-      label={label}
+      label="Unavailable link"
       title={payload.anchorType}
     />
   );
 
-  const canRender = Renderer !== null && anchor !== null;
+  const canRender = Renderer !== null && anchor !== null && !awaitingResolution &&
+    (resolve === undefined || resolution !== null);
 
   return (
     <span
@@ -259,10 +288,12 @@ function HostAnchorDecorator({
       {canRender && Renderer !== null && anchor !== null ? (
         <HostAnchorErrorBoundary
           fallback={fallback}
-          key={`${nodeKey}:${anchor.anchorType}:${anchor.ref}:${anchor.label}:${anchor.display}`}
+          key={`${nodeKey}:${authorizationGeneration}:${anchor.anchorType}:${anchor.ref}:${anchor.display}`}
         >
           <Renderer
             anchor={anchor}
+            authorizationGeneration={authorizationGeneration}
+            resolution={resolution}
             readOnly={hostReadOnly || !editable}
             remove={remove}
             update={update}
@@ -275,7 +306,7 @@ function HostAnchorDecorator({
               ? 'lce-host-anchor-fallback'
               : 'lce-host-anchor-label'
           }
-          label={label}
+          label={anchor === null ? 'Unavailable link' : awaitingResolution ? 'Linked section' : resolve !== undefined && resolution === null ? 'Unavailable link' : label}
           title={payload.anchorType}
         />
       )}

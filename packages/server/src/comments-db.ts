@@ -17,6 +17,7 @@ import type {
 import type {FlowdocCommentThread} from './flowdoc/types.js';
 import {recordBlockingCommentReopen} from './templates/reviews.js';
 import {HttpError} from './types.js';
+import {assertCommentBudget} from './input-budgets.js';
 
 type CommentReplyJson = {
   id: string;
@@ -86,7 +87,9 @@ const THREAD_SELECT = `
       '[]'::json
     ) AS replies
   FROM comment_threads t
-  LEFT JOIN comment_replies r ON r.thread_id = t.id
+  LEFT JOIN LATERAL (
+    SELECT * FROM comment_replies WHERE thread_id = t.id ORDER BY created_at ASC LIMIT 100
+  ) r ON true
 `;
 
 function authorOf(
@@ -156,7 +159,8 @@ export async function listCommentThreads(
     `${THREAD_SELECT}
      WHERE t.document_id = $1
      GROUP BY t.id
-     ORDER BY t.created_at ASC`,
+     ORDER BY t.created_at ASC
+     LIMIT 50`,
     [documentId],
   );
   return result.rows.map(toThread);
@@ -179,6 +183,8 @@ export async function createCommentThread(
   documentId: string,
   input: CreateCommentThreadInput,
 ): Promise<CommentThread> {
+  try { assertCommentBudget({body: input.body,quote: input.quote}); }
+  catch { throw new HttpError(413,'Comment payload exceeds its budget','CommentPayloadTooLarge'); }
   const isImage = input.assetId !== undefined;
   if (isImage && (input.x === undefined || input.y === undefined)) {
     throw new Error('Image anchor requires both x and y coordinates');
@@ -215,6 +221,8 @@ export async function addCommentReply(
   threadId: string,
   input: CreateCommentReplyInput,
 ): Promise<CommentThread | null> {
+  try { assertCommentBudget({body: input.body}); }
+  catch { throw new HttpError(413,'Comment payload exceeds its budget','CommentPayloadTooLarge'); }
   const exists = await getCommentThread(documentId, threadId);
   if (!exists) {
     return null;
@@ -500,6 +508,12 @@ export async function insertImportedCommentThreads(
   documentId: string,
   threads: FlowdocCommentThread[],
 ): Promise<void> {
+  try {
+    for (const thread of threads) {
+      assertCommentBudget({body: thread.body,quote: thread.quote});
+      for (const reply of thread.replies) assertCommentBudget({body: reply.body});
+    }
+  } catch { throw new HttpError(413,'Comment payload exceeds its budget','CommentPayloadTooLarge'); }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');

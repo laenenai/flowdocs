@@ -1,6 +1,6 @@
 import type {InstanceState} from './instance.js';
 
-export type ReadinessCheck = {ok: boolean; error?: string};
+export type ReadinessCheck = {ok: boolean; error?: string; ledgerHeadHash?: string; retentionMode?: 'dry-run' | 'purge-signed-off'};
 
 export type ReadinessResult = {
   ready: boolean;
@@ -58,6 +58,9 @@ export function createReadiness(input: {
   defaultTreeTemplate?: () => Promise<boolean>;
   /** Actual Express/Hocuspocus inventory; production wiring always supplies it. */
   treeAuthorizerCoverage?: () => Promise<boolean>;
+  /** Full-chain verification; successful results expose only the verified head. */
+  tombstoneLedger?: () => Promise<string>;
+  retentionPurgeSignedOff?: () => boolean;
 }): Readiness {
   const draining: NamedCheck = {
     name: 'draining',
@@ -77,6 +80,17 @@ export function createReadiness(input: {
     input.treeAuthorizerCoverage === undefined
       ? null
       : probe('treeAuthorizerCoverage', input.treeAuthorizerCoverage);
+  const tombstoneLedger: NamedCheck | null = input.tombstoneLedger === undefined ? null : {
+    name: 'tombstoneLedger',
+    run: async () => {
+      try { return {ok: true, ledgerHeadHash: await input.tombstoneLedger!()}; }
+      catch { return {ok: false, error: 'TombstoneLedgerUnavailable'}; }
+    },
+  };
+  const retentionControl: NamedCheck = {
+    name: 'retentionControl',
+    run: async () => ({ok: true, retentionMode: input.retentionPurgeSignedOff?.() === true ? 'purge-signed-off' : 'dry-run'}),
+  };
 
   async function evaluate(checks: NamedCheck[]): Promise<ReadinessResult> {
     const entries = await Promise.all(
@@ -101,6 +115,12 @@ export function createReadiness(input: {
   if (treeAuthorizerCoverage !== null) {
     apiChecks.push(treeAuthorizerCoverage);
     websocketChecks.push(treeAuthorizerCoverage);
+  }
+  if (tombstoneLedger !== null) {
+    apiChecks.push(tombstoneLedger);
+    websocketChecks.push(tombstoneLedger);
+    apiChecks.push(retentionControl);
+    websocketChecks.push(retentionControl);
   }
 
   return {

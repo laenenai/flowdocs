@@ -28,7 +28,7 @@ const INLINE: SerializedHostAnchorNode = {
   type: 'host-anchor',
   version: 1,
   anchorType: 'customer',
-  ref: 'customer-42',
+  ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
   label: 'Acme Corp',
   display: 'inline',
 };
@@ -37,7 +37,7 @@ const BLOCK: SerializedHostAnchorNode = {
   type: 'host-anchor',
   version: 1,
   anchorType: 'project',
-  ref: 'project-7',
+  ref: 'kM8sR3v1Q9wZ6yN4bV2cXA',
   label: 'Apollo',
   display: 'block',
 };
@@ -67,7 +67,7 @@ function addAnchors(editor: LexicalEditor): void {
       paragraph.append(
         $createHostAnchorNode({
           anchorType: 'customer',
-          ref: 'customer-42',
+          ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
           label: 'Acme Corp',
           display: 'inline',
         }),
@@ -77,7 +77,7 @@ function addAnchors(editor: LexicalEditor): void {
       $getRoot().append(
         $createHostAnchorNode({
           anchorType: 'project',
-          ref: 'project-7',
+          ref: 'kM8sR3v1Q9wZ6yN4bV2cXA',
           label: 'Apollo',
           display: 'block',
         }),
@@ -199,7 +199,7 @@ describe('HostAnchorNode', () => {
         paragraph.append(
           $createHostAnchorNode({
             anchorType: 'customer',
-            ref: 'customer-42',
+            ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
             label: 'Acme Corp',
             display: 'inline',
           }),
@@ -220,7 +220,7 @@ describe('HostAnchorNode', () => {
           anchor,
           {
             anchorType: 'customer',
-            ref: 'customer-42',
+            ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
             label: 'Acme Corp',
             display: 'block',
           },
@@ -256,7 +256,7 @@ describe('HostAnchorNode', () => {
         $getRoot().append(
           $createHostAnchorNode({
             anchorType: 'project',
-            ref: 'project-7',
+            ref: 'kM8sR3v1Q9wZ6yN4bV2cXA',
             label: 'Apollo',
             display: 'block',
           }),
@@ -275,7 +275,7 @@ describe('HostAnchorNode', () => {
           block,
           {
             anchorType: 'project',
-            ref: 'project-7',
+            ref: 'kM8sR3v1Q9wZ6yN4bV2cXA',
             label: 'Apollo',
             display: 'inline',
           },
@@ -302,7 +302,7 @@ describe('HostAnchorNode', () => {
     );
   });
 
-  it('renders the label when no host renderer is configured', async () => {
+  it('renders a generic pre-resolution label when no host renderer is configured', async () => {
     function AnchorEditor(): JSX.Element {
       return (
         <LexicalComposer
@@ -318,7 +318,7 @@ describe('HostAnchorNode', () => {
               paragraph.append(
                 $createHostAnchorNode({
                   anchorType: 'customer',
-                  ref: 'customer-42',
+                  ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
                   label: 'Acme Corp',
                   display: 'inline',
                 }),
@@ -339,11 +339,12 @@ describe('HostAnchorNode', () => {
     }
 
     render(<AnchorEditor />);
-    const label = await screen.findByText('Acme Corp');
+    const label = await screen.findByText('Linked section');
     expect(label.className).toContain('lce-host-anchor-label');
+    expect(screen.queryByText('Acme Corp')).toBeNull();
   });
 
-  it('renders the label fallback when the host renderer throws', async () => {
+  it('renders the generic unavailable fallback when the host renderer throws', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     function ExplodingRenderer(): JSX.Element {
@@ -369,7 +370,7 @@ describe('HostAnchorNode', () => {
               $getRoot().append(
                 $createHostAnchorNode({
                   anchorType: 'customer',
-                  ref: 'customer-42',
+                  ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
                   label: 'Safe fallback label',
                   display: 'block',
                 }),
@@ -389,8 +390,9 @@ describe('HostAnchorNode', () => {
     }
 
     render(<AnchorEditor />);
-    const fallback = await screen.findByText('Safe fallback label');
+    const fallback = await screen.findByText('Unavailable link');
     expect(fallback.className).toContain('lce-host-anchor-fallback');
+    expect(screen.queryByText('Safe fallback label')).toBeNull();
   });
 
   it.each([
@@ -422,8 +424,9 @@ describe('HostAnchorNode', () => {
 
     render(<UntrustedAnchorEditor anchors={anchors} payload={payload} />);
 
-    const fallback = await screen.findByText(payload.label);
+    const fallback = await screen.findByText('Unavailable link');
     expect(fallback.className).toContain('lce-host-anchor-fallback');
+    expect(screen.queryByText(payload.label)).toBeNull();
     expect(renderer).not.toHaveBeenCalled();
     expect(screen.queryByText('Unsafe renderer')).toBeNull();
   });
@@ -441,15 +444,16 @@ describe('HostAnchorNode', () => {
         anchors={anchors}
         payload={{
           anchorType: 'customer',
-          ref: 'customer-42',
+          ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
           label: 'Disallowed type label',
           display: 'inline',
         }}
       />,
     );
 
-    const fallback = await screen.findByText('Disallowed type label');
+    const fallback = await screen.findByText('Unavailable link');
     expect(fallback.className).toContain('lce-host-anchor-fallback');
+    expect(screen.queryByText('Disallowed type label')).toBeNull();
     expect(renderer).not.toHaveBeenCalled();
   });
 
@@ -462,7 +466,7 @@ describe('HostAnchorNode', () => {
         paragraph.append(
           $createHostAnchorNode({
             anchorType: 'customer',
-            ref: 'customer-42',
+            ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
             label: 'Json anchor label',
             display: 'inline',
           }),
@@ -486,7 +490,7 @@ describe('HostAnchorNode', () => {
     expect(renderer.mock.calls[0]?.[0]).toMatchObject({
       anchor: expect.objectContaining({
         anchorType: 'customer',
-        ref: 'customer-42',
+        ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
         display: 'inline',
       }),
       readOnly: false,
@@ -520,7 +524,7 @@ describe('HostAnchorNode', () => {
               paragraph.append(
                 $createHostAnchorNode({
                   anchorType: 'customer',
-                  ref: 'customer-42',
+                  ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
                   label: 'Read only anchor',
                   display: 'inline',
                 }),
@@ -548,7 +552,7 @@ describe('HostAnchorNode', () => {
 describe('validateHostAnchorPayload', () => {
   const valid = {
     anchorType: 'customer',
-    ref: 'customer-42',
+    ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
     label: 'Acme Corp',
     display: 'inline' as const,
   };
@@ -600,5 +604,14 @@ describe('validateHostAnchorPayload', () => {
     expect(
       validateHostAnchorPayload({...valid, display: 'sideways'}).ok,
     ).toBe(false);
+  });
+
+  it.each([
+    'tree:tree-id/section:node-id', 'https://example.com/x', 'example.com',
+    '127.0.0.1', '169.254.169.254', 'data:text/html,x', 'javascript:alert(1)',
+    '//redirect.example/x', '%68%74%74%70%73%3a%2f%2fexample.com',
+    'short-base64', 'label-looking-value', 'a'.repeat(65),
+  ])('rejects structured, fetchable, derived, encoded and under-128-bit refs: %s', (ref) => {
+    expect(validateHostAnchorPayload({...valid, ref}).ok).toBe(false);
   });
 });

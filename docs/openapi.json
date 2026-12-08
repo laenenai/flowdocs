@@ -63,6 +63,10 @@
       "description": "Append-only versions and restore"
     },
     {
+      "name": "Privacy",
+      "description": "Independent erasure approval and legal holds; target locators are never returned in receipts"
+    },
+    {
       "name": "Review",
       "description": "Requirements checklist and the submit/accept/return lifecycle"
     },
@@ -154,6 +158,43 @@
             }
           }
         }
+      }
+    },
+    "/api/privacy/erasures": {
+      "post": {
+        "tags": ["Privacy"],
+        "summary": "Request erasure as the unbound tree-wide owner",
+        "operationId": "requestErasure",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["resourceKind", "resourceLocator", "idempotencyKey", "reasonCode"], "properties": {"resourceKind": {"type": "string", "enum": ["tree-content", "comment", "asset", "export", "support-bundle"]}, "resourceLocator": {"type": "string", "maxLength": 300}, "idempotencyKey": {"type": "string", "maxLength": 128}, "reasonCode": {"type": "string", "enum": ["owner-request", "privacy-request", "retention-expiry", "legal-erasure"]}}}}}},
+        "responses": {"202": {"description": "Pending independent approval; includes only erasure and request hashes"}, "400": {"$ref": "#/components/responses/BadRequest"}, "403": {"description": "Owner authority is required"}, "409": {"description": "Idempotent replay conflict"}, "422": {"description": "Invalid bounded reason or resource kind"}}
+      }
+    },
+    "/api/privacy/erasures/{erasureId}/approve": {
+      "post": {
+        "tags": ["Privacy"],
+        "summary": "Approve erasure as the independent privacy service",
+        "operationId": "approveErasure",
+        "parameters": [{"name": "erasureId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["expectedRequestHash"], "properties": {"expectedRequestHash": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}}}}},
+        "responses": {"200": {"description": "Erasure receipt and verified ledger head; never a target locator"}, "403": {"description": "Independent service approval is required"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"description": "Expected request changed or a legal hold blocks erasure"}}
+      }
+    },
+    "/api/privacy/holds": {
+      "post": {
+        "tags": ["Privacy"],
+        "summary": "Create a scoped legal hold (privacy service only)",
+        "operationId": "createPrivacyHold",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["scopeKind", "scopeId", "reasonCode", "authority", "reviewAfter"], "properties": {"scopeKind": {"type": "string", "enum": ["tree", "document", "backup", "log"]}, "scopeId": {"type": "string", "maxLength": 128}, "reasonCode": {"type": "string", "enum": ["litigation", "regulatory-investigation", "preservation-order"]}, "authority": {"type": "string", "maxLength": 128}, "reviewAfter": {"type": "string", "format": "date-time", "description": "At most ninety days in the future"}}}}}},
+        "responses": {"201": {"description": "Hold ID only"}, "403": {"description": "Privacy service required"}, "422": {"description": "Invalid bounded hold or review window"}}
+      }
+    },
+    "/api/privacy/holds/{holdId}": {
+      "delete": {
+        "tags": ["Privacy"],
+        "summary": "Release a legal hold and resume original deadlines (privacy service only)",
+        "operationId": "releasePrivacyHold",
+        "parameters": [{"name": "holdId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+        "responses": {"204": {"description": "Released"}, "403": {"description": "Privacy service required"}, "404": {"$ref": "#/components/responses/NotFound"}}
       }
     },
     "/api/dev/token": {

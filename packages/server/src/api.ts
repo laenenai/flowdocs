@@ -88,6 +88,10 @@ import {instantiateTree} from './tree/instantiate.js';
 import {mountTreeEventStream} from './tree/event-stream.js';
 import type {TreeEventHub} from './tree/event-hub.js';
 import {mountTreeRoutes} from './tree/routes.js';
+import {mountPrivacyRoutes} from './tree/privacy-routes.js';
+import {sharedRateLimiter} from './distributed-rate-limit.js';
+import {operationalLog} from './observability.js';
+import {assertSafeMetricLabels} from './metrics.js';
 import {isTreeContainer, isTreeContentDocument, loadFilteredTree} from './tree/tree-db.js';
 import {getVersion, listVersions} from './history-db.js';
 import type {HistoryRecorder} from './history.js';
@@ -97,6 +101,7 @@ import {metrics, metricsHandler} from './metrics.js';
 import {
   createRateLimitMiddleware,
   createTokenBucket,
+  requestClientKey,
 } from './rate-limit.js';
 import {
   deleteBlock,
@@ -196,11 +201,13 @@ export function httpRequestMetrics(
 ): void {
   const done = metrics.httpRequestSeconds.startTimer();
   res.on('finish', () => {
-    done({
+    const labels = {
       method: req.method,
       route: routePattern(req),
       status: String(res.statusCode),
-    });
+    };
+    assertSafeMetricLabels(labels);
+    done(labels);
   });
   next();
 }
@@ -635,6 +642,9 @@ export function createApi(
   // Duration tracking runs before the body parser too, so parse time is
   // included and parse errors are recorded (as `unmatched` routes).
   app.use(httpRequestMetrics);
+  // Dev minting has a tighter envelope than ordinary JSON. Registering it
+  // first makes body-parser skip this route in the generic 1 MiB parser below.
+  if (getAuthMode() === 'dev') app.use('/api/dev/token', express.json({limit: '16kb'}));
   app.use(express.json({limit: '1mb'}));
 
   // Operational metrics. Intentionally unauthenticated: the endpoint is
@@ -946,6 +956,10 @@ export function createApi(
             ...(treeGrants === undefined ? {} : {treeGrants}),
             ...(nodeRoles === undefined ? {} : {nodeRoles}),
           });
+          const allowed = await sharedRateLimiter().take({
+            bucket: 'mint', principal: requestClientKey(req), limit: 10,
+          });
+          if (!allowed) throw new HttpError(429, 'Too many requests', 'TooManyRequests');
           res.json({token});
           return;
         }
@@ -967,6 +981,10 @@ export function createApi(
           ...(treeGrants === undefined ? {} : {treeGrants}),
           ...(nodeRoles === undefined ? {} : {nodeRoles}),
         });
+        const allowed = await sharedRateLimiter().take({
+          bucket: 'mint', principal: requestClientKey(req), limit: 10,
+        });
+        if (!allowed) throw new HttpError(429, 'Too many requests', 'TooManyRequests');
         res.json({token});
       }),
     );
@@ -1734,6 +1752,7 @@ export function createApi(
   });
   mountTemplateRoutes(app, hocuspocus);
   mountTreeRoutes(app, {bus: treeBus});
+  mountPrivacyRoutes(app);
   if (options.treeHub !== undefined) {
     mountTreeEventStream(app, {hub: options.treeHub});
   }
@@ -1769,14 +1788,11 @@ export function createApi(
         res.status(404).json({error: 'Asset not found'});
         return;
       }
-      // The request id (stamped on the response) and the instance id tie
-      // the log line to what the client saw and which instance served it.
-      console.error(
-        `[instance=${getInstanceState().id} request=${
-          (req as RequestWithId).requestId ?? 'unassigned'
-        }] ${req.method} ${req.originalUrl} failed`,
-        error,
-      );
+      // Never serialize raw URLs, DB errors, request IDs, stacks or bodies.
+      operationalLog({
+        routeId: routePattern(req), statusClass: '5xx', result: 'failure',
+        errorCode: 'InternalError', latencyBucket: 'unknown',
+      });
       res.status(500).json({error: 'Internal server error'});
     },
   );

@@ -23,6 +23,7 @@ import {
   type TreeSnapshotState,
 } from './snapshot.js';
 import {loadTreeRows} from './tree-db.js';
+import {appendSecurityLedgerEntry} from './activity-store.js';
 import type {TreeEvent} from './types.js';
 
 export type {TreeSnapshotSource} from './snapshot.js';
@@ -240,6 +241,23 @@ export async function writeTreeVersion(
     ],
   );
   const row = inserted.rows[0]!;
+  const securityEvent = input.event.type === 'tree.migration.grants.approved' ? 'grants.approved'
+    : input.event.type === 'tree.migration.applied' ? 'migration.applied'
+      : input.event.type === 'tree.node.acl' ? 'tree.acl.changed'
+        : input.event.type === 'tree.node.visibility' ? 'tree.policy.changed' : null;
+  if (securityEvent !== null) {
+    await appendSecurityLedgerEntry({
+      eventType: securityEvent,treeDocumentId: input.documentId,
+      documentId: input.documentId,actorId: input.actor.id,
+      occurredAt: new Date(row.created_at),
+      payload: {
+        ...(input.event.diffHash === undefined ? {} : {diffHash: input.event.diffHash}),
+        ...(input.event.planHash === undefined ? {} : {planHash: input.event.planHash}),
+        ...(input.event.target?.manifestHash === undefined ? {} : {manifestHash: input.event.target.manifestHash}),
+        status: 'complete',
+      },
+    },client);
+  }
   await insertTreeSnapshot(client, {
     documentId: input.documentId,
     treeVersion: input.treeVersion,

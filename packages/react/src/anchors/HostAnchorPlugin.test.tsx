@@ -54,10 +54,14 @@ function AnchorEditor({
   anchors,
   readOnly = false,
   withAssets = false,
+  authorizationGeneration = 0,
+  authorizationToken = 'token-a',
 }: {
   anchors?: HostAnchorConfig | null;
   readOnly?: boolean;
   withAssets?: boolean;
+  authorizationGeneration?: number;
+  authorizationToken?: string;
 }): JSX.Element {
   const assets: AssetsConfig = {
     fetch: vi.fn(),
@@ -81,10 +85,10 @@ function AnchorEditor({
       }}
     >
       <AssetsProvider assets={withAssets ? assets : null}>
-        <HostAnchorProvider config={anchors} readOnly={readOnly}>
+        <HostAnchorProvider config={anchors} readOnly={readOnly} authorizationGeneration={authorizationGeneration} authorizationToken={authorizationToken}>
           <CaptureEditor />
           <Toolbar readOnly={readOnly} />
-          <HostAnchorPlugin config={anchors} readOnly={readOnly} />
+          <HostAnchorPlugin config={anchors} readOnly={readOnly} authorizationGeneration={authorizationGeneration} authorizationToken={authorizationToken} />
           <RichTextPlugin
             contentEditable={<ContentEditable aria-label="Anchor editor" />}
             placeholder={null}
@@ -105,14 +109,14 @@ function json(): string {
 
 const INLINE_PAYLOAD: HostAnchorPayload = {
   anchorType: 'customer',
-  ref: 'customer-42',
+  ref: 'hJ7kQ2v9L0xYz3mP8rT5uA',
   label: 'Acme Corp',
   display: 'inline',
 };
 
 const BLOCK_PAYLOAD: HostAnchorPayload = {
   anchorType: 'project',
-  ref: 'project-7',
+  ref: 'kM8sR3v1Q9wZ6yN4bV2cXA',
   label: 'Apollo',
   display: 'block',
 };
@@ -236,6 +240,26 @@ describe('host anchor toolbar actions', () => {
     fireEvent.click(screen.getByRole('button', {name: 'Insert anchor'}));
 
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(json()).not.toContain('host-anchor');
+  });
+
+  it('discards late create responses after generation or token revocation', async () => {
+    let resolveCreate: ((value: HostAnchorPayload) => void) | undefined;
+    const create = vi.fn(() => new Promise<HostAnchorPayload>((resolve) => { resolveCreate = resolve; }));
+    const anchors: HostAnchorConfig = {create, render: () => <span />};
+    const view = render(<AnchorEditor anchors={anchors} authorizationGeneration={0} />);
+    fireEvent.click(screen.getByRole('button', {name: 'Insert anchor'}));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    view.rerender(<AnchorEditor anchors={anchors} authorizationGeneration={1} />);
+    resolveCreate!(INLINE_PAYLOAD);
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(json()).not.toContain('host-anchor');
+
+    fireEvent.click(screen.getByRole('button', {name: 'Insert anchor'}));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    view.rerender(<AnchorEditor anchors={anchors} authorizationGeneration={1} authorizationToken="token-b" />);
+    resolveCreate!(INLINE_PAYLOAD);
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
     expect(json()).not.toContain('host-anchor');
   });
 

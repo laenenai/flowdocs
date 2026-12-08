@@ -222,7 +222,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history schema', () => {
         ORDER BY ordinal_position`,
     );
     expect(markerColumns.rows.map((row) => row.column_name)).toEqual([
-      'content_document_id', 'tree_document_id', 'created_at',
+      'content_document_id', 'tree_document_id', 'created_at', 'detached_at',
     ]);
 
     const container = randomUUID();

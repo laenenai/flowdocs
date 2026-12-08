@@ -598,6 +598,23 @@ or re-locks a protected template block under the section edit/override policy.
 The server rejects stale digests and author self-approval. The MCP server talks
 only to the HTTP API, never to Postgres or the Yjs room directly.
 
+## Finite lifecycle and privacy
+
+Every tree lifecycle class has a finite retention window. Defaults (and maxima) are detached content 90 (365) days, activity 365 (3650), logs 30 (90), metrics 90 (365), backups 35 (90), and support bundles 7 (30). Configure the corresponding `TREE_*_RETENTION_DAYS` values in `.env`. A legal hold has a bounded scope, authority, reason, and `reviewAfter` within 90 days; releasing it resumes the original deadline rather than restarting the clock.
+
+**Destructive retention is dry-run by default, including when invoked without `--dry-run`.** It writes only candidates/receipts unless both `TREE_RETENTION_PURGE_ENABLED=true` and `TREE_RETENTION_SIGNOFF` match the schedule ID `tree-v1:<content>:<activity>:<logs>:<metrics>:<backups>:<support>` (default `tree-v1:90:365:30:90:35:7`). Missing or mismatched approval records a dry-run readiness signal and performs no deletes. Legal holds always override both flags.
+
+```sh
+npm run db:migrate
+./node_modules/.bin/tsx scripts/tree-retention-worker.ts --dry-run
+# Only after written approval sets both flags:
+./node_modules/.bin/tsx scripts/tree-retention-worker.ts --execute
+```
+
+Migration 0017 adds a hash-chained insert-only security ledger. Grants, migration, policy/ACL changes, retention, holds, and erasure append ID/hash-only records; ordinary authoring remains in the transactional activity store. `/api/ready` includes the verified ledger head and `retentionControl` mode. Owner erasure requests (`POST /api/privacy/erasures`) require independent administrator approval (`POST /api/privacy/erasures/:erasureId/approve`). Holds are service-only (`POST /api/privacy/holds`, `DELETE /api/privacy/holds/:holdId`). Receipt responses include only receipt and ledger-head hashes, never target locators, text, host configuration, signatures, or tokens. The pinned template remains the only ACL source: there are no per-tree or per-site overrides.
+
+Production requires a stable canonical base64url 32-byte `TREE_PRIVACY_HMAC_KEY`. Dev auth is loopback-only by bind and socket peer checks; production never exposes the dev-token route or fallback. Dev minting is limited to 16 KiB and 10 tokens/minute/peer. Shared write/comment/search/Replace-All limits use expiring Redis HMAC keys per principal/document.
+
 ## API
 
 The full contract is in [`docs/API.md`](docs/API.md); the OpenAPI document is

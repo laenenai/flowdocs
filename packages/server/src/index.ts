@@ -69,6 +69,8 @@ import {
   createShutdown,
 } from './shutdown.js';
 import {startWsHealthServer} from './ws-health.js';
+import {verifiedTombstoneLedgerHead, privacyHmac} from './tree/activity-store.js';
+import {readLifecycleDays, retentionPurgeAuthorized} from './tree/lifecycle.js';
 import {
   ensureBuiltInTreeTemplates,
   verifyDefaultTreeTemplate,
@@ -103,6 +105,9 @@ export async function main(): Promise<void> {
   // Fail closed before accepting traffic if the configured key provider or
   // object storage is invalid (for example local providers in production).
   assertEncryptionConfigured();
+  // Production requires a canonical, stable 32-byte base64url privacy key;
+  // development derives only from the existing local development key.
+  privacyHmac('tree-privacy-startup-check');
   await assertStorageConfigured();
   await prepareDatabase({
     allowPending: env.ALLOW_PENDING_MIGRATIONS,
@@ -499,6 +504,8 @@ export async function main(): Promise<void> {
       });
       return status.pending.length === 0 && status.drifted.length === 0;
     },
+    tombstoneLedger: verifiedTombstoneLedgerHead,
+    retentionPurgeSignedOff: () => retentionPurgeAuthorized(process.env, readLifecycleDays(process.env)),
     // The heartbeat is the real Redis subscription probe: readiness follows
     // the fence, and the dependency record is kept in sync (the transition
     // log lives in onRecovered, so a never-polled instance still logs it).
@@ -535,7 +542,7 @@ export async function main(): Promise<void> {
     treeBus,
     treeHub,
   });
-  const httpServer: HttpServer = app.listen(env.API_PORT, () => {
+  const httpServer: HttpServer = app.listen(env.API_PORT, env.API_BIND_HOST, () => {
     console.log(`API        http://localhost:${env.API_PORT}`);
     console.log(`Hocuspocus ws://localhost:${env.COLLAB_PORT}`);
   });

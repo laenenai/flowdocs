@@ -43,6 +43,16 @@ describe('versioned tree authorizer coverage', () => {
         capability: 'tree-control',
       });
     }
+    for (const [method, path] of [
+      ['POST', '/api/privacy/erasures'],
+      ['POST', '/api/privacy/erasures/:erasureId/approve'],
+      ['POST', '/api/privacy/holds'],
+      ['DELETE', '/api/privacy/holds/:holdId'],
+    ] as const) {
+      expect(TREE_ROUTE_COVERAGE).toContainEqual({
+        method, path, documentIdFrom: 'body', capability: 'tree-control',
+      });
+    }
     expect(hocuspocusTreeCoverage().map((entry) => entry.path)).toEqual([
       'hocuspocus:authenticate', 'hocuspocus:load', 'hocuspocus:update',
       'hocuspocus:store', 'hocuspocus:disconnect', 'hocuspocus:read',

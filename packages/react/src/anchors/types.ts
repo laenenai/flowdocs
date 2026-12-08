@@ -1,10 +1,6 @@
 import type {ComponentType} from 'react';
 
-/**
- * The only host data stored in the document for an anchor. `ref` is opaque to
- * the editor and untrusted: the host renderer decides how to resolve it and
- * what it is allowed to display.
- */
+/** Only a host-issued opaque ref and explicitly author-written display text are stored. */
 export type HostAnchorPayload = {
   anchorType: string;
   ref: string;
@@ -12,41 +8,44 @@ export type HostAnchorPayload = {
   display: 'inline' | 'block';
 };
 
-/**
- * Props passed to the host-rendered anchor component. The editor never calls
- * the host backend itself; the renderer owns authorization, loading, and any
- * fallback UI.
- */
+export type HostAnchorResolution = {
+  /** A bounded route identifier chosen by the host's fixed route allowlist. */
+  routeId: string;
+};
+
 export type HostAnchorRenderProps = {
   anchor: HostAnchorPayload;
   readOnly: boolean;
+  authorizationGeneration: number;
+  /** Present only for the current generation/token and current ref. */
+  resolution: HostAnchorResolution | null;
   update: (next: HostAnchorPayload) => void;
   remove: () => void;
 };
 
-/**
- * Host-provided anchor integration. When this is omitted, existing anchors
- * still render their stored label and the toolbar hides both insert actions.
- */
 export type HostAnchorConfig = {
   create: (context: {
     defaultDisplay?: 'inline' | 'block';
-    /** Selected text when the action came from the floating toolbar. */
     selectedText?: string;
   }) => Promise<HostAnchorPayload | null>;
   render: ComponentType<HostAnchorRenderProps>;
-  /** Maximum accepted ref length. Defaults to 512. */
+  /** Maximum accepted ref length; the security ceiling is always 64. */
   maxRefLength?: number;
-  /** Maximum accepted label length. Defaults to 300. */
   maxLabelLength?: number;
-  /** Optional allowlist of anchor types. Omit to accept any type. */
   allowedTypes?: string[];
+  /** Fixed server-side record lookup. It is never a URL/fetch callback. */
+  resolve?: (context: {
+    ref: string;
+    generation: number;
+    signal: AbortSignal;
+  }) => Promise<HostAnchorResolution | null>;
+  /** Static route IDs allowed from resolve; defaults to ['section']. */
+  allowedRouteIds?: string[];
 };
 
-export const DEFAULT_HOST_ANCHOR_MAX_REF_LENGTH = 512;
+export const DEFAULT_HOST_ANCHOR_MAX_REF_LENGTH = 64;
 export const DEFAULT_HOST_ANCHOR_MAX_LABEL_LENGTH = 300;
 
-/** The config fields used by validation, exposed so tests can reuse them. */
 export type HostAnchorValidationConfig = Pick<
   HostAnchorConfig,
   'maxRefLength' | 'maxLabelLength' | 'allowedTypes'
@@ -57,73 +56,54 @@ export type HostAnchorValidationResult =
   | {ok: false; error: string};
 
 const CONTROL_OR_LINE_BREAK = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const BASE64URL = /^[A-Za-z0-9_-]{22,64}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-/**
- * Validates a payload returned by the host `create`/`update` flow. Refs never
- * become URLs in the editor, but they are still length-capped and rejected if
- * they contain line breaks or control characters so a hostile value cannot
- * corrupt the document or a downstream export.
- */
+function encodeBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return globalThis.btoa(binary).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
+}
+
+/** Canonical base64url with at least 128 decoded bits; URLs/paths are not encodable aliases. */
+export function isOpaqueHostRef(value: unknown): value is string {
+  if (typeof value !== 'string' || !BASE64URL.test(value)) return false;
+  try {
+    const normalized = value.replaceAll('-','+').replaceAll('_','/');
+    const decoded = globalThis.atob(normalized);
+    const bytes = Uint8Array.from(decoded, (character) => character.charCodeAt(0));
+    return bytes.byteLength >= 16 && encodeBase64Url(bytes) === value;
+  } catch {
+    return false;
+  }
+}
+
 export function validateHostAnchorPayload(
   input: unknown,
   config: HostAnchorValidationConfig = {},
 ): HostAnchorValidationResult {
-  if (!isRecord(input)) {
-    return {ok: false, error: 'Anchor payload must be an object.'};
-  }
-
-  const {anchorType, display, label, ref} = input;
-
+  if (!isRecord(input)) return {ok: false,error: 'Anchor payload must be an object.'};
+  const {anchorType,display,label,ref} = input;
   if (typeof anchorType !== 'string' || anchorType.trim() === '') {
-    return {ok: false, error: 'Anchor type must be a non-empty string.'};
+    return {ok: false,error: 'Anchor type must be a non-empty string.'};
   }
-  if (
-    config.allowedTypes !== undefined &&
-    !config.allowedTypes.includes(anchorType)
-  ) {
-    return {ok: false, error: 'Anchor type is not allowed.'};
+  if (config.allowedTypes !== undefined && !config.allowedTypes.includes(anchorType)) {
+    return {ok: false,error: 'Anchor type is not allowed.'};
   }
-
-  if (typeof ref !== 'string' || ref.trim() === '') {
-    return {ok: false, error: 'Anchor ref must be a non-empty string.'};
+  const maxRefLength = Math.min(64,config.maxRefLength ?? DEFAULT_HOST_ANCHOR_MAX_REF_LENGTH);
+  if (typeof ref !== 'string' || ref.length > maxRefLength || !isOpaqueHostRef(ref) || CONTROL_OR_LINE_BREAK.test(ref)) {
+    return {ok: false,error: 'Anchor ref must be a canonical opaque base64url value with at least 128 bits.'};
   }
-  const maxRefLength =
-    config.maxRefLength ?? DEFAULT_HOST_ANCHOR_MAX_REF_LENGTH;
-  if (ref.length > maxRefLength) {
-    return {
-      ok: false,
-      error: `Anchor ref is longer than ${maxRefLength} characters.`,
-    };
+  if (typeof label !== 'string') return {ok: false,error: 'Anchor label must be a string.'};
+  const maxLabelLength = config.maxLabelLength ?? DEFAULT_HOST_ANCHOR_MAX_LABEL_LENGTH;
+  if (label.length > maxLabelLength || CONTROL_OR_LINE_BREAK.test(label)) {
+    return {ok: false,error: `Anchor label is longer than ${maxLabelLength} characters or contains controls.`};
   }
-  if (CONTROL_OR_LINE_BREAK.test(ref)) {
-    return {
-      ok: false,
-      error: 'Anchor ref must not contain line breaks or control characters.',
-    };
-  }
-
-  if (typeof label !== 'string') {
-    return {ok: false, error: 'Anchor label must be a string.'};
-  }
-  const maxLabelLength =
-    config.maxLabelLength ?? DEFAULT_HOST_ANCHOR_MAX_LABEL_LENGTH;
-  if (label.length > maxLabelLength) {
-    return {
-      ok: false,
-      error: `Anchor label is longer than ${maxLabelLength} characters.`,
-    };
-  }
-
   if (display !== 'inline' && display !== 'block') {
-    return {ok: false, error: 'Anchor display must be inline or block.'};
+    return {ok: false,error: 'Anchor display must be inline or block.'};
   }
-
-  return {
-    ok: true,
-    anchor: {anchorType, display, label, ref},
-  };
+  return {ok: true,anchor: {anchorType,display,label,ref}};
 }

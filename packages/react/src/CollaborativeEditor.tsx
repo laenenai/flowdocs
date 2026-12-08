@@ -97,6 +97,8 @@ const DOCUMENT_CHANGE_DEBOUNCE_MS = 800;
 
 type EditorWorkspaceProps = Pick<
   CollaborativeEditorProps,
+  | 'accessToken'
+  | 'authorizationGeneration'
   | 'anchors'
   | 'assets'
   | 'blocks'
@@ -175,6 +177,8 @@ function captureSelectionAnchor(
 }
 
 function EditorWorkspace({
+  accessToken,
+  authorizationGeneration = 0,
   anchors,
   assets,
   blocks,
@@ -554,7 +558,12 @@ function EditorWorkspace({
         />
 
         <ImageUploadPlugin assets={assets} />
-        <HostAnchorPlugin config={anchors} readOnly={readOnly} />
+        <HostAnchorPlugin
+          config={anchors}
+          readOnly={readOnly}
+          authorizationGeneration={authorizationGeneration}
+          authorizationToken={accessToken}
+        />
         {sections !== undefined ? (
           <SectionPolicyPlugin blocks={blocks} sections={sections} />
         ) : null}
@@ -727,6 +736,7 @@ function CollaborativeEditorInstance(
 ): JSX.Element {
   const {
     accessToken,
+    authorizationGeneration = 0,
     anchors,
     assets,
     blocks,
@@ -784,13 +794,20 @@ function CollaborativeEditorInstance(
     <LexicalCollaboration>
       <ImageAnnotationsProvider value={imageAnnotations}>
         <AssetsProvider assets={assets}>
-          <HostAnchorProvider config={anchors} readOnly={readOnly}>
+          <HostAnchorProvider
+            config={anchors}
+            readOnly={readOnly}
+            authorizationGeneration={authorizationGeneration}
+            authorizationToken={accessToken}
+          >
             <MentionsProvider config={mentions}>
             <LexicalExtensionComposer
               contentEditable={null}
               extension={collaborativeEditorExtension}
             >
               <EditorWorkspace
+                accessToken={accessToken}
+                authorizationGeneration={authorizationGeneration}
                 anchors={anchors}
                 assets={assets}
                 blocks={blocks}

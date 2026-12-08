@@ -15,6 +15,7 @@ import {assertRequestTreeAuthorization} from './route-coverage.js';
 import {assertTreeMigrationReady, setTreeMigrationErrorHeaders} from './migration-gate.js';
 import {loadTreeEventHead, loadTreeRows} from './tree-db.js';
 import {filterTree, resolveNodeCapabilities} from './visibility.js';
+import {isTreeContentErased} from './activity-store.js';
 import {
   TREE_CAPABILITIES,
   type TreeCapability,
@@ -299,6 +300,10 @@ export async function authorizeCurrentTreeContent(input: {
   capabilities: ReadonlySet<TreeCapability>;
   eventSeq: number;
 }> {
+  if (await isTreeContentErased(input.documentId).catch((error: unknown) => {
+    if ((error as {code?: string}).code === '42P01') return false;
+    throw error;
+  })) throw new TreeForbidden();
   const current = await classifyTreeContentDocument(input.documentId, input.location);
   if (current === null) return null;
   return authorizeAttachedContent({...input, current});

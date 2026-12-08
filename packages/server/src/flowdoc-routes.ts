@@ -38,6 +38,7 @@ import {FLOWDOC_FORMAT_VERSION, type FlowdocProfile} from './flowdoc/types.js';
 import type {HistoryRecorder} from './history.js';
 import {scopeContains, slugify, validateBucketName, validateKey} from './scope.js';
 import {AccessDeniedError, HttpError} from './types.js';
+import {operationalLog} from './observability.js';
 
 const QUOTA_WINDOW_MS = 60 * 60 * 1000;
 const IMPORT_QUOTA = 10;
@@ -545,7 +546,7 @@ function flowdocErrorHandler(
     });
     return;
   }
-  console.error(error);
+  operationalLog({statusClass: '5xx',result: 'failure',errorCode: 'InternalError',latencyBucket: 'unknown'});
   res.status(500).json({code: 'InternalError', error: 'Internal server error'});
 }
 

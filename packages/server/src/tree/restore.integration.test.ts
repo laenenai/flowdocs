@@ -243,6 +243,16 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
     await pool.end();
   });
 
+  it('rejects an activity-expired snapshot before any restore writes', async () => {
+    await withMovedTree(async (fixture) => {
+      const before = await captureState(fixture.documentId);
+      await pool.query("UPDATE document_tree_snapshots SET created_at=now()-interval '366 days' WHERE document_id=$1 AND tree_version=1", [fixture.documentId]);
+      await expect(restore(fixture)).rejects.toMatchObject({status: 409, code: 'TreeHistoryExpired'});
+      await pool.query('UPDATE document_tree_snapshots SET created_at=$2 WHERE document_id=$1 AND tree_version=1', [fixture.documentId,before.snapshots[0]!.created_at]);
+      expect(await captureState(fixture.documentId)).toEqual(before);
+    });
+  });
+
   it('restores the target structure as an appended version without rewriting history', async () => {
     const {defaultTree: defaultTreePin} = await ensureBuiltInTreeTemplates();
     await withMovedTree(async (fixture) => {
@@ -760,7 +770,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
         documentId: fixture.documentId, version: 1, baseVersion: 2, actor, claims: OWNER,
         bus: new MemoryTreeEventBus(),
         isContentErased: async (contentDocumentId) => contentDocumentId === fixture.contentB,
-      })).rejects.toMatchObject({status: 409, code: 'TreeRestoreContentErased', details: {contentDocumentIds: [fixture.contentB]}});
+      })).rejects.toMatchObject({status: 409, code: 'TreeRestoreContentErased', details: {erasedContentCount: 1}});
       expect(await captureState(fixture.documentId)).toEqual(before);
     });
   });

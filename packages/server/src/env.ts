@@ -26,6 +26,12 @@ function readInt(name: string, fallback: number): number {
   return value;
 }
 
+function readBoundedInt(name: string, fallback: number, maximum: number): number {
+  const value = readInt(name, fallback);
+  if (value > maximum) throw new Error(`${name} must not exceed ${maximum}`);
+  return value;
+}
+
 function readBool(name: string, fallback: boolean): boolean {
   const raw = process.env[name];
   if (raw === undefined || raw.trim() === '') {
@@ -86,6 +92,20 @@ function readStorageProvider(nodeEnv: string): 'local' | 's3' {
 
 const NODE_ENV = process.env.NODE_ENV ?? 'development';
 const AUTH_MODE = readAuthMode();
+const ALLOW_UNSAFE_PUBLIC_DEV_AUTH = readBool('ALLOW_UNSAFE_PUBLIC_DEV_AUTH', false);
+if (ALLOW_UNSAFE_PUBLIC_DEV_AUTH && NODE_ENV === 'production') {
+  throw new Error('ALLOW_UNSAFE_PUBLIC_DEV_AUTH is never allowed in production');
+}
+export function isLoopbackBindHost(value: string): boolean {
+  const host = value.trim().toLowerCase();
+  return host === 'localhost' || host === '::1' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host);
+}
+const API_BIND_HOST = process.env.API_BIND_HOST?.trim() || (AUTH_MODE === 'dev' ? '127.0.0.1' : '0.0.0.0');
+const COLLAB_BIND_HOST = process.env.COLLAB_BIND_HOST?.trim() || (AUTH_MODE === 'dev' ? '127.0.0.1' : '0.0.0.0');
+if (AUTH_MODE === 'dev' && !ALLOW_UNSAFE_PUBLIC_DEV_AUTH &&
+  (!isLoopbackBindHost(API_BIND_HOST) || !isLoopbackBindHost(COLLAB_BIND_HOST))) {
+  throw new Error('Dev authentication is loopback-only; set ALLOW_UNSAFE_PUBLIC_DEV_AUTH=true only for an explicitly isolated development deployment');
+}
 
 // Dev and test convenience: apply pending migrations before listening.
 // Production defaults to an explicit migration step and fails fast otherwise.
@@ -276,6 +296,18 @@ export const env = {
     'postgres://lexical:lexical@localhost:5434/lexical',
   API_PORT,
   COLLAB_PORT,
+  API_BIND_HOST,
+  COLLAB_BIND_HOST,
+  ALLOW_UNSAFE_PUBLIC_DEV_AUTH,
+  TREE_PRIVACY_HMAC_KEY: process.env.TREE_PRIVACY_HMAC_KEY?.trim() ?? '',
+  TREE_RETENTION_PURGE_ENABLED: readBool('TREE_RETENTION_PURGE_ENABLED', false),
+  TREE_RETENTION_SIGNOFF: process.env.TREE_RETENTION_SIGNOFF?.trim() ?? '',
+  TREE_CONTENT_RETENTION_DAYS: readBoundedInt('TREE_CONTENT_RETENTION_DAYS', 90, 365),
+  TREE_ACTIVITY_RETENTION_DAYS: readBoundedInt('TREE_ACTIVITY_RETENTION_DAYS', 365, 3650),
+  TREE_LOG_RETENTION_DAYS: readBoundedInt('TREE_LOG_RETENTION_DAYS', 30, 90),
+  TREE_METRICS_RETENTION_DAYS: readBoundedInt('TREE_METRICS_RETENTION_DAYS', 90, 365),
+  TREE_BACKUP_RETENTION_DAYS: readBoundedInt('TREE_BACKUP_RETENTION_DAYS', 35, 90),
+  TREE_SUPPORT_RETENTION_DAYS: readBoundedInt('TREE_SUPPORT_RETENTION_DAYS', 7, 30),
   WS_HEALTH_PORT,
   INSTANCE_ID,
   INSTANCE_DC,
