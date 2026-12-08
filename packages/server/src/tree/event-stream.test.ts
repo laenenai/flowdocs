@@ -26,6 +26,7 @@ type Started = {
   hub: ReturnType<typeof createTreeEventHub>;
   bus: MemoryTreeEventBus;
   rows: TreeEventRow[];
+  loadSnapshot: ReturnType<typeof vi.fn>;
   register(controller: AbortController): void;
   close(): Promise<void>;
 };
@@ -85,6 +86,7 @@ async function startStream(
     [DOC_B]: snapshot(DOC_B, 1, [ROOT_B, CHILD_B]),
   };
   const bus = new MemoryTreeEventBus();
+  const loadSnapshot = vi.fn(async ({documentId}: {documentId: string}) => snapshots[documentId] ?? null);
   const hub = createTreeEventHub({
     bus,
     loadEvents: async (input) =>
@@ -95,7 +97,7 @@ async function startStream(
             item.eventSeq > input.afterEventSeq,
         )
         .slice(0, input.limit),
-    loadSnapshot: async ({documentId}) => snapshots[documentId] ?? null,
+    loadSnapshot,
     loadHeadEventSeq: async (documentIds) =>
       Math.max(
         0,
@@ -141,6 +143,7 @@ async function startStream(
     hub,
     bus,
     rows,
+    loadSnapshot,
     register(controller: AbortController) {
       controllers.push(controller);
     },
@@ -403,6 +406,33 @@ describe('GET /api/events', () => {
       expect(readyText).not.toContain(HIDDEN_A);
       expect(readyText).not.toContain('"position":42');
       expect(readyText).not.toContain('"label"');
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('loads mixed-permission documents with their own claims and no cross-projection', async () => {
+    const harness = await startStream([]);
+    vi.mocked(requireDocumentAccess).mockImplementation(async (_req, id) => ({
+      role: id === DOC_A ? 'viewer' : 'editor',
+      actor: {id: id === DOC_A ? 'viewer-A' : 'viewer-B', name: 'Recipient'},
+      treeGrants: [{
+        treeId: id, bucket: 'default', prefix: '', role: id === DOC_A ? 'viewer' : 'editor',
+      }],
+    } as never));
+    try {
+      const {reader, text: initial} = await readHeadersAndConnect(
+        harness, `/api/events?documents=${DOC_A},${DOC_B}`, {'Last-Event-ID': 'unknown'},
+      );
+      const text = await readUntil(reader, (value) => (value.match(/event: tree\.snapshot/g) ?? []).length >= 2, 2_000, initial);
+      expect(harness.loadSnapshot).toHaveBeenCalledWith(expect.objectContaining({documentId: DOC_A, accessClaims: expect.objectContaining({actor: expect.objectContaining({id: 'viewer-A'})})}));
+      expect(harness.loadSnapshot).toHaveBeenCalledWith(expect.objectContaining({documentId: DOC_B, accessClaims: expect.objectContaining({actor: expect.objectContaining({id: 'viewer-B'})})}));
+      expect(text).toContain(`\"treeId\":\"${DOC_A}\"`);
+      expect(text).toContain(`\"treeId\":\"${DOC_B}\"`);
+      expect(text).toContain(ROOT_A);
+      expect(text).toContain(ROOT_B);
+      expect(text).not.toContain(`${DOC_A}\",\"rootId\":\"${ROOT_B}`);
+      expect(text).not.toContain(`${DOC_B}\",\"rootId\":\"${ROOT_A}`);
     } finally {
       await harness.close();
     }

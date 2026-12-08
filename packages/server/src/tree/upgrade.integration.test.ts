@@ -13,6 +13,7 @@ import {instantiateTree} from './instantiate.js';
 import {deleteTreeFixtures} from './test-fixtures.js';
 import {loadTreeRows} from './tree-db.js';
 import {applyTreeTemplate, previewTreeTemplate} from './upgrade.js';
+import {treeTemplateUpgradePlanHash} from './template-upgrade.js';
 
 const run = randomUUID();
 const treeId = `test/upgrade-${run}`;
@@ -108,6 +109,20 @@ describe.skipIf(!TEST_DATABASE_URL)('current-pin template upgrade', () => {
       documentId: id, templateVersion: '1.0.0', targetTemplateId: other.templateId, claims: ownerClaims,
     } as never)).rejects.toMatchObject({code: 'TreeTemplateUpgradeConflict'});
 
+    const mutations = [
+      (plan: typeof first) => { plan.target.manifestHash = 'sha256:forged-pin'; },
+      (plan: typeof first) => { plan.conflicts.push({code: 'invalid-graph'}); },
+      (plan: typeof first) => { plan.operations = []; },
+    ];
+    for (const mutate of mutations) {
+      const hostile = structuredClone(first);
+      mutate(hostile);
+      await expect(applyTreeTemplate({
+        documentId: id, baseVersion: 1, actor, claims: ownerClaims, bus,
+        templateVersion: '1.1.0', planHash: treeTemplateUpgradePlanHash(hostile),
+      })).rejects.toMatchObject({status: 409, code: 'TreeTemplateUpgradePlanConflict'});
+    }
+
     const applied = await applyTreeTemplate({
       documentId: id, baseVersion: 1, actor, claims: ownerClaims, bus,
       templateVersion: '1.1.0', planHash: first.planHash,
@@ -136,6 +151,21 @@ describe.skipIf(!TEST_DATABASE_URL)('current-pin template upgrade', () => {
       snapshot: {schema: 2, source: 'mutation', template: first.target, policySource: 'pinned-template'},
     });
     expect(JSON.stringify(audit.rows[0]?.snapshot)).not.toContain('intruder');
+
+    await publishTemplate({manifest: manifest('1.2.0'), scope: 'deployment'});
+    const next = await previewTreeTemplate({documentId: id, templateVersion: '1.2.0', claims: ownerClaims});
+    await expect(applyTreeTemplate({
+      documentId: id, baseVersion: 1, actor, claims: ownerClaims, bus,
+      templateVersion: '1.2.0', planHash: next.planHash,
+    })).rejects.toMatchObject({status: 409, code: 'TreeVersionConflict', details: {currentVersion: 2}});
+    // Simulate out-of-band drift after a valid preview without changing the
+    // advertised tree version; apply must recompute and reject the old hash.
+    await pool.query(`UPDATE document_nodes SET placement_key = 'drifted-placement' WHERE document_id = $1 AND id = $2`, [id, rootId]);
+    await expect(applyTreeTemplate({
+      documentId: id, baseVersion: 2, actor, claims: ownerClaims, bus,
+      templateVersion: '1.2.0', planHash: next.planHash,
+    })).rejects.toMatchObject({status: 409, code: 'TreeTemplateUpgradePlanConflict'});
+    await pool.query(`UPDATE document_nodes SET placement_key = 'root' WHERE document_id = $1 AND id = $2`, [id, rootId]);
     await bus.stop();
   });
 

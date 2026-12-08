@@ -3,6 +3,73 @@ import {createCipheriv, createDecipheriv, createHash, randomBytes} from 'node:cr
 import type {AccessClaims} from '../auth-types.js';
 import type {ScopedTreeSnapshot, TreeClaims, TreeSnapshot} from './types.js';
 
+export type RecipientCursorProjection = {
+  documentId: string;
+  subscriptionId: string;
+  hash: string;
+  expiresAt: number;
+};
+
+export type RecipientCursorStore = {
+  readonly size: number;
+  get(cursor: string): RecipientCursorProjection | undefined;
+  set(cursor: string, projection: RecipientCursorProjection): void;
+  delete(cursor: string): void;
+  deleteForSubscription(subscriptionId: string): void;
+  deleteForDocument(documentId: string): void;
+  oldestCursor(): string | undefined;
+  clear(): void;
+};
+
+/** Process-local replay evidence with actual expiry timers, including after disconnect. */
+export function createRecipientCursorStore(): RecipientCursorStore {
+  const states = new Map<string, RecipientCursorProjection>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const remove = (cursor: string): void => {
+    const timer = timers.get(cursor);
+    if (timer !== undefined) clearTimeout(timer);
+    timers.delete(cursor);
+    states.delete(cursor);
+  };
+  return {
+    get size() { return states.size; },
+    get(cursor) {
+      const state = states.get(cursor);
+      if (state !== undefined && state.expiresAt <= Date.now()) {
+        remove(cursor);
+        return undefined;
+      }
+      return state;
+    },
+    set(cursor, projection) {
+      remove(cursor);
+      if (projection.expiresAt <= Date.now()) return;
+      states.set(cursor, projection);
+      const timer = setTimeout(() => remove(cursor), Math.max(0, projection.expiresAt - Date.now()));
+      timer.unref();
+      timers.set(cursor, timer);
+    },
+    delete: remove,
+    deleteForSubscription(subscriptionId) {
+      for (const [cursor, state] of states) {
+        if (state.subscriptionId === subscriptionId) remove(cursor);
+      }
+    },
+    deleteForDocument(documentId) {
+      for (const [cursor, state] of states) {
+        if (state.documentId === documentId) remove(cursor);
+      }
+    },
+    oldestCursor() { return states.keys().next().value; },
+    clear() {
+      for (const cursor of [...states.keys()]) remove(cursor);
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+      states.clear();
+    },
+  };
+}
+
 export type RecipientTreeSnapshot =
   | {
       target: {treeId: string};
@@ -33,18 +100,24 @@ export function recipientCursorExpiry(access: AccessClaims | undefined, now = Da
 export function recipientSubscriptionId(input: {
   documents: readonly string[];
   access?: AccessClaims;
+  accessByDocument?: ReadonlyMap<string, AccessClaims>;
 }): string {
-  const binding = {
-    actor: input.access?.actor.id ?? 'anonymous',
-    role: input.access?.role ?? 'viewer',
-    documents: [...input.documents].sort(),
-    expiresAt: input.access?.expiresAt ?? null,
-    grants: input.access?.treeGrants?.map((grant) => ({
+  const bindingByDocument = (access: AccessClaims | undefined) => ({
+    actor: access?.actor.id ?? 'anonymous',
+    role: access?.role ?? 'viewer',
+    expiresAt: access?.expiresAt ?? null,
+    grants: access?.treeGrants?.map((grant) => ({
       treeId: grant.treeId, role: grant.role,
       nodeId: grant.nodeId ?? null, documentId: grant.documentId ?? null,
       nodeRoles: grant.nodeRoles ?? null,
     })) ?? null,
-  };
+  });
+  const binding = input.accessByDocument === undefined
+    ? {...bindingByDocument(input.access), documents: [...input.documents].sort()}
+    : [...input.documents].sort().map((documentId) => ({
+        documentId,
+        ...bindingByDocument(input.accessByDocument?.get(documentId)),
+      }));
   return createHash('sha256').update(JSON.stringify(binding)).digest('base64url');
 }
 

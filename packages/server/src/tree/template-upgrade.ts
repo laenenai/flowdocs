@@ -114,9 +114,21 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) as string;
 }
 
+export function treeTemplateUpgradePlanHash(
+  plan: Omit<TreeTemplateUpgradePlan, 'planHash'> & {planHash?: string},
+): string {
+  const {planHash: _ignored, ...authenticatedPlan} = plan;
+  return `sha256:${createHash('sha256').update(canonical(authenticatedPlan)).digest('hex')}`;
+}
+
 function conflictLess(plan: Omit<TreeTemplateUpgradePlan, 'planHash'>): TreeTemplateUpgradePlan {
-  const planHash = `sha256:${createHash('sha256').update(canonical(plan)).digest('hex')}`;
-  return {...plan, planHash};
+  return {...plan, planHash: treeTemplateUpgradePlanHash(plan)};
+}
+
+export function sealTreeTemplateUpgradePlan<Plan extends TreeTemplateUpgradePlan>(
+  plan: Plan,
+): Plan {
+  return {...plan, planHash: treeTemplateUpgradePlanHash(plan)};
 }
 
 /** A pure deterministic same-ID plan; registry hashes are attached at preview time. */
@@ -254,6 +266,9 @@ export function buildTreeTemplateUpgradePlan(input: {
     if (!addedPlacements.has(entry.placement.key)) continue;
     stableAndAdded.push({row: null, key: entry.placement.key});
   }
+  for (const row of rows) {
+    if (removed.has(row.id)) stableAndAdded.push({row, key: row.placementKey ?? null});
+  }
   for (const {row, key} of stableAndAdded) {
     const sectionTypeKey = row?.sectionTypeKey ?? targetIndex.get(key!)!.placement.type;
     let beforePolicy: TreeAuthoringPolicy | null = null;
@@ -268,13 +283,15 @@ export function buildTreeTemplateUpgradePlan(input: {
         beforeAcl = selectExactNodeAcl(currentManifest, {placementKey: key, sectionTypeKey});
       } catch { /* a conflict already names an unreadable current reference */ }
     }
-    try {
-      afterPolicy = resolveTreeAuthoring(targetManifest, {
-        ...syntheticNode(targetManifest, key, sectionTypeKey),
-        id: row?.id ?? '__added', parentId: key === targetManifest.tree.root.key ? null : row?.parentId ?? '__parent',
-      });
-      afterAcl = selectExactNodeAcl(targetManifest, {placementKey: key, sectionTypeKey});
-    } catch { /* preview conflict/graph validation reports malformed targets */ }
+    if (row === null || !removed.has(row.id)) {
+      try {
+        afterPolicy = resolveTreeAuthoring(targetManifest, {
+          ...syntheticNode(targetManifest, key, sectionTypeKey),
+          id: row?.id ?? '__added', parentId: key === targetManifest.tree.root.key ? null : row?.parentId ?? '__parent',
+        });
+        afterAcl = selectExactNodeAcl(targetManifest, {placementKey: key, sectionTypeKey});
+      } catch { /* preview conflict/graph validation reports malformed targets */ }
+    }
     if (!isDeepStrictEqual(beforePolicy, afterPolicy)) {
       policyDiff.push({nodeId: row?.id, placementKey: key, before: beforePolicy, after: afterPolicy});
     }
@@ -289,8 +306,6 @@ export function buildTreeTemplateUpgradePlan(input: {
   capabilityDiff.sort((left, right) => canonical(left).localeCompare(canonical(right)));
   conflicts.sort((left, right) => canonical(left).localeCompare(canonical(right)));
   const addedRows = rows.filter((row) => retained.has(row.id));
-  const currentRoot = rows.find((row) => row.parentId === null);
-  const targetRoot = targetManifest.tree.root;
   const moved = addedRows.filter((row) => {
     const targetEntry = row.placementKey == null ? undefined : targetIndex.get(row.placementKey);
     return targetEntry !== undefined && (

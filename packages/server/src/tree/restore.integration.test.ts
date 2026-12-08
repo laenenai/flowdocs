@@ -494,6 +494,51 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
     });
   });
 
+  it.each([
+    'nested-id',
+    'nested-version',
+    'nested-manifestHash',
+    'nested-null',
+    'host-kind-and-null-pointer',
+  ] as const)('rejects surviving %s bond changes atomically', async (change) => {
+    await withMovedTree(async (fixture) => {
+      if (change === 'nested-null') {
+        await pool.query(
+          `UPDATE document_nodes SET content = $3::jsonb WHERE document_id = $1 AND id = $2`,
+          [fixture.documentId, fixture.aId, JSON.stringify({kind: 'document', template: {id: 'acme/nested', version: '1.0.0', manifestHash: 'sha256:current'}})],
+        );
+      }
+      const recorded = await pool.query<{snapshot: TreeSnapshotState}>(
+        `SELECT snapshot FROM document_tree_snapshots WHERE document_id = $1 AND tree_version = 1`,
+        [fixture.documentId],
+      );
+      const target = structuredClone(recorded.rows[0]!.snapshot);
+      const node = target.nodes.find((entry) => entry.id === fixture.aId)!;
+      if (change === 'nested-null') {
+        node.content = {kind: 'document', template: null};
+      } else if (change === 'host-kind-and-null-pointer') {
+        node.contentDocumentId = null;
+        node.content = {kind: 'host', hostType: 'tasks', hostConfig: {view: 'calendar'}};
+      } else {
+        node.content = {
+          kind: 'document',
+          template: {
+            id: change === 'nested-id' ? 'acme/other' : 'acme/nested',
+            version: change === 'nested-version' ? '2.0.0' : '1.0.0',
+            manifestHash: change === 'nested-manifestHash' ? 'sha256:other' : 'sha256:changed',
+          },
+        };
+      }
+      await pool.query(
+        `UPDATE document_tree_snapshots SET snapshot = $3::jsonb WHERE document_id = $1 AND tree_version = $2`,
+        [fixture.documentId, 1, JSON.stringify(target)],
+      );
+      const before = await captureState(fixture.documentId);
+      await expect(restore(fixture)).rejects.toMatchObject({status: 409, code: 'TreeRestoreContentBondConflict'});
+      expect(await captureState(fixture.documentId)).toEqual(before);
+    });
+  });
+
   it('rejects a target node id owned by another tree', async () => {
     await withMovedTree(async (fixture) => {
       const otherDocumentId = randomUUID();

@@ -77,6 +77,12 @@ describe('buildTreeTemplateUpgradePlan', () => {
     expect(plan.contentConsequences).toEqual(expect.arrayContaining([
       expect.objectContaining({kind: 'retain-detached', contentDocumentId: 'retiring-content'}),
     ]));
+    expect(plan.policyDiff).toEqual(expect.arrayContaining([
+      expect.objectContaining({nodeId: 'retiring-id', before: expect.any(Object), after: null}),
+    ]));
+    expect(plan.capabilityDiff).toEqual(expect.arrayContaining([
+      expect.objectContaining({nodeId: 'retiring-id', before: expect.any(Object), after: null}),
+    ]));
     expect(plan.conflicts.length > 0).toBe(conflict);
   });
 

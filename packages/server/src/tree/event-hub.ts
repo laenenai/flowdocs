@@ -4,12 +4,14 @@ import {projectTreeEvent, treeChanged} from './events.js';
 import {
   issueOpaqueSubscriptionCursor,
   parseOpaqueSubscriptionCursor,
+  createRecipientCursorStore,
   recipientCursorExpiry,
   recipientProjectionHash,
   recipientSubscriptionId,
   toRecipientTreeSnapshot,
   type RecipientTreeDelivery,
   type RecipientTreeSnapshot,
+  type RecipientCursorStore,
 } from './recipient-events.js';
 import type {TreeClaims, TreeEvent, TreeEventRow, TreeSnapshot} from './types.js';
 
@@ -34,12 +36,15 @@ export type TreeEventHubDeps = {
   pageSize?: number;
   catchUpIntervalMs?: number;
   recipientCoalesceMs?: number;
+  recipientCursorStore?: RecipientCursorStore;
 };
 
 export type TreeEventSubscriberInput = {
   documents: string[];
   claims: TreeClaims;
   access?: AccessClaims;
+  /** Exact per-document contexts; never substitute the first document's grants. */
+  accessByDocument?: ReadonlyMap<string, AccessClaims>;
   lastEventSeq: number | null;
   /** Raw recipient-bound Last-Event-ID. Legacy subscribers never use this field. */
   recipientCursor?: string | null;
@@ -59,7 +64,10 @@ type Subscriber = {
   documents: Set<string>;
   claims: TreeClaims;
   access?: AccessClaims;
+  accessByDocument: ReadonlyMap<string, AccessClaims>;
   lastEventSeq: number;
+  /** Read-ahead pointer only; issued cursors advance solely after delivery. */
+  recipientReadSeq: number;
   send: TreeEventSubscriberInput['send'];
   closeTransport?: () => void;
   replaying: boolean;
@@ -82,7 +90,22 @@ const DEFAULT_PAGE_SIZE = 200;
 const DEFAULT_CATCH_UP_MS = 5_000;
 const DEFAULT_RECIPIENT_COALESCE_MS = 250;
 
+function accessFor(subscriber: Subscriber, documentId: string): AccessClaims | undefined {
+  return subscriber.accessByDocument.get(documentId) ?? subscriber.access;
+}
+
+function claimsFor(subscriber: Subscriber, documentId: string): TreeClaims {
+  const access = accessFor(subscriber, documentId);
+  return access === undefined ? subscriber.claims : {...subscriber.claims, role: access.role};
+}
+
 function expired(subscriber: Subscriber): boolean {
+  if (subscriber.recipient) {
+    return [...subscriber.documents].some((documentId) => {
+      const expiresAt = accessFor(subscriber, documentId)?.expiresAt;
+      return expiresAt !== undefined && Date.now() >= expiresAt;
+    });
+  }
   const expiresAt = subscriber.access?.expiresAt;
   return expiresAt !== undefined && Date.now() >= expiresAt;
 }
@@ -94,7 +117,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
   const loadRetentionFloor = deps.loadRetentionFloor ?? (async () => 0);
   const subscribers = new Set<Subscriber>();
   // Process-local replay evidence only; cursors themselves carry no projection.
-  const cursorProjections = new Map<string, {documentId: string; subscriptionId: string; hash: string}>();
+  const cursorProjections = deps.recipientCursorStore ?? createRecipientCursorStore();
   let unsubscribeBus: (() => void) | null = null;
   let interval: ReturnType<typeof setInterval> | null = null;
   let started = false;
@@ -114,18 +137,14 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
     subscriber.recipientTimers.delete(documentId);
     subscriber.recipientStates.delete(documentId);
     subscriber.recipientFlushing.delete(documentId);
-    for (const [cursor, state] of cursorProjections) {
-      if (state.documentId === documentId) cursorProjections.delete(cursor);
-    }
+    cursorProjections.deleteForDocument(documentId);
   }
 
   function closeSubscriber(subscriber: Subscriber): void {
     if (subscriber.closed) return;
     subscriber.closed = true;
     if (expired(subscriber)) {
-      for (const [cursor, state] of cursorProjections) {
-        if (state.subscriptionId === subscriber.recipientId) cursorProjections.delete(cursor);
-      }
+      cursorProjections.deleteForSubscription(subscriber.recipientId);
     }
     purgeRecipientState(subscriber);
     subscribers.delete(subscriber);
@@ -133,28 +152,30 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
   }
 
   async function authorized(subscriber: Subscriber, documentId: string): Promise<boolean> {
-    if (subscriber.access === undefined || deps.authorizeDocument === undefined) return true;
+    const access = accessFor(subscriber, documentId);
+    if (access === undefined || deps.authorizeDocument === undefined) return true;
     try {
-      return await deps.authorizeDocument({documentId, access: subscriber.access});
+      return await deps.authorizeDocument({documentId, access});
     } catch {
       return false;
     }
   }
 
   function recipientClaims(subscriber: Subscriber, snapshot: TreeSnapshot): TreeClaims {
-    if (snapshot.scope !== 'section' || subscriber.claims.scope === 'section') return subscriber.claims;
-    const grant = subscriber.access?.treeGrants?.find((candidate) =>
+    const claims = claimsFor(subscriber, snapshot.documentId);
+    if (snapshot.scope !== 'section' || claims.scope === 'section') return claims;
+    const grant = accessFor(subscriber, snapshot.documentId)?.treeGrants?.find((candidate) =>
       candidate.treeId === snapshot.documentId && candidate.nodeId !== undefined && candidate.documentId !== undefined,
     );
-    return grant === undefined ? subscriber.claims : {
-      ...subscriber.claims, scope: 'section',
+    return grant === undefined ? claims : {
+      ...claims, scope: 'section',
       binding: {nodeId: grant.nodeId, documentId: grant.documentId},
     };
   }
 
   async function currentRecipientSnapshot(subscriber: Subscriber, documentId: string): Promise<RecipientTreeSnapshot | null> {
     const snapshot = await deps.loadSnapshot({
-      documentId, claims: subscriber.claims, accessClaims: subscriber.access,
+      documentId, claims: claimsFor(subscriber, documentId), accessClaims: accessFor(subscriber, documentId),
     });
     return snapshot === null ? null : toRecipientTreeSnapshot(snapshot, recipientClaims(subscriber, snapshot));
   }
@@ -173,7 +194,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
         return;
       }
       const snapshot = await deps.loadSnapshot({
-        documentId, claims: subscriber.claims, accessClaims: subscriber.access,
+        documentId, claims: claimsFor(subscriber, documentId), accessClaims: accessFor(subscriber, documentId),
       });
       if (snapshot === null || snapshot.scope === 'section') continue;
       const accepted = subscriber.send({
@@ -201,21 +222,29 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       closeSubscriber(subscriber);
       return false;
     }
-    cursorProjections.set(delivery.cursor, {documentId, subscriptionId: subscriber.recipientId, hash});
-    if (cursorProjections.size > 10_000) cursorProjections.delete(cursorProjections.keys().next().value!);
+    cursorProjections.set(delivery.cursor, {
+      documentId, subscriptionId: subscriber.recipientId, hash, expiresAt: subscriber.recipientExpiry,
+    });
+    if (cursorProjections.size > 10_000) {
+      const oldest = cursorProjections.oldestCursor();
+      if (oldest !== undefined) cursorProjections.delete(oldest);
+    }
     return true;
   }
 
   async function deliverRecipientSnapshot(subscriber: Subscriber, documentId: string, forceSnapshot: boolean): Promise<void> {
-    if (subscriber.closed || subscriber.recipientFlushing.has(documentId)) return;
+    if (subscriber.closed) return;
+    if (subscriber.recipientFlushing.has(documentId)) {
+      scheduleRecipient(subscriber, documentId, forceSnapshot);
+      return;
+    }
     subscriber.recipientFlushing.add(documentId);
     try {
       if (expired(subscriber) || !(await authorized(subscriber, documentId))) {
         closeSubscriber(subscriber);
         return;
       }
-      // Coalesce to a single head/projection pair, never to raw event metadata.
-      subscriber.lastEventSeq = Math.max(subscriber.lastEventSeq, await deps.loadHeadEventSeq([documentId]));
+      const deliveredEventSeq = await deps.loadHeadEventSeq([documentId]);
       const snapshot = await currentRecipientSnapshot(subscriber, documentId);
       if (snapshot === null) {
         closeSubscriber(subscriber);
@@ -228,11 +257,12 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
         if (!sendRecipient(subscriber, documentId, {type: 'tree.snapshot', cursor: issueCursor(subscriber), snapshot}, hash)) return;
       } else if (previous !== hash) {
         if (!sendRecipient(subscriber, documentId, {type: 'tree.invalidated', cursor: issueCursor(subscriber)}, hash)) return;
-      } else {
-        subscriber.recipientStates.set(documentId, hash);
-        return; // Hidden-only activity is byte-for-byte silent.
       }
+      // Hidden-only success is silent but still advances. Projection errors and
+      // rejected transports leave the cursor untouched for an automatic retry.
       subscriber.recipientStates.set(documentId, hash);
+      subscriber.lastEventSeq = Math.max(subscriber.lastEventSeq, deliveredEventSeq);
+      subscriber.recipientReadSeq = Math.max(subscriber.recipientReadSeq, deliveredEventSeq);
     } finally {
       subscriber.recipientFlushing.delete(documentId);
     }
@@ -246,7 +276,8 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       const fresh = subscriber.recipientFresh.has(documentId);
       subscriber.recipientFresh.delete(documentId);
       void deliverRecipientSnapshot(subscriber, documentId, fresh).catch((error) => {
-        console.error('tree events: recipient projection failed', error);
+        console.error('tree events: recipient projection failed; retrying', error);
+        scheduleRecipient(subscriber, documentId, fresh);
       });
     }, coalesceMs);
     timer.unref();
@@ -267,12 +298,12 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       }
     }
     const rows = await deps.loadEvents({
-      documentIds: documents, afterEventSeq: subscriber.lastEventSeq, limit: pageSize,
+      documentIds: documents, afterEventSeq: subscriber.recipientReadSeq, limit: pageSize,
     });
     const seen = new Set<string>();
     for (const row of rows) {
-      if (subscriber.closed || row.eventSeq <= subscriber.lastEventSeq || !subscriber.documents.has(row.documentId)) continue;
-      subscriber.lastEventSeq = row.eventSeq;
+      if (subscriber.closed || row.eventSeq <= subscriber.recipientReadSeq || !subscriber.documents.has(row.documentId)) continue;
+      subscriber.recipientReadSeq = row.eventSeq;
       seen.add(row.documentId);
       const migration = row.event.type === 'tree.migration.applied' || row.event.type === 'tree.migration.grants.approved';
       if (migration) purgeRecipientState(subscriber, row.documentId);
@@ -304,7 +335,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
         return;
       }
       const snapshot = await deps.loadSnapshot({
-        documentId: row.documentId, claims: subscriber.claims, accessClaims: subscriber.access,
+        documentId: row.documentId, claims: claimsFor(subscriber, row.documentId), accessClaims: accessFor(subscriber, row.documentId),
       });
       let projected = projectTreeEvent(row.event, snapshot);
       if (projected.type === 'tree.restored' && subscriber.claims.role !== 'owner') {
@@ -372,6 +403,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       // cursor gets a fresh projection, never owner-style historical replay.
       const replay = subscriber.recipientCursor !== null;
       subscriber.lastEventSeq = await deps.loadHeadEventSeq([...subscriber.documents]);
+      subscriber.recipientReadSeq = subscriber.lastEventSeq;
       if (!replay) {
         for (const documentId of subscriber.documents) {
           const snapshot = await currentRecipientSnapshot(subscriber, documentId);
@@ -385,6 +417,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       }
     } else {
       subscriber.lastEventSeq = cursor.eventSeq;
+      subscriber.recipientReadSeq = cursor.eventSeq;
       const remembered = cursorProjections.get(subscriber.recipientCursor!);
       for (const documentId of subscriber.documents) {
         const snapshot = await currentRecipientSnapshot(subscriber, documentId);
@@ -394,12 +427,15 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
         }
         const current = recipientProjectionHash(snapshot);
         subscriber.recipientStates.set(documentId, current);
-        subscriber.recipientReplay.set(
-          documentId,
-          remembered?.documentId === documentId && remembered.subscriptionId === subscriber.recipientId
-            ? remembered.hash
-            : current,
-        );
+        const rememberedForDocument = remembered?.documentId === documentId && remembered.subscriptionId === subscriber.recipientId
+          ? remembered.hash
+          : undefined;
+        if (rememberedForDocument === undefined) {
+          await deliverRecipientSnapshot(subscriber, documentId, true);
+          if (subscriber.closed) return;
+        } else {
+          subscriber.recipientReplay.set(documentId, rememberedForDocument);
+        }
       }
       await flush(subscriber);
       return;
@@ -440,16 +476,24 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       const recipient = input.claims.role !== 'owner';
       const replaying = !recipient && input.lastEventSeq !== null;
       const documents = [...input.documents];
+      const accessByDocument = input.accessByDocument ?? (input.access === undefined
+        ? new Map<string, AccessClaims>()
+        : new Map(documents.map((documentId) => [documentId, input.access!])));
+      const expiryValues = documents
+        .map((documentId) => accessByDocument.get(documentId)?.expiresAt)
+        .filter((value): value is number => value !== undefined);
       const subscriber: Subscriber = {
         documents: new Set(documents), claims: input.claims,
         ...(input.access === undefined ? {} : {access: input.access}),
+        accessByDocument,
         lastEventSeq: recipient ? 0 : input.lastEventSeq ?? await deps.loadHeadEventSeq(documents),
+        recipientReadSeq: recipient ? 0 : input.lastEventSeq ?? await deps.loadHeadEventSeq(documents),
         send: input.send,
         ...(input.closeTransport === undefined ? {} : {closeTransport: input.closeTransport}),
         replaying, resetRequired: replaying && await loadRetentionFloor(documents) > (input.lastEventSeq ?? 0) + 1,
         flushing: false, dirty: false, closed: false, recipient,
-        recipientId: recipientSubscriptionId({documents, access: input.access}),
-        recipientExpiry: recipientCursorExpiry(input.access),
+        recipientId: recipientSubscriptionId({documents, access: input.access, accessByDocument}),
+        recipientExpiry: expiryValues.length > 0 ? Math.min(...expiryValues) : recipientCursorExpiry(input.access),
         recipientCursor: recipient ? input.recipientCursor ?? null : null,
         recipientFresh: new Set(), recipientStates: new Map(), recipientReplay: new Map(),
         recipientTimers: new Map(), recipientFlushing: new Set(),

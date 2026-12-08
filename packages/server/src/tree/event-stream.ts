@@ -230,6 +230,7 @@ export function mountTreeEventStream(
       subscription = await deps.hub.subscribe({
         documents,
         access: primaryAccess,
+        accessByDocument,
         claims: legacyOwner ? {role: 'owner'} : {role: 'viewer'},
         lastEventSeq: legacyOwner ? legacyCursor(rawCursor) : null,
         recipientCursor: legacyOwner ? null : rawCursor,

@@ -19,9 +19,9 @@ import type {AccessClaims} from '../auth-types.js';
 
 const WAIT = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function readUntil(reader: ReadableStreamDefaultReader<Uint8Array>, predicate: (text: string) => boolean, timeoutMs = 2500): Promise<string> {
+async function readUntil(reader: ReadableStreamDefaultReader<Uint8Array>, predicate: (text: string) => boolean, timeoutMs = 2500, initial = ''): Promise<string> {
   const decoder = new TextDecoder();
-  let text = '';
+  let text = initial;
   const deadline = Date.now() + timeoutMs;
   while (!predicate(text)) {
     const remaining = deadline - Date.now();
@@ -76,6 +76,23 @@ async function main() {
   });
   const port = (server.address() as AddressInfo).port;
   const base = `http://127.0.0.1:${port}`;
+  const bus2 = new MemoryTreeEventBus();
+  await bus2.start();
+  const hub2 = createTreeEventHub({
+    bus: bus2,
+    loadEvents: (input) => loadTreeEvents(input),
+    loadHeadEventSeq: (documents) => loadTreeEventHead(documents),
+    loadRetentionFloor: (documents) => loadTreeEventFloor(documents),
+    loadSnapshot: ({documentId: id, claims, accessClaims}) => loadFilteredTree({documentId: id, claims, accessClaims}),
+    catchUpIntervalMs: 60_000,
+  });
+  await hub2.start();
+  const app2 = express();
+  mountTreeEventStream(app2, {hub: hub2, heartbeatMs: 60_000});
+  const server2 = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const listener = app2.listen(0, '127.0.0.1', () => resolve(listener));
+  });
+  const base2 = `http://127.0.0.1:${(server2.address() as AddressInfo).port}`;
   const controllers: AbortController[] = [];
   const open = async (cursor?: string) => {
     const controller = new AbortController();
@@ -87,6 +104,16 @@ async function main() {
     const reader = response.body!.getReader();
     const ready = await readUntil(reader, (text) => text.includes(': ready') || text.includes('tree.snapshot'));
     return {response, reader, ready};
+  };
+  const openSecond = async (cursor: string) => {
+    const controller = new AbortController();
+    controllers.push(controller);
+    const response = await fetch(`${base2}/api/events?documents=${documentId}`, {
+      signal: controller.signal, headers: {'Last-Event-ID': cursor},
+    });
+    const reader = response.body!.getReader();
+    const ready = await readUntil(reader, (text) => text.includes(': ready') || text.includes('tree.snapshot'));
+    return {reader, ready};
   };
   const append = async (treeVersion: number, nodeId: string, label: string) => {
     await pool.query(`UPDATE document_nodes SET label = $3 WHERE document_id = $1 AND id = $2`, [documentId, nodeId, label]);
@@ -148,11 +175,46 @@ async function main() {
     expect(fresh).not.toContain('Secret');
     expect(fresh).not.toContain('treeVersion');
     expect(fresh).not.toContain('tree.node.renamed');
+
+    // A second instance has no replay evidence for the first instance's valid
+    // cursor. It must refresh rather than silently attaching to the live head.
+    vi.mocked(requireDocumentAccess).mockResolvedValue(access);
+    const secondStarted = Date.now();
+    const second = await openSecond(cursor!);
+    const secondBytes = second.ready.includes('tree.snapshot')
+      ? second.ready
+      : await readUntil(second.reader, (text) => text.includes('tree.snapshot'));
+    expect(Date.now() - secondStarted).toBeLessThan(2_000);
+    expect(secondBytes).toContain('event: tree.snapshot');
+    expect(secondBytes).toContain('Visible after replay');
+    expect(secondBytes).not.toContain('Secret');
+    expect(secondBytes).not.toContain('treeVersion');
+    expect(secondBytes).not.toContain('tree.node.renamed');
+
+    // The identical replay on the owner channel is intentionally detailed.
+    vi.mocked(requireDocumentAccess).mockResolvedValue({
+      ...access, role: 'owner', actor: {id: 'recipient-owner', name: 'Recipient Owner'},
+    });
+    const retainedFloor = await loadTreeEventFloor([documentId]);
+    const ownerStream = await openSecond(String(Math.max(0, retainedFloor - 1)));
+    const ownerBytes = ownerStream.ready + await readUntil(
+      ownerStream.reader,
+      (text) => text.includes(': ready') && (text.match(/^data: /gm)?.length ?? 0) >= 8,
+      2_500,
+      ownerStream.ready,
+    );
+    expect(ownerBytes).toContain('tree.node.renamed');
+    expect(ownerBytes).toContain('treeVersion');
+    expect(ownerBytes).toContain('Secret subtree size 2');
+    expect(ownerBytes).toMatch(/(?:^|\n)id: \d+(?:\n|$)/);
   } finally {
     for (const controller of controllers) controller.abort();
     await hub.stop();
+    await hub2.stop();
     await bus.stop();
+    await bus2.stop();
     await new Promise<void>((resolve) => { server.close(() => resolve()); });
+    await new Promise<void>((resolve) => { server2.close(() => resolve()); });
     await deleteTreeFixtures(ids);
   }
 }

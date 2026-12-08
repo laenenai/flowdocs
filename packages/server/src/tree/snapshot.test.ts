@@ -196,6 +196,21 @@ describe('parseTreeSnapshot', () => {
       ...valid,
       nodes: [{...valid.nodes[0], authoring: {...valid.nodes[0]!.authoring, unexpected: true}}],
     }));
+    expectInvalid(() => parseTreeSnapshot({...valid, unexpected: true}));
+    expectInvalid(() => parseTreeSnapshot({
+      ...valid,
+      nodes: [{...valid.nodes[0], unexpected: true}],
+    }));
+    expectInvalid(() => parseTreeSnapshot({
+      ...valid,
+      nodes: [{
+        ...valid.nodes[0],
+        authoring: {
+          ...valid.nodes[0]!.authoring,
+          movable: {reorder: false, reparent: false, unexpected: true},
+        },
+      }],
+    }));
   });
 
   it('rejects a missing rootId', () => {

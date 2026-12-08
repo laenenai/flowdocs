@@ -142,6 +142,7 @@ function validAuthoring(value: unknown): value is TreeAuthoringPolicy {
   if (!Number.isSafeInteger(value.minChildren) || (value.minChildren as number) < 0) return false;
   if (value.maxChildren !== null && (!Number.isSafeInteger(value.maxChildren) || (value.maxChildren as number) < 0)) return false;
   if (typeof value.renamable !== 'boolean' || !isPlainObject(value.movable)) return false;
+  if (!Object.keys(value.movable).every((key) => key === 'reorder' || key === 'reparent')) return false;
   return typeof value.movable.reorder === 'boolean' && typeof value.movable.reparent === 'boolean';
 }
 
@@ -256,7 +257,10 @@ export function validateTreeSnapshot(snapshot: TreeSnapshotState): void {
   if (!Array.isArray(snapshot.nodes)) throw invalidSnapshot();
   if (snapshot.schema === 2 && (
     !SNAPSHOT_SOURCES.has(snapshot.source) || !validPin(snapshot.template) ||
-    snapshot.policySource !== 'pinned-template'
+    snapshot.policySource !== 'pinned-template' ||
+    !Object.keys(snapshot).every((key) => [
+      'schema', 'source', 'template', 'policySource', 'rootId', 'nodes',
+    ].includes(key))
   )) throw invalidSnapshot();
 
   const nodes = snapshot.nodes;
@@ -286,6 +290,10 @@ export function validateTreeSnapshot(snapshot: TreeSnapshotState): void {
     if (!validAcl(node.acl)) throw invalidSnapshot();
     if (snapshot.schema === 2) {
       const current = node as TemplatedTreeSnapshotV2Node;
+      if (!Object.keys(current).every((key) => [
+        'id', 'parentId', 'position', 'kind', 'label', 'contentDocumentId',
+        'content', 'placementKey', 'sectionTypeKey', 'authoring', 'acl',
+      ].includes(key))) throw invalidSnapshot();
       if (
         current.content === null || current.content === undefined ||
         (current.placementKey !== null && typeof current.placementKey !== 'string') ||

@@ -32,6 +32,7 @@ import {assertTreeMigrationReady} from './migration-gate.js';
 import {buildTreeSnapshot} from './snapshot.js';
 import {
   buildTreeTemplateUpgradePlan,
+  sealTreeTemplateUpgradePlan,
   treeTemplateUpgradePlanHasChanges,
   type TreeTemplateUpgradePlan,
 } from './template-upgrade.js';
@@ -151,25 +152,39 @@ async function prepare(input: UpgradeInput, lock: boolean, provided?: {client?: 
   const built = buildTreeTemplateUpgradePlan({
     currentManifest: current.manifest, targetManifest: target.manifest, currentRows: rows,
   });
-  const plan: TreeTemplateUpgradePlan & {target: TreeTemplatePin} = {...built, target: target.pin};
+  const plan: TreeTemplateUpgradePlan & {target: TreeTemplatePin} = sealTreeTemplateUpgradePlan({
+    ...built,
+    target: target.pin,
+  });
   return {state, current, target, rows, plan, db};
+}
+
+async function completePlan(
+  prepared: Awaited<ReturnType<typeof prepare>>,
+): Promise<TreeTemplateUpgradePlan & {target: TreeTemplatePin}> {
+  if (prepared.plan.conflicts.length === 0 && treeTemplateUpgradePlanHasChanges(prepared.plan)) {
+    try {
+      await validatePlannedGraph(prepared);
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.code !== 'TreeTemplateUpgradeConflict') throw error;
+      if (!prepared.plan.conflicts.some((entry) => entry.code === 'invalid-graph')) {
+        prepared.plan.conflicts.push({code: 'invalid-graph'});
+        prepared.plan.conflicts.sort((left, right) =>
+          JSON.stringify(left).localeCompare(JSON.stringify(right)),
+        );
+      }
+    }
+  }
+  return sealTreeTemplateUpgradePlan(prepared.plan);
 }
 
 export async function previewTreeTemplate(input: UpgradeInput): Promise<TreeTemplateUpgradePlan & {target: TreeTemplatePin}> {
   const prepared = await prepare(input, false);
-  if (prepared.plan.conflicts.length > 0) return prepared.plan;
+  if (prepared.plan.conflicts.length > 0) return sealTreeTemplateUpgradePlan(prepared.plan);
   if (!treeTemplateUpgradePlanHasChanges(prepared.plan)) {
     throw new HttpError(409, 'The template upgrade plan is empty', 'TreeTemplateUpgradeEmpty');
   }
-  try {
-    await validatePlannedGraph(prepared);
-  } catch (error) {
-    if (!(error instanceof HttpError) || error.code !== 'TreeTemplateUpgradeConflict') throw error;
-    if (!prepared.plan.conflicts.some((entry) => entry.code === 'invalid-graph')) {
-      prepared.plan.conflicts.push({code: 'invalid-graph'});
-    }
-  }
-  return prepared.plan;
+  return completePlan(prepared);
 }
 
 function placementIndex(manifest: TreeTemplateManifest): Map<string, {placement: TreePlacement; parentKey: string | null; position: number}> {
@@ -370,10 +385,11 @@ export async function applyTreeTemplate(input: AuthoringInput & {
     if (!treeTemplateUpgradePlanHasChanges(prepared.plan)) {
       throw new HttpError(409, 'The template upgrade plan is empty', 'TreeTemplateUpgradeEmpty');
     }
-    if (prepared.plan.planHash !== input.planHash) {
-      throw new HttpError(409, 'The reviewed template upgrade plan has changed', 'TreeTemplateUpgradePlanConflict', {currentPlanHash: prepared.plan.planHash});
+    const reviewed = await completePlan(prepared);
+    if (reviewed.planHash !== input.planHash) {
+      throw new HttpError(409, 'The reviewed template upgrade plan has changed', 'TreeTemplateUpgradePlanConflict', {currentPlanHash: reviewed.planHash});
     }
-    if (prepared.plan.conflicts.length > 0) conflict({conflicts: prepared.plan.conflicts});
+    if (reviewed.conflicts.length > 0) conflict({conflicts: reviewed.conflicts});
     await validatePlannedGraph(prepared);
     const finalRows = await plannedRows(prepared, true);
 
@@ -416,7 +432,7 @@ export async function applyTreeTemplate(input: AuthoringInput & {
     const written = await writeNextTreeVersion(client, {
       documentId: input.documentId, currentVersion: prepared.state.treeVersion,
       source: 'mutation', actor: input.actor,
-      event: {type: 'tree.template.applied', target: prepared.target.pin, planHash: prepared.plan.planHash},
+      event: {type: 'tree.template.applied', target: prepared.target.pin, planHash: reviewed.planHash},
       snapshot,
     });
     await client.query('COMMIT');

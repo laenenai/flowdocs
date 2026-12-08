@@ -8,6 +8,7 @@ import {
   type TreeEventStreamMessage,
 } from './event-hub.js';
 import type {TreeEvent, TreeSnapshot} from './types.js';
+import {createRecipientCursorStore, type RecipientCursorStore} from './recipient-events.js';
 
 const DOC_A = '11111111-1111-4111-8111-111111111111';
 const DOC_B = '22222222-2222-4222-8222-222222222222';
@@ -71,7 +72,9 @@ type HarnessOptions = {
     documentId: string;
     access: AccessClaims;
   }) => Promise<boolean>;
-  snapshotGate?: Promise<void>;
+  snapshotGate?: Promise<void> | {current: Promise<void> | null};
+  snapshotErrors?: {remaining: number};
+  recipientCursorStore?: RecipientCursorStore;
 };
 
 function harness(options: HarnessOptions) {
@@ -92,8 +95,13 @@ function harness(options: HarnessOptions) {
         .slice(0, input.limit),
   );
   const loadSnapshot = vi.fn(async ({documentId}: {documentId: string}) => {
-    if (options.snapshotGate !== undefined) {
-      await options.snapshotGate;
+    const gate = typeof options.snapshotGate === 'object' && options.snapshotGate !== null && 'current' in options.snapshotGate
+      ? options.snapshotGate.current
+      : options.snapshotGate;
+    if (gate !== null && gate !== undefined) await gate;
+    if (options.snapshotErrors !== undefined && options.snapshotErrors.remaining > 0) {
+      options.snapshotErrors.remaining -= 1;
+      throw new Error('injected projection failure');
     }
     return snapshots[documentId] ?? null;
   });
@@ -111,6 +119,7 @@ function harness(options: HarnessOptions) {
       ),
     loadRetentionFloor: async () => options.floor ?? 0,
     authorizeDocument: options.authorizeDocument,
+    recipientCursorStore: options.recipientCursorStore,
     catchUpIntervalMs: 60_000,
   });
   return {hub, bus, loadEvents, loadSnapshot, snapshots, rows};
@@ -455,6 +464,154 @@ describe('createTreeEventHub', () => {
     expect(messages.map((message) => message.type)).toEqual(['reset', 'event']);
     expect(messages.map((message) => message.eventSeq)).toEqual([1, 2]);
     await hub.stop();
+  });
+
+  it('sends a fresh snapshot for a valid cursor whose projection cache is missing', async () => {
+    const first = harness({rows: []});
+    const initial = await collect(first.hub, {
+      documents: [DOC_A], lastEventSeq: null, recipientCursor: 'unknown-cursor', access: {...ACCESS, role: 'viewer'},
+    });
+    expect(initial).toHaveLength(1);
+    if (initial[0]?.type !== 'recipient') throw new Error('Expected initial recipient snapshot');
+    const cursor = initial[0].delivery.cursor;
+    await first.hub.stop();
+
+    const second = harness({rows: []});
+    const reconnected = await collect(second.hub, {
+      documents: [DOC_A], lastEventSeq: null, recipientCursor: cursor, access: {...ACCESS, role: 'viewer'},
+    });
+    expect(reconnected).toHaveLength(1);
+    expect(reconnected[0]).toMatchObject({type: 'recipient', delivery: {type: 'tree.snapshot'}});
+    await second.hub.stop();
+  });
+
+  it('uses each document’s own access claims for recipient projections', async () => {
+    const bus = new MemoryTreeEventBus();
+    const accessA: AccessClaims = {...ACCESS, actor: {id: 'viewer-A', name: 'Viewer A'}, role: 'viewer'};
+    const accessB: AccessClaims = {...ACCESS, actor: {id: 'viewer-B', name: 'Viewer B'}, role: 'viewer'};
+    const snapshots: Array<{documentId: string; actor?: string}> = [];
+    const messages: TreeEventStreamMessage[] = [];
+    const hub = createTreeEventHub({
+      bus,
+      loadEvents: async () => [],
+      loadHeadEventSeq: async () => 0,
+      loadSnapshot: async (input) => {
+        snapshots.push({documentId: input.documentId, actor: input.accessClaims?.actor.id});
+        return snapshot(input.documentId, 1, input.documentId === DOC_A ? [ROOT_A] : [ROOT_B]);
+      },
+    });
+    await hub.subscribe({
+      documents: [DOC_A, DOC_B], claims: {role: 'viewer'}, access: accessA,
+      accessByDocument: new Map([[DOC_A, accessA], [DOC_B, accessB]]),
+      lastEventSeq: null, recipientCursor: 'unknown',
+      send: (message) => { messages.push(message); return true; },
+    });
+    expect(snapshots).toEqual([
+      {documentId: DOC_A, actor: 'viewer-A'}, {documentId: DOC_B, actor: 'viewer-B'},
+    ]);
+    expect(JSON.stringify(messages)).toContain(ROOT_A);
+    expect(JSON.stringify(messages)).toContain(ROOT_B);
+    await hub.stop();
+  });
+
+  it('retries and delivers a visible invalidation after a projection failure', async () => {
+    const errors = {remaining: 0};
+    const {hub, rows, snapshots} = harness({rows: [], snapshotErrors: errors});
+    const messages = await collect(hub, {documents: [DOC_A], lastEventSeq: null, access: {...ACCESS, role: 'viewer'}});
+    snapshots[DOC_A] = snapshot(DOC_A, 2, [ROOT_A]);
+    errors.remaining = 1;
+    rows.push(row(1, DOC_A, 2, moved(2, CHILD_A, 0)));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await hub.handleNotification({documentId: DOC_A, eventSeq: 1, treeVersion: 2});
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({type: 'recipient', delivery: {type: 'tree.invalidated'}});
+    log.mockRestore();
+    await hub.stop();
+  });
+
+  it('reschedules a projection when a timer fires during an earlier flush lock', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const gateState: {current: Promise<void> | null} = {current: null};
+    const errors = {remaining: 0};
+    const {hub, rows, snapshots} = harness({rows: [], snapshotGate: gateState, snapshotErrors: errors});
+    const messages = await collect(hub, {documents: [DOC_A], lastEventSeq: null, access: {...ACCESS, role: 'viewer'}});
+    snapshots[DOC_A] = snapshot(DOC_A, 2, [ROOT_A]);
+    gateState.current = gate;
+    rows.push(row(1, DOC_A, 2, moved(2, CHILD_A, 0)));
+    await hub.handleNotification({documentId: DOC_A, eventSeq: 1, treeVersion: 2});
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    snapshots[DOC_A] = snapshot(DOC_A, 3, [ROOT_A, CHILD_A, 'node-retry-visible']);
+    errors.remaining = 1;
+    rows.push(row(2, DOC_A, 3, moved(3, CHILD_A, 1)));
+    await hub.handleNotification({documentId: DOC_A, eventSeq: 2, treeVersion: 3});
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 750));
+    expect(messages.some((message) => message.type === 'recipient' && message.delivery.type === 'tree.invalidated')).toBe(true);
+    log.mockRestore();
+    await hub.stop();
+  });
+
+  it('does not reread full event pages while projections are pending', async () => {
+    const bus = new MemoryTreeEventBus();
+    const events: TreeEventRow[] = [];
+    const snapshots = {current: snapshot(DOC_A, 1, [ROOT_A])};
+    const after: number[] = [];
+    const messages: TreeEventStreamMessage[] = [];
+    const hub = createTreeEventHub({
+      bus, pageSize: 1,
+      loadEvents: async (input) => {
+        if (after.at(-1) === input.afterEventSeq) throw new Error('duplicate full-page read');
+        after.push(input.afterEventSeq);
+        return events.filter((event) => event.eventSeq > input.afterEventSeq).slice(0, 1);
+      },
+      loadHeadEventSeq: async () => events.at(-1)?.eventSeq ?? 0,
+      loadSnapshot: async () => snapshots.current,
+    });
+    await hub.subscribe({
+      documents: [DOC_A], claims: {role: 'viewer'}, access: {...ACCESS, role: 'viewer'},
+      lastEventSeq: null, send: (message) => { messages.push(message); return true; },
+    });
+    events.push(row(1, DOC_A, 2, moved(2, CHILD_A, 0)), row(2, DOC_A, 3, moved(3, CHILD_A, 0)));
+    snapshots.current = snapshot(DOC_A, 3, [ROOT_A, CHILD_A]);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await hub.handleNotification({documentId: DOC_A, eventSeq: 2, treeVersion: 3});
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(log).not.toHaveBeenCalled();
+    expect(after).toEqual([0, 1, 2]);
+    expect(messages).toHaveLength(1);
+    log.mockRestore();
+    await hub.stop();
+  });
+
+  it('purges replay evidence at token expiry after the subscriber disconnects', async () => {
+    vi.useFakeTimers();
+    const store = createRecipientCursorStore();
+    const expiresAt = Date.now() + 100;
+    try {
+      const {hub} = harness({rows: [], recipientCursorStore: store});
+      const messages: TreeEventStreamMessage[] = [];
+      const subscription = await hub.subscribe({
+        documents: [DOC_A], claims: {role: 'viewer'},
+        access: {...ACCESS, role: 'viewer', expiresAt},
+        lastEventSeq: null, recipientCursor: 'unknown',
+        send: (message) => { messages.push(message); return true; },
+      });
+      expect(messages).toHaveLength(1);
+      if (messages[0]?.type !== 'recipient') throw new Error('Expected cursor snapshot');
+      const cursor = messages[0].delivery.cursor;
+      expect(store.get(cursor)?.documentId).toBe(DOC_A);
+      subscription.close();
+      await vi.advanceTimersByTimeAsync(101);
+      expect(store.get(cursor)).toBeUndefined();
+      await hub.stop();
+    } finally {
+      store.clear();
+      vi.useRealTimers();
+    }
   });
 
   it('ends subscriber transports during hub shutdown', async () => {
