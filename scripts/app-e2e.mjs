@@ -5,6 +5,7 @@ import process from 'node:process';
 
 import {ROOT, startAppStack, stopAll} from './app-stack.mjs';
 import {runAppTwoTabSync} from './app-two-tab-sync.mjs';
+import {runShowcaseProof} from './app-showcase-e2e.mjs';
 
 const keyDir = path.join(ROOT, '.e2e');
 const signingKeyFile = path.join(
@@ -41,6 +42,8 @@ try {
       }
     },
   });
+  await runShowcaseProof({appUrl: stack.appUrl});
+  console.log('showcase proof: template create + sectioned document + two-tab sync passed');
   console.log('app e2e: all checks passed');
 } catch (error) {
   process.exitCode = 1;
