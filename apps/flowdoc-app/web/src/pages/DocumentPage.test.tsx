@@ -411,5 +411,10 @@ describe('DocumentPage', () => {
 
     expect(editorProps().sections).toBeUndefined();
     expect(editorProps().blocks).toBeUndefined();
+    expect(screen.getByText(/This is a blank document/)).toBeTruthy();
+    expect(
+      screen.getByRole('link', { name: 'Create one from a template' })
+        .getAttribute('href'),
+    ).toBe('/');
   });
 });

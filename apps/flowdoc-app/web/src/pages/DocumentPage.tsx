@@ -174,6 +174,18 @@ function DocumentWorkspace({ id, user }: { id: string; user: SessionUser }) {
         <h1>{loaded.summary.title || 'Untitled document'}</h1>
       </header>
 
+      {requirements.projection !== null &&
+      requirements.projection.template === null &&
+      requirements.projection.sections.length === 0 ? (
+        <div className="banner document-blank-hint">
+          <span>
+            This is a blank document and has no sections.{' '}
+            <Link to="/">Create one from a template</Link> for a sectioned
+            document with requirements.
+          </span>
+        </div>
+      ) : null}
+
       {tokenError !== null ? (
         <div className="banner banner-error" role="alert">
           <div>
