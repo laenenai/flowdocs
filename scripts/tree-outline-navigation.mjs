@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Outline click-to-section navigation proof for the tree page.
+// Outline click-to-section navigation proof for the tree and spike pages.
 //
 // Opens the seeded tree, clicks the outline link for the last visible
-// section and then for the root section, and asserts for each click:
+// section and then for the root section, then clicks the spike page's last
+// outline row. It asserts for each click:
 //
 //   - the URL hash matches the clicked link's `#section-<nodeId>` anchor;
 //   - the target section's bounding box intersects the viewport;
-//   - the clicked outline link marks itself with aria-current="true".
+//   - the clicked tree-page outline link marks itself with aria-current="true".
 //
 // On failure it dumps the URL hash, scroll position, viewport size, and
 // every section bounding box, so the report shows exactly where the
@@ -21,6 +22,9 @@ import {chromium} from 'playwright';
 const TREE_URL =
   process.env.TREE_URL ??
   'http://localhost:5173/tree/1a52391b-fc77-4434-93a8-f429c2e6ea6d';
+const SPIKE_URL =
+  process.env.SPIKE_URL ??
+  'http://localhost:5173/dev/tree-spike?tree=1a52391b-fc77-4434-93a8-f429c2e6ea6d';
 
 const consoleErrors = [];
 
@@ -154,6 +158,59 @@ try {
       `${target.label}: ok (${target.href}, scrollY=${section.scrollY})`,
     );
   }
+
+  await page.goto(SPIKE_URL, {waitUntil: 'domcontentloaded'});
+  const spikeLinks = page.locator(
+    '.tree-spike-outline a.tree-spike-node-label',
+  );
+  await spikeLinks.last().waitFor({state: 'visible', timeout: 20000});
+  const spikeLinkCount = await spikeLinks.count();
+  assert(
+    spikeLinkCount > 2,
+    `expected a spike outline row beyond the first two, saw ${spikeLinkCount}`,
+  );
+  const spikeHref = await spikeLinks.last().getAttribute('href');
+  assert(
+    typeof spikeHref === 'string' && /^#section-.+/.test(spikeHref),
+    `spike outline link has no section anchor href: ${JSON.stringify(spikeHref)}`,
+  );
+  await spikeLinks.last().click();
+  await page.waitForFunction(
+    (expectedHash) => window.location.hash === expectedHash,
+    spikeHref,
+    {timeout: 5000},
+  );
+  assert(
+    page.url().endsWith(spikeHref),
+    `URL ${page.url()} does not end with the clicked spike hash ${spikeHref}`,
+  );
+  const spikeSection = await page.evaluate((hash) => {
+    const element = document.getElementById(hash.slice(1));
+    if (element === null) {
+      return null;
+    }
+    const box = element.getBoundingClientRect();
+    return {
+      box: box.toJSON(),
+      scrollY: window.scrollY,
+      intersects:
+        box.top < window.innerHeight &&
+        box.bottom > 0 &&
+        box.left < window.innerWidth &&
+        box.right > 0,
+    };
+  }, spikeHref);
+  assert(
+    spikeSection !== null,
+    `spike page has no section element for last outline row ${spikeHref}`,
+  );
+  assert(
+    spikeSection.intersects,
+    `spike last outline section ${spikeHref} is outside the viewport: ${JSON.stringify(spikeSection)}`,
+  );
+  console.log(
+    `spike last outline section: ok (${spikeHref}, scrollY=${spikeSection.scrollY})`,
+  );
 
   console.log('outline navigation: ok');
 } catch (error) {

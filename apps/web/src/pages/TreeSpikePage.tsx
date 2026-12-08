@@ -11,7 +11,6 @@ import {
   getDocumentTree,
   getErrorMessage,
   type DocumentRole,
-  type DocumentTreeNode,
   type DocumentTreeSnapshot,
 } from '../api';
 import {outlineRows, sectionAnchorId} from '../tree';
@@ -22,19 +21,12 @@ const collabUrl =
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'error';
 
-function visibleSections(snapshot: DocumentTreeSnapshot): DocumentTreeNode[] {
-  const children = snapshot.nodes.filter(
-    (node) => node.parentId === snapshot.rootId,
-  );
-  return (children.length > 0 ? children : snapshot.nodes).slice(0, 2);
-}
-
 /**
  * Manual Phase 0 spike page.
  *
  * It renders exactly the filtered snapshot the server sends: hidden subtrees
- * are absent, not masked. The two section editors are real FlowDoc editors,
- * but each `CollaborativeEditor` still owns its own Hocuspocus connection.
+ * are absent, not masked. The section editors are real FlowDoc editors, but
+ * each `CollaborativeEditor` still owns its own Hocuspocus connection.
  * Moving the shared `HocuspocusProviderWebsocket` through the editor wrapper
  * is the Phase 1 change; the provider-level proof lives in
  * `scripts/tree-shared-socket-spike.mjs`.
@@ -90,7 +82,7 @@ export function TreeSpikePage() {
 
         const nextTokens: Record<string, string> = {};
         if (config.mode === 'dev') {
-          for (const section of visibleSections(tree)) {
+          for (const section of tree.nodes) {
             nextTokens[section.contentDocumentId] = (
               await createDevToken(
                 section.contentDocumentId,
@@ -124,7 +116,7 @@ export function TreeSpikePage() {
   }, [role, treeId]);
 
   const rows = snapshot === null ? [] : outlineRows(snapshot.nodes);
-  const sections = snapshot === null ? [] : visibleSections(snapshot);
+  const sections = snapshot?.nodes ?? [];
 
   return (
     <main className="tree-spike-page">
@@ -136,8 +128,8 @@ export function TreeSpikePage() {
         <div>
           <h1>Document tree spike</h1>
           <p className="tree-spike-subtitle">
-            A manual view of one filtered section tree and two visible section
-            editors.
+            A manual view of one filtered section tree and an editor for every
+            visible section.
           </p>
         </div>
         <div className="tree-spike-controls">
