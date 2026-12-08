@@ -47,6 +47,48 @@ export type FindOptions = {
   blocks?: BlockPolicyMap;
 };
 
+/**
+ * The client finder measures the normalized text it scans in UTF-8 bytes, not
+ * UTF-16 code units. This matches the release gate's 2 MiB claim and means a
+ * multi-byte character is charged its actual storage cost. The bound spans all
+ * supplied segments and is enforced before the first match lookup.
+ */
+export const FIND_MAX_SCAN_BYTES = 2 * 1024 * 1024;
+
+/**
+ * The maximum number of matches returned from one search. The finder stops at
+ * this bound and reports `truncated` instead of silently dropping matches.
+ */
+export const FIND_MAX_MATCHES = 2_000;
+
+export type FindLimitErrorCode = 'scan-too-large';
+
+/**
+ * Raised before the match scan when the normalized search text exceeds
+ * {@link FIND_MAX_SCAN_BYTES}. Hosts should surface this as a user-visible
+ * limit outcome rather than a generic failure.
+ */
+export class FindLimitError extends Error {
+  readonly code: FindLimitErrorCode = 'scan-too-large';
+  readonly actualBytes: number;
+  readonly limitBytes: number;
+
+  constructor(actualBytes: number, limitBytes = FIND_MAX_SCAN_BYTES) {
+    super(
+      `Search text is too large to scan (${actualBytes} bytes; limit ${limitBytes}).`,
+    );
+    this.name = 'FindLimitError';
+    this.actualBytes = actualBytes;
+    this.limitBytes = limitBytes;
+  }
+}
+
+export type FindMatchesResult = {
+  matches: FindMatch[];
+  /** True when more matches existed than {@link FIND_MAX_MATCHES}. */
+  truncated: boolean;
+};
+
 export type TextEdit = {
   nodeKey: string;
   start: number;
@@ -94,31 +136,77 @@ function matchId(nodeKey: string, start: number, end: number): string {
   return `${nodeKey}:${start}:${end}`;
 }
 
+/** Length of `text` encoded as UTF-8 without allocating a byte buffer. */
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        // A lone surrogate encodes as the three-byte replacement character.
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 /**
  * Finds every non-overlapping occurrence inside each text node. Cross-node
  * matches are deliberately out of scope: a phrase split by formatting or a
  * line break is not one match.
+ *
+ * The normalized text is capped at {@link FIND_MAX_SCAN_BYTES} UTF-8 bytes;
+ * larger input throws {@link FindLimitError} before any match is searched. At
+ * most {@link FIND_MAX_MATCHES} matches are returned, with `truncated` set when
+ * more exist. Case sensitivity, overlap, and eligibility rules are unchanged
+ * at and below both bounds.
  */
 export function findMatches(
   segments: readonly FindTextSegment[],
   query: string,
   options: FindOptions = {},
-): FindMatch[] {
+): FindMatchesResult {
   if (query === '') {
-    return [];
+    return {matches: [], truncated: false};
   }
 
   const matchCase = options.matchCase === true;
   const needle = matchCase ? query : query.toLowerCase();
   if (needle === '') {
-    return [];
+    return {matches: [], truncated: false};
+  }
+
+  // Normalize and size the exact text the scan will read. The byte cap is
+  // checked before the first match lookup so an over-limit document is
+  // rejected rather than partially searched.
+  const haystacks: Array<{haystack: string; segment: FindTextSegment}> = [];
+  let scanBytes = 0;
+  for (const segment of segments) {
+    const haystack = matchCase ? segment.text : segment.text.toLowerCase();
+    scanBytes += utf8ByteLength(haystack);
+    if (scanBytes > FIND_MAX_SCAN_BYTES) {
+      throw new FindLimitError(scanBytes);
+    }
+    haystacks.push({haystack, segment});
   }
 
   const locked = lockedBlockIds(options.blocks);
   const sections = options.sections ?? {};
   const matches: FindMatch[] = [];
+  let truncated = false;
 
-  for (const segment of segments) {
+  for (const {haystack, segment} of haystacks) {
     const sectionKey = segment.sectionKey ?? null;
     const blockId = segment.blockId ?? null;
     let skipReason: FindSkipReason | null = null;
@@ -130,11 +218,14 @@ export function findMatches(
       skipReason = 'blocked';
     }
 
-    const haystack = matchCase ? segment.text : segment.text.toLowerCase();
     let from = 0;
     while (from <= haystack.length - needle.length) {
       const index = haystack.indexOf(needle, from);
       if (index === -1) {
+        break;
+      }
+      if (matches.length >= FIND_MAX_MATCHES) {
+        truncated = true;
         break;
       }
       const end = index + needle.length;
@@ -152,9 +243,12 @@ export function findMatches(
       });
       from = index + Math.max(needle.length, 1);
     }
+    if (truncated) {
+      break;
+    }
   }
 
-  return matches;
+  return {matches, truncated};
 }
 
 /**

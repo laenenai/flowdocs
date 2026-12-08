@@ -22,7 +22,10 @@ import {
 
 import {
   applyTextEdits,
+  FIND_MAX_MATCHES,
+  FIND_MAX_SCAN_BYTES,
   findMatches,
+  FindLimitError,
   lockedBlockIds,
   planReplaceAll,
   resolveCurrentIndex,
@@ -131,6 +134,13 @@ type HighlightResult = 'css' | 'selection' | 'none';
 
 const NO_SECTIONS: SectionPolicyMap = {};
 const NO_BLOCKS: BlockPolicyMap = {};
+
+const SCAN_LIMIT_MESSAGE = `Search text exceeds the ${
+  FIND_MAX_SCAN_BYTES / (1024 * 1024)
+} MiB limit; narrow the document to search.`;
+const MATCH_LIMIT_MESSAGE = `Showing the first ${FIND_MAX_MATCHES.toLocaleString(
+  'en-US',
+)} matches; refine the search to replace.`;
 
 function highlightRegistry(): HighlightRegistry | null {
   const css = (globalThis as {CSS?: {highlights?: HighlightRegistry}}).CSS;
@@ -363,6 +373,8 @@ export function FindReplacePlugin({
   const [matchCase, setMatchCase] = useState(false);
   const [matches, setMatches] = useState<FindMatch[]>([]);
   const [currentIndex, setCurrentIndex] = useState(-1);
+  const [truncated, setTruncated] = useState(false);
+  const [limitNotice, setLimitNotice] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const queryInputRef = useRef<HTMLInputElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -375,15 +387,34 @@ export function FindReplacePlugin({
       previousMatchRef.current = null;
       setMatches([]);
       setCurrentIndex(-1);
+      setTruncated(false);
+      setLimitNotice(null);
       return;
     }
     const segments = editor.getEditorState().read(() => $collectSegments());
-    const next = findMatches(segments, query, {
-      blocks,
-      matchCase,
-      readOnly,
-      sections,
-    });
+    let next: FindMatch[];
+    try {
+      const result = findMatches(segments, query, {
+        blocks,
+        matchCase,
+        readOnly,
+        sections,
+      });
+      next = result.matches;
+      setTruncated(result.truncated);
+      setLimitNotice(result.truncated ? MATCH_LIMIT_MESSAGE : null);
+    } catch (error) {
+      if (!(error instanceof FindLimitError)) {
+        throw error;
+      }
+      // The client cap is an early abort; the server remains authoritative.
+      previousMatchRef.current = null;
+      setMatches([]);
+      setCurrentIndex(-1);
+      setTruncated(false);
+      setLimitNotice(SCAN_LIMIT_MESSAGE);
+      return;
+    }
     const index = resolveCurrentIndex(previousMatchRef.current, next);
     previousMatchRef.current = index === -1 ? null : next[index] ?? null;
     setMatches(next);
@@ -479,11 +510,13 @@ export function FindReplacePlugin({
   const editorReadOnly = readOnly || !editor.isEditable();
   const canReplaceCurrent =
     !editorReadOnly &&
+    !truncated &&
     currentMatch !== null &&
     currentMatch.eligible &&
     replacement !== '';
   const canReplaceAll =
     !editorReadOnly &&
+    !truncated &&
     matches.length > 0 &&
     replacement !== '';
 
@@ -559,6 +592,10 @@ export function FindReplacePlugin({
   );
 
   const replaceCurrent = useCallback(async () => {
+    if (truncated) {
+      setStatus(MATCH_LIMIT_MESSAGE);
+      return;
+    }
     if (currentMatch === null || replacement === '' || editorReadOnly) {
       return;
     }
@@ -636,9 +673,14 @@ export function FindReplacePlugin({
     provider,
     replacement,
     sections,
+    truncated,
   ]);
 
   const replaceAll = useCallback(async () => {
+    if (truncated) {
+      setStatus(MATCH_LIMIT_MESSAGE);
+      return;
+    }
     if (replacement === '' || editorReadOnly) {
       setStatus('Enter replacement text.');
       return;
@@ -695,7 +737,16 @@ export function FindReplacePlugin({
     );
 
     setStatus(replaceAllStatus(replaced, policySkipped, stale));
-  }, [blocks, editor, editorReadOnly, matches, provider, replacement, sections]);
+  }, [
+    blocks,
+    editor,
+    editorReadOnly,
+    matches,
+    provider,
+    replacement,
+    sections,
+    truncated,
+  ]);
 
   const onQueryKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'Enter') {
@@ -730,7 +781,9 @@ export function FindReplacePlugin({
   const count =
     matches.length === 0
       ? '0 of 0'
-      : `${Math.max(currentIndex + 1, 1)} of ${matches.length}`;
+      : `${Math.max(currentIndex + 1, 1)} of ${matches.length}${
+          truncated ? '+' : ''
+        }`;
   const replaceDisabledReason =
     currentMatch !== null && !currentMatch.eligible
       ? 'This match is in a locked or read-only section.'
@@ -753,6 +806,7 @@ export function FindReplacePlugin({
             onChange={(event) => {
               setQuery(event.target.value);
               setStatus(null);
+              setLimitNotice(null);
             }}
             onKeyDown={onQueryKeyDown}
             placeholder="Find"
@@ -847,6 +901,16 @@ export function FindReplacePlugin({
           </button>
         </div>
       )}
+
+      {limitNotice !== null ? (
+        <p
+          aria-live="polite"
+          className="lce-find-status lce-find-status--limit"
+          role="status"
+        >
+          {limitNotice}
+        </p>
+      ) : null}
 
       {status !== null ? (
         <p aria-live="polite" className="lce-find-status" role="status">

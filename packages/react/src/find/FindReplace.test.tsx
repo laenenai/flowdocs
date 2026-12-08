@@ -28,6 +28,7 @@ import {
   FindReplacePlugin,
   type FindReplacePluginProps,
 } from './FindReplacePlugin';
+import {FIND_MAX_MATCHES, FIND_MAX_SCAN_BYTES} from './findMatches';
 import {SectionNode, $createSectionNode} from '../sections/SectionNode';
 import type {
   BlockPolicyMap,
@@ -419,6 +420,107 @@ describe('find and replace', () => {
         .disabled,
     ).toBe(true);
     expect(documentTexts()).toEqual(['Budget alpha', 'Legal alpha']);
+  });
+});
+
+describe('find limits in the plugin', () => {
+  it('surfaces the scan limit and refuses to replace an over-sized document', async () => {
+    const provider = replacementProvider();
+    const text = 'a'.repeat(FIND_MAX_SCAN_BYTES + 1);
+    render(<Harness provider={provider} seed={flatSeed(text)} />);
+    await waitFor(() => expect(capturedEditor).not.toBeNull());
+    await search('a');
+
+    await screen.findByText(/2 MiB limit/);
+    expect(screen.getByText('0 of 0')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Replace with'), {
+      target: {value: 'b'},
+    });
+    const replaceAll = screen.getByRole('button', {
+      name: 'Replace all',
+    }) as HTMLButtonElement;
+    const replace = screen.getByRole('button', {
+      name: 'Replace',
+    }) as HTMLButtonElement;
+    expect(replaceAll.disabled).toBe(true);
+    expect(replace.disabled).toBe(true);
+    fireEvent.click(replaceAll);
+
+    expect(provider.sendStateless).not.toHaveBeenCalled();
+    expect(documentTexts()).toEqual([text]);
+  });
+
+  it('scans exactly 2 MiB and still replaces', async () => {
+    const text = `${'a'.repeat(FIND_MAX_SCAN_BYTES - 1)}z`;
+    render(<Harness seed={flatSeed(text)} />);
+    await waitFor(() => expect(capturedEditor).not.toBeNull());
+    await search('z');
+
+    await screen.findByText('1 of 1');
+    expect(screen.queryByText(/2 MiB limit/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Replace with'), {
+      target: {value: 'y'},
+    });
+    const replaceAll = screen.getByRole('button', {
+      name: 'Replace all',
+    }) as HTMLButtonElement;
+    expect(replaceAll.disabled).toBe(false);
+    fireEvent.click(replaceAll);
+
+    await waitFor(() =>
+      expect(documentTexts()).toEqual([
+        `${'a'.repeat(FIND_MAX_SCAN_BYTES - 1)}y`,
+      ]),
+    );
+  });
+
+  it('truncates at 2,000 and refuses to stage replacements', async () => {
+    const provider = replacementProvider();
+    const text = 'a'.repeat(FIND_MAX_MATCHES + 1);
+    render(<Harness provider={provider} seed={flatSeed(text)} />);
+    await waitFor(() => expect(capturedEditor).not.toBeNull());
+    await search('a');
+
+    await screen.findByText(`1 of ${FIND_MAX_MATCHES}+`);
+    await screen.findByText(/first 2,000 matches/);
+    fireEvent.change(screen.getByLabelText('Replace with'), {
+      target: {value: 'b'},
+    });
+    const replaceAll = screen.getByRole('button', {
+      name: 'Replace all',
+    }) as HTMLButtonElement;
+    const replace = screen.getByRole('button', {
+      name: 'Replace',
+    }) as HTMLButtonElement;
+    expect(replaceAll.disabled).toBe(true);
+    expect(replace.disabled).toBe(true);
+    fireEvent.click(replaceAll);
+
+    expect(provider.sendStateless).not.toHaveBeenCalled();
+    expect(documentTexts()).toEqual([text]);
+  });
+
+  it('allows Replace all at exactly 2,000 matches', async () => {
+    const text = 'a'.repeat(FIND_MAX_MATCHES);
+    render(<Harness seed={flatSeed(text)} />);
+    await waitFor(() => expect(capturedEditor).not.toBeNull());
+    await search('a');
+
+    await screen.findByText(`1 of ${FIND_MAX_MATCHES}`);
+    expect(screen.queryByText(/first 2,000 matches/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Replace with'), {
+      target: {value: 'b'},
+    });
+    const replaceAll = screen.getByRole('button', {
+      name: 'Replace all',
+    }) as HTMLButtonElement;
+    expect(replaceAll.disabled).toBe(false);
+    fireEvent.click(replaceAll);
+
+    await waitFor(() =>
+      expect(documentTexts()).toEqual(['b'.repeat(FIND_MAX_MATCHES)]),
+    );
+    await screen.findByText(`Replaced ${FIND_MAX_MATCHES}`);
   });
 });
 
