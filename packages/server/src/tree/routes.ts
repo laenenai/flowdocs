@@ -149,7 +149,9 @@ function treeEtag(snapshot: TreeSnapshot): string {
     .update(JSON.stringify(snapshot))
     .digest('hex')
     .slice(0, 16);
-  return `"tree-${snapshot.treeVersion}-${projection}"`;
+  return snapshot.treeVersion === undefined
+    ? `"tree-scoped-${projection}"`
+    : `"tree-${snapshot.treeVersion}-${projection}"`;
 }
 
 export function mountTreeRoutes(
@@ -164,6 +166,7 @@ export function mountTreeRoutes(
       const snapshot = await loadFilteredTree({
         documentId,
         claims: toTreeClaims(claims),
+        accessClaims: claims,
       });
       if (snapshot === null) {
         throw new HttpError(404, 'Document tree not found', 'TreeNotFound');

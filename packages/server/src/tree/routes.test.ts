@@ -172,6 +172,57 @@ describe('tree routes', () => {
     expect(owner.headers.get('etag')).not.toBe(viewer.headers.get('etag'));
   });
 
+  it('uses independent grants and returns a version-free scoped projection', async () => {
+    const access = {
+      role: 'owner',
+      actor: {id: 'content-owner', name: 'Content Owner'},
+      bucket: 'default',
+      prefix: '.flowdoc-tree/',
+      treeGrants: [{
+        treeId: DOCUMENT_ID,
+        bucket: 'default',
+        prefix: '',
+        role: 'viewer',
+        nodeId: CHILD_ID,
+        documentId: 'content-child',
+      }],
+    };
+    const scoped = {
+      documentId: DOCUMENT_ID,
+      rootId: null,
+      nodes: [{
+        id: CHILD_ID,
+        kind: 'section',
+        label: 'Appendix',
+        contentDocumentId: 'content-child',
+        content: {kind: 'document', template: null},
+        placementKey: 'appendix',
+        sectionTypeKey: 'document',
+        capabilities: {
+          read: true,
+          comment: false,
+          edit: false,
+          review: false,
+          manage_tree: false,
+        },
+      }],
+    } as TreeSnapshot;
+    vi.mocked(requireDocumentAccess).mockResolvedValue(access as never);
+    vi.mocked(loadFilteredTree).mockResolvedValue(scoped);
+
+    const response = await request(`/api/documents/${DOCUMENT_ID}/tree`);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(scoped);
+    expect(response.headers.get('etag')).toMatch(/^"tree-scoped-[0-9a-f]{16}"$/);
+    expect(response.headers.get('etag')).not.toContain('tree-3-');
+    expect(vi.mocked(loadFilteredTree)).toHaveBeenCalledWith({
+      documentId: DOCUMENT_ID,
+      claims: {role: 'owner'},
+      accessClaims: access,
+    });
+  });
+
   it('returns 404 when the document has no tree', async () => {
     vi.mocked(loadFilteredTree).mockResolvedValue(null);
 

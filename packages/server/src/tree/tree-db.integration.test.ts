@@ -15,6 +15,9 @@ import {randomUUID} from 'node:crypto';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
 import {pool} from '../db.js';
+import {publishTemplate} from '../templates/db.js';
+import {DEFAULT_TREE_MANIFEST} from '../templates/default-tree.js';
+import type {TreeClaims as ExactTreeClaims} from './claims.js';
 import {
   createTree,
   insertNode,
@@ -27,6 +30,7 @@ import {deleteTreeFixtures} from './test-fixtures.js';
 import type {NodeAcl} from './types.js';
 
 const READ_EDIT: NodeAcl = {viewer: ['read'], editor: ['read', 'edit']};
+const OWNER = ['read', 'comment', 'edit', 'review', 'manage_tree'] as const;
 
 async function insertDocument(id: string, title: string): Promise<void> {
   await pool.query(
@@ -176,6 +180,128 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
       ]);
     } finally {
       await deleteTreeFixtures(documentIds);
+    }
+  });
+
+  it('derives exact ACLs from the current pin and projects only a scoped attachment', async () => {
+    const documentId = randomUUID();
+    const contentRoot = randomUUID();
+    const contentChild = randomUUID();
+    const rootId = randomUUID();
+    const childId = randomUUID();
+    const documentIds = [documentId, contentRoot, contentChild];
+    const templateId = `test/exact-visibility-${documentId}`;
+    const manifest = structuredClone(DEFAULT_TREE_MANIFEST);
+    manifest.id = templateId;
+    manifest.tree.root.acl = {
+      owner: [...OWNER],
+      viewer: ['read', 'comment', 'edit'],
+    };
+    manifest.tree.root.children = [{
+      key: 'bound',
+      type: 'document',
+      label: 'Bound section',
+      authoring: {presence: 'required'},
+      acl: {owner: [...OWNER], viewer: ['read', 'edit']},
+      children: [],
+    }];
+
+    try {
+      const pin = await publishTemplate({manifest, scope: 'deployment'});
+      await insertDocument(documentId, 'Exact pinned tree');
+      await insertDocument(contentRoot, 'Root content');
+      await insertDocument(contentChild, 'Child content');
+      await createTree({
+        documentId,
+        root: {
+          id: rootId,
+          label: 'Root',
+          contentDocumentId: contentRoot,
+          acl: {editor: ['read', 'comment']},
+        },
+      });
+      await insertNode({
+        id: childId,
+        documentId,
+        parentId: rootId,
+        position: 0,
+        label: 'Bound section',
+        contentDocumentId: contentChild,
+        acl: {viewer: ['read', 'comment']},
+      });
+      await pool.query(
+        `UPDATE document_trees
+            SET template_id = $2, template_version = $3,
+                template_manifest_hash = $4, migration_state = 'complete'
+          WHERE document_id = $1`,
+        [documentId, pin.templateId, pin.version, pin.manifestHash],
+      );
+      await pool.query(
+        `UPDATE document_nodes
+            SET content = '{"kind":"document","template":null}'::jsonb,
+                placement_key = $3, section_type_key = 'document'
+          WHERE document_id = $1 AND id = $2`,
+        [documentId, rootId, 'root'],
+      );
+      await pool.query(
+        `UPDATE document_nodes
+            SET content = '{"kind":"document","template":null}'::jsonb,
+                placement_key = 'bound', section_type_key = 'document'
+          WHERE document_id = $1 AND id = $2`,
+        [documentId, childId],
+      );
+
+      const treeWide = await loadFilteredTree({
+        documentId,
+        claims: {role: 'viewer', scope: 'tree-wide', binding: {}} satisfies ExactTreeClaims,
+      });
+      expect(treeWide?.nodes.map((node) => node.id)).toEqual([rootId, childId]);
+      expect(treeWide?.nodes[1]).toMatchObject({
+        placementKey: 'bound',
+        sectionTypeKey: 'document',
+        content: {kind: 'document', template: null},
+        capabilities: {
+          read: true,
+          comment: false,
+          edit: true,
+          review: false,
+          manage_tree: false,
+        },
+      });
+      expect(JSON.stringify(treeWide)).not.toContain('"acl"');
+
+      const scoped = await loadFilteredTree({
+        documentId,
+        claims: {
+          role: 'viewer',
+          scope: 'section',
+          binding: {nodeId: childId, documentId: contentChild},
+        } satisfies ExactTreeClaims,
+      });
+      expect(scoped).toEqual({
+        documentId,
+        rootId: null,
+        nodes: [{
+          id: childId,
+          kind: 'section',
+          label: 'Bound section',
+          contentDocumentId: contentChild,
+          content: {kind: 'document', template: null},
+          placementKey: 'bound',
+          sectionTypeKey: 'document',
+          capabilities: {
+            read: true,
+            comment: false,
+            edit: true,
+            review: false,
+            manage_tree: false,
+          },
+        }],
+      });
+      expect(scoped).not.toHaveProperty('treeVersion');
+    } finally {
+      await deleteTreeFixtures(documentIds);
+      await pool.query('DELETE FROM templates WHERE template_id = $1', [templateId]);
     }
   });
 });

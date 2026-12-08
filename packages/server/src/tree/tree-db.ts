@@ -1,8 +1,15 @@
 import type {Pool, PoolClient} from 'pg';
 
+import type {AccessClaims} from '../auth-types.js';
 import {pool} from '../db-pool.js';
 import type {TreeContentBond} from '../templates/tree-compile.js';
 import type {TreeTemplatePin} from '../templates/default-tree.js';
+import {selectExactNodeAcl} from '../templates/exact-acl.js';
+import {loadExactTreeTemplate} from '../templates/tree-loader.js';
+import {
+  toTreeClaims as selectTreeClaims,
+  type TreeClaims as CanonicalTreeClaims,
+} from './claims.js';
 import {
   TREE_CAPABILITIES,
   type NodeAcl,
@@ -151,22 +158,137 @@ export async function loadTreeVersion(
   return Number(row.tree_version);
 }
 
+type CurrentTreeState = {
+  treeVersion: number;
+  bucket: string;
+  key: string;
+  pin: TreeTemplatePin | null;
+};
+
+type CurrentTreeStateRow = {
+  tree_version: string | number;
+  bucket: string;
+  key: string;
+  template_id: string | null;
+  template_version: string | null;
+  template_manifest_hash: string | null;
+};
+
+async function loadCurrentTreeState(
+  documentId: string,
+  db: Queryable,
+): Promise<CurrentTreeState | null> {
+  const result = await db.query<CurrentTreeStateRow>(
+    `SELECT t.tree_version, d.bucket, d.key,
+            t.template_id, t.template_version, t.template_manifest_hash
+       FROM document_trees t
+       JOIN documents d ON d.id = t.document_id
+      WHERE t.document_id = $1`,
+    [documentId],
+  );
+  const row = result.rows[0];
+  if (row === undefined) return null;
+  const pin =
+    row.template_id === null
+      ? null
+      : {
+          id: row.template_id,
+          version: row.template_version!,
+          manifestHash: row.template_manifest_hash!,
+        };
+  return {
+    treeVersion: Number(row.tree_version),
+    bucket: row.bucket,
+    key: row.key,
+    pin,
+  };
+}
+
+async function exactClaims(input: {
+  documentId: string;
+  state: CurrentTreeState;
+  rows: readonly TreeNodeRow[];
+  claims: TreeClaims;
+  accessClaims?: AccessClaims;
+}): Promise<CanonicalTreeClaims | null> {
+  if (input.accessClaims === undefined) {
+    return input.claims.scope !== undefined && input.claims.binding !== undefined
+      ? (input.claims as CanonicalTreeClaims)
+      : null;
+  }
+
+  const resource = {
+    treeId: input.documentId,
+    bucket: input.state.bucket,
+    key: input.state.key,
+  };
+  const treeWide = selectTreeClaims(input.accessClaims, resource);
+  if (treeWide !== null) return treeWide;
+
+  // A scoped tree response has one bound target. N-section tokens remain valid
+  // for direct content access (Task 6) but cannot select a single tree response.
+  const selected: CanonicalTreeClaims[] = [];
+  for (const row of input.rows) {
+    if (row.contentDocumentId === null) continue;
+    const claims = selectTreeClaims(input.accessClaims, {
+      ...resource,
+      nodeId: row.id,
+      documentId: row.contentDocumentId,
+    });
+    if (claims !== null) selected.push(claims);
+    if (selected.length > 1) return null;
+  }
+  return selected[0] ?? null;
+}
+
 export async function loadFilteredTree(input: {
   documentId: string;
   claims: TreeClaims;
+  /** Verified token grants used only when a current schema-3 pin requires them. */
+  accessClaims?: AccessClaims;
   db?: Queryable;
 }): Promise<TreeSnapshot | null> {
   const db = input.db ?? pool;
-  const treeVersion = await loadTreeVersion(input.documentId, db);
-  if (treeVersion === null) {
-    return null;
-  }
+  const state = await loadCurrentTreeState(input.documentId, db);
+  if (state === null) return null;
   const rows = await loadTreeRows(input.documentId, db);
+
+  if (state.pin === null) {
+    return filterTree({
+      documentId: input.documentId,
+      treeVersion: state.treeVersion,
+      rows,
+      claims: input.claims,
+      capabilityMode: 'legacy-implied',
+    });
+  }
+
+  const {manifest} = await loadExactTreeTemplate({
+    pin: state.pin,
+    bucket: state.bucket,
+    db,
+    selection: 'existing-pin',
+  });
+  const selectedRows = rows.map((row) => {
+    if (row.sectionTypeKey === null || row.sectionTypeKey === undefined) {
+      throw new Error(`Pinned tree node ${row.id} has no section type`);
+    }
+    return {
+      ...row,
+      acl: selectExactNodeAcl(manifest, {
+        sectionTypeKey: row.sectionTypeKey,
+        placementKey: row.placementKey ?? null,
+      }),
+    };
+  });
+  const claims = await exactClaims({...input, state, rows});
+  if (claims === null) return null;
   return filterTree({
     documentId: input.documentId,
-    treeVersion,
-    rows,
-    claims: input.claims,
+    treeVersion: state.treeVersion,
+    rows: selectedRows,
+    claims,
+    capabilityMode: 'template-exact',
   });
 }
 

@@ -27,15 +27,15 @@ export type TreeGrantBinding = {
   documentId?: string;
 };
 
-/** Pre-cutover projection claims. Canonical scoped claims live in claims.ts. */
+/**
+ * Projection claims. Pre-cutover calls provide only `role`/`nodeRoles`; exact
+ * schema-3 calls also carry the canonical scope and resolved current binding.
+ */
 export type TreeClaims = {
   role: DocumentRole;
-  /**
-   * Optional per-node named roles. The spike uses base roles; the shape is
-   * present so the node-role contract can be added without changing the
-   * projection.
-   */
   nodeRoles?: Record<string, string[]>;
+  scope?: 'tree-wide' | 'section';
+  binding?: TreeGrantBinding;
 };
 
 export type TreeNodeRow = {
@@ -53,13 +53,21 @@ export type TreeNodeRow = {
   acl: NodeAcl;
 };
 
+export type TreeCapabilityDto = Record<TreeCapability, boolean>;
+
 export type VisibleTreeNode = {
   id: string;
-  parentId: string | null;
-  position: number;
+  /** Omitted for scoped projections, which never expose parent structure. */
+  parentId?: string | null;
+  /** Omitted for scoped projections, which never expose sibling positions. */
+  position?: number;
   kind: 'section';
   label: string;
   contentDocumentId: string | null;
+  content?: TreeContentBond;
+  placementKey?: string | null;
+  sectionTypeKey?: string | null;
+  capabilities?: TreeCapabilityDto;
 };
 
 export type TreeSnapshot = {
