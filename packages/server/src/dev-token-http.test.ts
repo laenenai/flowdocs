@@ -79,6 +79,7 @@ describe('POST /api/dev/token', () => {
       prefix: 'contracts/2026/',
       role: 'owner',
     });
+    expect((payload.exp as number) - (payload.iat as number)).toBe(900);
   });
 
   it('mints a scope token', async () => {
@@ -125,6 +126,76 @@ describe('POST /api/dev/token', () => {
       templateRoles: {'controlled-policy': ['Finance Reviewer']},
     });
     expect(response.status).toBe(400);
+  });
+
+  it('mints canonical tree grants without changing the document role', async () => {
+    const treeGrants = [
+      {
+        treeId: DOCUMENT_ID,
+        bucket: 'acme',
+        prefix: 'projects/acme/',
+        role: 'viewer',
+        nodeId: 'node-overview',
+        nodeRoles: {'node-overview': ['finance-reviewer']},
+      },
+    ];
+    const response = await mint({
+      bucket: 'acme',
+      prefix: '',
+      role: 'owner',
+      treeGrants,
+    });
+    expect(response.status).toBe(200);
+    const {token} = (await response.json()) as {token: string};
+    const payload = JSON.parse(
+      Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8'),
+    ) as Record<string, unknown>;
+    expect(payload.treeGrants).toEqual(treeGrants);
+    expect(payload.role).toBe('owner');
+    expect((payload.exp as number) - (payload.iat as number)).toBe(900);
+  });
+
+  it('rejects malformed canonical grants and reserved legacy node roles', async () => {
+    expect(
+      (
+        await mint({
+          bucket: 'acme',
+          role: 'owner',
+          treeGrants: [
+            {
+              treeId: DOCUMENT_ID,
+              bucket: 'acme',
+              prefix: '',
+              role: 'owner',
+              nodeId: 'node-overview',
+            },
+          ],
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await mint({
+          bucket: 'acme',
+          role: 'viewer',
+          nodeRoles: {'node-overview': ['owner']},
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await mint({
+          bucket: 'acme',
+          role: 'viewer',
+          treeGrant: {
+            treeId: DOCUMENT_ID,
+            bucket: 'acme',
+            prefix: '',
+            role: 'viewer',
+          },
+        })
+      ).status,
+    ).toBe(400);
   });
 
   it('rejects both targets and a request with neither target', async () => {

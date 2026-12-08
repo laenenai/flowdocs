@@ -82,6 +82,12 @@ export function assertClaimsAccess(
   location: DocumentAddress,
   capability: Capability,
 ): void {
+  if (
+    claims.expiresAt !== undefined &&
+    (!Number.isFinite(claims.expiresAt) || Date.now() >= claims.expiresAt)
+  ) {
+    throw new HttpError(401, 'Invalid or expired access token');
+  }
   if (claims.wildcard !== true && !inScope(claims, location)) {
     throw new NoSuchKeyError();
   }

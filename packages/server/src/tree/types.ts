@@ -21,6 +21,12 @@ export type TreeCapability = (typeof TREE_CAPABILITIES)[number];
 /** Capability grants keyed by role key (base role or named template role). */
 export type NodeAcl = Record<string, TreeCapability[]>;
 
+export type TreeGrantBinding = {
+  nodeId?: string;
+  documentId?: string;
+};
+
+/** Pre-cutover projection claims. Canonical scoped claims live in claims.ts. */
 export type TreeClaims = {
   role: DocumentRole;
   /**

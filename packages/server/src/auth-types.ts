@@ -110,6 +110,17 @@ export function parseTemplateRoleGrants(
   return Object.fromEntries(parsed);
 }
 
+export type TreeGrant = {
+  treeId: string;
+  bucket: string;
+  prefix: string;
+  role: DocumentRole;
+  nodeRoles?: Record<string, string[]>;
+  /** Both bindings absent means tree-wide; either one means section-scoped. */
+  nodeId?: string;
+  documentId?: string;
+};
+
 export type AccessClaims = {
   actor: Actor;
   bucket: string;
@@ -119,6 +130,10 @@ export type AccessClaims = {
   documentId?: string;
   /** Optional host-signed named-role assignments keyed by template id. */
   templateRoles?: TemplateRoleGrants;
+  /** Canonical schema-3 tree grants; no role is inherited from `role`. */
+  treeGrants?: TreeGrant[];
+  /** Pre-cutover named node roles. Schema-3 tree resolution never reads these. */
+  nodeRoles?: Record<string, string[]>;
   /** Token expiry as epoch milliseconds; absent for dev wildcard access. */
   expiresAt?: number;
   /** Internal dev-mode wildcard; never produced by JWT verification. */

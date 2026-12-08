@@ -6,10 +6,16 @@ import {
   type Actor,
   type DocumentRole,
   type TemplateRoleGrants,
+  type TreeGrant,
 } from './auth-types.js';
 import {env} from './env.js';
+import {
+  parseNodeRoleGrants,
+  parseTreeGrants,
+  TREE_GRANT_LIMITS,
+} from './tree/claims.js';
 
-const DEV_TOKEN_TTL_SECONDS = 60 * 60;
+const DEV_TOKEN_TTL_SECONDS = TREE_GRANT_LIMITS.maxTokenSeconds;
 
 const DEV_COLORS = [
   '#2563eb',
@@ -57,6 +63,8 @@ export type DevTokenInput = {
   name?: string;
   /** Optional host-signed named-role assignments for section grants. */
   templateRoles?: TemplateRoleGrants;
+  treeGrants?: unknown;
+  nodeRoles?: unknown;
 };
 
 /**
@@ -76,6 +84,19 @@ export async function signDevToken(input: DevTokenInput): Promise<string> {
     // The route validates first and returns 400; this guard keeps direct
     // callers from ever signing a token that verification would reject.
     throw new Error('Invalid template roles');
+  }
+
+  let treeGrants: TreeGrant[] | undefined;
+  try {
+    treeGrants = parseTreeGrants(input.treeGrants);
+  } catch {
+    throw new Error('Invalid tree grants');
+  }
+  let nodeRoles: Record<string, string[]> | undefined;
+  try {
+    nodeRoles = parseNodeRoleGrants(input.nodeRoles);
+  } catch {
+    throw new Error('Invalid node roles');
   }
 
   const rawName =
@@ -100,6 +121,8 @@ export async function signDevToken(input: DevTokenInput): Promise<string> {
     prefix,
     role: input.role,
     ...(templateRoles === undefined ? {} : {templateRoles}),
+    ...(treeGrants === undefined ? {} : {treeGrants}),
+    ...(nodeRoles === undefined ? {} : {nodeRoles}),
   })
     .setProtectedHeader({alg: 'EdDSA', typ: 'JWT'})
     .setSubject(actor.id)

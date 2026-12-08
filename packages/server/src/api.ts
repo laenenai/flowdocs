@@ -40,7 +40,13 @@ import {signDevToken} from './auth-dev.js';
 import {
   parseTemplateRoleGrants,
   type TemplateRoleGrants,
+  type TreeGrant,
 } from './auth-types.js';
+import {
+  assertNoLegacyTreeGrantAliases,
+  parseNodeRoleGrants,
+  parseTreeGrants,
+} from './tree/claims.js';
 import {
   assertBucketExists,
   createBucket,
@@ -480,6 +486,32 @@ function readOptionalTemplateRoles(
   }
 }
 
+function assertCanonicalDevGrantClaims(body: unknown): void {
+  try {
+    assertNoLegacyTreeGrantAliases(body);
+  } catch {
+    throw new HttpError(400, 'Legacy scoped-tree grant aliases are not supported');
+  }
+}
+
+function readOptionalTreeGrants(value: unknown): TreeGrant[] | undefined {
+  try {
+    return parseTreeGrants(value);
+  } catch {
+    throw new HttpError(400, 'Invalid canonical treeGrants');
+  }
+}
+
+function readOptionalNodeRoles(
+  value: unknown,
+): Record<string, string[]> | undefined {
+  try {
+    return parseNodeRoleGrants(value);
+  } catch {
+    throw new HttpError(400, 'Invalid nodeRoles');
+  }
+}
+
 function readOptionalTemplateId(value: unknown): string | undefined {
   if (value === undefined || value === null || value === '') {
     return undefined;
@@ -785,9 +817,12 @@ export function createApi(
     app.post(
       '/api/dev/token',
       asyncRoute(async (req, res) => {
+        assertCanonicalDevGrantClaims(req.body);
         const role = readDocumentRole(req.body?.role);
         const name = readOptionalName(req.body?.name);
         const templateRoles = readOptionalTemplateRoles(req.body?.templateRoles);
+        const treeGrants = readOptionalTreeGrants(req.body?.treeGrants);
+        const nodeRoles = readOptionalNodeRoles(req.body?.nodeRoles);
         const hasDocument = req.body?.documentId !== undefined;
         const hasScope =
           req.body?.bucket !== undefined || req.body?.prefix !== undefined;
@@ -813,6 +848,8 @@ export function createApi(
             prefix,
             role,
             ...(templateRoles === undefined ? {} : {templateRoles}),
+            ...(treeGrants === undefined ? {} : {treeGrants}),
+            ...(nodeRoles === undefined ? {} : {nodeRoles}),
           });
           res.json({token});
           return;
@@ -832,6 +869,8 @@ export function createApi(
           prefix,
           role,
           ...(templateRoles === undefined ? {} : {templateRoles}),
+          ...(treeGrants === undefined ? {} : {treeGrants}),
+          ...(nodeRoles === undefined ? {} : {nodeRoles}),
         });
         res.json({token});
       }),
