@@ -473,6 +473,16 @@ code {
   min-height: 560px;
 }
 
+/* The editor and the requirements checklist share one row on wide screens;
+   `align-items: start` keeps each column its own height so the sticky panel
+   can travel beside the taller editor. */
+.document-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 24px;
+  align-items: start;
+}
+
 .app-collaborative-editor {
   min-height: 560px;
 }
@@ -631,7 +641,6 @@ code {
 
 .requirements-panel {
   display: flex;
-  flex: 0 0 340px;
   flex-direction: column;
   gap: 14px;
   max-height: calc(100vh - 48px);
@@ -1326,8 +1335,11 @@ code {
 /* The checklist is a sticky second column beside the editor on wide screens
    and a plain full-width block once the page drops to a single column. */
 @media (max-width: 960px) {
+  .document-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .requirements-panel {
-    flex: 0 1 auto;
     position: static;
     max-height: none;
   }

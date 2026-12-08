@@ -1,9 +1,30 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CollaborativeEditorProps } from 'flowdoc';
-import { ApiError, getAppConfig, getDocument, type DocumentSummary } from '../api/client';
+import {
+  ApiError,
+  getAppConfig,
+  getDocument,
+  getDocumentAccess,
+  getRequirements,
+  type DocumentSummary,
+} from '../api/client';
+import { describeRequirementsError } from '../api/requirements';
+import type {
+  DocumentRole,
+  RequirementBlock,
+  RequirementsProjection,
+  RequirementSection,
+} from '../api/types';
 import { fetchCollabToken, type CollabToken } from '../api/collab';
 import { useAuth } from '../auth/AuthProvider';
 import { DocumentPage } from './DocumentPage';
@@ -21,7 +42,13 @@ vi.mock('flowdoc', () => ({
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>();
-  return { ...actual, getDocument: vi.fn(), getAppConfig: vi.fn() };
+  return {
+    ...actual,
+    getDocument: vi.fn(),
+    getAppConfig: vi.fn(),
+    getDocumentAccess: vi.fn(),
+    getRequirements: vi.fn(),
+  };
 });
 
 vi.mock('../api/collab', async (importOriginal) => {
@@ -36,6 +63,8 @@ vi.mock('../auth/AuthProvider', async (importOriginal) => {
 
 const getDocumentMock = vi.mocked(getDocument);
 const getAppConfigMock = vi.mocked(getAppConfig);
+const getDocumentAccessMock = vi.mocked(getDocumentAccess);
+const getRequirementsMock = vi.mocked(getRequirements);
 const fetchCollabTokenMock = vi.mocked(fetchCollabToken);
 const useAuthMock = vi.mocked(useAuth);
 
@@ -56,6 +85,90 @@ function collabToken(token: string): CollabToken {
     expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
   };
 }
+
+const EMPTY_PROJECTION: RequirementsProjection = {
+  status: 'draft',
+  manifestDigest: '',
+  template: null,
+  summary: {
+    requiredTotal: 0,
+    requiredMet: 0,
+    requiredApproved: 0,
+    blockingComments: 0,
+    submissionMet: false,
+  },
+  blocks: [],
+  checks: [],
+  comments: [],
+  sections: [],
+  workflow: null,
+  digestVersion: 1,
+  reasons: [],
+  latestSignoff: null,
+  latestStatusEvent: null,
+  allowedActions: [],
+  canManageBlockingComments: false,
+};
+
+function projection(
+  overrides: Partial<RequirementsProjection> = {},
+): RequirementsProjection {
+  return { ...EMPTY_PROJECTION, ...overrides };
+}
+
+function section(
+  overrides: Partial<RequirementSection> = {},
+): RequirementSection {
+  return {
+    key: 'finance',
+    label: 'Finance',
+    instructions: null,
+    ordinal: 1,
+    status: 'draft',
+    capabilities: { read: true, comment: true, write: true, review: true },
+    canUnlock: false,
+    requiredTotal: 1,
+    requiredMet: 0,
+    ...overrides,
+  };
+}
+
+function block(overrides: Partial<RequirementBlock> = {}): RequirementBlock {
+  return {
+    blockId: 'block-parties',
+    key: null,
+    label: 'Parties',
+    blockType: 'paragraph',
+    required: true,
+    present: true,
+    status: 'draft',
+    instructions: 'Name both parties.',
+    digest: 'b'.repeat(64),
+    stale: false,
+    tracked: true,
+    submissionMet: false,
+    latestSignoff: null,
+    allowedActions: ['open'],
+    sectionKey: null,
+    readonly: false,
+    locked: false,
+    canUnlock: false,
+    lastLockEvent: null,
+    changedSinceAcceptance: false,
+    ...overrides,
+  };
+}
+
+const SECTIONED_PROJECTION: RequirementsProjection = projection({
+  sections: [
+    section({
+      key: 'finance',
+      instructions: 'Budget, assumptions, and financial risks.',
+      canUnlock: true,
+    }),
+  ],
+  blocks: [block({ key: 'parties', sectionKey: 'finance' })],
+});
 
 function editorProps(): CollaborativeEditorProps {
   if (editorCapture.props === null) {
@@ -81,6 +194,8 @@ beforeEach(() => {
     collabUrl: 'ws://localhost:1234/collaboration',
     bucket: 'demo-bucket',
   });
+  getDocumentAccessMock.mockReset().mockResolvedValue({ role: 'owner' });
+  getRequirementsMock.mockReset().mockResolvedValue(projection());
   fetchCollabTokenMock.mockReset().mockResolvedValue(collabToken('token-one'));
   useAuthMock.mockReset().mockReturnValue({
     loading: false,
@@ -202,5 +317,99 @@ describe('DocumentPage', () => {
       editorProps().onError?.(new Error('websocket closed'));
     });
     expect(screen.getByRole('alert').textContent).toContain('websocket closed');
+  });
+
+  it('passes the mapped section and block policies to the editor beside the panel', async () => {
+    getRequirementsMock.mockResolvedValue(SECTIONED_PROJECTION);
+
+    renderDocumentPage();
+
+    await screen.findByTestId('collaborative-editor');
+    expect(
+      screen.getByRole('complementary', { name: 'Document requirements' }),
+    ).toBeTruthy();
+
+    await waitFor(() => {
+      expect(editorProps().sections).toBeDefined();
+    });
+
+    expect(editorProps().sections).toEqual({
+      finance: {
+        capabilities: { read: true, comment: true, write: true, review: true },
+        canUnlock: true,
+        instructions: 'Budget, assumptions, and financial risks.',
+        key: 'finance',
+        label: 'Finance',
+        requiredMet: 0,
+        requiredTotal: 1,
+      },
+    });
+    expect(editorProps().blocks).toEqual({
+      'block-parties': {
+        blockId: 'block-parties',
+        instructions: 'Name both parties.',
+        label: 'Parties',
+        locked: false,
+      },
+    });
+    expect(editorProps().readOnly).toBe(false);
+    expect(getRequirementsMock).toHaveBeenCalledTimes(1);
+    expect(getRequirementsMock).toHaveBeenCalledWith(DOCUMENT_ID);
+  });
+
+  it.each([
+    ['viewer', true],
+    ['commenter', true],
+    ['editor', false],
+    ['owner', false],
+  ])('treats the %s role as readOnly %s', async (role, readOnly) => {
+    getDocumentAccessMock.mockResolvedValue({ role: role as DocumentRole });
+
+    renderDocumentPage();
+
+    await screen.findByTestId('collaborative-editor');
+    expect(editorProps().readOnly).toBe(readOnly);
+  });
+
+  it('falls back to read-only and still opens the editor when the access call fails', async () => {
+    getDocumentAccessMock.mockRejectedValue(
+      new ApiError(403, { error: 'no access record' }),
+    );
+
+    renderDocumentPage();
+
+    await screen.findByTestId('collaborative-editor');
+    expect(editorProps().readOnly).toBe(true);
+  });
+
+  it('keeps the editor available and reports a requirements failure inside the panel', async () => {
+    const failure = new ApiError(403, { error: 'requirements denied' });
+    getRequirementsMock.mockRejectedValue(failure);
+
+    renderDocumentPage();
+
+    await screen.findByTestId('collaborative-editor');
+    const panel = screen.getByRole('complementary', {
+      name: 'Document requirements',
+    });
+    const alert = await within(panel).findByRole('alert');
+    expect(alert.textContent).toContain(describeRequirementsError(failure));
+  });
+
+  it('omits sections and blocks for a flat document', async () => {
+    getRequirementsMock.mockResolvedValue(projection());
+
+    renderDocumentPage();
+
+    await screen.findByTestId('collaborative-editor');
+    const panel = screen.getByRole('complementary', {
+      name: 'Document requirements',
+    });
+    // The empty-template copy proves the projection arrived before the
+    // editor props are inspected.
+    await within(panel).findByText('No template requirements');
+
+    expect(editorProps().sections).toBeUndefined();
+    expect(editorProps().blocks).toBeUndefined();
   });
 });

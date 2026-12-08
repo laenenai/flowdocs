@@ -1,15 +1,20 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CollaborativeEditor, type EditorStatus } from 'flowdoc';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import {
   ApiError,
   getAppConfig,
   getDocument,
+  getDocumentAccess,
   type AppConfig,
+  type DocumentRole,
   type DocumentSummary,
 } from '../api/client';
 import { loginURL, useAuth, type SessionUser } from '../auth/AuthProvider';
+import { RequirementsPanel } from '../components/RequirementsPanel';
 import { useCollabToken } from '../hooks/useCollabToken';
+import { useRequirements } from '../hooks/useRequirements';
+import { blockPolicies, sectionPolicies } from '../requirements/policies';
 
 const STATUS_LABEL: Record<EditorStatus, string> = {
   connecting: 'Connecting',
@@ -21,6 +26,7 @@ const STATUS_LABEL: Record<EditorStatus, string> = {
 type LoadedDocument = {
   summary: DocumentSummary;
   config: AppConfig;
+  role: DocumentRole;
 };
 
 function describeLoadError(error: unknown): string {
@@ -72,10 +78,17 @@ function DocumentWorkspace({ id, user }: { id: string; user: SessionUser }) {
     setLoaded(null);
     setLoadError(null);
 
-    Promise.all([getDocument(id), getAppConfig()])
-      .then(([summary, config]) => {
+    // An access rejection degrades the page to the read-only viewer role
+    // instead of failing the whole load; the server remains the enforcement
+    // point for every write.
+    Promise.all([
+      getDocument(id),
+      getAppConfig(),
+      getDocumentAccess(id).catch(() => ({ role: 'viewer' as DocumentRole })),
+    ])
+      .then(([summary, config, access]) => {
         if (active) {
-          setLoaded({ summary, config });
+          setLoaded({ summary, config, role: access.role });
         }
       })
       .catch((error: unknown) => {
@@ -92,6 +105,20 @@ function DocumentWorkspace({ id, user }: { id: string; user: SessionUser }) {
   const handleEditorError = useCallback((error: Error) => {
     setEditorError(error.message);
   }, []);
+
+  // The requirements projection belongs to the loaded document only; before
+  // that the hook stays disabled so it never fetches against a dead id.
+  const requirements = useRequirements(id, { enabled: loaded !== null });
+  const sectionPolicyMap = useMemo(
+    () => sectionPolicies(requirements.projection),
+    [requirements.projection],
+  );
+  const blockPolicyMap = useMemo(
+    () => blockPolicies(requirements.projection),
+    [requirements.projection],
+  );
+  const readOnly =
+    loaded?.role === 'viewer' || loaded?.role === 'commenter';
 
   const currentPath = location.pathname + location.search + location.hash;
   const unauthorized =
@@ -177,29 +204,43 @@ function DocumentWorkspace({ id, user }: { id: string; user: SessionUser }) {
         </div>
       ) : null}
 
-      <section className="document-editor" aria-label="Document editor">
-        {token !== null ? (
-          <CollaborativeEditor
-            documentId={id}
-            collabUrl={loaded.config.collabUrl}
-            accessToken={token}
-            refreshAccessToken={refresh}
-            user={{ name: user.name, color: user.color }}
-            onStatusChange={setStatus}
-            onError={handleEditorError}
-            placeholder="Start writing…"
-            className="app-collaborative-editor"
-          />
-        ) : tokenError === null ? (
-          <div className="loading-panel document-token-loading" aria-busy="true">
-            Preparing secure editing session…
-          </div>
-        ) : (
-          <div className="editor-unavailable">
-            The editor is unavailable until the connection can be authenticated.
-          </div>
-        )}
-      </section>
+      <div className="document-workspace">
+        <section className="document-editor" aria-label="Document editor">
+          {token !== null ? (
+            <CollaborativeEditor
+              documentId={id}
+              collabUrl={loaded.config.collabUrl}
+              accessToken={token}
+              refreshAccessToken={refresh}
+              user={{ name: user.name, color: user.color }}
+              onStatusChange={setStatus}
+              onError={handleEditorError}
+              placeholder="Start writing…"
+              className="app-collaborative-editor"
+              readOnly={readOnly}
+              sections={sectionPolicyMap}
+              blocks={blockPolicyMap}
+            />
+          ) : tokenError === null ? (
+            <div className="loading-panel document-token-loading" aria-busy="true">
+              Preparing secure editing session…
+            </div>
+          ) : (
+            <div className="editor-unavailable">
+              The editor is unavailable until the connection can be
+              authenticated.
+            </div>
+          )}
+        </section>
+
+        <RequirementsPanel
+          documentId={id}
+          projection={requirements.projection}
+          loading={requirements.loading}
+          error={requirements.error}
+          onRefresh={requirements.refresh}
+        />
+      </div>
     </main>
   );
 }
