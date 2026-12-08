@@ -104,6 +104,20 @@ describe.skipIf(!TEST_DATABASE_URL)('actual database roles and tamper-evident ac
     expect((await pool.query('SELECT 1 FROM documents WHERE id=$1',[contentId])).rowCount).toBe(1);
   });
 
+  it('refuses and preserves a fresh artifact under the actual retention role', async () => {
+    const artifactId = `log:fresh-${randomUUID()}`;
+    try {
+      await pool.query(`INSERT INTO tree_artifact_copies(id,copy_kind,retention_class,created_at)
+        VALUES($1,'log','logs',now())`,[artifactId]);
+      await pool.query('SELECT tree_retention_set_controls(true,$1,now())',['tree-v1:90:365:30:90:35:7']);
+      await expect(retention!.query('SELECT tree_retire_artifact($1,now(),30)',[artifactId]))
+        .rejects.toThrow(/age|expiry|retention|schedule/i);
+      expect((await pool.query('SELECT available FROM tree_artifact_copies WHERE id=$1',[artifactId])).rows[0]?.available).toBe(true);
+    } finally {
+      await pool.query('DELETE FROM tree_artifact_copies WHERE id=$1',[artifactId]);
+    }
+  });
+
   it('rejects forged event types, non-UUID locators, stale time, and event-inconsistent payloads', async () => {
     const validPayload = JSON.stringify({
       erasureId: randomUUID(),requestHash: 'a'.repeat(64),resourceHmac: 'b'.repeat(64),status: 'pending',

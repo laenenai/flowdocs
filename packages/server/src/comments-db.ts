@@ -17,7 +17,7 @@ import type {
 import type {FlowdocCommentThread} from './flowdoc/types.js';
 import {recordBlockingCommentReopen} from './templates/reviews.js';
 import {HttpError} from './types.js';
-import {assertCommentBudget,createPage,runWithinWorkBudget} from './input-budgets.js';
+import {assertCommentBudget,createPage,INPUT_BUDGETS,runWithinWorkBudget} from './input-budgets.js';
 
 type CommentReplyJson = {
   id: string;
@@ -183,6 +183,55 @@ function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error('Work cancelled');
 }
 
+/**
+ * Execute one bounded read with a server-side timeout and real backend cancel.
+ * Pool-owned clients use a read-only transaction; injected clients restore the
+ * previous session timeout in every exit path.
+ */
+export async function runCommentQueryWithBudget<T>(
+  options: {client?: PoolClient; signal: AbortSignal; budgetMs?: number},
+  work: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  const owned = options.client === undefined;
+  const client = options.client ?? await pool.connect();
+  const budget = Math.min(INPUT_BUDGETS.workMs,Math.max(1,options.budgetMs ?? INPUT_BUDGETS.workMs));
+  const deadline = Date.now()+budget;
+  const signal = options.signal;
+  const backendPid = (client as PoolClient & {processID?: number}).processID;
+  let restoreTimeout: string | undefined;
+  let cancelRequested = false;
+  const cancel = () => {
+    if (cancelRequested) return;
+    cancelRequested = true;
+    if (backendPid !== undefined) {
+      void pool.query('SELECT pg_cancel_backend($1)',[backendPid]).catch(() => undefined);
+    }
+  };
+  signal.addEventListener('abort',cancel,{once: true});
+  try {
+    throwIfAborted(signal);
+    const remaining = Math.max(1,deadline-Date.now());
+    if (owned) {
+      await client.query('BEGIN');
+      await client.query(`SET LOCAL statement_timeout = ${remaining}`);
+    } else {
+      const previous = await client.query<{statement_timeout: string}>('SHOW statement_timeout');
+      restoreTimeout = previous.rows[0]?.statement_timeout ?? '0';
+      await client.query(`SET statement_timeout = ${remaining}`);
+    }
+    throwIfAborted(signal);
+    return await work(client);
+  } finally {
+    signal.removeEventListener('abort',cancel);
+    if (owned) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      client.release();
+    } else if (restoreTimeout !== undefined) {
+      await client.query('SELECT set_config(\'statement_timeout\',$1,false)',[restoreTimeout]).catch(() => undefined);
+    }
+  }
+}
+
 /** One 50-thread page; each thread also exposes its independent 100-reply cursor. */
 export async function listCommentThreadPage(
   documentId: string,
@@ -192,7 +241,7 @@ export async function listCommentThreadPage(
   createPage([],cursor,50);
   return runWithinWorkBudget(async (signal) => {
     throwIfAborted(signal);
-    const result = await (options.client ?? pool).query<CommentThreadRow>(
+    const result = await runCommentQueryWithBudget({...options,signal},(client) => client.query<CommentThreadRow>(
       `${THREAD_PAGE_SELECT}
        WHERE t.document_id = $1
        GROUP BY t.id
@@ -200,7 +249,7 @@ export async function listCommentThreadPage(
        OFFSET $2
        LIMIT 51`,
       [documentId,cursor],
-    );
+    ));
     throwIfAborted(signal);
     const rows = createPage(result.rows,0,50);
     const items = rows.items.map((row) => {
@@ -222,7 +271,7 @@ export async function listCommentReplyPage(
   createPage([],cursor,100);
   return runWithinWorkBudget(async (signal) => {
     throwIfAborted(signal);
-    const result = await (options.client ?? pool).query<CommentReplyRow>(
+    const result = await runCommentQueryWithBudget({...options,signal},(client) => client.query<CommentReplyRow>(
       `SELECT r.id,r.thread_id,r.body,r.author_id,r.author_name,r.author_color,r.created_at
          FROM comment_replies r
          JOIN comment_threads t ON t.id=r.thread_id AND t.document_id=$1
@@ -231,7 +280,7 @@ export async function listCommentReplyPage(
         OFFSET $3
         LIMIT 101`,
       [documentId,threadId,cursor],
-    );
+    ));
     throwIfAborted(signal);
     const page = createPage(result.rows.map(replyOf),0,100);
     return {items: page.items,nextCursor: page.nextCursor === null ? null : cursor+page.nextCursor};

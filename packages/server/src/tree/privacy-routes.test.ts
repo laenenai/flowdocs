@@ -169,7 +169,7 @@ describe.skipIf(!TEST_DATABASE_URL)('privacy routes and independent erasure cont
     }
   });
 
-  it('evaluates the registered copy target hold and shreds its availability on approval', async () => {
+  it('honors the target hold and deletes the registered export artifact on approval', async () => {
     const owner = await fixture();
     const server = app();
     const copyId = `export-${'e'.repeat(64)}`;
@@ -188,12 +188,15 @@ describe.skipIf(!TEST_DATABASE_URL)('privacy routes and independent erasure cont
       const blocked = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).send({expectedRequestHash: created.body.requestHash});
       expect(blocked.status).toBe(409);
       expect(blocked.body.code).toBe('PrivacyLegalHold');
-      expect((await pool.query('SELECT available FROM tree_artifact_copies WHERE id=$1',[copyId])).rows[0]?.available).toBe(true);
+      expect((await pool.query('SELECT 1 FROM tree_artifact_copies WHERE id=$1',[copyId])).rowCount).toBe(1);
+      expect((await pool.query('SELECT 1 FROM tree_tombstones WHERE locator_hash=(SELECT locator_hash FROM tree_erasure_requests WHERE id=$1)',[erasureId])).rowCount).toBe(0);
       await releaseLegalHold({holdId,administrator: {id: 'hold-service',name: 'Hold service'}});
       holdId = undefined;
       const approved = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).send({expectedRequestHash: created.body.requestHash});
       expect(approved.status).toBe(200);
-      expect((await pool.query('SELECT available FROM tree_artifact_copies WHERE id=$1',[copyId])).rows[0]?.available).toBe(false);
+      expect((await pool.query('SELECT 1 FROM tree_artifact_copies WHERE id=$1',[copyId])).rowCount).toBe(0);
+      const tombstone = await pool.query('SELECT receipt_hash FROM tree_tombstones WHERE locator_hash=(SELECT locator_hash FROM tree_erasure_requests WHERE id=$1)',[erasureId]);
+      expect(tombstone.rows[0]?.receipt_hash).toBe(approved.body.receiptHash);
     } finally {
       if (holdId !== undefined) await releaseLegalHold({holdId,administrator: {id: 'hold-service',name: 'Hold service'}}).catch(() => undefined);
       if (erasureId !== undefined) {

@@ -25,6 +25,7 @@ DROP TRIGGER IF EXISTS tree_artifact_insert ON document_tree_snapshots;
 DROP FUNCTION IF EXISTS tree_artifact_row_insert();
 DROP FUNCTION IF EXISTS tree_artifact_row_delete();
 DROP FUNCTION IF EXISTS tree_snapshot_artifact_insert();
+DROP FUNCTION IF EXISTS tree_retire_artifact(text,timestamptz,integer);
 DROP FUNCTION IF EXISTS tree_retire_artifact(text,timestamptz);
 DROP FUNCTION IF EXISTS tree_expire_tree_activity(timestamptz,integer,integer);
 DROP FUNCTION IF EXISTS tree_register_artifact(text,text,text,text,text,boolean,timestamptz);

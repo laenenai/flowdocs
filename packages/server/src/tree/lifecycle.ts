@@ -62,9 +62,11 @@ export async function runTreeRetention(input: {
     await verifiedTombstoneLedgerHead(client);
     let totalCandidates = 0;
     let totalBatches = 0;
+    let remainingDestructiveActions = batchSize;
     const receipts: string[] = [];
     const pendingReceipts: Array<{retentionClass: ClassName;receiptHash: string;candidateCount: number;batchCount: number}> = [];
     for (const retentionClass of CLASS_ORDER) {
+      const selectionLimit = dryRun ? batchSize : remainingDestructiveActions;
       const artifactCandidates = (await client.query<{id: string}>(
         `SELECT a.id FROM tree_artifact_copies a
           WHERE a.available AND a.retention_class=$1
@@ -80,22 +82,24 @@ export async function runTreeRetention(input: {
                 OR (h.scope_kind='backup' AND a.retention_class='backups' AND h.scope_id IN (a.id,a.target_document_id,a.tree_document_id))
                 OR (h.scope_kind='log' AND a.retention_class='logs' AND h.scope_id IN (a.id,a.target_document_id,a.tree_document_id))))
           ORDER BY a.created_at,a.id LIMIT $4`,
-        [retentionClass,input.now,days[retentionClass],batchSize],
+        [retentionClass,input.now,days[retentionClass],selectionLimit],
       )).rows;
+      const receiptHash = privacyHmac(`receipt\0${scheduleId}\0${retentionClass}\0${input.now.toISOString()}\0${dryRun}\0${randomUUID()}\0${artifactCandidates.map((row) => row.id).join(';')}`);
       let classCandidates = artifactCandidates.length;
-      let classBatches = 0;
       if (!dryRun) {
+        remainingDestructiveActions = Math.max(0,remainingDestructiveActions-artifactCandidates.length);
         if (retentionClass === 'activity') {
           const expired = await client.query<{tree_expire_tree_activity: number}>(
             'SELECT tree_expire_tree_activity($1,$2,$3)',
-            [input.now,days.activity,Math.max(0,batchSize-artifactCandidates.length)],
+            [input.now,days.activity,remainingDestructiveActions],
           );
-          classCandidates += expired.rows[0]?.tree_expire_tree_activity ?? 0;
+          const expiredCount = expired.rows[0]?.tree_expire_tree_activity ?? 0;
+          classCandidates += expiredCount;
+          remainingDestructiveActions = Math.max(0,remainingDestructiveActions-expiredCount);
         }
         for (const artifact of artifactCandidates) {
-          await client.query('SELECT tree_retire_artifact($1,$2)',[artifact.id,input.now]);
+          await client.query('SELECT tree_retire_artifact($1,$2,$3)',[artifact.id,input.now,days[retentionClass]]);
         }
-        if (classCandidates > 0) classBatches = 1;
       }
 
       let contentCandidates: Candidate[] = [];
@@ -113,25 +117,23 @@ export async function runTreeRetention(input: {
                   OR (h.scope_kind='tree' AND h.scope_id=c.tree_document_id)
                   OR (h.scope_kind IN ('backup','log') AND h.scope_id=c.tree_document_id)))
             ORDER BY c.detached_at,c.content_document_id LIMIT $3`,
-          [input.now,days.content,batchSize],
+          [input.now,days.content,dryRun ? batchSize : remainingDestructiveActions],
         )).rows;
         classCandidates += contentCandidates.length;
         totalCandidates += contentCandidates.length;
         if (!dryRun) {
+          remainingDestructiveActions = Math.max(0,remainingDestructiveActions-contentCandidates.length);
           const lockIds = [...new Set(contentCandidates.flatMap((row) => [row.content_document_id,row.tree_document_id]))].sort();
           if (lockIds.length > 0) await client.query('SELECT id FROM documents WHERE id=ANY($1) ORDER BY id FOR UPDATE',[lockIds]);
-          const material = contentCandidates.map((row) => privacyHmac(`locator\0tree-content\0${row.content_document_id}`)).sort().join(';');
-          const contentReceipt = privacyHmac(`receipt\0${scheduleId}\0${input.now.toISOString()}\0${dryRun}\0${randomUUID()}\0${material}`);
           for (const row of contentCandidates) {
             await client.query('SELECT tree_retention_destroy_content($1,$2,$3,$4,$5)',
               [row.content_document_id,input.now,days.content,
-                privacyHmac(`locator\0tree-content\0${row.content_document_id}`),contentReceipt]);
+                privacyHmac(`locator\0tree-content\0${row.content_document_id}`),receiptHash]);
           }
-          if (contentCandidates.length > 0) classBatches += 1;
         }
       }
 
-      const receiptHash = privacyHmac(`receipt\0${scheduleId}\0${retentionClass}\0${input.now.toISOString()}\0${dryRun}\0${randomUUID()}\0${artifactCandidates.map((row) => row.id).join(';')}`);
+      const classBatches = !dryRun && classCandidates > 0 ? 1 : 0;
       pendingReceipts.push({retentionClass,receiptHash,candidateCount: classCandidates,batchCount: classBatches});
       totalBatches += classBatches;
     }

@@ -458,9 +458,10 @@ BEGIN
 END
 $fn$;
 
-CREATE OR REPLACE FUNCTION tree_retire_artifact(p_id text,p_now timestamptz) RETURNS void
+DROP FUNCTION IF EXISTS tree_retire_artifact(text,timestamptz);
+CREATE OR REPLACE FUNCTION tree_retire_artifact(p_id text,p_now timestamptz,p_days integer) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
-DECLARE v_copy record; v_controls record;
+DECLARE v_copy record; v_controls record; v_schedule_position integer;
 BEGIN
   IF current_user <> session_user AND NOT pg_has_role(session_user,'flowdoc_tree_retention','MEMBER') THEN
     RAISE EXCEPTION 'retention caller role denied';
@@ -479,6 +480,14 @@ BEGIN
   END IF;
   SELECT * INTO v_copy FROM tree_artifact_copies WHERE id=p_id AND available FOR UPDATE;
   IF NOT FOUND THEN RETURN; END IF;
+  v_schedule_position := CASE v_copy.retention_class
+    WHEN 'content' THEN 2 WHEN 'activity' THEN 3 WHEN 'logs' THEN 4
+    WHEN 'metrics' THEN 5 WHEN 'backups' THEN 6 WHEN 'support' THEN 7 ELSE NULL END;
+  IF p_now IS NULL OR p_days IS NULL OR p_days NOT BETWEEN 1 AND 3650 OR v_schedule_position IS NULL
+     OR split_part(v_controls.schedule_id,':',v_schedule_position)::integer <> p_days
+     OR v_copy.created_at IS NULL OR v_copy.created_at > p_now-(p_days||' days')::interval THEN
+    RAISE EXCEPTION 'retention artifact exact class signoff and age required';
+  END IF;
   IF EXISTS(SELECT 1 FROM tree_legal_holds h WHERE h.released_at IS NULL AND
     ((h.scope_kind='document' AND h.scope_id=v_copy.target_document_id)
       OR (h.scope_kind='tree' AND h.scope_id=v_copy.tree_document_id)
@@ -673,7 +682,10 @@ BEGIN
       WHERE v.asset_id=a.id AND a.id=split_part(r.resource_locator,'/',2) AND a.document_id=v_document;
     DELETE FROM document_assets WHERE id=split_part(r.resource_locator,'/',2) AND document_id=v_document;
   ELSE
-    UPDATE tree_artifact_copies SET available=false,removed_at=now()
+    -- Export/support copies are registered rows in this deployment (archive
+    -- bytes are returned, not stored). Delete that owning registration;
+    -- the tombstone and ledger remain the durable erasure proof.
+    DELETE FROM tree_artifact_copies
       WHERE id=r.resource_locator AND copy_kind IN ('export','support');
   END IF;
   UPDATE tree_erasure_requests SET status='complete',approved_by=p_admin_id,approved_at=now(),
@@ -722,8 +734,8 @@ REVOKE ALL ON FUNCTION tree_register_artifact(text,text,text,text,text,boolean,t
   FROM PUBLIC,flowdoc_tree_runtime,flowdoc_tree_retention;
 GRANT EXECUTE ON FUNCTION tree_register_artifact(text,text,text,text,text,boolean,timestamptz) TO flowdoc_tree_runtime;
 REVOKE ALL ON FUNCTION tree_shred_document(text) FROM PUBLIC,flowdoc_tree_runtime,flowdoc_tree_retention;
-REVOKE ALL ON FUNCTION tree_retire_artifact(text,timestamptz),tree_expire_tree_activity(timestamptz,integer,integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION tree_retire_artifact(text,timestamptz),tree_expire_tree_activity(timestamptz,integer,integer) TO flowdoc_tree_retention;
+REVOKE ALL ON FUNCTION tree_retire_artifact(text,timestamptz,integer),tree_expire_tree_activity(timestamptz,integer,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION tree_retire_artifact(text,timestamptz,integer),tree_expire_tree_activity(timestamptz,integer,integer) TO flowdoc_tree_retention;
 REVOKE ALL ON FUNCTION tree_retention_set_controls(boolean,text,timestamptz)
   FROM PUBLIC,flowdoc_tree_runtime,flowdoc_tree_retention;
 GRANT EXECUTE ON FUNCTION tree_retention_set_controls(boolean,text,timestamptz) TO flowdoc_tree_runtime;

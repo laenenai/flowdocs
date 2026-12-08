@@ -75,9 +75,15 @@ describe.skipIf(!TEST_DATABASE_URL)('reference-aware finite retention', () => {
     await runTreeRetention({now, dryRun: false});
     expect((await pool.query('SELECT 1 FROM documents WHERE id=$1', [id])).rowCount).toBe(1);
     await releaseLegalHold({holdId: hold.holdId, administrator: {id: 'service-account', name: 'Service'}});
-    await runTreeRetention({now, dryRun: false});
+    const purge = await runTreeRetention({now, dryRun: false});
     expect((await pool.query('SELECT 1 FROM documents WHERE id=$1', [id])).rowCount).toBe(0);
     expect((await pool.query('SELECT 1 FROM tree_tombstones WHERE document_id=$1', [id])).rowCount).toBe(1);
+    const contentReceipt = await pool.query('SELECT receipt_hash FROM tree_retention_receipts WHERE receipt_hash=ANY($1) AND retention_class=$2',[purge.receipts,'content']);
+    const tombstone = await pool.query('SELECT receipt_hash FROM tree_tombstones WHERE document_id=$1',[id]);
+    const erasedLedger = await pool.query("SELECT payload->>'receiptHash' AS receipt_hash FROM tree_security_ledger WHERE event_type='retention.erased' AND document_id=$1",[id]);
+    expect(contentReceipt.rows[0]?.receipt_hash).toBe(tombstone.rows[0]?.receipt_hash);
+    expect(erasedLedger.rows[0]?.receipt_hash).toBe(tombstone.rows[0]?.receipt_hash);
+    expect(tombstone.rows[0]?.receipt_hash).toMatch(/^[a-f0-9]{64}$/);
   });
 
   it('serializes a concurrent legal hold and destruction with exactly one safe winner', async () => {
@@ -141,7 +147,7 @@ describe.skipIf(!TEST_DATABASE_URL)('reference-aware finite retention', () => {
     expect((await pool.query('SELECT detached_at FROM document_tree_content WHERE content_document_id=$1',[id])).rows[0]?.detached_at).toBeNull();
   });
 
-  it('runs every retention class without content candidates and caps each artifact class at 100', async () => {
+  it('runs every retention class without content candidates and caps the whole destructive run at 100', async () => {
     const prefix = `task11-${randomUUID()}`;
     const classes = ['content','activity','logs','metrics','backups','support'];
     for (const retentionClass of classes) {
@@ -171,13 +177,33 @@ describe.skipIf(!TEST_DATABASE_URL)('reference-aware finite retention', () => {
     }
     expect(result.candidates).toBe(0);
     expect(result.receipts).toHaveLength(6);
-    expect((await pool.query('SELECT count(*)::int AS count FROM tree_artifact_copies WHERE id LIKE $1 AND available',[`${prefix}-logs-%`])).rows[0]?.count).toBe(5);
+    expect((await pool.query('SELECT count(*)::int AS count FROM tree_artifact_copies WHERE id LIKE $1 AND available',[`${prefix}-logs-%`])).rows[0]?.count).toBe(6);
+    const expectedAvailable: Record<string,number> = {activity: 0,logs: 6,metrics: 1,backups: 1,support: 1,content: 1};
     for (const retentionClass of classes.filter((name) => name !== 'logs')) {
-      expect((await pool.query('SELECT count(*)::int AS count FROM tree_artifact_copies WHERE id LIKE $1 AND available',[`${prefix}-${retentionClass}-%`])).rows[0]?.count).toBe(0);
+      expect((await pool.query('SELECT count(*)::int AS count FROM tree_artifact_copies WHERE id LIKE $1 AND available',[`${prefix}-${retentionClass}-%`])).rows[0]?.count).toBe(expectedAvailable[retentionClass]);
     }
     const receipts = await pool.query('SELECT retention_class,candidate_count,batch_count FROM tree_retention_receipts WHERE receipt_hash=ANY($1)',[result.receipts]);
     expect(receipts.rows).toHaveLength(6);
     expect(receipts.rows.every((row) => row.candidate_count <= 100 && row.batch_count <= 1)).toBe(true);
+    await pool.query('DELETE FROM tree_artifact_copies WHERE id LIKE $1',[`${prefix}-%`]);
+  });
+
+  it('shares a lowered destructive-action cap between content artifacts and detached documents', async () => {
+    const prefix = `task11-cap-${randomUUID()}`;
+    const contentIds = [randomUUID(),randomUUID(),randomUUID()];
+    for (const id of contentIds) await detached(id,new Date(Date.now()-400*days));
+    for (let index = 0; index < 3; index += 1) {
+      await pool.query(`INSERT INTO tree_artifact_copies(id,copy_kind,retention_class,created_at)
+        VALUES($1,'log','content',now()-interval '400 days')`,[`${prefix}-${index}`]);
+    }
+    process.env.TREE_RETENTION_PURGE_ENABLED = 'true';
+    process.env.TREE_RETENTION_SIGNOFF = 'tree-v1:90:365:30:90:35:7';
+    const first = await runTreeRetention({now:new Date(),dryRun:false,batchSize: 3});
+    expect(first.receipts).toHaveLength(6);
+    expect((await pool.query('SELECT count(*)::int AS count FROM tree_artifact_copies WHERE id LIKE $1 AND available',[`${prefix}-%`])).rows[0]?.count).toBe(0);
+    for (const id of contentIds) expect((await pool.query('SELECT 1 FROM documents WHERE id=$1',[id])).rowCount).toBe(1);
+    const receipt = await pool.query('SELECT candidate_count,batch_count FROM tree_retention_receipts WHERE receipt_hash=ANY($1) AND retention_class=$2',[first.receipts,'content']);
+    expect(receipt.rows[0]).toMatchObject({candidate_count: 3,batch_count: 1});
     await pool.query('DELETE FROM tree_artifact_copies WHERE id LIKE $1',[`${prefix}-%`]);
   });
 
