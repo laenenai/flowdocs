@@ -27,6 +27,14 @@ describe('versioned tree authorizer coverage', () => {
         method, path, documentIdFrom: 'id', capability: 'tree-control',
       });
     }
+    for (const action of ['preview', 'apply']) {
+      expect(TREE_ROUTE_COVERAGE).toContainEqual({
+        method: 'POST',
+        path: `/api/documents/:id/tree/template/${action}`,
+        documentIdFrom: 'id',
+        capability: 'tree-control',
+      });
+    }
     for (const action of ['preview', 'approve']) {
       expect(TREE_ROUTE_COVERAGE).toContainEqual({
         method: 'POST',

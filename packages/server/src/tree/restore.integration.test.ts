@@ -52,9 +52,6 @@ async function prepareMoveFixture(documentId: string, rootId: string): Promise<v
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    // Freeze the original legacy target before adding current schema-3
-    // provenance, preserving every existing restore snapshot assertion.
-    await ensureTreeSnapshot(client, {documentId, treeVersion: 1});
     await client.query(
       `UPDATE document_nodes
           SET content = '{"kind":"document","template":null}'::jsonb,
@@ -78,6 +75,7 @@ async function prepareMoveFixture(documentId: string, rootId: string): Promise<v
        ON CONFLICT DO NOTHING`,
       [documentId],
     );
+    await ensureTreeSnapshot(client, {documentId, treeVersion: 1});
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');
@@ -246,6 +244,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
   });
 
   it('restores the target structure as an appended version without rewriting history', async () => {
+    const {defaultTree: defaultTreePin} = await ensureBuiltInTreeTemplates();
     await withMovedTree(async (fixture) => {
       const historyBefore = await pool.query(
         `SELECT tree_version, source, actor_id, actor_name, created_at, snapshot
@@ -315,39 +314,18 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
       );
       expect(restored.rows).toHaveLength(1);
       expect(restored.rows[0]).toMatchObject({tree_version: '3', source: 'restore'});
-      expect(restored.rows[0]!.snapshot).toEqual({
-        schema: 1,
+      expect(restored.rows[0]!.snapshot).toMatchObject({
+        schema: 2,
+        source: 'restore',
+        policySource: 'pinned-template',
         rootId: fixture.rootId,
-        nodes: [
-          {
-            id: fixture.rootId,
-            parentId: null,
-            position: 0,
-            kind: 'section',
-            label: 'Agreement',
-            contentDocumentId: fixture.contentRoot,
-            acl: ACL,
-          },
-          {
-            id: fixture.aId,
-            parentId: fixture.rootId,
-            position: 0,
-            kind: 'section',
-            label: 'A',
-            contentDocumentId: fixture.contentA,
-            acl: ACL,
-          },
-          {
-            id: fixture.bId,
-            parentId: fixture.rootId,
-            position: 1,
-            kind: 'section',
-            label: 'B',
-            contentDocumentId: fixture.contentB,
-            acl: ACL,
-          },
-        ],
+        template: {id: defaultTreePin.templateId, version: defaultTreePin.version, manifestHash: defaultTreePin.manifestHash},
       });
+      expect(restored.rows[0]!.snapshot.nodes).toEqual(expect.arrayContaining([
+        expect.objectContaining({id: fixture.rootId, parentId: null, position: 0, label: 'Agreement', contentDocumentId: fixture.contentRoot, authoring: expect.any(Object)}),
+        expect.objectContaining({id: fixture.aId, parentId: fixture.rootId, position: 0, label: 'A', contentDocumentId: fixture.contentA}),
+        expect.objectContaining({id: fixture.bId, parentId: fixture.rootId, position: 1, label: 'B', contentDocumentId: fixture.contentB}),
+      ]));
 
       const restoredEvents = await pool.query<{
         event_seq: string | number;
@@ -391,7 +369,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
     });
   });
 
-  it('keeps surviving current ACLs and gives re-added nodes empty ACLs', async () => {
+  it('ignores stored ACL exceptions and derives current ACLs for surviving and re-added nodes', async () => {
     await withMovedTree(async (fixture) => {
       const currentAcl: NodeAcl = {
         editor: ['read', 'review'],
@@ -410,8 +388,11 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
       });
 
       const rows = await loadTreeRows(fixture.documentId);
-      expect(rows.find((row) => row.id === fixture.aId)?.acl).toEqual(currentAcl);
-      expect(rows.find((row) => row.id === fixture.bId)?.acl).toEqual({});
+      const derivedRootAcl = rows.find((row) => row.id === fixture.rootId)!.acl;
+      expect(rows.find((row) => row.id === fixture.aId)?.acl).toEqual(derivedRootAcl);
+      expect(rows.find((row) => row.id === fixture.bId)?.acl).toEqual(derivedRootAcl);
+      expect(derivedRootAcl).not.toEqual(currentAcl);
+      expect(derivedRootAcl).not.toEqual({});
       const snapshot = await pool.query<{snapshot: TreeSnapshotState}>(
         `SELECT snapshot
            FROM document_tree_snapshots
@@ -420,10 +401,10 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
       );
       expect(
         snapshot.rows[0]!.snapshot.nodes.find((node) => node.id === fixture.aId),
-      ).toMatchObject({acl: currentAcl, label: 'A'});
+      ).toMatchObject({acl: derivedRootAcl, label: 'A'});
       expect(
         snapshot.rows[0]!.snapshot.nodes.find((node) => node.id === fixture.bId),
-      ).toMatchObject({acl: {}, label: 'B'});
+      ).toMatchObject({acl: derivedRootAcl, label: 'B'});
     });
   });
 
@@ -444,6 +425,16 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
         code: 'TreeRestoreMissingContent',
         details: {missingContentDocumentIds: [fixture.contentB]},
       });
+      expect(await captureState(fixture.documentId)).toEqual(before);
+    });
+  });
+
+  it('rejects otherwise-existing content that is not retained by this tree', async () => {
+    await withMovedTree(async (fixture) => {
+      await pool.query(`DELETE FROM document_nodes WHERE id = $1`, [fixture.bId]);
+      await pool.query(`DELETE FROM document_tree_content WHERE content_document_id = $1`, [fixture.contentB]);
+      const before = await captureState(fixture.documentId);
+      await expect(restore(fixture)).rejects.toMatchObject({status: 409, code: 'TreeRestorePolicyConflict'});
       expect(await captureState(fixture.documentId)).toEqual(before);
     });
   });
@@ -482,18 +473,11 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
           WHERE document_id = $1 AND tree_version = 1`,
         [fixture.documentId],
       );
-      const edited: TreeSnapshotState = {
-        ...target.rows[0]!.snapshot,
-        nodes: target.rows[0]!.snapshot.nodes.map((node) => {
-          if (node.id === fixture.aId) {
-            return {...node, contentDocumentId: fixture.contentB};
-          }
-          if (node.id === fixture.bId) {
-            return {...node, contentDocumentId: fixture.contentA};
-          }
-          return node;
-        }),
-      };
+      const edited = structuredClone(target.rows[0]!.snapshot);
+      for (const node of edited.nodes) {
+        if (node.id === fixture.aId) node.contentDocumentId = fixture.contentB;
+        if (node.id === fixture.bId) node.contentDocumentId = fixture.contentA;
+      }
       await pool.query(
         `UPDATE document_tree_snapshots
             SET snapshot = $3::jsonb
@@ -504,7 +488,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
 
       await expect(restore(fixture)).rejects.toMatchObject({
         status: 409,
-        code: 'TreeSnapshotInvalid',
+        code: 'TreeRestoreContentBondConflict',
       });
       expect(await captureState(fixture.documentId)).toEqual(before);
     });
@@ -533,12 +517,9 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
           WHERE document_id = $1 AND tree_version = 1`,
         [fixture.documentId],
       );
-      const edited: TreeSnapshotState = {
-        ...target.rows[0]!.snapshot,
-        nodes: target.rows[0]!.snapshot.nodes.map((node) =>
-          node.id === fixture.bId ? {...node, id: otherRootId} : node,
-        ),
-      };
+      const edited = structuredClone(target.rows[0]!.snapshot);
+      const movedNode = edited.nodes.find((node) => node.id === fixture.bId)!;
+      movedNode.id = otherRootId;
       await pool.query(
         `UPDATE document_tree_snapshots
             SET snapshot = $3::jsonb
@@ -555,7 +536,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
     });
   });
 
-  it('restores null-content host nodes without missing-content errors or fabricated documents', async () => {
+  it('rejects host nodes absent from the current pin without fabricated documents', async () => {
     await withMovedTree(async (fixture) => {
       const hostId = randomUUID();
       const hostBond = {
@@ -586,6 +567,10 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
         content: hostBond,
         placementKey: 'work',
         sectionTypeKey: 'work',
+        authoring: {
+          presence: 'optional', removal: 'subtree', addChildren: 'none', minChildren: 0,
+          maxChildren: null, renamable: true, movable: {reorder: true, reparent: true},
+        },
         acl: {},
       });
       await pool.query(
@@ -594,9 +579,11 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
         [fixture.documentId, 1, JSON.stringify(target)],
       );
 
-      await expect(restore(fixture)).resolves.toEqual({
-        treeVersion: 3, restoredFrom: 1, noop: false,
+      const beforeRejectedHost = await captureState(fixture.documentId);
+      await expect(restore(fixture)).rejects.toMatchObject({
+        status: 409, code: 'TreeRestorePolicyConflict',
       });
+      expect(await captureState(fixture.documentId)).toEqual(beforeRejectedHost);
 
       const rows = await loadTreeRows(fixture.documentId);
       const host = rows.find((row) => row.id === hostId);
@@ -628,10 +615,10 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
         [fixture.documentId, 1, JSON.stringify(invalidTarget)],
       );
       const beforeUnrepresentable = await captureState(fixture.documentId);
-      await expect(restore(fixture, {baseVersion: 3})).rejects.toMatchObject({
+      await expect(restore(fixture, {baseVersion: 2})).rejects.toMatchObject({
         status: 409, code: 'TreeSnapshotInvalid',
       });
-      expect(await loadTreeVersion(fixture.documentId)).toBe(3);
+      expect(await loadTreeVersion(fixture.documentId)).toBe(2);
       expect((await loadTreeRows(fixture.documentId)).find((row) => row.id === hostId)).toMatchObject({
         contentDocumentId: null, content: hostBond,
       });
@@ -646,7 +633,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
         [fixture.documentId, 1, JSON.stringify(invalidTarget)],
       );
       const beforeMalformedHost = await captureState(fixture.documentId);
-      await expect(restore(fixture, {baseVersion: 3})).rejects.toMatchObject({
+      await expect(restore(fixture, {baseVersion: 2})).rejects.toMatchObject({
         status: 409, code: 'TreeSnapshotInvalid',
       });
       expect(await captureState(fixture.documentId)).toEqual(beforeMalformedHost);
@@ -675,6 +662,60 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
       await expect(restore(fixture)).rejects.toMatchObject({
         status: 409, code: 'TreeSnapshotInvalid',
       });
+      expect(await captureState(fixture.documentId)).toEqual(before);
+    });
+  });
+
+  it('rejects a schema-1 target without replaying legacy provenance', async () => {
+    await withMovedTree(async (fixture) => {
+      const recorded = await pool.query<{snapshot: TreeSnapshotState}>(
+        `SELECT snapshot FROM document_tree_snapshots WHERE document_id = $1 AND tree_version = 1`,
+        [fixture.documentId],
+      );
+      const current = recorded.rows[0]!.snapshot;
+      const legacy = {
+        schema: 1, rootId: current.rootId,
+        nodes: current.nodes.map((node) => ({
+          id: node.id, parentId: node.parentId, position: node.position, kind: node.kind,
+          label: node.label, contentDocumentId: node.contentDocumentId, acl: node.acl,
+        })),
+      };
+      await pool.query(`UPDATE document_tree_snapshots SET snapshot = $3::jsonb WHERE document_id = $1 AND tree_version = $2`, [fixture.documentId, 1, JSON.stringify(legacy)]);
+      const before = await captureState(fixture.documentId);
+      await expect(restore(fixture)).rejects.toMatchObject({status: 409, code: 'TreeRestoreProvenanceRequired'});
+      expect(await captureState(fixture.documentId)).toEqual(before);
+    });
+  });
+
+  it('ignores hostile historical pins and ACLs and records the current policy', async () => {
+    await withMovedTree(async (fixture) => {
+      const recorded = await pool.query<{snapshot: TreeSnapshotState}>(
+        `SELECT snapshot FROM document_tree_snapshots WHERE document_id = $1 AND tree_version = 1`,
+        [fixture.documentId],
+      );
+      const target = structuredClone(recorded.rows[0]!.snapshot);
+      if (target.schema === 2) {
+        target.template = {id: 'hostile/old-pin', version: '0.0.1', manifestHash: 'sha256:hostile'};
+        for (const node of target.nodes) node.acl = {intruder: ['read', 'manage_tree']};
+      }
+      await pool.query(`UPDATE document_tree_snapshots SET snapshot = $3::jsonb WHERE document_id = $1 AND tree_version = $2`, [fixture.documentId, 1, JSON.stringify(target)]);
+      await restore(fixture);
+      const rows = await loadTreeRows(fixture.documentId);
+      expect(rows.every((row) => row.acl.intruder === undefined)).toBe(true);
+      const applied = await pool.query<{snapshot: TreeSnapshotState}>(`SELECT snapshot FROM document_tree_snapshots WHERE document_id = $1 AND tree_version = 3`, [fixture.documentId]);
+      expect(JSON.stringify(applied.rows[0]!.snapshot)).not.toContain('hostile');
+      expect(JSON.stringify(applied.rows[0]!.snapshot)).not.toContain('intruder');
+    });
+  });
+
+  it('rejects injected erased content before any delete', async () => {
+    await withMovedTree(async (fixture) => {
+      const before = await captureState(fixture.documentId);
+      await expect(restoreTreeVersion({
+        documentId: fixture.documentId, version: 1, baseVersion: 2, actor, claims: OWNER,
+        bus: new MemoryTreeEventBus(),
+        isContentErased: async (contentDocumentId) => contentDocumentId === fixture.contentB,
+      })).rejects.toMatchObject({status: 409, code: 'TreeRestoreContentErased', details: {contentDocumentIds: [fixture.contentB]}});
       expect(await captureState(fixture.documentId)).toEqual(before);
     });
   });

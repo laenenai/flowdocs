@@ -219,8 +219,8 @@ async function readHeadersAndConnect(
 beforeEach(() => {
   vi.mocked(requireDocumentAccess).mockReset();
   vi.mocked(requireDocumentAccess).mockResolvedValue({
-    role: 'viewer',
-    actor: {id: 'actor-1', name: 'Viewer'},
+    role: 'owner',
+    actor: {id: 'actor-1', name: 'Owner'},
   } as never);
 });
 
@@ -359,6 +359,9 @@ describe('GET /api/events', () => {
     const harness = await startStream([], {
       snapshots: {[DOC_A]: snapshot(DOC_A, 2, [ROOT_A, CHILD_A])},
     });
+    vi.mocked(requireDocumentAccess).mockResolvedValue({
+      role: 'viewer', actor: {id: 'actor-1', name: 'Viewer'},
+    } as never);
     try {
       const {reader, text: initial} = await readHeadersAndConnect(
         harness,
@@ -392,16 +395,14 @@ describe('GET /api/events', () => {
         treeVersion: 2,
       });
 
-      const text = await readUntil(
-        reader,
-        (value) => value.includes('data: '),
-        2_000,
-        readyText,
-      );
-      expect(text).toContain('"type":"tree.changed"');
-      expect(text).not.toContain(HIDDEN_A);
-      expect(text).not.toContain('"position":42');
-      expect(text).not.toContain('"label"');
+      const next = await Promise.race([
+        reader.read().then((value) => ({kind: 'data' as const, value})),
+        new Promise<{kind: 'timeout'}>((resolve) => setTimeout(() => resolve({kind: 'timeout'}), 350)),
+      ]);
+      expect(next.kind).toBe('timeout');
+      expect(readyText).not.toContain(HIDDEN_A);
+      expect(readyText).not.toContain('"position":42');
+      expect(readyText).not.toContain('"label"');
     } finally {
       await harness.close();
     }

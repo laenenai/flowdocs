@@ -133,8 +133,69 @@ describe('parseTreeSnapshot', () => {
     expectInvalid(() => parseTreeSnapshot([]));
   });
 
-  it('rejects a wrong schema', () => {
-    expectInvalid(() => parseTreeSnapshot({schema: 2, rootId: 'root', nodes: []}));
+  it('rejects an unsupported schema', () => {
+    expectInvalid(() => parseTreeSnapshot({schema: 3, rootId: 'root', nodes: []}));
+  });
+
+  it('dual-reads schema 2 and preserves its current-pin and full nested bonds', () => {
+    const value = {
+      schema: 2, source: 'mutation', policySource: 'pinned-template', rootId: 'root',
+      template: {id: 'acme/tree', version: '1.2.0', manifestHash: 'sha256:tree'},
+      nodes: [{
+        id: 'root', parentId: null, position: 0, kind: 'section', label: 'Root',
+        contentDocumentId: 'doc-root',
+        content: {kind: 'document', template: {id: 'acme/nested', version: '2.0.0', manifestHash: 'sha256:nested'}},
+        placementKey: 'root', sectionTypeKey: 'document',
+        authoring: {
+          presence: 'required', removal: 'forbid', addChildren: 'any', minChildren: 0,
+          maxChildren: null, renamable: true, movable: {reorder: false, reparent: false},
+        },
+        acl: {owner: ['read', 'manage_tree']},
+      }],
+    };
+    expect(parseTreeSnapshot(value)).toEqual(value);
+    expect(parseTreeSnapshot({...value, source: 'restore'})).toMatchObject({schema: 2, source: 'restore'});
+  });
+
+  it.each([
+    ['missing nested hash', {id: 'acme/nested', version: '2.0.0'}],
+    ['bare nested id', {id: 'acme/nested'}],
+    ['missing nested version', {id: 'acme/nested', manifestHash: 'sha256:nested'}],
+  ])('rejects schema-2 provenance with %s', (_name, template) => {
+    const valid = parseTreeSnapshot({
+      schema: 2, source: 'instantiate', policySource: 'pinned-template', rootId: 'root',
+      template: {id: 'acme/tree', version: '1.2.0', manifestHash: 'sha256:tree'},
+      nodes: [{
+        id: 'root', parentId: null, position: 0, kind: 'section', label: 'Root', contentDocumentId: 'doc-root',
+        content: {kind: 'document', template: null}, placementKey: 'root', sectionTypeKey: 'document',
+        authoring: {presence: 'required', removal: 'forbid', addChildren: 'none', minChildren: 0, maxChildren: null, renamable: true, movable: {reorder: false, reparent: false}},
+        acl: {},
+      }],
+    }) as unknown as {nodes: Array<{content: {template: unknown}}>};
+    valid.nodes[0]!.content.template = template;
+    expectInvalid(() => parseTreeSnapshot(valid));
+  });
+
+  it('rejects malformed pins and unknown descriptor/policy fields in schema 2', () => {
+    const valid = {
+      schema: 2, source: 'mutation', policySource: 'pinned-template', rootId: 'root',
+      template: {id: 'acme/tree', version: '1.2.0', manifestHash: 'sha256:tree'},
+      nodes: [{
+        id: 'root', parentId: null, position: 0, kind: 'section', label: 'Root', contentDocumentId: 'doc-root',
+        content: {kind: 'document', template: null}, placementKey: 'root', sectionTypeKey: 'document',
+        authoring: {presence: 'required', removal: 'forbid', addChildren: 'none', minChildren: 0, maxChildren: null, renamable: true, movable: {reorder: false, reparent: false}},
+        acl: {},
+      }],
+    };
+    expectInvalid(() => parseTreeSnapshot({...valid, template: {...valid.template, version: 'latest'}}));
+    expectInvalid(() => parseTreeSnapshot({
+      ...valid,
+      nodes: [{...valid.nodes[0], content: {kind: 'document', template: null, unexpected: true}}],
+    }));
+    expectInvalid(() => parseTreeSnapshot({
+      ...valid,
+      nodes: [{...valid.nodes[0], authoring: {...valid.nodes[0]!.authoring, unexpected: true}}],
+    }));
   });
 
   it('rejects a missing rootId', () => {
@@ -308,6 +369,10 @@ describe('diffTreeSnapshots', () => {
       removed: ['remove-me'],
       moved: ['mover', 'reparent'],
       renamed: ['renamer'],
+      contentChanged: [],
+      templateChanged: false,
+      policyChanged: [],
+      capabilitiesChanged: [],
     });
   });
 
@@ -317,6 +382,10 @@ describe('diffTreeSnapshots', () => {
       removed: ['added'],
       moved: ['mover', 'reparent'],
       renamed: ['renamer'],
+      contentChanged: [],
+      templateChanged: false,
+      policyChanged: [],
+      capabilitiesChanged: [],
     });
   });
 
@@ -326,6 +395,10 @@ describe('diffTreeSnapshots', () => {
       removed: [],
       moved: [],
       renamed: [],
+      contentChanged: [],
+      templateChanged: false,
+      policyChanged: [],
+      capabilitiesChanged: [],
     });
   });
 
@@ -343,6 +416,10 @@ describe('diffTreeSnapshots', () => {
       removed: ['whiskey', 'xray', 'yankee', 'zulu'],
       moved: [],
       renamed: [],
+      contentChanged: [],
+      templateChanged: false,
+      policyChanged: [],
+      capabilitiesChanged: [],
     });
   });
 });

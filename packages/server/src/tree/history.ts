@@ -9,6 +9,10 @@
 
 import type {Actor} from '../auth-types.js';
 import {pool} from '../db-pool.js';
+import {selectExactNodeAcl} from '../templates/exact-acl.js';
+import {resolveTreeAuthoring} from '../templates/tree-policy.js';
+import {loadExactTreeTemplate} from '../templates/tree-loader.js';
+import type {TreeTemplatePin} from '../templates/default-tree.js';
 import {
   buildTreeSnapshot,
   diffTreeSnapshots,
@@ -181,6 +185,55 @@ export async function listTreeHistory(input: {
   };
 }
 
+async function currentAudit(input: {
+  documentId: string;
+  target: TreeSnapshotState;
+  db: Queryable;
+}): Promise<{target: TreeSnapshotState; current: TreeSnapshotState}> {
+  const selected = await input.db.query<{
+    bucket: string; template_id: string | null; template_version: string | null;
+    template_manifest_hash: string | null;
+  }>(
+    `SELECT d.bucket, t.template_id, t.template_version, t.template_manifest_hash
+       FROM document_trees t JOIN documents d ON d.id = t.document_id
+      WHERE t.document_id = $1`,
+    [input.documentId],
+  );
+  const row = selected.rows[0];
+  if (row === undefined) throw new Error('Document tree not found');
+  const rows = await loadTreeRows(input.documentId, input.db);
+  if (row.template_id === null) {
+    return {target: input.target, current: buildTreeSnapshot(rows)};
+  }
+  const pin: TreeTemplatePin = {
+    id: row.template_id, version: row.template_version!, manifestHash: row.template_manifest_hash!,
+  };
+  const {manifest} = await loadExactTreeTemplate({
+    pin, bucket: row.bucket, db: input.db, selection: 'existing-pin',
+  });
+  const current = buildTreeSnapshot(rows, {source: 'mutation', template: pin, manifest});
+  if (input.target.schema !== 2) return {target: input.target, current};
+  const target: TreeSnapshotState = {
+    ...input.target,
+    template: pin,
+    nodes: input.target.nodes.map((node) => {
+      // Retired historical types remain readable audit entries. For every
+      // currently resolvable node the displayed authority is recomputed from
+      // the live manifest, never accepted from the historical row.
+      try {
+        return {
+          ...node,
+          authoring: resolveTreeAuthoring(manifest, node),
+          acl: selectExactNodeAcl(manifest, node),
+        };
+      } catch {
+        return node;
+      }
+    }),
+  };
+  return {target, current};
+}
+
 /**
  * One recorded version: its exact frozen snapshot and the structural
  * difference from the current tree to that target. Unknown versions — and
@@ -205,13 +258,13 @@ export async function loadTreeVersionDetail(input: {
   }
 
   const target = parseTreeSnapshot(row.snapshot);
-  const current = buildTreeSnapshot(await loadTreeRows(input.documentId, db));
+  const audit = await currentAudit({documentId: input.documentId, target, db});
   return {
     treeVersion: Number(row.tree_version),
     source: row.source,
     actor: toActor(row.actor_id, row.actor_name),
     createdAt: new Date(row.created_at).toISOString(),
-    snapshot: target,
-    diff: diffTreeSnapshots(current, target),
+    snapshot: audit.target,
+    diff: diffTreeSnapshots(audit.current, audit.target),
   };
 }

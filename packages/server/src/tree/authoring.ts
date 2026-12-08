@@ -60,6 +60,7 @@ type LockedTree = {
   currentVersion: number;
   bucket: string;
   owner: Actor;
+  pin: TreeTemplatePin;
   manifest: TreeTemplateManifest;
   rows: TreeNodeRow[];
 };
@@ -180,6 +181,7 @@ async function loadLockedTree(
       id: state.createdBy ?? input.actor.id,
       name: state.createdByName ?? input.actor.name,
     },
+    pin: state.pin!,
     manifest,
     rows,
   };
@@ -277,7 +279,9 @@ async function transact<CommandResult>(
       await client.query('COMMIT');
       return {value: {...pending.value, treeVersion: locked.currentVersion}};
     }
-    const snapshot = await buildCurrentTreeSnapshot(client, input.documentId);
+    const snapshot = await buildCurrentTreeSnapshot(client, input.documentId, {
+      source: 'mutation', template: locked.pin, manifest: locked.manifest,
+    });
     const written = await writeNextTreeVersion(client, {
       documentId: input.documentId,
       currentVersion: locked.currentVersion,

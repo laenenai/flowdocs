@@ -120,7 +120,7 @@ const ACCESS: AccessClaims = {
   actor: {id: 'actor-1', name: 'Viewer'},
   bucket: 'default',
   prefix: '',
-  role: 'viewer',
+  role: 'owner',
 };
 
 async function collect(
@@ -128,6 +128,7 @@ async function collect(
   input: {
     documents: string[];
     lastEventSeq: number | null;
+    recipientCursor?: string | null;
     access?: AccessClaims;
     closeTransport?: () => void;
     send?: (message: TreeEventStreamMessage) => boolean;
@@ -140,6 +141,7 @@ async function collect(
     access,
     claims: {role: access.role},
     lastEventSeq: input.lastEventSeq,
+    recipientCursor: input.recipientCursor ?? null,
     closeTransport: input.closeTransport,
     send: (message) => {
       messages.push(message);
@@ -187,7 +189,7 @@ describe('createTreeEventHub', () => {
     await hub.stop();
   });
 
-  it('sends tree.changed for a live event naming a hidden node', async () => {
+  it('stays silent for a live event naming only a hidden node', async () => {
     const hiddenEvent: TreeEvent = {
       type: 'tree.node.moved',
       treeVersion: 2,
@@ -204,6 +206,7 @@ describe('createTreeEventHub', () => {
     const messages = await collect(hub, {
       documents: [DOC_A],
       lastEventSeq: null,
+      access: {...ACCESS, role: 'viewer'},
     });
 
     rows.push(row(1, DOC_A, 2, hiddenEvent));
@@ -213,28 +216,22 @@ describe('createTreeEventHub', () => {
       treeVersion: 2,
     });
 
-    expect(messages).toHaveLength(1);
-    expect(messages[0]).toMatchObject({
-      type: 'event',
-      eventSeq: 1,
-      documentId: DOC_A,
-      treeVersion: 2,
-      event: {type: 'tree.changed', treeVersion: 2},
-    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(messages).toEqual([]);
     const wire = JSON.stringify(messages);
     expect(wire).not.toContain(HIDDEN_A);
     expect(wire).not.toContain('"position":42');
     await hub.stop();
   });
 
-  it('delivers tree.restored to owners and tree.changed to non-owners', async () => {
+  it('delivers detailed restores to owners and only invalidations to recipients', async () => {
     const restoredEvent: TreeEvent = {
       type: 'tree.restored',
       treeVersion: 5,
       restoredFrom: 2,
       at: AT,
     };
-    const {hub, rows} = harness({
+    const {hub, rows, snapshots} = harness({
       rows: [],
       snapshots: {[DOC_A]: snapshot(DOC_A, 5, [ROOT_A, CHILD_A])},
     });
@@ -247,8 +244,10 @@ describe('createTreeEventHub', () => {
     const viewerMessages = await collect(hub, {
       documents: [DOC_A],
       lastEventSeq: null,
+      access: {...ACCESS, role: 'viewer'},
     });
 
+    snapshots[DOC_A] = snapshot(DOC_A, 5, [ROOT_A]);
     rows.push(row(1, DOC_A, 5, restoredEvent));
     await hub.handleNotification({
       documentId: DOC_A,
@@ -265,13 +264,11 @@ describe('createTreeEventHub', () => {
       event: {type: 'tree.restored', treeVersion: 5, restoredFrom: 2},
     });
 
+    await new Promise((resolve) => setTimeout(resolve, 300));
     expect(viewerMessages).toHaveLength(1);
     expect(viewerMessages[0]).toMatchObject({
-      type: 'event',
-      eventSeq: 1,
-      documentId: DOC_A,
-      treeVersion: 5,
-      event: {type: 'tree.changed', treeVersion: 5, at: AT},
+      type: 'recipient', documentId: DOC_A,
+      delivery: {type: 'tree.invalidated'},
     });
     const wire = JSON.stringify(viewerMessages);
     expect(wire).not.toContain('restoredFrom');
@@ -293,14 +290,15 @@ describe('createTreeEventHub', () => {
 
     const messages = await collect(hub, {
       documents: [DOC_A],
-      lastEventSeq: 0,
+      lastEventSeq: null,
+      recipientCursor: 'unknown-cursor',
+      access: {...ACCESS, role: 'viewer'},
     });
 
     expect(messages).toHaveLength(1);
     const message = messages[0]!;
-    expect(
-      message.type === 'reset' || message.event.type === 'tree.changed',
-    ).toBe(true);
+    expect(message.type).toBe('recipient');
+    if (message.type === 'recipient') expect(message.delivery.type).toBe('tree.snapshot');
     const wire = JSON.stringify(messages);
     expect(wire).not.toContain('restoredFrom');
     expect(wire).not.toContain('tree.restored');

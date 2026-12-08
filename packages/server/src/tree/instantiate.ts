@@ -274,7 +274,9 @@ export async function instantiateTree(input: {
       });
     }
 
-    const snapshot = buildTreeSnapshot(rows);
+    const snapshot = buildTreeSnapshot(rows, {
+      source: 'instantiate', template: pinOf(selected.record), manifest: selected.manifest,
+    });
     const audit = await writeTreeVersion(client, {
       documentId: input.id,
       treeVersion: 1,

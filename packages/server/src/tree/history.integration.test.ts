@@ -291,12 +291,10 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history', () => {
         actor: {id: actor.id, name: actor.name},
       });
       expect(restored!.createdAt).toMatch(ISO_TIMESTAMP);
-      expect(restored!.snapshot).toEqual(baseline);
+      expect(restored!.snapshot).toMatchObject({schema: 2, source: 'restore', policySource: 'pinned-template'});
       expect(restored!.diff).toEqual({
-        added: [],
-        removed: [],
-        moved: [aId, bId].sort(),
-        renamed: [],
+        added: [], removed: [], moved: [], renamed: [], contentChanged: [],
+        templateChanged: false, policyChanged: [], capabilitiesChanged: [],
       });
 
       const baselineDetail = await loadTreeVersionDetail({
@@ -304,15 +302,18 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history', () => {
         version: 1,
       });
       expect(baselineDetail!.snapshot).toEqual(baseline);
-      expect(baselineDetail!.diff).toEqual(restored!.diff);
+      expect(baselineDetail!.diff).toEqual({
+        ...restored!.diff,
+        moved: [aId, bId].sort(),
+        contentChanged: [rootId, aId, bId].sort(),
+        templateChanged: true,
+      });
 
       // The current version's detail carries no difference.
       const current = await loadTreeVersionDetail({documentId, version: 2});
       expect(current!.diff).toEqual({
-        added: [],
-        removed: [],
-        moved: [],
-        renamed: [],
+        added: [], removed: [], moved: [], renamed: [], contentChanged: [],
+        templateChanged: false, policyChanged: [], capabilitiesChanged: [],
       });
 
       expect(await loadTreeVersionDetail({documentId, version: 99})).toBeNull();
@@ -466,18 +467,15 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history', () => {
       const detail = await loadTreeVersionDetail({documentId, version: 1});
       expect(detail!.snapshot).toEqual(baseline);
       expect(detail!.diff).toEqual({
-        added: [cId],
-        removed: [eId],
-        moved: [bId],
-        renamed: [aId],
+        added: [cId], removed: [eId], moved: [bId], renamed: [aId],
+        contentChanged: [rootId, aId, bId].sort(),
+        templateChanged: true, policyChanged: [], capabilitiesChanged: [],
       });
 
       const current = await loadTreeVersionDetail({documentId, version: 5});
       expect(current!.diff).toEqual({
-        added: [],
-        removed: [],
-        moved: [],
-        renamed: [],
+        added: [], removed: [], moved: [], renamed: [], contentChanged: [],
+        templateChanged: false, policyChanged: [], capabilitiesChanged: [],
       });
     } finally {
       await deleteTreeFixtures(documentIds);

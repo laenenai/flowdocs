@@ -235,7 +235,7 @@ describe.skipIf(!TEST_DATABASE_URL)('instantiateTree integration', () => {
     expect(audit.rows).toHaveLength(1);
     expect(audit.rows[0]).toMatchObject({
       type: 'tree.instantiated', actor_id: actor.id, source: 'instantiate',
-      snapshot: {schema: 1},
+      snapshot: {schema: 2, source: 'instantiate', policySource: 'pinned-template'},
     });
     expect(notifications).toEqual([{
       documentId: result.document.id, eventSeq: expect.any(Number), treeVersion: 1,

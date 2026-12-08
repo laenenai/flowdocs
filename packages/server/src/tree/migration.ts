@@ -324,7 +324,9 @@ async function migrateOne(input: {
       source: 'migration',
       actor: input.actor,
       event,
-      snapshot: buildTreeSnapshot(auditRows(rows, selectedManifest)),
+      snapshot: buildTreeSnapshot(auditRows(rows, selectedManifest), {
+        source: 'migration', template: plan.target, manifest: selectedManifest,
+      }),
     });
     await client.query(
       `INSERT INTO document_tree_migration_evidence (document_id, evidence, assignments)

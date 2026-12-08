@@ -307,8 +307,9 @@ describe.skipIf(!TEST_DATABASE_URL)('non-widening legacy tree migration', () => 
         expect(treeBody).not.toContain(fixture.hiddenContentId);
         if (tree.status === 200) expect(JSON.parse(treeBody)).toMatchObject({nodes: []});
         const replayText = await readCompletedReplay(server.base, fixture.treeId, treeToken);
-        expect(replayText).toContain('tree.reset');
+        expect(replayText).toContain('tree.snapshot');
         expect(replayText).toContain('"nodes":[]');
+        expect(replayText).not.toContain('treeVersion');
         for (const forbidden of [
           'tree.migration.applied', 'tree.migration.grants.approved', 'diffHash',
           state.rows[0]!.migration_diff_hash as string,

@@ -8,6 +8,9 @@
 
 import type {DocumentRole} from '../auth-types.js';
 import type {TreeContentBond} from '../templates/tree-compile.js';
+import type {TreeTemplatePin} from '../templates/default-tree.js';
+
+export type {TreeDiff, TreeSnapshotSource, TreeSnapshotState} from './snapshot.js';
 
 export const TREE_CAPABILITIES = [
   'read',
@@ -104,6 +107,9 @@ export type TreeEventType =
   | 'tree.node.acl'
   | 'tree.restored'
   | 'tree.instantiated'
+  | 'tree.template.applied'
+  | 'tree.migration.applied'
+  | 'tree.migration.grants.approved'
   | 'tree.changed';
 
 export type TreeEvent = {
@@ -123,6 +129,9 @@ export type TreeEvent = {
   visible?: boolean;
   /** Snapshot sequence number a restore reconstructed the tree from. */
   restoredFrom?: number;
+  target?: TreeTemplatePin;
+  diffHash?: string;
+  planHash?: string;
   at: string;
 };
 

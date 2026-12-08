@@ -13,25 +13,67 @@ import {randomUUID} from 'node:crypto';
 import type {PoolClient} from 'pg';
 
 import type {Actor} from '../auth-types.js';
-import {buildTreeSnapshot, type TreeSnapshotState} from './snapshot.js';
+import type {TreeTemplatePin} from '../templates/default-tree.js';
+import {loadExactTreeTemplate} from '../templates/tree-loader.js';
+import type {TreeTemplateManifest} from '../templates/tree-manifest.js';
+import {
+  buildTreeSnapshot,
+  validateTreeSnapshot,
+  type TreeSnapshotSource,
+  type TreeSnapshotState,
+} from './snapshot.js';
 import {loadTreeRows} from './tree-db.js';
 import type {TreeEvent} from './types.js';
 
-/** How a snapshot row came to exist. */
-export type TreeSnapshotSource =
-  | 'mutation'
-  | 'backfill'
-  | 'restore'
-  | 'instantiate'
-  | 'migration';
+export type {TreeSnapshotSource} from './snapshot.js';
 
-/** Builds the snapshot of the current rows without writing anything. */
+/** Builds the snapshot of current rows, resolving any live pin/policy afresh. */
 export async function buildCurrentTreeSnapshot(
   client: PoolClient,
   documentId: string,
+  current?: {
+    source?: TreeSnapshotSource;
+    template?: TreeTemplatePin;
+    manifest?: TreeTemplateManifest;
+  },
 ): Promise<TreeSnapshotState> {
+  let template = current?.template;
+  let manifest = current?.manifest;
+  if (template === undefined || manifest === undefined) {
+    const selected = await client.query<{
+      bucket: string;
+      template_id: string | null;
+      template_version: string | null;
+      template_manifest_hash: string | null;
+    }>(
+      `SELECT d.bucket, t.template_id, t.template_version, t.template_manifest_hash
+         FROM document_trees t JOIN documents d ON d.id = t.document_id
+        WHERE t.document_id = $1`,
+      [documentId],
+    );
+    const row = selected.rows[0];
+    if (row === undefined) throw new Error('Document tree not found');
+    if (row.template_id !== null) {
+      template = {
+        id: row.template_id,
+        version: row.template_version!,
+        manifestHash: row.template_manifest_hash!,
+      };
+      if (manifest === undefined) {
+        manifest = (await loadExactTreeTemplate({
+          pin: template, bucket: row.bucket, db: client, selection: 'existing-pin',
+        })).manifest;
+      }
+    }
+  }
   const rows = await loadTreeRows(documentId, client);
-  return buildTreeSnapshot(rows);
+  return template === undefined
+    ? buildTreeSnapshot(rows)
+    : buildTreeSnapshot(rows, {
+        source: current?.source ?? 'mutation',
+        template,
+        manifest: manifest!,
+      });
 }
 
 async function insertTreeSnapshot(
@@ -44,6 +86,13 @@ async function insertTreeSnapshot(
     actor?: Actor;
   },
 ): Promise<void> {
+  // Older callers may still supply the interim shape. Re-resolve the live pin
+  // and graph so every newly written templated row, including migration review,
+  // crosses one fail-closed schema-2 boundary without trusting stored ACLs.
+  const snapshot = input.snapshot.schema === 1
+    ? await buildCurrentTreeSnapshot(client, input.documentId, {source: input.source})
+    : input.snapshot;
+  validateTreeSnapshot(snapshot);
   await client.query(
     `INSERT INTO document_tree_snapshots
         (document_id, tree_version, source, snapshot, actor_id, actor_name)
@@ -53,7 +102,7 @@ async function insertTreeSnapshot(
       input.documentId,
       input.treeVersion,
       input.source,
-      JSON.stringify(input.snapshot),
+      JSON.stringify(snapshot),
       input.actor?.id ?? null,
       input.actor?.name ?? null,
     ],
@@ -74,7 +123,7 @@ export async function writeCurrentTreeSnapshot(
     actor?: Actor;
   },
 ): Promise<TreeSnapshotState> {
-  const snapshot = await buildCurrentTreeSnapshot(client, input.documentId);
+  const snapshot = await buildCurrentTreeSnapshot(client, input.documentId, {source: input.source});
   await insertTreeSnapshot(client, {...input, snapshot});
   return snapshot;
 }

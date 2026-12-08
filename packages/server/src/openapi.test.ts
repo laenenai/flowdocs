@@ -132,6 +132,35 @@ describe('OpenAPI document', () => {
     }
   });
 
+  it('documents deterministic same-ID template preview and apply', async () => {
+    const document = await readDocument();
+    const preview = document.paths['/api/documents/{id}/tree/template/preview']?.post as {
+      requestBody?: {content?: Record<string, {schema?: {required?: string[]; additionalProperties?: boolean}}>};
+    } | undefined;
+    const applyPath = document.paths['/api/documents/{id}/tree/template/apply'] as {
+      parameters?: Array<{name?: string; required?: boolean}>;
+      post?: unknown;
+    };
+    const apply = applyPath?.post as {
+      parameters?: Array<{name?: string; required?: boolean}>;
+      requestBody?: {content?: Record<string, {schema?: {required?: string[]; additionalProperties?: boolean}}>};
+      responses?: Record<string, unknown>;
+    } | undefined;
+    expect(preview).toBeDefined();
+    expect(preview?.requestBody?.content?.['application/json']?.schema).toMatchObject({
+      required: ['templateVersion'], additionalProperties: false,
+    });
+    expect(apply).toBeDefined();
+    expect([...(applyPath?.parameters ?? []), ...(apply?.parameters ?? [])]).toEqual(expect.arrayContaining([
+      expect.objectContaining({name: 'If-Match', required: true}),
+    ]));
+    expect(apply?.requestBody?.content?.['application/json']?.schema).toMatchObject({
+      required: ['templateVersion', 'planHash'], additionalProperties: false,
+    });
+    expect(apply?.responses?.['409']).toBeDefined();
+    expect(apply?.responses?.['428']).toBeDefined();
+  });
+
   it('documents owner-only migration grant preview and affirmative approval', async () => {
     const document = await readDocument();
     for (const action of ['preview', 'approve']) {
