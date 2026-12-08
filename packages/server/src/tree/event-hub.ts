@@ -208,10 +208,10 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
     subscriber.lastEventSeq = eventSeq;
   }
 
-  function issueCursor(subscriber: Subscriber): string {
+  function issueCursor(subscriber: Subscriber, deliveredEventSeq: number): string {
     return issueOpaqueSubscriptionCursor({
       subscriptionId: subscriber.recipientId,
-      eventSeq: subscriber.lastEventSeq,
+      eventSeq: deliveredEventSeq,
       expiresAt: subscriber.recipientExpiry,
     });
   }
@@ -254,9 +254,9 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       const previous = subscriber.recipientReplay.get(documentId) ?? subscriber.recipientStates.get(documentId);
       subscriber.recipientReplay.delete(documentId);
       if (forceSnapshot || previous === undefined) {
-        if (!sendRecipient(subscriber, documentId, {type: 'tree.snapshot', cursor: issueCursor(subscriber), snapshot}, hash)) return;
+        if (!sendRecipient(subscriber, documentId, {type: 'tree.snapshot', cursor: issueCursor(subscriber, deliveredEventSeq), snapshot}, hash)) return;
       } else if (previous !== hash) {
-        if (!sendRecipient(subscriber, documentId, {type: 'tree.invalidated', cursor: issueCursor(subscriber)}, hash)) return;
+        if (!sendRecipient(subscriber, documentId, {type: 'tree.invalidated', cursor: issueCursor(subscriber, deliveredEventSeq)}, hash)) return;
       }
       // Hidden-only success is silent but still advances. Projection errors and
       // rejected transports leave the cursor untouched for an automatic retry.
@@ -435,6 +435,10 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
           if (subscriber.closed) return;
         } else {
           subscriber.recipientReplay.set(documentId, rememberedForDocument);
+          // Another document's forced refresh may advance the shared read-ahead
+          // pointer past this document's lower events. Replay its remembered
+          // projection independently instead of treating those events as read.
+          scheduleRecipient(subscriber, documentId);
         }
       }
       await flush(subscriber);

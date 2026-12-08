@@ -8,7 +8,12 @@ import {
   type TreeEventStreamMessage,
 } from './event-hub.js';
 import type {TreeEvent, TreeSnapshot} from './types.js';
-import {createRecipientCursorStore, type RecipientCursorStore} from './recipient-events.js';
+import {
+  createRecipientCursorStore,
+  parseOpaqueSubscriptionCursor,
+  recipientSubscriptionId,
+  type RecipientCursorStore,
+} from './recipient-events.js';
 
 const DOC_A = '11111111-1111-4111-8111-111111111111';
 const DOC_B = '22222222-2222-4222-8222-222222222222';
@@ -611,6 +616,70 @@ describe('createTreeEventHub', () => {
     } finally {
       store.clear();
       vi.useRealTimers();
+    }
+  });
+
+  it('emits a recipient cursor at the sequence of the delivery that carries it', async () => {
+    const access = {...ACCESS, role: 'viewer' as const};
+    const {hub, rows, snapshots} = harness({rows: []});
+    const messages = await collect(hub, {
+      documents: [DOC_A], lastEventSeq: null, access,
+    });
+    snapshots[DOC_A] = snapshot(DOC_A, 2, [ROOT_A]);
+    rows.push(row(7, DOC_A, 2, moved(2, CHILD_A, 0)));
+    await hub.handleNotification({documentId: DOC_A, eventSeq: 7, treeVersion: 2});
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    expect(messages).toHaveLength(1);
+    if (messages[0]?.type !== 'recipient') throw new Error('Expected recipient invalidation');
+    const parsed = parseOpaqueSubscriptionCursor(messages[0].delivery.cursor, {
+      subscriptionId: recipientSubscriptionId({
+        documents: [DOC_A], access, accessByDocument: new Map([[DOC_A, access]]),
+      }),
+    });
+    expect(parsed?.eventSeq).toBe(7);
+    await hub.stop();
+  });
+
+  it('retains lower-sequence remembered-document replay when another document force-refreshes', async () => {
+    const store = createRecipientCursorStore();
+    const access = {...ACCESS, role: 'viewer' as const};
+    try {
+      const first = harness({rows: [], recipientCursorStore: store});
+      const initial = await collect(first.hub, {
+        documents: [DOC_A, DOC_B], lastEventSeq: null, recipientCursor: 'unknown', access,
+      });
+      const initialA = initial.find((message) => message.documentId === DOC_A);
+      if (initialA?.type !== 'recipient') throw new Error('Expected initial DOC_A cursor');
+      const cursor = initialA.delivery.cursor;
+      await first.hub.stop();
+
+      const second = harness({
+        rows: [row(1, DOC_A, 2, moved(2, CHILD_A, 0)), row(2, DOC_B, 2, moved(2, CHILD_B, 0))],
+        snapshots: {
+          [DOC_A]: snapshot(DOC_A, 2, [ROOT_A]),
+          [DOC_B]: snapshot(DOC_B, 2, [ROOT_B, CHILD_B]),
+        },
+        recipientCursorStore: store,
+      });
+      const reconnected = await collect(second.hub, {
+        documents: [DOC_A, DOC_B], lastEventSeq: null, recipientCursor: cursor, access,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      expect(reconnected).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          type: 'recipient', documentId: DOC_A,
+          delivery: expect.objectContaining({type: 'tree.invalidated'}),
+        }),
+        expect.objectContaining({
+          type: 'recipient', documentId: DOC_B,
+          delivery: expect.objectContaining({type: 'tree.snapshot'}),
+        }),
+      ]));
+      await second.hub.stop();
+    } finally {
+      store.clear();
     }
   });
 
