@@ -2,196 +2,162 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ship schema-3 standalone tree templates, exact per-node ACLs with independent signed tree grants, policy-driven authoring and upgrades, current-pin history/restore, accessible outline authoring, and a fail-closed non-widening migration to the default or owner-only standalone template as proven per tree.
+**Goal:** Ship schema-3 standalone tree templates, canonical independent tree grants, non-widening legacy migration, exact per-node authorization, policy-driven authoring/current-pin history, secure collaboration and lifecycle behavior, and accessible outline editing without a new dependency.
 
-**Architecture:** Validate a discriminated document/tree manifest union, compile selected placements once into ordinary flat Postgres nodes and retained content-document bonds, and load the exact pinned manifest to derive complete ACL maps and effective policy on every read or mutation. All structural writes share the row lock, `If-Match`, event, schema-2 audit snapshot, and post-commit refresh/re-admission paths; the web outline renders server-computed capabilities/actions rather than duplicating policy. Schema-1/2 document templates keep their existing parser and policy behavior, and schema-1 history remains owner-readable audit evidence only.
+**Architecture:** Validate a discriminated document/tree manifest union and compile selected placements once into flat Postgres nodes with stable content bonds. The central authorizer and non-widening migration gate ship before any confidential authoring/UI; every later read or mutation resolves the exact pin and canonical grant, derives complete ACL/policy, and uses the shared row-lock/event/snapshot path. Hocuspocus independently enforces expiry, generation, and byte limits; the outline consumes only recipient-appropriate server projections. Schema-1/2 document parsing and document policy remain unchanged.
 
-**Tech Stack:** TypeScript, Express 5, Postgres/`pg`, existing JWT/dev-token auth, Hocuspocus 4.9, Yjs/Lexical, Vitest, React 19, native browser events, SSE, and the existing Playwright/Docker proof scripts. No new package.
+**Tech Stack:** TypeScript, Express 5, Postgres/`pg`, existing JWT/dev-token auth, Hocuspocus 4.9, Yjs/Lexical, Redis, Vitest, React 19, native browser events/SSE, and existing Playwright/Docker proof scripts. No new package or package-manifest change.
 
-**Spec:** `docs/superpowers/specs/2026-12-08-template-tree-blueprints-design.md`; history baseline: `docs/superpowers/specs/2026-12-08-tree-history-time-travel-design.md`
+**Spec:** `docs/superpowers/specs/2026-12-08-template-tree-blueprints-design.md` at `6742087d38a6ae523bdabb5df1c91b05aa224583`; history baseline: `docs/superpowers/specs/2026-12-08-tree-history-time-travel-design.md`; security clearance: `/private/var/folders/q3/dlgng8c97rx0z1whm31ltgn00000gn/T/opencode/security-clearance-final.md`
 
 ## Global Constraints
 
-- **Standalone only/no inheritance:** “every schema-3 tree template is a complete standalone manifest”; cloning is “a one-time authoring copy” with “no source pointer, source hash, lineage, subscription, or merge behavior.” No runtime lookup of another tree template.
-- **Fully explicit ACLs with deny-on-omission:** “an omitted role receives no capabilities and an omitted capability is false.” Select exactly one complete map by placement override → section-type override → template default; never merge maps.
-- **Canonical capabilities only:** schema-3 tree ACLs contain exactly `read`, `comment`, `edit`, `review`, `manage_tree`; tree `write` is a path-qualified publish error directing the author to `edit`.
-- **Owner all + non-owner `manage_tree` rejected:** every default/override map explicitly grants owner `[read, comment, edit, review, manage_tree]`; publication rejects non-owner `manage_tree`. The runtime reserved-owner guard still returns all capabilities and repairs no non-owner grant.
-- **Exact-version pins:** resolve exact immutable ID, SemVer, scope, and canonical manifest hash; existing pins may be `published` or `deprecated`. Never resolve `latest`, a range, a wildcard, a snapshot, or the configured default as a substitute for a pin.
-- **No manual per-node ACL overrides:** no `PUT /acl`, client-supplied ACL/policy/content descriptor, legacy stored-node-ACL authority, or persistent clone/source lineage. Manifest upgrades are same-ID preview/apply operations only.
-- **Built-in identities:** exactly `flowdoc/default-tree@1.0.0` for the configured-fallback `FLOWDOC_DEFAULT_TREE_TEMPLATE = {"id":"flowdoc/default-tree","version":"1.0.0"}` and exactly `flowdoc/owner-only-migration-tree@1.0.0` for non-equivalent legacy trees. Both are standalone published artifacts with compatible legacy mapping; neither is selected from the configurable creation default during migration.
-- **Independent tree grants:** production tree authority comes only from a verified `treeGrants` entry matching tree ID, bucket, and current prefix; content-document `role: owner`, document ownership, another tree’s `nodeRoles`, and opaque IDs never enter the schema-3 resolver. Select exactly one grant; duplicate conflicting grants fail verification, missing grants deny, top-level legacy `nodeRoles` is pre-cutover only. Production tokens require valid `exp`/`nbf`/`iat` and a maximum 15-minute lifetime; weak credentials never fall back to dev authority.
-- **History boundary:** restore changes structure, order, labels, IDs/provenance, and content bonds only under the **current** pin. “Restore never replays policy or ACLs”; it never restores section content, host state, historical template identity, or historical policy. Old schema-1 snapshots are readable but return `409 TreeRestoreProvenanceRequired` as restore targets.
-- **Non-goal — host-rendered sections:** this plan does **not** implement tasks/inbox/insights/events renderers, host data fetching/proxying, host completion, or host authorization. Schema/storage may carry trusted-validator-approved host descriptors with `contentDocumentId: null`; the default registry is empty/deny-all until deployment code explicitly supplies validators. The web displays a node-local label-only unavailable body and makes no provider/host call. That work is a separate follow-up plan.
-- **Fixed budgets:** `MAX_TREE_DEPTH = 16`, `MAX_TREE_SECTION_TYPES = 32`, `MAX_TREE_PLACEMENTS = 128`, `MAX_TREE_NODES = 128` including root, and `MAX_TREE_ACL_ROLES = 50`. These are constants, not deployment policy. Every resulting add/apply/restore graph is bounded.
-- **Validation limits:** raw YAML and normalized manifest JSON are each ≤256 KiB; YAML aliases are disabled/depth ≤64; locales remain only `en`/`ar`; node/role/placement labels are ≤256 normalized UTF-8 bytes and instructions ≤4 KiB per locale; reject C0/C1/DEL controls. Host config is ≤16 KiB JSON/depth 8, opaque refs ≤64 base64url characters, and passes a trusted validator; no credential fields or target-derived stored labels. Rendering uses React text, never HTML interpolation. Existing host-anchor validation bounds still apply. All limits run before materialization/recursion/hashing where possible and use byte length after normalization.
-- **Trusted security boundaries:** the browser and all bodies/claims/manifest data are untrusted; REST, Hocuspocus, and DB helpers independently fail closed; host renderers/configuration are trusted deployment code but host data remains outside FlowDoc authorization. Never log tokens, claims, labels, host configs/responses, secrets, raw errors/stacks, arbitrary URLs, or document contents. Audit rows may store authorized actor/template identity/hash/diff evidence; operational structured logs allow only timestamp, region, bounded route/status/latency/result/error enums. Metrics forbid document/tree/node/actor/template/plan/principal IDs, token IDs, tenant IDs, hostnames, and user labels, including hash labels.
-- **Central authorization everywhere:** integrate `requireTreeContentAccess` into `requireDocumentAccess` itself; block/comment/template helpers consume that result rather than reauthorize independently. Every protected Express/Hocuspocus route is in a versioned coverage inventory, with `TreeAuthorizerCoverageIncomplete` readiness failure or default-deny for omissions. Document and selected-tree capabilities are independently required through every visible ancestor. Detached content denies, owner-only history/errors are the only unfiltered views, retained documents leave ordinary listings, and no ID/history/search/error/cache reveals hidden nodes.
-- **Recipient-bound responses and browser invalidation:** protected projections use `Cache-Control: private, no-store`; no shared/CDN cache carries tree content. Role fallback is UX-only while credentials load. Visibility resets clear filtered projections/providers/resolved links but are only defense in depth behind REST and socket denial.
-- **Mutation contract:** every authoring/restore/apply writer authenticates first, requires owner `manage_tree`, validates `If-Match: "tree-N"`, locks `document_trees`, re-resolves the current pin and policy, and writes node/content changes plus exactly one event/snapshot atomically. Every audit row records actor and current template identity/version/hash; this is an append-only transactional activity log, not a hash chain or non-repudiation proof. No-op commands still check policy and write nothing new.
-- **Live-session invalidation:** close every authenticated room at `min(exp, admission + 15 minutes)`, verify expiry/generation on admission and updates, and reauthorize a fresh provider on reconnect. Every committed tree mutation closes all that tree’s rooms on every instance; durable event cursors reconcile every 30 seconds and after bus reconnect/gap. Cursor uncertainty closes rooms and pauses admission until caught up—no stale read-only fallback.
-- **Non-widening migration:** before writing, compare old implied versus proposed exact capabilities across every node and the finite owner/four base-role/all legacy-named-role grid plus verified external actor-specific assignments. Only exact equivalence may select the broad default; all other representable trees select the owner-only artifact without residual `gained` cells. Preserve `diffHash` audit evidence; broader adoption needs explicit owner diff preview/affirmative approval. Malformed/incomplete evidence leaves `unrepresentable` trees blocked.
-- **Migration fail closed:** `pending`, `running`, or `failed` trees return `503 TreeMigrationRequired` with `Retry-After: 30` after normal scope authentication on tree/history/mutation/content/SSE paths; `unrepresentable` returns `503 TreeMigrationUnrepresentable` without a retry guarantee. Only `complete` reopens traffic with the actual selected map. Backfill is resumable/idempotent and never partially publishes descriptors, pins, principal diffs, or ACLs.
-- **Finite retention:** defaults/maxima are detached content 90/365 days, tree activity 365/3650, operational logs 30/90, aggregated metrics 90/365, encrypted backups 35/90, and support bundles 7/30 days. Detachment/closure starts the original clock; retained snapshots cannot extend content body lifetime or be restore targets after activity expiry. A legal hold has scope/reason/requesting authority and `reviewAfter <= now+90 days`, blocks deletion only in scope, and release resumes—not restarts—deadlines.
-- **Erasure and recovery:** owner request + independently authenticated privacy/service approval is required. Tombstones contain only bounded target kind, pseudonymous lookup, timestamp/reason/request/approver IDs and receipt hash; generic direct denial, owner-only “Content erased,” `409 TreeRestoreContentErased`, hot/cache/index/export cleanup, fixed-resolution host notification, and backup tombstone-ledger checks are mandatory. Keep tombstones until last referencing backup expiry +30 days; no erased body/identity is fabricated or revived.
-- **Storage-enforced activity:** runtime DB role has `SELECT`/`INSERT` only on snapshots/events/tombstones/corrections/receipts; direct `UPDATE`/`DELETE`/`TRUNCATE`/DDL fails. Only a separate retention role’s SECURITY DEFINER bounded, expected-state functions destruct/redact with an atomic receipt. No hash-chain/non-repudiation claim; backup restore replays current retention/ledger checks before opening content.
-- **Opaque host refs and untrusted text:** user-authored inline anchors accept only host-issued opaque 1–64 base64url refs with at least 128 bits generated by the host, never `tree:`/node paths/ancestry, target-derived stored labels, URL/route/host/IP/redirect forms. Resolution uses fixed trusted host definitions and allowlisted HTTPS origins (loopback HTTP only in dev), with generic “Linked section”/“Unavailable link” before authorization and on failure. Resolved target metadata clears on provider teardown, expiry, and each tree generation; React renders text only, never raw markup.
-- **Recipient-minimal delivery:** non-owner tree/SSE responses contain no global versions, migration/upgrade diff IDs, raw event cursors, hidden counts or per-node history errors. Recompute visible projections and emit nothing for hidden-only changes; use opaque recipient-bound cursors, 250 ms coalescing, `private, no-store`, and 0–500 ms initial fan-out jitter. Clear cursor/cache state on expiry/grant change.
-- **Dev containment:** dev auth binds/accepts loopback only unless exact `ALLOW_UNSAFE_PUBLIC_DEV_AUTH=true`; production refuses dev regardless. Production has no dev-token route, wrong/expired credentials never fall back to wildcard, and peer-socket checks—not forwarding headers—establish locality.
-- **Abuse controls:** use existing cross-instance rate-limit state: collaborative/expensive writes 60/minute/principal/document, comments 30/minute, search 60/minute, Replace All 5/minute, dev minting 10/minute/peer with a 16 KiB body. Keys are short-lived and never metric labels. Enforce bounded inputs/results and the fixed tree/graph/claim limits before expensive work; hidden work cannot alter visible counts.
-- **No new dependency/package change:** use Node’s `structuredClone`, existing crypto/canonical JSON, `pg`, Redis, React, and Playwright. `package.json` and `package-lock.json` remain untouched; CI uses `npm ci` and release blocks dependency policy/vulnerability/license violations. Do not restructure unrelated modules.
+- **Standalone only/no inheritance:** every schema-3 manifest is complete and canonical, with `schema: 3`, `kind: "tree"`, and no `extends`, source, parent, lineage, subscription, merge, or alternate normalized form. Schema 1/2 stays document-only with unchanged normalization/hash behavior.
+- **Mandatory explicit security fields:** publish requires ID/exact SemVer/defaultLocale/labels/the root/explicit template and root authoring/type content/placement key-type-children/optional `initial`/complete ACL maps. ACL precedence chooses one complete map: placement → section type → template default; omissions deny and maps never merge.
+- **Canonical capabilities:** tree ACLs contain only `read`, `comment`, `edit`, `review`, `manage_tree`; `write` is a publish error directing the author to `edit`, never an alias. Every default/override grants owner `[read,comment,edit,review,manage_tree]`; non-owner `manage_tree` fails publication. No per-node ACL route or client-supplied policy/ACL/content descriptor exists.
+- **Exact immutable pins:** runtime resolves exact ID, version, scope, and canonical hash; existing pins may be published or deprecated, new selections published only. Never substitute `latest`, a range/wildcard, another manifest, a snapshot, or the configured default for a missing/mismatched pin.
+- **Canonical `AccessClaims.treeGrants[]`:** the only supported grant is `{treeId,bucket,prefix,role,nodeRoles?,nodeId?,documentId?}`. Both bindings absent means tree-wide; either present means section-scoped. There is one tree-wide grant **or** 1–8 distinct section entries per tree, never mixed/duplicated/conflicting/twin-bound forms. Exact tree ID/bucket/current key prefix and current attachment are mandatory.
+- **Reserved owner is deliberately narrow:** a scoped `role: "owner"` is invalid, and literal `owner` in any nested or legacy `nodeRoles` array invalidates the whole token. Only an unbound tree-wide signed role owner activates the reserved all-capabilities guard. Document owner, content ownership, scoped/nested owner, foreign node roles, and unknown aliases never grant tree-wide `manage_tree`.
+- **Scoped resources are not subtrees:** a bound grant selects exactly its current node/document and is ineligible for tree-wide projection, siblings, descendants, ancestors, other documents, or structural/history operations. Ancestors receive predicates-only base-role checks and are not returned. A scoped tree projection contains only the bound visible node, `rootId: null`, no parent/descendant rows/positions/global version/hidden counts.
+- **N-section providers and expiry:** one array can select up to eight independently bound sections with compatible document scope; top-level `doc` is omitted, or must equal the selected entry’s `documentId`. Production tokens require the configured issuer/audience/accepted algorithm and valid `exp`, validate `nbf`/`iat` when present, and have lifetime ≤15 minutes. Admission, every REST check, and update verifies current authority; every authenticated socket closes at `min(verified exp, admission +15 minutes)`.
+- **Built-ins and cloning:** configured fallback is exactly `FLOWDOC_DEFAULT_TREE_TEMPLATE = {"id":"flowdoc/default-tree","version":"1.0.0"}`. `flowdoc/owner-only-migration-template@1.0.0` is intentionally **not** the accepted identity: migration uses exactly `flowdoc/owner-only-migration-tree@1.0.0`. Clone is a deep one-time copy with new ID/SemVer/self-hash and no lineage. Both migration/default artifacts are standalone with compatible legacy mapping.
+- **Central authorizer first:** `requireTreeContentAccess` is integrated inside `requireDocumentAccess`, with downstream helpers consuming its result. One versioned inventory covers actual Express routes, aliases and Hocuspocus hooks; omission/wrong wrapping yields `TreeAuthorizerCoverageIncomplete` readiness failure or default-deny. No tree/confidential UI ships before that gate.
+- **Relocation is prohibited in v1:** every generic ID/collection/by-key/reserved move alias and source/destination lookup is included. A qualifying independent tree-wide owner attempting container move receives `409 TreeContainerMoveNotSupported`; other callers get `403 TreeForbidden`. Attached/retained content move uses central owner/manage, then returns `409 TreeContentMoveNotSupported` for a qualifying owner. Rejection copies no row, changes no key/bucket/epoch/history/room. Ordinary non-tree relocation cannot enter `.flowdoc-tree/` (`409 TreeNamespaceReserved`); reserved lookups return 404/listings exclude all internal content.
+- **Non-widening migration:** compare old implied and proposed exact sets for every node over owner/four non-owner base roles/all legacy named roles and verified actor-specific assignments. Default is allowed only on exact equality, including visibility. Restricted trees become owner-only if that choice has zero gains; malformed/incomplete evidence is `unrepresentable` and unavailable. Broader adoption requires owner-only fresh diff preview and affirmative drift-checked approval.
+- **Authoring and history boundaries:** root is required/immovable/undeletable; policy precedence is manifest baseline → type → placement → root/graph checks. Every real write authenticates owner `manage_tree`, validates `If-Match: "tree-N"`, locks `document_trees`, rechecks pin/policy/graph, and atomically writes nodes/content/history plus one event/snapshot. Removal detaches, does not directly delete content. Restore changes structure/order/labels/content bonds only under current pin/policy; no ACL/policy/pin/body/host replay.
+- **Recipient-minimal history/delivery:** owner alone receives full unfiltered history/authoring/action/diff details. Non-owner projections omit global tree/activity versions, migration/upgrade diffs, hidden counts, and raw event cursors; scoped nodes return `rootId: null`. Hidden-only activity emits nothing; changed visible projections emit only version-free `tree.invalidated` with opaque expiring recipient cursors. Protected responses use `Cache-Control: private, no-store`.
+- **Live mutation fencing:** every committed visibility-affecting structural/ACL/attachment/migration/grant mutation closes **all** current and retained content rooms for that tree on every instance. Durable head/cursor reconciliation runs every 30 seconds and after reconnect/gap; uncertainty closes affected rooms and pauses admission. Persistence rechecks expiry, attachment, and generation so late stores cannot pass a revocation epoch.
+- **Canonical live payload limits:** aggregate inserted/replacement text is 64 KiB normalized UTF-8 across all targets per operation; encoded Yjs update is 256 KiB binary bytes per section/message; resulting live document is 16 MiB encoded state after merge. Server—not client estimates—checks actual received update/aggregate before decode/apply/store and rejects `413 YjsUpdateTooLarge`/`413 ReplacePayloadTooLarge`. Isolated post-merge validation rejects `409 DocumentSizeLimitExceeded` before broadcast/history/index/cache/revision. Generic response/rate/FlowDoc/HTTP limits are not substitutes.
+- **Finite retention and erasure:** defaults/maxima are detached content 90/365 days, activity 365/3650, logs 30/90, metrics 90/365, backups 35/90, support bundles 7/30. Detachment/closure starts the original clock; snapshots older than activity retention cannot restore. Legal holds have scoped authority/reason and `reviewAfter <= now+90 days`; release resumes deadlines. Owner request plus independently authenticated privacy/service approval is mandatory for erasure; tombstones/backup ledger block revival and `409 TreeRestoreContentErased` precedes writes.
+- **Activity-log privilege boundary:** runtime role has SELECT/INSERT only on snapshots/events/tombstones/corrections/receipts; direct UPDATE/DELETE/TRUNCATE/DDL fails. Only separate-role SECURITY DEFINER bounded expected-state functions destruct/redact with an atomic receipt. This is a transactional activity log, not hash-chained/tamper-evident/non-repudiation evidence.
+- **Fixed structural/body budgets:** depth 16, section types 32, static placements/live nodes 128, ACL roles 50. Raw YAML/normalized manifest each ≤256 KiB, aliases disabled/YAML depth 64, en/ar only, labels ≤256 normalized UTF-8 bytes, instructions ≤4 KiB/locale, host config ≤16 KiB/depth 8, refs 1–64 base64url. All checks use normalized byte length before recursion/materialization where possible. Host refs are opaque host-issued ≥128-bit values, never URL/tree/node/ancestry/target-label forms.
+- **Dev containment and observability:** production has no dev-token route or wildcard fallback. Dev mode is loopback-only in bind and socket peer checks unless explicit `ALLOW_UNSAFE_PUBLIC_DEV_AUTH=true`, and production refuses it regardless. Logs use a strict field allowlist; metrics use static low-cardinality enums, never IDs/labels/claims/configs/tokens/raw URLs/errors, including ID hashes. Support output uses the same sanitizer.
+- **Abuse limits:** shared cross-instance rates are writes 60/minute/principal/document, comments 30/minute, search 60/minute, Replace All 5/minute, dev minting 10/minute/peer with 16 KiB body. Keys are short-lived and never metric labels. Comments/replies are ≤5,000 UTF-16 code units/20 KiB UTF-8 and quotes ≤2,000 units/8 KiB; threads/replies paginate at 50/100. Search query/replacement/snippet caps are 512 bytes/16 KiB/512 bytes, scans ≤2 MiB visible text with early stop at 2,000 matches, ≤1 MiB results, and two-second cancellable work budgets. Generic errors/authorized owner-policy details are ≤256 bytes/4 KiB; JSON responses 4 MiB, assets/renditions 10 MiB, FlowDoc exports 64 MiB, support bundles 16 MiB. Polling coalesces/staggers 0–500 ms, pauses hidden tabs, avoids overlap, and allows one poll/visible section/eight in flight per tree/tab.
+- **No host-rendered sections here:** tasks/inbox/insights/events renderers, host fetching/proxying, host completion, and host authorization are a separate follow-up. Schema/storage may carry trusted-validator-approved host descriptors with null document IDs; this plan renders only label-only unavailable content and makes no host/provider call. Existing inline-anchor validation/cache clearing remains in scope solely to avoid host/ref disclosure.
+- **No dependency or package change:** use existing modules only. `package.json` and `package-lock.json` stay unchanged; reproducible `npm ci`, pinned toolchain, dependency vulnerability and license checks are release gates.
 
 ## Security & Privacy
 
-**Threat model.** Assets are tree structure/labels, child content documents and their histories, ACLs/policy, verified tokens/claims, retained content bonds, and audit snapshots/events. Actors are owner, editor, viewer, commenter, reviewer, named-node-role holder, unauthenticated caller, host, and malicious or mistaken template author. Trust transitions are browser → REST/SSE, browser → Hocuspocus, REST/collaboration → Postgres, registry → exact pinned manifest, and visible descriptor → host renderer. Postgres and immutable verified registry rows are authoritative; snapshots are audit data, not authority. FlowDoc section grants never grant host records.
+**Threat model.** Assets are structure/labels, content documents/history, ACLs/policy, signed grants, retained bonds, and activity/tombstone/receipt data. Actors are unauthenticated callers, independent tree owner, editor/viewer/commenter/reviewer, section-scoped grant holder, host, template author, migration/privacy service, and malicious client. Browser requests, updates, grants, manifests, labels, and host data are untrusted; exact registry rows and current DB state are authority, snapshots are audit data only. Trust boundaries are browser→REST/SSE/Hocuspocus, service→Postgres, registry→pin, migration issuer→diff, and visible descriptor→trusted host renderer. Host ACLs remain separate.
 
-| Read or mutation | Mandatory authorization and disclosure rule |
+| Path | Required independent checks and disclosure rule |
 | --- | --- |
-| Create document tree | Bucket/prefix write plus exact selected/default published tree manifest; owner receives placement map, others receive no provenance map. |
-| `GET /tree` | Central document scope plus the matching independent tree grant; schema-3 exact node `read` through ancestors. Omit hidden subtree/IDs/policy/config/counts; non-owner gets capabilities only, owner also gets action hints. |
-| Section REST content/block/comment/history/export | Existing narrowed/scoped document authorization **and** the matching independent tree grant plus current section `read`/`comment`/`edit`/`review`, then nested document policy. Document ownership/owner role never substitutes. Detached/migrating/unknown descriptors deny generically. |
-| Hocuspocus | Fresh token signature, `doc`/scope/expiry/15-minute deadline and matching independent grant, current visible owning node `read`; no `edit` forces `readOnly`; every tree mutation invalidates all tree rooms fleet-wide and reconnect reauthorizes. |
-| Add/rename/move/remove/apply | Document scope plus independent owner tree grant/reserved `manage_tree`, current `If-Match`, then operation-specific pinned policy under row lock. Unknown IDs become `404 TreeNotFound` only after this check; non-owners always get `403 TreeForbidden`. |
-| History/version/restore | Independent owner tree grant only. History is unfiltered audit data and never reaches non-owner SSE/search/list responses. Restore additionally validates current provenance/policy and exact content bonds. |
-| SSE | Container `read` plus matching independent tree grant; owner detailed activity or recipient-only changed-projection `tree.invalidated` with opaque cursors. Non-owner payloads have no versions/IDs/raw sequences; hidden-only activity emits nothing. Expiry/grant changes discard cursor/cache state. |
-| Host outline/body | Node `read` may reveal validated non-secret descriptor metadata; no host call is made in this plan. Hidden nodes cause no renderer, backend request, or placeholder. |
+| Create tree | Bucket/prefix write plus exact default/selected published standalone tree manifest; only owner receives placement map. Internal reserved-key creation is service-only. |
+| Tree-wide `GET /tree` | Base scope + matching unbound tree grant + exact node read through ancestors. Owner gets versioning/policy/actions; non-owner gets only recipient-appropriate capabilities/projection. |
+| Section-scoped tree/content | Exact node/document/tree/bucket/prefix/current attachment, parent predicate checks, and independent document policy. Only bound visible node/document is returned; `rootId: null`, no siblings/descendants/parent rows. |
+| Comments/assets/search/history/export | Central document capability + matching grant/current attachment/ancestor capability, then existing schema-1/2 action policy. Hidden/detached/tombstoned targets reveal no rows/snippets/renditions/history/error details. |
+| Generic document move | Classify trees through central path; tree-wide owner plus `manage_tree` required before deliberate `409` product rejection. Viewer/editor/document-owner-without-owner-grant gets generic `403`. Every alias/copy/reserved destination has the same no-side-effect guard. |
+| Authoring/apply/restore | Unbound owner grant + reserved `manage_tree`, exact If-Match and current policy under lock. Scoped owner is impossible; unknown IDs become 404 only after owner check. |
+| Hocuspocus | Fresh signature/scope/expiry/selected attachment and section read; without section edit force read-only. Measure actual bytes before decode/apply, isolated state after merge, and verify generation on every update/store. |
+| SSE | Matching grant, recipient projection recomputation, owner detailed activity or non-owner visible-change-only `tree.invalidated`; opaque cursor, 250 ms coalescing, 0–500 ms initial jitter, no hidden timing/count/version leaks. |
+| Privacy/retention | Owner request + independently authenticated administrator approval; legal holds and live references rechecked in DB transaction. Direct erased access is generic unavailable; authorized restore yields canonical `TreeRestoreContentErased`. |
 
-Security-negative tests live with each owner: publication rejection in Task 1; clone/default substitution in Task 2; ACL/owner roles in Task 4; claim/REST IDOR in Task 5; expiry/revocation in Task 6; forged policy and rate-limit cases in Tasks 7–8; changed-template/restore escalation in Tasks 9–10; migration gates/grant review in Task 11; recipient/privacy/dev/rate containment in Task 12; retention/erasure/DB privilege boundaries in Task 13; XSS/permission UI plus forged requests in Task 14. Task 15 adds a fresh whole-branch security review as a merge gate.
+Security-negative tests are owned inline: malicious manifests/grants in Tasks 1–2; ACL substitution in Task 5; central IDOR/aliases in Task 6; migration disclosure in Task 7; policy bypass in Task 8; restore/recipient leakage in Task 9; expiry/revocation/hostile bytes in Task 10; lifecycle/dev/log/abuse boundaries in Task 11; UI/XSS/forgery in Task 12. Task 13 repeats them as release gates.
 
 ## UX Acceptance
 
-- Only `manage_tree` owners see structural controls. Every disabled state is policy-driven and exposes the exact reason token: required/root/forbidden/required-or-forbidden-descendant/child-count/invalid-promotion. Add, drag, and keyboard targets use normalized `addChildren`; only `addOptions` creates new nodes.
-- Rename supports Enter/Escape; drag has Move up/down, Indent, Outdent, and parent-picker keyboard equivalents. Controls have accessible names and visible focus; apply/remove/conflict announcements use a live region. Remove uses a focus-trapped confirmation dialog with exact subtree descendant or direct-child promotion count, content-retention copy (configured window, default 90 days), Escape/cancel, and focus return/next-row selection. Recovery is explicit within retention: restore structure from history to reattach retained content, but expired/erased content shows an unavailable explanation and cannot be restored. This is never presented as content undo.
-- TreePage has actionable loading, empty, denied, offline/error, `TreeVersionConflict`, `TreeMigrationRequired`, and `TreeMigrationUnrepresentable` states. Conflict refreshes before retry; retryable migration copy says 30 seconds, unrepresentable copy requests reviewed repair without retry promises, and neither suggests a legacy ACL fallback. `manage_tree`/capabilities—not document role or a UX role fallback—controls structure/history. Restricted and non-owner views remain readable only when their independent grant permits them.
-- Owner-only migration shows a clear non-public state. Grant review names the exact target and all gained/lost role capability cells to that owner only, requires visible affirmative confirmation, handles drift as a fresh-preview error, and never presents approval as undoable via old ACL replay; history restore remains current-pin only.
-- The 128-node outline and editors are bounded; SSE refetch preserves selection and scroll where IDs survive, reuses stable editor keys/tokens, unmounts vanished/detached editors, and never blindly applies unfiltered event payloads. Browser proof includes a large tree and verifies no editor remount/scroll jump.
+- Only server-returned `manage_tree` enables structure/history. Every add/rename/move/delete control follows returned `addChildren`, `addOptions`, `actions`, and closed `removeReason` values; required/root/forbidden/protected/count/promotion restrictions are visible with clear reasons. Non-owner and scoped viewers never receive synthetic admin policy.
+- Add child/sibling offers only valid types/placements. Rename commits on Enter/cancels on Escape. Drag has Move up/down, Indent, Outdent, and parent-picker equivalents; focus remains visible and returns after apply/removal/delete. Confirmations are focus-trapped with exact subtree or promoted-child counts and configured retention copy (default 90 days). Recovery restores structure within retention; erased/expired content has no restore action and is not “undo.”
+- Scoped N-section views present only authorized sections in provider order and make no request for unbound siblings/descendants. Larger sets require separate bounded tokens; no global-version or parent-context flash occurs. Owners with independent tree-wide grants can open full authoring/history separately.
+- Loading, empty, offline/error, denied, stale-version, migration-required, migration-unrepresentable, payload-limit, and erased states have actionable bounded copy. Stale mutations refresh instead of replaying; migration retry copy says 30 seconds, while unrepresentable requests reviewed repair without retry promises.
+- Owner-only migration explains its non-public state. Grant review shows exact target and gained/lost principal capabilities only to the owner, requires fresh affirmative approval, handles diff drift, and invalidates old providers. Approval cannot be bypassed through ordinary same-ID upgrades or old-history ACL replay.
+- Restore confirmation says: “Structure, order, and labels will change. Section content and the current template's permissions are not replaced with historical values. Re-added sections receive access from the current template.” Older web builds that cannot handle content descriptors and nullable document IDs do not open host-containing trees.
+- At 128 nodes/many tabs, SSE refresh preserves valid selection/scroll and stable outer editor keys. Each mutation supplies a local monotonically increasing `authorizationGeneration` (not hidden tree version) that discards revoked providers, resolved refs and late creates without a full-page remount/scroll jump. Keyboard and two-tab browser proofs cover allowed, restricted, scoped non-owner, expiry, migration, and recovery scenarios.
 
 ## Review Focus
 
-1. **A grant silently widens access** through whole-map override merging, capability implication, clone metadata, an upgrade, or restore: expected result is exact deny-on-omission with no privilege escalation. Tasks 1, 2, 4, 9, and 10 test default/type/placement maps, clone independence, current ACL derivation, and reviewed upgrade ACL diffs.
-2. **An ID, token, or hidden-node error bypasses document/node authorization**: expected result is base + ancestor capability on tree, REST, SSE, and Hocuspocus, strict bounded claims, and no hidden IDs/labels/configs in responses or logs. Task 5 tests independent-grant/scope/document-narrowed IDOR, document-owner no-substitution, detached content, foreign roles, route omissions and every negative boundary; Task 6 pins hard expiry/fleet-wide reconnect; Task 4 pins hidden-subtree omission; Task 12 pins version/cursor/timing/cache minimization and log redaction.
-3. **An authoring action or owner-lockout defect bypasses policy**: expected result is reserved-owner administration without structural bypass, rejection of non-owner `manage_tree`, and distinct server errors for add/rename/move/remove. Tasks 1, 4, 7, and 8 test malformed owner maps, every denied action, stale/no-op behavior, transaction rollback, rate limiting, and forged requests.
-4. **Restore under a changed template revives old policy or an incompatible content bond**: expected result is current-pin structure/labels only, or an atomic explicit conflict. Tasks 9 and 10 test missing provenance/type/placement, current-pin unavailability, required/removal/count rules, every descriptor/hash mismatch, retained content, and no historical ACL replay. Task 13 adds expired activity, erased content, tombstone-led backup recovery, and actual-role update/delete/truncate rejection.
-5. **Legacy migration silently widens access or strands users in mixed ACL modes**: expected result is stable IDs/content, default only on exact principal-grid equivalence, otherwise indefinite owner-only access until affirmative diff review, and `503`/unrepresentable cutover rather than partial authority. The migration task tests gained/lost cells, no-content-owner shortcut, grant-review drift, all states, out-of-scope 404s, repeated/interrupted runs, fleet-wide connection closure, and old-history compatibility.
+1. **Scoped/nested credentials become reserved owner or cross-resource grants.** Expected: only an unbound signed tree-wide owner gets all; mixed forms/twins/foreign bindings reject/deny without unions or ancestor/subtree leaks. Tasks 2, 5, 6 pin the normative grant matrix and N-section/direct-IDOR cases.
+2. **A missed route or move alias discloses/moves protected content.** Expected: readiness/default-deny for inventory omissions and a role-dependent 403/409 with zero row/key/history/room effects on every move alias. Task 6 exercises actual router/hooks and every direct/by-key/reserved/retained ID path before any authoring/UI exists.
+3. **Migration silently widens historical access.** Expected: default only on exact principal-grid equality; otherwise indefinite owner-only access, or unavailable unrepresentable data, until a fresh affirmative diff approval. Task 7 proves gained/lost cells across REST/comments/assets/history/search/SSE/Hocuspocus and all retry/unrepresentable paths.
+4. **Policy/owner lockout or restore bypasses current authority.** Expected: owner can administer without a structural bypass, while add/rename/move/remove follows exact policy and restore keeps current pin/bonds. Tasks 8–9 test every denial, stale/no-op/rollback, changed-template conflict, recipient-safe history, and content/ACL non-replay.
+5. **Live/resource pressure leaves stale access, corruption, or sensitive residue.** Expected: verified expiry/all-instance invalidation/stale-store fencing, isolated 16 MiB checks preserving prior state, finite erasure/tombstone recovery, sanitized bounded observability. Tasks 10–11 test dropped notifications, hostile bytes, stale stores, erasure/backup revival, and runtime-role/log/rate limits. Task 13 makes them release gates.
 
 ---
 
 ## File Structure
 
-### Created server modules and migrations
+### Created server modules, migrations, and operational scripts
 
-- `migrations/0016_template_tree_blueprints.sql` / `.down.sql`: additive pins, migration state, nullable content pointers/descriptors/provenance, retained `document_tree_content` markers, uniqueness/check constraints, indexes, and expanded snapshot-source vocabulary. The down migration is for pre-cutover rollback/test fixtures, not a live-acl downgrade.
-- `migrations/0017_tree_lifecycle_security.sql` / `.down.sql`: finite deadlines, legal holds, pseudonymous tombstones, corrections/receipts, reverse-reference helpers, and actual-role privileges/triggers/controlled administrative functions.
-- `packages/server/src/observability.ts`: one allowlisted structured-log sanitizer, bounded generic errors, redaction tests, and safe support/analytics output.
-- `packages/server/src/distributed-rate-limit.ts`: short-lived HMAC principal/document rate keys over existing Redis state with static result enums.
-- `packages/server/src/input-budgets.ts`: early normalized-byte, body/result, pagination, response, work-budget, and cancellation limits.
-- `packages/server/src/tree/recipient-events.ts`: owner/non-owner projection minimization, visible-change suppression, opaque expiring subscription cursors, and 250 ms coalescing.
-- `packages/server/src/tree/lifecycle.ts`: finite schedule parsing, reverse-reference GC/dry-run bounded batches, legal-hold/deadline evaluation, and receipt orchestration.
-- `packages/server/src/tree/privacy.ts`, `privacy-routes.ts`, `activity-store.ts`: two-authority erasure, pseudonymous tombstones, actual-role storage enforcement, backup ledger readiness, and controlled correction/redaction/receipt paths.
-- `packages/server/src/templates/tree-manifest.ts`: schema-3 types, fixed limits, strict parser/graph/policy/ACL/content validation; no document-template normalization.
-- `packages/server/src/templates/default-tree.ts`: complete default and owner-only migration manifests, strict default-config parser, built-in publication/readiness verification.
-- `packages/server/src/templates/clone.ts`: deep, reparsed standalone clone constructor with new ID/SemVer and no lineage fields.
-- `packages/server/src/templates/tree-loader.ts`: exact visible/pinned loader, canonical hash verification, published-versus-deprecated rules, schema-3 assertion.
-- `packages/server/src/templates/tree-compile.ts`: include/exclude normalization and deterministic pure placement-to-flat-node compilation with allocated IDs and resolved nested-content bonds.
-- `packages/server/src/templates/exact-acl.ts`: complete ACL-map selection and literal capability resolution; no implication expansion.
-- `packages/server/src/templates/tree-policy.ts`: pure effective-policy, graph, add-option/action, and final-mutation validation shared by hints, commands, apply, and restore.
-- `packages/server/src/tree/instantiate.ts`: tree-create request parsing and one-transaction container/content/node/history/version-1 instantiation.
-- `packages/server/src/auth-request.ts`: base REST bearer/location/scope verification factored out of `auth.ts`, with no tree authority.
-- `packages/server/src/tree/claims.ts`: strict independently signed `treeGrants` parsing/limits/lifetime and matching-grant `AccessClaims` → `TreeClaims` selection; top-level legacy node roles never enter schema 3.
-- `packages/server/src/tree/content-access.ts`: attached/detached/tree-location lookup, matching grant and ancestor checks, and the central guard behind `requireDocumentAccess`.
-- `packages/server/src/tree/route-coverage.ts`: versioned Express/API action inventory, readiness coverage comparison, default-deny behavior, and safe cache policy.
-- `packages/server/src/tree/connection-invalidator.ts`: per-connection hard expiry/generation, local/remote all-tree room invalidation, durable 30-second reconciliation, and cursor-uncertainty admission pause.
-- `packages/server/src/tree/authoring.ts`: transactional add/rename/remove implementations and response mapping.
-- `packages/server/src/tree/authoring-routes.ts`: strict add/rename/delete bodies, move extension, optimistic concurrency, mutation rate bucket, and safe error responses.
-- `packages/server/src/tree/template-upgrade.ts`: deterministic same-ID reconciliation, ACL/policy diffs, plan hash, and final graph planner.
-- `packages/server/src/tree/upgrade.ts`: preview/apply transactions, pin change, audit event/snapshot, and Task 6 post-commit all-tree connection invalidation.
-- `packages/server/src/tree/migration-policy.ts`: finite effective-principal old/new grid, equivalent-default versus owner-only target choice, canonical diff/hash, and no private-diff logging.
-- `packages/server/src/tree/migration-gate.ts`: current pin/migration-state loading and authenticated retryable/unrepresentable gates on every inventoried path.
-- `packages/server/src/tree/migration.ts`: resumable per-tree evidence validation, non-widening pin selection, and migration audit point.
-- `packages/server/src/tree/migration-grants.ts`: owner-only target diff preview, affirmative drift-checked grant adoption, and audit/invalidation.
-- `scripts/flowdoc-tree-template-clone.ts`: standalone clone-to-YAML/JSON authoring command, reusing the existing publish path.
-- `scripts/migrate-tree-templates.ts`: operational cutover/retry runner with safe counts and exit status; no manifest/config/token logging.
-- `scripts/tree-retention-worker.ts`: bounded dry-run/commit retention/erasure worker with safe alarms and current tombstone-ledger backup-recovery gate.
+- `migrations/0016_template_tree_blueprints.sql` / `.down.sql`: pins/migration states, nullable content pointers/descriptors/provenance, retained content markers, unique bonds/locations, and expanded snapshot-source vocabulary. Down is only a pre-cutover/test rollback, never an ACL rollback.
+- `migrations/0017_tree_lifecycle_security.sql` / `.down.sql`: deadlines/holds/tombstones/corrections/receipts, reverse references, actual-role privileges/triggers, and controlled administrative functions.
+- `packages/server/src/templates/tree-manifest.ts`: canonical schema-3 types, structural/security limits, full standalone parser and graph/content validation.
+- `packages/server/src/templates/default-tree.ts`: default and owner-only migration manifests, config parser, built-in publication/readiness checks.
+- `packages/server/src/templates/clone.ts`: independent deep clone/reparse/self-hash, no lineage.
+- `packages/server/src/templates/tree-loader.ts`: exact scoped/pinned/deprecated-aware tree/nested-document load and hash verification.
+- `packages/server/src/templates/tree-compile.ts`: include/exclude normalization and deterministic placement-to-flat-node compilation.
+- `packages/server/src/templates/exact-acl.ts`: complete-map selection and exact / predicate-only capability resolution.
+- `packages/server/src/templates/tree-policy.ts`: effective policy, add options/actions, graph and command/final-state checks.
+- `packages/server/src/tree/claims.ts`: sole canonical `treeGrants[]` parser and exact grant selection/binding/conflict utilities.
+- `packages/server/src/tree/content-access.ts`: attachment/ancestor/pin/migration lookup and central document+grant authorizer shared with collaboration.
+- `packages/server/src/tree/route-coverage.ts`: actual route/alias/hook inventory, readiness comparison, unlisted-route denial.
+- `packages/server/src/tree/document-move-policy.ts`: generic relocation classification, reserved namespace/lookup filtering, and role/outcome/no-side-effect guards.
+- `packages/server/src/tree/instantiate.ts`: strict tree-create parsing and transactional container/content/node/history/version-1 writes.
+- `packages/server/src/tree/authoring.ts`, `authoring-routes.ts`: add/rename/remove/extended-move commands, strict bodies/ETags/errors, atomic content/node/audit writes.
+- `packages/server/src/tree/migration-policy.ts`, `migration.ts`, `migration-gate.ts`, `migration-grants.ts`: finite principal diff/evidence/hash, non-widening target choice, cutover/retry states, and owner-only grant preview/approval.
+- `packages/server/src/tree/recipient-events.ts`: tree-wide/scoped projections, recipient ETags, visible-change suppression, opaque cursor/coalescing.
+- `packages/server/src/tree/template-upgrade.ts`, `upgrade.ts`: deterministic same-ID preview/apply, whole-map diffs and final graph validation.
+- `packages/server/src/tree/connection-invalidator.ts`: per-connection hard expiry/generation, all-instance all-tree room invalidation, reconciliation/admission pause, stale-store fence.
+- `packages/server/src/tree/collaboration-limits.ts`: authoritative actual-byte guards and isolated candidate post-merge size checks.
+- `packages/server/src/tree/lifecycle.ts`, `privacy.ts`, `privacy-routes.ts`, `activity-store.ts`: finite schedules/holds, reference-aware GC, two-authority erasure, tombstones/backup ledger, activity permissions/receipts.
+- `packages/server/src/tree/recipient-events.ts`: recipient-safe current/history stream projections. `packages/server/src/observability.ts`, `distributed-rate-limit.ts`, `input-budgets.ts`: sanitized logs, shared short-lived HMAC rate keys, byte/result/pagination/work bounds.
+- `packages/server/src/auth-request.ts`: base REST token/location/scope extraction so central authorization composes without import cycles or alternate authority.
+- `scripts/flowdoc-tree-template-clone.ts`, `migrate-tree-templates.ts`, `tree-retention-worker.ts`: standalone clone, resumable cutover/grant approval operations, and bounded lifecycle/backup checks with sanitized output.
+- `scripts/tree-security-release-checks.mjs`, `scripts/security-license-allowlist.json`: installed dependency vulnerability/license inventory using existing tools only.
 
 ### Modified server modules
 
-- `packages/server/src/templates/types.ts`: `DocumentTemplateManifest` union + `TreeTemplateManifest` re-export/summary type while keeping registry/canonical hash contracts.
-- `packages/server/src/templates/validate.ts`: branch by schema before document/tree fields; extract shared helpers without changing schema-1/2 normalized output.
-- `packages/server/src/templates/instantiate.ts`, `policy.ts`, `checks.ts`, `requirements.ts`, `reviews.ts`, `restore.ts`, `lock.ts`, `access.ts`, `routes.ts`: document-only inputs become `DocumentTemplateManifest`; registry summaries branch to placement counts and `kind`.
-- `packages/server/src/templates/db.ts`: exact pinned/deprecated lookup with injectable query client; document creation remains document-only.
-- `packages/server/src/api.ts`: exact create-reference/default selection, schema-3 dispatch, transactional child creation dependencies, and tree-aware content-route wiring; no tree manifest reaches `buildTemplateState`.
-- `packages/server/src/db.ts`, `history.ts`, `history-db.ts`: transaction-client document insertion and creation-history variants used by atomic tree instantiation; existing wrappers retain behavior.
-- `packages/server/src/bucket-listing.ts`: exclude every retained internal tree-content marker from ordinary listings/key allocation.
-- `packages/server/src/auth-types.ts`, `auth-jwt.ts`, `api.ts` dev-token parser: strict independent `treeGrants` + legacy-only `nodeRoles` storage, parsing, duplicate/lifetime/expiry verification; no production request-body grants. `host-anchor-node.ts` and `packages/react/src/anchors/types.ts` enforce opaque 1–64 base64url host-issued refs at the existing inline-anchor boundary.
-- `packages/server/src/collab.ts`, `document-persistence.ts`: intersect independent document/tree admission, enforce hard expiry/generation on authenticate/update, close and recreate providers on re-admission.
-- `packages/server/src/tree/types.ts`: nullable content ID, descriptor/provenance/pin/capability/action DTOs, new event types/payloads, while retaining the legacy implied resolver helper for pre-cutover fixtures only.
-- `packages/server/src/tree/visibility.ts`, `tree-db.ts`: explicit exact/implied mode, selected template ACL loading, complete capability projection, and author-safe row mapping.
-- `packages/server/src/tree/routes.ts`, `event-stream.ts`, `event-hub.ts`: shared claims/gates, owner authoring projection mounting, safe events, and no hidden policy/provenance leakage.
-- `packages/server/src/tree/move.ts`: reuse graph/policy checks, same-parent versus reparent rules, normalized errors/no-op contract, and common snapshot writer.
-- `packages/server/src/tree/snapshot.ts`, `version-writer.ts`, `history.ts`, `restore.ts`: schema-1 dual-read, schema-2 template/policy/content-bond audit, extended diff/summaries, and current-pin restore validation.
-- `packages/server/src/tree/delete-policy.ts`: retained marker lookup replaces attachment-only deletion protection.
-- `packages/server/src/env.ts`, `readiness.ts`, `index.ts`: `defaultTreeTemplate` config, both built-ins’ startup publication, custom-default + `treeAuthorizerCoverage` readiness probes, revoker/reconciliation lifecycle, and migration operation wiring.
-- `packages/server/src/metrics.ts`: low-cardinality operation/outcome/migration counters only; no IDs, labels, claims, or manifest values.
-- `docs/openapi.json`, `README.md`, `.env.example`: exact tree/create/authoring/upgrade/error contracts, configuration and rollout/retry commands, clone and browser-proof scripts. Package manifests and lockfile remain untouched.
+- `packages/server/src/templates/types.ts`, `validate.ts`: document/tree discriminated union; unchanged schema-1/2 normalization.
+- `packages/server/src/templates/instantiate.ts`, `policy.ts`, `checks.ts`, `requirements.ts`, `reviews.ts`, `restore.ts`, `lock.ts`, `access.ts`, `routes.ts`, `authoring.ts`, `db.ts`: accept only `DocumentTemplateManifest` in document workflows, summarize tree placements separately, and load exact pins.
+- `packages/server/src/auth-types.ts`, `auth-jwt.ts`, `auth.ts`, `api.ts`: canonical grant storage/verification, max 15-minute tokens, central content authorization, default/custom tree create dispatch, relocation hooks.
+- `packages/server/src/db.ts`, `history.ts`, `history-db.ts`, `bucket-listing.ts`: transaction-client document/history insertion, ownership/reserved keys, and internal-content listing exclusion.
+- `packages/server/src/collab.ts`, `document-persistence.ts`, `document-state.ts`, `room-reconciliation.ts`: central grant/attachment/generation admission, expiry/update fences, actual-byte and isolated resulting-state handling.
+- `packages/server/src/tree/types.ts`, `visibility.ts`, `tree-db.ts`: content/provenance/pin/capability/action DTOs and exact/predicate/scoped/legacy modes.
+- `packages/server/src/tree/move.ts`: current template policy instead of owner-only unrestricted move.
+- `packages/server/src/tree/snapshot.ts`, `version-writer.ts`, `history.ts`, `restore.ts`, `delete-policy.ts`: schema-1 dual-read/schema-2 audit, extended diffs/history, current-pin restore/content/tombstone checks, retained-marker deletion protection.
+- `packages/server/src/tree/routes.ts`, `event-stream.ts`, `event-hub.ts`, `event-bus.ts`: selected claims, recipient-safe projection/cursor delivery and durable head reconciliation.
+- `packages/server/src/env.ts`, `readiness.ts`, `index.ts`, `metrics.ts`, `rate-limit.ts`, `comments-db.ts`, `flowdoc-routes.ts`, `host-anchor-node.ts`: exact config/readiness, dev containment, sanitized low-cardinality operations, bounded inputs/results and host ref validation.
+- `docs/openapi.json`, `README.md`, `.env.example`: canonical grant/create/move/authoring/upgrade/history/privacy/error contracts, retention config, and operational commands; package manifests untouched.
 
-### Created/modified web and proof files
+### Web, React, and proof files
 
-- `apps/web/src/treeAuthoring/model.ts`: pure outline/action adapters, keyboard/drop target calculation, SSE selection preservation, and nullable-document token filtering.
-- `apps/web/src/treeAuthoring/TreeOutline.tsx`: memoized accessible rows, add options, inline rename, drag and keyboard move controls, policy-driven reasons.
-- `apps/web/src/treeAuthoring/useTreeAuthoring.ts`: versioned add/rename/move/delete mutations, conflict refresh, focus/selection state, and live announcements.
-- `apps/web/src/treeAuthoring/RemoveNodeDialog.tsx`: accessible removal confirmation and content-retention/recovery copy.
-- `apps/web/src/treeAuthoring/GrantReviewDialog.tsx`: owner-only migration target/gain/loss review, explicit affirmative approval, drift/focus handling, and non-public explanation.
-- `apps/web/src/api.ts`: content/capability/action/schema-2 DTOs and add/rename/move/delete API functions with `If-Match`.
-- `apps/web/src/tree.ts`: document-node filtering, read-only by effective `capabilities.edit`, stable token planning, and extended history types.
-- `apps/web/src/pages/TreePage.tsx`, `TreeHistoryPanel.tsx`: outline integration, unavailable host body without fetch, state copy, SSE focus/scroll preservation, local `authorizationGeneration` propagation, schema-2/retention-aware preview and current-template restore copy.
-- `packages/react/src/CollaborativeEditor.tsx`, `anchors/HostAnchorContext.tsx`, `HostAnchorNode.tsx`, `HostAnchorPlugin.tsx`: generation-bound resolved-ref cache/fallback and stale-create cancellation without outer-editor remount.
-- `apps/web/src/styles.css`: focus, disabled/reason, drag/keyboard, dialog, live-region, and large-outline layout styles.
-- `apps/web/src/treeAuthoring/model.test.ts`, `TreeOutline.test.tsx`: pure action/move/SSE tests plus `react-dom/server` component/XSS/reason/copy tests; interaction proof stays in existing Playwright so no DOM test dependency is added.
-- `scripts/tree-authoring-e2e.mjs`: two-tab owner allowed/restricted/non-owner browser proofs, forged server checks, keyboard/focus/SSE/stale/migration states, 128-node scroll/remount assertions.
-- `scripts/tree-mutation-revocation-e2e.mjs`: two-instance mutation, hard-expiry, dropped-wake-up, 30-second reconciliation, and paused-admission proof.
-- `scripts/tree-multi-instance-e2e.mjs`: adapt fixtures to completed default/owner-only templates with independent signed grants and retain cross-instance filtered-event/history proof.
-- `docs/superpowers/reviews/2026-12-08-template-tree-blueprints-security.md`: final whole-branch security/accessibility verification evidence and resolved findings.
+- `apps/web/src/treeAuthoring/model.ts`: pure action/grant-scoped projections, move targets, provider/token planning, SSE selection/scroll preservation.
+- `apps/web/src/treeAuthoring/TreeOutline.tsx`, `useTreeAuthoring.ts`: memoized rows, add/inline rename/drag/keyboard/delete and conflict/migration handling.
+- `apps/web/src/treeAuthoring/RemoveNodeDialog.tsx`, `GrantReviewDialog.tsx`: accessible retention/removal and affirmative migration grant review.
+- `apps/web/src/api.ts`, `tree.ts`, `pages/TreePage.tsx`, `TreeHistoryPanel.tsx`, `tree-events.ts`: canonical provider grants and capabilities/actions/schema-2/recipient APIs, unavailable states, history/restore copy, opaque SSE cursor handling.
+- `apps/web/src/styles.css`: focus/disabled/reason/dialog/live-region/large-outline layouts.
+- `packages/react/src/CollaborativeEditor.tsx`, `collaboration-limits.ts`, `types.ts`, `anchors/types.ts`, `HostAnchorContext.tsx`, `HostAnchorNode.tsx`, `HostAnchorPlugin.tsx`: client preflight (defense in depth), generation-bound provider/ref cache and late-create cancellation/generic fallback.
+- `scripts/tree-authoring-e2e.mjs`: owner allowed/restricted, scoped N-section/non-owner, keyboard/focus/SSE/stale/migration/privacy/128-node browser proof.
+- `scripts/tree-collaboration-security-e2e.mjs`: two-instance expiry/mutation/dropped-notification/stale-store and exact-byte/post-merge integrity proof.
+- `scripts/tree-multi-instance-e2e.mjs`: updated canonical signed-grant/recipient/history fixtures and cross-instance delivery.
+- `docs/superpowers/reviews/2026-12-08-template-tree-blueprints-security.md`: final verification and review evidence with sensitive fields removed.
 
 ---
 
-### Task 1: Schema-3 manifest model and publish security boundary
+### Task 1: Canonical schema-3 standalone manifest and fail-closed publication
 
 **Files:**
-- Create: `packages/server/src/templates/tree-manifest.ts`, `packages/server/src/templates/tree-manifest.test.ts`
-- Modify: `packages/server/src/templates/types.ts`, `validate.ts`, `instantiate.ts`, `policy.ts`, `checks.ts`, `requirements.ts`, `reviews.ts`, `restore.ts`, `lock.ts`, `access.ts`, `routes.ts`, `collab.ts`
-- Modify: `packages/server/src/templates/authoring.ts`, `authoring.test.ts`, `validate.test.ts`, `routes.test.ts`, `instantiate.test.ts`, `policy.test.ts`; `packages/server/src/collab-config.test.ts`
+- Create: `packages/server/src/templates/tree-manifest.ts`, `tree-manifest.test.ts`
+- Modify: `packages/server/src/templates/types.ts`, `validate.ts`, `authoring.ts`, `routes.ts`, `instantiate.ts`, `policy.ts`, `checks.ts`, `requirements.ts`, `reviews.ts`, `restore.ts`, `lock.ts`, `access.ts`, `db.ts`, `collab.ts`
+- Modify: `packages/server/src/templates/validate.test.ts`, `authoring.test.ts`, `routes.test.ts`, `instantiate.test.ts`, `policy.test.ts`, `packages/server/src/collab-config.test.ts`
 
 **Interfaces:**
-- Produces: `DocumentTemplateManifest = Schema1DocumentTemplateManifest | Schema2DocumentTemplateManifest`; `TemplateManifest = DocumentTemplateManifest | TreeTemplateManifest`; all block/workflow/document-policy functions consume `DocumentTemplateManifest`.
+- Produces: `DocumentTemplateManifest = Schema1DocumentTemplateManifest | Schema2DocumentTemplateManifest`; `TemplateManifest = DocumentTemplateManifest | TreeTemplateManifest`. All block/workflow helpers accept only the document union; `templateManifestHash` accepts the full union without rule changes.
 - Produces:
 
 ```typescript
 export type TreeAuthoringPolicy = {
-  presence: 'required' | 'optional';
-  removal: 'subtree' | 'promote' | 'forbid';
-  addChildren: 'any' | 'none' | string[];
-  minChildren: number;
-  maxChildren: number | null;
-  renamable: boolean;
+  presence: 'required' | 'optional'; removal: 'subtree' | 'promote' | 'forbid';
+  addChildren: 'any' | 'none' | string[]; minChildren: number;
+  maxChildren: number | null; renamable: boolean;
   movable: {reorder: boolean; reparent: boolean};
 };
 export type TreeContentDescriptor =
   | {kind: 'document'; template?: {id: string; version: string}}
   | {kind: 'host'; hostType: string; hostConfig: Record<string, unknown>;
      hostRoleExpectations?: {read?: string[]; edit?: string[]}};
-export type TreePlacement = {
-  key: string; type: string; label: LocalizedText;
-  instructions?: LocalizedText; content?: TreeContentDescriptor;
-  authoring?: Partial<TreeAuthoringPolicy> & {initial?: 'included' | 'omitted'};
-  acl?: Record<string, TreeCapability[]>; children: TreePlacement[];
-};
-export type TreeSectionType = {
-  label: LocalizedText; instructions?: LocalizedText;
-  content: TreeContentDescriptor; authoring?: Partial<TreeAuthoringPolicy>;
-  acl?: Record<string, TreeCapability[]>; hostTypes?: string[];
-};
 export type TreeTemplateManifest = {
-  schema: 3; kind: 'tree'; id: string; version: string;
-  defaultLocale: string; label: LocalizedText; instructions?: LocalizedText;
+  schema: 3; kind: 'tree'; id: string; version: string; defaultLocale: string;
+  label: LocalizedText; instructions?: LocalizedText;
   acl: Record<string, {label: LocalizedText; capabilities: TreeCapability[]}>;
   authoring: TreeAuthoringPolicy; sectionTypes: Record<string, TreeSectionType>;
   legacyMigration?: {rootPlacement: string; sectionType: string};
@@ -203,44 +169,109 @@ export type TreeHostRegistry = {
   validateConfig(hostType: string, config: unknown): void;
 };
 export const DENY_ALL_TREE_HOSTS: TreeHostRegistry;
-export function validateTreeHostDescriptors(
-  manifest: TreeTemplateManifest,
-  registry: TreeHostRegistry = DENY_ALL_TREE_HOSTS,
-): void;
 ```
 
-- Consumes: existing `TemplateValidationError`, `LocalizedText`, `TreeCapability`, canonical JSON/hash, and the existing document authoring/publish path.
+- Validation failures use path-qualified `TemplateValidationError` without rejected values. Unknown fields include `extends`, source/lineage/ACL aliases and alternate grant forms. Host validation uses a trusted injected registry, deny-all by default.
 
-- [ ] **Step 1: Write the failing discriminated-union and hostile-manifest tests**
+- [ ] **Step 1: Write failing schema, semantic, and hostile-input tests**
 
-Cover valid root/type/nested-document/host fixtures; schema 3 without `kind`, `kind: tree` on 1/2, and schema-3 summary required/optional **placement** counts. Table-test every mandatory omission; unknown fields/roles/capabilities/`write`; missing or incomplete owner at default/type/placement; non-owner `manage_tree`; unknown override role; duplicate placement/type IDs; missing/multiple roots; cyclic object graph; unknown placement type; unreachable type; missing optional `initial`/forbidden required `initial`; required child under optional parent; invalid removal/add/movable/min/max/root flags; impossible include selections; invalid legacy mapping; nested schema-3 content; missing host allowlist/config and disallowed host config. Prove budgets at 16/32/128/50 and rejection just above each; reject raw/normalized manifests >256 KiB, YAML aliases/depth 65, instructions >4 KiB, labels >256 normalized bytes, unknown locales, host opaque refs >64 base64url characters, and echoing a rejected value in a schema-3 error. Assert path-qualified `TemplateValidationError` and unchanged schema-1/2 parse/hash fixtures. Include template/role/type/placement labels with controls, over-256-byte text (including multibyte characters), and `<img onerror=...>` retained only as text.
+Cover valid manifest/root/type/nested document/host fixtures and schema/kind/summary matrix. Table-test every mandatory omission, unknown field/role/capability/`write`, incomplete owner at every ACL level, non-owner `manage_tree`, duplicate placement/type IDs, missing root/duplicate YAML roots, cycles, missing/unknown types, unreachable types, invalid presence/initial/movable/removal/min/max/root rules, required under optional, impossible initial selections, nested schema 3, invalid legacy mapping, host allowlist/config failures. Reject inheritance/source fields, arbitrary locales, duplicate grants aliases, controls/rejected-value echo. Pin 16/32/128/50 and one-over boundaries; 256 KiB manifests, YAML aliases/depth 64, 256-byte labels/multibyte cases, 4 KiB instructions, 16 KiB/depth-8 config, 64-char base64url refs. Prove schema-1/2 normalized output/hash is unchanged and tree summaries count required/optional placements, not blocks.
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [ ] **Step 2: Run tests to verify failure**
 
 Run: `npm test -w @lexical-collab/server -- src/templates/tree-manifest.test.ts src/templates/authoring.test.ts src/templates/validate.test.ts src/templates/routes.test.ts`
 
-Expected: FAIL because schema 3 and document/tree branches do not exist; schema-1/2 baseline failures are regressions to fix, not tests to rewrite.
+Expected: FAIL because the schema-3 parser/union does not exist; any schema-1/2 failure is a regression to fix without changing old expectations.
 
-- [ ] **Step 3: Implement strict parsing and consumer narrowing**
+- [ ] **Step 3: Implement the canonical parser and document-consumer narrowing**
 
-Branch `parseTemplateManifest` on schema before reading blocks/tree fields. Enforce normalized-byte/body/YAML depth and alias limits in `authoring.ts` before recursive materialization; schema-3 owner/publisher error paths name fields without echoing rejected values. Parse normalized tree capabilities in fixed `TREE_CAPABILITIES` order without implication. Enforce complete root/top policy, explicit optional placement `initial`, whole-map owner rules, duplicate keys, graph reachability through static and `addChildren` edges, initial include combinations, root protections, fixed budgets, and validated document/host descriptors before ACL/policy authority is consumed. Keep trusted host validation injectable and make publication invoke it without calling a host backend. Change registry `summarize` to emit `kind: 'document' | 'tree'`, and narrow every block/workflow/document-policy consumer to `DocumentTemplateManifest`; schema-3 input to `buildTemplateState` is a compile-time exclusion plus runtime guard.
+Enforce normalized-byte/YAML limits before recursive materialization; then parse one standalone representation, complete template/root policy, complete ACL maps with exact ordered capabilities/no implication, root invariants, graph reachability through static and `addChildren` edges, initial include combinations, required ancestry/counts/budgets, and trusted host/document descriptors. Read security ACL/policy only after shape/graph validation. Branch registry summary by kind and narrow every document workflow/helper; schema-3 input to `buildTemplateState` is both a type exclusion and runtime error.
 
-- [ ] **Step 4: Run focused and legacy tests to verify they pass**
+- [ ] **Step 4: Run new and legacy tests to verify pass**
 
 Run: `npm test -w @lexical-collab/server -- src/templates/tree-manifest.test.ts src/templates/authoring.test.ts src/templates/validate.test.ts src/templates/routes.test.ts src/templates/instantiate.test.ts src/templates/policy.test.ts src/collab-config.test.ts`
 
-Expected: PASS, including byte-identical schema-1/2 normalized manifests and existing document summaries.
+Expected: PASS with no alternate normalized manifest or schema-1/2 drift.
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add packages/server/src/templates packages/server/src/collab.ts packages/server/src/collab-config.test.ts
-git commit -m "feat(templates): validate standalone schema-3 tree manifests"
+git commit -m "feat(templates): validate canonical standalone tree manifests"
 ```
 
 ---
 
-### Task 2: Built-in default, exact configuration, pinned loader, and clone-from-default
+### Task 2: Canonical scoped/tree-wide grants and 15-minute tokens
+
+**Files:**
+- Create: `packages/server/src/tree/claims.ts`, `claims.test.ts`
+- Modify: `packages/server/src/auth-types.ts`, `auth-jwt.ts`, `auth.ts`, `auth.test.ts`, `api.ts` dev-token parser, `packages/server/src/tree/types.ts`
+
+**Interfaces:**
+- Produces:
+
+```typescript
+export type TreeGrant = {
+  treeId: string; bucket: string; prefix: string; role: DocumentRole;
+  nodeRoles?: Record<string, string[]>;
+  nodeId?: string; documentId?: string; // both absent = tree-wide
+};
+export type TreeGrantBinding = {nodeId?: string; documentId?: string};
+export type TreeResource = {
+  treeId: string; bucket: string; key: string;
+  nodeId?: string; documentId?: string;
+};
+export type TreeClaims = {
+  role: DocumentRole; nodeRoles?: Record<string, string[]>;
+  scope: 'tree-wide' | 'section'; binding: TreeGrantBinding;
+};
+export const TREE_GRANT_LIMITS = {
+  grants: 8, grantsBytes: 65_536, nodes: 64, rolesPerNode: 32,
+  nodeIdLength: 200, nodeRolesBytes: 16_384, maxTokenSeconds: 900,
+} as const;
+export function parseTreeGrants(value: unknown): TreeGrant[] | undefined;
+export function parseNodeRoleGrants(value: unknown): Record<string, string[]> | undefined;
+export function toTreeClaims(claims: AccessClaims, resource: TreeResource): TreeClaims | null;
+export function isReservedTreeOwner(claims: TreeClaims): boolean;
+```
+
+- `toTreeClaims` consumes the DB-loaded current tree location and attachment rather than request-supplied resource identity, enforces exact bucket/current-prefix and attachment matching, and returns no claims when selection/matching/attachment conflicts exist.
+- Production `AccessClaims.treeGrants` is the only schema-3 grant input; optional top-level `nodeRoles` is pre-cutover legacy only. The dev wildcard synthesizes resource-local owner only after loopback + central-coverage checks, never in production.
+
+- [ ] **Step 1: Write failing canonical parser, conflict, and provider-selection tests**
+
+Test only the canonical array with optional nodeId/documentId; aliases, mixed tree-wide/section forms, repeated tree-wide, repeated node/document binding with different role/bucket/prefix, nine entries, twin node-only/document-only forms resolving to one attachment, and truncated values all reject. Reject scoped role owner and literal owner in every nested/legacy nodeRoles array, duplicate roles, invalid types/slugs/UUID/bucket/prefix/control characters, and 65 role-bearing IDs/33 roles/oversize arrays. Foreign bound-node assignments grant nothing and cannot fall back to base-owner/tree-wide behavior. Pin 64 KiB treeGrants/16 KiB roles and 200-code-unit IDs. Verify lifetime over 900 seconds fails, missing/invalid `exp` and invalid present `nbf`/`iat` reject, and wrong issuer/audience/algorithm rejects. Cover one unbound grant selecting tree-wide owner versus scoped roles never elevating; exact binding versus sibling/descendant/ancestor/detachment/tombstone/prefix move denial, top-level doc mismatch, and eight-section N-provider with compatible `.flowdoc-tree/<tree>/` document scope another ninth requiring another token. Assert the dev parser applies identical grant/node-role validation without creating production authority.
+
+- [ ] **Step 2: Run tests to verify failure**
+
+Run: `npm test -w @lexical-collab/server -- src/tree/claims.test.ts src/auth.test.ts`
+
+Expected: FAIL because canonical scoped grants, conflict rules and expiry bounds are absent.
+
+- [ ] **Step 3: Implement one strict parser and resource-specific selector**
+
+Parse own properties into null-prototype-safe normalized structures and reject unknown forms before issuing claims. Enforce one scope form per tree, unique bindings and owner/node role rules without any union/first-match. `toTreeClaims` uses exact current tree resource location; both bindings must match one current attachment, and node-only/document-only matches to the same attachment conflict at resolution rather than being selected. Bind scoped node roles only to the bound node; foreign/missing grants return null. Production verification enforces issuer/audience/algorithm and maximum 15-minute expiry independent of document policy role.
+
+- [ ] **Step 4: Run claims and legacy auth tests to verify pass**
+
+Run: `npm test -w @lexical-collab/server -- src/tree/claims.test.ts src/auth.test.ts src/auth-jwt-mode.test.ts`
+
+Expected: PASS, including content owner/tree viewer independence and unchanged ordinary non-tree document verification.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add packages/server/src/tree/claims.ts packages/server/src/tree/claims.test.ts \
+  packages/server/src/tree/types.ts packages/server/src/auth-types.ts \
+  packages/server/src/auth-jwt.ts packages/server/src/auth.ts packages/server/src/auth.test.ts \
+  packages/server/src/auth-jwt-mode.test.ts packages/server/src/api.ts
+git commit -m "feat(auth): add canonical scoped and tree-wide grants"
+```
+
+---
+
+### Task 3: Built-in defaults, exact configuration, and clone one-time copy
 
 **Files:**
 - Create: `packages/server/src/templates/default-tree.ts`, `default-tree.test.ts`, `clone.ts`, `clone.test.ts`, `tree-loader.ts`, `tree-loader.test.ts`, `scripts/flowdoc-tree-template-clone.ts`
@@ -258,42 +289,38 @@ export const DEFAULT_TREE_MANIFEST: TreeTemplateManifest;
 export const OWNER_ONLY_MIGRATION_TREE_MANIFEST: TreeTemplateManifest;
 export type TreeTemplateRef = {id: string; version: string};
 export type TreeTemplatePin = TreeTemplateRef & {manifestHash: string};
-export function readDefaultTreeTemplate(value: string | undefined): TreeTemplateRef;
-export function cloneTreeManifest(
-  source: TreeTemplateManifest,
-  identity: TreeTemplateRef,
-): TreeTemplateManifest;
+export function readDefaultTreeTemplate(value?: string): TreeTemplateRef;
+export function cloneTreeManifest(source: TreeTemplateManifest, identity: TreeTemplateRef): TreeTemplateManifest;
 export async function ensureBuiltInTreeTemplates(): Promise<{
   defaultTree: TemplateRecord; ownerOnlyMigrationTree: TemplateRecord;
 }>;
 export async function loadExactTreeTemplate(input: {
   pin: TreeTemplatePin; bucket: string; db?: Queryable;
-  allowDeprecated?: boolean;
+  selection: 'new-instance' | 'existing-pin';
 }): Promise<{record: TemplateRecord; manifest: TreeTemplateManifest}>;
 ```
 
-- Produces: `env.defaultTreeTemplate: TreeTemplateRef`; readiness check name `defaultTreeTemplate`; CLI `./node_modules/.bin/tsx scripts/flowdoc-tree-template-clone.ts --id acme/project-brief --version 1.0.0 --output <path>` creates a standalone draft for the existing publish command.
-- Consumes: Task 1 parser/validator and existing `publishTemplate`, canonical `templateManifestHash`, registry visibility rules.
+- Readiness check name is `defaultTreeTemplate`; unset config uses only `flowdoc/default-tree@1.0.0`, while configured value must be exactly two-key JSON `{id,version}`. Clone CLI is `./node_modules/.bin/tsx scripts/flowdoc-tree-template-clone.ts --id <id> --version <semver> --output <path>`.
 
-- [ ] **Step 1: Write the failing default, loader, and independence tests**
+- [ ] **Step 1: Write failing default/config/clone/loader tests**
 
-Assert the default’s full five-role map and the owner-only migration artifact’s exactly-one reserved-owner ACL (no other role), both with optional document type/add-any/rename/move/subtree baseline, required immovable/undeletable root, matching `legacyMigration: {rootPlacement: 'root', sectionType: 'document'}`, and successful independent self-parse/hash. Config tests accept only exact two-key JSON; reject malformed/extra/missing/blank/range/`latest`/wildcard values; unset returns `1.0.0`; an invalid configured, missing, deprecated, wrong-kind, or wrong-hash default fails readiness with no fallback. Loader tests accept exact published/deprecated existing pins as requested and reject hash/scope/kind drift. Clone tests mutate a clone and sibling/default and prove deep independence, deterministic self-hash, new identity, and rejection of `source`, `sourceHash`, `lineage`, or `extends` fields by Task 1 unknown-field validation. Publishing a newer default changes neither clones nor existing pins.
+Assert default’s five roles/add-any/rename/move/subtree baseline and owner migration’s single complete owner entry, both with required immovable root, document type and matching root/document legacy mapping. Reject malformed/extra/missing JSON keys, blank IDs, ranges/`latest`/wildcards, and configured missing/deprecated/wrong-kind/hash-mismatched defaults without fallback. Loader accepts published new selections and published/deprecated existing pins, but never wrong scope/hash/kind/latest. Clone proves full independent deep value/self-hash/new identity and no source pointer; editing one clone never changes source/sibling/pins, later default publication changes no clone/tree, and unknown lineage fields fail Task 1 validation.
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [ ] **Step 2: Run tests to verify failure**
 
 Run: `npm test -w @lexical-collab/server -- src/templates/default-tree.test.ts src/templates/clone.test.ts src/templates/tree-loader.test.ts src/templates/db.test.ts src/readiness.test.ts`
 
-Expected: FAIL because the built-in, clone, exact loader, and readiness check are absent.
+Expected: FAIL because the built-ins/exact loader/clone workflow do not exist.
 
-- [ ] **Step 3: Implement built-in selection and standalone cloning**
+- [ ] **Step 3: Implement built-ins, readiness and independent clone**
 
-Define both complete normalized built-ins without runtime policy defaults. Publish them idempotently as distinct deployment-scoped artifacts after migrations and before accepting creation/migration traffic; readiness verifies the owner-only artifact exists with its own hash even when creation uses a custom default. Validate a configured custom creation default separately as an exact `published` standalone schema-3 row and canonical hash. Extend registry load with an injectable client and optional deprecated acceptance, always verifying ID/version/scope/hash. Implement clone with `structuredClone` followed by `parseTreeTemplateManifest`, with no source metadata; the CLI emits parsed manifest data and delegates publication to the existing immutable publisher.
+Publish both standalone artifacts idempotently as deployment-scoped after migrations and before creation/migration traffic. Validate custom default independently as an exact published schema-3 row/canonical hash and always verify owner migration’s own built-in hash. Use `structuredClone` + `parseTreeTemplateManifest` with no source relationship or alternate clone validator. Existing document-template publication/identity behavior stays unchanged.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [ ] **Step 4: Run tests to verify pass**
 
 Run: `npm test -w @lexical-collab/server -- src/templates/default-tree.test.ts src/templates/clone.test.ts src/templates/tree-loader.test.ts src/templates/db.test.ts src/readiness.test.ts src/templates/tree-manifest.test.ts`
 
-Expected: PASS; no readiness or loader test performs a latest/default substitution.
+Expected: PASS; config affects only later creates and never existing pins/clones.
 
 - [ ] **Step 5: Commit**
 
@@ -304,20 +331,20 @@ git add packages/server/src/templates/default-tree.ts packages/server/src/templa
   packages/server/src/templates/db.ts packages/server/src/templates/db.test.ts \
   packages/server/src/env.ts packages/server/src/readiness.ts packages/server/src/readiness.test.ts \
   packages/server/src/index.ts scripts/flowdoc-tree-template-clone.ts .env.example
-git commit -m "feat(templates): add default tree template and standalone cloning"
+git commit -m "feat(templates): add exact tree defaults and standalone cloning"
 ```
 
 ---
 
-### Task 3: Additive storage, compiler, and transactional instantiation
+### Task 4: Compiler and transactional tree instantiation
 
 **Files:**
-- Create: `migrations/0016_template_tree_blueprints.sql`, `.down.sql`; `packages/server/src/templates/tree-compile.ts`, `tree-compile.test.ts`; `packages/server/src/tree/instantiate.ts`, `instantiate.test.ts`, `instantiate.integration.test.ts`
-- Modify: `packages/server/src/tree/types.ts`, `tree-db.ts`, `test-fixtures.ts`, `version-writer.ts`, `snapshot.ts`; `packages/server/src/api.ts`, `db.ts`, `history.ts`, `history-db.ts`, `bucket-listing.ts`; `packages/server/src/templates/create-http.test.ts`, `create.test.ts`; `packages/server/src/bucket-listing.test.ts`
-- Test: `packages/server/src/tree/schema.integration.test.ts`, `packages/server/src/migrations.test.ts`
+- Create: `migrations/0016_template_tree_blueprints.sql`, `.down.sql`, `packages/server/src/templates/tree-compile.ts`, `tree-compile.test.ts`, `packages/server/src/tree/instantiate.ts`, `instantiate.test.ts`, `instantiate.integration.test.ts`
+- Modify: `packages/server/src/tree/types.ts`, `tree-db.ts`, `snapshot.ts`, `version-writer.ts`, `test-fixtures.ts`, `schema.integration.test.ts`, `packages/server/src/api.ts`, `db.ts`, `history.ts`, `history-db.ts`, `bucket-listing.ts`, `migrations.test.ts`
+- Modify: `packages/server/src/templates/create-http.test.ts`, `create.test.ts`, `packages/server/src/bucket-listing.test.ts`
 
 **Interfaces:**
-- Produces DB columns `document_trees(template_id, template_version, template_manifest_hash, migration_state)` and `document_nodes(content jsonb, placement_key, section_type_key)`; `content_document_id` is nullable; `document_tree_content(content_document_id, tree_document_id, created_at)` survives detachment. `migration_state` is null only for pre-cutover legacy, otherwise `pending | running | complete | failed | unrepresentable` (the final state is exercised in Task 11).
+- Produces additive tree pin/provenance/content fields and retained marker `document_tree_content(content_document_id,tree_document_id,created_at)`, plus `pending/running/complete/failed/unrepresentable` migration states; pre-cutover null is the only legacy state.
 - Produces:
 
 ```typescript
@@ -331,42 +358,40 @@ export type CompiledTreeNode = {
   placementKey: string | null; sectionTypeKey: string;
 };
 export function compileTreeTemplate(input: {
-  manifest: TreeTemplateManifest;
-  includePlacements?: string[]; excludePlacements?: string[];
+  manifest: TreeTemplateManifest; includePlacements?: string[]; excludePlacements?: string[];
   locale?: string; nestedTemplates: ReadonlyMap<string, TreeTemplatePin>;
   createId(kind: 'node' | 'document'): string;
 }): {rootId: string; nodes: CompiledTreeNode[]; placementMap: Record<string, string>};
 export async function instantiateTree(input: {
   id: string; bucket: string; key: string; title: string;
-  owner: Actor; actor: Actor; template: TemplateRecord;
-  includePlacements?: string[]; excludePlacements?: string[]; locale?: string;
-  hostRegistry?: TreeHostRegistry; // defaults to DENY_ALL_TREE_HOSTS
-  bus: TreeEventBus;
+  owner: Actor; actor: Actor; template: TemplateRecord; locale?: string;
+  includePlacements?: string[]; excludePlacements?: string[];
+  hostRegistry?: TreeHostRegistry; bus: TreeEventBus;
 }): Promise<{document: DocumentSummary; treeVersion: 1; rootId: string;
   template: TreeTemplatePin; placementMap: Record<string, string>}>;
 ```
 
-- Create bodies produce `TreeTemplateVersionRequired` for an ID without exact version, and `TreeTemplateReferenceInvalid` for version without ID, range/`latest`, wrong kind, unknown fields, or tree-only lists on document templates.
+- Create-reference errors: ID without version `422 TreeTemplateVersionRequired`; version-only/latest/ranges/wrong kind/tree-only fields on document templates `422 TreeTemplateReferenceInvalid`. Internal `.flowdoc-tree/<tree>/<node>` keys are service-only; Task 6 protects generic relocation/lookups.
 
-- [ ] **Step 1: Write failing compiler, schema, and transaction tests**
+- [ ] **Step 1: Write failing compile, schema, ownership, and transaction tests**
 
-Compile a mixed required/optional subtree and assert root-first order, contiguous manifest-array positions, random collision-checked node/document IDs independent of placement keys, placement map, localized labels, nested `{id,version,manifestHash}` or intentional `null`, host null ID, omitted descendants, and deterministic output with seeded ID allocation. Selection tests cover required/unknown/duplicate-both-list errors and idempotent include/exclude. Integration tests assert all columns/indexes/FKs/source values; document↔ID and host↔null invariants; unique live content and optional placement; exact create-reference errors; configured/default selection affecting only later creates; one content document per included document node owned by tree owner with `.flowdoc-tree/<tree>/<node>` key, initial localized label as content title, actual caller as history actor, nested seed, hidden bucket listing, complete v1 pin/provenance; and `tree.instantiated` + `source: instantiate` snapshot at version 1 (storage-compatible schema 1 until Task 9 upgrades all new templated snapshots to schema 2). Inject each store/history/event/snapshot failure and assert zero container/docs/nodes/keys/history/audit rows.
+Assert required/optional included/omitted descendants, root-first deterministic ordering/contiguous positions, unique random IDs independent of placement keys, localized labels/nested exact hash or intentional null, host null ID, owner placement map, selection conflict/idempotency and root invariants. Schema tests pin nullable content invariants, unique bonds/root/sibling positions, migration-state/source values and idempotent forward/pre-cutover down migration. Creation tests distinguish `kind: "tree"` default selection, explicit schema-3 pins, schema-1/2 kind mismatches, and unchanged ordinary creation when kind and template are both absent. Instantiate asserts exact default/custom pin later-only selection, one owner-owned doc per included document placement, reserved key/title at creation, actual caller history actor/nested seed/history, no ordinary listing, and one instantiate event/version/snapshot. Inject every document/key/history/node/event failure and assert complete rollback/no orphan. Initial snapshots may use the storage-compatible schema-1 writer temporarily; Task 9 updates all new templated snapshots to schema 2.
 
-- [ ] **Step 2: Run tests and migration to verify they fail**
+- [ ] **Step 2: Apply migration and run tests to verify failure**
 
 Run: `DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm run db:migrate && TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/templates/tree-compile.test.ts src/tree/instantiate.test.ts src/tree/instantiate.integration.test.ts src/tree/schema.integration.test.ts src/templates/create-http.test.ts`
 
-Expected: migration/test FAIL because `0016`, compiler, and tree creation do not exist.
+Expected: FAIL because the schema/compiler/transactional create path is absent.
 
-- [ ] **Step 3: Implement additive schema and one-transaction creation**
+- [ ] **Step 3: Implement flat compilation and one-transaction creation**
 
-Write forward/down migrations without modifying prior migrations or dropping legacy ACL/history data. Factor DB insert/history helpers into client-accepting variants, keeping existing wrappers transactional. Normalize selections before any write; resolve all nested document refs exactly in bucket scope and reject schema 3; revalidate host descriptors; then allocate/create the tree container and each included content document, reserved key, content history, retained marker, flat nodes, pin, event, and initial snapshot in one client transaction. Compile root-first and publish only after commit. Branch API creation before `buildTemplateState`; preserve ordinary no-kind/no-template creation and schema-1/2 compilation/normalization, but enforce exact explicit pins for **every** named template as the design requires. Only the configured default tree path may select its exact ID/version without request fields.
+Normalize selections before writes; resolve selected tree/nested documents exactly in scope and reject schema-3 nesting. Revalidate hosts, then create container and included content documents with tree-owner ownership, reserved keys, initial label title, actual caller history, retained markers, flat root-first nodes, pin, event and initial snapshot on one client; publish only after commit. Preserve ordinary untemplated document creation and schema-1/2 compilation, while every explicitly named template now uses an exact version.
 
-- [ ] **Step 4: Run compiler, migration, creation, and rollback tests to verify they pass**
+- [ ] **Step 4: Run compiler, schema, creation and rollback tests to verify pass**
 
 Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/templates/tree-compile.test.ts src/tree/instantiate.test.ts src/tree/instantiate.integration.test.ts src/tree/schema.integration.test.ts src/templates/create-http.test.ts src/templates/create.test.ts src/bucket-listing.test.ts src/migrations.test.ts`
 
-Expected: PASS; induced failures leave no orphan rows and previous document-template behavior remains green.
+Expected: PASS with no partial container/doc/key/history/audit rows after induced failures.
 
 - [ ] **Step 5: Commit**
 
@@ -375,23 +400,22 @@ git add migrations/0016_template_tree_blueprints.sql migrations/0016_template_tr
   packages/server/src/templates/tree-compile.ts packages/server/src/templates/tree-compile.test.ts \
   packages/server/src/tree/instantiate.ts packages/server/src/tree/instantiate.test.ts \
   packages/server/src/tree/instantiate.integration.test.ts packages/server/src/tree/types.ts \
-  packages/server/src/tree/tree-db.ts packages/server/src/tree/test-fixtures.ts \
-  packages/server/src/tree/version-writer.ts packages/server/src/tree/snapshot.ts \
+  packages/server/src/tree/tree-db.ts packages/server/src/tree/snapshot.ts \
+  packages/server/src/tree/version-writer.ts packages/server/src/tree/test-fixtures.ts \
   packages/server/src/tree/schema.integration.test.ts packages/server/src/api.ts \
   packages/server/src/db.ts packages/server/src/history.ts packages/server/src/history-db.ts \
-  packages/server/src/bucket-listing.ts packages/server/src/bucket-listing.test.ts \
-  packages/server/src/templates/create-http.test.ts packages/server/src/templates/create.test.ts \
-  packages/server/src/migrations.test.ts
-git commit -m "feat(tree): compile template blueprints into transactional trees"
+  packages/server/src/bucket-listing.ts packages/server/src/migrations.test.ts \
+  packages/server/src/templates/create-http.test.ts packages/server/src/templates/create.test.ts
+git commit -m "feat(tree): instantiate flat trees from standalone blueprints"
 ```
 
 ---
 
-### Task 4: Exact ACL resolver and filtered tree projection
+### Task 5: Exact ACL resolution and scoped visibility projection
 
 **Files:**
 - Create: `packages/server/src/templates/exact-acl.ts`, `exact-acl.test.ts`
-- Modify: `packages/server/src/tree/types.ts`, `visibility.ts`, `visibility.test.ts`, `tree-db.ts`, `tree-db.integration.test.ts`, `routes.ts`, `routes.test.ts`, `event-hub.ts`, `event-hub.test.ts`
+- Modify: `packages/server/src/tree/visibility.ts`, `visibility.test.ts`, `tree-db.ts`, `tree-db.integration.test.ts`, `types.ts`, `routes.ts`, `routes.test.ts`
 
 **Interfaces:**
 - Produces:
@@ -404,78 +428,63 @@ export function selectExactNodeAcl(
 export function resolveExactTemplateNodeCapabilities(input: {
   claims: TreeClaims; nodeId: string; nodeAcl: NodeAcl;
   parentCapabilities: ReadonlySet<TreeCapability>;
+  ancestorPredicate?: boolean;
 }): Set<TreeCapability>;
-export type TreeAclMode = 'legacy-implied' | 'template-exact';
-// filterTree now requires capabilityMode and returns capability/provenance fields.
 export function filterTree(input: {
   documentId: string; treeVersion: number; rows: readonly TreeNodeRow[];
-  claims: TreeClaims; capabilityMode: TreeAclMode;
+  claims: TreeClaims; capabilityMode: 'legacy-implied' | 'template-exact';
 }): TreeSnapshot;
 ```
 
-- `loadFilteredTree` loads the exact current template and replaces storage ACL input with `selectExactNodeAcl` before projection; a missing/wrong-hash pin fails `409 TreeTemplateUnavailable`. Pre-cutover fixtures explicitly use `legacy-implied`; no caller infers mode from request data or snapshot schema.
+- `isReservedTreeOwner` (Task 2) alone activates all capabilities in exact mode. Legacy fixtures use old implied resolver only with pre-cutover mode. Ancestor predicate evaluation uses only the selected base grant role against the selected ancestor map, never bound `nodeRoles`, and never returns ancestor authority. Scoped projection returns only its visible bound node with `rootId: null`.
 
-- [ ] **Step 1: Write the failing deny/projection property tests**
+- [ ] **Step 1: Write failing exact-map/property and scoped-projection tests**
 
-Property-test combinations of base/named node roles and all three ACL levels: a placement override replaces the entire type/default map, omitted type/placement selects the next map, omitted role/capability denies, and parent intersection never widens. Pin exact `[edit]` → only edit/no outline, `[read,edit]` → no comment, `[comment]`/`[review]` alone → no read, and owner → all; parallel legacy fixtures retain edit/comment/review implications. Verify owner-only rows never depend on stored ACL corruption, non-owner manage-tree publication remains impossible, unknown verified roles are inert, hidden subtrees/positions/provenance/config/policy never leak, visible positions reindex, and every recursive caller uses one mode.
+Property-test placement/type/default whole-map selection and omitted-role/capability denial. Exact `[edit]` yields only edit and no read; `[read,edit]` no comment; comment/review alone no read; implication expansion never runs. Owner maps are publish-validated elsewhere, while only unbound signed reserved owner gets all despite corrupt stored ACL. Test parent intersection cannot widen and child cannot see beneath read-denied ancestor, hidden subtree/position/config/history data omission, visible reindex. Scoped grant proves base-role parent predicate denial cannot be repaired by bound node roles; successful response contains only target descriptor/no parent/sibling/descendant/position/version/hidden count. Undeclared non-owner nested role names remain inert with no base-owner fallback. Parallel schema-1/2 legacy edit/comment/review implication fixtures and non-tree document behavior remain green.
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [ ] **Step 2: Run tests to verify failure**
 
-Run: `npm test -w @lexical-collab/server -- src/templates/exact-acl.test.ts src/tree/visibility.test.ts src/tree/routes.test.ts src/tree/event-hub.test.ts`
+Run: `npm test -w @lexical-collab/server -- src/templates/exact-acl.test.ts src/tree/visibility.test.ts src/tree/routes.test.ts`
 
-Expected: FAIL because exact selection/mode and enriched visible rows are absent.
+Expected: FAIL because exact/scoped modes are not implemented.
 
-- [ ] **Step 3: Implement complete-map selection and explicit projection mode**
+- [ ] **Step 3: Implement exact resolution and projection mode**
 
-Use own-property lookups for roles. Exact mode unions only literal grants from base + verified `nodeRoles`, applies parent intersection, and never calls `expandCapabilities`; reserved owner returns all. `filterTree` requires a mode and propagates it recursively. `tree-db` derives selected maps and per-node canonical boolean capabilities from the current pin; storage `document_nodes.acl` becomes inert post-migration. Return content/provenance only for visible nodes and only the fields allowed by the owner/non-owner projection contract.
+Use own-property map lookups and literal base/nested grant capabilities only at the target; reserved owner bypass only from Task 2. Explicitly propagate exact versus legacy mode—never infer from request or snapshot schema. `tree-db` loads current pin and selects complete maps before filtering, returning only allowed visible content/provenance/capability DTOs. Scoped projections intentionally omit ancestors after predicate checks and never offer structural policy.
 
-- [ ] **Step 4: Run paired and integration tests to verify they pass**
+- [ ] **Step 4: Run exact, legacy and integration tests to verify pass**
 
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/templates/exact-acl.test.ts src/tree/visibility.test.ts src/tree/tree-db.integration.test.ts src/tree/routes.test.ts src/tree/event-hub.test.ts`
+Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/templates/exact-acl.test.ts src/tree/visibility.test.ts src/tree/tree-db.integration.test.ts src/tree/routes.test.ts`
 
-Expected: PASS, including parent-bounded exact ACLs and unchanged pre-cutover implied fixtures.
+Expected: PASS, with nested scalar capabilities and no reserved-owner or subtree widening.
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add packages/server/src/templates/exact-acl.ts packages/server/src/templates/exact-acl.test.ts \
-  packages/server/src/tree/types.ts packages/server/src/tree/visibility.ts \
-  packages/server/src/tree/visibility.test.ts packages/server/src/tree/tree-db.ts \
-  packages/server/src/tree/tree-db.integration.test.ts packages/server/src/tree/routes.ts \
-  packages/server/src/tree/routes.test.ts packages/server/src/tree/event-hub.ts \
-  packages/server/src/tree/event-hub.test.ts
-git commit -m "feat(tree): enforce exact template ACL projection"
+  packages/server/src/tree/visibility.ts packages/server/src/tree/visibility.test.ts \
+  packages/server/src/tree/tree-db.ts packages/server/src/tree/tree-db.integration.test.ts \
+  packages/server/src/tree/types.ts packages/server/src/tree/routes.ts \
+  packages/server/src/tree/routes.test.ts
+git commit -m "feat(tree): resolve exact node ACLs and scoped visibility"
 ```
 
 ---
 
-### Task 5: Independent `treeGrants`, centralized REST authorization, and coverage gate
+### Task 6: Central authorizer, exhaustive route/hook coverage, and move prohibition
 
 **Files:**
-- Create: `packages/server/src/auth-request.ts`, `packages/server/src/tree/claims.ts`, `claims.test.ts`, `content-access.ts`, `content-access.test.ts`, `content-access.integration.test.ts`, `route-coverage.ts`, `route-coverage.test.ts`, `route-coverage.integration.test.ts`
-- Modify: `packages/server/src/auth-types.ts`, `auth-jwt.ts`, `auth.ts`, `auth.test.ts`, `packages/server/src/api.ts` dev-token parser and content routes, `packages/server/src/templates/access.ts`, `routes.ts`, `packages/server/src/flowdoc-routes.ts`, `packages/server/src/tree/routes.ts`, `event-stream.ts`, `event-hub.ts`, `packages/server/src/readiness.ts`, `index.ts`, `packages/server/src/host-anchor-node.ts`, `host-anchor-node.test.ts`; `packages/react/src/anchors/types.ts`, `HostAnchorNode.test.tsx`
+- Create: `packages/server/src/auth-request.ts`, `packages/server/src/tree/content-access.ts`, `content-access.test.ts`, `content-access.integration.test.ts`, `route-coverage.ts`, `route-coverage.test.ts`, `route-coverage.integration.test.ts`, `document-move-policy.ts`, `document-move-policy.integration.test.ts`
+- Modify: `packages/server/src/auth.ts`, `api.ts`, `templates/access.ts`, `templates/routes.ts`, `flowdoc-routes.ts`, `collab.ts`, `bucket-listing.ts`, `tree/routes.ts`, `event-stream.ts`, `event-hub.ts`, `readiness.ts`, `index.ts`, `packages/server/src/host-anchor-node.ts`, `host-anchor-node.test.ts`
 
 **Interfaces:**
 - Produces:
 
 ```typescript
-export type SignedTreeGrant = {
-  treeId: string; bucket: string; prefix: string; role: DocumentRole;
-  nodeRoles?: Record<string, string[]>;
-};
-export const TREE_GRANT_CLAIM_LIMITS = {
-  grants: 8, grantsBytes: 64 * 1024,
-  nodes: 64, rolesPerNode: 32, nodeIdLength: 200, nodeRolesBytes: 16 * 1024,
-} as const;
-export function parseTreeGrants(value: unknown): SignedTreeGrant[] | undefined;
-export function parseNodeRoleGrants(value: unknown): Record<string, string[]> | undefined;
-export function toTreeClaims(
-  claims: AccessClaims,
-  tree: {id: string; bucket: string; key: string},
-): TreeClaims | null; // exactly one matching independent grant, or deny
 export async function authorizeCurrentTreeContent(input: {
   claims: AccessClaims; documentId: string;
   location: {id: string; bucket: string; key: string}; capability: Capability;
+  binding?: TreeGrantBinding;
 }): Promise<null | {
   treeId: string; treeClaims: TreeClaims;
   capabilities: ReadonlySet<TreeCapability>; eventSeq: number;
@@ -489,137 +498,149 @@ export type TreeRouteCoverageEntry = {
 };
 export function assertTreeAuthorizerCoverage(
   actual: readonly TreeRouteCoverageEntry[],
-): void; // TreeAuthorizerCoverageIncomplete on any omission/mismatch
+): void; // TreeAuthorizerCoverageIncomplete on omission/mismatch
+export async function assertGenericDocumentMoveAllowed(input: {
+  req: Request; sourceDocumentId: string; destinationBucket: string; destinationKey: string;
+}): Promise<void>; // non-tree only; all tree participants reject without side effects
 ```
 
-- `AccessClaims.treeGrants?: SignedTreeGrant[]` is production tree authority; optional top-level `nodeRoles` is accepted only for pre-cutover legacy fixtures. Content mapping remains independent document `read→read`, `comment→comment`, `write→edit`, `review→review`, `owner→manage_tree`, followed by existing nested policy. `auth-request.ts` contains base REST bearer/location/scope verification so `auth.ts` can delegate `requireDocumentAccess` to the central guard without a circular authority bypass.
+- Mapping is independent document `read→read`, `comment→comment`, `write→edit`, `review→review`, `owner→manage_tree`, followed by existing schema-1/2 action policy. Content-narrowed tokens skip redundant container base-scope lookup only, never grant/attachment checks. Central classification supports retained/tombstoned lookup without reopening direct content.
+- Required route matrix includes generic `POST /api/documents/:id/move`, all collection/by-key aliases/source-destination namespace/reserved lookup routes, metadata/direct lookup, Hocuspocus authenticate/read/load/update/store/disconnect, comments/replies, assets/renditions, requirements/reviews/locks/workflow/blocks, Markdown/translations/history/FlowDoc/staging, search/debug/support/cache, tree/SSE/host resets and dev minting; dev-only routes wrap or disappear in production.
 
-- [ ] **Step 1: Write the failing grants, token-lifetime, IDOR, and route-inventory tests**
+- [ ] **Step 1: Write failing inventory, direct-IDOR and move-outcome tests**
 
-At every boundary test non-object/array/wrong types, prototype keys, UUID/tree IDs, existing bucket/prefix validation, unknown/duplicate roles, controls/bad slugs, 8/9 grants, 64/65 nodes, 32/33 roles, 200/201-code-unit IDs, canonical `nodeRoles` ≤/>16 KiB and `treeGrants` ≤/>64 KiB. Reject duplicate grants for one tree/bucket instead of unioning. Require valid `exp`, `nbf`/`iat` types/order and lifetime ≤15 minutes with no production-dev fallback; loopback dev minting uses the same shapes but is production-disabled. Test exact tree/bucket/current-prefix selection after a key move, foreign roles/tree IDs, missing grants with document role owner, and top-level legacy roles rejected by schema 3. Build a route matrix over every actual metadata/comment/asset/block/workflow/history/export/debug/staging/search-like route: known IDs from errors/comments/anchors/storage/stale caches never bypass; scope and document narrowing both work; detached/cross-bucket/cross-attachment access fails generically; hidden labels/counts/skip reasons never leak; caches are `private, no-store`. Start a second server with each wrapper or inventory row removed and require `TreeAuthorizerCoverageIncomplete` or total denial, not a source-string assertion. Extend server and React host-anchor tests for controls, length, `tree:`/ancestry paths, `javascript:`/`data:`/URL/redirect/IP/DNS/credential and metadata URLs, all degrading to generic inert text with no fetch; accept only host-issued 1–64 base64url refs and assert host creation obtains ≥128 bits without FlowDoc generating an address. Spy that tokens, grants, hidden data, and configs never enter logs/metrics.
+Start an actual second server with each wrapper/inventory row removed and require readiness failure or complete denial—no source-string-only test. Cover all row categories with learned IDs from comments/anchors/errors/history/staging/revisions/caches and scoped document grants. Bound target returns only target; missing/grant conflicts/detach/tombstone deny generically. Move matrix for every alias: content owner+tree viewer, section editor and missing/wrong-prefix tree grants get `403 TreeForbidden`; qualifying tree-wide owner gets `409 TreeContainerMoveNotSupported` on container and `409 TreeContentMoveNotSupported` on attached/retained content. Ordinary non-tree move succeeds under current scoped rules, create/move into `.flowdoc-tree/` returns `409 TreeNamespaceReserved`; reserved metadata/content returns 404/listings omit internal retained content/tree containers without root read. Assert every rejected move has no row copy, key/bucket/epoch/event/history/room/scheduled-work changes and no destination reconnect/lookup authority; include concurrent detach/restore/tombstoned IDs. Hocuspocus no-read and loader/policy/grant failures reject, while section edit denial forces `readOnly` despite document write capability. Confidential tree/history/comments/search surfaces stay disabled before coverage; removing the transitional UX role fallback afterward changes no allow/deny answer.
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [ ] **Step 2: Run tests to verify failure**
 
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/claims.test.ts src/tree/content-access.test.ts src/tree/content-access.integration.test.ts src/tree/route-coverage.test.ts src/tree/route-coverage.integration.test.ts src/auth.test.ts`
+Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/content-access.test.ts src/tree/content-access.integration.test.ts src/tree/route-coverage.test.ts src/tree/route-coverage.integration.test.ts src/tree/document-move-policy.integration.test.ts`
 
-Expected: FAIL because independent grants, centralized authorization, lifetime bounds, and inventory enforcement are absent.
+Expected: FAIL because the current scope-only helper and generic move path remain available.
 
-- [ ] **Step 3: Implement strict grants and a single guarded REST entry point**
+- [ ] **Step 3: Integrate central authorization and relocation guards**
 
-Parse claims with own-property iteration/null-prototype-safe output and canonical size/lifetime limits. Move only base REST verification into `auth-request.ts`; make `requireDocumentAccess` delegate to `requireTreeContentAccess`, which loads current attachment/tree location/migration/pin, verifies the independent grant and ancestor capabilities, then runs existing nested policy. Helpers consume its result and content-narrowed tokens skip only the redundant container base-scope lookup, never the tree grant. Enumerate every actual route with its required action and compare at readiness; unlisted protected paths default deny and development-only paths are wrapped or production-disabled. Use generic denials and recipient-bound `Vary: Authorization` + `private, no-store`, retaining safe ETag only as a validator, not a shared cache. Tighten both server and React host-anchor payload validators to opaque base64url refs; no ref becomes a URL/filename/route, and no target-derived stored label becomes authorization or fallback content.
+Factor base REST verification into `auth-request.ts`; make `requireDocumentAccess` delegate to the central guard, never expose a scope-only alternate. Helpers consume its result and re-evaluate current bond/grant/migration on every request/hook. Register actual route/hook coverage at readiness with default-deny for unlisted routes. Central move classifier first establishes tree-wide owner/manage independently of document role, then returns deliberate 409 for tree participants; detached/tombstoned classification cannot grant direct read. Reject ordinary entry into reserved namespace and filter metadata/direct/by-key listings before any move work.
 
-- [ ] **Step 4: Run inventory, direct REST, and legacy-policy tests to verify they pass**
+- [ ] **Step 4: Run actual-route, downstream-policy and move tests to verify pass**
 
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/claims.test.ts src/tree/content-access.test.ts src/tree/content-access.integration.test.ts src/tree/route-coverage.test.ts src/tree/route-coverage.integration.test.ts src/auth.test.ts src/templates/access.test.ts src/flowdoc-routes.test.ts src/tree/event-stream.test.ts src/host-anchor-node.test.ts`
+Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/content-access.test.ts src/tree/content-access.integration.test.ts src/tree/route-coverage.test.ts src/tree/route-coverage.integration.test.ts src/tree/document-move-policy.integration.test.ts src/templates/access.test.ts src/flowdoc-routes.test.ts src/tree/event-stream.test.ts`
 
-Expected: PASS for every inventory row; document ownership, owner role, foreign grants, missing routes, stale caches, or URL-like host refs cannot bypass exact node admission. Also run `npm test -w flowdoc -- src/anchors/HostAnchorNode.test.tsx`; expect opaque-ref accept/reject fixtures and generic fallback PASS.
+Expected: PASS. No later task is allowed to rely on confidential per-node data until every inventory case is green.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add packages/server/src/auth-request.ts packages/server/src/auth-types.ts \
-  packages/server/src/auth-jwt.ts packages/server/src/auth.ts packages/server/src/auth.test.ts \
-  packages/server/src/api.ts packages/server/src/templates/access.ts \
-  packages/server/src/templates/access.test.ts packages/server/src/templates/routes.ts \
-  packages/server/src/flowdoc-routes.ts packages/server/src/flowdoc-routes.test.ts \
-  packages/server/src/readiness.ts packages/server/src/index.ts \
-  packages/server/src/tree/claims.ts packages/server/src/tree/claims.test.ts \
+git add packages/server/src/auth-request.ts packages/server/src/auth.ts packages/server/src/api.ts \
+  packages/server/src/templates/access.ts packages/server/src/templates/access.test.ts \
+  packages/server/src/templates/routes.ts packages/server/src/flowdoc-routes.ts \
+  packages/server/src/flowdoc-routes.test.ts packages/server/src/collab.ts \
+  packages/server/src/bucket-listing.ts packages/server/src/readiness.ts packages/server/src/index.ts \
   packages/server/src/tree/content-access.ts packages/server/src/tree/content-access.test.ts \
   packages/server/src/tree/content-access.integration.test.ts \
   packages/server/src/tree/route-coverage.ts packages/server/src/tree/route-coverage.test.ts \
   packages/server/src/tree/route-coverage.integration.test.ts \
+  packages/server/src/tree/document-move-policy.ts \
+  packages/server/src/tree/document-move-policy.integration.test.ts \
   packages/server/src/tree/routes.ts packages/server/src/tree/event-stream.ts \
   packages/server/src/tree/event-stream.test.ts packages/server/src/tree/event-hub.ts \
-  packages/server/src/host-anchor-node.ts packages/server/src/host-anchor-node.test.ts \
-  packages/react/src/anchors/types.ts packages/react/src/anchors/HostAnchorNode.test.tsx
-git commit -m "feat(auth): require independent tree grants on all content routes"
+  packages/server/src/host-anchor-node.ts packages/server/src/host-anchor-node.test.ts
+git commit -m "feat(auth): centralize tree content authorization and block moves"
 ```
 
 ---
 
-### Task 6: Hard session expiry and fleet-wide mutation invalidation
+### Task 7: Non-widening migration and owner grant review before authoring
 
 **Files:**
-- Create: `packages/server/src/tree/connection-invalidator.ts`, `connection-invalidator.test.ts`, `connection-invalidator.integration.test.ts`, `scripts/tree-mutation-revocation-e2e.mjs`
-- Modify: `packages/server/src/collab.ts`, `collab-config.test.ts`, `auth-jwt-mode.test.ts`, `document-persistence.ts`, `document-persistence.test.ts`, `tree/event-bus.ts`, `event-hub.ts`, `event-hub.test.ts`, `tree-db.ts`, `instantiate.ts`, `instantiate.integration.test.ts`, `index.ts`
+- Create: `packages/server/src/tree/migration-policy.ts`, `migration-policy.test.ts`, `migration-gate.ts`, `migration-gate.test.ts`, `migration.ts`, `migration.integration.test.ts`, `migration-grants.ts`, `migration-grants.integration.test.ts`, `scripts/migrate-tree-templates.ts`
+- Modify: `migrations/0016_template_tree_blueprints.sql`, `.down.sql`, `packages/server/src/tree/tree-db.ts`, `content-access.ts`, `content-access.integration.test.ts`, `routes.ts`, `event-stream.ts`, `collab.ts`, `restore.ts`, `metrics.ts`, `migrations.test.ts`, `docs/openapi.json`, `packages/server/src/openapi.test.ts`
 
 **Interfaces:**
 - Produces:
 
 ```typescript
-export type TreeRoomInvalidator = {
-  trackAdmission(input: {
-    treeId: string; documentId: string; connectionId: string;
-    expiresAt: number; eventSeq: number;
-  }): void;
-  assertUpdateAllowed(connectionId: string, now?: number): void;
-  invalidateTree(treeId: string, eventSeq: number): Promise<void>;
-  reconcileNow(): Promise<void>;
-  close(): void;
+export type SignedLegacyMigrationEvidence = {
+  issuer: string; audience: string; algorithm: string; signature: string;
+  expiresAt: number; // Unix seconds; signature covers the canonical envelope
+  assignments: readonly {principalId: string; role: DocumentRole;
+    nodeRoles?: Record<string, string[]>}[];
 };
-export function createTreeRoomInvalidator(deps: {
-  closeConnections(documentId: string): void;
-  listTreeContentDocumentIds(treeId: string): Promise<string[]>;
-  loadTreeEventHead(treeId: string): Promise<number>;
-  now(): number;
-  reconciliationMs?: number; // production default 30_000; tests use a fake clock
-}): TreeRoomInvalidator;
+export type EffectivePrincipalDiff = {
+  nodes: Array<{nodeId: string; principal: string; old: TreeCapability[];
+    next: TreeCapability[]; oldVisible: boolean; nextVisible: boolean;
+    gained: TreeCapability[]; lost: TreeCapability[]}>;
+};
+export function planLegacyMigration(input: {
+  rows: readonly TreeNodeRow[]; defaultManifest: TreeTemplateManifest;
+  ownerOnlyManifest: TreeTemplateManifest; externalEvidence?: SignedLegacyMigrationEvidence;
+}): {target: TreeTemplatePin; diff: EffectivePrincipalDiff; diffHash: string};
+export async function migrateLegacyTrees(input: {
+  actor: Actor; externalEvidenceByTree?: ReadonlyMap<string, SignedLegacyMigrationEvidence>;
+  retryUnrepresentableTreeId?: string;
+}): Promise<{equivalent: number; ownerOnly: number; alreadyComplete: number;
+  failed: number; unrepresentable: number}>;
+export async function previewMigrationGrantChange(input: {
+  documentId: string; target: TreeTemplateRef; claims: TreeClaims;
+}): Promise<{target: TreeTemplatePin; diff: EffectivePrincipalDiff; diffHash: string}>;
+export type TreeMigrationApprovalInput = {
+  documentId: string; baseVersion: number; actor: Actor; claims: TreeClaims;
+  bus: TreeEventBus; hostRegistry?: TreeHostRegistry;
+  target: TreeTemplateRef; diffHash: string; approve: true;
+};
+export async function approveMigrationGrantChange(
+  input: TreeMigrationApprovalInput,
+): Promise<{treeVersion: number; template: TreeTemplatePin}>;
+export async function assertTreeMigrationReady(documentId: string, db?: Queryable): Promise<void>;
 ```
 
-- Consumes Task 5 `authorizeCurrentTreeContent` for the same selected grant, exact ancestor set and durable head during admission/reauthentication; only transport deadline/generation lifecycle is new here.
-- This task adds `invalidateTree(treeId, eventSeq)` to instantiation and every later writer consumes it after commit for every real create/add/rename/move/remove/restore/apply/grant approval/migration/content-bond mutation; no-op writes produce no event/invalidation. Local and remote instances resolve all current + retained content room IDs from DB and close them; bus data is only a hint verified against the durable head.
+- CLI: `./node_modules/.bin/tsx scripts/migrate-tree-templates.ts`; `pending/running/failed` have `503 TreeMigrationRequired` with `Retry-After: 30`, `unrepresentable` has `503 TreeMigrationUnrepresentable` with no retry guarantee and explicit service repair. Routes are `POST /tree/migration/grants/preview` and `/approve`; approval is the only cross-ID adoption path.
+- Initial implementation may use interim storage-compatible migration snapshots; Task 9 upgrades all new migration snapshots to schema 2 and updates assertions.
 
-- [ ] **Step 1: Write the failing deadline and missed-invalidation tests**
+- [ ] **Step 1: Write failing old/new diff, disclosure, review and recovery tests**
 
-Use fake clock/connections for distinct connections sharing one token: each hard-closes at `min(exp, admission + 15 minutes)`, one disconnect does not cancel another timer, and admission/update at expiry fails with no grace. Tests cover long-timer rescheduling, current event generation on every update, refresh/new-provider reauthorization, and `contentDocumentId: null` never registering a provider. Two-instance tests mutate from either side for rename/reparent-hidden/subtree detach/restore/template/grant/migration/bond changes and require all tree rooms on both instances to close. Drop Redis notifications and induce stale/gapped cursors: affected rooms close immediately, admission pauses, and a 30-second DB reconciliation/Redis reconnect recovers; loader failures never leave a room merely read-only. Ensure stale pre-revocation updates cannot commit after the generation closes.
+Fixtures include exactly equivalent legacy trees, restricted hidden nested subtrees with foreign named roles/content-document owners/comments/assets/history/export/search-like cache entries, and signed external principal evidence. Compare every node over owner/four other base roles/all legacy named roles plus expanded affected actors with full ancestor visibility; incomplete/unknown/expired issuer evidence blocks rather than estimates. Only no gained **and no lost** cell accepts default. Otherwise owner-only requires no residual gains and keeps non-public indefinitely. Preserve IDs/labels/positions/body/history and stamp root `{root,document}` non-root `{null,document}`, exact selected hash, one `tree.migration.applied {target,diffHash}` actor event/migration snapshot. Grant preview is owner-only/deterministic; approval rejects missing/false consent, drift/cross-ID ordinary upgrade/unsafe graph; success writes `tree.migration.grants.approved` and only visible additions. Malformed ACL/bonds, cross-tree/bucket attachments/cycles/limits are unrepresentable/no pin. Test every non-owner—including document owner/foreign node role—gets no hidden REST/comments/assets/renditions/requirements/reviews/workflow/history/import-export/staging/search count/snippet/SSE/cache/Hocuspocus access. Retry running/failed idempotently, recover unrepresentable only via explicit service operation, test pre-cutover down rollback and no partial states/metrics/diff logs.
 
-- [ ] **Step 2: Run unit tests and the live proof to verify they fail**
+- [ ] **Step 2: Run migration tests to verify failure**
 
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/connection-invalidator.test.ts src/tree/connection-invalidator.integration.test.ts src/collab-config.test.ts src/auth-jwt-mode.test.ts`
+Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/migration-policy.test.ts src/tree/migration-gate.test.ts src/tree/migration.integration.test.ts src/tree/migration-grants.integration.test.ts src/tree/content-access.integration.test.ts src/tree/restore.integration.test.ts src/migrations.test.ts`
 
-Expected: FAIL because hard deadlines and mutation generations do not exist.
+Expected: FAIL because principal equivalence/unrepresentable gates/review are absent.
 
-Run: `node scripts/tree-mutation-revocation-e2e.mjs`
+- [ ] **Step 3: Implement evidence, row-locked target selection and affirmative grant adoption**
 
-Expected: FAIL because the remote instance retains rooms after dropped wake-ups.
+Verify external evidence signature/issuer/audience/algorithm/expiry before typed assignments; never accept unknown JSON as complete. Authenticate the migration service, suspend tree/content access and close all tree rooms before writes. Validate all graph/attachment/ACL evidence, then lock each tree/recheck state, compute canonical node+diff hash without logging content, choose default only on complete equality, otherwise owner-only with no gains, and commit selected pin/provenance/markers/event/snapshot. Mark complete only after commit; uncertainty substitutes nothing. Approval requires unbound owner grant, current If-Match/pin, affirmative true, recomputed target graph/diff/hash, then atomic event/version/snapshot. Gate all inventoried paths and admit only current selected map after completion.
 
-- [ ] **Step 3: Implement authenticated deadlines and durable reconciliation**
+- [ ] **Step 4: Run non-disclosure, retry, restore and API tests to verify pass**
 
-Track per-connection expiry/generation independently and schedule hard close on every authenticated Hocuspocus session, checking again on authenticate and update/persistence hooks. On every durable tree event sequence advance, invalidate all tree rooms locally, publish the normal wake-up, and have remote listeners verify the DB head before closing and advancing their cursor. Reconcile active trees every 30 seconds and immediately after reconnect/gap/suspected stale floor. On DB/cursor uncertainty close affected rooms and pause their admission until the exact current head is established; reconnection reruns Task 5 authorization and creates fresh providers rather than trusting old socket identity.
+Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/migration-policy.test.ts src/tree/migration-gate.test.ts src/tree/migration.integration.test.ts src/tree/migration-grants.integration.test.ts src/tree/content-access.integration.test.ts src/tree/restore.integration.test.ts src/tree/event-stream.test.ts src/migrations.test.ts src/openapi.test.ts`
 
-- [ ] **Step 4: Run deadline, regression, and two-instance tests to verify they pass**
-
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/connection-invalidator.test.ts src/tree/connection-invalidator.integration.test.ts src/collab-config.test.ts src/auth-jwt-mode.test.ts src/document-persistence.test.ts src/tree/event-hub.test.ts`
-
-Expected: PASS.
-
-Run: `node scripts/tree-mutation-revocation-e2e.mjs`
-
-Expected: PASS for every mutation class and dropped-notification recovery within 30 seconds, with clean stack teardown and no grants/tokens in logs.
+Expected: PASS; no old ACL/default/document-owner shortcut or private-principal disclosure reopens a tree.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add packages/server/src/tree/connection-invalidator.ts \
-  packages/server/src/tree/connection-invalidator.test.ts \
-  packages/server/src/tree/connection-invalidator.integration.test.ts \
-  packages/server/src/collab.ts packages/server/src/collab-config.test.ts \
-  packages/server/src/auth-jwt-mode.test.ts packages/server/src/document-persistence.ts \
-  packages/server/src/document-persistence.test.ts packages/server/src/tree/event-bus.ts \
-  packages/server/src/tree/event-hub.ts packages/server/src/tree/event-hub.test.ts \
-  packages/server/src/tree/tree-db.ts packages/server/src/tree/instantiate.ts \
-  packages/server/src/tree/instantiate.integration.test.ts packages/server/src/index.ts \
-  scripts/tree-mutation-revocation-e2e.mjs
-git commit -m "feat(tree): revoke live sessions on expiry and every mutation"
+git add migrations/0016_template_tree_blueprints.sql migrations/0016_template_tree_blueprints.down.sql \
+  packages/server/src/tree/migration-policy.ts packages/server/src/tree/migration-policy.test.ts \
+  packages/server/src/tree/migration-gate.ts packages/server/src/tree/migration-gate.test.ts \
+  packages/server/src/tree/migration.ts packages/server/src/tree/migration.integration.test.ts \
+  packages/server/src/tree/migration-grants.ts packages/server/src/tree/migration-grants.integration.test.ts \
+  packages/server/src/tree/tree-db.ts packages/server/src/tree/content-access.ts \
+  packages/server/src/tree/content-access.integration.test.ts packages/server/src/tree/routes.ts \
+  packages/server/src/tree/event-stream.ts packages/server/src/collab.ts \
+  packages/server/src/tree/restore.ts packages/server/src/tree/restore.integration.test.ts \
+  packages/server/src/metrics.ts packages/server/src/migrations.test.ts \
+  scripts/migrate-tree-templates.ts docs/openapi.json packages/server/src/openapi.test.ts
+git commit -m "feat(tree): migrate historical trees without widening access"
 ```
 
 ---
 
-### Task 7: Effective authoring policy and graph validation
+### Task 8: Template authoring policy and transactional add/rename/remove/move API
 
 **Files:**
-- Create: `packages/server/src/templates/tree-policy.ts`, `tree-policy.test.ts`
-- Modify: `packages/server/src/tree/types.ts`
+- Create: `packages/server/src/templates/tree-policy.ts`, `tree-policy.test.ts`, `packages/server/src/tree/authoring.ts`, `authoring.integration.test.ts`, `authoring-routes.ts`, `authoring-routes.test.ts`
+- Modify: `packages/server/src/tree/move.ts`, `move.integration.test.ts`, `types.ts`, `routes.ts`, `routes.test.ts`, `version-writer.ts`, `snapshot.ts`, `delete-policy.ts`, `delete-policy.test.ts`, `tree-db.ts`
+- Modify: `packages/server/src/api.ts`, `metrics.ts`, `metrics.test.ts`
 
 **Interfaces:**
 - Produces:
@@ -627,9 +648,7 @@ git commit -m "feat(tree): revoke live sessions on expiry and every mutation"
 ```typescript
 export type TreePolicyNode = Pick<CompiledTreeNode,
   'id' | 'parentId' | 'position' | 'placementKey' | 'sectionTypeKey' | 'content'>;
-export type TreeAddOption = {
-  sectionTypeKey: string; placementKey: string | null; label: LocalizedText;
-};
+export type TreeAddOption = {sectionTypeKey: string; placementKey: string | null; label: LocalizedText};
 export type RemoveReason = 'root' | 'required' | 'policy-forbidden'
   | 'required-descendant' | 'forbidden-descendant' | 'child-count'
   | 'invalid-promotion' | 'not-owner';
@@ -637,148 +656,78 @@ export type TreeNodeActions = {
   addChild: boolean; rename: boolean; reorder: boolean; reparent: boolean;
   remove: boolean; removeReason: RemoveReason | null;
 };
-export type TreeMutationCommand =
-  | {type: 'add'; parentId: string; sectionTypeKey: string;
-     placementKey: string | null; position: number; label?: string}
-  | {type: 'rename'; nodeId: string; label: string}
-  | {type: 'move'; nodeId: string; parentId: string; position: number}
-  | {type: 'remove'; nodeId: string}
-  | {type: 'restore'; nodes: readonly TreePolicyNode[]};
-export type ResolvedTreeAuthoringPolicy = TreeAuthoringPolicy;
-export type TreeAuthoringHint = Omit<TreeAuthoringPolicy, 'addChildren'> & {
-  addChildren: {mode: 'any' | 'types' | 'none'; sectionTypeKeys: string[]};
-  addOptions: TreeAddOption[]; actions: TreeNodeActions;
-};
 export function resolveTreeAuthoring(
   manifest: TreeTemplateManifest, node: TreePolicyNode,
-): ResolvedTreeAuthoringPolicy;
+): TreeAuthoringPolicy;
 export function getTreeAuthoringHint(
   manifest: TreeTemplateManifest, nodes: readonly TreePolicyNode[], nodeId: string,
-): TreeAuthoringHint;
-export function getTreeAddOptions(
-  manifest: TreeTemplateManifest, nodes: readonly TreePolicyNode[], parentId: string,
-): TreeAddOption[];
-export function describeTreeNodeActions(
-  manifest: TreeTemplateManifest, nodes: readonly TreePolicyNode[], nodeId: string,
-): TreeNodeActions;
+): TreeAuthoringHint; // normalized addChildren + addOptions + actions
 export function validateTreeMutation(
-  manifest: TreeTemplateManifest, nodes: readonly TreePolicyNode[],
-  command: TreeMutationCommand,
+  manifest: TreeTemplateManifest, nodes: readonly TreePolicyNode[], command: TreeMutationCommand,
 ): {removal?: 'subtree' | 'promote'; normalizedPosition?: number};
-export function assertValidTreeGraph(
-  manifest: TreeTemplateManifest, nodes: readonly TreePolicyNode[],
-): void;
-```
-
-- `TreeMutationCommand` covers add-type/add-placement/rename/move/remove/final-restore; policy errors carry an owner-safe code/path/reason, never ACL maps or labels. Root protections are enforced independently of manifest values.
-
-- [ ] **Step 1: Write the failing policy-matrix tests**
-
-Table-test field precedence, add `any`/IDs/`none`, optional/required/static eligibility, omitted optional placement uniqueness, static existing-node reparent without add options, rename/move combinations, no-op still policy checked, root invariants, required presence, min/max and global depth/node bounds. Removal tests cover subtree descendants protected as required/forbidden, promote order/content preservation and parent/depth/count checks, and exact closed `removeReason` tokens. Final-graph tests cover static/type provenance, non-blueprint parent admission, required exactly once, optional uniqueness, cycles/required forbid, and legal existing children under `addChildren: none`. Add malformed labels/positions and adversarial forged-policy input tests proving caller fields cannot select policy.
-
-- [ ] **Step 2: Run tests to verify they fail**
-
-Run: `npm test -w @lexical-collab/server -- src/templates/tree-policy.test.ts`
-
-Expected: FAIL because the policy resolver/planner does not exist.
-
-- [ ] **Step 3: Implement pure policy and graph checks**
-
-Apply template baseline → type fields → placement fields, then immutable root rules. Keep admission separate from new add options. Validate the complete resulting graph for every command, using current siblings and depth including moving/promoted subtree height. `subtree` must inspect every descendant; `promote` ignores child movable flags only for that declared consequence. Positions clamp only the high end; negative/fractional/cycle/depth errors use their specified codes. Derive owner action/remove hints from the same checks used by later server writes.
-
-- [ ] **Step 4: Run tests to verify they pass**
-
-Run: `npm test -w @lexical-collab/server -- src/templates/tree-policy.test.ts src/templates/tree-manifest.test.ts`
-
-Expected: PASS, with every allowed and denied matrix cell and remove reason covered.
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add packages/server/src/templates/tree-policy.ts packages/server/src/templates/tree-policy.test.ts \
-  packages/server/src/tree/types.ts
-git commit -m "feat(tree): derive and enforce template authoring policy"
-```
-
----
-
-### Task 8: Transactional authoring API and extended move
-
-**Files:**
-- Create: `packages/server/src/tree/authoring.ts`, `authoring.integration.test.ts`, `authoring-routes.ts`, `authoring-routes.test.ts`
-- Modify: `packages/server/src/tree/move.ts`, `move.integration.test.ts`, `routes.ts`, `routes.test.ts`, `types.ts`, `version-writer.ts`, `snapshot.ts`, `delete-policy.ts`, `delete-policy.test.ts`, `tree-db.ts`
-- Modify: `packages/server/src/api.ts`, `metrics.ts`, `metrics.test.ts`
-
-**Interfaces:**
-- Produces:
-
-```typescript
+export function assertValidTreeGraph(manifest: TreeTemplateManifest, nodes: readonly TreePolicyNode[]): void;
 export type AuthoringInput = {
   documentId: string; baseVersion: number; actor: Actor; claims: TreeClaims;
-  bus: TreeEventBus; invalidateTree(treeId: string, eventSeq: number): Promise<void>;
-  hostRegistry?: TreeHostRegistry; // defaults to DENY_ALL_TREE_HOSTS
+  bus: TreeEventBus; hostRegistry?: TreeHostRegistry;
 };
 export async function addTreeNode(input: AuthoringInput & {
   parentId: string; sectionTypeKey: string; placementKey: string | null;
   position: number; label?: string;
 }): Promise<{treeVersion: number; node: VisibleTreeNode; nodes: VisibleTreeNode[];
   placementMap?: Record<string, string>}>;
-export async function renameTreeNode(input: AuthoringInput & {
-  nodeId: string; label: string;
-}): Promise<{treeVersion: number; node: VisibleTreeNode}>;
-export async function removeTreeNode(input: AuthoringInput & {
-  nodeId: string;
-}): Promise<{treeVersion: number; removal: 'subtree' | 'promote';
-  removedNodeIds: string[]; promotedNodeIds: string[];
-  retainedContentDocumentIds: string[]}>;
-// moveNode returns {treeVersion, node, from, to}; all share AuthoringInput's
-// documentId/baseVersion/actor/claims/bus/invalidateTree transaction contract.
+export async function renameTreeNode(input: AuthoringInput & {nodeId: string; label: string}): Promise<{treeVersion: number; node: VisibleTreeNode}>;
+export async function removeTreeNode(input: AuthoringInput & {nodeId: string}): Promise<{
+  treeVersion: number; removal: 'subtree' | 'promote'; removedNodeIds: string[];
+  promotedNodeIds: string[]; retainedContentDocumentIds: string[];
+}>;
 ```
 
-- Routes: `POST /tree/nodes`, `PATCH /tree/nodes/:nodeId`, `DELETE /tree/nodes/:nodeId` (empty body), existing `POST /tree/move`. Add uses only parent/type-or-placement/position/optional label; client cannot send content, config, ACL, policy, role claims, or removal mode.
-- Errors exactly include `TreeVersionRequired`, `TreeVersionConflict`, `TreeForbidden`, `TreeRootMutation`, `TreeRequiredPlacementViolation`, `TreeRenameDenied`, `TreeMoveDenied`, `TreeRemoveDenied`, `TreeChildTypeDenied`, `TreeAddDenied`, `TreeChildBoundsViolation`, `TreePlacementConflict`, `TreeTemplateReferenceInvalid`, `TreeNotFound`, `TreeCycle`, `TreeDepth`, `TreeInvalidPosition`, and `TreeTemplateUnavailable`.
+- Endpoints: `POST /tree/nodes`, `PATCH /tree/nodes/:nodeId`, empty-body `DELETE /tree/nodes/:nodeId`, existing `POST /tree/move` with normalized `from`/`to`. Only parent, type-or-placement, position, optional label and node ID enter requests—never ACL/policy/content/config/role/removal mode.
+- Exact errors include `TreeVersionRequired` (428), `TreeVersionConflict`/`TreeRootMutation`/required/rename/move/remove/child/promote errors (409), `TreeForbidden` (403), `TreeTemplateReferenceInvalid`/`TreeCycle`/`TreeDepth`/`TreeInvalidPosition` (422), `TreeNotFound` (404), and unavailable pin errors. Policy resolver/action hint feeds Task 9 owner projection; server repeats every check under lock.
 
-- [ ] **Step 1: Write failing command, security, and rollback integration tests**
+- [ ] **Step 1: Write failing policy matrix and command/rollback integration tests**
 
-Exercise all allowed add/rename/reorder/reparent/subtree/promote paths with normalized contiguous positions, stable content IDs/keys/titles/history across rename/move, actor/pin audit, one event/snapshot/version, and static-subtree placement maps. Every denied cell asserts its distinct code and zero changes; include required-vs-present placement conflict, unknown/mismatched reference, add disabled vs parent admission, required or destructive-descendant protection, root move/delete, protected no-op, stale/missing ETag, non-owner 403 before sensitive placement details, and malformed unknown-body fields. Assert missing/duplicate content seeding failures roll back nodes/documents/history/events/snapshots, internal documents remain unlisted, removal retains and denies content and closes providers, delete protection uses retained markers, and the 61st rapid structural request receives 429 without sensitive logs. Verify same-label/no-op move writes no new event and current version only after policy passes.
+Cover field precedence; required/optional/initial and omitted placement uniqueness; add `any`/IDs/`none` versus narrower type add options; static existing-node reparent without add option; rename/reorder/reparent combinations; root invariants/min/max/depth/128. Removal covers subtree required/forbid descendant protection and promote ordering/content preservation/target count/depth/admission with exact `removeReason`. Every allowed path yields normalized contiguous siblings/stable content/reserved history/pin/actor and one event/version/snapshot; denied cells return exact errors and zero writes. Test missing/stale If-Match, non-owner 403 before references, malformed/unknown bodies, required-vs-present placement conflict versus unknown reference, add-disabled versus child-type denial, protected no-op writes none, and induced document/history/event failure leaves no nodes/documents/orphans/audit. Custom add labels succeed only when effective `renamable` is true; otherwise the resolved default applies and supplied labels reject. Rename/move preserves content ID/key/title/history; removal retains but denies ordinary content until Task 11’s finite collection.
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [ ] **Step 2: Run policy and command tests to verify failure**
 
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/authoring-routes.test.ts src/tree/authoring.integration.test.ts src/tree/move.integration.test.ts src/tree/delete-policy.test.ts`
+Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/templates/tree-policy.test.ts src/tree/authoring-routes.test.ts src/tree/authoring.integration.test.ts src/tree/move.integration.test.ts`
 
-Expected: FAIL because add/rename/delete and policy-aware move are not implemented.
+Expected: FAIL because there is no policy-aware authoring command set.
 
-- [ ] **Step 3: Implement strict routes and shared mutation transactions**
+- [ ] **Step 3: Implement pure policy and shared transactional writers**
 
-Authenticate and owner-check before decoding sensitive references, apply the structural token bucket, require exact ETags, lock and recheck version/migration/pin under the same client, and load the full current graph. Resolve content/descriptors only from the manifest, reuse instantiation’s client-based content creation for add subtrees, normalize siblings atomically, and call `writeTreeVersion` once. Extend move to skip target admission for same-parent reorder but enforce source reparent plus target admission/count/depth cross-parent. Remove retains all document markers/rows and derives its mode server-side. After every non-no-op commit, call Task 6 `invalidateTree(treeId, eventSeq)` so every content room closes fleet-wide, then publish safely. Emit low-cardinality counters only.
+Apply manifest baseline → type → placement → immutable root rules; distinguish existing-child admission from new adds. Validate the entire resulting graph including provenance, parent admission, unique required/optional placements, depth/count/budgets. Same-parent move requires only reorder; cross-parent move adds source reparent and target checks; high positions clamp but malformed positions/cycles reject. Reuse transaction-client content creation for static subtrees, normalize positions atomically and call one version writer. Server derives removal mode; unsupported commands return distinct policy errors. Task 10 adds shared invalidation to every writer without changing policy behavior.
 
-- [ ] **Step 4: Run all structural and migration-schema tests to verify they pass**
+- [ ] **Step 4: Run policy, command, deletion and metrics tests to verify pass**
 
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/authoring-routes.test.ts src/tree/authoring.integration.test.ts src/tree/move.integration.test.ts src/tree/routes.test.ts src/tree/delete-policy.test.ts src/metrics.test.ts`
+Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/templates/tree-policy.test.ts src/tree/authoring-routes.test.ts src/tree/authoring.integration.test.ts src/tree/move.integration.test.ts src/tree/delete-policy.test.ts src/tree/routes.test.ts src/metrics.test.ts`
 
-Expected: PASS; forged policy/ACL/content bodies cannot change authority and failures are atomic.
+Expected: PASS with zero authority-bearing body fields or partial writes.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add packages/server/src/tree/authoring.ts packages/server/src/tree/authoring.integration.test.ts \
+git add packages/server/src/templates/tree-policy.ts packages/server/src/templates/tree-policy.test.ts \
+  packages/server/src/tree/authoring.ts packages/server/src/tree/authoring.integration.test.ts \
   packages/server/src/tree/authoring-routes.ts packages/server/src/tree/authoring-routes.test.ts \
   packages/server/src/tree/move.ts packages/server/src/tree/move.integration.test.ts \
-  packages/server/src/tree/routes.ts packages/server/src/tree/routes.test.ts \
-  packages/server/src/tree/types.ts packages/server/src/tree/version-writer.ts \
+  packages/server/src/tree/types.ts packages/server/src/tree/routes.ts \
+  packages/server/src/tree/routes.test.ts packages/server/src/tree/version-writer.ts \
   packages/server/src/tree/snapshot.ts packages/server/src/tree/delete-policy.ts \
   packages/server/src/tree/delete-policy.test.ts packages/server/src/tree/tree-db.ts \
   packages/server/src/api.ts packages/server/src/metrics.ts packages/server/src/metrics.test.ts
-git commit -m "feat(tree): add policy-driven authoring commands"
+git commit -m "feat(tree): enforce template policy on structural authoring"
 ```
 
 ---
 
-### Task 9: Schema-2 audit history, owner hints, and current-pin restore
+### Task 9: Schema-2 history, template upgrades, recipient invalidations, and current-pin restore
 
 **Files:**
-- Modify: `packages/server/src/tree/types.ts`, `snapshot.ts`, `snapshot.test.ts`, `version-writer.ts`, `version-writer.integration.test.ts`, `history.ts`, `history.test.ts`, `history.integration.test.ts`, `restore.ts`, `restore.integration.test.ts`, `tree-db.ts`, `routes.ts`, `routes.test.ts`, `event-hub.ts`, `event-hub.test.ts`
-- Modify: `packages/server/src/tree/authoring.integration.test.ts`, `move.integration.test.ts`, `instantiate.integration.test.ts`
+- Create: `packages/server/src/tree/template-upgrade.ts`, `template-upgrade.test.ts`, `upgrade.ts`, `upgrade.integration.test.ts`, `recipient-events.ts`, `recipient-events.test.ts`, `recipient-events.integration.test.ts`
+- Modify: `packages/server/src/tree/types.ts`, `snapshot.ts`, `snapshot.test.ts`, `version-writer.ts`, `version-writer.integration.test.ts`, `history.ts`, `history.test.ts`, `history.integration.test.ts`, `restore.ts`, `restore.integration.test.ts`, `tree-db.ts`, `routes.ts`, `routes.test.ts`, `event-stream.ts`, `event-stream.test.ts`, `event-hub.ts`, `event-hub.test.ts`
+- Modify: `packages/server/src/tree/instantiate.integration.test.ts`, `authoring.integration.test.ts`, `migration.integration.test.ts`, `docs/openapi.json`, `packages/server/src/openapi.test.ts`
 
 **Interfaces:**
 - Produces:
@@ -791,7 +740,7 @@ export type TreeSnapshotState = LegacyTreeSnapshotV1 | {
   nodes: Array<Omit<SnapshotNode, 'contentDocumentId'> & {
     contentDocumentId: string | null; content: TreeContentBond;
     placementKey: string | null; sectionTypeKey: string;
-    authoring: ResolvedTreeAuthoringPolicy; acl: NodeAcl;
+    authoring: TreeAuthoringPolicy; acl: NodeAcl;
   }>;
 };
 export type TreeDiff = {
@@ -799,285 +748,154 @@ export type TreeDiff = {
   contentChanged: string[]; templateChanged: boolean;
   policyChanged: string[]; capabilitiesChanged: string[];
 };
-```
-
-- `GET /tree` adds per-node capabilities and visible provenance; owner adds effective policy/`addOptions`/`actions`, non-owner receives no role maps/policy/reasons. New event types are `tree.instantiated`, `tree.template.applied`, `tree.migration.applied`, and `tree.migration.grants.approved`; ordinary events retain safe filtering, migration events carry only target/diffHash, and owner-only audit payloads never reach non-owners.
-- Restore errors include `TreeRestoreTemplateUnavailable`, `TreeRestorePolicyConflict`, `TreeRestoreContentBondConflict`, `TreeRestoreProvenanceRequired`, and existing `TreeRestoreMissingContent`. Restore accepts the same optional `hostRegistry` / deny-all default for current descriptor validation and never invokes a host backend.
-
-- [ ] **Step 1: Write failing snapshot, hidden-data, history, and restore tests**
-
-Dual-read legacy schema 1 unchanged and strictly validate schema 2 pin/full nested content bond, policy/ACL, provenance, nullable host bonds and null-skipping content uniqueness. Change the instantiation integration assertion from its Task 3 storage-compatible schema-1 interim snapshot to a complete schema-2 version-1 snapshot; this fails before Task 9 and proves new instances never retain the interim shape in the final branch. Assert add/rename/move/remove actor/old-new/removal/retained IDs and template identity/version/hash audit plus exact diff categories; non-owner reset/event/history cannot expose owner policy or removed/hidden details. Restore tests change the historical ACL/pin/policy to hostile values and prove the current pin/current derived map wins. Cover surviving/re-added content ID, kind, nested ID/version/hash/null differences and host descriptors as `TreeRestoreContentBondConflict`; missing retained doc, unknown placement/type, current pin unavailable, required/forbid/admission/count/depth violations as atomic errors; deprecated current pin success; no host call; schema-1 target provenance conflict; new current-policy snapshot; no-op/stale behavior; and detailed owner vs safe non-owner wake-ups.
-
-- [ ] **Step 2: Run tests to verify they fail**
-
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/snapshot.test.ts src/tree/history.test.ts src/tree/history.integration.test.ts src/tree/restore.integration.test.ts src/tree/routes.test.ts src/tree/instantiate.integration.test.ts`
-
-Expected: FAIL because schema-2 audit and current-policy restore do not exist.
-
-- [ ] **Step 3: Implement dual-read snapshots and shared current-pin validation**
-
-Build schema-2 snapshots from current rows plus exact current manifest, selecting actual complete ACL maps and effective policy for audit only. Extend summaries/diffs without non-owner delivery. Owner GET action hints call Task 7 over the complete current graph before filtering. Restore locks/version-checks first, rejects schema-1 restore provenance, resolves the exact current pin including deprecated, validates every target bond and final policy graph before deletion, checks retained document nested provenance without seeding/latest, then writes target structure/labels with current descriptors/derived ACLs and a new immutable restore version. Task 6 invalidates all tree rooms after commit and fresh connections re-admit; no snapshot authority or host call is used.
-
-- [ ] **Step 4: Run history, mutation, restore, and disclosure tests to verify they pass**
-
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/snapshot.test.ts src/tree/version-writer.integration.test.ts src/tree/history.test.ts src/tree/history.integration.test.ts src/tree/restore.integration.test.ts src/tree/authoring.integration.test.ts src/tree/move.integration.test.ts src/tree/instantiate.integration.test.ts src/tree/routes.test.ts src/tree/event-hub.test.ts`
-
-Expected: PASS; every audit row has actor/current pin and no historical ACL/policy becomes live.
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add packages/server/src/tree
-git commit -m "feat(tree): audit schema-2 template history and restore"
-```
-
----
-
-### Task 10: Explicit same-ID template preview/apply and changed-template restore coverage
-
-**Files:**
-- Create: `packages/server/src/tree/template-upgrade.ts`, `template-upgrade.test.ts`, `upgrade.ts`, `upgrade.integration.test.ts`
-- Modify: `packages/server/src/tree/authoring-routes.ts`, `authoring-routes.test.ts`, `routes.ts`, `types.ts`, `history.ts`, `restore.integration.test.ts`, `event-hub.ts`
-- Modify: `docs/openapi.json`, `packages/server/src/openapi.test.ts`
-
-**Interfaces:**
-- Produces:
-
-```typescript
 export function buildTreeTemplateUpgradePlan(input: {
   currentManifest: TreeTemplateManifest; targetManifest: TreeTemplateManifest;
   currentRows: readonly TreeNodeRow[];
 }): TreeTemplateUpgradePlan;
-export async function previewTreeTemplate(input: {
-  documentId: string; templateVersion: string; claims: TreeClaims;
-  hostRegistry?: TreeHostRegistry; // defaults to DENY_ALL_TREE_HOSTS
-}): Promise<TreeTemplateUpgradePlan>;
 export async function applyTreeTemplate(input: AuthoringInput & {
   templateVersion: string; planHash: string;
 }): Promise<{treeVersion: number; template: TreeTemplatePin}>;
-```
-
-- `TreeTemplateUpgradePlan` contains exact target `{id,version,manifestHash}`, deterministic added/removed/moved/renamed/retyped nodes, content consequences, normalized policy and whole-map/per-node capability diffs, owner-safe conflicts, and canonical `planHash`. Routes are `POST /tree/template/preview` and `/apply`; version must be exact and ID unchanged.
-
-- [ ] **Step 1: Write failing deterministic-plan and privilege-escalation tests**
-
-Prove matching static nodes by placement and repeatable nodes by stable ID/type; deterministic operations and plan hash across row order; content creation only for additions; retained removal docs; target required/removal/admission/count/budget/provenance checks; rejection of unknown-type survivors, cross-ID targets, empty/conflicting apply, stale If-Match and plan drift. ACL tests change a type/default override and assert preview names the effective changes and apply preserves no stored exception. Publication of a newer/default/clone version alone changes no current pin. Apply tests assert owner + manage-tree denial matrix, one version/event/schema-2 snapshot/current hash/actor, atomic rollback, Task 6 all-tree fleet-wide socket closure, and safe SSE. Add restore-after-apply cases for removed placements/types, policy conflicts, changed current ACLs, nested content-contract/hash conflicts, and success only when target provenance/bonds resolve.
-
-- [ ] **Step 2: Run tests to verify they fail**
-
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/template-upgrade.test.ts src/tree/upgrade.integration.test.ts src/tree/restore.integration.test.ts src/tree/authoring-routes.test.ts`
-
-Expected: FAIL because preview/apply routes and planner are absent.
-
-- [ ] **Step 3: Implement deterministic reconciliation and atomic apply**
-
-Preview resolves the exact target published version of the same ID and reconciles without writes. Apply locks and revalidates owner/ETag/migration/current pin, reruns the same pure planner, rejects hash drift, resolves any new nested documents, validates the final target graph and current removal constraints, persists stable surviving IDs/content bonds and only necessary additions/removals, updates the pin, and writes `tree.template.applied` + target audit values atomically. Invoke Task 6 all-tree invalidation and refresh clients post-commit; nothing propagates merely from registry publication.
-
-- [ ] **Step 4: Run upgrade, restore, history, and API contract tests to verify they pass**
-
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/template-upgrade.test.ts src/tree/upgrade.integration.test.ts src/tree/restore.integration.test.ts src/tree/authoring-routes.test.ts src/tree/history.integration.test.ts src/openapi.test.ts`
-
-Expected: PASS; no clone/upgrade/restore path silently grants, revokes, rebinds, or reseeds outside the reviewed plan.
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add packages/server/src/tree/template-upgrade.ts packages/server/src/tree/template-upgrade.test.ts \
-  packages/server/src/tree/upgrade.ts packages/server/src/tree/upgrade.integration.test.ts \
-  packages/server/src/tree/authoring-routes.ts packages/server/src/tree/authoring-routes.test.ts \
-  packages/server/src/tree/routes.ts packages/server/src/tree/types.ts \
-  packages/server/src/tree/history.ts packages/server/src/tree/restore.integration.test.ts \
-  packages/server/src/tree/event-hub.ts docs/openapi.json packages/server/src/openapi.test.ts
-git commit -m "feat(tree): support explicit template upgrades"
-```
-
----
-
-### Task 11: Resumable non-widening migration, grant review, and closed cutover
-
-**Files:**
-- Create: `packages/server/src/tree/migration-policy.ts`, `migration-policy.test.ts`, `migration-gate.ts`, `migration-gate.test.ts`, `migration.ts`, `migration.integration.test.ts`, `migration-grants.ts`, `migration-grants.integration.test.ts`, `scripts/migrate-tree-templates.ts`
-- Modify: `migrations/0016_template_tree_blueprints.sql`, `.down.sql`; `packages/server/src/tree/tree-db.ts`, `routes.ts`, `event-stream.ts`, `content-access.ts`, `content-access.integration.test.ts`, `restore.ts`, `restore.integration.test.ts`, `delete-policy.ts`
-- Modify: `packages/server/src/collab.ts`, `auth-jwt-mode.test.ts`, `index.ts`, `readiness.ts`, `metrics.ts`, `migrations.test.ts`, `README.md`, `.env.example`, `docs/openapi.json`, `packages/server/src/openapi.test.ts`
-
-**Interfaces:**
-- Produces:
-
-```typescript
-export type TreeMigrationState =
-  'pending' | 'running' | 'complete' | 'failed' | 'unrepresentable';
-export type LegacyMigrationAssignment = {
-  principalId: string; role: DocumentRole; nodeRoles?: Record<string, string[]>;
-};
-export type SignedLegacyMigrationEvidence = {
-  issuer: string; audience: string; expiresAt: number;
-  assignments: readonly LegacyMigrationAssignment[];
-};
-export type EffectivePrincipalDiff = {
-  nodes: Array<{nodeId: string; principal: string; old: TreeCapability[];
-    next: TreeCapability[]; oldVisible: boolean; nextVisible: boolean;
-    gained: TreeCapability[]; lost: TreeCapability[]}>;
-};
-export function planLegacyMigration(input: {
-  rows: readonly TreeNodeRow[];
-  defaultManifest: TreeTemplateManifest;
-  ownerOnlyManifest: TreeTemplateManifest;
-  externalEvidence?: SignedLegacyMigrationEvidence;
-}): {target: TreeTemplatePin; diff: EffectivePrincipalDiff; diffHash: string};
-export async function migrateLegacyTrees(input: {
-  actor: Actor; invalidateTree(treeId: string, eventSeq: number): Promise<void>;
-  externalEvidenceByTree?: ReadonlyMap<string, SignedLegacyMigrationEvidence>;
-  retryUnrepresentableTreeId?: string;
-}): Promise<{equivalent: number; ownerOnly: number; alreadyComplete: number;
-  failed: number; unrepresentable: number}>;
-export async function previewMigrationGrantChange(input: {
-  documentId: string; target: TreeTemplateRef; claims: TreeClaims;
-}): Promise<{target: TreeTemplatePin; diff: EffectivePrincipalDiff; diffHash: string}>;
-export async function approveMigrationGrantChange(input: AuthoringInput & {
-  target: TreeTemplateRef; diffHash: string; approve: true;
-}): Promise<{treeVersion: number; template: TreeTemplatePin}>;
-export async function assertTreeMigrationReady(
-  documentId: string, db?: Queryable,
-): Promise<void>;
-```
-
-- CLI `./node_modules/.bin/tsx scripts/migrate-tree-templates.ts` marks null-state trees pending and processes `pending/running/failed`; only explicit service `--retry-unrepresentable <treeId>` opens reviewed repair. Routes `POST /tree/migration/grants/preview` and `/approve` are owner-grant-only. Approval body adds `approve: true`; this is the sole migration ID-changing adoption path. README documents pre-cutover app rollback, failed/running retry, reviewed unrepresentable repair, and post-cutover restore-from-backup—not down migration as ACL rollback.
-
-- [ ] **Step 1: Write failing principal-diff, grant-review, gate, and recovery tests**
-
-Fixture an exactly equivalent legacy tree and restricted trees with hidden nested nodes, foreign named roles, comments/assets/history/export/search-like fixtures, plus a content-document owner with no tree grant. The principal grid must contain owner, all four other base roles, and every legacy named role across every node; verified actor-specific evidence expands those claims per affected principal, while unknown issuer assignments or missing/expired/incomplete signed evidence blocks as unrepresentable. compare old implied and proposed exact sets with full ancestors, old/new visibility, gained/lost, canonical deterministic `diffHash`. Only exact equality pins `flowdoc/default-tree@1.0.0`; restricted cases pin `flowdoc/owner-only-migration-tree@1.0.0`, remain non-public indefinitely, and any owner-only gained cell blocks. Migration preserves node/content/history structure and writes exactly one `tree.migration.applied` `{target,diffHash}` + actor/schema-2 migration snapshot. Grant preview recomputes owner-only diff; approval rejects false/missing affirmative consent, cross-ID ordinary upgrades, stale graph/diff hash, and unsafe target graph, then writes `tree.migration.grants.approved` atomically and permits only reviewed additions. Malformed ACL/content bonds, cross-tree/bucket attachment, cycles/depth/budgets, unknown kinds, incomplete evidence stay unrepresented with no pin and `503 TreeMigrationUnrepresentable`; pending/running/failed return retryable `503` everywhere. Test out-of-scope 404, generic non-owner errors/no diff logs, idempotent running/failed resume, induced rollback, forward/down pre-cutover fixture, service-only unrepresentable recovery, fleet-wide invalidation, old schema-1 readable-but-not-restorable history, and selected migration-snapshot restore. Prove every non-owner loses hidden rows/content/comments/assets/history/search/cache/SSE/rooms after owner-only migration—including document owners and foreign node-role holders.
-
-- [ ] **Step 2: Run migration, grant-review, and gate tests to verify they fail**
-
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/migration-policy.test.ts src/tree/migration-gate.test.ts src/tree/migration.integration.test.ts src/tree/migration-grants.integration.test.ts src/tree/content-access.integration.test.ts src/tree/restore.integration.test.ts src/migrations.test.ts`
-
-Expected: FAIL because non-widening planning, grant approval, and the additional gate states do not exist.
-
-- [ ] **Step 3: Implement diff planning, per-tree migration, and affirmative grant adoption**
-
-Compute the finite principal grid and canonical node+diff hash without logging it. The service loader verifies external evidence signature/issuer/audience/algorithm/expiry before constructing typed assignments; raw unsigned/unknown JSON is not accepted as complete evidence. Validate all evidence before writes; acquire each tree lock/recheck idempotency, choose default only on no gained **or lost** cell for default equivalence, otherwise choose the standalone owner-only artifact only if it has no gained cell, and commit actual pin/provenance/descriptors/markers/event/snapshot. Mark complete only after the selected transaction commits; uncertainty/failure substitutes nothing and unrepresentable requires explicit repair. Approval requires an owner matching tree grant, current If-Match/pin, affirmative boolean, recomputed same target graph/diff/hash, and atomic event/version/snapshot before Task 6 all-tree invalidation. Wire migration-state gates into every Task 5 inventory row and Hocuspocus admission, preserving `Retry-After: 30` only for retryable states and no private details in responses/metrics.
-
-- [ ] **Step 4: Run migration, legacy compatibility, API, and negative-access tests to verify they pass**
-
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/migration-policy.test.ts src/tree/migration-gate.test.ts src/tree/migration.integration.test.ts src/tree/migration-grants.integration.test.ts src/tree/content-access.integration.test.ts src/tree/restore.integration.test.ts src/tree/routes.test.ts src/tree/event-stream.test.ts src/auth-jwt-mode.test.ts src/migrations.test.ts src/openapi.test.ts`
-
-Expected: PASS; only exact-equivalent trees receive default breadth, every broader owner-only adoption is reviewed, and no mixed/partial ACL mode becomes readable.
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add migrations/0016_template_tree_blueprints.sql migrations/0016_template_tree_blueprints.down.sql \
-  packages/server/src/tree/migration-policy.ts packages/server/src/tree/migration-policy.test.ts \
-  packages/server/src/tree/migration-gate.ts packages/server/src/tree/migration-gate.test.ts \
-  packages/server/src/tree/migration.ts packages/server/src/tree/migration.integration.test.ts \
-  packages/server/src/tree/migration-grants.ts packages/server/src/tree/migration-grants.integration.test.ts \
-  packages/server/src/tree/tree-db.ts packages/server/src/tree/routes.ts \
-  packages/server/src/tree/event-stream.ts packages/server/src/tree/content-access.ts \
-  packages/server/src/tree/content-access.integration.test.ts packages/server/src/tree/restore.ts \
-  packages/server/src/tree/restore.integration.test.ts packages/server/src/tree/delete-policy.ts \
-  packages/server/src/collab.ts packages/server/src/auth-jwt-mode.test.ts \
-  packages/server/src/index.ts packages/server/src/readiness.ts packages/server/src/metrics.ts \
-  packages/server/src/migrations.test.ts scripts/migrate-tree-templates.ts \
-  README.md .env.example docs/openapi.json packages/server/src/openapi.test.ts
-git commit -m "feat(tree): migrate legacy access without widening grants"
-```
-
----
-
-### Task 12: Recipient-safe delivery, dev containment, redaction, and shared abuse bounds
-
-**Files:**
-- Create: `packages/server/src/observability.ts`, `observability.test.ts`, `distributed-rate-limit.ts`, `distributed-rate-limit.integration.test.ts`, `packages/server/src/tree/recipient-events.ts`, `recipient-events.test.ts`, `recipient-events.integration.test.ts`, `input-budgets.ts`, `input-budgets.test.ts`
-- Modify: `packages/server/src/tree/types.ts`, `tree-db.ts`, `visibility.ts`, `routes.ts`, `routes.test.ts`, `event-stream.ts`, `event-stream.test.ts`, `event-hub.ts`, `event-hub.test.ts`, `packages/server/src/env.ts`, `api.ts`, `index.ts`, `readiness.ts`, `rate-limit.ts`, `metrics.ts`, `metrics.test.ts`, `document-persistence.ts`, `comments-db.ts`, `flowdoc-routes.ts`
-- Modify: `packages/react/src/CollaborativeEditor.tsx`, `anchors/HostAnchorContext.tsx`, `HostAnchorNode.tsx`, `HostAnchorNode.test.tsx`, `HostAnchorPlugin.tsx`, `HostAnchorPlugin.test.tsx`, `packages/react/src/types.ts`
-- Modify: `apps/web/src/tree-events.ts`, `tree-events.test.ts`, `scripts/tree-multi-instance-e2e.mjs`, `scripts/tree-mutation-revocation-e2e.mjs`, `README.md`, `.env.example`
-
-**Interfaces:**
-- Produces:
-
-```typescript
 export type RecipientTreeDelivery =
   | {type: 'tree.invalidated'; cursor: string}
   | {type: 'tree.snapshot'; cursor: string; snapshot: RecipientTreeSnapshot};
-export function projectTreeDelivery(input: {
-  recipientKey: string; ownerGranted: boolean;
-  current: RecipientTreeSnapshot; previous: RecipientTreeSnapshot | null;
-  durableEventSeq: number;
-}): RecipientTreeDelivery | null;
 export function issueOpaqueSubscriptionCursor(input: {
   subscriptionId: string; eventSeq: number; expiresAt: number;
 }): string;
-export function sanitizeOperationalEvent(value: unknown): {
-  at: string; region: string; routeId: string; statusClass: string;
-  latencyBucket: string; errorCode?: string; result: string;
-};
-export function createSharedRateLimiter(deps: {
-  increment(keyHmac: string, ttlSeconds: number): Promise<number>;
-  hmac(value: string): string;
-}): {take(input: {bucket: string; principal: string; documentId?: string;
-  limit: number}): Promise<boolean>};
-// flowdoc CollaborativeEditor gains authorizationGeneration?: number,
-// forwarded to HostAnchorProvider/Plugin/render props; changes invalidate
-// resolved target metadata and outstanding create results, not the outer editor.
 ```
 
-- Non-owner `GET /tree` omits global `treeVersion`/history versions and `tree.invalidated` omits node/version/raw sequence; owner projections retain detailed versions/actors. Cursor state is opaque random, bounded, server-side, recipient/token-bound, rechecked on replay, and discarded on grant/expiry; unknown cursor causes an authorized fresh filtered snapshot, not raw-sequence disclosure. Visible-projection equality suppresses delivery; hidden-only activity emits nothing.
-- Input ceilings are the design’s 256-byte labels/4 KiB instructions, 4 MiB response projection, 10 MiB asset/rendition, 64 MiB FlowDoc export, 16 MiB support bundle, bounded comment/search rows and 2-second visible work budget. No search feature is invented: absent search/support routes remain production-absent/default-deny while every inventoried path and future registration must carry the listed cap/central authorization.
+- All new templated instantiate/mutation/migration snapshots become schema 2 now, replacing interim schema-1 outputs; schema-1 rows remain readable audit data and `409 TreeRestoreProvenanceRequired` as restore targets. Event types add `tree.instantiated`, `tree.template.applied`, `tree.migration.applied`, `tree.migration.grants.approved`; migration payload contains only target/diffHash.
+- Upgrade routes `POST /tree/template/preview` and `/apply` are same-ID only and never grant-adopt cross-ID migration pins. Plans include deterministic operations/content consequences/whole-map capability-policy diffs/conflicts/plan hash. Owner history/actions use complete graph; non-owner gets no policy or full versions.
+- Restore accepts an injectable erased lookup (`(contentDocumentId) => Promise<boolean>` initially empty) and rejects erased true with `409 TreeRestoreContentErased`; Task 11 supplies actual tombstone ledger/status/expiry. Content bond conflicts return `TreeRestoreContentBondConflict`; missing current pin/policy errors stay atomic.
 
-- [ ] **Step 1: Write failing privacy, dev-bind, redaction, and shared-limit tests**
+- [ ] **Step 1: Write failing schema/audit/recipient/restore/upgrade tests**
 
-Assert recipient projection/ETag changes only when visible structure/descriptors/policy/capabilities change; non-owners receive no version, hidden ID/count/gap, raw cursor, or downgrade diff. Vary hidden subtree sizes/replay order and compare streams/coarse scheduler outcomes; 250 ms coalescing collates only visible changes and clears state on token/grant change. Test opaque resume/fallback and `private, no-store`. Dev-mode startup rejects `0.0.0.0`, `::`, public/proxy-exposed binds without exact `ALLOW_UNSAFE_PUBLIC_DEV_AUTH=true`, production refuses dev regardless, socket peer must be loopback, JWT-mode dev routes are generic 404, loopback dev mint succeeds only within 10/minute and 16 KiB, and no bearer/body/claims enter logs. Inject nested secrets, Unicode/encoded URLs, prototype keys, template/comment text, raw DB errors, Authorization/cookies/API keys/signed URLs/configs/stacks/actors/IDs and assert allowlisted application/proxy/analytics/support output strips them all; no hashes become metric labels. Across two instances assert 61st write, 31st comment, 61st search, 6th Replace All and 11th dev mint are bounded while another principal/document is unaffected. Exercise result caps, 128-section fan-out, many tabs/max pages/large payloads and cancellation without hidden work changing counts. Mount malicious inline-anchor fixtures with stored target labels/resolved IDs and every unsafe origin/redirect shape: pre-resolution and denied/expired results show only “Linked section”/“Unavailable link”; provider teardown/generation/expiry discards metadata, late create responses insert nothing, and framework code performs no URL-derived fetch or successor-origin navigation.
+Strictly dual-read old snapshots and validate schema-2 pin/full nested bond (`template:null` only intentionally empty), nullable host bonds, policy/ACL/provenance/null-skipping content uniqueness. Update instantiate/migration expectations to schema-2 version-1/baseline. Add/rename/move/remove/apply audit checks exact actor/old-new/retained IDs/current pin; diff categories hide from non-owners. Test recipient ETags/change suppression: hidden-only activity no output, visible changes only `tree.invalidated`, no global versions/raw cursor/hidden counts/durable hidden client projections, and scoped binding has only target/rootId null. Vary hidden subtree sizes and replay orders, compare recipient byte streams and coarse timings, and purge cursor/cache state after token expiry or grant/migration change. Restore must ignore hostile historical ACL/pin/policy and derive current. Cover stable root identity/content bond, unknown type/placement/current pin unavailable, required/count/admission/depth/current `removal: forbid` omissions, missing retained doc, and every content kind/ID/nested version/hash/null/host descriptor difference as conflicts; deprecated pin succeeds, no host call. Injected erased lookup returns canonical `TreeRestoreContentErased` before writes. Upgrade plans are deterministic; publication alone changes no pin, target-demoted required placements can retire only when preview calls it out, current `removal: forbid` still blocks automatic removal, apply rejects cross-ID/empty/conflict/stale/drift plans, and no stored ACL exception survives. Replay/coalescing uses opaque recipient-bound expiring cursors and fresh snapshot on unknown cursor.
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [ ] **Step 2: Run tests to verify failure**
 
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/recipient-events.test.ts src/tree/recipient-events.integration.test.ts src/observability.test.ts src/distributed-rate-limit.integration.test.ts src/input-budgets.test.ts src/tree/event-stream.test.ts src/metrics.test.ts`
+Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/snapshot.test.ts src/tree/history.test.ts src/tree/history.integration.test.ts src/tree/restore.integration.test.ts src/tree/template-upgrade.test.ts src/tree/upgrade.integration.test.ts src/tree/recipient-events.test.ts src/tree/recipient-events.integration.test.ts src/tree/routes.test.ts`
 
-Expected: FAIL because version-free projection delivery, shared budgets, dev containment, and central sanitization are not implemented.
+Expected: FAIL because complete schema-2/recipient delivery/upgrade/current-pin checks are absent.
 
-- [ ] **Step 3: Implement recipient-bound delivery and bounded deployment controls**
+- [ ] **Step 3: Implement current-pin audit, history/restore and deterministic upgrades**
 
-Recompute filtered projections on event/replay and emit only owner detailed activity or non-owner `tree.invalidated`; coalesce per recipient/tree for 250 ms and replace raw SSE IDs with expiring opaque cursor mappings. Gate dev mode at config/listen/socket peer, unmount production dev-token routes, and cap its body/mint bucket. Move all newly introduced and tree/privacy operational logs through the sanitizer and route existing tree-related console calls through it; preserve only allowlisted fields and static cardinality enums. Use Redis-backed expiring HMAC keys for principal/document buckets through existing Redis wiring, with in-memory state only for isolated unit tests. Enforce early byte/result/response/cancellation budgets and stagger initial fan-out 0–500 ms with non-overlapping polls and bounded in-flight requests; preserve existing non-tree bounds. Forward an `authorizationGeneration` through `CollaborativeEditor` to inline anchor providers/plugins/renderers so each mutation/expiry/ACL/attachment change clears resolved target metadata and late create promises without remounting the outer editor; fallback output is generic text, never a target-derived stored label or host response URL.
+Resolve actual current ACL/policy for schema-2 audit; never read snapshots as authority. Owner GET hints re-resolve Task 8 on complete graph, then filter. Restore locks/version-checks first, validates every target bond and final graph before deletion, retained nested provenance without latest/reseeding, current erased lookup, and appends new current-policy version. Preview target published same-ID exact version; apply recomputes under lock, persists stable surviving IDs/bonds and only necessary additions/removals, changes pin and audit atomically. Non-owner SSE re-evaluates current filtered projections and emits only changed opaque invalidations, with 250 ms coalescing per recipient/tree.
 
-- [ ] **Step 4: Run privacy, multi-instance, UI-stream, and bounds tests to verify they pass**
+- [ ] **Step 4: Run history, recipient, restore, upgrade and legacy tests to verify pass**
 
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/recipient-events.test.ts src/tree/recipient-events.integration.test.ts src/observability.test.ts src/distributed-rate-limit.integration.test.ts src/input-budgets.test.ts src/tree/event-stream.test.ts src/tree/event-hub.test.ts src/tree/routes.test.ts src/metrics.test.ts && npm test -w @lexical-collab/web -- src/tree-events.test.ts`
+Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/snapshot.test.ts src/tree/version-writer.integration.test.ts src/tree/history.test.ts src/tree/history.integration.test.ts src/tree/restore.integration.test.ts src/tree/template-upgrade.test.ts src/tree/upgrade.integration.test.ts src/tree/recipient-events.test.ts src/tree/recipient-events.integration.test.ts src/tree/instantiate.integration.test.ts src/tree/authoring.integration.test.ts src/tree/migration.integration.test.ts src/tree/event-hub.test.ts src/openapi.test.ts`
 
-Expected: PASS. Run `npm test -w flowdoc -- src/anchors/HostAnchorNode.test.tsx src/anchors/HostAnchorPlugin.test.tsx` for generation purge/generic-placeholder/late-create cases. Run `npm run test:tree-multi` and `node scripts/tree-mutation-revocation-e2e.mjs`; expect opaque recipient-safe streams, bounded rates, expiry/reconnect and clean multi-instance behavior with no sensitive log output.
+Expected: PASS; no historical ACL/pin/content/hidden version is replayed or leaked.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add packages/server/src/observability.ts packages/server/src/observability.test.ts \
-  packages/server/src/distributed-rate-limit.ts \
-  packages/server/src/distributed-rate-limit.integration.test.ts \
-  packages/server/src/input-budgets.ts packages/server/src/input-budgets.test.ts \
-  packages/server/src/tree/recipient-events.ts \
-  packages/server/src/tree/recipient-events.test.ts \
-  packages/server/src/tree/recipient-events.integration.test.ts \
-  packages/server/src/tree packages/server/src/env.ts packages/server/src/api.ts \
-  packages/server/src/index.ts packages/server/src/readiness.ts \
-  packages/server/src/rate-limit.ts packages/server/src/metrics.ts \
-  packages/server/src/metrics.test.ts packages/server/src/document-persistence.ts \
-  packages/server/src/comments-db.ts packages/server/src/flowdoc-routes.ts \
-  packages/react/src/CollaborativeEditor.tsx packages/react/src/types.ts \
-  packages/react/src/anchors/HostAnchorContext.tsx \
-  packages/react/src/anchors/HostAnchorNode.tsx \
-  packages/react/src/anchors/HostAnchorNode.test.tsx \
-  packages/react/src/anchors/HostAnchorPlugin.tsx \
-  packages/react/src/anchors/HostAnchorPlugin.test.tsx \
-  apps/web/src/tree-events.ts apps/web/src/tree-events.test.ts \
-  scripts/tree-multi-instance-e2e.mjs scripts/tree-mutation-revocation-e2e.mjs README.md .env.example
-git commit -m "feat(security): bound recipient delivery and operational data"
+git add packages/server/src/tree docs/openapi.json packages/server/src/openapi.test.ts
+git commit -m "feat(tree): add current-pin history and recipient-safe restore"
 ```
 
 ---
 
-### Task 13: Finite retention, erasure tombstones, and DB-enforced activity integrity
+### Task 10: Collaboration expiry, cross-instance invalidation, stale-store fencing, and byte limits
 
 **Files:**
-- Create: `migrations/0017_tree_lifecycle_security.sql`, `.down.sql`; `packages/server/src/tree/lifecycle.ts`, `lifecycle.test.ts`, `lifecycle.integration.test.ts`, `privacy.ts`, `privacy-routes.ts`, `privacy-routes.test.ts`, `activity-store.ts`, `activity-store.integration.test.ts`, `scripts/tree-retention-worker.ts`
-- Modify: `packages/server/src/env.ts`, `index.ts`, `readiness.ts`, `observability.ts`, `metrics.ts`, `tree/types.ts`, `tree-db.ts`, `snapshot.ts`, `restore.ts`, `restore.integration.test.ts`, `history.ts`, `delete-policy.ts`, `delete-policy.test.ts`, `content-access.ts`, `connection-invalidator.ts`, `migrations.test.ts`, `README.md`, `.env.example`, `docs/openapi.json`
-- Test: `packages/server/src/tree/lifecycle.integration.test.ts`, `activity-store.integration.test.ts`, `restore.integration.test.ts`
+- Create: `packages/server/src/tree/connection-invalidator.ts`, `connection-invalidator.test.ts`, `connection-invalidator.integration.test.ts`, `collaboration-limits.ts`, `collaboration-limits.test.ts`, `collaboration-limits.integration.test.ts`, `scripts/tree-collaboration-security-e2e.mjs`
+- Modify: `packages/server/src/collab.ts`, `collab-config.test.ts`, `auth-jwt-mode.test.ts`, `document-persistence.ts`, `document-persistence.test.ts`, `document-state.ts`, `room-reconciliation.ts`, `tree/event-bus.ts`, `event-hub.ts`, `tree-db.ts`
+- Modify: `packages/server/src/tree/instantiate.ts`, `authoring.ts`, `upgrade.ts`, `migration.ts`, `migration-grants.ts`, `restore.ts`, `index.ts`
+- Modify: `packages/react/src/collaboration-limits.ts`, `collaboration-limits.test.ts`, `scripts/tree-multi-instance-e2e.mjs`
+
+**Interfaces:**
+- Produces:
+
+```typescript
+export type TreeRoomInvalidator = {
+  trackAdmission(input: {treeId: string; documentId: string; connectionId: string;
+    expiresAt: number; eventSeq: number}): void;
+  assertUpdateAllowed(connectionId: string, now?: number): void;
+  invalidateTree(treeId: string, eventSeq: number): Promise<void>;
+  reconcileNow(): Promise<void>; close(): void;
+};
+export function createTreeRoomInvalidator(deps: {
+  closeConnections(documentId: string): void;
+  listTreeContentDocumentIds(treeId: string): Promise<string[]>;
+  loadTreeEventHead(treeId: string): Promise<number>;
+  now(): number; reconciliationMs?: number; // production default 30_000
+}): TreeRoomInvalidator;
+export const COLLABORATION_LIMITS = {
+  replacementAggregateBytes: 65_536, yjsUpdateBytes: 262_144,
+  resultingDocumentBytes: 16 * 1024 * 1024,
+} as const;
+export function assertYjsUpdateWithinLimit(actualBytes: number): void; // 413 YjsUpdateTooLarge
+export function assertReplacementWithinLimit(normalizedAggregateBytes: number): void; // 413 ReplacePayloadTooLarge
+export async function stageAndMeasureIsolatedUpdate(input: {
+  committedState: Uint8Array; update: Uint8Array;
+}): Promise<{candidateState: Uint8Array}>; // never mutates committed state
+```
+
+- This task adds `invalidateTree(treeId,eventSeq)` to instantiation and every prior real mutation: add/rename/reorder/reparent/remove/restore/apply/migration/grant approval/content-bond change. No-op writes create no event/invalidation. All current + retained room IDs come from DB; bus data is a hint verified against durable head.
+- Server performs central authorization/attachment/generation and actual received byte checks before Yjs decode/projection/fan-out/revision. Post-merge runs under revision/room lock on an isolated candidate; below/equal 16 MiB commits once, over-limit keeps shared doc/prior revision/other valid work untouched. Debounced/remote stores repeat limits.
+
+- [ ] **Step 1: Write failing expiry/revocation/stale-store and canonical-byte tests**
+
+With fake clocks and both ordinary non-tree and tree connections sharing tokens, prove per-connection closure at min(exp, admission+900s), independent disconnect timers, no grace, update/expiry checks, tree-generation checks, and fresh-provider reauthorization. Two real instances reparent under hidden ancestry, restore/remove/detach, rename/reorder/apply/migration/grant/bond mutation; every success closes all rooms on both. Drop Redis wake-ups/gap cursor/DB: rooms close immediately/admission pauses and reconciliation within 30 seconds recovers. A late pre-revocation update cannot persist at generation check. Hostile raw bytes over 256 KiB reject pre-decode with `413 YjsUpdateTooLarge`; aggregate chunks totaling >64 KiB reject before first target `413 ReplacePayloadTooLarge`; alternate `estimatedBytes` cannot bypass. Individually valid updates crossing 16 MiB cause `409 DocumentSizeLimitExceeded` without partial live mutation/broadcast/history/cache/index/revision/debounced store; later valid work remains. Exact 64/256 KiB/16 MiB boundaries commit once/readable. Client preflight computes normalized aggregate/expected update and avoids staging/polling/emission but is never treated as authority; generic JSON/rate/FlowDoc limits do not substitute.
+
+- [ ] **Step 2: Run unit/integration/live tests to verify failure**
+
+Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/connection-invalidator.test.ts src/tree/connection-invalidator.integration.test.ts src/tree/collaboration-limits.test.ts src/tree/collaboration-limits.integration.test.ts src/collab-config.test.ts src/document-persistence.test.ts && npm test -w flowdoc -- src/collaboration-limits.test.ts`
+
+Expected: FAIL because hard generations and three enforcement stages are absent.
+
+Run: `node scripts/tree-collaboration-security-e2e.mjs`
+
+Expected: FAIL on dropped notifications and over-limit persistence.
+
+- [ ] **Step 3: Implement deadline/revocation and isolated content-size pipelines**
+
+Track per-connection expiry/generation, cancel only each own timer, verify at authenticate/update/store, and replace provider on reconnect. On durable mutations close all local/remote tree rooms after commit, verify remote DB head before cursor advance, reconcile every 30 seconds/reconnect/gap, and pause admission during uncertainty. Wire every earlier writer to the same invalidator. Bound transport before allocation, independently measure update/aggregate, then merge onto isolated candidate under serialization lock and encode with persistence’s actual codec before any publish/write. Re-run checks on every late/remote store. Implement only client early-abort helpers as defense in depth.
+
+- [ ] **Step 4: Run deadline, persistence, and two-instance integrity tests to verify pass**
+
+Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/connection-invalidator.test.ts src/tree/connection-invalidator.integration.test.ts src/tree/collaboration-limits.test.ts src/tree/collaboration-limits.integration.test.ts src/collab-config.test.ts src/auth-jwt-mode.test.ts src/document-persistence.test.ts && npm test -w flowdoc -- src/collaboration-limits.test.ts`
+
+Expected: PASS.
+
+Run: `node scripts/tree-collaboration-security-e2e.mjs`
+
+Expected: PASS for every mutation, 30-second dropped-bus recovery, stale-store rejection and all exact/over/under-byte cases with token-free logs.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add packages/server/src/tree/connection-invalidator.ts \
+  packages/server/src/tree/connection-invalidator.test.ts \
+  packages/server/src/tree/connection-invalidator.integration.test.ts \
+  packages/server/src/tree/collaboration-limits.ts \
+  packages/server/src/tree/collaboration-limits.test.ts \
+  packages/server/src/tree/collaboration-limits.integration.test.ts \
+  packages/server/src/collab.ts packages/server/src/collab-config.test.ts \
+  packages/server/src/auth-jwt-mode.test.ts packages/server/src/document-persistence.ts \
+  packages/server/src/document-persistence.test.ts packages/server/src/document-state.ts \
+  packages/server/src/room-reconciliation.ts packages/server/src/tree/event-bus.ts \
+  packages/server/src/tree/event-hub.ts packages/server/src/tree/tree-db.ts \
+  packages/server/src/tree/instantiate.ts packages/server/src/tree/authoring.ts \
+  packages/server/src/tree/upgrade.ts packages/server/src/tree/migration.ts \
+  packages/server/src/tree/migration-grants.ts packages/server/src/tree/restore.ts \
+  packages/server/src/index.ts packages/react/src/collaboration-limits.ts \
+  packages/react/src/collaboration-limits.test.ts \
+  scripts/tree-collaboration-security-e2e.mjs scripts/tree-multi-instance-e2e.mjs
+git commit -m "feat(collab): fence revocation and live document payload growth"
+```
+
+---
+
+### Task 11: Finite lifecycle, dev containment, redaction, host refs, and abuse controls
+
+**Files:**
+- Create: `migrations/0017_tree_lifecycle_security.sql`, `.down.sql`, `packages/server/src/tree/lifecycle.ts`, `lifecycle.test.ts`, `lifecycle.integration.test.ts`, `privacy.ts`, `privacy-routes.ts`, `privacy-routes.test.ts`, `activity-store.ts`, `activity-store.integration.test.ts`, `scripts/tree-retention-worker.ts`, `scripts/tree-retention-worker.ts`
+- Create: `packages/server/src/observability.ts`, `observability.test.ts`, `distributed-rate-limit.ts`, `distributed-rate-limit.integration.test.ts`, `input-budgets.ts`, `input-budgets.test.ts`
+- Modify: `packages/server/src/env.ts`, `index.ts`, `readiness.ts`, `metrics.ts`, `rate-limit.ts`, `comments-db.ts`, `flowdoc-routes.ts`, `tree/types.ts`, `tree-db.ts`, `snapshot.ts`, `restore.ts`, `restore.integration.test.ts`, `history.ts`, `delete-policy.ts`, `delete-policy.test.ts`, `content-access.ts`, `connection-invalidator.ts`, `migrations.test.ts`, `host-anchor-node.ts`, `host-anchor-node.test.ts`
+- Modify: `packages/react/src/CollaborativeEditor.tsx`, `types.ts`, `anchors/types.ts`, `HostAnchorContext.tsx`, `HostAnchorNode.tsx`, `HostAnchorNode.test.tsx`, `HostAnchorPlugin.tsx`, `HostAnchorPlugin.test.tsx`
+- Modify: `README.md`, `.env.example`, `docs/openapi.json`
 
 **Interfaces:**
 - Produces:
@@ -1086,7 +904,7 @@ git commit -m "feat(security): bound recipient delivery and operational data"
 export type LifecycleDays = {
   content: number; activity: number; logs: number; metrics: number;
   backups: number; support: number;
-}; // defaults 90/365/30/90/35/7 with spec maxima 365/3650/90/365/90/30
+}; // 90/365/30/90/35/7 defaults; 365/3650/90/365/90/30 maxima
 export function readLifecycleDays(env: NodeJS.ProcessEnv): LifecycleDays;
 export async function runTreeRetention(input: {
   now: Date; dryRun: boolean; batchSize?: number; // clamp 1..100
@@ -1100,30 +918,40 @@ export async function approveErasure(input: {
   erasureId: string; administrator: Actor; expectedRequestHash: string;
 }): Promise<{receiptHash: string}>;
 export async function assertCurrentTombstoneLedger(): Promise<void>;
+export function sanitizeOperationalEvent(value: unknown): {
+  at: string; region: string; routeId: string; statusClass: string;
+  latencyBucket: string; errorCode?: string; result: string;
+};
+export function createSharedRateLimiter(deps: {
+  increment(keyHmac: string, ttlSeconds: number): Promise<number>;
+  hmac(value: string): string;
+}): {take(input: {bucket: string; principal: string; documentId?: string;
+  limit: number}): Promise<boolean>};
+// CollaborativeEditor gains authorizationGeneration?: number, propagated to
+// inline-anchor provider/plugin/renderers without remounting its outer editor.
 ```
 
-- `POST /api/privacy/erasures` creates the owner request, `POST /api/privacy/erasures/:erasureId/approve` performs independent service/privacy approval with `expectedRequestHash`; service-only `POST /api/privacy/holds` and `DELETE /api/privacy/holds/:holdId` add/release legal holds. Production requires a stable base64url 32-byte `TREE_PRIVACY_HMAC_KEY` (development uses the existing development key) for pseudonymous lookups; never log it.
-- `0017` adds retention deadlines, bounded legal holds, pseudonymous tombstones, append-only corrections/receipts, reference checks, and SECURITY DEFINER administrative functions. Runtime role has `SELECT`/`INSERT` only on activity/tombstone tables; separate retention role owns controlled destructive/redaction functions. Tombstones expire only after last possibly referencing backup +30 days. An expired activity snapshot is not a restore target; erased content returns `409 TreeRestoreContentErased`.
+- Privacy routes are `POST /api/privacy/erasures` (owner request), `POST /api/privacy/erasures/:erasureId/approve` (independent admin), service-only `POST /api/privacy/holds` and `DELETE /api/privacy/holds/:holdId`. Production requires a stable base64url 32-byte `TREE_PRIVACY_HMAC_KEY`; dev uses existing dev key. Logs/receipts/API errors never expose it or target text/config/signatures.
 
-- [ ] **Step 1: Write failing schedule, erasure, recovery, and actual-role tests**
+- [ ] **Step 1: Write failing lifecycle, DB-role, dev/log/host/abuse tests**
 
-Table-test defaults and every finite override/max/invalid zero/negative/infinity/non-integer. Detachment starts content deadline without extending it for a 365-day snapshot; closing starts tree clock; releasing a legal hold resumes original deadlines; `reviewAfter > now+90 days` fails. Build reverse-reference fixtures across nodes/schema-1/2 snapshots, versions/comments/replies/assets/renditions/translations/descriptors/anchors/exports/staging/caches/search/support/backups and holds. Dry-run/batch ≤100 rechecks references/migration/deadline/hold atomically and writes exactly one matching receipt per destructive batch, including crypto-shredded keys/media. Two-authority erasure tests reject missing owner grant, independent admin, invalid locator/kind/reason/idempotency/hold, forged restore patch and replayed conflicting idempotency key; success tombstones first without target text, generic direct denial, owner-only “Content erased,” room/cache/export reset, and pre-write `TreeRestoreContentErased`. Expired activity restore is rejected before deletion. Backup recovery without current tombstone ledger/keys/material stays closed; loaded current ledger prevents revival. Connect as actual runtime role and prove UPDATE/DELETE/TRUNCATE/DDL/SET ROLE/trigger-context forgery fails, while controlled retention/redaction works only with authenticated service, expected scope/deadline/hold, bounded input and committed receipt. Force missing receipt, excess scope, stale reference, hold changes and DB rollback; no unobserved cascade or unmatched delete occurs.
+Test every schedule default/override/bound, active reference/closure clocks, legal hold scope/reviewAfter and original deadline resumption. Build reverse references across live nodes/all snapshot schemas/versions/comments/replies/assets/renditions/translations/descriptors/anchors/search/staging/support/backups/holds. Dry-run and bounded-batch rechecks are atomic with receipt; failed receipt/stale reference/hold/late reference change makes no delete. Erasure rejects actor-only dual-role, missing owner, missing independent admin, wrong scope, bad locator/reason/replay; success tombstones before shredding every registered copy with generic direct denial, owner “Content erased,” canonical restore error and fixed-resolution host notice. Backup return refuses unavailable ledger and never revives tombstoned keys/media. Actual runtime role UPDATE/DELETE/TRUNCATE/DDL/SET ROLE/context forgery fails; controlled functions alone accept bounded expected state, semantic corrections append linked records, and privacy redaction leaves a tombstone/receipt rather than an undetectable edit. Dev tests reject public/proxy binds without unsafe opt-in, peer sockets establish locality, production dev routes 404, mint 16 KiB/10/minute and no dev-wildcard on verification failure. Nested secret/Unicode/encoded URL/prototype/comment/manifest/raw-DB/header tests strip application/proxy/analytics/support output; metrics reject ID/hash labels. Two instances enforce 61st write/31st comment/61st search/6th Replace All/11th mint independently per principal-document. Host refs accept only host-issued 1–64 base64url with ≥128 bits; reject tree paths, target-derived fallback labels, URL/host/IP/redirect/data/javascript/metadata forms with no fetch, generic fallback and generation/token purge of resolved target refs/late create responses. Result/payload/work caps and 128-node/max-tab load tests enforce pagination/cancellation/jitter/in-flight bounds.
 
-- [ ] **Step 2: Apply migration and run tests to verify they fail**
+- [ ] **Step 2: Apply migration and run tests to verify failure**
 
-Run: `DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm run db:migrate && TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/lifecycle.test.ts src/tree/lifecycle.integration.test.ts src/tree/privacy-routes.test.ts src/tree/activity-store.integration.test.ts src/tree/restore.integration.test.ts src/migrations.test.ts`
+Run: `DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm run db:migrate && TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/lifecycle.test.ts src/tree/lifecycle.integration.test.ts src/tree/privacy-routes.test.ts src/tree/activity-store.integration.test.ts src/observability.test.ts src/distributed-rate-limit.integration.test.ts src/input-budgets.test.ts src/migrations.test.ts`
 
-Expected: migration/test FAIL because lifecycle schedules, controlled functions, privacy workflow, and tombstone checks are absent.
+Expected: FAIL because privileged lifecycle/privacy/sanitization/shared budgets are absent.
 
-- [ ] **Step 3: Implement bounded reference-aware lifecycle and privileged activity storage**
+- [ ] **Step 3: Implement finite lifecycle, sanitized operations and host/ref containment**
 
-Validate finite config and record only deployment-level values, never tenant identifiers. Add SQL tables/indexes/triggers/functions and separate pre-provisioned runtime/retention role grants; trigger acceptance requires the trusted function’s actual owner/current_user plus server-set context, not an app-set GUC alone. Build reverse references and recheck expected state inside each bounded destructive + receipt transaction. Implement owner request + independent privacy/service approval with fixed allowlisted reason/resource fields and HMAC pseudonymous lookup/receipt hashes, then erase every registered hot/replica/body/comment/asset/export/cache/support copy without deleting host records automatically. Load current tombstones before content admission after backup recovery and fail readiness on unavailable/incomplete ledger. Extend restore/history/delete/content guards for expired snapshots, missing versus erased bodies, generic direct denial, and current-tombstone enforcement. Structured logs/metrics expose only low-cardinality counts/alarms; worker failures alert without content.
+Add tables/indexes/triggers/functions and separate pre-provisioned runtime/retention grants, requiring trusted function owner/current_user context rather than app-set GUC alone. Build reverse graph, validate and recheck references/deadlines/holds inside each ≤100 destructive+receipt transaction. Require owner then independent admin/idempotent request hash; tombstone HMAC lookup/receipt first without target labels/tokens/text, erase every registered current/hot/export/cache/support copy and load ledger before backup admission. Replace restore’s injected erased lookup with actual tombstone/deadline checks; expired snapshots cannot restore. Wire dev bind/socket checks and production-disabled minting. Route operational logs through allowlisted sanitizer and rates through expiring Redis HMAC keys. Enforce host opaque ref validation/generic “Linked section”/“Unavailable link,” fixed allowlisted HTTPS resolution with loopback dev only, and generation/token/expiry cleanup, preserving outer editor DOM.
 
-- [ ] **Step 4: Run real-role, lifecycle, restore, and recovery tests to verify they pass**
+- [ ] **Step 4: Run actual-role, privacy schema, React, and abuse tests to verify pass**
 
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/lifecycle.test.ts src/tree/lifecycle.integration.test.ts src/tree/privacy-routes.test.ts src/tree/activity-store.integration.test.ts src/tree/restore.integration.test.ts src/tree/delete-policy.test.ts src/migrations.test.ts src/observability.test.ts`
+Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/tree/lifecycle.test.ts src/tree/lifecycle.integration.test.ts src/tree/privacy-routes.test.ts src/tree/activity-store.integration.test.ts src/tree/restore.integration.test.ts src/tree/delete-policy.test.ts src/observability.test.ts src/distributed-rate-limit.integration.test.ts src/input-budgets.test.ts src/migrations.test.ts && npm test -w flowdoc -- src/anchors/HostAnchorNode.test.tsx src/anchors/HostAnchorPlugin.test.tsx`
 
-Expected: PASS as runtime and retention roles, including rollback/receipt invariants and no erased content restored from hot copy or backup.
+Expected: PASS as runtime/retention roles, with no erased revival, raw markup/host fetch/sensitive logs or hidden-work count leaks.
 
 - [ ] **Step 5: Commit**
 
@@ -1133,28 +961,32 @@ git add migrations/0017_tree_lifecycle_security.sql migrations/0017_tree_lifecyc
   packages/server/src/tree/lifecycle.integration.test.ts packages/server/src/tree/privacy.ts \
   packages/server/src/tree/privacy-routes.ts packages/server/src/tree/privacy-routes.test.ts \
   packages/server/src/tree/activity-store.ts packages/server/src/tree/activity-store.integration.test.ts \
+  packages/server/src/observability.ts packages/server/src/observability.test.ts \
+  packages/server/src/distributed-rate-limit.ts \
+  packages/server/src/distributed-rate-limit.integration.test.ts \
+  packages/server/src/input-budgets.ts packages/server/src/input-budgets.test.ts \
   packages/server/src/env.ts packages/server/src/index.ts packages/server/src/readiness.ts \
-  packages/server/src/observability.ts packages/server/src/metrics.ts \
-  packages/server/src/tree/types.ts packages/server/src/tree/tree-db.ts \
-  packages/server/src/tree/snapshot.ts packages/server/src/tree/restore.ts \
-  packages/server/src/tree/restore.integration.test.ts packages/server/src/tree/history.ts \
-  packages/server/src/tree/delete-policy.ts packages/server/src/tree/delete-policy.test.ts \
-  packages/server/src/tree/content-access.ts packages/server/src/tree/connection-invalidator.ts \
-  packages/server/src/migrations.test.ts scripts/tree-retention-worker.ts \
+  packages/server/src/metrics.ts packages/server/src/rate-limit.ts \
+  packages/server/src/comments-db.ts packages/server/src/flowdoc-routes.ts \
+  packages/server/src/tree packages/server/src/host-anchor-node.ts \
+  packages/server/src/host-anchor-node.test.ts packages/server/src/migrations.test.ts \
+  packages/react/src/CollaborativeEditor.tsx packages/react/src/types.ts \
+  packages/react/src/anchors scripts/tree-retention-worker.ts \
   README.md .env.example docs/openapi.json
-git commit -m "feat(privacy): enforce finite tree retention and erasure"
+git commit -m "feat(privacy): enforce finite lifecycle and bounded operations"
 ```
 
 ---
 
-### Task 14: Accessible outline authoring and browser proof
+### Task 12: Accessible outline authoring, scoped providers, and browser proof
 
 **Files:**
 - Create: `apps/web/src/treeAuthoring/model.ts`, `model.test.ts`, `TreeOutline.tsx`, `TreeOutline.test.tsx`, `useTreeAuthoring.ts`, `RemoveNodeDialog.tsx`, `GrantReviewDialog.tsx`, `scripts/tree-authoring-e2e.mjs`
-- Modify: `apps/web/src/api.ts`, `tree.ts`, `tree.test.ts`, `pages/TreePage.tsx`, `pages/TreeHistoryPanel.tsx`, `styles.css`, `scripts/tree-multi-instance-e2e.mjs`
+- Modify: `apps/web/src/api.ts`, `tree.ts`, `tree.test.ts`, `tree-events.ts`, `tree-events.test.ts`, `pages/TreePage.tsx`, `TreeHistoryPanel.tsx`, `styles.css`
+- Modify: `packages/react/src/CollaborativeEditor.tsx`, `anchors/HostAnchorContext.tsx`, `HostAnchorNode.tsx`
 
 **Interfaces:**
-- Consumes: server `DocumentTreeSnapshot` with per-node `capabilities`, visible provenance/content and owner `authoring`; mutation responses, privacy/recipient/lifecycle semantics, and history schemas from Tasks 8–13.
+- Consumes: server capabilities/policy/actions/recipient/lifecycle DTOs and canonical grants from Tasks 6–11, plus Task 10 client preflight.
 - Produces:
 
 ```typescript
@@ -1162,75 +994,76 @@ export function addTreeNode(id: string, input: AddTreeNodeRequest, baseVersion: 
 export function renameTreeNode(id: string, nodeId: string, label: string, baseVersion: number): Promise<RenameTreeNodeResult>;
 export function moveTreeNode(id: string, input: MoveTreeNodeRequest, baseVersion: number): Promise<MoveTreeNodeResult>;
 export function removeTreeNode(id: string, nodeId: string, baseVersion: number): Promise<RemoveTreeNodeResult>;
+export function previewMigrationGrantChange(id: string, target: TreeTemplateRef): Promise<MigrationGrantPreview>;
+export function approveMigrationGrantChange(id: string, input: {
+  target: TreeTemplateRef; diffHash: string; approve: true;
+}, baseVersion: number): Promise<{treeVersion: number; template: TreeTemplatePin}>;
 export function treeMoveTargets(snapshot: DocumentTreeSnapshot, nodeId: string): TreeMoveTargets;
 export function preserveTreeSelection(previous: SelectionState, next: DocumentTreeSnapshot): SelectionState;
-export function previewMigrationGrantChange(id: string, target: TreeTemplateRef): Promise<MigrationGrantPreview>;
-export function approveMigrationGrantChange(
-  id: string, input: {target: TreeTemplateRef; diffHash: string; approve: true},
-  baseVersion: number,
-): Promise<{treeVersion: number; template: TreeTemplatePin}>;
 ```
 
-- No client-side policy authority: model code consumes normalized `addChildren`, `addOptions`, `actions`, `removeReason`, and `capabilities` only; document role/access-profile never substitutes for the selected tree grant. Non-owner absence maps solely to UI `not-owner`. Dev tokens used by the page/tests carry an explicit tree/container grant with matching bucket/prefix and reuse it for each content token; production grants come from the host. Historical views mount no editor/host renderer.
+- Dev/browser tokens explicitly carry compatible canonical grants: unbound owner token for authoring versus N-section non-owner bindings plus independent internal-document scope. The UI derives controls/read-only from returned capabilities, never base document role. History mounts no editor/host renderer.
 
-- [ ] **Step 1: Write failing type, component, accessibility-model, and XSS tests**
+- [ ] **Step 1: Write failing model/component/accessibility/scoped/XSS tests**
 
-Test owner/non-owner visibility; every false action and remove reason; addChildren versus narrower add options; required/static cross-parent and `none` targets; Enter/Escape rename commands; Move up/down/Indent/Outdent/parent targets; null `removeReason` only when allowed; nullable document token planning and edit from `capabilities.edit`; SSE selection/token preservation, required provider-generation replacement after every mutation, and vanished-node unmount planning. Render `GrantReviewDialog` with owner-only gained/lost rows, target/hash drift copy, required affirmative confirmation, and the explanation that an owner-only migration stays non-public until approved; non-owners receive none of those cells. Render components with `react-dom/server` to assert dialog subtree/promote counts and retention/recovery copy, accessible labels/disabled reasons/live regions/loading-empty-conflict-migration-denied copy, and escaping of malicious `<img onerror>` labels/template names/config strings. Historical fixtures cover finite-retention removal copy and owner-only “Content erased”/expired-activity unavailable states with no editor or restore command. Test 128-row flattening with no missing IDs and stable keys, without adding a DOM testing package.
+Test owner/scoped/non-owner controls, every false action and removeReason, addChildren versus add options, static cross-parent admission/none targets, inline Enter/Escape, keyboard/menu move parity, deletion subtree/promote counts/retention/erased copy, nullable host tokens, capability edit/read-only. Scoped provider fixtures confirm only bound visible nodes/`rootId:null`, independent document scope, no sibling/descendent request and >8 needs a second token. Grant dialog asserts owner-only gains/losses, exact target/diff stale handling, mandatory affirmative review and non-public copy. Render with `react-dom/server`: accessible labels/focus/disabled/live regions, migration-required/unrepresentable, stale/offline/payload-limit states, and malicious labels/templates/config/comments as escaped text without `dangerouslySetInnerHTML`. Test 128-row stable keys, selection/token/scroll preservation, vanished-node/provider unmount and authorizationGeneration/late-create invalidation. History fixtures show current-template permissions and “Content erased”/expired activity with no restore link.
 
-- [ ] **Step 2: Run web tests to verify they fail**
+- [ ] **Step 2: Run web tests to verify failure**
 
-Run: `npm test -w @lexical-collab/web -- src/treeAuthoring/model.test.ts src/treeAuthoring/TreeOutline.test.tsx src/tree.test.ts`
+Run: `npm test -w @lexical-collab/web -- src/treeAuthoring/model.test.ts src/treeAuthoring/TreeOutline.test.tsx src/tree.test.ts src/tree-events.test.ts`
 
-Expected: FAIL because authoring DTOs/components do not exist and content IDs are currently non-null.
+Expected: FAIL because canonical grant-aware authoring/scoped DTOs/components do not exist.
 
-- [ ] **Step 3: Implement API, outline interactions, accessible states, and SSE stability**
+- [ ] **Step 3: Implement typed client, outline controls and live accessibility states**
 
-Add typed versioned requests and strict friendly API error mapping. Render memoized authoring rows and body sections, using text-only labels and no provider/token for host/null-document nodes; unknown descriptors show label-only unavailable content. Wire inline rename, add child/sibling, drag plus equivalent menus, delete dialog focus/escape/counts, next-selection/focus restoration, stale refresh, and announcements. On mutation/SSE refetch preserve valid selection and outline scroll, stable editor keys/tokens, and unmount only vanished/detached editors. Update history preview for schema 1/2, exact current-template permission copy, finite retention windows, and erased/expired unavailability instead of current-content links or restore. Implement all loading/error/conflict/permission copy, retryable migration guidance (30 seconds), and separate `TreeMigrationUnrepresentable` repair-required copy without retry promises. Gate authoring/history on returned `manage_tree`, not document `role`. Replace/discards revoked providers on Task 6 generations without remounting the outer editor or losing valid scroll/selection; pass a separate local monotonically increasing `authorizationGeneration` (never the hidden global tree version) into every `CollaborativeEditor` so resolved anchor metadata and late create results purge too. Never reuse a pre-mutation generation. Add the owner-only migration grant-review dialog and exact `approve: true` command only after review.
+Add canonical grant-aware dev-token/N-section provider handling and exact user-facing API error mapping. Render memoized text-only rows/add child/sibling/inline rename/drag+equivalent menus/focus-trapped delete confirmations and owner-only migration grant approval. Gate history/actions on `manage_tree`; use capabilities for content editing. Preserve valid selection/scroll with stable editor keys, but on every valid generation discard revoked providers/resolved refs and late create results while retaining outer DOM. Update SSE for opaque cursor/fresh snapshot fallback/250 ms coalescing, migration retry guidance, bounded errors and erased/expired history. Runs browser preflight only as early-abort before staging; server remains authoritative.
 
-- [ ] **Step 4: Run unit/component tests, then add and run browser proof**
+- [ ] **Step 4: Run component tests and browser proof**
 
-Run: `npm test -w @lexical-collab/web -- src/treeAuthoring/model.test.ts src/treeAuthoring/TreeOutline.test.tsx src/tree.test.ts`
+Run: `npm test -w @lexical-collab/web -- src/treeAuthoring/model.test.ts src/treeAuthoring/TreeOutline.test.tsx src/tree.test.ts src/tree-events.test.ts`
 
 Expected: PASS.
 
-Create and run `node scripts/tree-authoring-e2e.mjs` using existing Docker/Playwright: owner adds child/sibling, inline-renames, reorders/reparents by drag and keyboard, removes subtree/promote with visible counts, and history reattaches retained content. Two tabs update over SSE without editor remount or scroll jump at 128 nodes; stale writes refresh. Under restricted policy all actions show reasons and forged API calls deny; non-owner with section edit can edit content but sees no structural controls and gets 403 on forged writes; hostile labels render inert. Capture migration-required/unrepresentable, denied, loading/error, focus return, expired-token reconnect, and post-mutation provider-generation replacement states. Prove independent grants: document-owner-without-tree-grant and foreign-role users are denied even with known IDs. Prove default-equivalent migration versus owner-only migration, non-owner lockout, affirmative diff approval/rejection, and fresh-grant reconnect after approval. In the lifecycle fixture, detach a section, verify the configured retention copy, complete two-authority erasure, and prove direct/room access is generically unavailable, history says “Content erased,” and restore returns `TreeRestoreContentErased` without a write. Keep browser/stack logs token-free and content-redacted.
+Create/run `node scripts/tree-authoring-e2e.mjs` with existing Docker/Playwright. Owner adds child/sibling, inline-renames, moves by drag and keyboard, deletes subtree/promote, restores within retention and confirms non-undoable content. Two tabs update without outer remount/scroll jump at 128 nodes; stale writes refresh. Restricted policy shows reasons and denies forged requests. Scoped non-owner with edit sees only bound rows and no controls; document owner/tree viewer and foreign-role requests 403. Prove exact migration/owner-only grant approval, expired reconnect, payload-limit copy, independent erasure/owner “Content erased,” and actor labels/hostile refs render inert. Logs contain no grants/tokens/content.
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add apps/web/src/api.ts apps/web/src/tree.ts apps/web/src/tree.test.ts \
+  apps/web/src/tree-events.ts apps/web/src/tree-events.test.ts \
   apps/web/src/pages/TreePage.tsx apps/web/src/pages/TreeHistoryPanel.tsx \
-  apps/web/src/styles.css apps/web/src/treeAuthoring scripts/tree-authoring-e2e.mjs \
-  scripts/tree-multi-instance-e2e.mjs
+  apps/web/src/styles.css apps/web/src/treeAuthoring \
+  packages/react/src/CollaborativeEditor.tsx packages/react/src/anchors/HostAnchorContext.tsx \
+  packages/react/src/anchors/HostAnchorNode.tsx scripts/tree-authoring-e2e.mjs
 git commit -m "feat(web): add accessible template-driven outline authoring"
 ```
 
 ---
 
-### Task 15: Full verification, release evidence, and whole-branch security review
+### Task 13: Full verification, abuse proof, migration rollback, and release review
 
 **Files:**
 - Create: `scripts/tree-security-release-checks.mjs`, `scripts/security-license-allowlist.json`
 - Modify: `docs/openapi.json`, `README.md`, `docs/superpowers/reviews/2026-12-08-template-tree-blueprints-security.md`
-- Test: all existing and newly added suites/proof scripts
+- Test: all server/React/web suites and live proofs
 
 **Interfaces:**
-- Consumes: all prior APIs, migration/retry commands, browser proofs, and the Global Constraints/Security/UX matrices.
-- Produces: verified release notes and a review record containing commands/results, threat-matrix coverage, resolved findings, and rollback/retry evidence; no tokens, content, hidden labels, or host config in the record.
+- Consumes: all APIs, migration/grant/retry operations, live proof scripts and Global Constraints/Security/UX matrices.
+- Produces: repeatable verification/rollback evidence and a fresh whole-branch security/accessibility review. Evidence includes command outcomes, dependency/license results and resolved findings, but no grants/tokens/content/configs/hidden IDs or raw errors.
 
-- [ ] **Step 1: Run all focused migration and security-negative suites together**
+- [ ] **Step 1: Run all focused security-negative suites together**
 
-Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/templates/tree-manifest.test.ts src/templates/exact-acl.test.ts src/templates/tree-policy.test.ts src/tree/claims.test.ts src/tree/content-access.integration.test.ts src/tree/route-coverage.integration.test.ts src/tree/connection-invalidator.integration.test.ts src/tree/authoring.integration.test.ts src/tree/upgrade.integration.test.ts src/tree/restore.integration.test.ts src/tree/migration-policy.test.ts src/tree/migration.integration.test.ts src/tree/migration-grants.integration.test.ts src/tree/recipient-events.integration.test.ts src/distributed-rate-limit.integration.test.ts src/tree/lifecycle.integration.test.ts src/tree/activity-store.integration.test.ts src/observability.test.ts src/input-budgets.test.ts`
+Run: `TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/flowdoc_tree_test npm test -w @lexical-collab/server -- src/templates/tree-manifest.test.ts src/tree/claims.test.ts src/templates/exact-acl.test.ts src/tree/content-access.integration.test.ts src/tree/route-coverage.integration.test.ts src/tree/document-move-policy.integration.test.ts src/tree/migration-policy.test.ts src/tree/migration.integration.test.ts src/tree/migration-grants.integration.test.ts src/tree/authoring.integration.test.ts src/tree/restore.integration.test.ts src/tree/recipient-events.integration.test.ts src/tree/connection-invalidator.integration.test.ts src/tree/collaboration-limits.integration.test.ts src/tree/lifecycle.integration.test.ts src/tree/activity-store.integration.test.ts src/observability.test.ts src/distributed-rate-limit.integration.test.ts src/input-budgets.test.ts`
 
-Expected: PASS with no skipped enabled integration case, including actual runtime-role privilege denials and two-authority erasure.
+Expected: PASS with no skipped enabled integration case, including actual runtime DB role and two-authority privacy denials.
 
-- [ ] **Step 2: Run reproducible supply-chain checks, full tests, typecheck, build, and API checks**
+- [ ] **Step 2: Run reproducible dependency, full suite, typecheck, build, and API checks**
 
 Run: `git diff --exit-code -- package.json package-lock.json && npm ci && npm audit --json`
 
 Run: `node scripts/tree-security-release-checks.mjs`
 
-Expected: no dependency manifest change or audit/license policy violation; the script uses the checked-in approved-license list (`MIT`, `ISC`, `BSD-2-Clause`, `BSD-3-Clause`, `Apache-2.0`, `CC0-1.0`), inventories installed package metadata without adding a tool, and writes only sanitized results to the review evidence.
+Expected: pinned toolchain and unchanged manifests pass vulnerability/license inventory using the checked-in allowlist (`MIT`, `ISC`, `BSD-2-Clause`, `BSD-3-Clause`, `Apache-2.0`, `CC0-1.0`), with only sanitized results recorded.
 
 Run: `npm test`
 
@@ -1242,25 +1075,27 @@ Run: `npm test -w flowdoc -- src/`
 
 Run: `npm test -w @lexical-collab/web -- src/`
 
-Expected: every workspace passes; no schema-1/2 or tree-history regression, TypeScript union leak, build artifact modification outside normal dist output, or API contract failure.
+Run: `npm test -w @lexical-collab/server -- src/openapi.test.ts`
 
-- [ ] **Step 3: Run migration and live browser/multi-instance verification from a clean stack**
+Expected: every workspace/API/build check passes without dependency or unrelated output changes.
+
+- [ ] **Step 3: Run clean migration/rollback, live security/browser, and load proofs**
 
 Run: `npm run db:reset && DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5434/lexical npm run db:migrate`
 
 Run: `node scripts/tree-authoring-e2e.mjs`
 
-Run: `npm run test:tree-multi`
+Run: `node scripts/tree-collaboration-security-e2e.mjs`
 
-Run: `node scripts/tree-mutation-revocation-e2e.mjs`
+Run: `npm run test:tree-multi`
 
 Run: `./node_modules/.bin/tsx scripts/tree-retention-worker.ts --dry-run`
 
-Expected: repeatable clean migration through 0017, allowed/restricted/non-owner/keyboard/SSE/conflict/large-tree browser proofs pass; cross-instance events expose no versions/hidden policy or IDs; dropped wake-ups recover by 30-second reconciliation; retention dry-run counts only and writes nothing. Exercise migration and unrepresentable repair/grant-review retry after induced failure, lifecycle rollback/receipt checks and tombstone-led backup recovery. Stop stacks with existing cleanup commands and remove generated test data/processes; final `git status --short` shows only intended review/doc output.
+Expected: clean migration through 0017, allowed/restricted/scoped/owner browser flows, two-instance expiry/dropped-bus/stale-store/byte-integrity, cross-instance recipient delivery and finite lifecycle all pass. Exercise equivalent/restricted migration, idempotent failed/running retry, affirmative grant review and explicit unrepresentable repair; roll back only pre-cutover fixtures, then rehearse failed migration and backup+tombstone recovery. Run 128-node/many-tab-and-instance/max-host/100+-page-comment/repeated-character-query/huge-replacement/malicious-large-document/cancellation/lost-request loads and prove 50/100 pagination, 2,000-match/2 MiB/two-second search bounds, bounded generic outcomes, no late writes, and no hidden count/request effects. Tear down stacks/test data; `git status --short` shows only intended docs/evidence changes.
 
-- [ ] **Step 4: Perform the mandatory whole-branch security and accessibility review gate**
+- [ ] **Step 4: Perform the whole-branch security and accessibility review gate**
 
-Use `superpowers:requesting-code-review` for a fresh reviewer over the complete diff and this plan’s five Review Focus items. Require explicit findings or approval for ACL deny-by-default/property coverage, independent grants, centralized REST/Hocuspocus coverage and no-IDOR paths, owner lockout/non-owner manage-tree, clone/upgrade/grant-review/restore privilege changes, migration non-widening/failure/recovery, hard expiry/fleet-wide revocation, recipient cursor/cache side channels, dev containment, redaction/cardinality, shared limits, finite retention/two-authority erasure/backup tombstones/actual DB-role privileges, dependency/license checks, XSS, and keyboard/focus/SSE behavior. Fix and rerun owning tests for every finding. Do not merge before approval; record evidence and resolved findings in the review file, and update OpenAPI/README only where verification exposed an inaccurate contract.
+Use `superpowers:requesting-code-review` on the complete diff. Require approval/findings for canonical grants/scoped owner/N-section parent checks, exact ACLs/publication, exhaustive route/move coverage, migration non-widening/disclosure, authoring lockout, schema/restore/current pin, recipient side channels, expiry/all-instance invalidation/stale stores, 64 KiB/256 KiB/16 MiB enforcement/result integrity, lifecycle/two-authority/tombstone/DB-role, dev/log/metrics/abuse controls, no dependency/package change, XSS, keyboard/focus/SSE stability. Fix and rerun owning gates for every finding. Record approval after evidence is green; do not merge otherwise.
 
 - [ ] **Step 5: Commit release evidence**
 
@@ -1268,5 +1103,5 @@ Use `superpowers:requesting-code-review` for a fresh reviewer over the complete 
 git add docs/openapi.json README.md scripts/tree-security-release-checks.mjs \
   scripts/security-license-allowlist.json \
   docs/superpowers/reviews/2026-12-08-template-tree-blueprints-security.md
-git commit -m "docs(tree): record blueprint verification and security review"
+git commit -m "docs(tree): record template blueprint release verification"
 ```
