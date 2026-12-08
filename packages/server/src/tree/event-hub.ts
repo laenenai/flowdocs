@@ -43,6 +43,7 @@ export type TreeEventHubDeps = {
   loadSnapshot(input: {
     documentId: string;
     claims: TreeClaims;
+    accessClaims?: AccessClaims;
   }): Promise<TreeSnapshot | null>;
   /** The newest cursor for these documents; 0 when they have no events. */
   loadHeadEventSeq(documentIds: string[]): Promise<number>;
@@ -168,6 +169,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       const snapshot = await deps.loadSnapshot({
         documentId,
         claims: subscriber.claims,
+        accessClaims: subscriber.access,
       });
       // Legacy SSE resets are version-bearing. Scoped recipient delivery is a
       // separate projection contract; never fabricate an undefined version here.
@@ -232,6 +234,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       const snapshot = await deps.loadSnapshot({
         documentId: row.documentId,
         claims: subscriber.claims,
+        accessClaims: subscriber.access,
       });
       let projected = projectTreeEvent(row.event, snapshot);
       // A restore names the recorded version it rebuilt from — history is

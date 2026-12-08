@@ -11,6 +11,7 @@ import {
   resolveScopeAccess,
 } from '../auth.js';
 import {setCommentBlocking} from '../comments-db.js';
+import {assertRequestTreeCoverage} from '../tree/route-coverage.js';
 import {validateBucketName} from '../scope.js';
 import {HttpError} from '../types.js';
 import {requireBlockAccess, requireThreadAccess} from './access.js';
@@ -50,6 +51,12 @@ function asyncRoute(
   handler: (req: Request, res: Response, next: NextFunction) => Promise<unknown>,
 ): RequestHandler {
   return (req, res, next) => {
+    try {
+      assertRequestTreeCoverage(req);
+    } catch (error) {
+      next(error);
+      return;
+    }
     handler(req, res, next).catch(next);
   };
 }

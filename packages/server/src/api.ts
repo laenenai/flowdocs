@@ -46,6 +46,7 @@ import {
   assertNoLegacyTreeGrantAliases,
   parseNodeRoleGrants,
   parseTreeGrants,
+  toTreeClaims as selectTreeClaims,
 } from './tree/claims.js';
 import {
   assertBucketExists,
@@ -77,12 +78,17 @@ import {mountApiDocs} from './docs.js';
 import {env} from './env.js';
 import {mountFlowdocRoutes} from './flowdoc-routes.js';
 import {assertDocumentDeleteAllowed} from './tree/delete-policy.js';
+import {
+  assertGenericDocumentMoveAllowed,
+  assertTreeDestinationNamespaceAllowed,
+} from './tree/document-move-policy.js';
 import {MemoryTreeEventBus, type TreeEventBus} from './tree/event-bus.js';
+import {assertRequestTreeCoverage} from './tree/route-coverage.js';
 import {instantiateTree} from './tree/instantiate.js';
 import {mountTreeEventStream} from './tree/event-stream.js';
 import type {TreeEventHub} from './tree/event-hub.js';
 import {mountTreeRoutes} from './tree/routes.js';
-import {isTreeContainer, isTreeContentDocument} from './tree/tree-db.js';
+import {isTreeContainer, isTreeContentDocument, loadFilteredTree} from './tree/tree-db.js';
 import {getVersion, listVersions} from './history-db.js';
 import type {HistoryRecorder} from './history.js';
 import type {InstanceState} from './instance.js';
@@ -135,6 +141,12 @@ function asyncRoute(
   handler: (req: Request, res: Response, next: NextFunction) => Promise<unknown>,
 ): RequestHandler {
   return (req, res, next) => {
+    try {
+      assertRequestTreeCoverage(req);
+    } catch (error) {
+      next(error);
+      return;
+    }
     handler(req, res, next).catch(next);
   };
 }
@@ -674,6 +686,42 @@ export function createApi(
     }
   }
 
+  async function visibleCollectionDocuments(
+    scope: RequestScope,
+    documents: DocumentSummary[],
+  ): Promise<DocumentSummary[]> {
+    const visible: DocumentSummary[] = [];
+    for (const document of documents) {
+      let container: boolean;
+      try {
+        container = await isTreeContainer(document.id);
+      } catch (error) {
+        // Before tree tables exist no current tree projection can exist. This
+        // is not a grant/loader fallback for an existing confidential tree.
+        if ((error as {code?: string}).code !== '42P01') throw error;
+        container = false;
+      }
+      if (!container) {
+        visible.push(document);
+        continue;
+      }
+      if (scope.claims === undefined) continue;
+      const selected = selectTreeClaims(scope.claims, {
+        treeId: document.id,
+        bucket: document.bucket,
+        key: document.key,
+      });
+      if (selected === null) continue;
+      const snapshot = await loadFilteredTree({
+        documentId: document.id,
+        claims: selected,
+        accessClaims: scope.claims,
+      });
+      if (snapshot !== null && snapshot.rootId !== null) visible.push(document);
+    }
+    return visible;
+  }
+
   function scopedKey(prefix: string, title: string): string {
     const base = `${prefix}${slugify(title)}`;
     return validateKey(base);
@@ -761,6 +809,7 @@ export function createApi(
     }
 
     let key = explicitKey ?? scopedKey(scope.prefix, title);
+    assertTreeDestinationNamespaceAllowed(key);
     let suffix = 1;
     if (explicitKey === undefined) {
       while ((await lookupDocument(bucket, key)) !== null) {
@@ -969,6 +1018,7 @@ export function createApi(
         throw new HttpError(400, 'key is required', 'InvalidKey');
       }
       const key = validateKey(rawKey);
+      if (key.startsWith('.flowdoc-tree/')) throw new NoSuchKeyError();
       assertBucketExists(await getBucket(bucket));
       requireScopeCapability(scope, 'read');
       if (!scopeContains(scope, {bucket, key})) {
@@ -978,7 +1028,9 @@ export function createApi(
       if (document === null) {
         throw new NoSuchKeyError();
       }
-      res.json(document);
+      const [visible] = await visibleCollectionDocuments(scope, [document]);
+      if (visible === undefined) throw new NoSuchKeyError();
+      res.json(visible);
     }),
   );
 
@@ -990,7 +1042,11 @@ export function createApi(
       assertBucketExists(await getBucket(bucket));
       requireScopeCapability(scope, 'read');
       const query = parseListQuery(req.query, scope);
-      res.json(await listBucketDocuments(scope, bucket, query));
+      const page = await listBucketDocuments(scope, bucket, query);
+      res.json({
+        ...page,
+        documents: await visibleCollectionDocuments(scope, page.documents),
+      });
     }),
   );
 
@@ -1047,7 +1103,9 @@ export function createApi(
           prefix: scope.prefix,
           sort: 'updated',
         });
-        res.json({documents: page.documents});
+        res.json({
+          documents: await visibleCollectionDocuments(scope, page.documents),
+        });
       }),
     );
 
@@ -1100,6 +1158,12 @@ export function createApi(
         throw new AccessDeniedError('Destination is outside the token scope');
       }
       assertBucketExists(await getBucket(destination.bucket));
+      await assertGenericDocumentMoveAllowed({
+        req,
+        sourceDocumentId: id,
+        destinationBucket: destination.bucket,
+        destinationKey: destination.key,
+      });
 
       if (
         destination.bucket === source.bucket &&

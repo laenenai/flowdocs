@@ -24,6 +24,12 @@ import {reconcileRoomsAtFenceRecovery} from './fence-recovery.js';
 import {startFlowdocImportJanitor} from './flowdoc/import-service.js';
 import {HistoryRecorder} from './history.js';
 import {createInstanceState} from './instance.js';
+import {authorizeCurrentTreeContent} from './tree/content-access.js';
+import {
+  actualTreeRouteCoverage,
+  assertTreeAuthorizerCoverage,
+  hocuspocusTreeCoverage,
+} from './tree/route-coverage.js';
 import {PostgresTreeEventBus} from './tree/event-bus.js';
 import {createTreeEventHub} from './tree/event-hub.js';
 import {
@@ -451,6 +457,12 @@ export async function main(): Promise<void> {
       }
       try {
         assertClaimsAccess(access, location, 'read');
+        await authorizeCurrentTreeContent({
+          claims: access,
+          documentId,
+          location,
+          capability: 'read',
+        });
         return true;
       } catch {
         return false;
@@ -459,6 +471,7 @@ export async function main(): Promise<void> {
   });
   await treeHub.start();
 
+  let app: ReturnType<typeof createApi> | null = null;
   const readiness = createReadiness({
     instance,
     // The monitor IS the live probe (a bounded dedicated client); readiness
@@ -491,8 +504,16 @@ export async function main(): Promise<void> {
       await verifyDefaultTreeTemplate({ref: env.defaultTreeTemplate});
       return true;
     },
+    treeAuthorizerCoverage: async () => {
+      if (app === null) throw new Error('TreeAuthorizerCoverageIncomplete');
+      assertTreeAuthorizerCoverage([
+        ...actualTreeRouteCoverage(app),
+        ...hocuspocusTreeCoverage(collab.configuration),
+      ]);
+      return true;
+    },
   });
-  const app = createApi(collab.hocuspocus, history, {
+  app = createApi(collab.hocuspocus, history, {
     readiness,
     instance,
     treeBus,

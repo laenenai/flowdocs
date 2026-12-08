@@ -56,6 +56,8 @@ export function createReadiness(input: {
   redis: () => Promise<boolean>;
   migrations: () => Promise<boolean>;
   defaultTreeTemplate?: () => Promise<boolean>;
+  /** Actual Express/Hocuspocus inventory; production wiring always supplies it. */
+  treeAuthorizerCoverage?: () => Promise<boolean>;
 }): Readiness {
   const draining: NamedCheck = {
     name: 'draining',
@@ -71,6 +73,10 @@ export function createReadiness(input: {
     input.defaultTreeTemplate === undefined
       ? null
       : probe('defaultTreeTemplate', input.defaultTreeTemplate);
+  const treeAuthorizerCoverage =
+    input.treeAuthorizerCoverage === undefined
+      ? null
+      : probe('treeAuthorizerCoverage', input.treeAuthorizerCoverage);
 
   async function evaluate(checks: NamedCheck[]): Promise<ReadinessResult> {
     const entries = await Promise.all(
@@ -91,6 +97,10 @@ export function createReadiness(input: {
   if (defaultTreeTemplate !== null) {
     apiChecks.push(defaultTreeTemplate);
     websocketChecks.push(defaultTreeTemplate);
+  }
+  if (treeAuthorizerCoverage !== null) {
+    apiChecks.push(treeAuthorizerCoverage);
+    websocketChecks.push(treeAuthorizerCoverage);
   }
 
   return {

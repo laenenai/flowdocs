@@ -6,6 +6,7 @@ import {
 } from '@hocuspocus/server';
 
 import {
+  assertClaimsAccess,
   authenticateConnection,
   hasCapability,
   type AccessClaims,
@@ -24,7 +25,8 @@ import {
   createRedisExtension,
   shouldRecordHistory,
 } from './redis-extension.js';
-import {inScope} from './scope.js';
+import {authorizeCurrentTreeContent, TreeForbidden} from './tree/content-access.js';
+import type {Capability} from './auth-types.js';
 import {effectiveCapabilities} from './templates/policy.js';
 import {assertDocumentTemplateManifest, type DocumentTemplateManifest} from './templates/types.js';
 import {parseTemplateManifest} from './templates/validate.js';
@@ -33,11 +35,15 @@ import type {DocumentLocation} from './types.js';
 export type CollaborationServer = {
   server: Server;
   hocuspocus: Hocuspocus;
+  /** Original wiring retained for the actual-hook readiness inventory. */
+  configuration: Partial<ServerConfiguration>;
 };
 
 export type CollaborationContext = {
   user: Actor;
   role: DocumentRole;
+  /** Verified claims retained for load/update/store/disconnect revalidation. */
+  access: AccessClaims;
 };
 
 /**
@@ -176,26 +182,60 @@ export async function authorizeCollaborationConnection(
   if (location === null) {
     throw new Error('Document not found');
   }
-  // Scope tokens are checked against the document's *current* address, so a
-  // move that leaves the token's prefix stops authorizing new connections.
-  if (
-    claims.wildcard !== true &&
-    !inScope(claims, {
-      bucket: location.bucket,
-      id: location.id,
-      key: location.key,
-    })
-  ) {
-    throw new Error('Document not found');
-  }
+  // Scope and tree authorization both consume the document's current address.
+  assertClaimsAccess(claims, location, 'read');
+  const treeAccess = await authorizeCurrentTreeContent({
+    claims,
+    documentId: documentName,
+    location,
+    capability: 'read',
+  });
 
-  // Hocuspocus rejects document updates from read-only connections. The
-  // history hook still sees the verified actor from the returned context.
-  if (!(await canEditAnySection(documentName, claims, loadTemplate))) {
-    connectionConfig.readOnly = true;
+  // A tree section edit is an independent intersection. Document write or an
+  // existing document-template grant can never override a section denial.
+  let writable = await canEditAnySection(documentName, claims, loadTemplate);
+  if (treeAccess !== null && writable) {
+    try {
+      await authorizeCurrentTreeContent({
+        claims,
+        documentId: documentName,
+        location,
+        capability: 'write',
+        binding: treeAccess.treeClaims.binding,
+      });
+    } catch (error) {
+      if (error instanceof TreeForbidden) {
+        writable = false;
+      } else {
+        throw error;
+      }
+    }
   }
+  if (!writable) connectionConfig.readOnly = true;
 
-  return {user: claims.actor, role: claims.role};
+  return {user: claims.actor, role: claims.role, access: claims};
+}
+
+async function revalidateCollaborationContext(
+  documentName: string,
+  context: unknown,
+  capability: Capability,
+): Promise<void> {
+  // Server-internal DirectConnection work has no user context and inherits the
+  // already-authorized initiating operation. Every authenticated client context
+  // carries verified claims and is rechecked against the current DB bond.
+  if (context === null || typeof context !== 'object') return;
+  const access = (context as {access?: AccessClaims}).access;
+  if (access === undefined) return;
+  const location = await getDocumentLocation(documentName);
+  if (location === null) throw new Error('Document not found');
+  assertClaimsAccess(access, location, capability);
+  await authorizeCurrentTreeContent({
+    claims: access,
+    documentId: documentName,
+    location,
+    capability,
+  });
 }
 
 /**
@@ -267,7 +307,17 @@ export function buildCollaborationServerConfiguration(
         connectionConfig,
       );
     },
+    async onLoadDocument({documentName, context}) {
+      await revalidateCollaborationContext(documentName, context, 'read');
+    },
+    async onStoreDocument({documentName, lastContext}) {
+      await revalidateCollaborationContext(documentName, lastContext, 'write');
+    },
+    async onDisconnect({documentName, context}) {
+      await revalidateCollaborationContext(documentName, context, 'read');
+    },
     async onChange(payload) {
+      await revalidateCollaborationContext(payload.documentName, payload.context, 'write');
       // A redis-origin update was applied from a peer instance's publish.
       // The originating instance records the history entry; recording it
       // again here would duplicate the version row.
@@ -280,16 +330,21 @@ export function buildCollaborationServerConfiguration(
       // Redlock is disabled (lockTimeout: 0) — Postgres decides what stores.
       createRedisExtension(buildRedisConfig(env)),
       new Database({
-        fetch: ({documentName}) => getDocumentState(documentName),
+        fetch: async ({documentName, context}) => {
+          await revalidateCollaborationContext(documentName, context, 'read');
+          return getDocumentState(documentName);
+        },
         // The debounced store delegates to the transactional revision
         // store: it takes the Postgres document lock, skips a stale state,
         // and merges a concurrent remote edit instead of overwriting it.
-        store: ({documentName, state}) =>
-          storeDocumentRevision({
+        store: async ({documentName, state, lastContext}) => {
+          await revalidateCollaborationContext(documentName, lastContext, 'write');
+          await storeDocumentRevision({
             documentId: documentName,
             state,
             instanceId: getInstanceState().id,
-          }).then(() => undefined),
+          });
+        },
       }),
     ],
   };
@@ -299,14 +354,13 @@ export async function startCollaborationServer(
   history: HistoryRecorder,
   options: {gate?: CollaborationGate} = {},
 ): Promise<CollaborationServer> {
-  const server = new Server(
-    buildCollaborationServerConfiguration(history, options),
-  );
+  const configuration = buildCollaborationServerConfiguration(history, options);
+  const server = new Server(configuration);
 
   const hocuspocus = await server.listen(env.COLLAB_PORT);
   // The metrics gauges read the live connection/room counts straight from
   // the server at scrape time, so they can never drift from its own
   // bookkeeping.
   setMetricsServerCounts(hocuspocus);
-  return {server, hocuspocus};
+  return {server, hocuspocus, configuration};
 }

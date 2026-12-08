@@ -1,0 +1,85 @@
+import {readFile} from 'node:fs/promises';
+
+import {createRemoteJWKSet, importSPKI} from 'jose';
+import type {Request} from 'express';
+
+import {DEV_ACTOR, getDevKeyPair} from './auth-dev.js';
+import {createJwtVerifier, type AccessTokenVerifier} from './auth-jwt.js';
+import type {AccessClaims, DocumentRole} from './auth-types.js';
+import {env} from './env.js';
+import {HttpError} from './types.js';
+
+/** Extracts a bearer credential without accepting identity from other headers. */
+export function extractBearerToken(req: Request): string | null {
+  const value = req.headers.authorization;
+  const header = Array.isArray(value) ? value[0] : value;
+  if (typeof header !== 'string') return null;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  const token = match?.[1]?.trim();
+  return token ? token : null;
+}
+
+export function wildcardClaims(role: DocumentRole = 'owner'): AccessClaims {
+  return {
+    actor: {...DEV_ACTOR},
+    bucket: '',
+    prefix: '',
+    role,
+    wildcard: true,
+  };
+}
+
+async function buildVerifier(): Promise<AccessTokenVerifier> {
+  if (env.AUTH_MODE === 'dev') {
+    const {publicKey} = await getDevKeyPair();
+    return createJwtVerifier({
+      audience: env.AUTH_AUDIENCE,
+      issuer: env.AUTH_ISSUER,
+      key: publicKey,
+    });
+  }
+  if (env.AUTH_JWKS_URL !== '') {
+    return createJwtVerifier({
+      audience: env.AUTH_AUDIENCE,
+      issuer: env.AUTH_ISSUER,
+      key: createRemoteJWKSet(new URL(env.AUTH_JWKS_URL)),
+    });
+  }
+  if (env.AUTH_PUBLIC_KEY_FILE !== '') {
+    const pem = await readFile(env.AUTH_PUBLIC_KEY_FILE, 'utf8');
+    const publicKey = await importSPKI(pem, 'Ed25519');
+    return createJwtVerifier({
+      audience: env.AUTH_AUDIENCE,
+      issuer: env.AUTH_ISSUER,
+      key: publicKey,
+    });
+  }
+  throw new Error('No JWT verification key configured');
+}
+
+let verifierPromise: Promise<AccessTokenVerifier> | null = null;
+
+function getVerifier(): Promise<AccessTokenVerifier> {
+  verifierPromise ??= buildVerifier();
+  return verifierPromise;
+}
+
+export async function verifyAccessToken(token: string): Promise<AccessClaims> {
+  return (await getVerifier())(token);
+}
+
+export async function verifyRequestTokenOrThrow(token: string): Promise<AccessClaims> {
+  try {
+    return await verifyAccessToken(token);
+  } catch {
+    throw new HttpError(401, 'Invalid or expired access token');
+  }
+}
+
+/** Authenticates a REST request; resource authorization is deliberately separate. */
+export async function authenticateRequest(req: Request): Promise<AccessClaims> {
+  const token = extractBearerToken(req);
+  if (env.AUTH_MODE === 'dev' && token === null) return wildcardClaims();
+  if (token === null) throw new HttpError(401, 'Authentication required');
+  return verifyRequestTokenOrThrow(token);
+}

@@ -1,0 +1,51 @@
+import {describe, expect, it} from 'vitest';
+
+import {
+  assertTreeAuthorizerCoverage,
+  hocuspocusTreeCoverage,
+  TREE_ROUTE_COVERAGE,
+  TreeAuthorizerCoverageIncomplete,
+  type TreeRouteCoverageEntry,
+} from './route-coverage.js';
+
+describe('versioned tree authorizer coverage', () => {
+  it('accepts the complete versioned actual-route and hook inventory', () => {
+    expect(() => assertTreeAuthorizerCoverage([
+      ...TREE_ROUTE_COVERAGE,
+      ...hocuspocusTreeCoverage(),
+    ])).not.toThrow();
+    expect(TREE_ROUTE_COVERAGE).toContainEqual(expect.objectContaining({
+      method: 'POST', path: '/api/documents/:id/move', capability: 'tree-control',
+    }));
+    expect(hocuspocusTreeCoverage().map((entry) => entry.path)).toEqual([
+      'hocuspocus:authenticate', 'hocuspocus:load', 'hocuspocus:update',
+      'hocuspocus:store', 'hocuspocus:disconnect', 'hocuspocus:read',
+    ]);
+  });
+
+  it('detects a wrapper removed from the actual collaboration configuration', () => {
+    expect(() => assertTreeAuthorizerCoverage([
+      ...TREE_ROUTE_COVERAGE,
+      ...hocuspocusTreeCoverage({}),
+    ])).toThrow(TreeAuthorizerCoverageIncomplete);
+  });
+
+  it('fails closed for an omitted or wrongly wrapped confidential entry', () => {
+    const actual: TreeRouteCoverageEntry[] = [
+      ...TREE_ROUTE_COVERAGE,
+      ...hocuspocusTreeCoverage(),
+    ];
+    for (const candidate of [
+      actual.filter((entry) => entry.path !== '/api/documents/:id/comments'),
+      actual.map((entry) => entry.path === '/api/documents/:id/move'
+        ? {...entry, capability: 'collection' as const}
+        : entry),
+      [...actual, {method: 'GET', path: '/api/documents/:id/debug/state', documentIdFrom: 'id' as const, capability: 'read' as const}],
+    ]) {
+      expect(() => assertTreeAuthorizerCoverage(candidate)).toThrow(TreeAuthorizerCoverageIncomplete);
+      expect(() => assertTreeAuthorizerCoverage(candidate)).toThrow(
+        expect.objectContaining({code: 'TreeAuthorizerCoverageIncomplete'}),
+      );
+    }
+  });
+});

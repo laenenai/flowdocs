@@ -1,11 +1,14 @@
 import {createHash, timingSafeEqual} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
 
-import {createRemoteJWKSet, importSPKI} from 'jose';
 import type {Request} from 'express';
 
-import {DEV_ACTOR, getDevKeyPair} from './auth-dev.js';
-import {createJwtVerifier, type AccessTokenVerifier} from './auth-jwt.js';
+import {DEV_ACTOR} from './auth-dev.js';
+import {
+  extractBearerToken,
+  verifyAccessToken,
+  verifyRequestTokenOrThrow,
+  wildcardClaims,
+} from './auth-request.js';
 import type {
   AccessClaims,
   Actor,
@@ -15,7 +18,10 @@ import type {
 import {getDocumentLocation} from './db.js';
 import {env} from './env.js';
 import {inScope, type DocumentAddress} from './scope.js';
+import {requireTreeContentAccess} from './tree/content-access.js';
 import {AccessDeniedError, HttpError, NoSuchKeyError} from './types.js';
+
+export {extractBearerToken, verifyAccessToken} from './auth-request.js';
 
 export type {
   AccessClaims,
@@ -63,16 +69,6 @@ export function hasCapability(
   return CAPABILITIES[role]?.includes(capability) ?? false;
 }
 
-function wildcardClaims(role: DocumentRole = 'owner'): AccessClaims {
-  return {
-    actor: getDevUser(),
-    bucket: '',
-    prefix: '',
-    role,
-    wildcard: true,
-  };
-}
-
 /**
  * Applies bucket/prefix/document containment before the role matrix. Out of
  * scope is deliberately a 404 so a token cannot probe another bucket's ids.
@@ -96,17 +92,6 @@ export function assertClaimsAccess(
   }
 }
 
-export function extractBearerToken(req: Request): string | null {
-  const value = req.headers.authorization;
-  const header = Array.isArray(value) ? value[0] : value;
-  if (typeof header !== 'string') {
-    return null;
-  }
-  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
-  const token = match?.[1]?.trim();
-  return token ? token : null;
-}
-
 function hashToken(value: string): Buffer {
   return createHash('sha256').update(value, 'utf8').digest();
 }
@@ -120,60 +105,6 @@ function serviceTokensMatch(provided: string | null, expected: string): boolean 
     return false;
   }
   return timingSafeEqual(hashToken(provided), hashToken(expected));
-}
-
-async function buildVerifier(): Promise<AccessTokenVerifier> {
-  if (env.AUTH_MODE === 'dev') {
-    const {publicKey} = await getDevKeyPair();
-    return createJwtVerifier({
-      audience: env.AUTH_AUDIENCE,
-      issuer: env.AUTH_ISSUER,
-      key: publicKey,
-    });
-  }
-
-  if (env.AUTH_JWKS_URL !== '') {
-    return createJwtVerifier({
-      audience: env.AUTH_AUDIENCE,
-      issuer: env.AUTH_ISSUER,
-      key: createRemoteJWKSet(new URL(env.AUTH_JWKS_URL)),
-    });
-  }
-
-  if (env.AUTH_PUBLIC_KEY_FILE !== '') {
-    const pem = await readFile(env.AUTH_PUBLIC_KEY_FILE, 'utf8');
-    const publicKey = await importSPKI(pem, 'Ed25519');
-    return createJwtVerifier({
-      audience: env.AUTH_AUDIENCE,
-      issuer: env.AUTH_ISSUER,
-      key: publicKey,
-    });
-  }
-
-  // env.ts refuses to start in this state, but keep a fail-closed guard for
-  // any future direct callers.
-  throw new Error('No JWT verification key configured');
-}
-
-let verifierPromise: Promise<AccessTokenVerifier> | null = null;
-
-function getVerifier(): Promise<AccessTokenVerifier> {
-  verifierPromise ??= buildVerifier();
-  return verifierPromise;
-}
-
-/** Verifies a bucket/prefix access token and maps it to trusted claims. */
-export async function verifyAccessToken(token: string): Promise<AccessClaims> {
-  const verifier = await getVerifier();
-  return verifier(token);
-}
-
-async function verifyTokenOrThrow(token: string): Promise<AccessClaims> {
-  try {
-    return await verifyAccessToken(token);
-  } catch {
-    throw new HttpError(401, 'Invalid or expired access token');
-  }
 }
 
 /**
@@ -224,30 +155,7 @@ export async function requireDocumentAccess(
   documentId: string,
   capability: Capability,
 ): Promise<AccessClaims> {
-  const token = extractBearerToken(req);
-
-  let claims: AccessClaims;
-  if (env.AUTH_MODE === 'dev' && token === null) {
-    claims = wildcardClaims();
-  } else {
-    if (token === null) {
-      throw new HttpError(401, 'Authentication required');
-    }
-    claims = await verifyTokenOrThrow(token);
-  }
-
-  const location = await getDocumentLocation(documentId);
-  if (location === null) {
-    throw new NoSuchKeyError();
-  }
-
-  assertClaimsAccess(
-    claims,
-    {bucket: location.bucket, id: location.id, key: location.key},
-    capability,
-  );
-
-  return claims;
+  return requireTreeContentAccess(req, documentId, capability);
 }
 
 export type RequestScope = {
@@ -259,6 +167,8 @@ export type RequestScope = {
   wildcard: boolean;
   service: boolean;
   admin: boolean;
+  /** Full verified claims retained for recipient-bound collection filtering. */
+  claims?: AccessClaims;
 };
 
 /**
@@ -293,6 +203,7 @@ export async function resolveScopeAccess(
       role: 'owner',
       service: false,
       wildcard: true,
+      claims: wildcardClaims(),
     };
   }
 
@@ -300,7 +211,7 @@ export async function resolveScopeAccess(
     throw new HttpError(401, 'Authentication required');
   }
 
-  const claims = await verifyTokenOrThrow(token);
+  const claims = await verifyRequestTokenOrThrow(token);
   if (claims.wildcard === true) {
     throw new HttpError(401, 'Invalid or expired access token');
   }
@@ -324,6 +235,7 @@ export async function resolveScopeAccess(
     role: claims.role,
     service: false,
     wildcard: false,
+    claims,
   };
 }
 

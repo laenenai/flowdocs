@@ -8,6 +8,7 @@ import {
   type AccessClaims,
 } from '../auth.js';
 import {HttpError} from '../types.js';
+import {assertRequestTreeCoverage} from './route-coverage.js';
 import type {TreeEventBus} from './event-bus.js';
 import {listTreeHistory, loadTreeVersionDetail} from './history.js';
 import {moveNode} from './move.js';
@@ -27,6 +28,12 @@ function asyncRoute(
   handler: (req: Request, res: Response) => Promise<void>,
 ): RequestHandler {
   return (req, res, next) => {
+    try {
+      assertRequestTreeCoverage(req);
+    } catch (error) {
+      next(error);
+      return;
+    }
     void handler(req, res).catch(next);
   };
 }
