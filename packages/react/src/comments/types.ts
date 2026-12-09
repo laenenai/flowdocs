@@ -71,6 +71,21 @@ export type CreateReplyInput = {
   author: CommentAuthor;
 };
 
+export type CommentEventKind = 'created' | 'updated' | 'deleted';
+
+/**
+ * Identifier-only change signal carried on the comments SSE stream
+ * (`event: comments`). Never carries comment bodies or authors; listeners
+ * refetch the affected thread through the comments API.
+ */
+export type CommentEvent = {
+  documentId: string;
+  threadId: string;
+  kind: CommentEventKind;
+  at: string;
+  annotationId?: string;
+};
+
 /**
  * Implement this against any backend. The editor stores only the mark id in
  * the document; the body, author, replies, and resolved state live wherever
@@ -93,6 +108,16 @@ export type CommentsAdapter = {
     resolved: boolean,
   ): Promise<CommentThread>;
   remove(documentId: string, threadId: string): Promise<void>;
+  /**
+   * Optional live delivery of change events. Returns an unsubscribe function
+   * that aborts the stream. Adapters without live events leave this undefined
+   * and callers fall back to polling.
+   */
+  subscribe?: (
+    documentId: string,
+    listener: (event: CommentEvent) => void,
+    signal?: AbortSignal,
+  ) => () => void;
 };
 
 export type CommentsConfig = {

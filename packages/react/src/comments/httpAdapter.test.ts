@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from 'vitest';
 import {CommentsApiError, createHttpCommentsAdapter} from './httpAdapter';
-import type {CommentThread} from './types';
+import type {CommentEvent, CommentThread} from './types';
 
 const thread: CommentThread = {
   id: 'thread-1',
@@ -19,6 +19,13 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {'content-type': 'application/json'},
+  });
+}
+
+/** Lets the subscribe loop's microtask chain (fetch → read → parse) settle. */
+function tick(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
   });
 }
 
@@ -175,5 +182,152 @@ describe('createHttpCommentsAdapter', () => {
       status: 403,
       message: 'Not allowed',
     } satisfies Partial<CommentsApiError>);
+  });
+
+  it('parses comments events and stops on abort', async () => {
+    const body = new ReadableStream<Uint8Array>({start(c) {
+      c.enqueue(new TextEncoder().encode('event: comments\ndata: {"documentId":"d","threadId":"t","kind":"created","at":"now"}\n\n'));
+      c.close();
+    }});
+    let calledUrl = '';
+    let calledAuthorization = '';
+    let calledSignal: AbortSignal | null | undefined;
+    const adapter = createHttpCommentsAdapter({
+      baseUrl: 'https://comments.example.com',
+      headers: {Authorization: 'Bearer token'},
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        calledUrl = String(input);
+        calledAuthorization =
+          new Headers(init?.headers).get('authorization') ?? '';
+        calledSignal = init?.signal;
+        return new Response(body, {
+          status: 200,
+          headers: {'content-type': 'text/event-stream'},
+        });
+      }) as typeof fetch,
+    });
+
+    const events: CommentEvent[] = [];
+    const off = adapter.subscribe!('d', (e) => events.push(e));
+    await tick();
+    expect(calledUrl).toBe(
+      'https://comments.example.com/api/documents/d/comments/events',
+    );
+    expect(calledAuthorization).toBe('Bearer token');
+    expect(events[0]?.kind).toBe('created');
+    off();
+    expect(calledSignal?.aborted).toBe(true);
+  });
+
+  it('sends subscribe requests with auth headers from the headers function', async () => {
+    const body = new ReadableStream<Uint8Array>({start(c) {
+      c.close();
+    }});
+    let authorization = '';
+    const adapter = createHttpCommentsAdapter({
+      baseUrl: 'https://comments.example.com',
+      headers: () => Promise.resolve({Authorization: 'Bearer dynamic'}),
+      fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        authorization = new Headers(init?.headers).get('authorization') ?? '';
+        return new Response(body, {
+          status: 200,
+          headers: {'content-type': 'text/event-stream'},
+        });
+      }) as typeof fetch,
+    });
+
+    const off = adapter.subscribe!('d', () => {});
+    await tick();
+    off();
+    expect(authorization).toBe('Bearer dynamic');
+  });
+
+  it('ignores comment lines, other events, and malformed data', async () => {
+    const body = new ReadableStream<Uint8Array>({start(c) {
+      const encoder = new TextEncoder();
+      c.enqueue(encoder.encode(': connected\n\n'));
+      c.enqueue(encoder.encode(': heartbeat\n\n'));
+      // One frame split across chunks must be buffered until it terminates.
+      c.enqueue(encoder.encode('event: comments\nda'));
+      c.enqueue(encoder.encode('ta: {"documentId":"d","threadId":"t","kind":"updated","at":"now","annotationId":"a"}\n\n'));
+      c.enqueue(encoder.encode('event: other\ndata: {}\n\n'));
+      c.enqueue(encoder.encode('event: comments\ndata: not json\n\n'));
+      c.enqueue(encoder.encode('event: comments\ndata: {"documentId":"d","threadId":"t","kind":"bogus","at":"now"}\n\n'));
+      c.close();
+    }});
+    const adapter = createHttpCommentsAdapter({
+      baseUrl: 'https://comments.example.com',
+      fetch: (async () =>
+        new Response(body, {
+          status: 200,
+          headers: {'content-type': 'text/event-stream'},
+        })) as typeof fetch,
+    });
+
+    const events: CommentEvent[] = [];
+    const off = adapter.subscribe!('d', (e) => events.push(e));
+    await tick();
+    expect(events).toEqual([
+      {documentId: 'd', threadId: 't', kind: 'updated', at: 'now', annotationId: 'a'},
+    ]);
+    off();
+  });
+
+  it('stops delivering events after the unsubscribe aborts the stream', async () => {
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const body = new ReadableStream<Uint8Array>({start(c) {
+      stream = c;
+    }});
+    let fetchSignal: AbortSignal | null | undefined;
+    const adapter = createHttpCommentsAdapter({
+      baseUrl: 'https://comments.example.com',
+      fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        fetchSignal = init?.signal;
+        return new Response(body, {
+          status: 200,
+          headers: {'content-type': 'text/event-stream'},
+        });
+      }) as typeof fetch,
+    });
+
+    const events: CommentEvent[] = [];
+    const off = adapter.subscribe!('d', (e) => events.push(e));
+    await tick();
+    stream!.enqueue(new TextEncoder().encode('event: comments\ndata: {"documentId":"d","threadId":"t1","kind":"created","at":"now"}\n\n'));
+    await tick();
+    expect(events.map((e) => e.threadId)).toEqual(['t1']);
+
+    off();
+    expect(fetchSignal?.aborted).toBe(true);
+    stream!.enqueue(new TextEncoder().encode('event: comments\ndata: {"documentId":"d","threadId":"t2","kind":"created","at":"now"}\n\n'));
+    await tick();
+    await tick();
+    expect(events.map((e) => e.threadId)).toEqual(['t1']);
+  });
+
+  it('aborts the stream when the caller signal aborts', async () => {
+    const controller = new AbortController();
+    let fetchSignal: AbortSignal | null | undefined;
+    const body = new ReadableStream<Uint8Array>({start(c) {
+      c.close();
+    }});
+    const adapter = createHttpCommentsAdapter({
+      baseUrl: 'https://comments.example.com',
+      fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        fetchSignal = init?.signal;
+        return new Response(body, {
+          status: 200,
+          headers: {'content-type': 'text/event-stream'},
+        });
+      }) as typeof fetch,
+    });
+
+    const off = adapter.subscribe!('d', () => {}, controller.signal);
+    await tick();
+    expect(fetchSignal?.aborted).toBe(false);
+    controller.abort();
+    await tick();
+    expect(fetchSignal?.aborted).toBe(true);
+    off();
   });
 });
