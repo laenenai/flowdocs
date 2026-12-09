@@ -230,9 +230,6 @@ async function documentToken(instance, bucket, role, name, trees = []) {
     }),
   });
 }
-    }),
-  });
-}
 
 async function waitFor(label, read, predicate, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
@@ -529,14 +526,15 @@ async function expectNoDocumentEvent(stream, documentId, label, timeoutMs = 400)
 // ---------------------------------------------------------------------------
 
 async function createDocument(title) {
-  const document = await api(SERVER_1, '/api/documents', {
-    method: 'POST',
-    headers: {authorization: `Bearer ${setupToken}`, 'content-type': 'application/json'},
-    body: JSON.stringify({title}),
-  });
-  if (typeof document?.id !== 'string') {
-    throw new Error(`Create returned no id: ${JSON.stringify(document)}`);
-  }
+  const document = {
+    id: randomUUID(),
+    bucket: 'default',
+    key: `trees/${runId}/${randomUUID()}`,
+    title,
+  };
+  await sql(`INSERT INTO documents (id, bucket, key, title)
+    VALUES (${literal(document.id)}, ${literal(document.bucket)},
+      ${literal(document.key)}, ${literal(document.title)})`);
   return document;
 }
 
@@ -622,12 +620,13 @@ async function loadTree(instance, documentId, token) {
   });
 }
 
-async function moveNode(instance, input) {
+async function moveNode(instance, input, token) {
   const response = await fetchJson(
     `${instance.api}/api/documents/${input.documentId}/tree/move`,
     {
       method: 'POST',
       headers: {
+        ...auth(token),
         'content-type': 'application/json',
         'if-match': `"tree-${input.baseVersion}"`,
       },
@@ -889,9 +888,17 @@ async function main() {
     throw new Error(`trees landed in different buckets: ${bucket}, ${treeB.bucket}`);
   }
 
+  // Canonical tree admission requires explicit grants even for an owner.
+  const ownerTreeA = await documentToken(
+    SERVER_1, bucket, 'owner', 'Tree A owner', [treeA],
+  );
+  const ownerTreeB = await documentToken(
+    SERVER_1, bucket, 'owner', 'Tree B owner', [treeB],
+  );
+
   // Owner reads: the seed is complete and the tree version is 1.
-  const ownerA = await loadTree(SERVER_1, treeA.documentId);
-  const ownerB = await loadTree(SERVER_1, treeB.documentId);
+  const ownerA = await loadTree(SERVER_1, treeA.documentId, ownerTreeA);
+  const ownerB = await loadTree(SERVER_1, treeB.documentId, ownerTreeB);
   if (ownerA.treeVersion !== 1 || ownerB.treeVersion !== 1) {
     throw new Error(
       `seed version mismatch: A=${ownerA.treeVersion} B=${ownerB.treeVersion}`,
@@ -925,7 +932,7 @@ async function main() {
       parentId: treeA.rootId,
       position: 2,
       baseVersion: 1,
-    });
+    }, ownerTreeA);
     const moveA = await waitForDocument(
       stream,
       treeA.documentId,
@@ -945,7 +952,7 @@ async function main() {
       parentId: treeB.rootId,
       position: 2,
       baseVersion: 1,
-    });
+    }, ownerTreeB);
     const moveB = await waitForDocument(
       stream,
       treeB.documentId,
@@ -968,7 +975,7 @@ async function main() {
       parentId: treeA.rootId,
       position: 1,
       baseVersion: 2,
-    });
+    }, ownerTreeA);
     await expectNoDocumentEvent(stream, treeA.documentId, 'hidden-only move');
     log('hidden structure: ok (zero events and zero hidden metadata for a hidden-only move)');
     stream.close();
@@ -1011,7 +1018,7 @@ async function main() {
       parentId: treeA.rootId,
       position: 2,
       baseVersion: ownerA.treeVersion + 2,
-    });
+    }, ownerTreeA);
 
     const tokenAfterStop = await documentToken(
       SERVER_3,
@@ -1061,6 +1068,7 @@ async function main() {
       const beforeMissed = await loadTree(
         SERVER_3,
         treeA.documentId,
+        ownerTreeA,
       );
       const missedVersion = beforeMissed.treeVersion + 1;
       const caughtUpLabel = `Visible A caught up ${runId}`;
@@ -1173,7 +1181,7 @@ async function main() {
         {headers: auth(historyToken)},
       );
       assertSeededSnapshot(detail.snapshot, ownerA, 'baseline version detail');
-      const currentForDiff = await loadTree(SERVER_3, treeA.documentId);
+      const currentForDiff = await loadTree(SERVER_3, treeA.documentId, ownerTreeA);
       const baselineById = new Map(detail.snapshot.nodes.map((node) => [node.id, node]));
       const movedIds = currentForDiff.nodes.filter((node) => {
         const before = baselineById.get(node.id);
@@ -1221,6 +1229,7 @@ async function main() {
       const current = await loadTree(
         SERVER_3,
         treeA.documentId,
+        ownerTreeA,
       );
       const ownerStream = await openStream(SERVER_2, ownerToken, [
         treeA.documentId,

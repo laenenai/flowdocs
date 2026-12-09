@@ -157,7 +157,7 @@ export function parityChecks() {
           token: ctx.ownerToken,
         });
         assertStatus(created, 201, 'POST document');
-        const documentId = created.body?.id;
+        const documentId = created.body?.document?.id;
         assert(typeof documentId === 'string', 'created document id');
 
         const fetchImpl = ctx.fetchImpl ?? fetch;

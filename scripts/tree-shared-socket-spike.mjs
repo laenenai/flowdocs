@@ -176,11 +176,12 @@ process.once('SIGTERM', () => {
 });
 
 async function createDocument(title) {
-  const document = await api(SERVER_1, '/api/documents', {
+  const created = await api(SERVER_1, '/api/documents', {
     method: 'POST',
     headers: {authorization: `Bearer ${setupToken}`, 'content-type': 'application/json'},
     body: JSON.stringify({title}),
   });
+  const document = created?.document;
   if (typeof document?.id !== 'string') {
     throw new Error(`Create returned no id: ${JSON.stringify(document)}`);
   }

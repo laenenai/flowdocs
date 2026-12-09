@@ -55,7 +55,8 @@ async function main() {
   if (!created.ok) {
     throw new Error(`Create failed: ${created.status}`);
   }
-  const document = (await created.json()) as {id: string};
+  const createdBody = (await created.json()) as {document: {id: string}};
+  const document = createdBody.document;
   const token = await smokeToken(document.id);
 
   const a = connect(document.id, token);

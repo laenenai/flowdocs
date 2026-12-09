@@ -343,11 +343,16 @@ async function expectMutationCloses(tree, label, mutate) {
 }
 
 async function createDocument(title) {
-  return api(ONE, '/api/documents', {
-    method: 'POST',
-    headers: {authorization: `Bearer ${setupToken}`, 'content-type': 'application/json'},
-    body: JSON.stringify({title}),
-  });
+  const document = {
+    id: randomUUID(),
+    bucket: 'default',
+    key: `trees/${randomUUID()}`,
+    title,
+  };
+  await sql(`INSERT INTO documents (id, bucket, key, title)
+    VALUES (${literal(document.id)}, ${literal(document.bucket)},
+      ${literal(document.key)}, ${literal(document.title)})`);
+  return document;
 }
 
 async function seedTree() {

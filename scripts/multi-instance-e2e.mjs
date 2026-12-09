@@ -231,11 +231,12 @@ async function documentToken(instance, documentId, role = 'owner', name = 'Multi
 }
 
 async function createDocument(instance, title) {
-  const document = await api(instance, '/api/documents', {
+  const created = await api(instance, '/api/documents', {
     method: 'POST',
     headers: {...auth(setupToken), 'content-type': 'application/json'},
     body: JSON.stringify({title}),
   });
+  const document = created?.document;
   if (typeof document?.id !== 'string') {
     throw new Error(`Create on ${instance.name} returned no id: ${JSON.stringify(document)}`);
   }

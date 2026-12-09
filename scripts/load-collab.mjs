@@ -773,23 +773,24 @@ async function orchestrate() {
   // Create the documents up front (any instance sees them all through the
   // shared Postgres).
   const creator = INSTANCES[0];
-  const hotDocument = await api(creator, '/api/documents', {
+  const hotCreated = await api(creator, '/api/documents', {
     method: 'POST',
     headers: {authorization: `Bearer ${setupToken}`, 'content-type': 'application/json'},
     body: JSON.stringify({title: `load hot ${runId}`}),
   });
+  const hotDocument = hotCreated.document;
   const otherDocumentIds = [];
   const otherDocCount = Math.max(
     1,
     Math.ceil((TARGET_CLIENTS - TARGET_HOT_DOC_CLIENTS) / OTHER_DOC_CLIENTS),
   );
   for (let i = 0; i < otherDocCount; i += 1) {
-    const document = await api(creator, '/api/documents', {
+    const created = await api(creator, '/api/documents', {
       method: 'POST',
       headers: {authorization: `Bearer ${setupToken}`, 'content-type': 'application/json'},
       body: JSON.stringify({title: `load doc ${i} ${runId}`}),
     });
-    otherDocumentIds.push(document.id);
+    otherDocumentIds.push(created.document.id);
   }
   log(
     `# documents: 1 hot (${TARGET_HOT_DOC_CLIENTS} clients) + ${otherDocCount} docs x ${OTHER_DOC_CLIENTS} clients (${OTHER_DOC_WRITERS} typing each)`,
