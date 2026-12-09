@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 import type {Server} from 'node:http';
 
 import {afterAll, afterEach, beforeAll, describe, expect, it} from 'vitest';
+import {PDFDocument} from 'pdf-lib';
 
 import type {DocumentRole} from './auth-types.js';
 import {createApi} from './api.js';
@@ -179,6 +180,63 @@ describe.skipIf(!TEST_DATABASE_URL)('standalone PDF document HTTP routes', () =>
       expect(await assets.json()).toEqual({assets: []});
     },
   );
+
+  it('rounds fractional PDF page dimensions for the integer asset row while retaining exact metadata', async () => {
+    const actor = {id: `pdf-fractional-${randomUUID()}`, name: 'Fractional PDF'};
+    const createdResponse = await createPdfDocument('editor', {
+      title: `Fractional PDF ${randomUUID()}`,
+    }, actor);
+    expect(createdResponse.status).toBe(201);
+    const created = await createdResponse.json() as {id: string};
+    createdDocumentIds.push(created.id);
+
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([612.5, 792.5]);
+    page.setCropBox(10.25, 20.5, 600.625, 800.375);
+    pdf.addPage([612.5, 792.5]);
+    const uploadResponse = await fetch(
+      `${baseUrl}/api/documents/${created.id}/assets`,
+      {
+        body: new Uint8Array(await pdf.save()),
+        headers: {
+          authorization: `Bearer ${await mintTestToken({
+            actor,
+            bucket: 'default',
+            documentId: created.id,
+            prefix: '',
+            role: 'editor',
+          })}`,
+          'content-type': 'application/pdf',
+        },
+        method: 'POST',
+      },
+    );
+    expect(uploadResponse.status).toBe(201);
+    const uploaded = await uploadResponse.json() as {
+      asset: {id: string; width: number; height: number; pageCount: number};
+    };
+    expect(uploaded.asset.width).toBe(601);
+    expect(uploaded.asset.height).toBe(800);
+    expect(uploaded.asset.pageCount).toBe(2);
+    expect(Number.isInteger(uploaded.asset.width)).toBe(true);
+    expect(Number.isInteger(uploaded.asset.height)).toBe(true);
+
+    await expect(pool.query(
+      `SELECT width, height, page_count, pdf_metadata
+         FROM document_assets WHERE id = $1 AND document_id = $2`,
+      [uploaded.asset.id, created.id],
+    )).resolves.toMatchObject({rows: [{
+      width: 601,
+      height: 800,
+      page_count: 2,
+      pdf_metadata: {
+        mediaBox: {x: 0, y: 0, width: 612.5, height: 792.5},
+        cropBox: {x: 10.25, y: 20.5, width: 600.625, height: 800.375},
+        rotation: 0,
+        userUnit: 1,
+      },
+    }]});
+  });
 
   it('does not expose document B assets to a viewer token scoped to document A', async () => {
     const documentAResponse = await createPdfDocument('editor', {

@@ -713,6 +713,21 @@ describe('processPdf limits', () => {
     expect(landscape.metadata.rotation).toBe(90);
   });
 
+  test('rounds positive fractional dimensions to at least one', async () => {
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([100, 100]);
+    page.setCropBox(0, 0, 0.4, 0.49);
+    const processed = await processPdf(Buffer.from(await pdf.save()));
+    expect(processed.width).toBe(1);
+    expect(processed.height).toBe(1);
+    expect(processed.metadata.cropBox).toEqual({
+      x: 0,
+      y: 0,
+      width: 0.4,
+      height: 0.49,
+    });
+  });
+
   test('falls back to 612x792 when the page-1 boxes are degenerate', async () => {
     const pdf = await PDFDocument.create();
     const page = pdf.addPage([612, 792]);

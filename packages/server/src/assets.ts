@@ -272,6 +272,10 @@ export async function processPdf(
     }
   }
 
+  // Asset rows use integer dimensions; metadata retains the exact PDF boxes.
+  width = Math.max(1, Math.round(width));
+  height = Math.max(1, Math.round(height));
+
   return {
     bytes: input,
     pageCount,
