@@ -31,5 +31,8 @@ describe('TemplateAuthoringPage', () => {
     render(<MemoryRouter><TemplateAuthoringPage /></MemoryRouter>);
     expect(mocks.createClient).toHaveBeenCalledWith({credentials: 'same-origin'});
     expect(screen.getByTestId('authoring')).toBeTruthy();
+    const main = screen.getByRole('main');
+    expect(main.className).toBe('page');
+    expect(main.contains(screen.getByTestId('authoring'))).toBe(true);
   });
 });

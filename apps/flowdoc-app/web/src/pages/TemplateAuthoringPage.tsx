@@ -10,5 +10,9 @@ const client = createHttpTemplateAuthoringClient({credentials: 'same-origin'});
 export function TemplateAuthoringPage() {
   const navigate = useNavigate();
   const back = useCallback(() => navigate('/'), [navigate]);
-  return <TemplateAuthoring client={client} onBack={back} onPublished={back} />;
+  return (
+    <main className="page">
+      <TemplateAuthoring client={client} onBack={back} onPublished={back} />
+    </main>
+  );
 }
