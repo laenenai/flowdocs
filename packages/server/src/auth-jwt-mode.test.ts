@@ -513,13 +513,15 @@ describe('route capability matrix', () => {
 });
 
 describe('api.ts route capability audit', () => {
-  it('every /api/documents/:id route enforces its expected capability', async () => {
+  it('every audited API document route enforces its expected capability', async () => {
     const expected = new Map<string, Capability>([
+      ['POST /api/pdf-documents', 'write'],
       ['GET /api/documents/:id', 'read'],
       ['GET /api/documents/:id/access', 'read'],
       ['PATCH /api/documents/:id', 'owner'],
       ['DELETE /api/documents/:id', 'owner'],
       ['POST /api/documents/:id/assets', 'write'],
+      ['GET /api/documents/:id/assets', 'read'],
       ['GET /api/documents/:id/assets/:assetId', 'read'],
       ['DELETE /api/documents/:id/assets/:assetId', 'write'],
       ['GET /api/documents/:id/assets/:assetId/annotations', 'read'],
@@ -563,7 +565,7 @@ describe('api.ts route capability audit', () => {
     const routes = sources.flatMap((source) => {
       const matches = [
         ...source.matchAll(
-          /app\.(get|post|put|patch|delete)\(\s*'(\/api\/documents\/:id[^']*)'/g,
+          /app\.(get|post|put|patch|delete)\(\s*'(\/api\/(?:documents\/:id[^']*|pdf-documents))'/g,
         ),
       ];
       return matches.map((match, index) => {
@@ -593,6 +595,12 @@ describe('api.ts route capability audit', () => {
         expect(route.block).toContain('scopeContains(scope, source)');
         expect(route.block).toContain("hasCapability(scope.role, 'owner')");
         expect(route.block).toContain('moveDocumentRecord(');
+        continue;
+      }
+      if (route.key === 'POST /api/pdf-documents') {
+        expect(route.block).toContain('resolveScopeAccess(req)');
+        expect(route.block).toContain("requireScopeCapability(scope, 'write')");
+        expect(route.block).toContain('createPdfDocument(');
         continue;
       }
       expect(

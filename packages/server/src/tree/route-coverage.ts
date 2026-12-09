@@ -161,6 +161,7 @@ const ALWAYS_DOCUMENT_ROUTES: TreeRouteCoverageEntry[] = [
   document('PATCH', '/api/documents/:id', 'owner'),
   document('DELETE', '/api/documents/:id', 'owner'),
   document('POST', '/api/documents/:id/assets', 'write'),
+  document('GET', '/api/documents/:id/assets', 'read'),
   document('GET', '/api/documents/:id/assets/:assetId', 'read'),
   document('DELETE', '/api/documents/:id/assets/:assetId', 'write'),
   document('GET', '/api/documents/:id/assets/:assetId/annotations', 'read'),
@@ -215,6 +216,7 @@ const ALWAYS_DOCUMENT_ROUTES: TreeRouteCoverageEntry[] = [
 ];
 
 const ALWAYS_COLLECTION_ROUTES: TreeRouteCoverageEntry[] = [
+  {method: 'POST', path: '/api/pdf-documents', documentIdFrom: 'body', capability: 'write'},
   {method: 'POST', path: '/api/privacy/erasures', documentIdFrom: 'body', capability: 'tree-control'},
   {method: 'POST', path: '/api/privacy/erasures/:erasureId/approve', documentIdFrom: 'body', capability: 'tree-control'},
   {method: 'POST', path: '/api/privacy/holds', documentIdFrom: 'body', capability: 'tree-control'},

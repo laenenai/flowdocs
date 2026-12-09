@@ -18,7 +18,7 @@ import {
   UnsupportedImageError,
   uploadAsset,
 } from './assets.js';
-import {getAsset} from './assets-db.js';
+import {getAsset, listAssets} from './assets-db.js';
 import type {AssetVariantName} from './assets-types.js';
 import {mountCommentEventStream} from './comment-event-stream.js';
 import {
@@ -27,6 +27,7 @@ import {
   PdfTooManyPagesError,
 } from './assets-types.js';
 import {pdfResponseHeaders} from './pdf-serving.js';
+import {createPdfDocument} from './pdf-documents.js';
 import {
   readPdfAnnotationCreate,
   readPdfAnnotationUpdate,
@@ -358,6 +359,17 @@ function readTitle(value: unknown, fallback = 'Untitled document'): string {
     throw new HttpError(400, 'title must be 1-200 characters');
   }
   return title;
+}
+
+function readPdfDocumentTitle(value: unknown): string {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new HttpError(400, 'Only title may be supplied');
+  }
+  const body = value as Record<string, unknown>;
+  if (Object.keys(body).some((field) => field !== 'title')) {
+    throw new HttpError(400, 'Only title may be supplied');
+  }
+  return readTitle(body.title);
 }
 
 function readMarkdown(value: unknown): string {
@@ -1072,6 +1084,20 @@ export function createApi(
     }),
   );
 
+  app.post(
+    '/api/pdf-documents',
+    asyncRoute(async (req, res) => {
+      const scope = await resolveScopeAccess(req);
+      requireScopeCapability(scope, 'write');
+      const title = readPdfDocumentTitle(req.body);
+      res.status(201).json(await createPdfDocument({
+        title,
+        actor: scope.actor,
+        bucket: scope.bucket,
+      }));
+    }),
+  );
+
   // Deprecated flat aliases. They use the caller's scope and never cross a
   // bucket on their own; `?bucket=` is only meaningful for a service admin
   // token.
@@ -1233,6 +1259,15 @@ export function createApi(
         throw new HttpError(404, 'Document not found');
       }
       res.status(204).end();
+    }),
+  );
+
+  app.get(
+    '/api/documents/:id/assets',
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      await requireDocumentAccess(req, id, 'read');
+      res.json({assets: await listAssets(id)});
     }),
   );
 
