@@ -699,6 +699,41 @@ describe('real HTTP auth boundaries', () => {
     );
   });
 
+  it('serves PDF assets as uncached attachments with nosniff', async () => {
+    const assetId = '33333333-3333-4333-8333-333333333333';
+    mocks.readAsset.mockResolvedValueOnce({
+      asset: {
+        byteSize: 4,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        documentId: DOCUMENT_ID,
+        height: 1,
+        id: assetId,
+        mimeType: 'application/pdf',
+        sha256: 'b'.repeat(64),
+        variants: [],
+        width: 1,
+      },
+      byteSize: 4,
+      bytes: Buffer.from('%PDF'),
+      mimeType: 'application/pdf',
+      sha256: 'b'.repeat(64),
+    });
+
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/assets/${assetId}`,
+      {headers: bearer(await token('viewer'))},
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/pdf');
+    expect(response.headers.get('content-disposition')).toBe('attachment');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(
+      Buffer.from('%PDF'),
+    );
+  });
+
   it('serves the requested asset variant and defaults to full', async () => {
     const assetId = '33333333-3333-4333-8333-333333333333';
     mocks.readAsset.mockClear();
