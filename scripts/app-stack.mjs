@@ -469,8 +469,8 @@ export async function startAppChildren({
   return {running, startBff, stopBff};
 }
 
-export async function startAppStack(overrides = {}, {onUnexpectedExit} = {}) {
-  return startAppStackFrom(deriveAppEnvironment(overrides), {onUnexpectedExit});
+export async function startAppStack(overrides = {}, options = {}) {
+  return startAppStackFrom(deriveAppEnvironment(overrides), options);
 }
 
 export async function startAppStackFrom(

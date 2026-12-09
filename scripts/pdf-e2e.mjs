@@ -53,6 +53,68 @@ function observeHttpErrors(page, label) {
   });
 }
 
+async function installSseObservation(context) {
+  await context.addInitScript(() => {
+    const state = {requests: [], events: [], errors: []};
+    window.__pdfSse = state;
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const response = await originalFetch(input, init);
+      const url = typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+      if (!url.includes('/comments/events')) return response;
+
+      const requestIndex = state.requests.push({
+        url: response.url || url,
+        status: response.status,
+        contentType: response.headers.get('content-type') ?? '',
+        chunks: [],
+      }) - 1;
+      const tee = response.clone();
+      void (async () => {
+        if (tee.body === null) throw new Error('comments event response had no body to tee');
+        const reader = tee.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        for (;;) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          const chunk = decoder.decode(value, {stream: true});
+          state.requests[requestIndex].chunks.push(chunk);
+          buffer += chunk;
+          let separator = buffer.indexOf('\n\n');
+          while (separator !== -1) {
+            const frame = buffer.slice(0, separator);
+            buffer = buffer.slice(separator + 2);
+            const lines = frame.split('\n');
+            const eventName = lines.find((line) => line.startsWith('event:'))?.slice(6).trim();
+            const data = lines
+              .filter((line) => line.startsWith('data:'))
+              .map((line) => line.slice(5).trimStart())
+              .join('\n');
+            if (eventName === 'comments' && data !== '') {
+              state.events.push({
+                ...JSON.parse(data),
+                requestIndex,
+                observedAt: Date.now(),
+              });
+            }
+            separator = buffer.indexOf('\n\n');
+          }
+        }
+      })().catch((error) => {
+        state.errors.push({requestIndex, error: String(error)});
+      });
+      // The application receives the untouched original response/body. Only
+      // the browser-created clone is consumed by this observation tap.
+      return response;
+    };
+  });
+}
+
 async function observedText(page) {
   if (!page || page.isClosed()) return '<page unavailable>';
   try {
@@ -122,74 +184,66 @@ async function selectPdfText(page, expected, nativeExpected) {
   await page.locator('[data-page="1"] .lce-pdf-text-layer').dispatchEvent('mouseup');
 }
 
-async function proveClipboard(page, nativeExpected) {
+async function proveClipboard(page, expectedSelection, expectedClipboardText) {
+  const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
   await page.evaluate(() => {
-    const proof = {
+    const textLayer = document.querySelector('[data-page="1"] .lce-pdf-text-layer');
+    if (textLayer === null) throw new Error('Missing page 1 text layer for native copy');
+    textLayer.tabIndex = -1;
+    textLayer.focus({preventScroll: true});
+    window.__pdfE2ECopyProof = {
       eventSeen: false,
-      text: null,
-      returned: null,
-      error: null,
-      selectionAtCopy: null,
-      range: window.getSelection()?.getRangeAt(0).cloneRange() ?? null,
+      eventText: null,
+      selectionAtCopy: window.getSelection()?.toString() ?? null,
     };
-    window.__pdfE2ECopyProof = proof;
     document.addEventListener('copy', (event) => {
-      proof.eventSeen = true;
-      // Before the browser's default copy action, DataTransfer starts empty.
-      // Seed it from the exact native selection asserted in this gesture, then
-      // read the actual event payload back through the required API.
-      event.clipboardData?.setData(
-        'text/plain',
-        window.getSelection()?.toString() ?? '',
-      );
-      proof.text = event.clipboardData?.getData('text/plain') ?? null;
+      window.__pdfE2ECopyProof.eventSeen = true;
+      // Observation only: clipboardData starts empty in some engines. Never
+      // seed it. Independent proof comes from a native clipboard paste below.
+      window.__pdfE2ECopyProof.eventText =
+        event.clipboardData?.getData('text/plain') ?? null;
     }, {once: true});
-    const button = document.createElement('button');
-    button.id = 'pdf-e2e-copy-proof';
-    button.type = 'button';
-    button.textContent = 'E2E copy';
-    button.style.cssText = 'position:fixed;right:8px;bottom:8px;z-index:2147483647';
-    button.addEventListener('click', () => {
-      try {
-        if (proof.range === null) throw new Error('No saved paragraph range for the copy proof');
-        const selection = window.getSelection();
-        if (selection === null) throw new Error('window.getSelection() returned null during copy');
-        selection.removeAllRanges();
-        selection.addRange(proof.range);
-        proof.selectionAtCopy = selection.toString();
-        proof.returned = document.execCommand('copy');
-      } catch (error) {
-        proof.error = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-      }
-    });
-    document.body.append(button);
   });
-  // Playwright's click supplies the trusted user gesture; execCommand itself
-  // runs synchronously in that click handler, never in a timer or evaluate.
-  await page.locator('#pdf-e2e-copy-proof').click();
+  await page.keyboard.press(`${modifier}+c`);
+  await page.waitForFunction(() => window.__pdfE2ECopyProof?.eventSeen === true);
+  await page.evaluate(() => {
+    const textarea = document.createElement('textarea');
+    textarea.id = 'pdf-e2e-native-paste';
+    textarea.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:2147483647';
+    document.body.append(textarea);
+    textarea.focus();
+  });
+  await page.keyboard.press(`${modifier}+v`);
+  await page.waitForFunction(() =>
+    document.querySelector('#pdf-e2e-native-paste')?.value.length > 0,
+  );
   const proof = await page.evaluate(() => {
-    const result = window.__pdfE2ECopyProof;
-    document.querySelector('#pdf-e2e-copy-proof')?.remove();
+    const result = {
+      ...window.__pdfE2ECopyProof,
+      pastedText: document.querySelector('#pdf-e2e-native-paste')?.value ?? null,
+    };
+    document.querySelector('#pdf-e2e-native-paste')?.remove();
     delete window.__pdfE2ECopyProof;
     return result;
   });
-  assert.equal(proof.error, null, `document.execCommand('copy') threw: ${proof.error}`);
-  assert.equal(
-    proof.returned,
-    true,
-    "document.execCommand('copy') returned false during a trusted button click",
-  );
-  assert.equal(proof.eventSeen, true, 'the copy event was not dispatched');
   assert.equal(
     proof.selectionAtCopy,
-    nativeExpected,
-    'the trusted copy handler must retain the exact native selection',
+    expectedSelection,
+    'the focused text layer must retain the exact native selection before copying',
   );
+  // Native text clipboard canonicalizes CRLF to LF. Keep the DOM selection's
+  // CRLF assertion separate, and assert the independently pasted clipboard
+  // representation exactly rather than normalizing the received value.
+  assert.ok(proof.pastedText?.length > 0, 'native keyboard paste returned an empty payload');
   assert.equal(
-    proof.text,
-    nativeExpected,
-    "copy event clipboardData.getData('text/plain') must equal the exact native selection",
+    proof.pastedText,
+    expectedClipboardText,
+    'native keyboard copy/paste must independently return the expected clipboard text',
   );
+  return {
+    method: `native keyboard ${modifier}+c / ${modifier}+v paste`,
+    copyEventText: proof.eventText,
+  };
 }
 
 async function waitForViewer(page) {
@@ -214,13 +268,14 @@ async function assertNonBlankPage(page) {
       const context = canvas.getContext('2d');
       if (context === null) return false;
       const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-      for (let index = 0; index < pixels.length; index += 16) {
+      let inkPixels = 0;
+      for (let index = 0; index < pixels.length; index += 4) {
         if (
           pixels[index + 3] !== 0 &&
           (pixels[index] < 245 || pixels[index + 1] < 245 || pixels[index + 2] < 245)
-        ) return true;
+        ) inkPixels += 1;
       }
-      return false;
+      return inkPixels / (pixels.length / 4) >= 0.005;
     });
   }, undefined, {timeout: VIEWER_TIMEOUT});
 }
@@ -270,6 +325,20 @@ async function openExistingShowcase(page, appUrl, documentUrl) {
   await openFirstPdf(page);
 }
 
+async function assertVisibleFindMatch(page, counter) {
+  await page.waitForFunction((expected) =>
+    document.querySelector('[aria-label="Find results"]')?.textContent?.trim() === expected,
+  counter);
+  await page.waitForFunction(() => {
+    const current = globalThis.CSS?.highlights?.get('flowdoc-pdf-find-current');
+    if (current === undefined) return false;
+    const ranges = Array.from(current);
+    return ranges.length > 0 && ranges.every(
+      (range) => range.toString().toLowerCase() === 'synthetic',
+    );
+  }, undefined, {timeout: 10_000});
+}
+
 async function proveFind(page) {
   const find = page.getByRole('textbox', {name: 'Find in PDF'});
   await step('searching for synthetic in the viewer find UI', () => find.fill('synthetic'));
@@ -278,22 +347,21 @@ async function proveFind(page) {
     await results.waitFor({state: 'visible', timeout: 10_000});
     assert.equal((await results.innerText()).trim(), '1 / 2');
   });
+  await step('asserting the first match is visibly highlighted', () =>
+    assertVisibleFindMatch(page, '1 / 2'),
+  );
   await step('navigating to the next find match', () =>
     page.getByRole('button', {name: 'Next match', exact: true}).click(),
   );
-  await step('asserting next-match navigation', async () => {
-    await page.waitForFunction(() =>
-      document.querySelector('[aria-label="Find results"]')?.textContent?.trim() === '2 / 2',
-    );
-  });
+  await step('asserting next-match navigation and visible highlight', () =>
+    assertVisibleFindMatch(page, '2 / 2'),
+  );
   await step('navigating back to the previous find match', () =>
     page.getByRole('button', {name: 'Previous match', exact: true}).click(),
   );
-  await step('asserting previous-match navigation', async () => {
-    await page.waitForFunction(() =>
-      document.querySelector('[aria-label="Find results"]')?.textContent?.trim() === '1 / 2',
-    );
-  });
+  await step('asserting previous-match navigation and visible highlight', () =>
+    assertVisibleFindMatch(page, '1 / 2'),
+  );
   await find.fill('');
 }
 
@@ -337,6 +405,8 @@ async function runPdfProof(browserName, appUrl) {
   const nativeParagraph = browserName === 'chromium'
     ? PDF_SAMPLE_CHROMIUM_NATIVE_FIRST_PARAGRAPH
     : PDF_SAMPLE_FIRST_PARAGRAPH;
+  const nativeClipboardParagraph = PDF_SAMPLE_CHROMIUM_NATIVE_FIRST_PARAGRAPH
+    .replaceAll('\r\n', '\n');
   let browser;
   let firstContext;
   let secondContext;
@@ -345,6 +415,7 @@ async function runPdfProof(browserName, appUrl) {
   try {
     browser = await BROWSERS[browserName].launch({headless: true});
     firstContext = await browser.newContext({viewport: {width: 1440, height: 1000}});
+    await installSseObservation(firstContext);
     first = await firstContext.newPage();
     observeHttpErrors(first, `${browserName} first context`);
     const documentUrl = await createShowcase(first, appUrl, title);
@@ -353,14 +424,18 @@ async function runPdfProof(browserName, appUrl) {
     await step('selecting the first PDF text-layer paragraph', () =>
       selectPdfText(first, PDF_SAMPLE_FIRST_PARAGRAPH, nativeParagraph),
     );
-    await step('copying the selected paragraph through a trusted user gesture', () =>
-      proveClipboard(first, nativeParagraph),
+    const clipboardProof = await step('copying and pasting the selected paragraph natively', () =>
+      proveClipboard(first, nativeParagraph, nativeClipboardParagraph),
     );
-    console.log(`${browserName}: text selection and clipboard payload passed`);
+    console.log(
+      `${browserName}: text selection and clipboard payload passed via ${clipboardProof.method} ` +
+      `(copy event text ${JSON.stringify(clipboardProof.copyEventText)})`,
+    );
     await proveFind(first);
     console.log(`${browserName}: find count and match navigation passed`);
 
     secondContext = await browser.newContext({viewport: {width: 1440, height: 1000}});
+    await installSseObservation(secondContext);
     second = await secondContext.newPage();
     observeHttpErrors(second, `${browserName} second context`);
     await openExistingShowcase(second, appUrl, documentUrl);
@@ -381,10 +456,43 @@ async function runPdfProof(browserName, appUrl) {
       );
     });
 
+    const annotationId = await first.locator('[data-annotation-id]').first()
+      .getAttribute('data-annotation-id');
+    assert.ok(annotationId, 'the new highlight must expose its annotation id for SSE correlation');
     const secondPin = second.locator('[data-pdf-thread-pin]');
     await step('waiting under 2 s for the second context live thread pin', () =>
       secondPin.waitFor({state: 'visible', timeout: SSE_TIMEOUT}),
     );
+    await step('observing the annotation creation event on the real comments SSE stream', async () => {
+      await second.waitForFunction((expectedAnnotationId) => {
+        const state = window.__pdfSse;
+        return state.events.some((event) => {
+          if (event.annotationId !== expectedAnnotationId || event.kind !== 'created') return false;
+          const request = state.requests[event.requestIndex];
+          return request?.contentType.includes('text/event-stream') && request.chunks.length > 0;
+        });
+      }, annotationId, {timeout: Math.max(1, SSE_TIMEOUT - (Date.now() - liveStarted))});
+    });
+    const sseProof = await second.evaluate((expectedAnnotationId) => {
+      const state = window.__pdfSse;
+      const event = state.events.find(
+        (candidate) => candidate.annotationId === expectedAnnotationId && candidate.kind === 'created',
+      );
+      const request = state.requests[event.requestIndex];
+      return {
+        annotationId: event.annotationId,
+        kind: event.kind,
+        requestCount: state.requests.length,
+        status: request.status,
+        contentType: request.contentType,
+        chunkCount: request.chunks.length,
+        errorCount: state.errors.length,
+      };
+    }, annotationId);
+    assert.equal(sseProof.status, 200);
+    assert.match(sseProof.contentType, /text\/event-stream/);
+    assert.ok(sseProof.chunkCount > 0);
+    assert.equal(sseProof.errorCount, 0, `SSE tee errors: ${JSON.stringify(sseProof)}`);
     await secondPin.click();
     const secondPanel = second.getByRole('complementary', {name: 'PDF comment threads'});
     await secondPanel.locator('blockquote').filter({hasText: 'This synthetic report'}).waitFor({
@@ -393,7 +501,12 @@ async function runPdfProof(browserName, appUrl) {
     });
     const liveElapsed = Date.now() - liveStarted;
     assert.ok(liveElapsed < SSE_TIMEOUT, `live thread took ${liveElapsed}ms, not under 2 s`);
-    console.log(`${browserName}: second context received the live thread in ${liveElapsed}ms`);
+    console.log(
+      `${browserName}: second context received the live thread in ${liveElapsed}ms; ` +
+      `fetch-clone SSE proof HTTP ${sseProof.status} ${sseProof.contentType}, ` +
+      `${sseProof.chunkCount} chunks, annotationId=${sseProof.annotationId}, ` +
+      `streams=${sseProof.requestCount}`,
+    );
 
     await step('adding a comment reply', async () => {
       await firstPanel.getByRole('textbox', {name: 'Reply to PDF thread'}).fill(commentBody);
@@ -440,9 +553,15 @@ async function runPdfProof(browserName, appUrl) {
     console.error(`${browserName} second page body:\n${await observedText(second)}`);
     throw error;
   } finally {
-    await firstContext?.close().catch(() => {});
-    await secondContext?.close().catch(() => {});
-    await browser?.close();
+    try {
+      await firstContext?.close();
+    } finally {
+      try {
+        await secondContext?.close();
+      } finally {
+        await browser?.close();
+      }
+    }
   }
 }
 
@@ -464,8 +583,51 @@ async function main() {
   );
 
   let stack;
+  let startupPromise;
+  let teardownPromise;
+  const teardown = () => {
+    teardownPromise ??= (async () => {
+      try {
+        await cleanupAppE2E({
+          stop: stopAll,
+          dropDatabase: async () => {
+            if (stack?.env.APP_DATABASE_URL === undefined) return;
+            await run('node', ['scripts/app-db.mjs', 'drop'], {
+              env: {...process.env, APP_DATABASE_URL: stack.env.APP_DATABASE_URL},
+            });
+          },
+          removeSigningKey: () => fs.rmSync(signingKeyFile, {force: true}),
+        });
+      } finally {
+        await stack?.stopIsolated?.();
+      }
+    })();
+    return teardownPromise;
+  };
+  const signalHandlers = new Map([
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ].map(([signal, code]) => [signal, () => {
+    void (async () => {
+      try {
+        // A signal during startup waits for startIsolatedAppStack's own
+        // failed/complete setup cleanup before the common final teardown.
+        await startupPromise?.catch(() => undefined);
+        await teardown();
+        process.exit(code);
+      } catch (error) {
+        console.error(
+          `pdf e2e teardown after ${signal} failed: ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+        );
+        process.exit(1);
+      }
+    })();
+  }]));
+  for (const [signal, handler] of signalHandlers) process.once(signal, handler);
+
   try {
-    stack = await startIsolatedAppStack({
+    startupPromise = startIsolatedAppStack({
       DATABASE_URL: databaseURL,
       APP_DATABASE_URL: appDatabaseURL,
       REDIS_URL: process.env.REDIS_URL ?? 'redis://127.0.0.1:6379',
@@ -475,7 +637,9 @@ async function main() {
       FLOWDOC_TOKEN_TTL: '300s',
       BFF_SIGNING_KEY_FILE: signingKeyFile,
       BFF_ALLOW_EPHEMERAL_KEY: 'true',
-    });
+    }, {installCleanup: () => {}});
+    stack = await startupPromise;
+    startupPromise = undefined;
 
     // There is deliberately no public browser archive route in this showcase.
     // Prove the service-level round-trip against this isolated, migrated DB and
@@ -497,17 +661,11 @@ async function main() {
     }
     console.log(`pdf e2e: all checks passed (${browsers.join(', ')})`);
   } finally {
-    await cleanupAppE2E({
-      stop: stopAll,
-      dropDatabase: () =>
-        run('node', ['scripts/app-db.mjs', 'drop'], {
-          env: {...process.env, APP_DATABASE_URL: stack?.env.APP_DATABASE_URL ?? appDatabaseURL},
-        }).catch((error) => {
-          console.error(`pdf e2e database cleanup: ${error.message}`);
-        }),
-      removeSigningKey: () => fs.rmSync(signingKeyFile, {force: true}),
-    }).catch(() => {});
-    await stack?.stopIsolated?.();
+    try {
+      await teardown();
+    } finally {
+      for (const [signal, handler] of signalHandlers) process.removeListener(signal, handler);
+    }
   }
 }
 

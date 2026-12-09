@@ -143,12 +143,15 @@ export async function startIsolatedAppStack(overrides = {}, options = {}) {
   ];
 
   const stopCompose = async () => {
+    let failure;
     try {
       await runCompose([...compose, 'down', '-v', '--remove-orphans'], {timeoutMs: 180_000});
     } catch (error) {
+      failure = error;
       console.error(`isolated stack cleanup: ${error.message}`);
     }
     fs.rmSync(workDir, {recursive: true, force: true});
+    if (failure !== undefined) throw failure;
   };
 
   const env = {
