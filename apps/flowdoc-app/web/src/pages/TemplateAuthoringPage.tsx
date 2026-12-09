@@ -11,7 +11,7 @@ export function TemplateAuthoringPage() {
   const navigate = useNavigate();
   const back = useCallback(() => navigate('/'), [navigate]);
   return (
-    <main className="page">
+    <main className="page page-authoring">
       <TemplateAuthoring client={client} onBack={back} onPublished={back} />
     </main>
   );

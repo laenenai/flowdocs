@@ -61,6 +61,13 @@ navigate. The component never reads configuration beyond the injected
 
 ## Source editor
 
+### Layout
+
+The component renders a two-column workspace with a controls rail beside the
+source editor. Give it a definite-height flex parent so the editor can fill the
+page; below approximately 60rem, the workspace stacks with an approximately
+60vh-tall editor.
+
 The manifest source is edited in a CodeMirror 6 editor with:
 
 - YAML and JSON syntax highlighting, line numbers, code folding, search,
