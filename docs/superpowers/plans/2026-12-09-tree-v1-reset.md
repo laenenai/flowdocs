@@ -2258,3 +2258,18 @@ the same grants as production.
 
 Verification is recorded in
 `docs/superpowers/reviews/2026-12-09-tree-v1-reset-proof.md`.
+
+### Follow-up defect fixes
+
+- `0010` grants the invalidation outbox to the runtime role (SELECT/INSERT/
+  UPDATE/DELETE) and the retention role (SELECT only); fresh-schema privilege
+  checks and a restricted-role DML probe cover it.
+- History joins only structural events (`review_only=false`), so snapshots stay
+  one row per version and pagination is not consumed by review activity.
+- Unpinned/legacy content stores skip schema-1 digest work; pending outbox rows
+  for a tree that is no longer pinned are consumed without loading a template.
+- The `0010` down migration deletes the review-only rows it introduced before
+  restoring the unique `(document_id, tree_version)` constraint; the rollback
+  test commits shared-version review rows first.
+- An injected outbox write failure proves content bytes and the history row are
+  in one transaction and roll back together.

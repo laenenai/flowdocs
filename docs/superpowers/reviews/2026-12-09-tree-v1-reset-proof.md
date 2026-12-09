@@ -67,10 +67,11 @@ branch; the BFF/SPA round has not started.
 
 | Gate | Result |
 | --- | --- |
-| Focused review/stream/event/lock/persistence/migration suites | **PASS** — 16 files / 245 tests |
-| Full server suite | **PASS** — 141 files / 1694 tests, 0 failed, 0 skipped |
+| Focused review-defect suites | **PASS** — 14 files / 99 tests |
+| Full server suite | **PASS** — 142 files / 1700 tests, 0 failed, 0 skipped |
 | Full Go suite | **PASS** — all `apps/flowdoc-app` packages |
 | Fresh `0001`–`0010` migrate, status, idempotent rerun | **PASS** — `Applied: 10`, `Pending: 0` |
+| `db:migrate:down -- 10`, then up again | **PASS** — reverted and reapplied 0010 |
 | Root typecheck / build | **PASS** |
 | `git diff --check` | **PASS** |
 
@@ -125,6 +126,27 @@ branch; the BFF/SPA round has not started.
   committed content.
 - Migration `0009`'s role-grant loop now enumerates `current_schema()` instead
   of hard-coded `public`, so isolated-schema migration tests remain correct.
+- `0010` grants the outbox to `flowdoc_tree_runtime` (SELECT/INSERT/UPDATE/
+  DELETE) and `flowdoc_tree_retention` (SELECT only). Its down migration deletes
+  the review-only rows it introduced before restoring the one-event-per-version
+  constraint.
+
+### Review-defect follow-up (2026-12-09)
+
+- **Outbox permissions.** The fresh-schema migration test asserts runtime DML
+  and retention read-only privileges; the restricted-role probe inserts,
+  selects, updates, and deletes an invalidation row as the runtime member.
+- **History uniqueness.** The history snapshot/event join filters
+  `review_only=false`; a regression writes review activity at a structural
+  version and proves `listTreeHistory` paginates one row per version.
+- **Unpinned legacy content.** Content stores for unpinned trees skip the
+  schema-1 digest/outbox work; a regression stores legacy content and then
+  consumes a pre-existing invalidation row after the tree is unpinned.
+- **Rollback with review data.** The down migration deletes 0010 review rows
+  before restoring uniqueness; the migration test commits shared-version review
+  rows, rolls back 0010, and asserts one structural row survives.
+- **Outbox atomicity.** An injected outbox write failure proves the content
+  bytes and history row roll back together and no invalidation row appears.
 
 ### Remaining for the BFF/SPA round
 
