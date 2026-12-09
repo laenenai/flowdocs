@@ -1,4 +1,4 @@
-import {closeBrackets, closeBracketsKeymap, completionKeymap} from '@codemirror/autocomplete';
+import {autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap} from '@codemirror/autocomplete';
 import {defaultKeymap, history, historyKeymap} from '@codemirror/commands';
 import {json} from '@codemirror/lang-json';
 import {yaml} from '@codemirror/lang-yaml';
@@ -128,6 +128,7 @@ export function SourceEditor({
           closeBrackets(),
           highlightActiveLine(),
           highlightSelectionMatches(),
+          autocompletion(),
           search({top: true}),
           EditorState.tabSize.of(2),
           indentUnit.of('  '),

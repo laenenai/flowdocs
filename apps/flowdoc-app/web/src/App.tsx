@@ -1,10 +1,16 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './auth/AuthProvider';
 import { AppShell } from './components/AppShell';
 import { DocumentPage } from './pages/DocumentPage';
 import { DocumentsPage } from './pages/DocumentsPage';
 import { LoginPage } from './pages/LoginPage';
-import { TemplateAuthoringPage } from './pages/TemplateAuthoringPage';
+
+const TemplateAuthoringPage = lazy(() =>
+  import('./pages/TemplateAuthoringPage').then((module) => ({
+    default: module.TemplateAuthoringPage,
+  })),
+);
 
 function Shell() {
   const { loading, user } = useAuth();
@@ -17,11 +23,13 @@ function Shell() {
   }
   return (
     <AppShell>
-      <Routes>
-        <Route path="/" element={<DocumentsPage />} />
-        <Route path="/doc/:id" element={<DocumentPage />} />
-        <Route path="/templates/new" element={<TemplateAuthoringPage />} />
-      </Routes>
+      <Suspense fallback={<div className="loading">Loading…</div>}>
+        <Routes>
+          <Route path="/" element={<DocumentsPage />} />
+          <Route path="/doc/:id" element={<DocumentPage />} />
+          <Route path="/templates/new" element={<TemplateAuthoringPage />} />
+        </Routes>
+      </Suspense>
     </AppShell>
   );
 }
