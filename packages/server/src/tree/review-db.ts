@@ -787,9 +787,12 @@ export async function enqueueContentInvalidation(
   const resolved = await client.query<{
     tree_document_id: string;
     node_id: string;
+    pinned: boolean;
   }>(
-    `SELECT c.tree_document_id, n.id AS node_id
+    `SELECT c.tree_document_id, n.id AS node_id,
+            t.template_id IS NOT NULL AS pinned
        FROM document_tree_content c
+       JOIN document_trees t ON t.document_id = c.tree_document_id
        JOIN document_nodes n
          ON n.content_document_id = c.content_document_id
         AND n.document_id = c.tree_document_id
@@ -799,6 +802,9 @@ export async function enqueueContentInvalidation(
   );
   const target = resolved.rows[0];
   if (target === undefined) return null;
+  // Unpinned/legacy trees have no schema-1 review state to invalidate. Their
+  // content (and structural SSE) path stays exactly as before this outbox.
+  if (!target.pinned) return null;
   const tree = await loadReviewTree(client, target.tree_document_id);
   const requirement = await loadSectionRequirement(tree, target.node_id, undefined, {
     contentState: input.state,
@@ -935,12 +941,27 @@ export async function drainContentInvalidationsForTree(
   documentId: string,
   deps?: ReviewCommitDeps,
 ): Promise<void> {
-  const pending = await pool.query(
-    `SELECT 1 FROM tree_content_invalidations
-      WHERE tree_document_id = $1 AND processed_at IS NULL LIMIT 1`,
+  const pending = await pool.query<{pinned: boolean}>(
+    `SELECT t.template_id IS NOT NULL AS pinned
+       FROM tree_content_invalidations i
+       JOIN document_trees t ON t.document_id = i.tree_document_id
+      WHERE i.tree_document_id = $1 AND i.processed_at IS NULL
+      LIMIT 1`,
     [documentId],
   );
-  if ((pending.rowCount ?? 0) === 0) return;
+  const row = pending.rows[0];
+  if (row === undefined) return;
+  if (!row.pinned) {
+    // A tree that became unpinned after the row was written has no review
+    // state to guard. Consume the evidence without loading a template.
+    await pool.query(
+      `UPDATE tree_content_invalidations
+          SET processed_at = now(), attempts = attempts + 1, last_error = NULL
+        WHERE tree_document_id = $1 AND processed_at IS NULL`,
+      [documentId],
+    );
+    return;
+  }
   await withTreeLock(documentId, async (client, tree, afterCommit) => {
     await drainPendingContentInvalidations(client, tree, afterCommit, deps);
   });
