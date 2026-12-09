@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -379,6 +379,92 @@ describe('PdfShowcasePage', () => {
     expect(documentId).toBe(DOCUMENT_ID);
     expect(file.name).toBe('showcase.pdf');
     expect(file.type).toBe('application/pdf');
+  });
+
+  it('shows the opened thread in the host panel and switches the selection', async () => {
+    commentsListMock.mockResolvedValue([
+      {
+        ...pdfThread,
+        id: 'thread-1',
+        quote: 'First quoted passage',
+        body: 'First review comment',
+        author: { id: 'user-1', name: 'Ada', color: '#2563eb' },
+        resolved: false,
+      },
+      {
+        ...pdfThread,
+        id: 'thread-2',
+        quote: 'Second quoted passage',
+        body: 'Second review comment',
+        author: { id: 'user-2', name: 'Grace', color: '#7c3aed' },
+        resolved: true,
+      },
+    ]);
+    renderShowcase(`/pdf/${DOCUMENT_ID}`);
+    await uploadPdf();
+    fireEvent.click(screen.getByRole('button', { name: 'Open PDF 1' }));
+    await screen.findByRole('region', { name: 'PDF viewer' });
+    await waitFor(() => expect(currentViewerProps().threads).toHaveLength(2));
+
+    act(() => currentViewerProps().onOpenThread?.('thread-1'));
+    let panel = screen.getByRole('complementary', { name: 'Selected thread' });
+    expect(panel.textContent).toContain('First quoted passage');
+    expect(panel.textContent).toContain('First review comment');
+    expect(panel.textContent).toContain('Ada');
+    expect(panel.textContent).toContain('Unresolved');
+
+    act(() => currentViewerProps().onOpenThread?.('thread-2'));
+    panel = screen.getByRole('complementary', { name: 'Selected thread' });
+    expect(panel.textContent).toContain('Second quoted passage');
+    expect(panel.textContent).toContain('Second review comment');
+    expect(panel.textContent).toContain('Grace');
+    expect(panel.textContent).toContain('Resolved');
+    expect(panel.textContent).not.toContain('First review comment');
+  });
+
+  it('passes only the open asset’s threads to each viewer', async () => {
+    const secondAsset: AssetSummary = {
+      ...uploadedAsset,
+      id: 'asset-2',
+      sha256: 'c'.repeat(64),
+    };
+    uploadDocumentAssetMock
+      .mockResolvedValueOnce(uploadedAsset)
+      .mockResolvedValueOnce(secondAsset);
+    commentsListMock.mockResolvedValue([
+      { ...pdfThread, id: 'first-asset-thread' },
+      {
+        ...pdfThread,
+        id: 'second-asset-thread',
+        anchor: { ...pdfThread.anchor, assetId: secondAsset.id },
+      },
+    ]);
+    renderShowcase(`/pdf/${DOCUMENT_ID}`);
+
+    await uploadPdf(new File(['%PDF-1.7 first'], 'first.pdf', { type: 'application/pdf' }));
+    fireEvent.change(screen.getByLabelText('PDF file'), {
+      target: { files: [new File(['%PDF-1.7 second'], 'second.pdf', { type: 'application/pdf' })] },
+    });
+    await waitFor(() =>
+      expect(screen.getAllByRole('img', { name: 'Page 1 thumbnail for Launch review' })).toHaveLength(2),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open PDF 1' }));
+    await waitFor(() => {
+      expect(currentViewerProps().source.assetId).toBe(ASSET_ID);
+      expect(currentViewerProps().threads?.map((thread) => thread.id)).toEqual([
+        'first-asset-thread',
+      ]);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close viewer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open PDF 2' }));
+    await waitFor(() => {
+      expect(currentViewerProps().source.assetId).toBe(secondAsset.id);
+      expect(currentViewerProps().threads?.map((thread) => thread.id)).toEqual([
+        'second-asset-thread',
+      ]);
+    });
   });
 
   it('maps viewer comment mutations to the same-origin comments adapter and refreshes threads', async () => {
