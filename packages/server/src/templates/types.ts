@@ -177,7 +177,8 @@ export type TemplateRecord = {
   label: LocalizedText;
   manifest: TemplateManifest;
   manifestHash: string;
-  schemaVersion: number;
+  /** Retained only for the not-yet-deleted schema-3 stack; v1 records omit it. */
+  schemaVersion?: number;
   createdBy: string | null;
   createdAt: string;
   publishedAt: string | null;

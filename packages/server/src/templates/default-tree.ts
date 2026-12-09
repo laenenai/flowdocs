@@ -1,44 +1,36 @@
 /**
- * Built-in schema-3 standalone tree templates and the exact configured
- * default-tree identity.
+ * Built-in schema-1 tree templates and the exact configured default-tree
+ * identity.
  *
- * Two built-ins ship in the code: the default tree a new instance uses when
- * no template is configured, and the owner-only migration target a legacy
- * tree adopts when the broad default would widen access. Both are complete
- * standalone manifests — canonical roles/capabilities, section types,
- * placements, authoring policy, and ACLs, with no hidden baseline in server
- * code — and are published deployment-scoped at startup, idempotently, after
- * migrations and before any creation or migration traffic can name them.
+ * Two built-ins ship in the code: `flowdoc/blank-tree@1.0.0`, the deployment
+ * default with no workflow or review gating, and the structured
+ * `flowdoc/default-tree@1.0.0` starter with a required overview section and a
+ * blocking check. Both are complete standalone manifests published
+ * deployment-scoped at startup, idempotently, after migrations and before any
+ * creation traffic can name them.
  *
  * `env.ts` parses `FLOWDOC_DEFAULT_TREE_TEMPLATE` through
  * `readDefaultTreeTemplate`, so this module must stay importable from `env.ts`
- * without pulling in the data-access layer: a static `./db.js` import would
- * close the cycle `env → default-tree → db → db-pool → env`, and whether the
- * pool reads an initialized `env` would depend on module entry order. The
- * database helpers therefore import `./db.js` lazily, and only they use it.
+ * without pulling in the data-access layer: the database helpers therefore
+ * import `./db.js` lazily.
  */
 import type {Queryable} from './db.js';
 import {
   parseTreeTemplateManifest,
+  type TreeAuthoringPolicy,
   type TreeTemplateManifest,
 } from './tree-manifest.js';
 import type {TemplateRecord} from './types.js';
 import {templateManifestHash} from './validate.js';
 
-/** Identity of the built-in default tree used when no default is configured. */
-export const BUILT_IN_DEFAULT_TREE = {
-  id: 'flowdoc/default-tree',
+/** Identity of the built-in blank tree used when no default is configured. */
+export const BLANK_TREE = {
+  id: 'flowdoc/blank-tree',
   version: '1.0.0',
 } as const;
 
-/**
- * Identity of the built-in owner-only legacy-migration target. The rejected
- * `flowdoc/owner-only-migration-template` alias is deliberately not it.
- */
-export const OWNER_ONLY_MIGRATION_TREE = {
-  id: 'flowdoc/owner-only-migration-tree',
-  version: '1.0.0',
-} as const;
+/** The deployment default is the blank tree. */
+export const BUILT_IN_DEFAULT_TREE = BLANK_TREE;
 
 /** A configured template identity: exact ID plus exact SemVer, never a range. */
 export type TreeTemplateRef = {id: string; version: string};
@@ -56,112 +48,172 @@ const OWNER_CAPABILITIES = [
 
 const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 
-// The complete conceptual baseline manifests. Every security-relevant field is
-// explicit; parsing them through the canonical validator at module load both
-// proves they are standalone-valid and yields the normalized stored form.
-const RAW_DEFAULT_TREE_MANIFEST = {
-  schema: 3,
+const BASELINE_AUTHORING: TreeAuthoringPolicy = {
+  presence: 'optional',
+  removal: 'subtree',
+  addChildren: 'any',
+  minChildren: 0,
+  maxChildren: null,
+  renamable: true,
+  movable: {reorder: true, reparent: true},
+};
+
+const ROOT_AUTHORING: TreeAuthoringPolicy = {
+  presence: 'required',
+  removal: 'forbid',
+  addChildren: 'any',
+  minChildren: 0,
+  maxChildren: null,
+  renamable: true,
+  movable: {reorder: false, reparent: false},
+};
+
+const ACL = {
+  owner: {label: {en: 'Owner'}, capabilities: [...OWNER_CAPABILITIES]},
+  editor: {label: {en: 'Editor'}, capabilities: ['read', 'comment', 'edit']},
+  viewer: {label: {en: 'Viewer'}, capabilities: ['read']},
+  commenter: {label: {en: 'Commenter'}, capabilities: ['read', 'comment']},
+  reviewer: {
+    label: {en: 'Reviewer'},
+    capabilities: ['read', 'comment', 'review'],
+  },
+} as const;
+
+const RAW_BLANK_TREE_MANIFEST = {
+  schema: 1,
   kind: 'tree',
-  id: BUILT_IN_DEFAULT_TREE.id,
-  version: BUILT_IN_DEFAULT_TREE.version,
+  id: BLANK_TREE.id,
+  version: BLANK_TREE.version,
+  defaultLocale: 'en',
+  label: {en: 'Blank tree'},
+  acl: ACL,
+  authoring: BASELINE_AUTHORING,
+  sectionTypes: {
+    section: {
+      label: {en: 'Section'},
+      content: {kind: 'document'},
+      blocks: [],
+      checks: [],
+      review: 'none',
+    },
+  },
+  tree: {
+    root: {
+      key: 'root',
+      type: 'section',
+      label: {en: 'Tree'},
+      authoring: ROOT_AUTHORING,
+      children: [],
+    },
+  },
+} as const;
+
+const RAW_DEFAULT_TREE_MANIFEST = {
+  schema: 1,
+  kind: 'tree',
+  id: 'flowdoc/default-tree',
+  version: '1.0.0',
   defaultLocale: 'en',
   label: {en: 'Default tree'},
-  acl: {
-    owner: {label: {en: 'Owner'}, capabilities: [...OWNER_CAPABILITIES]},
-    editor: {label: {en: 'Editor'}, capabilities: ['read', 'comment', 'edit']},
-    viewer: {label: {en: 'Viewer'}, capabilities: ['read']},
-    commenter: {label: {en: 'Commenter'}, capabilities: ['read', 'comment']},
-    reviewer: {
-      label: {en: 'Reviewer'},
-      capabilities: ['read', 'comment', 'review'],
+  acl: ACL,
+  authoring: BASELINE_AUTHORING,
+  workflow: {id: 'flowdoc/single-review', version: 1},
+  sectionTypes: {
+    overview: {
+      label: {en: 'Overview'},
+      content: {kind: 'document'},
+      blocks: [
+        {
+          key: 'summary',
+          type: 'paragraph',
+          label: {en: 'Summary'},
+          required: true,
+          instructions: {en: 'Summarize the work in a short paragraph.'},
+        },
+      ],
+      checks: [
+        {
+          id: 'summary_filled',
+          kind: 'block_filled',
+          block: 'summary',
+          message: 'The summary must be filled in before submission.',
+        },
+      ],
+      review: 'required',
+    },
+    details: {
+      label: {en: 'Details'},
+      content: {kind: 'document'},
+      blocks: [
+        {
+          key: 'items',
+          type: 'table',
+          label: {en: 'Items'},
+          required: true,
+          instructions: {en: 'List at least one item and its owner.'},
+          table: {columns: ['Item', 'Owner']},
+        },
+      ],
+      checks: [
+        {
+          id: 'items_min_rows',
+          kind: 'table_min_rows',
+          block: 'items',
+          min: 1,
+          message: 'Add at least one item.',
+        },
+      ],
+      review: 'optional',
     },
   },
-  authoring: {
-    presence: 'optional',
-    removal: 'subtree',
-    addChildren: 'any',
-    minChildren: 0,
-    maxChildren: null,
-    renamable: true,
-    movable: {reorder: true, reparent: true},
-  },
-  sectionTypes: {
-    document: {label: {en: 'Section'}, content: {kind: 'document'}},
-  },
-  legacyMigration: {rootPlacement: 'root', sectionType: 'document'},
   tree: {
     root: {
       key: 'root',
-      type: 'document',
+      type: 'overview',
       label: {en: 'Tree'},
       authoring: {
         presence: 'required',
         removal: 'forbid',
-        addChildren: 'any',
+        addChildren: ['details'],
         minChildren: 0,
         maxChildren: null,
         renamable: true,
         movable: {reorder: false, reparent: false},
       },
-      children: [],
+      children: [
+        {
+          key: 'overview',
+          type: 'overview',
+          label: {en: 'Overview'},
+          authoring: {presence: 'required'},
+          children: [],
+        },
+        {
+          key: 'details',
+          type: 'details',
+          label: {en: 'Details'},
+          authoring: {presence: 'optional', initial: 'omitted'},
+          children: [],
+        },
+      ],
     },
   },
 } as const;
 
-const RAW_OWNER_ONLY_MIGRATION_TREE_MANIFEST = {
-  schema: 3,
-  kind: 'tree',
-  id: OWNER_ONLY_MIGRATION_TREE.id,
-  version: OWNER_ONLY_MIGRATION_TREE.version,
-  defaultLocale: 'en',
-  label: {en: 'Owner-only migration tree'},
-  instructions: {
-    en: 'Legacy trees that cannot adopt the default without widening access are pinned to this owner-only template until an owner grant review expands access.',
-  },
-  acl: {
-    owner: {label: {en: 'Owner'}, capabilities: [...OWNER_CAPABILITIES]},
-  },
-  authoring: {
-    presence: 'optional',
-    removal: 'subtree',
-    addChildren: 'any',
-    minChildren: 0,
-    maxChildren: null,
-    renamable: true,
-    movable: {reorder: true, reparent: true},
-  },
-  sectionTypes: {
-    document: {label: {en: 'Section'}, content: {kind: 'document'}},
-  },
-  legacyMigration: {rootPlacement: 'root', sectionType: 'document'},
-  tree: {
-    root: {
-      key: 'root',
-      type: 'document',
-      label: {en: 'Tree'},
-      authoring: {
-        presence: 'required',
-        removal: 'forbid',
-        addChildren: 'any',
-        minChildren: 0,
-        maxChildren: null,
-        renamable: true,
-        movable: {reorder: false, reparent: false},
-      },
-      children: [],
-    },
-  },
-} as const;
+/** The built-in blank tree, fully explicit and standalone-validated. */
+export const BLANK_TREE_MANIFEST: TreeTemplateManifest =
+  parseTreeTemplateManifest(structuredClone(RAW_BLANK_TREE_MANIFEST));
 
-/** The built-in default tree, fully explicit and standalone-validated. */
+/** The built-in structured starter, fully explicit and standalone-validated. */
 export const DEFAULT_TREE_MANIFEST: TreeTemplateManifest =
   parseTreeTemplateManifest(structuredClone(RAW_DEFAULT_TREE_MANIFEST));
 
-/** The built-in owner-only migration tree, fully explicit and validated. */
-export const OWNER_ONLY_MIGRATION_TREE_MANIFEST: TreeTemplateManifest =
-  parseTreeTemplateManifest(
-    structuredClone(RAW_OWNER_ONLY_MIGRATION_TREE_MANIFEST),
-  );
+/**
+ * Deprecated aliases kept only while the schema-3 migration stack still
+ * compiles. Task 6 deletes both the stack and these exports.
+ */
+export const OWNER_ONLY_MIGRATION_TREE = BLANK_TREE;
+export const OWNER_ONLY_MIGRATION_TREE_MANIFEST = BLANK_TREE_MANIFEST;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return (
@@ -182,18 +234,14 @@ function invalidConfig(detail: string): never {
 /**
  * Parse `FLOWDOC_DEFAULT_TREE_TEMPLATE`.
  *
- * Unset (or blank) configuration is exactly the built-in
- * `flowdoc/default-tree@1.0.0`. A set-but-invalid value throws: malformed
- * JSON, missing or extra keys, blank ids, and any version that is not exact
- * SemVer — including ranges, `latest`, and wildcards. There is no secondary
- * fallback and no `latest` resolution anywhere.
+ * Unset (or blank) configuration is exactly `flowdoc/blank-tree@1.0.0`. A
+ * set-but-invalid value throws: malformed JSON, missing or extra keys, blank
+ * ids, and any version that is not exact SemVer. There is no fallback and no
+ * `latest` resolution anywhere.
  */
 export function readDefaultTreeTemplate(value?: string): TreeTemplateRef {
   if (value === undefined || value.trim() === '') {
-    return {
-      id: BUILT_IN_DEFAULT_TREE.id,
-      version: BUILT_IN_DEFAULT_TREE.version,
-    };
+    return {id: BLANK_TREE.id, version: BLANK_TREE.version};
   }
   let parsed: unknown;
   try {
@@ -225,18 +273,14 @@ export function readDefaultTreeTemplate(value?: string): TreeTemplateRef {
 
 /**
  * Publish both built-in tree templates, deployment-scoped and idempotently.
- *
- * Call after migrations and before creation or migration traffic.
- * Republishing an identical manifest is a no-op; an existing row that is not
- * exactly the built-in fails instead of being replaced, so a tampered
- * built-in — including the owner-only migration target, whose own hash is
- * always verified here — stops startup rather than being silently swapped.
- * The verification covers the stored manifest content itself, not only the
- * row's hash column: a row whose manifest was rewritten while its hash
- * column was left intact is caught the same way.
+ * An existing row that is not exactly the built-in fails instead of being
+ * replaced, so a tampered built-in stops startup rather than being silently
+ * swapped.
  */
 export async function ensureBuiltInTreeTemplates(): Promise<{
+  blankTree: TemplateRecord;
   defaultTree: TemplateRecord;
+  /** @deprecated Compatibility for the schema-3 migration stack deleted in Task 6. */
   ownerOnlyMigrationTree: TemplateRecord;
 }> {
   const {publishTemplate, TemplateVersionExists} = await import('./db.js');
@@ -249,24 +293,23 @@ export async function ensureBuiltInTreeTemplates(): Promise<{
       record.version !== builtIn.version ||
       record.scope !== 'deployment' ||
       record.status !== 'published' ||
-      record.schemaVersion !== 3 ||
       record.manifestHash !== templateManifestHash(builtIn) ||
       templateManifestHash(record.manifest) !== record.manifestHash
     ) {
       throw new TemplateVersionExists(builtIn.id, builtIn.version);
     }
   };
+  const blankTree = await publishTemplate({
+    manifest: BLANK_TREE_MANIFEST,
+    scope: 'deployment',
+  });
+  verifyBuiltInRow(BLANK_TREE_MANIFEST, blankTree);
   const defaultTree = await publishTemplate({
     manifest: DEFAULT_TREE_MANIFEST,
     scope: 'deployment',
   });
   verifyBuiltInRow(DEFAULT_TREE_MANIFEST, defaultTree);
-  const ownerOnlyMigrationTree = await publishTemplate({
-    manifest: OWNER_ONLY_MIGRATION_TREE_MANIFEST,
-    scope: 'deployment',
-  });
-  verifyBuiltInRow(OWNER_ONLY_MIGRATION_TREE_MANIFEST, ownerOnlyMigrationTree);
-  return {defaultTree, ownerOnlyMigrationTree};
+  return {blankTree, defaultTree, ownerOnlyMigrationTree: blankTree};
 }
 
 /** The configured default is not a usable exact published tree template. */
@@ -286,13 +329,9 @@ export class DefaultTreeTemplateUnavailable extends Error {
 
 /**
  * Verify the configured default independently: an exact published,
- * deployment-visible schema-3 `kind: "tree"` row whose stored manifest still
- * hashes to its stored canonical hash and passes standalone validation with
- * a matching identity.
- *
- * Any failure throws `DefaultTreeTemplateUnavailable`; callers fail closed
- * and never fall back to `latest`, another version, another manifest, or the
- * built-in. Runs on a transaction client when `db` is supplied.
+ * deployment-visible `schema: 1`, `kind: "tree"` row whose stored manifest
+ * still hashes to its stored canonical hash and passes validation with a
+ * matching identity. Any failure fails closed; there is no fallback.
  */
 export async function verifyDefaultTreeTemplate(input: {
   ref: TreeTemplateRef;
@@ -323,14 +362,13 @@ export async function verifyDefaultTreeTemplate(input: {
   }
   const stored: unknown = record.manifest;
   if (
-    record.schemaVersion !== 3 ||
     !isPlainObject(stored) ||
-    stored.schema !== 3 ||
+    stored.schema !== 1 ||
     stored.kind !== 'tree'
   ) {
     throw new DefaultTreeTemplateUnavailable(
       input.ref,
-      'the row is not a schema-3 kind tree template',
+      'the row is not a schema-1 kind tree template',
     );
   }
   if (templateManifestHash(record.manifest) !== record.manifestHash) {

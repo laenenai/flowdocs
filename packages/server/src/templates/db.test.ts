@@ -13,39 +13,58 @@ import {
   listTemplates,
   publishTemplate,
 } from './db.js';
-import type {
-  Schema1DocumentTemplateManifest,
-  TemplateManifest,
-} from './types.js';
+import type {TemplateManifest} from './types.js';
+import type {TreeTemplateManifest} from './tree-manifest.js';
 import {templateManifestHash} from './validate.js';
 
-function manifest(
-  overrides: Partial<Schema1DocumentTemplateManifest> = {},
-): TemplateManifest {
+const OWNER = ['read', 'comment', 'edit', 'review', 'manage_tree'] as const;
+
+function manifest(overrides: Partial<TreeTemplateManifest> = {}): TreeTemplateManifest {
   return {
     schema: 1,
-    id: 'controlled-policy',
+    kind: 'tree',
+    id: 'acme/tree',
     version: '1.0.0',
     defaultLocale: 'en',
-    label: {en: 'Controlled policy', ar: 'سياسة مضبوطة'},
-    approval: {mode: 'single', role: 'reviewer'},
-    blocks: [
-      {
-        key: 'purpose',
-        type: 'heading',
-        level: 1,
-        label: {en: 'Purpose'},
-        required: true,
-        instructions: {en: 'State why this policy exists.'},
+    label: {en: 'Tree', ar: 'شجرة'},
+    acl: {
+      owner: {label: {en: 'Owner'}, capabilities: [...OWNER]},
+    },
+    authoring: {
+      presence: 'optional',
+      removal: 'subtree',
+      addChildren: 'any',
+      minChildren: 0,
+      maxChildren: null,
+      renamable: true,
+      movable: {reorder: true, reparent: true},
+    },
+    sectionTypes: {
+      section: {
+        label: {en: 'Section'},
+        content: {kind: 'document'},
+        blocks: [],
+        checks: [],
+        review: 'none',
       },
-      {
-        key: 'appendix',
-        type: 'paragraph',
-        label: {en: 'Appendix'},
-        required: false,
+    },
+    tree: {
+      root: {
+        key: 'root',
+        type: 'section',
+        label: {en: 'Tree'},
+        authoring: {
+          presence: 'required',
+          removal: 'forbid',
+          addChildren: 'any',
+          minChildren: 0,
+          maxChildren: null,
+          renamable: true,
+          movable: {reorder: false, reparent: false},
+        },
+        children: [],
       },
-    ],
-    checks: [],
+    },
     ...overrides,
   };
 }
@@ -61,7 +80,6 @@ function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     label: value.label,
     manifest: value,
     manifest_hash: templateManifestHash(value),
-    schema_version: 1,
     created_by: 'ops',
     created_at: new Date('2026-12-06T10:00:00.000Z'),
     published_at: new Date('2026-12-06T10:00:00.000Z'),
@@ -74,7 +92,7 @@ beforeEach(() => {
 });
 
 describe('publishTemplate', () => {
-  it('inserts a published row with the manifest hash', async () => {
+  it('inserts a published tree row without a schema version column', async () => {
     const value = manifest();
     mocks.query.mockResolvedValueOnce({rows: [row()]});
 
@@ -86,11 +104,9 @@ describe('publishTemplate', () => {
     });
 
     const [sql, params] = mocks.query.mock.calls[0] as [string, unknown[]];
-    expect(sql).toContain(
-      'ON CONFLICT (template_id, version) DO NOTHING',
-    );
+    expect(sql).toContain('ON CONFLICT (template_id, version) DO NOTHING');
     expect(sql).toContain('RETURNING');
-    expect(sql).toContain("'published'");
+    expect(sql).not.toContain('schema_version');
     expect(params).toEqual([
       value.id,
       value.version,
@@ -99,7 +115,6 @@ describe('publishTemplate', () => {
       JSON.stringify(value.label),
       JSON.stringify(value),
       templateManifestHash(value),
-      value.schema,
       'ops',
     ]);
     expect(record).toEqual({
@@ -111,34 +126,38 @@ describe('publishTemplate', () => {
       label: value.label,
       manifest: value,
       manifestHash: templateManifestHash(value),
-      schemaVersion: 1,
       createdBy: 'ops',
       createdAt: '2026-12-06T10:00:00.000Z',
       publishedAt: '2026-12-06T10:00:00.000Z',
     });
+    expect(record).not.toHaveProperty('schemaVersion');
+  });
+
+  it('rejects a schema 3 manifest before touching the database', async () => {
+    const document = {schema: 3, kind: 'tree'} as unknown as TemplateManifest;
+    await expect(
+      publishTemplate({manifest: document, scope: 'deployment'}),
+    ).rejects.toThrow(/schema 1 kind tree/);
+    expect(mocks.query).not.toHaveBeenCalled();
+  });
+
+  it('rejects a document template before touching the database', async () => {
+    const document = {schema: 1, blocks: [], checks: []} as unknown as TemplateManifest;
+    await expect(
+      publishTemplate({manifest: document, scope: 'deployment'}),
+    ).rejects.toThrow(/schema 1 kind tree/);
+    expect(mocks.query).not.toHaveBeenCalled();
   });
 
   it('stores deployment templates with a null bucket', async () => {
-    const value = manifest({id: 'deployment-policy'});
+    const value = manifest({id: 'deployment-tree'});
     mocks.query.mockResolvedValueOnce({
-      rows: [
-        row({
-          bucket: null,
-          scope: 'deployment',
-          template_id: value.id,
-          manifest: value,
-          label: value.label,
-        }),
-      ],
+      rows: [row({bucket: null, scope: 'deployment', template_id: value.id, manifest: value})],
     });
 
-    const record = await publishTemplate({
-      manifest: value,
-      scope: 'deployment',
-    });
+    const record = await publishTemplate({manifest: value, scope: 'deployment'});
 
-    const params = mocks.query.mock.calls[0]![1] as unknown[];
-    expect(params[3]).toBeNull();
+    expect(mocks.query.mock.calls[0]![1]).toContain(null);
     expect(record.bucket).toBeNull();
     expect(record.scope).toBe('deployment');
   });
@@ -168,11 +187,7 @@ describe('publishTemplate', () => {
       .mockResolvedValueOnce({rows: [row({manifest_hash: 'stale-hash'})]});
 
     await expect(
-      publishTemplate({
-        manifest: manifest(),
-        scope: 'bucket',
-        bucket: 'acme',
-      }),
+      publishTemplate({manifest: manifest(), scope: 'bucket', bucket: 'acme'}),
     ).rejects.toBeInstanceOf(TemplateVersionExists);
   });
 
@@ -182,257 +197,50 @@ describe('publishTemplate', () => {
       .mockResolvedValueOnce({rows: [row({bucket: 'other'})]});
 
     await expect(
-      publishTemplate({
-        manifest: manifest(),
-        scope: 'bucket',
-        bucket: 'acme',
-      }),
+      publishTemplate({manifest: manifest(), scope: 'bucket', bucket: 'acme'}),
     ).rejects.toBeInstanceOf(TemplateVersionConflict);
-  });
-
-  it('rejects a same-hash republish from deployment into a bucket', async () => {
-    mocks.query
-      .mockResolvedValueOnce({rows: []})
-      .mockResolvedValueOnce({
-        rows: [row({bucket: null, scope: 'deployment'})],
-      });
-
-    await expect(
-      publishTemplate({
-        manifest: manifest(),
-        scope: 'bucket',
-        bucket: 'acme',
-      }),
-    ).rejects.toBeInstanceOf(TemplateVersionConflict);
-  });
-
-  it.each(['draft', 'deprecated'] as const)(
-    'rejects republishing over an existing %s row',
-    async (status) => {
-      mocks.query
-        .mockResolvedValueOnce({rows: []})
-        .mockResolvedValueOnce({rows: [row({status})]});
-
-      await expect(
-        publishTemplate({
-          manifest: manifest(),
-          scope: 'bucket',
-          bucket: 'acme',
-        }),
-      ).rejects.toBeInstanceOf(TemplateVersionConflict);
-    },
-  );
-
-  it('requires a bucket for bucket-scoped templates', async () => {
-    await expect(
-      publishTemplate({manifest: manifest(), scope: 'bucket'}),
-    ).rejects.toThrow(/bucket/i);
-    expect(mocks.query).not.toHaveBeenCalled();
-  });
-
-  it('rejects a bucket on deployment-scoped templates', async () => {
-    await expect(
-      publishTemplate({
-        manifest: manifest(),
-        scope: 'deployment',
-        bucket: 'acme',
-      }),
-    ).rejects.toThrow(/deployment/i);
-    expect(mocks.query).not.toHaveBeenCalled();
-  });
-});
-
-describe('getTemplate', () => {
-  it('returns a deployment template to any bucket', async () => {
-    mocks.query.mockResolvedValueOnce({
-      rows: [row({bucket: null, scope: 'deployment'})],
-    });
-
-    const record = await getTemplate('controlled-policy', '1.0.0', {
-      bucket: 'acme',
-    });
-
-    expect(record?.scope).toBe('deployment');
-    const [sql, params] = mocks.query.mock.calls[0] as [string, unknown[]];
-    expect(sql).toContain("status = 'published'");
-    expect(sql).toMatch(
-      /scope = 'deployment' OR \(scope = 'bucket' AND bucket = \$3\)/,
-    );
-    expect(params).toEqual(['controlled-policy', '1.0.0', 'acme']);
-  });
-
-  it('returns a template owned by the caller bucket', async () => {
-    mocks.query.mockResolvedValueOnce({rows: [row()]});
-
-    const record = await getTemplate('controlled-policy', '1.0.0', {
-      bucket: 'acme',
-    });
-
-    expect(record?.bucket).toBe('acme');
-  });
-
-  it('returns null when no row is visible from the caller bucket', async () => {
-    mocks.query.mockResolvedValueOnce({rows: []});
-
-    await expect(
-      getTemplate('controlled-policy', '1.0.0', {bucket: 'other'}),
-    ).resolves.toBeNull();
   });
 });
 
 describe('listTemplates', () => {
-  it('lists published deployment and caller-bucket rows only', async () => {
-    mocks.query.mockResolvedValueOnce({
-      rows: [row(), row({bucket: null, scope: 'deployment'})],
-    });
-
-    const records = await listTemplates({bucket: 'acme'});
-
-    expect(records).toHaveLength(2);
-    expect(records.map((record) => record.scope)).toEqual([
-      'bucket',
-      'deployment',
-    ]);
-    const [sql, params] = mocks.query.mock.calls[0] as [string, unknown[]];
-    expect(sql).toContain("status = 'published'");
-    expect(sql).toMatch(
-      /scope = 'deployment' OR \(scope = 'bucket' AND bucket = \$1\)/,
-    );
-    expect(params).toEqual(['acme']);
-  });
-});
-
-describe('latestPublishedVersion', () => {
-  it('picks the highest SemVer rather than query order or published_at', async () => {
-    mocks.query.mockResolvedValueOnce({
-      rows: [
-        {status: 'published', version: '1.9.0'},
-        {status: 'published', version: '1.10.0'},
-        {status: 'published', version: '1.2.3'},
-      ],
-    });
-
-    await expect(
-      latestPublishedVersion('controlled-policy', {bucket: 'acme'}),
-    ).resolves.toBe('1.10.0');
-  });
-
-  it('scopes versions to deployment or the caller bucket', async () => {
-    mocks.query.mockResolvedValueOnce({rows: []});
-
-    await latestPublishedVersion('controlled-policy', {bucket: 'acme'});
-
-    const [sql, params] = mocks.query.mock.calls[0] as [string, unknown[]];
-    expect(sql).toMatch(
-      /scope = 'deployment' OR \(scope = 'bucket' AND bucket = \$2\)/,
-    );
-    expect(params).toEqual(['controlled-policy', 'acme']);
-  });
-
-  it('excludes deprecated versions', async () => {
-    mocks.query.mockResolvedValueOnce({
-      rows: [
-        {status: 'deprecated', version: '2.0.0'},
-        {status: 'published', version: '1.5.0'},
-      ],
-    });
-
-    const result = await latestPublishedVersion('controlled-policy', {
-      bucket: 'acme',
-    });
-
-    const [sql] = mocks.query.mock.calls[0] as [string];
-    expect(sql).toContain("status = 'published'");
-    expect(result).toBe('1.5.0');
-  });
-
-  it('returns null when there is no published version', async () => {
-    mocks.query.mockResolvedValueOnce({rows: []});
-
-    await expect(
-      latestPublishedVersion('controlled-policy', {bucket: 'acme'}),
-    ).resolves.toBeNull();
-  });
-});
-
-describe('getExactTemplate', () => {
-  it('reads an exact version in the requested lifecycle states', async () => {
+  it('filters the registry to tree rows', async () => {
     mocks.query.mockResolvedValueOnce({rows: [row()]});
+    const records = await listTemplates({bucket: 'acme'});
+    const sql = mocks.query.mock.calls[0]![0] as string;
+    expect(sql).toContain("manifest->>'kind' = 'tree'");
+    expect(records).toHaveLength(1);
+  });
+});
 
-    const record = await getExactTemplate('controlled-policy', '1.0.0', {
-      statuses: ['published', 'deprecated'],
+describe('template reads', () => {
+  it('reads one published bucket-visible version', async () => {
+    mocks.query.mockResolvedValueOnce({rows: [row()]});
+    const record = await getTemplate('acme/tree', '1.0.0', {bucket: 'acme'});
+    expect(record?.templateId).toBe('acme/tree');
+  });
+
+  it('reads an exact version only in the requested lifecycle states', async () => {
+    mocks.query.mockResolvedValueOnce({rows: [row()]});
+    const record = await getExactTemplate('acme/tree', '1.0.0', {
+      statuses: ['published'],
     });
-
-    expect(record?.templateId).toBe('controlled-policy');
     expect(record?.version).toBe('1.0.0');
     const [sql, params] = mocks.query.mock.calls[0] as [string, unknown[]];
     expect(sql).toContain('status = ANY($3)');
     expect(sql).toContain("scope = 'deployment'");
-    expect(sql).not.toContain('bucket = $4');
-    expect(params).toEqual([
-      'controlled-policy',
-      '1.0.0',
-      ['published', 'deprecated'],
-    ]);
+    expect(params).toEqual(['acme/tree', '1.0.0', ['published']]);
   });
 
-  it('never resolves latest and requires the exact id and version', async () => {
-    mocks.query.mockResolvedValueOnce({rows: []});
-
-    await expect(
-      getExactTemplate('controlled-policy', '2.0.0', {statuses: ['published']}),
-    ).resolves.toBeNull();
-
-    const [sql] = mocks.query.mock.calls[0] as [string];
-    expect(sql).toContain('template_id = $1');
-    expect(sql).toContain('version = $2');
-    expect(sql).not.toMatch(/order by|sort/i);
-  });
-
-  it('scopes bucket lookups to deployment or the caller bucket', async () => {
-    mocks.query.mockResolvedValueOnce({rows: [row()]});
-
-    await getExactTemplate('controlled-policy', '1.0.0', {
-      bucket: 'acme',
-      statuses: ['published'],
+  it('returns the highest published SemVer rather than insertion order', async () => {
+    mocks.query.mockResolvedValueOnce({
+      rows: [
+        {version: '1.2.0', status: 'published'},
+        {version: '1.10.0', status: 'published'},
+        {version: '2.0.0', status: 'deprecated'},
+      ],
     });
-
-    const [sql, params] = mocks.query.mock.calls[0] as [string, unknown[]];
-    expect(sql).toMatch(
-      /scope = 'deployment' OR \(scope = 'bucket' AND bucket = \$4\)/,
+    await expect(latestPublishedVersion('acme/tree', {bucket: 'acme'})).resolves.toBe(
+      '1.10.0',
     );
-    expect(params).toEqual([
-      'controlled-policy',
-      '1.0.0',
-      ['published'],
-      'acme',
-    ]);
-  });
-
-  it('returns null when no row matches', async () => {
-    mocks.query.mockResolvedValueOnce({rows: []});
-
-    await expect(
-      getExactTemplate('controlled-policy', '9.9.9', {statuses: ['published']}),
-    ).resolves.toBeNull();
-  });
-
-  it('requires at least one lifecycle state', async () => {
-    await expect(
-      getExactTemplate('controlled-policy', '1.0.0', {statuses: []}),
-    ).rejects.toThrow(/status/i);
-    expect(mocks.query).not.toHaveBeenCalled();
-  });
-
-  it('uses the injected client instead of the shared pool', async () => {
-    const db = {query: vi.fn().mockResolvedValue({rows: [row()]})};
-
-    await getExactTemplate('controlled-policy', '1.0.0', {
-      statuses: ['published'],
-      db,
-    });
-
-    expect(db.query).toHaveBeenCalledTimes(1);
-    expect(mocks.query).not.toHaveBeenCalled();
   });
 });

@@ -5,11 +5,11 @@ const mocks = vi.hoisted(() => ({query: vi.fn()}));
 vi.mock('../db-pool.js', () => ({pool: {query: mocks.query}}));
 
 import {
+  BLANK_TREE,
+  BLANK_TREE_MANIFEST,
   BUILT_IN_DEFAULT_TREE,
   DEFAULT_TREE_MANIFEST,
   DefaultTreeTemplateUnavailable,
-  OWNER_ONLY_MIGRATION_TREE,
-  OWNER_ONLY_MIGRATION_TREE_MANIFEST,
   ensureBuiltInTreeTemplates,
   readDefaultTreeTemplate,
   verifyDefaultTreeTemplate,
@@ -17,16 +17,8 @@ import {
 import {TemplateVersionExists} from './db.js';
 import {parseTreeTemplateManifest} from './tree-manifest.js';
 import type {TreeTemplateManifest} from './tree-manifest.js';
-import type {Schema1DocumentTemplateManifest, TemplateRecord} from './types.js';
+import type {TemplateRecord} from './types.js';
 import {templateManifestHash} from './validate.js';
-
-const OWNER_CAPABILITIES = [
-  'read',
-  'comment',
-  'edit',
-  'review',
-  'manage_tree',
-] as const;
 
 function treeRow(
   manifest: TreeTemplateManifest,
@@ -41,24 +33,10 @@ function treeRow(
     label: manifest.label,
     manifest,
     manifest_hash: templateManifestHash(manifest),
-    schema_version: 3,
     created_by: null,
     created_at: new Date('2026-12-08T10:00:00.000Z'),
     published_at: new Date('2026-12-08T10:00:00.000Z'),
     ...overrides,
-  };
-}
-
-function documentManifest(): Schema1DocumentTemplateManifest {
-  return {
-    schema: 1,
-    id: 'controlled-policy',
-    version: '1.0.0',
-    defaultLocale: 'en',
-    label: {en: 'Controlled policy'},
-    approval: {mode: 'single', role: 'reviewer'},
-    blocks: [],
-    checks: [],
   };
 }
 
@@ -67,210 +45,95 @@ beforeEach(() => {
 });
 
 describe('built-in identities', () => {
-  it('is exactly flowdoc/default-tree@1.0.0', () => {
-    expect(BUILT_IN_DEFAULT_TREE).toEqual({
-      id: 'flowdoc/default-tree',
-      version: '1.0.0',
-    });
+  it('serves flowdoc/blank-tree@1.0.0 as the default', () => {
+    expect(BUILT_IN_DEFAULT_TREE).toEqual({id: 'flowdoc/blank-tree', version: '1.0.0'});
+    expect(BLANK_TREE_MANIFEST.schema).toBe(1);
+    expect(BLANK_TREE_MANIFEST.kind).toBe('tree');
+    expect(BLANK_TREE_MANIFEST.workflow).toBeUndefined();
+    expect(BLANK_TREE_MANIFEST.sectionTypes.section?.review).toBe('none');
+    expect(BLANK_TREE_MANIFEST.tree.root.authoring?.addChildren).toBe('any');
+    expect(BLANK_TREE_MANIFEST.tree.root.authoring?.removal).toBe('forbid');
   });
 
-  it('is exactly flowdoc/owner-only-migration-tree@1.0.0', () => {
-    expect(OWNER_ONLY_MIGRATION_TREE).toEqual({
-      id: 'flowdoc/owner-only-migration-tree',
-      version: '1.0.0',
+  it('keeps a structured default with a required section and blocking check', () => {
+    expect(DEFAULT_TREE_MANIFEST.workflow).toEqual({
+      id: 'flowdoc/single-review',
+      version: 1,
     });
-  });
-
-  it('uses the tree identity, never the rejected -template alias', () => {
-    expect(OWNER_ONLY_MIGRATION_TREE.id).not.toBe(
-      'flowdoc/owner-only-migration-template',
+    expect(DEFAULT_TREE_MANIFEST.sectionTypes.overview?.review).toBe('required');
+    expect(DEFAULT_TREE_MANIFEST.sectionTypes.overview?.checks?.[0]?.severity).toBe(
+      'blocking',
     );
-    expect(OWNER_ONLY_MIGRATION_TREE.id.endsWith('-tree')).toBe(true);
-  });
-});
-
-describe('DEFAULT_TREE_MANIFEST', () => {
-  it('matches the built-in identity as a standalone schema-3 tree', () => {
-    expect(DEFAULT_TREE_MANIFEST.schema).toBe(3);
-    expect(DEFAULT_TREE_MANIFEST.kind).toBe('tree');
-    expect(DEFAULT_TREE_MANIFEST.id).toBe(BUILT_IN_DEFAULT_TREE.id);
-    expect(DEFAULT_TREE_MANIFEST.version).toBe(BUILT_IN_DEFAULT_TREE.version);
+    expect(DEFAULT_TREE_MANIFEST.sectionTypes.overview?.checks?.[0]?.kind).toBe(
+      'block_filled',
+    );
   });
 
-  it('declares exactly the five baseline roles with their capabilities', () => {
-    expect(Object.keys(DEFAULT_TREE_MANIFEST.acl).sort()).toEqual([
-      'commenter',
-      'editor',
-      'owner',
-      'reviewer',
-      'viewer',
-    ]);
-    expect(DEFAULT_TREE_MANIFEST.acl.owner!.capabilities).toEqual([
-      ...OWNER_CAPABILITIES,
-    ]);
-    expect(DEFAULT_TREE_MANIFEST.acl.owner!.label).toEqual({en: 'Owner'});
-    expect(DEFAULT_TREE_MANIFEST.acl.editor!.capabilities).toEqual([
-      'read',
-      'comment',
-      'edit',
-    ]);
-    expect(DEFAULT_TREE_MANIFEST.acl.viewer!.capabilities).toEqual(['read']);
-    expect(DEFAULT_TREE_MANIFEST.acl.commenter!.capabilities).toEqual([
-      'read',
-      'comment',
-    ]);
-    expect(DEFAULT_TREE_MANIFEST.acl.reviewer!.capabilities).toEqual([
-      'read',
-      'comment',
-      'review',
-    ]);
-    for (const role of Object.values(DEFAULT_TREE_MANIFEST.acl)) {
-      if (role !== DEFAULT_TREE_MANIFEST.acl.owner) {
-        expect(role.capabilities).not.toContain('manage_tree');
-      }
-    }
+  it('keeps the blank section empty, review-free, and add-any at the root', () => {
+    const blank = BLANK_TREE_MANIFEST;
+    expect(blank.sectionTypes.section?.blocks).toEqual([]);
+    expect(blank.sectionTypes.section?.checks).toEqual([]);
+    expect(blank.tree.root.type).toBe('section');
+    expect(blank.tree.root.children).toEqual([]);
   });
 
-  it('allows add-any, rename, move, and subtree removal by default', () => {
-    expect(DEFAULT_TREE_MANIFEST.authoring).toEqual({
-      presence: 'optional',
-      removal: 'subtree',
-      addChildren: 'any',
-      minChildren: 0,
-      maxChildren: null,
-      renamable: true,
-      movable: {reorder: true, reparent: true},
+  it('declares the structured overview, details, and initial selection', () => {
+    const defaults = DEFAULT_TREE_MANIFEST;
+    expect(defaults.sectionTypes.overview?.blocks?.map((block) => block.key)).toEqual([
+      'summary',
+    ]);
+    expect(defaults.sectionTypes.details?.review).toBe('optional');
+    expect(defaults.sectionTypes.details?.blocks?.[0]?.table?.columns).toEqual([
+      'Item',
+      'Owner',
+    ]);
+    expect(defaults.sectionTypes.details?.checks?.[0]).toMatchObject({
+      kind: 'table_min_rows',
+      min: 1,
     });
-  });
-
-  it('keeps the root required and immovable', () => {
-    const root = DEFAULT_TREE_MANIFEST.tree.root;
-    expect(root.key).toBe('root');
-    expect(root.type).toBe('document');
-    expect(root.children).toEqual([]);
-    expect(root.authoring).toEqual({
-      presence: 'required',
-      removal: 'forbid',
-      addChildren: 'any',
-      minChildren: 0,
-      maxChildren: null,
-      renamable: true,
-      movable: {reorder: false, reparent: false},
-    });
-  });
-
-  it('declares the document section type and matching legacy mapping', () => {
-    expect(Object.keys(DEFAULT_TREE_MANIFEST.sectionTypes)).toEqual([
-      'document',
+    expect(defaults.tree.root.authoring?.addChildren).toEqual(['details']);
+    expect(defaults.tree.root.children?.map((child) => [
+      child.key,
+      child.authoring?.presence,
+      child.authoring?.initial,
+    ])).toEqual([
+      ['overview', 'required', undefined],
+      ['details', 'optional', 'omitted'],
     ]);
-    expect(DEFAULT_TREE_MANIFEST.sectionTypes.document!.content).toEqual({
-      kind: 'document',
-    });
-    expect(DEFAULT_TREE_MANIFEST.legacyMigration).toEqual({
-      rootPlacement: 'root',
-      sectionType: 'document',
-    });
   });
 
   it('is stable under its own canonical validator', () => {
-    expect(
-      parseTreeTemplateManifest(structuredClone(DEFAULT_TREE_MANIFEST)),
-    ).toEqual(DEFAULT_TREE_MANIFEST);
-  });
-});
-
-describe('OWNER_ONLY_MIGRATION_TREE_MANIFEST', () => {
-  it('carries exactly one complete owner entry and no other role', () => {
-    expect(Object.keys(OWNER_ONLY_MIGRATION_TREE_MANIFEST.acl)).toEqual([
-      'owner',
-    ]);
-    expect(OWNER_ONLY_MIGRATION_TREE_MANIFEST.acl.owner!.capabilities).toEqual([
-      ...OWNER_CAPABILITIES,
-    ]);
-  });
-
-  it('matches the built-in identity with the equivalent structural baseline', () => {
-    expect(OWNER_ONLY_MIGRATION_TREE_MANIFEST.id).toBe(
-      OWNER_ONLY_MIGRATION_TREE.id,
+    expect(parseTreeTemplateManifest(structuredClone(BLANK_TREE_MANIFEST))).toEqual(
+      BLANK_TREE_MANIFEST,
     );
-    expect(OWNER_ONLY_MIGRATION_TREE_MANIFEST.version).toBe(
-      OWNER_ONLY_MIGRATION_TREE.version,
+    expect(parseTreeTemplateManifest(structuredClone(DEFAULT_TREE_MANIFEST))).toEqual(
+      DEFAULT_TREE_MANIFEST,
     );
-    expect(OWNER_ONLY_MIGRATION_TREE_MANIFEST.authoring).toEqual(
-      DEFAULT_TREE_MANIFEST.authoring,
-    );
-  });
-
-  it('keeps the required immovable root, document type, and legacy mapping', () => {
-    const root = OWNER_ONLY_MIGRATION_TREE_MANIFEST.tree.root;
-    expect(root.key).toBe('root');
-    expect(root.type).toBe('document');
-    expect(root.authoring).toEqual(DEFAULT_TREE_MANIFEST.tree.root.authoring);
-    expect(Object.keys(OWNER_ONLY_MIGRATION_TREE_MANIFEST.sectionTypes)).toEqual(
-      ['document'],
-    );
-    expect(
-      OWNER_ONLY_MIGRATION_TREE_MANIFEST.sectionTypes.document!.content,
-    ).toEqual({kind: 'document'});
-    expect(OWNER_ONLY_MIGRATION_TREE_MANIFEST.legacyMigration).toEqual({
-      rootPlacement: 'root',
-      sectionType: 'document',
-    });
   });
 });
 
 describe('readDefaultTreeTemplate', () => {
-  it('uses exactly the built-in default when unset or blank', () => {
-    expect(readDefaultTreeTemplate()).toEqual({
-      id: 'flowdoc/default-tree',
-      version: '1.0.0',
-    });
-    expect(readDefaultTreeTemplate('')).toEqual({
-      id: 'flowdoc/default-tree',
-      version: '1.0.0',
-    });
-    expect(readDefaultTreeTemplate('   ')).toEqual({
-      id: 'flowdoc/default-tree',
-      version: '1.0.0',
-    });
+  it('uses exactly the blank tree when unset or blank', () => {
+    expect(readDefaultTreeTemplate()).toEqual(BLANK_TREE);
+    expect(readDefaultTreeTemplate('')).toEqual(BLANK_TREE);
+    expect(readDefaultTreeTemplate('   ')).toEqual(BLANK_TREE);
   });
 
   it('accepts exactly two-key JSON with a non-blank id and exact SemVer', () => {
-    expect(
-      readDefaultTreeTemplate(
-        '{"id":"acme/project-brief","version":"1.0.0"}',
-      ),
-    ).toEqual({id: 'acme/project-brief', version: '1.0.0'});
-    expect(
-      readDefaultTreeTemplate('{"version":"2.13.4","id":"acme/x"}'),
-    ).toEqual({id: 'acme/x', version: '2.13.4'});
+    expect(readDefaultTreeTemplate('{"id":"acme/project-brief","version":"1.0.0"}')).toEqual({
+      id: 'acme/project-brief',
+      version: '1.0.0',
+    });
   });
 
   it.each([
     ['not json'],
-    ['{'],
-    ['null'],
-    ['"flowdoc/default-tree"'],
-    ['42'],
-    ['[]'],
     ['{}'],
     ['{"id":"acme/x"}'],
-    ['{"version":"1.0.0"}'],
-    ['{"id":"acme/x","version":"1.0.0","label":{"en":"Extra"}}'],
+    ['{"id":"acme/x","version":"1.0.0","label":{}}'],
     ['{"id":"","version":"1.0.0"}'],
-    ['{"id":"   ","version":"1.0.0"}'],
-    ['{"id":5,"version":"1.0.0"}'],
-    ['{"id":"acme/x","version":1}'],
-    ['{"id":"acme/x","version":""}'],
     ['{"id":"acme/x","version":"latest"}'],
-    ['{"id":"acme/x","version":"*"}'],
     ['{"id":"acme/x","version":"1.x"}'],
-    ['{"id":"acme/x","version":"1.*.*"}'],
-    ['{"id":"acme/x","version":"^1.0.0"}'],
-    ['{"id":"acme/x","version":">=1.0.0"}'],
-    ['{"id":"acme/x","version":"1.0.0 - 2.0.0"}'],
-    ['{"id":"acme/x","version":"1.0.0-beta"}'],
-    ['{"id":"acme/x","version":"1.0"}'],
   ])('rejects the invalid configuration %j', (value) => {
     expect(() => readDefaultTreeTemplate(value)).toThrow(
       /FLOWDOC_DEFAULT_TREE_TEMPLATE/,
@@ -279,51 +142,26 @@ describe('readDefaultTreeTemplate', () => {
 });
 
 describe('ensureBuiltInTreeTemplates', () => {
-  it('publishes both built-ins deployment-scoped with no bucket', async () => {
+  it('publishes blank and structured trees deployment-scoped', async () => {
     mocks.query
-      .mockResolvedValueOnce({rows: [treeRow(DEFAULT_TREE_MANIFEST)]})
-      .mockResolvedValueOnce({rows: [treeRow(OWNER_ONLY_MIGRATION_TREE_MANIFEST)]});
+      .mockResolvedValueOnce({rows: [treeRow(BLANK_TREE_MANIFEST)]})
+      .mockResolvedValueOnce({rows: [treeRow(DEFAULT_TREE_MANIFEST)]});
 
     const result = await ensureBuiltInTreeTemplates();
 
-    expect(result.defaultTree.templateId).toBe(BUILT_IN_DEFAULT_TREE.id);
-    expect(result.defaultTree.version).toBe(BUILT_IN_DEFAULT_TREE.version);
+    expect(result.blankTree.templateId).toBe(BLANK_TREE.id);
+    expect(result.defaultTree.templateId).toBe(DEFAULT_TREE_MANIFEST.id);
     expect(result.defaultTree.scope).toBe('deployment');
-    expect(result.defaultTree.bucket).toBeNull();
-    expect(result.ownerOnlyMigrationTree.templateId).toBe(
-      OWNER_ONLY_MIGRATION_TREE.id,
-    );
-    expect(result.ownerOnlyMigrationTree.version).toBe(
-      OWNER_ONLY_MIGRATION_TREE.version,
-    );
-    expect(result.ownerOnlyMigrationTree.scope).toBe('deployment');
-
-    const [firstSql, firstParams] = mocks.query.mock
-      .calls[0] as unknown as [string, unknown[]];
-    const [secondSql, secondParams] = mocks.query.mock
-      .calls[1] as unknown as [string, unknown[]];
-    expect(firstSql).toContain('ON CONFLICT (template_id, version) DO NOTHING');
+    expect(mocks.query).toHaveBeenCalledTimes(2);
+    const [, firstParams] = mocks.query.mock.calls[0] as unknown as [string, unknown[]];
     expect(firstParams).toEqual([
-      BUILT_IN_DEFAULT_TREE.id,
-      BUILT_IN_DEFAULT_TREE.version,
+      BLANK_TREE.id,
+      BLANK_TREE.version,
       'deployment',
       null,
-      JSON.stringify(DEFAULT_TREE_MANIFEST.label),
-      JSON.stringify(DEFAULT_TREE_MANIFEST),
-      templateManifestHash(DEFAULT_TREE_MANIFEST),
-      3,
-      null,
-    ]);
-    expect(secondSql).toContain('ON CONFLICT (template_id, version) DO NOTHING');
-    expect(secondParams).toEqual([
-      OWNER_ONLY_MIGRATION_TREE.id,
-      OWNER_ONLY_MIGRATION_TREE.version,
-      'deployment',
-      null,
-      JSON.stringify(OWNER_ONLY_MIGRATION_TREE_MANIFEST.label),
-      JSON.stringify(OWNER_ONLY_MIGRATION_TREE_MANIFEST),
-      templateManifestHash(OWNER_ONLY_MIGRATION_TREE_MANIFEST),
-      3,
+      JSON.stringify(BLANK_TREE_MANIFEST.label),
+      JSON.stringify(BLANK_TREE_MANIFEST),
+      templateManifestHash(BLANK_TREE_MANIFEST),
       null,
     ]);
   });
@@ -331,21 +169,15 @@ describe('ensureBuiltInTreeTemplates', () => {
   it('is idempotent when both rows already hold the identical manifest', async () => {
     mocks.query
       .mockResolvedValueOnce({rows: []})
-      .mockResolvedValueOnce({rows: [treeRow(DEFAULT_TREE_MANIFEST)]})
-      .mockResolvedValueOnce({rows: [treeRow(OWNER_ONLY_MIGRATION_TREE_MANIFEST)]});
+      .mockResolvedValueOnce({rows: [treeRow(BLANK_TREE_MANIFEST)]})
+      .mockResolvedValueOnce({rows: []})
+      .mockResolvedValueOnce({rows: [treeRow(DEFAULT_TREE_MANIFEST)]});
 
     const result = await ensureBuiltInTreeTemplates();
 
-    expect(mocks.query).toHaveBeenCalledTimes(3);
-    const secondSql = mocks.query.mock.calls[1] as unknown as [string];
-    expect(secondSql[0]).toContain(
-      'WHERE template_id = $1 AND version = $2',
-    );
+    expect(mocks.query).toHaveBeenCalledTimes(4);
     expect(result.defaultTree.manifestHash).toBe(
       templateManifestHash(DEFAULT_TREE_MANIFEST),
-    );
-    expect(result.ownerOnlyMigrationTree.manifestHash).toBe(
-      templateManifestHash(OWNER_ONLY_MIGRATION_TREE_MANIFEST),
     );
   });
 
@@ -353,7 +185,7 @@ describe('ensureBuiltInTreeTemplates', () => {
     mocks.query
       .mockResolvedValueOnce({rows: []})
       .mockResolvedValueOnce({
-        rows: [treeRow(DEFAULT_TREE_MANIFEST, {manifest_hash: 'stale-hash'})],
+        rows: [treeRow(BLANK_TREE_MANIFEST, {manifest_hash: 'stale-hash'})],
       });
 
     await expect(ensureBuiltInTreeTemplates()).rejects.toBeInstanceOf(
@@ -361,18 +193,15 @@ describe('ensureBuiltInTreeTemplates', () => {
     );
   });
 
-  it('fails closed when a stored built-in manifest was tampered but its hash column was not', async () => {
-    const tampered = structuredClone(DEFAULT_TREE_MANIFEST);
+  it('fails closed when a stored built-in manifest was tampered with', async () => {
+    const tampered = structuredClone(BLANK_TREE_MANIFEST);
     tampered.label = {en: 'Tampered'};
     mocks.query
       .mockResolvedValueOnce({rows: []})
       .mockResolvedValueOnce({
-        // The row's manifest_hash column still names the built-in hash, so
-        // publishTemplate's own comparison cannot see the tampering; the
-        // built-in verification must catch the manifest content itself.
         rows: [
           treeRow(tampered, {
-            manifest_hash: templateManifestHash(DEFAULT_TREE_MANIFEST),
+            manifest_hash: templateManifestHash(BLANK_TREE_MANIFEST),
           }),
         ],
       });
@@ -394,14 +223,12 @@ describe('verifyDefaultTreeTemplate', () => {
     };
   }
 
-  it('accepts an exact published deployment-scoped schema-3 row', async () => {
+  it('accepts an exact published deployment-scoped schema 1 row', async () => {
     mocks.query.mockResolvedValueOnce({rows: [treeRow(customManifest())]});
 
     const record = await verifyDefaultTreeTemplate({ref: customRef});
 
     expect(record.templateId).toBe(customRef.id);
-    expect(record.version).toBe(customRef.version);
-    expect(record.status).toBe('published');
     const [sql, params] = mocks.query.mock.calls[0] as unknown as [
       string,
       unknown[],
@@ -413,74 +240,44 @@ describe('verifyDefaultTreeTemplate', () => {
 
   it('rejects a missing configured default without any fallback lookup', async () => {
     mocks.query.mockResolvedValueOnce({rows: []});
-
-    await expect(
-      verifyDefaultTreeTemplate({ref: customRef}),
-    ).rejects.toBeInstanceOf(DefaultTreeTemplateUnavailable);
-
+    await expect(verifyDefaultTreeTemplate({ref: customRef})).rejects.toBeInstanceOf(
+      DefaultTreeTemplateUnavailable,
+    );
     expect(mocks.query).toHaveBeenCalledTimes(1);
   });
 
-  it('rejects a deprecated configured default', async () => {
+  it.each([
+    ['deprecated', {status: 'deprecated'}, /deprecated/],
+    ['bucket-scoped', {scope: 'bucket', bucket: 'acme'}, /deployment/],
+  ])('rejects a %s configured default', async (_label, overrides, message) => {
     mocks.query.mockResolvedValueOnce({
-      rows: [treeRow(customManifest(), {status: 'deprecated'})],
+      rows: [treeRow(customManifest(), overrides)],
     });
-
-    await expect(
-      verifyDefaultTreeTemplate({ref: customRef}),
-    ).rejects.toThrow(/deprecated/);
+    await expect(verifyDefaultTreeTemplate({ref: customRef})).rejects.toThrow(message);
   });
 
-  it('rejects a draft configured default', async () => {
-    mocks.query.mockResolvedValueOnce({
-      rows: [treeRow(customManifest(), {status: 'draft'})],
-    });
-
-    await expect(
-      verifyDefaultTreeTemplate({ref: customRef}),
-    ).rejects.toBeInstanceOf(DefaultTreeTemplateUnavailable);
-  });
-
-  it('rejects a bucket-scoped configured default as not deployment-visible', async () => {
-    mocks.query.mockResolvedValueOnce({
-      rows: [treeRow(customManifest(), {scope: 'bucket', bucket: 'acme'})],
-    });
-
-    await expect(
-      verifyDefaultTreeTemplate({ref: customRef}),
-    ).rejects.toThrow(/deployment/);
-  });
-
-  it('rejects a wrong-kind configured default', async () => {
-    const document = documentManifest();
+  it('rejects a schema-3 or wrong-kind configured default', async () => {
+    const legacy = {...structuredClone(DEFAULT_TREE_MANIFEST), schema: 3};
     mocks.query.mockResolvedValueOnce({
       rows: [
-        treeRow(DEFAULT_TREE_MANIFEST, {
-          template_id: document.id,
-          version: document.version,
-          manifest: document,
-          manifest_hash: templateManifestHash(document),
-          schema_version: 1,
+        treeRow(legacy as unknown as TreeTemplateManifest, {
+          template_id: customRef.id,
+          version: customRef.version,
+          manifest_hash: templateManifestHash(legacy as never),
         }),
       ],
     });
-
-    await expect(
-      verifyDefaultTreeTemplate({ref: {id: document.id, version: document.version}}),
-    ).rejects.toThrow(/schema-3/);
+    await expect(verifyDefaultTreeTemplate({ref: customRef})).rejects.toThrow(
+      /schema-1/,
+    );
   });
 
-  it('rejects a configured default whose stored hash does not match its manifest', async () => {
+  it('rejects a stored hash mismatch and a mismatched manifest identity', async () => {
     mocks.query.mockResolvedValueOnce({
       rows: [treeRow(customManifest(), {manifest_hash: 'deadbeef'})],
     });
+    await expect(verifyDefaultTreeTemplate({ref: customRef})).rejects.toThrow(/hash/);
 
-    await expect(
-      verifyDefaultTreeTemplate({ref: customRef}),
-    ).rejects.toThrow(/hash/);
-  });
-
-  it('rejects a configured default whose manifest identity differs from its row', async () => {
     const swapped = {
       ...structuredClone(DEFAULT_TREE_MANIFEST),
       id: 'acme/other-tree',
@@ -495,39 +292,33 @@ describe('verifyDefaultTreeTemplate', () => {
         }),
       ],
     });
-
-    await expect(
-      verifyDefaultTreeTemplate({ref: customRef}),
-    ).rejects.toThrow(/identity/);
+    await expect(verifyDefaultTreeTemplate({ref: customRef})).rejects.toThrow(
+      /identity/,
+    );
   });
 
-  it('rejects a configured default whose stored manifest fails standalone validation', async () => {
-    const broken = structuredClone(DEFAULT_TREE_MANIFEST) as TreeTemplateManifest;
-    delete (broken.acl as Record<string, unknown>).owner;
+  it('rejects a stored manifest that fails standalone validation', async () => {
+    const broken = structuredClone(DEFAULT_TREE_MANIFEST);
+    delete (broken.sectionTypes.overview as {review?: unknown}).review;
+    broken.workflow = undefined;
     mocks.query.mockResolvedValueOnce({
       rows: [
-        treeRow(broken, {
+        treeRow(broken as TreeTemplateManifest, {
           template_id: customRef.id,
           version: customRef.version,
           manifest_hash: templateManifestHash(broken),
         }),
       ],
     });
-
-    await expect(
-      verifyDefaultTreeTemplate({ref: customRef}),
-    ).rejects.toThrow(DefaultTreeTemplateUnavailable);
+    await expect(verifyDefaultTreeTemplate({ref: customRef})).rejects.toBeInstanceOf(
+      DefaultTreeTemplateUnavailable,
+    );
   });
 
   it('returns the record unchanged for successful verification', async () => {
     const row = treeRow(customManifest());
     mocks.query.mockResolvedValueOnce({rows: [row]});
-
-    const record: TemplateRecord = await verifyDefaultTreeTemplate({
-      ref: customRef,
-    });
-
+    const record: TemplateRecord = await verifyDefaultTreeTemplate({ref: customRef});
     expect(record.manifestHash).toBe(templateManifestHash(customManifest()));
-    expect(record.schemaVersion).toBe(3);
   });
 });

@@ -56,15 +56,13 @@ type TemplateRow = {
   label: unknown;
   manifest: unknown;
   manifest_hash: string;
-  schema_version: number;
   created_by: string | null;
   created_at: Date | string;
   published_at: Date | string | null;
 };
 
 const TEMPLATE_COLUMNS = `template_id, version, scope, bucket, status, label,
-  manifest, manifest_hash, schema_version, created_by, created_at,
-  published_at`;
+  manifest, manifest_hash, created_by, created_at, published_at`;
 
 /**
  * Bucket templates are visible only to their bucket; deployment templates are
@@ -88,7 +86,6 @@ function toRecord(row: TemplateRow): TemplateRecord {
     label: row.label as LocalizedText,
     manifest: row.manifest as TemplateManifest,
     manifestHash: row.manifest_hash,
-    schemaVersion: row.schema_version,
     createdBy: row.created_by,
     createdAt: toIsoString(row.created_at),
     publishedAt:
@@ -123,12 +120,15 @@ export async function publishTemplate({
     throw new Error('deployment-scoped templates must not set a bucket');
   }
 
+  if (!('kind' in manifest) || manifest.schema !== 1 || manifest.kind !== 'tree') {
+    throw new Error('Only schema 1 kind tree templates can be published');
+  }
   const manifestHash = templateManifestHash(manifest);
   const inserted = await pool.query<TemplateRow>(
     `INSERT INTO templates
        (template_id, version, scope, bucket, status, label, manifest,
-        manifest_hash, schema_version, created_by, published_at)
-     VALUES ($1, $2, $3, $4, 'published', $5::jsonb, $6::jsonb, $7, $8, $9, now())
+        manifest_hash, created_by, published_at)
+     VALUES ($1, $2, $3, $4, 'published', $5::jsonb, $6::jsonb, $7, $8, now())
      ON CONFLICT (template_id, version) DO NOTHING
      RETURNING ${TEMPLATE_COLUMNS}`,
     [
@@ -139,7 +139,6 @@ export async function publishTemplate({
       JSON.stringify(manifest.label),
       JSON.stringify(manifest),
       manifestHash,
-      manifest.schema,
       createdBy,
     ],
   );
@@ -267,6 +266,7 @@ export async function listTemplates({
     `SELECT ${TEMPLATE_COLUMNS}
        FROM templates
       WHERE status = 'published'
+        AND manifest->>'kind' = 'tree'
         AND ${visibilityPredicate(1)}
       ORDER BY template_id ASC, version ASC`,
     [bucket],
