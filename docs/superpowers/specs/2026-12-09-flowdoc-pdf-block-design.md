@@ -299,8 +299,9 @@ type SerializedPdfNode = {
   and archive extension table, and the existing 15 MiB cap applies. On upload
   the server reads page count and the page-1 MediaBox with a non-rendering
   parser (`pdf-lib`), stores them on the asset, and the client inserts the
-  node. If parsing fails, the asset is still stored with 612×792 fallback
-  dimensions and the block renders a file icon.
+  node. If parsing fails, the upload is rejected with the typed 415 and no
+  asset is stored; 612×792 fallback dimensions apply only when the document
+  parses but the page-1 box data is unreadable or degenerate.
 - Rendering mirrors `AssetImage`: measure the column, cap the width, show a
   skeleton, then the thumbnail. A missing asset or failed render must not break
   the document.
@@ -425,8 +426,9 @@ deliberately:
   transaction, carrying every `pdf_annotation` including bare marks. Comment
   threads reference annotations by id. Add `features.pdfAnnotations`.
 - `document_assets` gains `page_count` and `pdf_metadata jsonb`; existing
-  `width`/`height` hold page-1 dimensions, with 612×792 as the explicit
-  fallback when parsing fails.
+  `width`/`height` hold page-1 dimensions, with 612×792 as the fallback only
+  when the document parses but the page-1 box data is unreadable or degenerate.
+  An unparseable PDF is rejected at upload with the typed 415 and never stored.
 - **Live client skew:** an older client has no `PdfNode` and will reject the
   serialized block. Ship a generic unknown-block fallback first — it preserves
   the node JSON and renders a file icon — and enable PDF blocks behind a
@@ -634,7 +636,8 @@ Roughly 12–15 weeks for a small team, with M0 deciding the critical path.
 - Ship the unknown-block fallback and a feature flag before enabling PDF
   blocks, so older clients cannot corrupt or fail on open documents.
 - The server reads page count and page-1 dimensions with a non-rendering
-  parser; 612×792 is the explicit fallback.
+  parser; 612×792 is the fallback only for unreadable/degenerate page-1 box
+  data, while an unparseable PDF is rejected with the typed 415.
 - Modal viewer with full-screen toggle.
 - Text extraction to FlowDoc format is entirely deferred.
 - Desktop-first; iPad is measured in M0 and supported in M4.

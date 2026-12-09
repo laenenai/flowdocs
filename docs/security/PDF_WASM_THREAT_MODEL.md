@@ -309,24 +309,26 @@ under 400 MB, and the error is per-page rather than a whole-viewer crash.
 bytes crash the worker, hang the tab, or produce a partial render that is
 mistaken for the document.
 
-**Control:** Upload checks the `%PDF-` magic, a plausible trailer/EOF, version,
-and the encryption flag; `Content-Type` is never trusted. The upload path
-branches before `processImage`, so `sharp` never inspects PDF bytes; the
-non-rendering metadata parser is bounded by page and time limits. A PDF that
-fails to parse fails the upload with the typed `415` (`MalformedPdfError` →
-`Unsupported or malformed PDF`) and is never stored. For a successfully parsed
-document, `width`/`height` come from page 1; 612×792 is used only when the
-page-1 box data is unreadable or degenerate, and that stored asset renders as a
-file icon (spec). The worker converts every load failure to
-`OpenFailed`; a partial page render is discarded, never shown. Encrypted/password
-PDFs are rejected as `EncryptedUnsupported` in v1 — there is no password entry or
-storage.
+**Control:** Upload sniffs the `%PDF-` magic at offset 0 and never trusts
+`Content-Type`. Trailer/EOF and version sanity are not checked separately: the
+server relies on `PDFDocument.load`, which also rejects an encrypted file, and
+surfaces any load failure as the typed `415`. The upload path branches before
+`processImage`, so `sharp` never inspects PDF bytes; the non-rendering metadata
+parser is bounded by page and time limits. A PDF that fails to parse — malformed,
+truncated, or encrypted with a secret the server lacks — fails the upload with
+the typed `415` (`MalformedPdfError` → `Unsupported or malformed PDF`) and is
+never stored. For a successfully parsed document, `width`/`height` come from
+page 1; 612×792 is used only when the page-1 box data is unreadable or
+degenerate. The worker converts every load failure to `OpenFailed`; a partial
+page render is discarded, never shown. Encrypted/password PDFs are rejected in
+v1 — there is no password entry or storage; the planned worker-side
+`EncryptedUnsupported` error names the same refusal on the client.
 
 **Verification:** fixtures truncated at several offsets, a missing-EOF file, a
-bad-xref file, a `%PDF-` polyglot, and an encrypted file; upload tests assert the
-magic/flag checks, the typed `415` with no stored asset for the unparseable
-fixtures, and the 612×792 fallback only for a parsed document with an
-unreadable/degenerate page-1 box; worker tests assert typed errors and no hang
+bad-xref file, a `%PDF-` polyglot, and an encrypted file (planned); upload tests
+assert the magic sniff and the typed `415` with no stored asset for the
+unparseable fixtures, and the 612×792 fallback only for a parsed document with
+an unreadable/degenerate page-1 box; worker tests assert typed errors and no hang
 under the open deadline; the E2E asserts the document still opens with a file
 icon.
 
@@ -570,7 +572,7 @@ control from PDF data.
 | 3D, movie, sound, multimedia | **Deny** | no playback API; placeholder |
 | Optional content groups | **Allow rendering** | no script, no external data |
 | Embedded fonts/CMaps | **Allow parsing, capped** | stream/memory caps; no remote fonts |
-| Encrypted/password PDFs | **Reject in v1** | upload flag check; `EncryptedUnsupported` |
+| Encrypted/password PDFs | **Reject in v1** | upload: `PDFDocument.load` failure → typed `415`, never stored; worker: `EncryptedUnsupported` |
 | Hyperlinks in the text layer | **Plain text only** | `textContent`; no anchors |
 
 ## 6. Data classification and handling
