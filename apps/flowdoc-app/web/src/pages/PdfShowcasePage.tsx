@@ -20,6 +20,7 @@ import {
   type PdfCommentThread,
   type PdfViewerProps,
 } from 'flowdoc';
+import { loadPdfium } from 'pdfium-wasm';
 
 import {
   createPdfDocument,
@@ -55,7 +56,7 @@ export function PdfShowcasePage() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const renderer = useMemo(
-    () => createPdfiumRenderer({ loadModule: () => import('pdfium-wasm') }),
+    () => createPdfiumRenderer({ loadModule: loadPdfium }),
     [],
   );
   const comments = useMemo(() => createHttpCommentsAdapter({ baseUrl: '' }), []);

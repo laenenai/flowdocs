@@ -24,8 +24,10 @@ const ASSET_ID = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 
 const navigateMock = vi.hoisted(() => vi.fn());
 const viewerState = vi.hoisted(() => ({ props: null as unknown }));
-const engineImportMock = vi.hoisted(() => vi.fn());
 const openDocumentMock = vi.hoisted(() => vi.fn());
+const rawOpenDocumentMock = vi.hoisted(() => vi.fn());
+const initializedPdfiumFacade = vi.hoisted(() => ({ open_document: openDocumentMock }));
+const loadPdfiumMock = vi.hoisted(() => vi.fn());
 const pageInfoMock = vi.hoisted(() => vi.fn());
 const renderTileMock = vi.hoisted(() => vi.fn());
 const freeDocumentMock = vi.hoisted(() => vi.fn());
@@ -55,10 +57,10 @@ vi.mock('../api/pdfDemo', () => ({
   fetchDocumentAsset: vi.fn(),
 }));
 
-vi.mock('pdfium-wasm', () => {
-  engineImportMock();
-  return { open_document: openDocumentMock };
-});
+vi.mock('pdfium-wasm', () => ({
+  open_document: rawOpenDocumentMock,
+  loadPdfium: loadPdfiumMock,
+}));
 
 vi.mock('flowdoc', async (importOriginal) => {
   const actual = await importOriginal<typeof import('flowdoc')>();
@@ -230,6 +232,7 @@ beforeEach(() => {
   uploadDocumentAssetMock.mockReset().mockResolvedValue(uploadedAsset);
   fetchDocumentAssetMock.mockReset().mockResolvedValue(new Blob(['%PDF-1.7']));
   createRendererMock.mockClear();
+  loadPdfiumMock.mockReset().mockResolvedValue(initializedPdfiumFacade);
   createAnnotationsMock.mockReset().mockReturnValue({
     list: vi.fn(),
     create: vi.fn(),
@@ -291,12 +294,12 @@ afterEach(() => {
 });
 
 describe('PdfShowcasePage', () => {
-  it('creates a document and navigates without importing pdfium-wasm on the empty gallery', async () => {
+  it('creates a document and navigates without initializing PDFium on the empty gallery', async () => {
     listPdfDocumentsMock.mockResolvedValue([]);
     renderShowcase();
 
     expect(await screen.findByText('No PDF reviews yet.')).toBeTruthy();
-    expect(engineImportMock).not.toHaveBeenCalled();
+    expect(loadPdfiumMock).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText('PDF document title'), {
       target: { value: '  Launch review  ' },
     });
@@ -304,16 +307,25 @@ describe('PdfShowcasePage', () => {
 
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith(`/pdf/${DOCUMENT_ID}`));
     expect(createPdfDocumentMock).toHaveBeenCalledWith('Launch review');
-    expect(engineImportMock).not.toHaveBeenCalled();
+    expect(loadPdfiumMock).not.toHaveBeenCalled();
   });
 
-  it('injects a static PDFium module loader for the host bundler', () => {
+  it('injects a loader that resolves to the initialized PDFium facade', async () => {
     renderShowcase();
 
     expect(createRendererMock).toHaveBeenCalledTimes(1);
     expect(createRendererMock).toHaveBeenCalledWith({
       loadModule: expect.any(Function),
     });
+    const options = createRendererMock.mock.calls[0]?.[0];
+    if (options?.loadModule === undefined) throw new Error('Missing PDFium loader');
+    const loaded = await options.loadModule();
+    const namespace = await import('pdfium-wasm');
+
+    expect(loaded).toBe(initializedPdfiumFacade);
+    expect(loaded).not.toBe(namespace);
+    expect(loaded.open_document).toBe(openDocumentMock);
+    expect(loaded.open_document).not.toBe(namespace.open_document);
   });
 
   it('uploads, renders and releases a 320px thumbnail, then opens the viewer with one byte load', async () => {
@@ -331,7 +343,7 @@ describe('PdfShowcasePage', () => {
     expect(putImageDataMock).toHaveBeenCalledTimes(1);
     expect(freeDocumentMock).toHaveBeenCalledTimes(1);
     expect(bitmapCloseMock).toHaveBeenCalledTimes(1);
-    expect(engineImportMock).toHaveBeenCalledTimes(1);
+    expect(loadPdfiumMock).toHaveBeenCalledTimes(1);
 
     fetchDocumentAssetMock.mockClear();
     fireEvent.click(screen.getByRole('button', { name: 'Open PDF 1' }));
