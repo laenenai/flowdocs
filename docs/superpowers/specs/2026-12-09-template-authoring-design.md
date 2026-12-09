@@ -117,8 +117,10 @@ Serve the existing parser through two small HTTP routes and give authors a
 monospace YAML/JSON editor with an error list and a normalized preview.
 
 - **Pros:** one validation path; covers schemas 1, 2, and 3; survives schema
-  changes; no new runtime dependency; fastest safe delivery; the API is the
-  stable seam for a future form builder.
+  changes; no new runtime dependency (later superseded — the CodeMirror
+  source editor added runtime dependencies, see
+  [`2026-12-09-template-authoring-codemirror-design.md`](2026-12-09-template-authoring-codemirror-design.md));
+  fastest safe delivery; the API is the stable seam for a future form builder.
 - **Cons:** assumes the author can read a manifest; less discoverable than a
   form.
 
