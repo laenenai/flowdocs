@@ -1,0 +1,268 @@
+{
+  "generator": "scripts/pdf-corpus/generate.mjs",
+  "policy": "synthetic inputs only; no customer, personal, or third-party data",
+  "toolchain": {
+    "soffice": "LibreOffice 26.8.3.1",
+    "poppler": "26.12.0",
+    "pdfLib": "1.17.1",
+    "sharp": "0.35.6"
+  },
+  "fixtures": [
+    {
+      "id": "text-report-en",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/text-report-en.pdf",
+      "source": "scripts/pdf-corpus/sources/text-report-en.html rendered with soffice --headless --convert-to pdf (LibreOffice 26.8.3.1)",
+      "license": "MIT",
+      "sha256": "3c1fc8d5bc43f987de42eacd08307f0b0a36ebed7e0113fb2dece07aa60361cd",
+      "notes": "multi-page English report with headings, lists, and a quote; pagination and reading-order target"
+    },
+    {
+      "id": "text-table",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/text-table.pdf",
+      "source": "scripts/pdf-corpus/sources/text-table.html rendered with soffice --headless --convert-to pdf (LibreOffice 26.8.3.1)",
+      "license": "MIT",
+      "sha256": "592eff476db7c3d4260072dbb086af15efe27082ae9943ff1bf82e579d03ff0f",
+      "notes": "HTML table with header row and numeric cells; alignment and extraction target"
+    },
+    {
+      "id": "text-hyperlinks",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/text-hyperlinks.pdf",
+      "source": "scripts/pdf-corpus/sources/text-hyperlinks.html rendered with soffice --headless --convert-to pdf (LibreOffice 26.8.3.1)",
+      "license": "MIT",
+      "sha256": "39ffb1fd6f416613014f982cd0f1cfbc01deca4d2469a2a776283a7f4b42f1e8",
+      "notes": "anchor and inline-style runs inside paragraphs; link annotation tolerance target"
+    },
+    {
+      "id": "text-cjk",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/text-cjk.pdf",
+      "source": "scripts/pdf-corpus/sources/text-cjk.html rendered with soffice --headless --convert-to pdf (LibreOffice 26.8.3.1)",
+      "license": "MIT",
+      "sha256": "ebbaf7fe8871cd7b0dc9da76ae53a4e0cc3d9d775644c17e0ba114c3ec70da0c",
+      "notes": "simplified Chinese, Japanese, and Korean paragraphs; CJK glyph and extraction target"
+    },
+    {
+      "id": "text-arabic",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/text-arabic.pdf",
+      "source": "scripts/pdf-corpus/sources/text-arabic.html rendered with soffice --headless --convert-to pdf (LibreOffice 26.8.3.1)",
+      "license": "MIT",
+      "sha256": "a2a5ed8f87c55a675bb72f2f30c04db94ece4346906aef16ccf7714cbf89b524",
+      "notes": "right-to-left Arabic paragraphs with Arabic-Indic digits; RTL extraction target"
+    },
+    {
+      "id": "text-hebrew",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/text-hebrew.pdf",
+      "source": "scripts/pdf-corpus/sources/text-hebrew.html rendered with soffice --headless --convert-to pdf (LibreOffice 26.8.3.1)",
+      "license": "MIT",
+      "sha256": "3a799ffd927480c0139e10c77b8d4813bd24e7c11eab7db6727daf4c101dd967",
+      "notes": "right-to-left Hebrew paragraphs; RTL extraction target"
+    },
+    {
+      "id": "text-mixed-scripts",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/text-mixed-scripts.pdf",
+      "source": "scripts/pdf-corpus/sources/text-mixed-scripts.html rendered with soffice --headless --convert-to pdf (LibreOffice 26.8.3.1)",
+      "license": "MIT",
+      "sha256": "e7dee94e7683dc47371574298118cfdfc933e933a7a8fa9f8e14a753eea38583",
+      "notes": "CJK, Arabic, Hebrew, and Latin on one page; mixed reading-order stress"
+    },
+    {
+      "id": "text-emoji-symbols",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/text-emoji-symbols.pdf",
+      "source": "scripts/pdf-corpus/sources/text-emoji-symbols.html rendered with soffice --headless --convert-to pdf (LibreOffice 26.8.3.1)",
+      "license": "MIT",
+      "sha256": "9cadffcf52ceacd32cbce359ca68764aae4941c5607f6ce7306a870552c0dd0d",
+      "notes": "dingbats, math symbols, curly quotes, and emoji; font-fallback stress"
+    },
+    {
+      "id": "spreadsheet-csv",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-csv.pdf",
+      "source": "scripts/pdf-corpus/sources/spreadsheet-csv.csv rendered with soffice --headless --convert-to pdf (LibreOffice 26.8.3.1)",
+      "license": "MIT",
+      "sha256": "ede9361df8ce41c822552a05482c2cd874c9c2ae917652d4f0d3e9c35d270ed2",
+      "notes": "CSV converted through Calc; tabular layout and page-fit target"
+    },
+    {
+      "id": "spreadsheet-formulas",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-formulas.pdf",
+      "source": "scripts/pdf-corpus/sources/spreadsheet-formulas.fods rendered with soffice --headless --convert-to pdf (LibreOffice 26.8.3.1)",
+      "license": "MIT",
+      "sha256": "ba56baa1dc8bb60fa95dc7808198824107d0b04018bb0714ac5d77b3a9f1be20",
+      "notes": "flat-ODF spreadsheet with SUM and AVERAGE formulas; grid rendering target"
+    },
+    {
+      "id": "text-pagebreaks",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/text-pagebreaks.pdf",
+      "source": "scripts/pdf-corpus/sources/text-pagebreaks.fodt rendered with soffice --headless --convert-to pdf (LibreOffice 26.8.3.1)",
+      "license": "MIT",
+      "sha256": "7aaa23d3de6838ed3322b5825110bc479ae822dce83bbb8a9be9c08e16d59df0",
+      "notes": "eight one-paragraph pages forced by ODF page breaks; page-count contract fixture"
+    },
+    {
+      "id": "text-500-pages",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/text-500-pages.pdf",
+      "source": "scripts/pdf-corpus/sources/text-500-pages.fodt rendered with soffice --headless --convert-to pdf (LibreOffice 26.8.3.1)",
+      "license": "MIT",
+      "sha256": "98165a8e93d05211c91a102092d4d17e2f1b773d64a84d781104686ebc2dde6d",
+      "notes": "500-page long document kept small on purpose (plan ruling R4); cold-paging and long-document gate fixture"
+    },
+    {
+      "id": "deck-slides",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/deck-slides.pdf",
+      "source": "scripts/pdf-corpus/sources/deck-slides.fodp rendered with soffice --headless --convert-to pdf (LibreOffice 26.8.3.1)",
+      "license": "MIT",
+      "sha256": "6cbcbdb9a82e6517a87e59c6b2d978cdcdfba6a05c6f09b2d9554af17902cb45",
+      "notes": "six landscape slides from flat-ODF Impress; large-type landscape rendering target"
+    },
+    {
+      "id": "image-jpeg-landscape",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-landscape.pdf",
+      "source": "scripts/pdf-corpus/generate.mjs (sharp 0.35.6 SVG scene + pdf-lib 1.17.1)",
+      "license": "MIT",
+      "sha256": "d72f5da19b650813769d9d572ee38be3e66f1262cdc06c2f238d41c0707283b2",
+      "notes": "full-bleed landscape DCTDecode photo; JPEG decode path"
+    },
+    {
+      "id": "image-jpeg-portrait",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-portrait.pdf",
+      "source": "scripts/pdf-corpus/generate.mjs (sharp 0.35.6 SVG scene + pdf-lib 1.17.1)",
+      "license": "MIT",
+      "sha256": "4dca2242b6fd076f4267154210935cae5efef60f377a1e8e7370c0f7afa13851",
+      "notes": "portrait JPEG photo; aspect-ratio and portrait geometry"
+    },
+    {
+      "id": "image-png-alpha",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-alpha.pdf",
+      "source": "scripts/pdf-corpus/generate.mjs (sharp 0.35.6 SVG scene + pdf-lib 1.17.1)",
+      "license": "MIT",
+      "sha256": "d50b4266f031d1be334a4e3eaa4d944b1c6442f2987da09a6d9e5ebd1b23d30a",
+      "notes": "PNG with per-pixel alpha and semi-transparent fills; SMask/alpha path"
+    },
+    {
+      "id": "image-gradient",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/image-gradient.pdf",
+      "source": "scripts/pdf-corpus/generate.mjs (sharp 0.35.6 SVG scene + pdf-lib 1.17.1)",
+      "license": "MIT",
+      "sha256": "97ae47a8736e3043998a9dcd19a74ab53dc93a9890dbabdc4e8a9873dae1a234",
+      "notes": "axial color gradient image; smooth-shade rendering target"
+    },
+    {
+      "id": "image-png-large",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-large.pdf",
+      "source": "scripts/pdf-corpus/generate.mjs (sharp 0.35.6 SVG scene + pdf-lib 1.17.1)",
+      "license": "MIT",
+      "sha256": "9374914ee916f88a14e7fac6477e0831042e5d04b95a18eb4433902951a4541c",
+      "notes": "4000x3000 image on a small page; downscale and memory stress"
+    },
+    {
+      "id": "image-multi-page",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/image-multi-page.pdf",
+      "source": "scripts/pdf-corpus/generate.mjs (sharp 0.35.6 SVG scene + pdf-lib 1.17.1)",
+      "license": "MIT",
+      "sha256": "ecc00c2175ce0b27650d745e0856222f3cf5a6916e28a87779f2514f0c951f67",
+      "notes": "three image-only pages of different kinds (JPEG, PNG, alpha PNG); per-page image handling"
+    },
+    {
+      "id": "image-tiled",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/image-tiled.pdf",
+      "source": "scripts/pdf-corpus/generate.mjs (sharp 0.35.6 SVG scene + pdf-lib 1.17.1)",
+      "license": "MIT",
+      "sha256": "4d02156f03755c58e47a9c760be0b53c5740f0b30f0a849fe1a59d6f270ab5ee",
+      "notes": "the same PNG drawn sixteen times; repeated XObject references"
+    },
+    {
+      "id": "rotated-cropbox",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-cropbox.pdf",
+      "source": "scripts/pdf-corpus/generate.mjs (pdf-lib 1.17.1)",
+      "license": "MIT",
+      "sha256": "f28c9e57b2d762dd44ef61de4a530f8b5b935966c2c496568558dbf9d3b849ea",
+      "notes": "90-degree rotation with a CropBox inside the MediaBox; page_info + render_tile contract fixture (plan ruling R5)"
+    },
+    {
+      "id": "rotated-180",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-180.pdf",
+      "source": "scripts/pdf-corpus/generate.mjs (pdf-lib 1.17.1)",
+      "license": "MIT",
+      "sha256": "279d6d907eb62c3b6bc82b5a8cf5074505c090594c970ecca8d5d6604480c22e",
+      "notes": "180-degree page rotation without a crop box; display-size swap and rotation normalization"
+    },
+    {
+      "id": "rotated-270",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-270.pdf",
+      "source": "scripts/pdf-corpus/generate.mjs (pdf-lib 1.17.1)",
+      "license": "MIT",
+      "sha256": "2d6d430e7274e728231c6b87752d2797863a6df753bc57d576e383bc95eed0a5",
+      "notes": "270-degree page rotation without a crop box; display-size swap and rotation normalization"
+    },
+    {
+      "id": "cropbox-offset",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/cropbox-offset.pdf",
+      "source": "scripts/pdf-corpus/generate.mjs (pdf-lib 1.17.1)",
+      "license": "MIT",
+      "sha256": "bc252764d6c8320810befd206c7cd49700c609775fa7bc84ae958b8e6dd74c16",
+      "notes": "CropBox offset toward the top-right corner; visible clipping of content outside the box"
+    },
+    {
+      "id": "mediabox-nonzero-origin",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/mediabox-nonzero-origin.pdf",
+      "source": "scripts/pdf-corpus/generate.mjs (pdf-lib 1.17.1)",
+      "license": "MIT",
+      "sha256": "d51824f02e76a146fe05c085f65965057823394dd254761a7f8ad282766a882e",
+      "notes": "MediaBox origin at (20, 30) while content spans 0..612 x 0..792; non-zero box-origin handling"
+    },
+    {
+      "id": "transparency-native",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/transparency-native.pdf",
+      "source": "scripts/pdf-corpus/generate.mjs (pdf-lib 1.17.1)",
+      "license": "MIT",
+      "sha256": "a2fd84398e7242b76f5e88ab614407eacb52f842b5f8f74237e36ee8437e28fe",
+      "notes": "overlapping vector shapes with PDF ExtGState alpha; native transparency compositing"
+    },
+    {
+      "id": "shading-axial",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/shading-axial.pdf",
+      "source": "scripts/pdf-corpus/generate.mjs (pdf-lib 1.17.1)",
+      "license": "MIT",
+      "sha256": "84918c4f4da583ead5bc00126c80cb44701b8bf1a4a4896827726c852bae1329",
+      "notes": "axial shading dictionary painted via the raw sh operator; gradient rasterization path"
+    },
+    {
+      "id": "tiny-one-word",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/tiny-one-word.pdf",
+      "source": "scripts/pdf-corpus/generate.mjs (pdf-lib 1.17.1)",
+      "license": "MIT",
+      "sha256": "14e6664d80a09823257fad4cee9250c927500d1c6172cb48025184fed98920a4",
+      "notes": "minimal single-word page; smallest well-formed render and extraction input"
+    },
+    {
+      "id": "malformed-broken-xref",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/malformed-broken-xref.pdf",
+      "source": "byte edit of text-pagebreaks.pdf in scripts/pdf-corpus/generate.mjs (corrupted startxref keyword and offset)",
+      "license": "MIT",
+      "sha256": "5dea169fd76b11072566b3abb6d2bde73a68c7938df74c15c944f0e6dcf7b590",
+      "notes": "damaged cross-reference pointer with an intact object body; the engine must repair or reject it, never crash (typed-error boundary)"
+    },
+    {
+      "id": "truncated-stream",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/truncated-stream.pdf",
+      "source": "byte truncation of text-report-en.pdf at 55% length in scripts/pdf-corpus/generate.mjs",
+      "license": "MIT",
+      "sha256": "5dfc64de9255755fa1863e50404ee8774d77eed5c1291ccea23d6d38babe86af",
+      "notes": "cut mid-object without an EOF marker; truncated-input robustness fixture"
+    },
+    {
+      "id": "fake-scan-grayscale",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-grayscale.pdf",
+      "source": "rasterized from text-report-en.pdf (poppler 26.12.0 pdftoppm) and re-wrapped with pdf-lib 1.17.1 in scripts/pdf-corpus/generate.mjs",
+      "license": "MIT",
+      "sha256": "bfda3b470dc78f0a42c0e7ce8e237d14b6452dea635c014d42b997b67d53aa37",
+      "notes": "grayscale rasterized page with seeded sensor noise; image-only scan without a text layer"
+    },
+    {
+      "id": "fake-scan-color",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-color.pdf",
+      "source": "rasterized from deck-slides.pdf (poppler 26.12.0 pdftoppm) and re-wrapped with pdf-lib 1.17.1 in scripts/pdf-corpus/generate.mjs",
+      "license": "MIT",
+      "sha256": "f005990900b17f1be310f28fb2d43ccc41cdee5919c6129c56cd83656a2d3725",
+      "notes": "color rasterized slide with seeded noise; landscape image-only scan"
+    }
+  ]
+}

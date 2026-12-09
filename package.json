@@ -57,7 +57,9 @@
     "@types/node": "^26.6.11",
     "concurrently": "^10.1.0",
     "marked": "^18.4.0",
+    "pdf-lib": "^1.17.1",
     "playwright": "^1.65.2",
+    "sharp": "^0.35.6",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"

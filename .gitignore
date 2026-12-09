@@ -21,3 +21,6 @@ coverage/
 # Rust/WASM build output for the PDFium spike.
 packages/pdfium-wasm/target/
 packages/pdfium-wasm/pkg/
+
+# Generated PDF gate-corpus fixtures (rebuild with node scripts/pdf-corpus/generate.mjs).
+packages/pdfium-wasm/test-fixtures/generated/
