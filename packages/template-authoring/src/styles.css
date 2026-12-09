@@ -167,6 +167,12 @@
   background: #f8fafc;
 }
 
+.fta-editor .cm-lint-marker-error { content: ''; }
+.fta-editor .cm-tooltip-autocomplete { font-size: 0.82rem; }
+.fta-editor .cm-tooltip-autocomplete ul li[aria-selected] { background: #dbeafe; color: #0f172a; }
+.fta-editor .cm-completionInfo { max-width: 28rem; font-size: 0.8rem; }
+.fta-editor .cm-tooltip.cm-tooltip-hover { max-width: 30rem; font-size: 0.8rem; }
+
 /* Actions. */
 
 .fta-actions {
