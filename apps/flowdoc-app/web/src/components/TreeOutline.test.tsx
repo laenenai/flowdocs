@@ -157,6 +157,77 @@ describe('TreeOutline', () => {
     expect(props.onMove).toHaveBeenCalledWith('child', 'root', 0);
   });
 
+  it('reparents a node through the server-allowed parent and position controls', () => {
+    const root = node({
+      id: 'root',
+      parentId: null,
+      position: 0,
+      label: 'Tree',
+      authoring: authoring({
+        actions: {
+          addChild: false,
+          rename: false,
+          reorder: false,
+          reparent: false,
+          remove: false,
+          removeReason: 'root',
+        },
+      }),
+    });
+    const intro = node({
+      id: 'intro',
+      parentId: 'root',
+      position: 0,
+      label: 'Intro',
+      authoring: authoring({
+        actions: {
+          addChild: false,
+          rename: false,
+          reorder: false,
+          reparent: true,
+          remove: false,
+          removeReason: null,
+        },
+      }),
+    });
+    const details = node({ id: 'details', parentId: 'root', position: 1, label: 'Details' });
+    const props = renderOutline({ nodes: [root, intro, details] });
+
+    fireEvent.change(screen.getByLabelText('New parent for Intro'), {
+      target: { value: 'details' },
+    });
+    fireEvent.change(screen.getByLabelText('New position for Intro'), {
+      target: { value: '2' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Move Intro to parent' }));
+
+    expect(props.onMove).toHaveBeenCalledWith('intro', 'details', 2);
+  });
+
+  it('does not render reparent controls when the server omits the action', () => {
+    const child = node({
+      id: 'child',
+      parentId: 'root',
+      position: 0,
+      label: 'Intro',
+      authoring: authoring({
+        actions: {
+          addChild: false,
+          rename: false,
+          reorder: false,
+          reparent: false,
+          remove: false,
+          removeReason: null,
+        },
+      }),
+    });
+    renderOutline({ nodes: [child] });
+
+    expect(screen.queryByLabelText('New parent for Intro')).toBeNull();
+    expect(screen.queryByLabelText('New position for Intro')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Move Intro to parent' })).toBeNull();
+  });
+
   it('removes a node only when the server allows it', () => {
     const removable = node({
       id: 'removable',

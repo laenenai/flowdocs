@@ -85,6 +85,9 @@ export function TreeOutline({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [addChoice, setAddChoice] = useState<Record<string, number>>({});
+  const [moveTargets, setMoveTargets] = useState<
+    Record<string, { parentId: string; position: number }>
+  >({});
 
   const startRename = (node: TreeNode): void => {
     setEditingId(node.id);
@@ -109,6 +112,13 @@ export function TreeOutline({
           const choice = addChoice[node.id] ?? 0;
           const option = options[choice] ?? options[0];
           const selected = selectedId === node.id;
+          const moveTarget = moveTargets[node.id] ?? {
+            parentId: node.parentId ?? rootId,
+            position: node.position ?? 0,
+          };
+          const parentOptions = ordered.filter(
+            (entry) => entry.node.id !== node.id,
+          );
           return (
             <li
               key={node.id}
@@ -218,6 +228,58 @@ export function TreeOutline({
                     >
                       Move up
                     </button>
+                  ) : null}
+
+                  {actions?.reparent === true && parentOptions.length > 0 ? (
+                    <div className="tree-outline-reparent">
+                      <select
+                        aria-label={`New parent for ${node.label}`}
+                        value={moveTarget.parentId}
+                        onChange={(event) => {
+                          const parentId = event.currentTarget.value;
+                          setMoveTargets((current) => ({
+                            ...current,
+                            [node.id]: { ...moveTarget, parentId },
+                          }));
+                        }}
+                      >
+                        {parentOptions.map(({ node: parent }) => (
+                          <option key={parent.id} value={parent.id}>
+                            {parent.label}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        aria-label={`New position for ${node.label}`}
+                        type="number"
+                        min={0}
+                        value={moveTarget.position}
+                        onChange={(event) => {
+                          const position = Math.max(
+                            0,
+                            Number(event.currentTarget.value),
+                          );
+                          setMoveTargets((current) => ({
+                            ...current,
+                            [node.id]: { ...moveTarget, position },
+                          }));
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="button button-small"
+                        aria-label={`Move ${node.label} to parent`}
+                        onClick={() =>
+                          onMove(
+                            node.id,
+                            moveTarget.parentId,
+                            moveTarget.position,
+                          )
+                        }
+                      >
+                        Move
+                      </button>
+                    </div>
                   ) : null}
 
                   {actions?.remove === true ? (

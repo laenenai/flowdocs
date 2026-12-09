@@ -6,6 +6,7 @@ import {
   acceptTreeSection,
   reopenTree,
   reopenTreeSection,
+  returnTree,
   returnTreeSection,
   setTreeBlockLock,
   submitTreeSection,
@@ -210,6 +211,7 @@ export function TreeReviewPanel({
 }: TreeReviewPanelProps) {
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [treeReason, setTreeReason] = useState('');
+  const [treeReturnExcluded, setTreeReturnExcluded] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -251,6 +253,14 @@ export function TreeReviewPanel({
 
   const treeActions = new Set(projection.allowedActions);
   const treeReasonMissing = treeReason.trim() === '';
+  const requiredTreeSections = projection.sections.filter(
+    (section) => section.review === 'required',
+  );
+  const treeReturnNodeIds = requiredTreeSections
+    .filter((section) => treeReturnExcluded[section.nodeId] !== true)
+    .map((section) => section.nodeId);
+  const treeReturnBlocked =
+    treeReasonMissing || treeReturnNodeIds.length === 0;
 
   return (
     <aside className="review-panel" aria-label="Tree review">
@@ -276,9 +286,11 @@ export function TreeReviewPanel({
         </div>
       ) : null}
 
-      {treeActions.has('accept') || treeActions.has('reopen') ? (
+      {treeActions.has('accept') ||
+      treeActions.has('return') ||
+      treeActions.has('reopen') ? (
         <div className="review-tree-actions">
-          {treeActions.has('reopen') ? (
+          {treeActions.has('return') || treeActions.has('reopen') ? (
             <label className="review-reason-field">
               <span>Reason for the tree</span>
               <textarea
@@ -288,6 +300,32 @@ export function TreeReviewPanel({
               />
             </label>
           ) : null}
+          {treeActions.has('return') ? (
+            <fieldset className="review-tree-return-sections">
+              <legend>Required sections to return</legend>
+              {requiredTreeSections.map((section) => {
+                const label =
+                  localizedText(section.label) || section.sectionTypeKey;
+                return (
+                  <label key={section.nodeId} className="review-tree-return-option">
+                    <input
+                      type="checkbox"
+                      aria-label={`Include ${label} in the tree return`}
+                      checked={treeReturnExcluded[section.nodeId] !== true}
+                      onChange={(event) => {
+                        const excluded = !event.currentTarget.checked;
+                        setTreeReturnExcluded((current) => ({
+                          ...current,
+                          [section.nodeId]: excluded,
+                        }));
+                      }}
+                    />
+                    <span>{label}</span>
+                  </label>
+                );
+              })}
+            </fieldset>
+          ) : null}
           {treeActions.has('accept') ? (
             <button
               type="button"
@@ -296,6 +334,20 @@ export function TreeReviewPanel({
               onClick={() => run(() => acceptTree(documentId))}
             >
               Accept tree
+            </button>
+          ) : null}
+          {treeActions.has('return') ? (
+            <button
+              type="button"
+              className="button"
+              disabled={busy || treeReturnBlocked}
+              onClick={() =>
+                run(() =>
+                  returnTree(documentId, treeReturnNodeIds, treeReason),
+                )
+              }
+            >
+              Return tree
             </button>
           ) : null}
           {treeActions.has('reopen') ? (

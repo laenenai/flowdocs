@@ -6,6 +6,7 @@ import { TreeReviewPanel } from './TreeReviewPanel';
 import {
   acceptTree,
   reopenTree,
+  returnTree,
   returnTreeSection,
   setTreeBlockLock,
   submitTreeSection,
@@ -35,6 +36,7 @@ const acceptTreeSectionMock = vi.mocked(acceptTreeSection);
 const returnTreeSectionMock = vi.mocked(returnTreeSection);
 const setTreeBlockLockMock = vi.mocked(setTreeBlockLock);
 const acceptTreeMock = vi.mocked(acceptTree);
+const returnTreeMock = vi.mocked(returnTree);
 const reopenTreeMock = vi.mocked(reopenTree);
 
 const TREE_ID = '2db7472e-f902-41de-b547-ea52df68cb7d';
@@ -128,12 +130,14 @@ beforeEach(() => {
   returnTreeSectionMock.mockReset();
   setTreeBlockLockMock.mockReset();
   acceptTreeMock.mockReset();
+  returnTreeMock.mockReset();
   reopenTreeMock.mockReset();
   submitTreeSectionMock.mockResolvedValue(section());
   acceptTreeSectionMock.mockResolvedValue(section());
   returnTreeSectionMock.mockResolvedValue(section());
   setTreeBlockLockMock.mockResolvedValue(section());
   acceptTreeMock.mockResolvedValue(projection([section()]));
+  returnTreeMock.mockResolvedValue(projection([section()]));
   reopenTreeMock.mockResolvedValue(projection([section()]));
 });
 
@@ -305,5 +309,46 @@ describe('TreeReviewPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Accept tree' }));
 
     await waitFor(() => expect(acceptTreeMock).toHaveBeenCalledWith(TREE_ID));
+  });
+
+  it('returns the tree with only the selected required sections', async () => {
+    const secondNodeId = 'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f';
+    renderPanel({
+      projection: projection(
+        [
+          section(),
+          section({
+            nodeId: secondNodeId,
+            label: { en: 'Details' },
+            sectionTypeKey: 'details',
+            review: 'required',
+          }),
+        ],
+        ['return'],
+      ),
+    });
+
+    fireEvent.change(screen.getByLabelText('Reason for the tree'), {
+      target: { value: 'Needs rework' },
+    });
+    fireEvent.click(screen.getByLabelText('Include Details in the tree return'));
+    fireEvent.click(screen.getByRole('button', { name: 'Return tree' }));
+
+    await waitFor(() =>
+      expect(returnTreeMock).toHaveBeenCalledWith(TREE_ID, [NODE_ID], 'Needs rework'),
+    );
+  });
+
+  it('keeps tree Return disabled until a reason and a required section are selected', () => {
+    renderPanel({ projection: projection([section()], ['return']) });
+    const button = screen.getByRole('button', { name: 'Return tree' }) as HTMLButtonElement;
+
+    expect(button.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Reason for the tree'), {
+      target: { value: 'Needs rework' },
+    });
+    expect(button.disabled).toBe(false);
+    fireEvent.click(screen.getByLabelText('Include Overview in the tree return'));
+    expect(button.disabled).toBe(true);
   });
 });

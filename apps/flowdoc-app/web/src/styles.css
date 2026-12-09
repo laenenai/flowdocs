@@ -1618,3 +1618,44 @@ code {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.tree-outline-reparent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.tree-outline-reparent select,
+.tree-outline-reparent input {
+  padding: 4px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  font: inherit;
+  font-size: 12px;
+}
+
+.tree-outline-reparent input {
+  width: 64px;
+}
+
+.review-tree-return-sections {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.review-tree-return-sections legend {
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.review-tree-return-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}

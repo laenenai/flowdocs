@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
 import { ApiError } from '../api/client';
@@ -43,70 +43,90 @@ export function TreePage() {
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [reviewLoading, setReviewLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [rootChoice, setRootChoice] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Monotonic request ids per resource: a late response from an older
+  // refresh is discarded instead of regressing the snapshot or projection.
+  const treeRequestSeq = useRef(0);
+  const requirementsRequestSeq = useRef(0);
+  // One in-flight full refresh at a time so a burst of stream events does not
+  // fan out into duplicate tree/requirements reads.
+  const refreshAllRef = useRef<Promise<void> | null>(null);
+
   const refresh = useCallback(async (): Promise<TreeSnapshot | null> => {
     if (id === undefined) return null;
-    const loaded = await getTree(id);
-    setSnapshot(loaded);
-    setLoadError(null);
-    return loaded;
+    const request = ++treeRequestSeq.current;
+    try {
+      const loaded = await getTree(id);
+      if (request !== treeRequestSeq.current) return null;
+      setSnapshot(loaded);
+      setLoadError(null);
+      return loaded;
+    } catch (error: unknown) {
+      if (request !== treeRequestSeq.current) return null;
+      setLoadError(describeTreeError(error));
+      return null;
+    }
   }, [id]);
 
   const refreshRequirements = useCallback(async (): Promise<TreeRequirements | null> => {
     if (id === undefined) return null;
+    const request = ++requirementsRequestSeq.current;
     setReviewLoading(true);
     try {
       const loaded = await getTreeRequirements(id);
+      if (request !== requirementsRequestSeq.current) return null;
       setRequirements(loaded);
       setReviewError(null);
       return loaded;
     } catch (error: unknown) {
+      if (request !== requirementsRequestSeq.current) return null;
       setReviewError(describeTreeError(error));
       return null;
     } finally {
-      setReviewLoading(false);
+      if (request === requirementsRequestSeq.current) {
+        setReviewLoading(false);
+      }
     }
   }, [id]);
 
-  const refreshAll = useCallback(async (): Promise<void> => {
-    await Promise.all([refresh(), refreshRequirements()]);
+  const refreshAll = useCallback((): Promise<void> => {
+    if (refreshAllRef.current !== null) return refreshAllRef.current;
+    const request = Promise.all([refresh(), refreshRequirements()]).then(
+      () => undefined,
+    );
+    refreshAllRef.current = request;
+    const clear = (): void => {
+      if (refreshAllRef.current === request) refreshAllRef.current = null;
+    };
+    void request.then(clear, clear);
+    return request;
   }, [refresh, refreshRequirements]);
 
   useEffect(() => {
-    let active = true;
+    // Invalidate any request started for the previous document before the
+    // next load begins, including one still in flight.
+    treeRequestSeq.current += 1;
+    requirementsRequestSeq.current += 1;
+    refreshAllRef.current = null;
     setSnapshot(null);
     setRequirements(null);
     setLoadError(null);
     setReviewError(null);
     setReviewLoading(true);
     setSelectedId(null);
+    setRootChoice(0);
     if (id === undefined) return;
-    getTree(id)
-      .then((loaded) => {
-        if (active) setSnapshot(loaded);
-      })
-      .catch((error: unknown) => {
-        if (active) setLoadError(describeTreeError(error));
-      });
-    getTreeRequirements(id)
-      .then((loaded) => {
-        if (active) {
-          setRequirements(loaded);
-          setReviewError(null);
-        }
-      })
-      .catch((error: unknown) => {
-        if (active) setReviewError(describeTreeError(error));
-      })
-      .finally(() => {
-        if (active) setReviewLoading(false);
-      });
+    void refresh();
+    void refreshRequirements();
     return () => {
-      active = false;
+      treeRequestSeq.current += 1;
+      requirementsRequestSeq.current += 1;
+      refreshAllRef.current = null;
     };
-  }, [id]);
+  }, [id, refresh, refreshRequirements]);
 
   useTreeEvents(id ?? '', () => {
     void refreshAll();
@@ -121,7 +141,9 @@ export function TreePage() {
     [selectedId, snapshot],
   );
   const rootOptions = rootNode?.authoring?.addOptions ?? [];
-  const rootOption = rootOptions[0];
+  const rootChoiceIndex =
+    rootChoice < rootOptions.length ? rootChoice : 0;
+  const rootOption = rootOptions[rootChoiceIndex];
 
   async function runMutation(operation: () => Promise<unknown>, nextSelection?: string): Promise<void> {
     if (busy) return;
@@ -130,6 +152,7 @@ export function TreePage() {
     try {
       const result = await operation();
       const loaded = await refresh();
+      await refreshRequirements();
       if (nextSelection !== undefined) {
         setSelectedId(nextSelection);
       } else if (selectedId !== null && loaded !== null && !loaded.nodes.some((node) => node.id === selectedId)) {
@@ -139,7 +162,7 @@ export function TreePage() {
     } catch (error: unknown) {
       setActionError(describeTreeError(error));
       if (error instanceof ApiError && (error.status === 409 || error.status === 428)) {
-        await refresh().catch(() => undefined);
+        await refreshAll();
       }
     } finally {
       setBusy(false);
@@ -244,7 +267,13 @@ export function TreePage() {
           {rootOption !== undefined ? (
             <div className="tree-add-root">
               {rootOptions.length > 1 ? (
-                <select aria-label="Root section type" defaultValue="0">
+                <select
+                  aria-label="Root section type"
+                  value={String(rootChoiceIndex)}
+                  onChange={(event) =>
+                    setRootChoice(Number(event.currentTarget.value))
+                  }
+                >
                   {rootOptions.map((option, index) => (
                     <option key={`${option.sectionTypeKey}\n${option.placementKey ?? ''}`} value={index}>
                       {optionLabel(option.label, option.sectionTypeKey)}

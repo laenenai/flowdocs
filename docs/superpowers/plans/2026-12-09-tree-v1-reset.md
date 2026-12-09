@@ -2018,6 +2018,8 @@ git commit -m "chore: retire apps/web after Go app parity"
 - Modify: `scripts/tree-security-release-checks.mjs`
 - Modify: `scripts/tree-security-release-checks.test.mjs`
 - Modify: `scripts/ci.mjs`, `scripts/app-stack.mjs`, `scripts/e2e-run.mjs`, `scripts/e2e.mjs` (remove `vendor-policy` publish)
+- Modify: `scripts/app-e2e.mjs`, `scripts/app-showcase-e2e.mjs` (retarget the app proof entry point to `scripts/app-tree-e2e.mjs`; delete the Phase-1 showcase flow and any Phase-1-only helper it imports, such as `scripts/app-two-tab-sync.mjs`)
+- Modify: `package.json`, `mise.toml` (`app:e2e` runs `node scripts/app-tree-e2e.mjs`, not the deleted Phase-1 showcase)
 - Modify: `scripts/flowdoc-template-publish.ts` and `packages/server/src/templates/flowdoc-template-publish.test.ts` (keep the CLI on the tree-only parser; retarget the live validation regression from `templates/vendor-policy/1.0.0.yaml` to `templates/tree-starter/1.0.0.yaml` once the vendor fixture is deleted)
 - Modify: `mise.toml` (`ci` validates `templates/tree-starter/1.0.0.yaml`)
 - Delete: `templates/vendor-policy/`
@@ -2043,6 +2045,8 @@ it('loads only schema-1 tree fixtures', () => {
 
 Add a check that `templates/tree-starter/1.0.0.yaml` exists and `templates/vendor-policy/` does not.
 
+Add a check that the app proof entry point targets the tree workflow: `package.json` `scripts["app:e2e"]` and `mise.toml`'s `[tasks."app:e2e"]` run `node scripts/app-tree-e2e.mjs`, and no live script or task names `app-showcase-e2e.mjs` or the Phase-1 two-tab runner.
+
 - [ ] **Step 2: Run the checks to verify they fail**
 
 Run:
@@ -2057,6 +2061,7 @@ Expected: FAIL on `schema: 3` fixtures, the missing starter, and the vendor-poli
 - Replace every schema-3 manifest in the four tree proofs and the local seed with schema 1, moving blocks/checks into `sectionTypes` and adding `review`/`workflow`.
 - Update tree creation/authoring calls to the new routes and remove document-template/requirements calls.
 - Remove `vendor-policy` publish steps from `ci.mjs`, `app-stack.mjs`, `e2e-run.mjs`, `e2e.mjs`; change the `mise.toml` CI `templates:validate` argument to `templates/tree-starter/1.0.0.yaml`.
+- Retarget the app proof entry point: `package.json` `app:e2e` and `mise.toml` `[tasks."app:e2e"]` run `node scripts/app-tree-e2e.mjs`. Delete `scripts/app-showcase-e2e.mjs` and the Phase-1 `scripts/app-two-tab-sync.mjs`, or reduce `scripts/app-e2e.mjs` to the tree proof, so no live script drives the deleted documents/template-gallery UI.
 - Keep `scripts/flowdoc-template-publish.ts` on the tree-only `loadTemplateSource` + `parseTreeTemplateManifest` path, and keep the live regression in `packages/server/src/templates/flowdoc-template-publish.test.ts` asserting the CLI validates the tree starter and rejects a schema-2 document. Task 21 must retarget that regression to `templates/tree-starter/1.0.0.yaml`; it is not dropped.
 - Add `templates/tree-starter/1.0.0.yaml`.
 
@@ -2065,6 +2070,8 @@ Expected: FAIL on `schema: 3` fixtures, the missing starter, and the vendor-poli
 ```bash
 npm run templates:validate -- templates/tree-starter/1.0.0.yaml
 node scripts/tree-security-release-checks.mjs
+! rg -n "app-showcase-e2e|app-two-tab-sync" package.json mise.toml scripts
+node -e "const p=require('./package.json'); if (p.scripts['app:e2e'] !== 'node scripts/app-tree-e2e.mjs') process.exit(1)"
 ```
 Expected: PASS.
 

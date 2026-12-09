@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TreePage } from './TreePage';
-import { getTreeRequirements } from '../api/review';
+import { getTreeRequirements, type TreeRequirements } from '../api/review';
 import {
   addTreeNode,
   getTree,
@@ -247,6 +247,46 @@ describe('TreePage', () => {
     await waitFor(() => expect(getTreeMock).toHaveBeenCalledTimes(2));
   });
 
+  it('sends the selected root option instead of the first one', async () => {
+    getTreeMock.mockResolvedValueOnce({
+      ...snapshot,
+      nodes: snapshot.nodes.map((entry) =>
+        entry.id === TREE_ID
+          ? {
+              ...entry,
+              authoring: {
+                ...entry.authoring!,
+                addOptions: [
+                  { sectionTypeKey: 'section', placementKey: null, label: 'Section' },
+                  { sectionTypeKey: 'details', placementKey: 'details', label: 'Details' },
+                ],
+              },
+            }
+          : entry,
+      ),
+    });
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    fireEvent.change(screen.getByLabelText('Root section type'), {
+      target: { value: '1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add section' }));
+
+    await waitFor(() =>
+      expect(addTreeNodeMock).toHaveBeenCalledWith(
+        TREE_ID,
+        {
+          parentId: TREE_ID,
+          sectionTypeKey: 'details',
+          placementKey: 'details',
+          position: 2,
+        },
+        7,
+      ),
+    );
+  });
+
   it('adds a child under the selected node', async () => {
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
@@ -376,6 +416,75 @@ describe('TreePage', () => {
     });
 
     await waitFor(() => expect(getTreeMock).toHaveBeenCalledTimes(2));
+    expect(getTreeRequirementsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards an older snapshot and review projection when a newer refresh commits first', async () => {
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((done) => {
+        resolve = done;
+      });
+      return { promise, resolve };
+    }
+
+    const trees = [deferred<TreeSnapshot>(), deferred<TreeSnapshot>()];
+    const reviews = [deferred<TreeRequirements>(), deferred<TreeRequirements>()];
+    let treeCalls = 0;
+    let reviewCalls = 0;
+    getTreeMock.mockImplementation(() => trees[treeCalls++]!.promise);
+    getTreeRequirementsMock.mockImplementation(() => reviews[reviewCalls++]!.promise);
+
+    renderTree();
+    await waitFor(() => expect(treeCalls).toBe(1));
+    expect(reviewCalls).toBe(1);
+
+    await act(async () => {
+      eventsCapture.onEvent?.({ type: 'tree.changed' });
+    });
+    await waitFor(() => expect(treeCalls).toBe(2));
+    expect(reviewCalls).toBe(2);
+
+    // The newer refresh resolves first, then the older one arrives late.
+    await act(async () => {
+      trees[1]!.resolve({ ...snapshot, treeVersion: 9 });
+      reviews[1]!.resolve({ ...emptyRequirements, treeVersion: 9, state: 'in_review' });
+    });
+    await waitFor(() => expect(screen.getByText('Tree version 9')).toBeTruthy());
+    expect(screen.getByText('in_review')).toBeTruthy();
+
+    await act(async () => {
+      trees[0]!.resolve({ ...snapshot, treeVersion: 7 });
+      reviews[0]!.resolve({ ...emptyRequirements, treeVersion: 7, state: 'draft' });
+    });
+
+    expect(screen.getByText('Tree version 9')).toBeTruthy();
+    expect(screen.queryByText('Tree version 7')).toBeNull();
+    expect(screen.getByText('in_review')).toBeTruthy();
+    expect(screen.queryByText('draft')).toBeNull();
+  });
+
+  it('coalesces overlapping stream refreshes', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    expect(getTreeMock).toHaveBeenCalledTimes(1);
+    expect(getTreeRequirementsMock).toHaveBeenCalledTimes(1);
+
+    const pending = new Promise<never>(() => undefined);
+    getTreeMock.mockImplementationOnce(() => pending);
+    getTreeRequirementsMock.mockImplementationOnce(() => pending);
+
+    await act(async () => {
+      eventsCapture.onEvent?.({ type: 'tree.changed' });
+      eventsCapture.onEvent?.({ type: 'tree.changed' });
+    });
+    await waitFor(() => expect(getTreeMock).toHaveBeenCalledTimes(2));
+    expect(getTreeRequirementsMock).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      eventsCapture.onEvent?.({ type: 'tree.changed' });
+    });
+    expect(getTreeMock).toHaveBeenCalledTimes(2);
     expect(getTreeRequirementsMock).toHaveBeenCalledTimes(2);
   });
 });
