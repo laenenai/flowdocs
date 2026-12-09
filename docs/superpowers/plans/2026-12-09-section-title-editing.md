@@ -229,6 +229,7 @@ Extend `authoring-routes.test.ts`'s `vi.mock('./authoring.js')` with `renameSect
 - Unknown body field → 422.
 - No attached node → 404.
 - A caller whose `selectTreeClaims` resolves to null → 403.
+- A section-scoped grant for the target node resolves successfully; the binding must include `nodeId` and `documentId` or `toTreeClaims` returns null for section-scoped grants.
 - The route is authorized with `write` on the content document, not owner.
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -253,6 +254,7 @@ app.patch('/api/documents/:id/section-title', asyncRoute(async (req, res) => {
   if (location === null) throw new HttpError(404, 'Document not found');
   const claims = selectTreeClaims(access, {
     treeId: target.treeId, bucket: location.bucket, key: location.key,
+    nodeId: target.nodeId, documentId: contentDocumentId,
   });
   if (claims === null) throw new HttpError(403, 'Tree access denied', 'TreeForbidden');
   res.json(await renameSectionTitle({
