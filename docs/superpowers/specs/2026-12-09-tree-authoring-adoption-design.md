@@ -2,8 +2,8 @@
 
 **Status:** design for approval
 **Date:** 2026-12-09
-**Related:** `docs/superpowers/specs/2026-12-08-template-tree-blueprints-design.md`
-(on `feat/template-tree-authoring`), `docs/superpowers/reviews/2026-12-08-template-tree-blueprints-security.md`,
+**Related:** `docs/superpowers/specs/2026-12-08-template-tree-blueprints-design.md`,
+`docs/superpowers/reviews/2026-12-08-template-tree-blueprints-security.md`,
 `docs/superpowers/specs/2026-12-08-showcase-app-expansion-design.md` (Phase 1)
 
 ## Intent
@@ -11,9 +11,9 @@
 Make the new app (`apps/flowdoc-app/web`) the tree-authoring showcase: create a
 tree from a template, see its outline, and add, remove, rename, and move
 sections under template policy, with section content edited collaboratively.
-The tree model and authoring policy already exist on
-`feat/template-tree-authoring`; this project adopts it rather than
-reimplementing it, and wires it through the Go BFF's JWT session.
+The tree model and authoring policy are already on `main` (schema 3, merged via
+PR #13); this project adopts it rather than reimplementing it, and wires it
+through the Go BFF's JWT session.
 
 The existing Phase 1 sectioned documents remain. A tree is a different template
 kind (schema 3): a structure of content documents, not one document containing
@@ -21,11 +21,12 @@ sections. Template choice decides which model the user gets.
 
 ## Current state
 
-- **Branch `feat/template-tree-authoring`:** 40 commits from `34e6eea`, 53
-  commits behind `main`, complete schema-3 implementation: standalone tree
+- **Schema 3 is on `main`.** PR #13 merged `feat/template-tree-authoring` as
+  `0578e5c`; the branch head `dd0bc80` was merged with `main` `c10c380` in
+  `66d79ed`, resolving the four conflicts. `main` now has standalone tree
   templates, canonical `treeGrants`, central authorizer integration, exact
   pinned policy, authoring routes (`/tree/nodes`, `/tree/move`), history,
-  restore, recipient-safe SSE at `GET /api/events`, privacy/retention, and a
+  restore, recipient-safe SSE at `GET /api/events`, privacy/retention, and the
   sandbox authoring UI (`apps/web/src/treeAuthoring/*`, `TreePage`).
 - **Migrations:** `0016_template_tree_blueprints`, `0017_tree_lifecycle_security`.
 - **Built-ins:** `flowdoc/default-tree@1.0.0` and
@@ -33,34 +34,27 @@ sections. Template choice decides which model the user gets.
   startup by `ensureBuiltInTreeTemplates()`.
 - **Template gallery:** the server's `TemplateSummary` gains `kind: 'tree'` and
   placement counts for schema 3; schema-1/2 summaries are unchanged.
-- **Branch readiness:** the branch's release verification is **BLOCKED — no
-  release approval**. Three gates remain at the tip:
-  - the client find bounds (2 MiB scan / 2,000 matches) were fixed after the
-    verification (`ce51ba0`, with tests) and need re-running;
-  - the live Docker proofs (`tree-collaboration-security-e2e.mjs`,
-    `test:tree-multi`) could not reach the services through published ports in
-    the verification host;
-  - the whole-branch security and accessibility review is still outstanding.
-- **Residual release gates:** the original verification also leaves the
-  full-size Compose load/soak run and the container-memory-growth check
-  outstanding. Because this adoption targets the showcase, not a production
-  launch, this design records them as accepted residuals in the plan and final
-  report rather than blockers. The security proofs, migration proof, and review
-  remain required. This is a call for the human partner to confirm.
+- **Release verification:** the merged baseline is **LOCAL GATES PASS — merge
+  approved**. The whole-branch security review, UX/accessibility review,
+  migrations, automated suites, find bounds, and four live proofs all passed;
+  integration regressions found in the live round were fixed and re-proven.
+- **Remaining release item:** the full-size Compose load/soak with the
+  container-memory-growth gate was not measurable on the verification host and
+  is agreed to run post-merge on a supported host, reverting if it regresses.
+  This adoption does not block B2 on it, but the plan records it as the one open
+  release follow-up.
 - **New app:** Phase 1 templates/sectioned documents, cookie-only SPA, Go BFF
   minting bucket-scoped API tokens and document-scoped collab tokens. It emits
   no `treeGrants`, and the tree server accepts tree access only through
   canonical `treeGrants` — a bucket role is never inherited.
-- **Merge:** a dry run against the current branch reports four content
-  conflicts: `apps/web/src/pages/TreePage.tsx`,
-  `packages/react/src/types.ts`, `packages/server/src/collab-config.test.ts`,
-  `packages/server/src/collab.ts`.
+- **Adoption base:** app work branches from `main` at `0578e5c` (or later), not
+  from the old feature branch.
 
 ## Goals
 
-1. Land the tree feature on the current branch with its security gates closed:
-   merge, migrations, built-in templates, live proofs, and a whole-branch
-   review with findings fixed.
+1. Adopt the schema-3 tree feature already merged on `main`: confirm the merged
+   baseline, migrations, built-in templates, live proofs, and review, and carry
+   the one post-merge load item.
 2. The Go BFF mints canonical tree grants for the trees a session is viewing,
    without ever handing a long-lived token to the SPA and without weakening the
    tree authorizer.
@@ -86,7 +80,8 @@ sections. Template choice decides which model the user gets.
   routes remain, and the sandbox keeps those surfaces; new trees do not need
   them. The app port covers outline authoring only.
 - Full-size Compose load/soak and container-memory-growth runs as adoption
-  blockers (accepted residual gates; see Current state).
+  blockers. They remain the one post-merge release follow-up (see Current
+  state), not a gate on B2.
 - Rewriting the branch's security model or relaxing `treeGrants`.
 - Deleting `apps/web`; it remains the reference sandbox.
 - Phase 1 changes to sectioned schema-2 documents.
@@ -179,30 +174,32 @@ Browser /tree/:id
 
 ## Readiness gate (B2.0) — required before any app/BFF work
 
-1. Cut `feat/tree-authoring-app` from the current HEAD and merge
-   `feat/template-tree-authoring`. Resolve the four conflicts:
-   - `apps/web/src/pages/TreePage.tsx`: branch version (sandbox authoring).
-   - `packages/react/src/types.ts` and the two server files: merge both sides;
-     keep the branch's tree props/fencing and `main`'s intervening changes.
-2. Run migrations 0016/0017 on a disposable database; verify apply, down to 15,
-   re-apply.
-3. Re-run the fixed find-bound probes/tests from `ce51ba0`; confirm the 2 MiB
-   and 2,000-match claims.
-4. Run the two live security proofs that were unexecuted:
-   `scripts/tree-collaboration-security-e2e.mjs` and `test:tree-multi`. If this
-   host cannot publish ports, document the exact infrastructure failure and do
-   not claim a pass; the gate remains open for the final review.
-5. Run the branch's full suite (`npm test`, typecheck, build, security checks).
-6. Whole-branch review against the tree spec and its security review doc; fix
-   findings in one wave; re-review. Only then start B2.1.
-7. Record the accepted residual load/soak and container-memory gates in the
-   plan and final report. They are not run here unless the human partner
-   requires them.
+Schema 3 is merged; readiness now confirms the merged baseline rather than
+performing a merge.
 
-Acceptance: a green integration branch whose tree feature passes its
-automated, migration, and live security gates (or an explicit, documented
-residual gate the human partner accepts), plus a completed whole-branch
-review.
+1. Cut the adoption branch from `main` at `0578e5c` (or later). No feature
+   merge and no conflict resolution; those landed in PR #13.
+2. Run migrations `0016`/`0017` on a disposable database; verify apply, down to
+   `0015`, re-apply.
+3. Re-run the fixed find-bound tests (`2 MiB` scan / `2,000` matches); confirm
+   they still hold on `main`.
+4. Re-run the live tree proofs against `main`
+   (`scripts/tree-authoring-e2e.mjs`, `scripts/tree-collaboration-security-e2e.mjs`,
+   `scripts/tree-viewer-readonly.mjs`, `npm run test:tree-multi`). If this host
+   cannot publish ports, record the exact infrastructure failure and rely on
+   the merged-baseline evidence in the release review; do not claim a fresh
+   pass.
+5. Run the full suite, typecheck, build, and security checks on `main`.
+6. Confirm the whole-branch review disposition still applies. No new
+   whole-branch review is needed unless commits land after `0578e5c` touch the
+   tree feature.
+7. Carry the post-merge full-size Compose load/soak and container-memory gate
+   as the one open release follow-up. Record it in the plan and final report;
+   it does not gate B2.
+
+Acceptance: `main` is green on the automated, migration, and live gates (or the
+merged-baseline evidence is explicitly cited), and the single post-merge load
+item is recorded and owned.
 
 ## BFF tree grants (B2.1)
 
@@ -290,9 +287,11 @@ review.
 
 ## Risks
 
-- **The branch is not release-approved.** The adoption starts with its gates;
-  if the live proofs cannot run here, that gate must be accepted explicitly
-  before UI work.
+- **Post-merge load item.** The full-size Compose load/soak and
+  container-memory gate were not measurable on the verification host. Risk: a
+  performance or memory regression in a production deployment goes unmeasured
+  here. Mitigation: run it post-merge on a supported host and revert on
+  regression; it does not gate the showcase.
 - **New security surface.** The BFF becomes a tree-grant issuer; a verification
   bug could mint a grant for a foreign tree. Mitigation: verify with a
   bucket-scoped read and a one-off probe token, bounded session cache, and
@@ -302,15 +301,16 @@ review.
 - **Two document models.** Sectioned schema-2 docs and schema-3 trees coexist;
   route/probe mistakes could open the wrong page. Mitigation: explicit
   `kind`/tree probe and tests.
-- **Merge divergence.** The branch is 53 commits behind; four conflicts now may
-  hide semantic conflicts. Mitigation: full suites and live proofs after the
-  merge.
+- **Baseline drift.** App work starts from `0578e5c`; commits landing later on
+  `main` could touch tree code again. Mitigation: rebase the adoption branch and
+  re-run the suites before each plan starts.
 - **Scope.** This is a large adoption; three plans (readiness, BFF, app) keep
   each deliverable testable.
 
 ## Phases and plans
 
-- **B2.0 Readiness:** merge, migrations, built-ins, gates, review. First plan.
+- **B2.0 Readiness:** confirm the merged `main` baseline, migrations, gates, and
+  carry the post-merge load item. First plan.
 - **B2.1 BFF tree grants:** session context, claims, collab, events, API proof.
 - **B2.2 App tree experience:** gallery/routing/page/authoring/e2e/docs.
 
@@ -326,12 +326,12 @@ review.
 
 ## Calls made in this design
 
-- Merge the branch into a branch cut from the current HEAD rather than landing
-  it on `main` first. Preserves Phase 1 and the branch's history; costs one
-  merge-and-review cycle.
-- Do not start BFF/app work until the branch's live gates and whole-branch
-  review are closed or explicitly accepted. Cost if wrong: delayed visible
-  progress, but no shipped security gap.
+- Adopt the tree feature from `main` at `0578e5c` rather than re-merging the
+  old feature branch. The branch and its review already landed in PR #13; the
+  app work is a clean branch from that base.
+- Do not start BFF/app work until the merged baseline's automated, migration,
+  and live gates are confirmed (or explicitly cited from the release review).
+  Cost if wrong: delayed visible progress, but no shipped security gap.
 - The BFF mints grants through a session tree-context cache, never to the SPA.
   Cost if wrong: a more complex token source.
 - Owner-path only in the app; scoped recipient grants stay server-complete but

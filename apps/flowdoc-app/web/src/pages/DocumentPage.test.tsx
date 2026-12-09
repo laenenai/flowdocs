@@ -9,13 +9,15 @@ import {
 } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CollaborativeEditorProps } from 'flowdoc';
+import type { AssetSummary, CollaborativeEditorProps } from 'flowdoc';
 import {
   ApiError,
+  fetchDocumentAsset,
   getAppConfig,
   getDocument,
   getDocumentAccess,
   getRequirements,
+  uploadDocumentAsset,
   type DocumentSummary,
 } from '../api/client';
 import { describeRequirementsError } from '../api/requirements';
@@ -48,6 +50,8 @@ vi.mock('../api/client', async (importOriginal) => {
     getAppConfig: vi.fn(),
     getDocumentAccess: vi.fn(),
     getRequirements: vi.fn(),
+    uploadDocumentAsset: vi.fn(),
+    fetchDocumentAsset: vi.fn(),
   };
 });
 
@@ -65,6 +69,8 @@ const getDocumentMock = vi.mocked(getDocument);
 const getAppConfigMock = vi.mocked(getAppConfig);
 const getDocumentAccessMock = vi.mocked(getDocumentAccess);
 const getRequirementsMock = vi.mocked(getRequirements);
+const uploadDocumentAssetMock = vi.mocked(uploadDocumentAsset);
+const fetchDocumentAssetMock = vi.mocked(fetchDocumentAsset);
 const fetchCollabTokenMock = vi.mocked(fetchCollabToken);
 const useAuthMock = vi.mocked(useAuth);
 
@@ -394,6 +400,44 @@ describe('DocumentPage', () => {
     });
     const alert = await within(panel).findByRole('alert');
     expect(alert.textContent).toContain(describeRequirementsError(failure));
+  });
+
+  it('gives the editor an asset adapter scoped to the document', async () => {
+    const uploaded: AssetSummary = {
+      id: 'a1',
+      documentId: DOCUMENT_ID,
+      mimeType: 'image/png',
+      byteSize: 6,
+      width: 1,
+      height: 1,
+      sha256: 'c'.repeat(64),
+    };
+    uploadDocumentAssetMock.mockResolvedValue(uploaded);
+    fetchDocumentAssetMock.mockResolvedValue(new Blob(['pixels']));
+
+    renderDocumentPage();
+
+    await screen.findByTestId('collaborative-editor');
+    const assets = editorProps().assets;
+    if (!assets) {
+      throw new Error('the editor did not receive an assets adapter');
+    }
+    expect(assets.maxBytes).toBe(10 * 1024 * 1024);
+
+    const file = new File(['pixels'], 'photo.png', { type: 'image/png' });
+    await expect(assets.upload(file)).resolves.toEqual(uploaded);
+    expect(uploadDocumentAssetMock).toHaveBeenCalledWith(DOCUMENT_ID, file);
+
+    const controller = new AbortController();
+    await expect(
+      assets.fetch('a1', 'thumb', controller.signal),
+    ).resolves.toBeInstanceOf(Blob);
+    expect(fetchDocumentAssetMock).toHaveBeenCalledWith(
+      DOCUMENT_ID,
+      'a1',
+      'thumb',
+      controller.signal,
+    );
   });
 
   it('omits sections and blocks for a flat document', async () => {
