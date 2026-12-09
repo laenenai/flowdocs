@@ -39,8 +39,9 @@ async function insertEvent(
   treeVersion: number,
   nodeId: string,
   position: number,
+  override?: TreeEvent,
 ): Promise<number> {
-  const event: TreeEvent = {
+  const event: TreeEvent = override ?? {
     type: 'tree.node.moved',
     treeVersion,
     nodeId,
@@ -108,8 +109,26 @@ describe.skipIf(!TEST_DATABASE_URL)('tree event store', () => {
         `UPDATE document_tree_events SET review_only = true WHERE event_seq = $1`,
         [review],
       );
+      // Label-only title edits stay in the history stream but must not advance
+      // the cursor that fences editing rooms.
+      const labelOnly = await insertEvent(documentId, 3, 'node-1', 0, {
+        type: 'tree.node.renamed',
+        treeVersion: 3,
+        nodeId: 'node-1',
+        parentId: 'root',
+        position: 0,
+        label: 'Renamed',
+        previousLabel: 'Root',
+        labelOnly: true,
+        at: AT,
+      });
+      const labelOnlyRow = await pool.query<{review_only: boolean}>(
+        `SELECT review_only FROM document_tree_events WHERE event_seq = $1`,
+        [labelOnly],
+      );
+      expect(labelOnlyRow.rows[0]?.review_only).toBe(false);
 
-      expect(await loadTreeEventHead([documentId])).toBe(review);
+      expect(await loadTreeEventHead([documentId])).toBe(labelOnly);
       expect(await loadTreeRoomEventHead([documentId])).toBe(structural);
       expect(await loadTreeRoomEventHead([])).toBe(0);
     } finally {

@@ -13,7 +13,7 @@ import {MemoryTreeEventBus} from './event-bus.js';
 import {instantiateTree} from './instantiate.js';
 import {restoreTreeVersion} from './restore.js';
 import {deleteTreeFixtures} from './test-fixtures.js';
-import {listTreeContentDocumentIds, loadTreeEventHead, loadTreeRows} from './tree-db.js';
+import {listTreeContentDocumentIds, loadTreeEventHead, loadTreeRoomEventHead, loadTreeRows} from './tree-db.js';
 import {applyTreeTemplate, previewTreeTemplate} from './upgrade.js';
 
 const run = randomUUID();
@@ -180,5 +180,67 @@ describe.skipIf(!TEST_DATABASE_URL)('durable tree room invalidation', () => {
     expect(notifications[1]).not.toHaveProperty('invalidateRooms');
     invalidator.close();
     await bus.stop();
+  });
+
+  it('keeps label-only title edits room-neutral through reconcileNow but still fences structural renames', async () => {
+    const id = randomUUID();
+    documents.add(id);
+    const bus = new MemoryTreeEventBus();
+    await bus.start();
+    const closed: string[] = [];
+    const invalidator = createTreeRoomInvalidator({
+      closeConnections: (documentId) => closed.push(documentId),
+      listTreeContentDocumentIds,
+      // Production wires the room fence to this cursor, not the full SSE head.
+      loadTreeEventHead: (treeId) => loadTreeRoomEventHead([treeId]),
+      now: Date.now,
+      reconciliationMs: 60_000,
+    });
+    try {
+      const created = await instantiateTree({
+        id, bucket: 'default', key: `invalidator/${id}`, title: 'Reconcile label only',
+        owner: actor, actor, template: current, bus, invalidator,
+      });
+      const root = (await loadTreeRows(id)).find((row) => row.id === created.rootId)!;
+      const roomHeadBefore = await loadTreeRoomEventHead([id]);
+      const fullHeadBefore = await loadTreeEventHead([id]);
+      // Instantiation itself closed the room once; measure only reconciliation.
+      closed.length = 0;
+      invalidator.trackAdmission({
+        treeId: id, documentId: root.contentDocumentId!, connectionId: 'section-writer',
+        eventSeq: roomHeadBefore, expiresAt: Date.now() + 60_000,
+      });
+
+      const renamed = await renameSectionTitle({
+        documentId: id, baseVersion: 1, actor, claims, bus, invalidator,
+        nodeId: root.id, contentDocumentId: root.contentDocumentId!, label: 'Label-only title',
+      });
+      expect(renamed.treeVersion).toBe(2);
+      expect(renamed.node.label).toBe('Label-only title');
+      // The full stream advanced, but the room-fence cursor did not.
+      expect(await loadTreeEventHead([id])).toBeGreaterThan(fullHeadBefore);
+      expect(await loadTreeRoomEventHead([id])).toBe(roomHeadBefore);
+
+      await invalidator.reconcileNow();
+      expect(closed).toEqual([]);
+      expect(() => invalidator.assertUpdateAllowed('section-writer', root.contentDocumentId!)).not.toThrow();
+      expect(invalidator.admissionAllowed()).toBe(true);
+
+      // Contrast: an owner structural rename still advances the room head, so
+      // the next reconciliation fences the admission and closes the room.
+      await renameTreeNode({
+        documentId: id, baseVersion: 2, actor, claims, bus,
+        nodeId: root.id, label: 'Owner retitle',
+      });
+      expect(await loadTreeRoomEventHead([id])).toBeGreaterThan(roomHeadBefore);
+      await invalidator.reconcileNow();
+      expect(closed).toEqual(expect.arrayContaining([root.contentDocumentId!]));
+      expect(() => invalidator.assertUpdateAllowed('section-writer', root.contentDocumentId!)).toThrow(
+        /generation|revoked|closed/i,
+      );
+    } finally {
+      invalidator.close();
+      await bus.stop();
+    }
   });
 });

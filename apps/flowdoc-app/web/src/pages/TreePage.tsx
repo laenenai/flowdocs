@@ -237,11 +237,15 @@ export function TreePage() {
   }, [id, refresh, refreshRequirements]);
 
   useTreeEvents(id ?? '', (event) => {
-    // A section-title edit is a label-only rename: refresh the label and
+    // A section-title edit is a label-only rename, delivered either per-event
+    // (owners) or as a recipient invalidation. Refresh the label and
     // requirements projection, but leave the live editors alone. Every other
     // event may have closed the tree's content rooms, so remount by bumping
     // the structural revision.
-    if (!(event.type === 'tree.node.renamed' && event.labelOnly === true)) {
+    const labelOnly =
+      (event.type === 'tree.node.renamed' || event.type === 'tree.invalidated') &&
+      event.labelOnly === true;
+    if (!labelOnly) {
       setStructuralRevision((value) => value + 1);
     }
     void refreshAll();

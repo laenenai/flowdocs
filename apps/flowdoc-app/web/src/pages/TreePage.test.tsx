@@ -1502,6 +1502,51 @@ describe('TreePage', () => {
     );
   });
 
+  it('refreshes a label-only invalidation without remounting live editors', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+    const mountsBefore = editorCapture.mounts.length;
+
+    const updated: TreeSnapshot = {
+      ...snapshot,
+      treeVersion: 8,
+      nodes: snapshot.nodes.map((entry) =>
+        entry.id === NODE_A ? { ...entry, label: 'Overview' } : entry,
+      ),
+    };
+    getTreeMock.mockResolvedValueOnce(updated);
+
+    await act(async () => {
+      eventsCapture.onEvent?.({ type: 'tree.invalidated', labelOnly: true });
+    });
+
+    expect(
+      await within(sectionElement(NODE_A)).findByRole('heading', {
+        level: 2,
+        name: 'Overview',
+      }),
+    ).toBeTruthy();
+    expect(getTreeMock).toHaveBeenCalledTimes(2);
+    expect(editorCapture.mounts).toHaveLength(mountsBefore);
+    expect(editorCapture.unmounts).toEqual([]);
+  });
+
+  it('remounts live editors on a structural invalidation', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+    expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(1);
+
+    await act(async () => {
+      eventsCapture.onEvent?.({ type: 'tree.invalidated' });
+    });
+
+    await waitFor(() =>
+      expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(2),
+    );
+  });
+
   it('loads the review projection into the review panel', async () => {
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
