@@ -4,6 +4,7 @@ import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
 import type {AccessClaims} from '../auth-types.js';
 import {pool} from '../db.js';
+import type {TreeClaims} from './claims.js';
 import {
   authorClaims,
   createReviewHarness,
@@ -25,7 +26,7 @@ beforeAll(async () => {
     manifest.tree.root.children.push({
       key: 'details',
       type: 'details',
-      label: 'Details',
+      label: 'HIDDEN DETAILS LABEL',
       authoring: {presence: 'optional', initial: 'included'},
       children: [],
     });
@@ -153,6 +154,25 @@ describe.skipIf(!TEST_DATABASE_URL)('tree requirements projection', () => {
         WHERE tree_document_id = $1 AND node_id = $2 AND block_key = 'items'`,
       [tree.documentId, detailsNodeId],
     );
+    const hiddenDigest = 'HIDDEN_DIGEST_0123456789';
+    const hiddenSignoffReason = 'HIDDEN SIGNOFF REASON';
+    const hiddenTreeReason = 'HIDDEN TREE EVENT REASON';
+    await pool.query(
+      `INSERT INTO tree_section_signoffs
+         (tree_document_id, node_id, decision, digest, workflow_id,
+          workflow_version, actor_id, actor_name, reason)
+       VALUES ($1, $2, 'accept', $3, 'flowdoc/single-review', 1,
+               'hidden-actor', 'Hidden Actor', $4)`,
+      [tree.documentId, detailsNodeId, hiddenDigest, hiddenSignoffReason],
+    );
+    await pool.query(
+      `INSERT INTO tree_review_events
+         (tree_document_id, node_ids, transition, from_state, to_state,
+          guard_results, actor_id, actor_name, reason)
+       VALUES ($1, $2::text[], 'tree_return', 'in_review', 'returned',
+               '{}'::jsonb, 'hidden-tree-actor', 'Hidden Tree Actor', $3)`,
+      [tree.documentId, [detailsNodeId], hiddenTreeReason],
+    );
 
     const requirements = await getTreeRequirements({
       documentId: tree.documentId,
@@ -164,12 +184,18 @@ describe.skipIf(!TEST_DATABASE_URL)('tree requirements projection', () => {
     expect(requirements.sections.map((section) => section.nodeId)).toEqual([
       tree.overviewNodeId,
     ]);
+    expect(requirements.latestEvent?.transition).toBe('submit');
     expect(requirements.latestEvent?.nodeIds).toEqual([tree.overviewNodeId]);
     expect(requirements.summary.requiredTotal).toBe(1);
     const serialized = JSON.stringify(requirements);
     expect(serialized).not.toContain(detailsNodeId);
     expect(serialized).not.toContain(detailsBlock.rows[0]!.block_id);
     expect(serialized).not.toContain('items');
+    expect(serialized).not.toContain('HIDDEN DETAILS LABEL');
+    expect(serialized).not.toContain(hiddenDigest);
+    expect(serialized).not.toContain(hiddenSignoffReason);
+    expect(serialized).not.toContain(hiddenTreeReason);
+    expect(serialized).not.toContain('hidden-tree-actor');
   });
 
   it('keeps a document-bound tree-wide token scoped to its own document', async () => {
@@ -238,5 +264,100 @@ describe.skipIf(!TEST_DATABASE_URL)('tree requirements projection', () => {
         }),
       ).rejects.toMatchObject({status: 403});
     }
+  });
+
+  it('returns an empty draft projection for an authorized blank tree', async () => {
+    const tree = await harness.newTreeWithManifest((id) => {
+      const manifest = reviewManifest(id);
+      manifest.tree.root.children = [];
+      return manifest;
+    });
+    const requirements = await getTreeRequirements({
+      documentId: tree.documentId,
+      actor: {id: 'requirements-owner', name: 'Requirements Owner'},
+      access: treeWideAccess(tree),
+      resource: await resourceFor(tree),
+    });
+    expect(requirements.state).toBe('draft');
+    expect(requirements.sections).toEqual([]);
+    expect(requirements.allowedActions).toEqual([]);
+    expect(requirements.latestEvent).toBeNull();
+    expect(requirements.summary).toEqual({
+      requiredTotal: 0,
+      requiredAccepted: 0,
+      blockingFailures: 0,
+      submissionMet: false,
+      acceptanceMet: false,
+    });
+  });
+
+  it('returns an empty draft projection when no section requires review', async () => {
+    const tree = await harness.newTreeWithManifest((id) => {
+      const manifest = reviewManifest(id);
+      manifest.sectionTypes.silent = {
+        label: 'Silent',
+        content: {kind: 'document'},
+        blocks: [],
+        checks: [],
+        review: 'none',
+      };
+      manifest.tree.root.children = [
+        {
+          key: 'silent',
+          type: 'silent',
+          label: 'Silent',
+          authoring: {presence: 'optional', initial: 'included'},
+          children: [],
+        },
+      ];
+      return manifest;
+    });
+    const requirements = await getTreeRequirements({
+      documentId: tree.documentId,
+      actor: {id: 'requirements-owner', name: 'Requirements Owner'},
+      access: treeWideAccess(tree),
+      resource: await resourceFor(tree),
+    });
+    expect(requirements.state).toBe('draft');
+    expect(requirements.sections).toEqual([]);
+    expect(requirements.allowedActions).toEqual([]);
+    expect(requirements.latestEvent).toBeNull();
+  });
+
+  it('honors section scope on the compatibility claims path', async () => {
+    const tree = await harness.newTree();
+    const claims: TreeClaims = {
+      role: 'reviewer',
+      scope: 'section',
+      binding: {
+        nodeId: tree.overviewNodeId,
+        documentId: tree.contentDocumentId,
+      },
+    };
+    const requirements = await getTreeRequirements({
+      documentId: tree.documentId,
+      actor: reviewReviewer,
+      claims,
+    });
+    expect(requirements.sections.map((section) => section.nodeId)).toEqual([
+      tree.overviewNodeId,
+    ]);
+    expect(JSON.stringify(requirements)).not.toContain(
+      tree.placementMap.details!,
+    );
+
+    await expect(
+      getTreeRequirements({
+        documentId: tree.documentId,
+        actor: reviewReviewer,
+        claims: {
+          ...claims,
+          binding: {
+            nodeId: '00000000-0000-4000-8000-000000000000',
+            documentId: tree.contentDocumentId,
+          },
+        },
+      }),
+    ).rejects.toMatchObject({status: 403});
   });
 });

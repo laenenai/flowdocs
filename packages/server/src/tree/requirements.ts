@@ -86,12 +86,26 @@ function treeActions(input: {
   return actions;
 }
 
+function sectionClaimMatchesRow(
+  claims: TreeClaims,
+  row: ReviewTree['rows'][number],
+): boolean {
+  if (claims.scope !== 'section') return false;
+  if (claims.binding.nodeId === undefined) return false;
+  if (claims.binding.nodeId !== row.id) return false;
+  return (
+    claims.binding.documentId === undefined ||
+    claims.binding.documentId === row.contentDocumentId
+  );
+}
+
 /**
  * Projects the tree's review requirements for the caller: visible sections'
  * blocks, checks, derived state, digest, and allowed actions, plus the tree
  * aggregate over visible required sections. A section-bound token sees only
  * the sections its grants resolve and that grant effective `read`; aggregates
- * and `latestEvent` are scoped to the same set.
+ * and `latestEvent` are scoped to the same set. An authorized caller on a
+ * blank or no-review tree gets an empty `draft` projection, not a denial.
  */
 export async function getTreeRequirements(input: {
   documentId: string;
@@ -109,13 +123,19 @@ export async function getTreeRequirements(input: {
   const tree = await loadReviewTree(pool, input.documentId);
   const treeWide =
     input.access === undefined
-      ? input.claims!
+      ? input.claims!.scope === 'tree-wide'
+        ? input.claims!
+        : null
       : treeWideClaims(input.access, tree, input.resource!);
   const sections: TreeSectionRequirement[] = [];
+  let readable = false;
   for (const row of tree.rows) {
     let claims: TreeClaims | null;
     if (input.access === undefined) {
-      claims = input.claims!;
+      claims =
+        treeWide ?? (sectionClaimMatchesRow(input.claims!, row)
+          ? input.claims!
+          : null);
     } else if (treeWide !== null) {
       claims = treeWide;
     } else if (row.contentDocumentId === null) {
@@ -131,13 +151,14 @@ export async function getTreeRequirements(input: {
     }
     if (claims === null) continue;
     if (!resolveNodeCapabilities(tree, row.id, claims).has('read')) continue;
+    readable = true;
     const requirement = await loadSectionRequirement(tree, row.id, {
       claims,
       actor: input.actor,
     });
     if (requirement.review !== 'none') sections.push(requirement);
   }
-  if (input.access !== undefined && sections.length === 0) {
+  if (!readable) {
     throw new HttpError(403, 'Tree access denied', 'TreeForbidden');
   }
 
@@ -145,17 +166,17 @@ export async function getTreeRequirements(input: {
   const state = treeState(
     tree,
     sections,
-    treeWide !== null || input.access === undefined ? tree.treeEvents : [],
+    treeWide !== null ? tree.treeEvents : [],
   );
   const actions = new Set<TreeReviewAction>(
     sections.flatMap((section) => section.allowedActions),
   );
-  if (treeWide !== null || input.access === undefined) {
+  if (treeWide !== null) {
     for (const action of treeActions({
       tree,
       sections,
       state,
-      claims: treeWide ?? input.claims!,
+      claims: treeWide,
     })) {
       actions.add(action);
     }
@@ -167,7 +188,7 @@ export async function getTreeRequirements(input: {
       event.nodeIds.length > 0 &&
       event.nodeIds.every((nodeId) => visibleNodeIds.has(nodeId)),
   );
-  if (treeWide !== null || input.access === undefined) {
+  if (treeWide !== null) {
     events.push(...tree.treeEvents);
   }
   const latestEvent =

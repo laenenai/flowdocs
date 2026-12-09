@@ -218,7 +218,9 @@ export function createReviewHarness(prefix: string) {
   const buses = new Set<MemoryTreeEventBus>();
   let template: TemplateRecord;
 
-  async function newTree(): Promise<ReviewFixture> {
+  async function instantiateReviewTree(
+    record: TemplateRecord,
+  ): Promise<ReviewFixture> {
     const documentId = randomUUID();
     treeIds.add(documentId);
     const bus = new MemoryTreeEventBus();
@@ -231,10 +233,11 @@ export function createReviewHarness(prefix: string) {
       title: 'Review tree',
       owner: reviewOwner,
       actor: reviewAuthor,
-      template,
+      template: record,
       bus,
     });
-    const overviewNodeId = created.placementMap.overview!;
+    const overviewNodeId =
+      created.placementMap.overview ?? created.rootId;
     const target = await pool.query<{
       content_document_id: string;
       block_id: string;
@@ -245,17 +248,41 @@ export function createReviewHarness(prefix: string) {
         WHERE n.document_id = $1 AND n.id = $2 AND b.block_key = 'summary'`,
       [documentId, overviewNodeId],
     );
-    const row = target.rows[0]!;
+    const row = target.rows[0];
+    const root = row === undefined
+      ? await pool.query<{content_document_id: string | null}>(
+          `SELECT content_document_id FROM document_nodes
+            WHERE document_id = $1 AND parent_id IS NULL`,
+          [documentId],
+        )
+      : undefined;
     return {
       documentId,
       rootId: created.rootId,
       overviewNodeId,
-      contentDocumentId: row.content_document_id,
-      summaryBlockId: row.block_id,
+      contentDocumentId:
+        row?.content_document_id ?? root?.rows[0]?.content_document_id ?? '',
+      summaryBlockId: row?.block_id ?? '',
       treeVersion: created.treeVersion,
       bus,
       placementMap: created.placementMap,
     };
+  }
+
+  async function newTree(): Promise<ReviewFixture> {
+    return instantiateReviewTree(template);
+  }
+
+  async function newTreeWithManifest(
+    manifestFor: (id: string) => TreeTemplateManifest,
+  ): Promise<ReviewFixture> {
+    const id = `${prefix}-${randomUUID()}`;
+    templateIds.add(id);
+    const record = await publishTemplate({
+      manifest: manifestFor(id),
+      scope: 'deployment',
+    });
+    return instantiateReviewTree(record);
   }
 
   async function setSummary(
@@ -387,6 +414,7 @@ export function createReviewHarness(prefix: string) {
   return {
     setup,
     newTree,
+    newTreeWithManifest,
     setSummary,
     requirement,
     digest,
