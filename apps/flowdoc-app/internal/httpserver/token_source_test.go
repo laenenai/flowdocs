@@ -860,6 +860,97 @@ func TestTokenSourceEventGrantForASectionContentDocument(t *testing.T) {
 	}
 }
 
+// commentsEventsRequest builds the SPA's comments stream request with a
+// live cookie.
+func (f *tokenSourceFixture) commentsEventsRequest(documentID, query string) *http.Request {
+	r := httptest.NewRequest(http.MethodGet, "/api/documents/"+documentID+"/comments/events"+query, nil)
+	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+	return r
+}
+
+// TestTokenSourceMintsReadTokenForCommentsEvents pins the comments stream
+// branch: /api/documents/<uuid>/comments/events mints a document-scoped
+// read credential — the viewer role is the least the server accepts for
+// the stream's read check — without verifying a tree, so a non-tree
+// document still gets its stream. The documents= parameter cannot divert
+// the request into the tab-stream branch: the token names the document,
+// carries no grant, and the checker is never asked anything.
+func TestTokenSourceMintsReadTokenForCommentsEvents(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	// A non-tree document: metadata verification would refuse it, so a
+	// mint that succeeds proves none happened.
+	f.checker.err = flowdoc.ErrNotTree
+	source := f.source("default", token.RoleOwner)
+
+	got, err := source(context.Background(), f.commentsEventsRequest(testDocumentID, "?documents=not-a-uuid"))
+	if err != nil {
+		t.Fatalf("source error = %v, want nil", err)
+	}
+
+	claims := verifyToken(t, f, got)
+	if claims.Doc != testDocumentID {
+		t.Errorf("doc = %q, want the requested document", claims.Doc)
+	}
+	if claims.Bucket != "default" || claims.Prefix != "" {
+		t.Errorf("bucket/prefix = %q/%q, want default and the whole bucket", claims.Bucket, claims.Prefix)
+	}
+	if claims.Role != token.RoleViewer {
+		t.Errorf("role = %q, want viewer, the least role the server accepts for read", claims.Role)
+	}
+	if len(claims.TreeGrants) != 0 {
+		t.Errorf("treeGrants = %+v, want none: the comments stream is not a tab stream", claims.TreeGrants)
+	}
+
+	// No tree was verified and no event branch ran — a malformed
+	// documents= parameter, which the tab stream fails closed on, could
+	// not have been read at all.
+	if f.checker.calls != 0 {
+		t.Errorf("checker called %d times, want 0: the comments stream verifies no tree", f.checker.calls)
+	}
+
+	// A document-narrowed token is never cached.
+	stored, err := f.sessions.Get(f.session.ID)
+	if err != nil {
+		t.Fatalf("sessions.Get error = %v, want nil", err)
+	}
+	if stored.APIToken != "" {
+		t.Errorf("session APIToken = %q, want the comments token not cached", stored.APIToken)
+	}
+}
+
+// TestTokenSourceKeepsTreeVerificationForOtherDocumentPaths pins how
+// narrow the special case is: with the same non-tree document, every
+// other document-addressed path still takes the tree-verified branch and
+// is refused — only the exact /comments/events suffix skips it.
+func TestTokenSourceKeepsTreeVerificationForOtherDocumentPaths(t *testing.T) {
+	for name, path := range map[string]string{
+		"the comments collection": "/api/documents/" + testDocumentID + "/comments",
+		"below the stream suffix": "/api/documents/" + testDocumentID + "/comments/events/extra",
+		"the document itself":     "/api/documents/" + testDocumentID,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTokenSourceFixture(t)
+			f.checker.err = flowdoc.ErrNotTree
+			source := f.source("default", token.RoleOwner)
+
+			r := httptest.NewRequest(http.MethodGet, path, nil)
+			r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+			got, err := source(context.Background(), r)
+			if got != "" {
+				t.Errorf("token = %q, want no token", got)
+			}
+			if !errors.Is(err, proxy.ErrForbidden) {
+				t.Errorf("error = %v, want proxy.ErrForbidden", err)
+			}
+			// The tree-verified branch ran: metadata was asked once and
+			// refused the non-tree document.
+			if f.checker.calls != 1 {
+				t.Errorf("checker called %d times, want 1: the tree-verified branch must still run", f.checker.calls)
+			}
+		})
+	}
+}
+
 // TestTokenSourceEventGrantFailsClosedForASectionOutsideScope pins that a
 // section content document resolving to a tree outside the configured bucket
 // refuses the whole tab stream; the authorizer never widens it.

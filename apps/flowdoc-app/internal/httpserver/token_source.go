@@ -7,7 +7,10 @@
 // A request that names one document is different: the source verifies
 // what that document resolves to with the API's metadata endpoint and,
 // when it is a tree, signs a token carrying the canonical tree-wide
-// grant. The grant is never read from the request.
+// grant. The grant is never read from the request. The comments stream
+// (/api/documents/<uuid>/comments/events) is the one exception: its
+// token is a document-narrowed read credential that no tree needs to
+// vouch for.
 
 package httpserver
 
@@ -37,6 +40,13 @@ const apiTokenReuseWindow = 60 * time.Second
 // only ones that need a tree grant. The captured segment is validated
 // as a UUID before any upstream call.
 var documentAPIPath = regexp.MustCompile(`^/api/documents/([^/]+)(?:/|$)`)
+
+// commentsEventsPath matches the comments SSE stream — the one
+// document-addressed read that needs no verified tree, because the
+// stream carries only change signals and the server's own document
+// access check decides the rest. The captured segment is validated as
+// a UUID before anything is signed.
+var commentsEventsPath = regexp.MustCompile(`^/api/documents/([^/]+)/comments/events$`)
 
 // maxEventTreeDocuments mirrors the server's eight-grant limit. A tab stream
 // names every subscription in one request, so the BFF verifies each document
@@ -72,6 +82,12 @@ const maxContentEventDocuments = 50
 //     independent tree-wide grant per resolved tree, up to eight for the
 //     tab stream and fifty for preview wake-ups. Any bad document refuses
 //     the whole stream. These tokens are never cached.
+//   - the comments stream (/api/documents/<uuid>/comments/events) is the
+//     one document-addressed read that skips the tree verification: it
+//     mints a viewer token narrowed to that document — the least role
+//     the server accepts for the stream's read check — so a document
+//     that is not a tree can still report its comment changes. Like the
+//     other document-addressed tokens it is never cached.
 //   - every other request reuses the session's cached token while it
 //     outlives the reuse window; otherwise it signs a bucket-wide token
 //     — the configured demo bucket, no prefix boundary, the configured
@@ -114,6 +130,15 @@ func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, checker
 			}
 		}
 
+		// The comments stream is the narrow exception among document
+		// paths: it mints a read credential without a verified tree, so
+		// a document that is not a tree can still report its comment
+		// changes. Every other document path keeps the verification
+		// below.
+		if documentID := commentsEventsDocumentID(r.URL.Path); documentID != "" {
+			return mintCommentsEventsToken(issuer, sess.Identity, bucket, documentID)
+		}
+
 		if documentID := documentAPIID(r.URL.Path); documentID != "" {
 			return mintDocumentToken(ctx, issuer, checker, authorizer, sess.Identity, bucket, documentID)
 		}
@@ -154,6 +179,18 @@ func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, checker
 // document: the ordinary token lets the upstream answer its own 404.
 func documentAPIID(path string) string {
 	match := documentAPIPath.FindStringSubmatch(path)
+	if len(match) != 2 || !flowdoc.ValidDocumentID(match[1]) {
+		return ""
+	}
+	return match[1]
+}
+
+// commentsEventsDocumentID returns the UUID of a comments stream path,
+// or "" for every other path. A malformed segment is treated like
+// documentAPIID treats it: no special case, so the ordinary token lets
+// the upstream answer its own 404.
+func commentsEventsDocumentID(path string) string {
+	match := commentsEventsPath.FindStringSubmatch(path)
 	if len(match) != 2 || !flowdoc.ValidDocumentID(match[1]) {
 		return ""
 	}
@@ -247,6 +284,26 @@ func mintEventToken(ctx context.Context, issuer *token.Issuer, checker flowdoc.T
 	})
 	if err != nil {
 		return "", fmt.Errorf("mint events api token: %w", err)
+	}
+	return minted, nil
+}
+
+// mintCommentsEventsToken mints the comments stream's read credential:
+// the configured bucket, no prefix boundary, the viewer role — the
+// least role the server accepts for the stream's read check — narrowed
+// to the one document whose comment changes the stream reports. No
+// tree is verified and no grant is carried: the token reaches no
+// document but its own, and the stream itself never carries comment
+// bodies. Like every document-addressed token it is never cached.
+func mintCommentsEventsToken(issuer *token.Issuer, identity token.Identity, bucket, documentID string) (string, error) {
+	minted, _, err := issuer.Sign(identity, token.Scope{
+		Bucket:     bucket,
+		Prefix:     "",
+		Role:       token.RoleViewer,
+		DocumentID: documentID,
+	})
+	if err != nil {
+		return "", fmt.Errorf("mint comments api token: %w", err)
 	}
 	return minted, nil
 }
