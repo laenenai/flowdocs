@@ -6,6 +6,43 @@
 (the `flowdoc_app` database and Phase 2/3 split), `packages/react/src/mentions/types.ts`,
 `packages/react/src/commands/types.ts`
 
+## Coordination (2026-12-09)
+
+Two parallel projects start from `main@e407416`: the **tree-v1 reset** (fresh engine
+schema; trees become the only template kind; document templates/requirements/review
+and legacy tree migration are removed; the Go app becomes the only client and
+`apps/web` is deleted) and **dev-auth removal** (JWT-only server; `AUTH_MODE`,
+`/api/dev/token`, wildcard claims, and `AUTH_SERVICE_TOKEN` removed; local dev is Dex
++ Go BFF). This design does not overlap their concepts — members/mentions/commands
+are not part of either — but it touches some of the same wiring files.
+
+Boundaries agreed with those agents:
+
+- **No tree or template work here.** No changes to tree templates, `treeGrants`,
+  node roles, document templates, requirements, review/locks/checks, or the legacy
+  tree migration. Membership here is an app-database concept, not tree membership.
+- **No dependence on removed surfaces.** Do not call document-template or
+  requirements APIs, and do not use `templateRoles` claims. The only engine call is
+  the document read check (`GET /api/documents/{id}` via `flowdoc.DocumentChecker`),
+  which the tree reset keeps; if that route moves, adapt at rebase.
+- **No dev-auth changes.** Reuse the session-minted API token path
+  (`NewSessionTokenSource`); do not add auth modes, wildcard claims, or dev-token
+  routes. If the issuer/config shape changes, adapt at rebase.
+- **Do not rewrite `DocumentPage`, `AppShell`, or `RequirementsPanel`.** The tree
+  page becomes the future document surface. This slice ships small SPA
+  components/hooks (members dialog, mention search, commands, debug) that mount on
+  the tree page later; editor wiring and e2e wait for that shape.
+- **`flowdoc_app` migrations are separate** from the engine's fresh baseline schema.
+  This design adds `apps/flowdoc-app/internal/appdb/migrations`; it does not touch
+  the engine's `migrations/`.
+- **Shared wiring is minimal and rebased:** `config`, `cmd/flowdoc/main.go`,
+  `internal/httpserver/server.go` route mounting, `scripts/app-stack.mjs`, and
+  `mise.toml`. Expect small conflicts; resolve in favor of the tree/dev-auth shape.
+
+Sequence: implement the non-overlapping backend and isolated components now on
+`feat/bff-members-mentions` from `e407416`; keep the PR draft; rebase after the two
+projects land; then wire the components into the tree page as a small follow-up.
+
 ## Intent
 
 Make the Go BFF the backend for the showcase app's **document members**, **mention
@@ -76,7 +113,13 @@ controls who can be mentioned, not who can open the document.
   this slice.
 - Per-document commands, per-bucket people, or roles beyond `owner`/`member`.
 - Backend-backed debug. The debug panel stays a client-side `?debug=1` toggle.
-- Tree member UI. Membership is document-scoped; tree parity comes later.
+- Tree member UI or tree membership. Membership is document-scoped; tree parity comes
+  later.
+- Rewriting `DocumentPage`, `AppShell`, or `RequirementsPanel`, or wiring the editor
+  in this slice. The tree-v1 reset owns that surface; this slice ships mountable
+  components and hooks.
+- Document templates, requirements, review/locks/checks, `templateRoles` claims, or
+  the legacy tree-migration feature. Those are removed by the tree reset.
 
 ## Anti-goals
 
@@ -102,6 +145,11 @@ controls who can be mentioned, not who can open the document.
 - Go 1.27.4, `pgx/v5`, `pgxpool`, `github.com/pressly/goose/v3`,
   `sqlc` 1.30 pin in `mise.toml`.
 - No new dependency for the SPA; it uses the existing API client and editor props.
+- Stay out of the tree-v1 and dev-auth surfaces. The only shared engine call is the
+  document read check; the only shared auth path is the existing session token
+  source. New handlers mount additively in `internal/httpserver/server.go`.
+- The membership schema and endpoints are independent of the engine's reset schema;
+  `flowdoc_app` migrations live under `internal/appdb/migrations`.
 
 ## Approaches
 
@@ -323,27 +371,32 @@ an owner) or, if the document still has no members, wins the owner insert.
 
 ## SPA behavior
 
-- **Bootstrap on document load.** Before mounting the editor, call
-  `POST /bff/documents/:id/members/bootstrap`; store `members` and `canManage`.
-  Failure does not block editing: the document still opens with no mentions and a
-  small panel notice.
-- **Members dialog.** A “Members” button in the document header opens a dialog
-  listing members (`label`, `detail`, role, “You”), with an add combobox that
-  searches `GET /bff/people?q=` and filters out existing members. Remove buttons are
-  owner-only. Empty/loading/error states are explicit; removing the last owner shows
-  the server’s 409 copy.
-- **Mentions.** Build `mentions` with `useMemo` on the document id:
-  `search(query, signal) => listMentionCandidates(id, query, signal)`, capped at 8.
-  When the caller is not a member, omit the config so `@` stays plain text, and show
-  “Mentions are limited to document members” in the Members dialog.
-- **Commands.** Fetch `GET /bff/commands` once per page; map rows to
-  `{id,label,hint,keywords,run: ({insertText}) => insertText(text)}`. On failure,
-  pass no host commands (built-in block commands still work) and show a non-blocking
-  notice.
-- **Debug.** Copy the sandbox’s `?debug=1` / localStorage `flowdoc:debug` resolver.
-  No backend.
-- **Read-only.** Viewers/commenters can see members and mentions but get no
+This slice ships **mountable components and hooks**, not a `DocumentPage` rewrite.
+The tree-v1 reset owns the document/tree page; the wiring below is the contract that
+page will use after rebase.
+
+- **`useDocumentMembers(documentId)`** — calls
+  `POST /bff/documents/:id/members/bootstrap` on demand, stores `members` and
+  `canManage`, exposes add/remove. A failure yields an empty member state and an
+  error the host can surface; it never blocks the document itself.
+- **`MembersDialog`** — lists members (`label`, `detail`, role, “You”), with an add
+  combobox that searches `GET /bff/people?q=` and filters out existing members.
+  Remove buttons are owner-only. Empty/loading/error states are explicit; removing
+  the last owner shows the server’s 409 copy.
+- **`useMentionCandidates(documentId)`** — returns a stable `MentionsConfig` whose
+  `search(query, signal)` calls `GET /bff/documents/:id/mentions?q=`, capped at 8.
+  When the caller is not a member, it returns `undefined` so `@` stays plain text,
+  and the dialog explains “Mentions are limited to document members.”
+- **`useHostCommands()`** — fetches `GET /bff/commands` once, maps rows to
+  `{id,label,hint,keywords,run: ({insertText}) => insertText(text)}`. On failure it
+  returns no host commands (built-in block commands still work) and exposes a
+  non-blocking error.
+- **Debug resolver** — copy the sandbox’s `?debug=1` / localStorage
+  `flowdoc:debug` logic into a small hook/module. No backend.
+- **Read-only** — viewers/commenters can see members and mentions but get no
   add/remove controls.
+- **Wiring deferred:** the tree page mounts these components after the tree-v1 reset
+  lands. Until then, the components are tested in isolation.
 
 ## Configuration and operations
 
@@ -390,19 +443,21 @@ New BFF configuration:
   statuses and URL encoding.
 - `MembersDialog`: owner/non-owner, add/remove, duplicate/last-owner errors, empty
   and loading states.
-- `DocumentPage`: passes `mentions`/`commands` to the editor; omits mentions for
-  non-members; command `run` inserts the server text.
+- `useDocumentMembers`: bootstrap, add/remove, `canManage`, error state.
+- `useMentionCandidates`: stable config, member-only search, `undefined` for
+  non-members, abort signal.
+- `useHostCommands`: mapping, `run` inserts the server text, failure yields none.
 - Debug resolver unchanged from the sandbox behavior.
+- No `DocumentPage`/`AppShell`/`RequirementsPanel` test changes in this slice.
 
 **E2E**
 
-- Demo signs in, creates/opens a document, bootstraps as owner, opens Members, adds
-  Ada, types `@` and sees only Ada (not the directory personas outside the member
-  list), types `/date` and gets the server date, `/me` and gets the session name.
-- Ada signs in with the second profile, opens the document, sees the member list and
-  can mention the owner; after the owner removes Ada, her next mention search is
-  refused and the dialog explains why.
-- Existing Phase 1, two-tab sync, and asset proofs still pass.
+Browser e2e is deferred until the tree page mounts the components. The backend
+slice is proven by Go handler + store integration tests and the SPA component tests.
+After the tree-v1 rebase, add the browser proof: demo creates/opens a document,
+bootstraps as owner, adds Ada, `@` shows only members, `/date` inserts the server
+date, `/me` inserts the session name; Ada sees the member list, and removal stops her
+mention search. Existing tree/two-tab/asset proofs then continue unchanged.
 
 ## Risks
 
@@ -429,15 +484,41 @@ New BFF configuration:
 
 ## Phases and plans
 
-One project, one plan, two halves:
+One project, one plan, in three slices:
 
 1. **Backend:** config, pool, Goose migrations, sqlc setup, schema/seed, store,
-   endpoints, app-stack DB bootstrap, Go tests.
-2. **Frontend and proof:** API client, Members dialog, mentions/commands wiring,
-   debug resolver, SPA tests, e2e, docs.
+   endpoints, app-stack DB bootstrap, Go tests. Additive route mounting only.
+2. **Isolated SPA components:** API client methods, `useDocumentMembers`,
+   `MembersDialog`, `useMentionCandidates`, `useHostCommands`, debug resolver,
+   component tests. No `DocumentPage`/`AppShell`/`RequirementsPanel` changes.
+3. **Mount and prove (after tree-v1 lands):** wire the components into the tree page,
+   add the browser e2e, update docs, rebase and merge.
 
 Later, the expansion design's tasks/events/anchors/sessions reuse the pool,
 migration runner, sqlc layout, and app-stack bootstrap established here.
+
+## File plan (boundaries)
+
+Backend (new unless noted): `apps/flowdoc-app/internal/appdb/{pool,migrate,store,
+models}.go`, `internal/appdb/migrations/0001_people_commands.sql`,
+`0002_document_members.sql`, `0003_seed_demo.sql`, `internal/appdb/sqlc/*` (generated),
+`db/queries/{people,members,commands}.sql`, `sqlc.yaml`,
+`internal/httpserver/{people,members,commands}.go` and tests. Modified wiring:
+`internal/config/config.go`, `cmd/flowdoc/main.go`, `internal/httpserver/server.go`
+(mount), `go.mod`, `go.sum`, `mise.toml`, `scripts/app-stack.mjs` (or a small
+`scripts/app-db.mjs`), `.env.example`, README/operations docs.
+
+SPA (new unless noted): `web/src/members/{MembersDialog.tsx,useDocumentMembers.ts,...}`
+and tests, `web/src/mentions/useMentionCandidates.ts` and test,
+`web/src/commands/useHostCommands.ts` and test, `web/src/debug/*` and test; modified
+`web/src/api/client.ts` and `client.test.ts`, `web/src/styles.css` (isolated classes).
+**Not touched:** `web/src/pages/DocumentPage.tsx`, `web/src/components/RequirementsPanel.tsx`,
+`web/src/AppShell.tsx`, `apps/web`, engine `migrations/`, tree/template code, auth
+mode/dev-token code.
+
+Sequencing: branch `feat/bff-members-mentions` from `e407416`; implement slices 1–2;
+push a draft PR; rebase after tree-v1 and dev-auth land; resolve only the shared
+wiring files; then slice 3, ready, merge.
 
 ## What's left to the builder
 
@@ -449,7 +530,8 @@ migration runner, sqlc layout, and app-stack bootstrap established here.
 - Whether the app uses one request for bootstrap and another for members, or
   bootstrap returns the list (it does) and the dialog reuses it until a mutation.
 - Precise timeouts/retries for the BFF’s engine read check and DB pool.
-- The e2e selectors and the second-profile fixture details.
+- The exact mount points on the future tree page and the e2e selectors.
+- Whether the members dialog is a modal or a side panel.
 
 ## Calls made in this design
 
@@ -470,3 +552,7 @@ migration runner, sqlc layout, and app-stack bootstrap established here.
   picker. Cost if wrong: a signed-in non-member can see the demo directory names,
   but cannot mention them.
 - Debug stays client-only. Cost if wrong: no server-side debug controls.
+- Align with tree-v1 and dev-auth by shipping only the app DB, endpoints, and
+  mountable components now; the tree page wiring and browser e2e wait for the tree
+  reset. Cost if wrong: the feature ships in two waves and the draft PR must be
+  rebased across two large merges.
