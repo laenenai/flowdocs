@@ -229,3 +229,21 @@ export type {
   TranslationSegment,
   TranslationSnapshot,
 } from './translation/types';
+export {PdfViewer} from './pdf/PdfViewer';
+export {PdfViewerError} from './pdf/types';
+export type {
+  PdfAssetMetadata,
+  PdfCommentAnchor,
+  PdfCommentThread,
+  PdfPageInfo,
+  PdfRect,
+  PdfTextChar,
+  PdfViewerErrorCode,
+  PdfViewerProps,
+  PdfViewerSource,
+} from './pdf/types';
+export type {
+  PdfDocumentHandle,
+  PdfRenderer,
+  PdfRendererFactory,
+} from './pdf/renderer';
