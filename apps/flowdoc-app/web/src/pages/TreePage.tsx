@@ -133,7 +133,7 @@ export function TreePage() {
   // The page owns one collaboration socket and one tree-scoped token for every
   // section editor it hosts. The token is bound to the tree generation, so it
   // is refreshed when a structural mutation remounts the active editor.
-  const { config } = useAppConfig();
+  const { config, error: configError } = useAppConfig();
   const socket = useCollaborationSocket(config?.collabUrl ?? '');
   const {
     token: treeToken,
@@ -627,6 +627,10 @@ export function TreePage() {
                 ) : isActive && activatable && treeTokenError !== null ? (
                   <div className="banner banner-error" role="alert">
                     Could not authenticate this section editor. {treeTokenError.message}
+                  </div>
+                ) : isActive && activatable && configError !== null ? (
+                  <div className="banner banner-error" role="alert">
+                    Could not load the collaboration configuration. {configError.message}
                   </div>
                 ) : isActive && activatable && config !== null ? (
                   <SectionEditor

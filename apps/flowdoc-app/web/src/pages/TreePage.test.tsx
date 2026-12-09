@@ -57,7 +57,11 @@ const authCapture = vi.hoisted(() => ({
 const scrollCapture = vi.hoisted(() => ({ scrollIntoView: null as null | ReturnType<typeof vi.fn> }));
 
 const appConfigCapture = vi.hoisted(() => ({
-  config: { collabUrl: 'ws://collab.test', bucket: 'demo' },
+  config: { collabUrl: 'ws://collab.test', bucket: 'demo' } as {
+    collabUrl: string;
+    bucket: string;
+  } | null,
+  error: null as Error | null,
 }));
 const treeTokenCapture = vi.hoisted(() => ({
   documentId: '',
@@ -68,7 +72,10 @@ const treeTokenCapture = vi.hoisted(() => ({
 const sharedSocket = vi.hoisted(() => ({ id: 'shared-socket' }));
 
 vi.mock('../hooks/useAppConfig', () => ({
-  useAppConfig: () => ({ config: appConfigCapture.config, error: null }),
+  useAppConfig: () => ({
+    config: appConfigCapture.config,
+    error: appConfigCapture.error,
+  }),
 }));
 
 vi.mock('../hooks/useCollabToken', () => ({
@@ -428,6 +435,8 @@ beforeEach(() => {
   editorCapture.mounts = [];
   editorCapture.unmounts = [];
   editorCapture.props = [];
+  appConfigCapture.config = { collabUrl: 'ws://collab.test', bucket: 'demo' };
+  appConfigCapture.error = null;
   getTreeMock.mockReset();
   addTreeNodeMock.mockReset();
   renameTreeNodeMock.mockReset();
@@ -539,6 +548,22 @@ describe('TreePage', () => {
     }));
     expect(treeTokenCapture.documentId).toBe(TREE_ID);
     expect(treeTokenCapture.scope).toBe('tree');
+  });
+
+  it('shows a config error instead of an endless editor spinner', async () => {
+    appConfigCapture.config = null;
+    appConfigCapture.error = new Error('offline');
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
+
+    expect(
+      await screen.findByText(
+        /Could not load the collaboration configuration\. offline/,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText('Preparing the section editor…')).toBeNull();
+    expect(screen.queryByTestId('section-editor')).toBeNull();
   });
 
   it('swaps only the activated section into the editor', async () => {

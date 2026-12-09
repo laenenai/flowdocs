@@ -132,7 +132,7 @@ export function SectionEditor({
 
   // A shared host is still loading its single socket or tree token. Wait for
   // both instead of falling back to a private socket and per-section mint.
-  if (shared && (collaborationSocket === undefined || editorToken === undefined)) {
+  if (shared && (collaborationSocket == null || editorToken === undefined)) {
     return (
       <div className="loading-panel" aria-busy="true">
         Preparing the section editor…
