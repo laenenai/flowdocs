@@ -332,6 +332,10 @@ async function main() {
     overrideFile,
   ];
   const tokenFile = path.join(tokenDir, 'openbao-token');
+  // The container writes tokenFile as its own user (0600); the host copy is
+  // a separate file so the runner never has to overwrite container-owned
+  // bytes it cannot open for write.
+  const hostTokenFile = path.join(workDir, 'openbao-token.host');
   const auth = await createTokenIssuer({audience: AUDIENCE, issuer: ISSUER});
   let server;
   let shuttingDown = false;
@@ -410,7 +414,7 @@ async function main() {
         `OpenBao token could not be read: ${(tokenRead.stderr ?? '').trim()}`,
       );
     }
-    writeFileSync(tokenFile, `${openBaoToken}\n`, {mode: 0o600});
+    writeFileSync(hostTokenFile, `${openBaoToken}\n`, {mode: 0o600});
 
     server = spawn(process.execPath, [SERVER_ENTRY], {
       cwd: ROOT,
@@ -434,7 +438,7 @@ async function main() {
         OPENBAO_ADDR: `http://127.0.0.1:${openbaoPort}`,
         OPENBAO_ALLOW_HTTP: 'true',
         OPENBAO_DOCUMENT_KEY: 'lexical-documents',
-        OPENBAO_TOKEN_FILE: tokenFile,
+        OPENBAO_TOKEN_FILE: hostTokenFile,
         OPENBAO_TRANSIT_MOUNT: 'transit',
         REDIS_URL: `redis://127.0.0.1:${redisPort}`,
         S3_ACCESS_KEY_ID: S3_ACCESS_KEY,
