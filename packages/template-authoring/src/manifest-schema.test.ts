@@ -182,4 +182,21 @@ describe('manifestSchema', () => {
     (bad.acl.editor as {capabilities: unknown}).capabilities = 'read';
     expect(errorsFor(bad).length).toBeGreaterThan(0);
   });
+
+  it('documents the fields people author most', () => {
+    const root = manifestSchema as {
+      properties?: Record<string, {description?: string}>;
+      definitions?: Record<string, {properties?: Record<string, {description?: string}>}>;
+    };
+    const described = (node?: {description?: string}) =>
+      typeof node?.description === 'string' && node.description.length > 0;
+    expect(described(root.properties?.id)).toBe(true);
+    expect(described(root.properties?.version)).toBe(true);
+    expect(described(root.properties?.label)).toBe(true);
+    expect(described(root.properties?.sectionTypes)).toBe(true);
+    expect(described(root.properties?.tree)).toBe(true);
+    expect(described(root.definitions?.block?.properties?.type)).toBe(true);
+    expect(described(root.definitions?.check?.properties?.kind)).toBe(true);
+    expect(described(root.definitions?.placement?.properties?.children)).toBe(true);
+  });
 });
