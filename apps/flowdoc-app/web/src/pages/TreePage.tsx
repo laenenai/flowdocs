@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { useCollaborationSocket, type BlockPolicyMap } from 'flowdoc';
 
 import { ApiError } from '../api/client';
 import {
@@ -25,12 +26,22 @@ import { SectionPreview } from '../components/SectionPreview';
 import { TreeOutline, type TreeOutlineStatus } from '../components/TreeOutline';
 import { TreeReviewPanel } from '../components/TreeReviewPanel';
 import { orderTreeNodes } from '../components/treeOrder';
+import { useAppConfig } from '../hooks/useAppConfig';
+import { useCollabToken } from '../hooks/useCollabToken';
+import { useNearViewport } from '../hooks/useNearViewport';
 import { useSectionSpy } from '../hooks/useSectionSpy';
 import { useContentEvents } from '../hooks/useContentEvents';
 import { useTreeEvents } from '../hooks/useTreeEvents';
 import { MembersDialog } from '../members/MembersDialog';
 import { useDocumentMembers } from '../members/useDocumentMembers';
 import { useMentionCandidates } from '../mentions/useMentionCandidates';
+
+/**
+ * The BFF rejects a content-event subscription that names more than this many
+ * documents. The preview stream stays bounded by the viewport, but a tall
+ * document can still expose more near previews than the server accepts.
+ */
+const MAX_PREVIEW_DOCUMENTS = 50;
 
 function directChildren(nodes: readonly TreeNode[], parentId: string): TreeNode[] {
   return nodes
@@ -82,16 +93,17 @@ function scrollToSection(nodeId: string): void {
   });
 }
 
-function activationAllowed(node: TreeNode): boolean {
+function liveEligible(node: TreeNode): boolean {
   if (node.contentDocumentId === null) return false;
   return node.capabilities?.edit === true || node.capabilities?.comment === true;
 }
 
 /**
  * The FlowDoc workspace: a continuous column of every section the server
- * returned, a sticky navigator, and exactly one inline live editor. Authoring
- * actions come only from the server's per-node `authoring` hint; visibility is
- * never inferred or widened on the client.
+ * returned, a sticky navigator, and a live inline editor for each section near
+ * the viewport (plus the focused one). Authoring actions come only from the
+ * server's per-node `authoring` hint; visibility is never inferred or widened
+ * on the client.
  */
 export function TreePage() {
   const { id } = useParams<{ id: string }>();
@@ -100,14 +112,11 @@ export function TreePage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [reviewLoading, setReviewLoading] = useState(true);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
   const [visibleId, setVisibleId] = useState<string | null>(null);
   const [rootChoice, setRootChoice] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // Bumped after a section-content restore so the editor remounts against the
-  // restored live state instead of keeping stale local Yjs content.
-  const [contentRevision, setContentRevision] = useState(0);
   const [membersOpen, setMembersOpen] = useState(false);
   const [sectionsOpen, setSectionsOpen] = useState(false);
   const [contentRevisions, setContentRevisions] = useState<Record<string, number>>({});
@@ -126,6 +135,17 @@ export function TreePage() {
   const { isMember } = useDocumentMembers(appDocumentId, currentPersonId);
   const mentions = useMentionCandidates(appDocumentId, isMember);
   const commands = useHostCommands();
+
+  // The page owns one collaboration socket and one tree-scoped token that
+  // every live section editor shares. The token is page-scoped: it is
+  // refreshed on its own expiry schedule, not reminted per tree generation.
+  const { config, error: configError } = useAppConfig();
+  const socket = useCollaborationSocket(config?.collabUrl ?? '');
+  const {
+    token: treeToken,
+    error: treeTokenError,
+    refresh: refreshTreeToken,
+  } = useCollabToken(snapshot?.documentId ?? '', 'tree');
 
   // Monotonic request ids per resource: a late response from an older
   // refresh is discarded instead of regressing the snapshot or projection.
@@ -196,7 +216,7 @@ export function TreePage() {
     setLoadError(null);
     setReviewError(null);
     setReviewLoading(true);
-    setActiveId(null);
+    setFocusedId(null);
     setVisibleId(null);
     setRootChoice(0);
     setMembersOpen(false);
@@ -236,39 +256,23 @@ export function TreePage() {
     () => sectionOrdered.map(({ node }) => node.id),
     [sectionOrdered],
   );
-  const contentDocumentIds = useMemo(
-    () => [
-      ...new Set(
-        sectionOrdered
-          .map(({ node }) => node.contentDocumentId)
-          .filter((id): id is string => id !== null),
-      ),
-    ],
-    [sectionOrdered],
+  // Content ids that currently have a live editor. A live editor receives its
+  // content over Hocuspocus, so a stray preview event must not remount it (the
+  // remount's destroy publishes another event and can feed a remount loop).
+  const liveContentIdsRef = useRef<Set<string>>(new Set());
+  const bumpContentRevision = useCallback(
+    (documentId: string, force = false): void => {
+      if (!force && liveContentIdsRef.current.has(documentId)) return;
+      setContentRevisions((current) => ({
+        ...current,
+        [documentId]: (current[documentId] ?? 0) + 1,
+      }));
+    },
+    [],
   );
-  const bumpContentRevision = useCallback((documentId: string): void => {
-    setContentRevisions((current) => ({
-      ...current,
-      [documentId]: (current[documentId] ?? 0) + 1,
-    }));
-  }, []);
-  const resyncContentRevisions = useCallback((): void => {
-    setContentRevisions((current) => {
-      const next = { ...current };
-      for (const documentId of contentDocumentIds) {
-        next[documentId] = (next[documentId] ?? 0) + 1;
-      }
-      return next;
-    });
-  }, [contentDocumentIds]);
-  useContentEvents(
-    contentDocumentIds,
-    bumpContentRevision,
-    resyncContentRevisions,
-  );
-  const activeNode = useMemo(
-    () => snapshot?.nodes.find((node) => node.id === activeId) ?? null,
-    [activeId, snapshot],
+  const focusedNode = useMemo(
+    () => snapshot?.nodes.find((node) => node.id === focusedId) ?? null,
+    [focusedId, snapshot],
   );
   const statusByNode = useMemo(() => {
     const map = new Map<string, TreeOutlineStatus>();
@@ -281,17 +285,39 @@ export function TreePage() {
     }
     return map;
   }, [requirements]);
+  // Per-block lock policies for the live editors. Section content documents are
+  // flat, so the block map is the operative policy: a writable section with
+  // some locked blocks stays editable in its unlocked blocks. The requirements
+  // projection carries no block instructions, so `instructions` is always null.
+  // Until the first projection loads, the editor is kept read-only (below) so a
+  // locked block cannot fail open in the gap.
+  const blockPoliciesByNode = useMemo(() => {
+    const byNode = new Map<string, BlockPolicyMap>();
+    for (const section of requirements?.sections ?? []) {
+      const blocks: BlockPolicyMap = {};
+      for (const block of section.blocks) {
+        blocks[block.blockId] = {
+          blockId: block.blockId,
+          label: optionLabel(block.label, block.blockKey),
+          instructions: null,
+          locked: block.locked,
+        };
+      }
+      byNode.set(section.nodeId, blocks);
+    }
+    return byNode;
+  }, [requirements]);
 
   const rootOptions = rootNode?.authoring?.addOptions ?? [];
   const rootChoiceIndex = rootChoice < rootOptions.length ? rootChoice : 0;
   const rootOption = rootOptions[rootChoiceIndex];
 
-  const activateNode = useCallback(
+  const focusNode = useCallback(
     (nodeId: string, scroll: boolean): void => {
       const node = snapshot?.nodes.find((entry) => entry.id === nodeId);
       if (node === undefined) return;
       setVisibleId(nodeId);
-      if (activationAllowed(node)) setActiveId(nodeId);
+      setFocusedId(nodeId);
       setSectionsOpen(false);
       if (scroll) {
         suppressSpyUntil.current = Date.now() + 800;
@@ -306,20 +332,75 @@ export function TreePage() {
     setVisibleId(nodeId);
   }, []);
 
+  const near = useNearViewport(sectionIds);
   const spy = useSectionSpy({
     nodeIds: sectionIds,
     enabled: sectionIds.length > 0,
     onVisible: handleVisible,
   });
+  // Each section element feeds both observers: the spy drives the visible
+  // highlight and the near hook decides which live editors may mount.
   const registrars = useRef(new Map<string, (element: HTMLElement | null) => void>());
   function sectionRef(nodeId: string): (element: HTMLElement | null) => void {
     let registrar = registrars.current.get(nodeId);
     if (registrar === undefined) {
-      registrar = spy.register(nodeId);
+      const spyRegistrar = spy.register(nodeId);
+      const nearRegistrar = near.register(nodeId);
+      registrar = (element) => {
+        spyRegistrar(element);
+        nearRegistrar(element);
+      };
       registrars.current.set(nodeId, registrar);
     }
     return registrar;
   }
+  // Live editors mount near the viewport or when the reader focuses a section
+  // from the outline. Focus never unmounts a section that is already live.
+  const liveNodeIds = useMemo(() => {
+    const live = new Set(near.nearIds);
+    if (focusedId !== null) live.add(focusedId);
+    return live;
+  }, [focusedId, near.nearIds]);
+  // Keep the guard current on every render; the preview stream can deliver an
+  // event for a section that just became live while the subscription is still
+  // debouncing its own update.
+  liveContentIdsRef.current = new Set(
+    sectionOrdered.flatMap(({ node }) =>
+      node.contentDocumentId !== null &&
+      liveNodeIds.has(node.id) &&
+      liveEligible(node)
+        ? [node.contentDocumentId]
+        : [],
+    ),
+  );
+  // Preview events are bounded by the viewport, not the document: only the
+  // non-live sections near the reader have a preview worth refreshing. Live
+  // editors track changes through Hocuspocus and never need this stream. Slice
+  // to the BFF's per-request cap so a tall document cannot overflow the stream.
+  const previewDocumentIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const { node } of sectionOrdered) {
+      if (node.contentDocumentId === null) continue;
+      if (liveNodeIds.has(node.id) && liveEligible(node)) continue;
+      if (!near.nearIds.has(node.id)) continue;
+      ids.add(node.contentDocumentId);
+    }
+    return [...ids].slice(0, MAX_PREVIEW_DOCUMENTS);
+  }, [liveNodeIds, near.nearIds, sectionOrdered]);
+  const resyncPreviewRevisions = useCallback((): void => {
+    setContentRevisions((current) => {
+      const next = { ...current };
+      for (const documentId of previewDocumentIds) {
+        next[documentId] = (next[documentId] ?? 0) + 1;
+      }
+      return next;
+    });
+  }, [previewDocumentIds]);
+  useContentEvents(
+    previewDocumentIds,
+    bumpContentRevision,
+    resyncPreviewRevisions,
+  );
 
   async function runMutation(operation: () => Promise<unknown>, nextActive?: string): Promise<void> {
     if (busy) return;
@@ -330,9 +411,9 @@ export function TreePage() {
       const loaded = await refresh();
       await refreshRequirements();
       if (nextActive !== undefined) {
-        setActiveId(nextActive);
-      } else if (activeId !== null && loaded !== null && !loaded.nodes.some((node) => node.id === activeId)) {
-        setActiveId(null);
+        setFocusedId(nextActive);
+      } else if (focusedId !== null && loaded !== null && !loaded.nodes.some((node) => node.id === focusedId)) {
+        setFocusedId(null);
       }
       void result;
     } catch (error: unknown) {
@@ -358,7 +439,7 @@ export function TreePage() {
         { parentId, sectionTypeKey, placementKey, position },
         snapshot.treeVersion,
       );
-      setActiveId(result.node.id);
+      setFocusedId(result.node.id);
       return result;
     });
   }
@@ -409,6 +490,12 @@ export function TreePage() {
   }
 
   const isTreeOwner = rootNode?.authoring !== undefined;
+  // A token refresh failure does not invalidate the last good token, so the
+  // editor stays mounted while a retained token is usable. Only a genuinely
+  // absent token (or a boot configuration failure) leaves live sections with
+  // nothing to authenticate with.
+  const collaborationUnavailable =
+    configError !== null || (treeTokenError !== null && treeToken === null);
   const summary = requirements?.summary;
   const progress =
     summary !== undefined && (summary.requiredTotal > 0 || summary.blockingFailures > 0)
@@ -435,8 +522,8 @@ export function TreePage() {
         <div className="tree-heading-copy">
           <h1>{rootNode?.label ?? 'FlowDoc'}</h1>
           <p className="muted">
-            Select a section to edit it. Structure actions come from the server's
-            authoring policy.
+            Scroll to a section to edit it. Structure actions come from the
+            server's authoring policy.
           </p>
           {progress !== null ? (
             <p className="tree-progress" data-testid="tree-progress">
@@ -468,6 +555,29 @@ export function TreePage() {
       {actionError !== null ? (
         <div className="banner banner-error" role="alert">
           {actionError}
+        </div>
+      ) : null}
+
+      {/* A token refresh error is page-scoped: one banner instead of a
+          duplicate alert for every live section. The retained token is still
+          usable, so the banner only offers Retry when there is no token. */}
+      {treeTokenError !== null ? (
+        <div className="banner banner-error" role="alert">
+          Could not authenticate this section editor. {treeTokenError.message}
+          {treeToken === null ? (
+            <button
+              type="button"
+              className="button"
+              onClick={() => void refreshTreeToken()}
+            >
+              Retry
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {configError !== null ? (
+        <div className="banner banner-error" role="alert">
+          Could not load the collaboration configuration. {configError.message}
         </div>
       ) : null}
 
@@ -516,10 +626,10 @@ export function TreePage() {
           <TreeOutline
             nodes={snapshot.nodes}
             rootId={snapshot.rootId ?? ''}
-            activeId={activeId}
+            activeId={focusedId}
             visibleId={visibleId}
             statusByNode={statusByNode}
-            onActivate={(nodeId) => activateNode(nodeId, true)}
+            onActivate={(nodeId) => focusNode(nodeId, true)}
             onAdd={handleAdd}
             onRename={handleRename}
             onMove={handleMove}
@@ -549,14 +659,15 @@ export function TreePage() {
           ) : null}
 
           {sectionOrdered.map(({ node, depth }) => {
-            const review = requirements?.sections.find(
-              (section) => section.nodeId === node.id,
-            );
             const status = statusByNode.get(node.id);
-            const isActive = activeId === node.id;
+            const isActive = focusedId === node.id;
             const canEdit = node.capabilities?.edit === true;
             const canComment = node.capabilities?.comment === true;
-            const activatable = activationAllowed(node);
+            const isLive = liveNodeIds.has(node.id) && liveEligible(node);
+            const blocks = blockPoliciesByNode.get(node.id);
+            const hasLockedBlocks = Object.values(blocks ?? {}).some(
+              (block) => block.locked,
+            );
             const Heading = depth <= 1 ? 'h2' : 'h3';
             return (
               <section
@@ -567,6 +678,7 @@ export function TreePage() {
                 data-section-node-id={node.id}
                 data-node-id={node.id}
                 aria-labelledby={`node-${node.id}-heading`}
+                onClick={isLive ? () => setFocusedId(node.id) : undefined}
               >
                 <header className="flowdoc-section-heading-row">
                   <div className="flowdoc-section-heading-copy">
@@ -586,22 +698,11 @@ export function TreePage() {
                         {statusLabel(status)}
                       </span>
                     ) : null}
-                    {isActive ? (
-                      <button
-                        type="button"
-                        className="button button-small"
-                        onClick={() => setActiveId(null)}
-                      >
-                        Done
-                      </button>
-                    ) : activatable ? (
-                      <button
-                        type="button"
-                        className="button button-small"
-                        onClick={() => activateNode(node.id, false)}
-                      >
-                        Edit
-                      </button>
+                    {!canEdit ? (
+                      <span className="flowdoc-section-readonly">Read-only</span>
+                    ) : null}
+                    {hasLockedBlocks ? (
+                      <span className="flowdoc-section-readonly">Locked</span>
                     ) : null}
                   </div>
                 </header>
@@ -610,28 +711,33 @@ export function TreePage() {
                   <p className="muted flowdoc-hosted">
                     This section's content is hosted outside the document editor.
                   </p>
-                ) : isActive && activatable ? (
+                ) : isLive && collaborationUnavailable ? null : isLive && config !== null ? (
                   <SectionEditor
-                    // A collab token is bound to the tree generation it was
-                    // minted for; any structural mutation closes the room. Key
-                    // the editor by version so a mutation remounts it with a
-                    // freshly minted token for the current generation.
-                    key={`${node.contentDocumentId}:${snapshot.treeVersion}:${contentRevision}`}
+                    // A structural mutation closes the tree's content rooms, so
+                    // keying by version remounts the editor to rejoin the
+                    // current generation. The shared page token is unchanged.
+                    key={`${node.contentDocumentId}:${snapshot.treeVersion}:${contentRevisions[node.contentDocumentId] ?? 0}`}
                     documentId={snapshot.documentId}
                     contentDocumentId={node.contentDocumentId}
-                    readOnly={!canEdit}
+                    readOnly={!canEdit || requirements === null}
                     canComment={canComment}
+                    blocks={blocks}
                     mentions={mentions.config}
                     commands={commands.config}
+                    collabUrl={config.collabUrl}
+                    collaborationSocket={socket ?? undefined}
+                    accessToken={treeToken ?? undefined}
+                    refreshAccessToken={refreshTreeToken}
                   />
+                ) : isLive ? (
+                  <div className="loading-panel" aria-busy="true">
+                    Preparing the section editor…
+                  </div>
                 ) : (
                   <SectionPreview
                     key={`${node.contentDocumentId}:${snapshot.treeVersion}`}
                     contentDocumentId={node.contentDocumentId}
-                    active={false}
-                    canActivate={activatable}
                     revision={contentRevisions[node.contentDocumentId] ?? 0}
-                    onActivate={() => activateNode(node.id, false)}
                   />
                 )}
               </section>
@@ -658,11 +764,19 @@ export function TreePage() {
             <HistoryPanel
               documentId={snapshot.documentId}
               treeVersion={snapshot.treeVersion}
-              contentDocumentId={activeNode?.contentDocumentId ?? null}
-              canRestoreContent={activeNode?.capabilities?.edit === true}
+              contentDocumentId={focusedNode?.contentDocumentId ?? null}
+              canRestoreContent={focusedNode?.capabilities?.edit === true}
               isTreeOwner={isTreeOwner}
               onContentRestored={async () => {
-                setContentRevision((revision) => revision + 1);
+                // Remount the restored section's editor so it re-reads the
+                // restored live state instead of keeping stale local Yjs
+                // content. Other live editors keep their identity.
+                if (
+                  focusedNode !== null &&
+                  focusedNode.contentDocumentId !== null
+                ) {
+                  bumpContentRevision(focusedNode.contentDocumentId, true);
+                }
                 await refreshAll();
               }}
               onTreeRestored={refreshAll}

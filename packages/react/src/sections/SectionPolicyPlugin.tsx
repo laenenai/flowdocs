@@ -19,12 +19,18 @@ import {
 } from './policy';
 
 export type SectionPolicyPluginProps = {
-  sections: SectionPolicyMap;
+  /**
+   * Section policy from a sectioned document. Omit (or leave `undefined`) for
+   * a flat section-content document: block policies still apply through
+   * `blocks`, while the section pass is a no-op.
+   */
+  sections?: SectionPolicyMap;
   /** Live lock/instruction state of addressable blocks; optional. */
   blocks?: BlockPolicyMap;
 };
 
 const NO_BLOCKS: BlockPolicyMap = {};
+const NO_SECTIONS: SectionPolicyMap = {};
 
 type SectionDomState = {
   elementKey: string;
@@ -120,7 +126,7 @@ function applySectionPolicyToDom(
  * a stray root block is repaired into the structural tree.
  */
 export function SectionPolicyPlugin({
-  sections,
+  sections = NO_SECTIONS,
   blocks = NO_BLOCKS,
 }: SectionPolicyPluginProps): null {
   const [editor] = useLexicalComposerContext();

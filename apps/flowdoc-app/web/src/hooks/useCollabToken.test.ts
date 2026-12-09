@@ -231,6 +231,15 @@ describe('useCollabToken', () => {
     expect(fetchCollabTokenMock).toHaveBeenCalledTimes(1);
   });
 
+  it('passes the tree scope through to the token client', async () => {
+    fetchCollabTokenMock.mockResolvedValueOnce(token('tree-token'));
+    const { result } = renderHook(() => useCollabToken('tree-1', 'tree'));
+    await flush();
+
+    expect(fetchCollabTokenMock).toHaveBeenCalledWith('tree-1', 'tree');
+    expect(result.current.token).toBe('tree-token');
+  });
+
   it('does not fetch for an empty document id', async () => {
     const { result } = renderHook(() => useCollabToken(''));
     await flush();

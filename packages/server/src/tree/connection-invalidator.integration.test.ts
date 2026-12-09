@@ -127,7 +127,7 @@ describe.skipIf(!TEST_DATABASE_URL)('durable tree room invalidation', () => {
     const plan = await previewTreeTemplate({documentId: id, templateVersion: '1.1.0', claims});
     await applyTreeTemplate({...input(7), templateVersion: target.version, planHash: plan.planHash});
     await expectLatestInvalidation(8);
-    expect(() => invalidator.assertUpdateAllowed('root-writer')).toThrow(/generation|revoked|closed/i);
+    expect(() => invalidator.assertUpdateAllowed('root-writer', rootContentId)).toThrow(/generation|revoked|closed/i);
     invalidator.close();
     await bus.stop();
   });

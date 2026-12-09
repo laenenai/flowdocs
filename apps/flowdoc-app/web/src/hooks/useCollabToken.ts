@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { fetchCollabToken } from '../api/collab';
+import { fetchCollabToken, type CollabScope } from '../api/collab';
 
 const REFRESH_BEFORE_EXPIRY_MS = 60_000;
 const MIN_REFRESH_DELAY_MS = 1_000;
@@ -7,12 +7,15 @@ const MIN_REFRESH_DELAY_MS = 1_000;
 type RefreshResult = string | null | undefined;
 
 type InFlightRequest = {
-  documentId: string;
+  key: string;
   promise: Promise<RefreshResult>;
 };
 
 /** Owns a document token, including proactive and editor-requested refreshes. */
-export function useCollabToken(documentId: string): {
+export function useCollabToken(
+  documentId: string,
+  scope: CollabScope = 'document',
+): {
   token: string | null;
   error: Error | null;
   refresh: () => Promise<RefreshResult>;
@@ -24,6 +27,8 @@ export function useCollabToken(documentId: string): {
   const currentDocumentRef = useRef(documentId);
   const generationRef = useRef(0);
   const refreshRef = useRef<() => Promise<RefreshResult>>(async () => undefined);
+
+  const requestKey = `${documentId}:${scope}`;
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -38,13 +43,17 @@ export function useCollabToken(documentId: string): {
     }
 
     const inFlight = inFlightRef.current;
-    if (inFlight?.documentId === documentId) {
+    if (inFlight?.key === requestKey) {
       return inFlight.promise;
     }
 
     clearTimer();
     const generation = generationRef.current;
-    const request = fetchCollabToken(documentId)
+    const request = (
+      scope === 'tree'
+        ? fetchCollabToken(documentId, scope)
+        : fetchCollabToken(documentId)
+    )
       .then((issued): RefreshResult => {
         const isCurrent =
           generationRef.current === generation &&
@@ -81,9 +90,9 @@ export function useCollabToken(documentId: string): {
         }
       });
 
-    inFlightRef.current = { documentId, promise: request };
+    inFlightRef.current = { key: requestKey, promise: request };
     return request;
-  }, [clearTimer, documentId]);
+  }, [clearTimer, documentId, requestKey, scope]);
 
   refreshRef.current = refresh;
 
@@ -112,11 +121,11 @@ export function useCollabToken(documentId: string): {
       generationRef.current += 1;
       clearTimer();
       document.removeEventListener('visibilitychange', handleVisibility);
-      if (inFlightRef.current?.documentId === documentId) {
+      if (inFlightRef.current?.key === requestKey) {
         inFlightRef.current = null;
       }
     };
-  }, [clearTimer, documentId, refresh]);
+  }, [clearTimer, documentId, refresh, requestKey]);
 
   return { token, error, refresh };
 }

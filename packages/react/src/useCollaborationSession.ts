@@ -24,6 +24,50 @@ function toError(value: unknown): Error {
   return new Error('Unknown collaboration error');
 }
 
+/** The browser WebSocket readyState value for an open transport. */
+const WEB_SOCKET_OPEN = 1;
+
+function releaseProvider(
+  provider: HocuspocusProvider,
+  socket: CollaborationSocket | null,
+): void {
+  if (socket === null) {
+    provider.destroy();
+    return;
+  }
+
+  const providerMap = socket.configuration?.providerMap;
+  const registered = providerMap?.get(provider.effectiveName);
+
+  if (providerMap !== undefined && registered !== undefined && registered !== provider) {
+    // The name belongs to a newer provider with the same document name. A
+    // detach would send a close for that name and remove the incumbent's
+    // routing entry, so isolate the map while releasing this stale provider.
+    socket.configuration.providerMap = new Map();
+    try {
+      provider.destroy();
+    } finally {
+      socket.configuration.providerMap = providerMap;
+    }
+    return;
+  }
+
+  // A detached provider normally sends a CloseMessage for its document. That
+  // is only safe while the raw transport is open: otherwise the message is
+  // queued and replayed after the next reconnect, where it can close the
+  // replacement provider's document connection for the same name. `status`
+  // alone can lag the transport close, so check the WebSocket readyState too.
+  const canSendClose =
+    socket.status === 'connected' &&
+    socket.webSocket?.readyState === WEB_SOCKET_OPEN;
+  if (providerMap !== undefined && registered === provider && !canSendClose) {
+    // There is no live document connection to close while the socket is down,
+    // so drop the name first; the provider's own detach becomes a no-op.
+    providerMap.delete(provider.effectiveName);
+  }
+  provider.destroy();
+}
+
 function destroyAfterFailedAttach(
   provider: HocuspocusProvider,
   socket: CollaborationSocket,
@@ -42,7 +86,7 @@ function destroyAfterFailedAttach(
     }
     return;
   }
-  provider.destroy();
+  releaseProvider(provider, socket);
 }
 
 /** Bound on in-place token refreshes before the host must recover another way. */
@@ -191,7 +235,7 @@ export function useCollaborationSession(
         // awareness.destroy() explicitly so the lifecycle is obvious and
         // complete even if that implementation detail changes. A shared
         // socket is only detached here; its owner destroys it.
-        created.provider.destroy();
+        releaseProvider(created.provider, socket ?? null);
         created.awareness.destroy();
         // Never leave a destroyed session in state for the tick before the
         // replacement provider exists; the editor renders a loading state.

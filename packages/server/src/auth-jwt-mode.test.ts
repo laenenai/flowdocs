@@ -362,6 +362,27 @@ describe('JWT-mode REST boundaries', () => {
     expect(claims.documentId).toBeUndefined();
   });
 
+  it('admits a no-doc token only inside its tree content prefix', async () => {
+    const treeId = '33333333-3333-4333-8333-333333333333';
+    const contentId = '44444444-4444-4444-8444-444444444444';
+    const token = await signToken({
+      documentId: null,
+      prefix: `.flowdoc-tree/${treeId}/`,
+    });
+    const claims = await auth.authenticateConnection(contentId, token);
+
+    expect(() => auth.assertClaimsAccess(
+      claims,
+      {bucket: 'acme', id: contentId, key: `.flowdoc-tree/${treeId}/${contentId}`},
+      'read',
+    )).not.toThrow();
+    expect(() => auth.assertClaimsAccess(
+      claims,
+      {bucket: 'acme', id: DOCUMENT_ID, key: 'contracts/msa'},
+      'read',
+    )).toThrow('Document not found');
+  });
+
   it('rejects an alg=none token with 401', async () => {
     await expectStatus(
       auth.requireDocumentAccess(

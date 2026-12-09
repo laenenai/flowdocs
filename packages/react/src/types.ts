@@ -131,8 +131,9 @@ export type CollaborativeEditorProps = {
   collaborationSocket?: CollaborationSocket;
   /**
    * Live block lock and instruction state from the requirements projection.
-   * Only meaningful with `sections`; it lets the editor refuse edits inside a
-   * locked block and show block instructions in the gutter.
+   * Applies to sectioned documents and flat section-content documents; the
+   * plugin refuses mutation in any locked block and shows block instructions in
+   * the gutter.
    */
   blocks?: BlockPolicyMap;
 };

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CollaborativeEditorProps, CommentsConfig } from 'flowdoc';
@@ -172,5 +172,93 @@ describe('SectionEditor', () => {
 
     await waitFor(() => expect(editorCapture.props).not.toBeNull());
     expect(editorCapture.props?.readOnly).toBe(true);
+  });
+
+  it('uses the host token, socket, and config without minting', async () => {
+    const socket = { id: 'shared-socket' } as never;
+    const refresh = vi.fn(async () => 'next');
+    const blocks = { b1: { blockId: 'b1', label: 'Summary', instructions: null, locked: true } };
+    const sections = {
+      s1: { key: 's1', label: 'Intro', instructions: null, capabilities: { read: true, comment: true, write: true, review: true }, canUnlock: false, requiredTotal: 1, requiredMet: 0 },
+    };
+    render(
+      <SectionEditor
+        documentId={TREE_ID}
+        contentDocumentId={CONTENT_ID}
+        readOnly={false}
+        canComment
+        collabUrl="ws://shared.test"
+        collaborationSocket={socket}
+        accessToken="tree-token"
+        refreshAccessToken={refresh}
+        blocks={blocks}
+        sections={sections}
+      />,
+    );
+
+    await waitFor(() => expect(editorCapture.props).not.toBeNull());
+    expect(fetchCollabTokenMock).not.toHaveBeenCalled();
+    expect(getAppConfigMock).not.toHaveBeenCalled();
+    expect(editorCapture.props).toMatchObject({
+      documentId: CONTENT_ID,
+      collabUrl: 'ws://shared.test',
+      collaborationSocket: socket,
+      accessToken: 'tree-token',
+      blocks,
+      sections,
+    });
+  });
+
+  it('keeps the editor mounted and clears a non-fatal error when the provider reconnects', async () => {
+    render(
+      <SectionEditor
+        documentId={TREE_ID}
+        contentDocumentId={CONTENT_ID}
+        readOnly={false}
+        canComment
+        collabUrl="ws://shared.test"
+        collaborationSocket={{ id: 'shared-socket' } as never}
+        accessToken="tree-token"
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('collaborative-editor')).toBeTruthy());
+
+    act(() => {
+      editorCapture.props?.onError?.(
+        new Error('Collaboration connection closed (code 1005).'),
+      );
+    });
+
+    expect(screen.getByTestId('collaborative-editor')).toBeTruthy();
+    expect(screen.getByText(/Collaboration connection lost\. Reconnecting…/)).toBeTruthy();
+    expect(screen.getByText(/code 1005/)).toBeTruthy();
+    expect(editorCapture.unmounts).not.toContain(CONTENT_ID);
+
+    act(() => {
+      editorCapture.props?.onStatusChange?.('connected');
+    });
+
+    expect(screen.queryByText(/Collaboration connection lost\. Reconnecting…/)).toBeNull();
+    expect(screen.getByTestId('collaborative-editor')).toBeTruthy();
+  });
+
+  it('waits for a shared token and socket instead of opening a private socket', () => {
+    render(
+      <SectionEditor
+        documentId={TREE_ID}
+        contentDocumentId={CONTENT_ID}
+        readOnly={false}
+        canComment
+        collabUrl="ws://shared.test"
+        collaborationSocket={undefined}
+        accessToken={undefined}
+      />,
+    );
+
+    expect(screen.queryByTestId('collaborative-editor')).toBeNull();
+    expect(screen.getByText('Preparing the section editor…')).toBeTruthy();
+    expect(fetchCollabTokenMock).not.toHaveBeenCalled();
+    expect(getAppConfigMock).not.toHaveBeenCalled();
   });
 });
