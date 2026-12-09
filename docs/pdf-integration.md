@@ -497,9 +497,12 @@ node scripts/pdf-e2e.mjs
 
 The harness itself starts one isolated, free-port Compose stack for Dex,
 Postgres, Redis, OpenBao, and SeaweedFS, plus the Go BFF, Node API, and Vite. It
-always tears the stack down. CI additionally installs Playwright's Ubuntu
-system dependencies with `--with-deps`; omitting `--browser=` runs both engines
-and a failure in either fails the job. The run writes
+cleans up after completion or failure and installs SIGINT/SIGTERM handlers that
+tear the isolated stack down on cancellation. The workflow has no separate
+always-run teardown step; those signal handlers are the cancellation cleanup
+path. CI additionally installs Playwright's Ubuntu system dependencies with
+`--with-deps`; omitting `--browser=` runs both engines and a failure in either
+fails the job. The run writes
 [`pdf-showcase-chromium.png`](screenshots/pdf-showcase-chromium.png) and
 [`pdf-showcase-webkit.png`](screenshots/pdf-showcase-webkit.png). The CI job
 removes stale images first and uses `if: always()` to upload any screenshots

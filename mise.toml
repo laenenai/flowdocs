@@ -1,5 +1,6 @@
 [tools]
 node = "22"
+go = "1.27.4"
 sqlc = "1.30.0"
 # PDFium-WASM spike toolchain (see docs/superpowers/plans/2026-12-09-pdfium-wasm-spike.md).
 rust = "stable"

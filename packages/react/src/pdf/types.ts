@@ -128,7 +128,10 @@ export type PdfViewerProps = {
    * Without a renderer the viewer shows a typed error instead.
    */
   renderer?: PdfRenderer;
-  /** Comment threads attached to this source's PDF annotations. */
+  /**
+   * Comment threads attached to this source's PDF annotations. The viewer
+   * filters them by asset and renders their pins and badges.
+   */
   threads?: PdfCommentThread[];
   /** Creates a thread after its annotation has been persisted. */
   onCreateThread?: (
@@ -143,11 +146,14 @@ export type PdfViewerProps = {
   /** Called when the reader opens a thread badge or its annotated pin. */
   onOpenThread?: (threadId: string) => void;
   /**
-   * Annotation backend for the viewer's annotation tools. The shell
-   * accepts it for the same later milestone; it never calls it yet.
+   * Annotation backend for the viewer's shipped tools. The viewer calls list,
+   * create, and delete, and subscribes for refreshes when supported.
    */
   annotations?: PdfAnnotationsAdapter;
-  /** Whether this user may annotate; kept for the later annotation tools. */
+  /**
+   * Whether this user may annotate. False hides mark tools and thread mutation
+   * controls while leaving existing threads readable.
+   */
   canAnnotate?: boolean;
   /**
    * Page to open at, 1-based. Defaults to 1 and is clamped to the
