@@ -198,8 +198,7 @@ Startup fails closed when:
 - `ENCRYPTION_ALLOW_LEGACY_PLAINTEXT=true` in production.
 - `OPENBAO_ALLOW_HTTP=true` in production.
 - `STORAGE_PROVIDER=local` in production.
-- JWT mode lacks `AUTH_ISSUER`, a verification key, or a service token (unless
-  collection routes are disabled).
+- JWT mode lacks `AUTH_ISSUER` or exactly one verification key source.
 - S3 mode lacks the bucket or credentials.
 - The local encryption key does not decode to exactly 32 bytes.
 

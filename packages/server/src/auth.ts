@@ -151,8 +151,9 @@ export async function resolveScopeAccess(
   const claims = await verifyRequestTokenOrThrow(token);
   if (claims.admin === true) {
     // A service admin token is bucket-administrative but not document-narrowed:
-    // it may name the bucket it acts on. It is deliberately not an independent
-    // privacy administrator (that requires a separate service account).
+    // it may name the bucket it acts on. The independent privacy administrator
+    // is the same verified service + admin claim combination enforced by
+    // tree/privacy-routes.ts; ordinary owner tokens never qualify.
     return {
       actor: claims.actor,
       admin: true,

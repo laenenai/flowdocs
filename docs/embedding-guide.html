@@ -511,10 +511,12 @@ npm run e2e:infra:up
         collaborations so clients reconnect and re-authenticate.
       </p>
       <p>
-        Listing and creation use the bucket routes described below. A
-        service-admin JWT is a bucket-administration credential for collection
-        routes and cross-bucket moves; it is not a document-content or
-        Hocuspocus credential.
+        Listing and creation use the bucket routes described below and accept
+        any scoped JWT with the required capability. A service-admin JWT adds
+        bucket administration and cross-bucket moves. A service JWT with a
+        concrete bucket, prefix, and role is also a normal scoped credential
+        for document and collaboration access; every route still enforces the
+        token's scope and capability.
       </p>
       <table>
         <thead><tr><th>Capability</th><th>Viewer</th><th>Commenter</th><th>Editor</th><th>Owner</th></tr></thead>
@@ -534,11 +536,13 @@ AUTH_JWKS_URL=https://your-app.example/.well-known/jwks.json
 AUTH_DISABLE_COLLECTION_ROUTES=false
 </code></pre>
       <div class="callout warn">
-        <strong>Service administration</strong>
-        There is no static service token. Collection administration and
-        cross-bucket moves use a short-lived service-admin JWT minted with
-        <code>mise run token -- --service --admin</code>. Every request must
-        carry a JWT; the server refuses to boot with removed dev settings.
+        <strong>Least privilege</strong>
+        There is no static service token. Collection create/list accepts a
+        scoped JWT; bucket administration and cross-bucket moves use a
+        short-lived service-admin JWT minted with
+        <code>mise run token -- --service --admin</code>. Prefer document-scoped
+        tokens for content. Every request must carry a JWT; the server refuses
+        to boot with removed dev settings.
       </div>
     </section>
 

@@ -33,11 +33,12 @@ S3-like browsing. Create and move are scope-checked; a move requires `owner`
 and a token covering both source and destination, closes live connections, and
 is audited.
 
-A short-lived service-admin JWT administers buckets and cross-bucket moves
-only; it is not a document-content or Hocuspocus credential. There is no
-tokenless or wildcard path: the host issuer mints document or scope tokens, and
-the server always verifies them. The flat `/api/documents` routes remain as
-deprecated single-bucket aliases.
+A short-lived service-admin JWT administers buckets and cross-bucket moves.
+A service JWT with a concrete bucket, prefix, and role is otherwise a normal
+scoped credential for document and collaboration access, subject to the same
+scope and capability checks. There is no tokenless or wildcard path: the host
+issuer mints document or scope tokens, and the server always verifies them. The
+flat `/api/documents` routes remain as deprecated single-bucket aliases.
 
 ## Consequences
 

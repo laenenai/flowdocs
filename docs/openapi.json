@@ -370,6 +370,9 @@
         "operationId": "listDocuments",
         "security": [
           {
+            "bearerAuth": []
+          },
+          {
             "serviceToken": []
           }
         ],
@@ -397,6 +400,9 @@
         "summary": "Create a document (deprecated alias)",
         "operationId": "createDocument",
         "security": [
+          {
+            "bearerAuth": []
+          },
           {
             "serviceToken": []
           }
@@ -4052,7 +4058,8 @@
       "serviceToken": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Short-lived service-admin JWT (service + admin claims, owner role): bucket administration and cross-bucket moves only. It is not accepted by document content routes or Hocuspocus."
+        "bearerFormat": "JWT",
+        "description": "Service JWT. With service + admin claims (owner role) it administers buckets and cross-bucket moves. A service JWT that carries a concrete bucket, prefix, and role is also a normal scoped credential and may access document/collaboration resources within that scope; document routes enforce the same scope and capability checks as any other JWT."
       }
     },
     "parameters": {

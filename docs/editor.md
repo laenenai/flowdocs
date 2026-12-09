@@ -65,8 +65,9 @@ treats that close as an authentication failure, shows `unauthorized`, restarts
 the sync handshake after the next successful authentication, and retries within
 the same bound instead of leaving the badge at `connecting`. Hosts should still
 refresh proactively; the Go app SPA re-mints its short-lived token before expiry
-minutes. If no `refreshAccessToken` callback is supplied, a reconnect after
-expiry fails until the host supplies a new `accessToken`.
+minutes. The BFF caps issued token lifetime at five minutes. If no
+`refreshAccessToken` callback is supplied, a reconnect after expiry fails until
+the host supplies a new `accessToken`.
 
 While the token is rejected, the connection badge reports `unauthorized`
 (“Authentication failed”) even if the socket is still open and retrying. See

@@ -26,8 +26,10 @@ the server and by Hocuspocus, not just the UI.
 
 Actor headers (`X-Actor-*`) are ignored; the actor always comes from the token
 claims. A short-lived service-admin JWT (`service` + `admin` claims) administers
-buckets and performs cross-bucket moves; it is never accepted by document
-content routes or Hocuspocus. Mint one with
+buckets and performs cross-bucket moves. A service JWT with a concrete bucket,
+prefix, and role is also a normal scoped credential for document and
+collaboration access, subject to the same scope/capability checks. Prefer a
+document-scoped token for content. Mint an admin token with
 `mise run token -- --service --admin`. There is no tokenless fallback.
 
 ## Addresses and scopes

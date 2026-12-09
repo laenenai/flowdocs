@@ -2012,8 +2012,9 @@ treats that close as an authentication failure, shows <code>unauthorized</code>,
 the sync handshake after the next successful authentication, and retries within
 the same bound instead of leaving the badge at <code>connecting</code>. Hosts should still
 refresh proactively; the Go app SPA re-mints its short-lived token before expiry
-minutes. If no <code>refreshAccessToken</code> callback is supplied, a reconnect after
-expiry fails until the host supplies a new <code>accessToken</code>.</p>
+minutes. The BFF caps issued token lifetime at five minutes. If no
+<code>refreshAccessToken</code> callback is supplied, a reconnect after expiry fails until
+the host supplies a new <code>accessToken</code>.</p>
 <p>While the token is rejected, the connection badge reports <code>unauthorized</code>
 (“Authentication failed”) even if the socket is still open and retrying. See
 <a href="#security-token-lifetime-and-refresh">Security — Token lifetime and refresh</a>.</p>
@@ -2650,8 +2651,10 @@ AUTH_DISABLE_COLLECTION_ROUTES=false
 <code>AUTH_PUBLIC_KEY_FILE</code> must be set. The retired dev-auth variables fail startup
 instead of being ignored.</p>
 <p>Bucket administration and cross-bucket moves use a short-lived service-admin
-JWT (<code>service</code> + <code>admin</code> claims). It is <strong>not</strong> accepted by document content
-routes or Hocuspocus. Mint one with <code>mise run token -- --service --admin</code>.</p>
+JWT (<code>service</code> + <code>admin</code> claims). A service JWT with a concrete bucket, prefix,
+and role is also a normal scoped credential for document and collaboration
+access, subject to the usual checks. Mint an admin token with
+<code>mise run token -- --service --admin</code>.</p>
 <p>MCP and API-only clients must mint a document-scoped JWT with
 <code>mise run token</code>; identity headers are never trusted.</p>
 <h3 id="http-api-discovery-and-docs">Discovery and docs<a class="anchor" href="#http-api-discovery-and-docs" aria-label="Link to this section">#</a></h3>
@@ -3316,8 +3319,10 @@ carry an optional <code>doc</code> claim narrowing it to one document and an opt
 the server and by Hocuspocus, not just the UI.</p>
 <p>Actor headers (<code>X-Actor-*</code>) are ignored; the actor always comes from the token
 claims. A short-lived service-admin JWT (<code>service</code> + <code>admin</code> claims) administers
-buckets and performs cross-bucket moves; it is never accepted by document
-content routes or Hocuspocus. Mint one with
+buckets and performs cross-bucket moves. A service JWT with a concrete bucket,
+prefix, and role is also a normal scoped credential for document and
+collaboration access, subject to the same scope/capability checks. Prefer a
+document-scoped token for content. Mint an admin token with
 <code>mise run token -- --service --admin</code>. There is no tokenless fallback.</p>
 <h2 id="api-reference-addresses-and-scopes">Addresses and scopes<a class="anchor" href="#api-reference-addresses-and-scopes" aria-label="Link to this section">#</a></h2>
 <p>A document has a stable <code>id</code> plus an S3-style address <code>bucket/key</code>.
@@ -5154,8 +5159,7 @@ replacement).</li>
 <li><code>ENCRYPTION_ALLOW_LEGACY_PLAINTEXT=true</code> in production.</li>
 <li><code>OPENBAO_ALLOW_HTTP=true</code> in production.</li>
 <li><code>STORAGE_PROVIDER=local</code> in production.</li>
-<li>JWT mode lacks <code>AUTH_ISSUER</code>, a verification key, or a service token (unless
-collection routes are disabled).</li>
+<li>JWT mode lacks <code>AUTH_ISSUER</code> or exactly one verification key source.</li>
 <li>S3 mode lacks the bucket or credentials.</li>
 <li>The local encryption key does not decode to exactly 32 bytes.</li>
 </ul>
@@ -5492,11 +5496,17 @@ AUTH_DISABLE_COLLECTION_ROUTES=false
 <p>The server always verifies JWTs. <code>AUTH_ISSUER</code> is required, and exactly one of
 <code>AUTH_JWKS_URL</code>/<code>AUTH_PUBLIC_KEY_FILE</code> must be set; both or neither fail
 startup. Retired dev-mode variables fail startup rather than being ignored.</p>
-<p>Bucket administration and cross-bucket moves require a short-lived service-admin
-JWT (<code>service</code> + <code>admin</code> claims, owner role). It is not accepted by document
-content routes or Hocuspocus, preserving least privilege. The deprecated flat
-collection routes accept a service-admin JWT and use <code>default</code> unless
-<code>?bucket=</code> is supplied. <code>AUTH_DISABLE_COLLECTION_ROUTES=true</code> disables those
+<p>Least privilege is expressed by claims, not credential type. Collection
+create/list accepts any scoped JWT whose bucket/prefix covers the target and
+whose role has the required capability; a service-admin JWT may additionally
+name a bucket. Document routes and Hocuspocus accept a service JWT through the
+same document-access path as any other JWT: it must carry a concrete bucket,
+prefix, and role, and still passes the normal scope/capability checks. Bucket
+administration and cross-bucket moves are the only operations that require the
+service + admin claims (owner role). Prefer a document-scoped token for content
+and reserve a service-admin JWT for administration. The deprecated flat
+collection routes follow the same rule and use <code>default</code> unless <code>?bucket=</code> is
+supplied by an admin token. <code>AUTH_DISABLE_COLLECTION_ROUTES=true</code> disables those
 aliases.</p>
 <p>REST uses <code>Authorization: Bearer &lt;jwt&gt;</code>. Hocuspocus uses the provider <code>token</code>
 option. <code>viewer</code> and <code>commenter</code> connections set <code>connection.readOnly = true</code>;
@@ -5526,8 +5536,9 @@ and read-only state. No provider or Y.Doc is recreated, so unsynced local
 edits survive and the document is not resynced.</p>
 <p>A changed <code>accessToken</code> prop is also sent over the live connection; it no
 longer recreates the provider. Hosts should still refresh proactively (the
-sandbox re-mints its one-hour dev token every 30 minutes) and update the REST
-bearer token at the same time. If no <code>refreshAccessToken</code> callback is supplied,
+local BFF mints short-lived tokens, default 5 minutes and capped at 15 minutes,
+and refreshes them before expiry) and update the REST bearer token at the same
+time. If no <code>refreshAccessToken</code> callback is supplied,
 a reconnect after <code>exp</code> fails as before, and the host must recover by supplying
 a new <code>accessToken</code> or remounting the editor. The retry loop is bounded, so an
 invalid token cannot mint new JWTs indefinitely.</p>
@@ -6415,7 +6426,7 @@ guide.</p>
 </tr>
 <tr>
 <td><strong>Actor</strong></td>
-<td>The person or agent behind a request or edit: <code>{id, name, color?}</code>. In JWT mode it comes from verified claims; in dev mode it can come from <code>X-Actor-*</code> headers.</td>
+<td>The person or agent behind a request or edit: <code>{id, name, color?}</code>. It always comes from verified JWT claims; <code>X-Actor-*</code> headers are ignored.</td>
 </tr>
 <tr>
 <td><strong>Address</strong></td>
@@ -6439,7 +6450,7 @@ guide.</p>
 </tr>
 <tr>
 <td><strong>Bucket</strong></td>
-<td>A namespace for documents, matching <code>^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$</code>. A token is scoped to one bucket (or the service wildcard).</td>
+<td>A namespace for documents, matching <code>^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$</code>. A token is scoped to one bucket; a service-admin JWT may name a bucket for collection administration.</td>
 </tr>
 <tr>
 <td><strong>Capability</strong></td>

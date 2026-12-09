@@ -42,10 +42,14 @@ authorization funnel. Hocuspocus uses the same claims and sets
 `connection.readOnly = true` for roles without write capability. Agent writes
 go through the same server path.
 
-Collection create/list requires a short-lived service-admin JWT, or
-`AUTH_DISABLE_COLLECTION_ROUTES=true` disables those routes. The earlier dev-mode
+Collection create/list accepts any scoped JWT with the required capability;
+bucket administration and cross-bucket moves require a short-lived service-admin
+JWT. Document routes and Hocuspocus accept a scoped service JWT through the
+normal document-access checks, not a blanket exclusion. The earlier dev-mode
 branch was removed by the 2026-12-09 JWT-only auth design: the server always
 verifies JWTs and has no tokenless or self-asserted-identity path.
+`AUTH_DISABLE_COLLECTION_ROUTES=true` disables the deprecated collection
+aliases.
 
 ## Consequences
 

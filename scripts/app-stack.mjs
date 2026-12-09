@@ -129,8 +129,10 @@ function deriveAppEnvironment(overrides) {
   const appUrl = `http://localhost:${webPort}`;
   const derived = {
     ...Object.fromEntries(Object.entries(ports).map(([name, value]) => [name, String(value)])),
-    API_UPSTREAM: `http://localhost:${apiPort}`,
-    COLLAB_URL: `ws://localhost:${collabPort}`,
+    // Internal probes/dials use the IPv4 loopback the server binds by
+    // default. Browser-facing URLs stay on localhost for OIDC callbacks.
+    API_UPSTREAM: `http://127.0.0.1:${apiPort}`,
+    COLLAB_URL: `ws://127.0.0.1:${collabPort}`,
     BFF_ADDR: `:${bffPort}`,
     BFF_PUBLIC_URL: bffOrigin,
     FLOWDOC_ISSUER: bffOrigin,
@@ -383,7 +385,7 @@ export async function waitForAppReadiness({
   startBff,
 }) {
   const apiChild = children.api ?? child;
-  await wait(`http://localhost:${apiPort}/api/health`, 'Node API', {
+  await wait(`http://127.0.0.1:${apiPort}/api/health`, 'Node API', {
     timeoutMs: 60_000,
     child: apiChild,
   });
@@ -394,7 +396,7 @@ export async function waitForAppReadiness({
     ? children.bff ?? child
     : await startBff();
   await waitForBffReadiness({bffOrigin, waitForHttp: wait, child: bffChild});
-  await wait(`http://localhost:${wsHealthPort}/ws/ready`, 'Collaboration readiness', {
+  await wait(`http://127.0.0.1:${wsHealthPort}/ws/ready`, 'Collaboration readiness', {
     child: apiChild,
   });
 }

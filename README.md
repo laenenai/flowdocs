@@ -739,8 +739,10 @@ discovery document. The short version:
   ACL; a section-scoped grant binds one node and its content document.
 - `POST /api/documents/:id/move` requires `owner` on the source and a token
   covering both source and destination; crossing buckets additionally
-  requires a short-lived service-admin JWT, which also administers buckets but
-  is never a document-content or Hocuspocus credential. Mint one with
+  requires a short-lived service-admin JWT, which also administers buckets.
+  A service JWT with a concrete bucket/prefix/role remains a normal scoped
+  credential for document and collaboration access, subject to the usual
+  checks. Mint an admin token with
   `mise run token -- --service --admin`.
 - Health and readiness: `GET /api/health` (liveness), `GET /api/ready`
   (Postgres, migrations, Redis heartbeat, and drain state), and the

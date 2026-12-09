@@ -108,6 +108,8 @@ test('waits for the BFF and JWKS before websocket readiness', async () => {
   assert.deepEqual(calls.map((url) => new URL(url).pathname), [
     '/api/health', '/healthz', '/.well-known/jwks.json', '/ws/ready',
   ]);
+  assert.equal(new URL(calls[0]).hostname, '127.0.0.1');
+  assert.equal(new URL(calls[3]).hostname, '127.0.0.1');
 });
 
 test('production orchestration uses the shared gate before Vite', async () => {

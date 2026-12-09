@@ -7,13 +7,13 @@ guide.
 | --- | --- |
 | **Acceptance** | The reviewer action that accepts one section at its submitted digest, or accepts the whole tree once every required section is accepted and passes its blocking checks. Recorded as a durable sign-off. See [Tree requirements and review](concepts.md#tree-requirements-and-review). |
 | **ACL** | The tree template's role map: each role has a label and a capability set. Placement-level ACLs may narrow it for a subtree. See [ACL and capabilities](templates.md#acl-and-capabilities). |
-| **Actor** | The person or agent behind a request or edit: `{id, name, color?}`. In JWT mode it comes from verified claims; in dev mode it can come from `X-Actor-*` headers. |
+| **Actor** | The person or agent behind a request or edit: `{id, name, color?}`. It always comes from verified JWT claims; `X-Actor-*` headers are ignored. |
 | **Address** | A document's S3-style location: `bucket/key`, for example `acme/contracts/msa`. The UUID remains the stable id. |
 | **Authoring policy** | The per-node rule set for add/rename/move/remove: `presence`, `removal`, `addChildren`, `minChildren`, `maxChildren`, `renamable`, and `movable`. The server returns the allowed actions; clients never infer them. |
 | **Base role** | The document-wide role in the JWT: `viewer`, `editor`, `reviewer`, or `owner`. It is combined with verified `treeGrants` and the pinned tree ACL. See [Roles and capabilities](concepts.md#roles-and-capabilities). |
 | **Block** | An addressable content node in a section content document: paragraph, heading, list, table, quote, divider, image, anchor, etc. A block has a stable `blockId`. Tree structure is not returned as blocks. |
 | **Block id** | The stable identifier from Lexical's `BlockIdExtension`. Used by REST, MCP, comments, locks, history restore, and the section digest. It survives edits and moves. |
-| **Bucket** | A namespace for documents, matching `^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`. A token is scoped to one bucket (or the service wildcard). |
+| **Bucket** | A namespace for documents, matching `^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`. A token is scoped to one bucket; a service-admin JWT may name a bucket for collection administration. |
 | **Capability** | One of `read`, `comment`, `edit`, `review`, or `manage_tree`. Resolved from the pinned tree ACL for the caller's role and checked by the policy resolver. |
 | **Check** | A deterministic rule owned by a section type, targeting one of its blocks: `block_present`, `block_filled`, `block_min_words`, `table_min_rows`, or `table_required_cells`. Blocking checks gate submission; advisory checks do not. See [Checks](templates.md#checks). |
 | **Check severity** | `blocking` (default) or `advisory`. |

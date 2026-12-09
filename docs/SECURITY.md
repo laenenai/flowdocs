@@ -118,11 +118,17 @@ The server always verifies JWTs. `AUTH_ISSUER` is required, and exactly one of
 `AUTH_JWKS_URL`/`AUTH_PUBLIC_KEY_FILE` must be set; both or neither fail
 startup. Retired dev-mode variables fail startup rather than being ignored.
 
-Bucket administration and cross-bucket moves require a short-lived service-admin
-JWT (`service` + `admin` claims, owner role). It is not accepted by document
-content routes or Hocuspocus, preserving least privilege. The deprecated flat
-collection routes accept a service-admin JWT and use `default` unless
-`?bucket=` is supplied. `AUTH_DISABLE_COLLECTION_ROUTES=true` disables those
+Least privilege is expressed by claims, not credential type. Collection
+create/list accepts any scoped JWT whose bucket/prefix covers the target and
+whose role has the required capability; a service-admin JWT may additionally
+name a bucket. Document routes and Hocuspocus accept a service JWT through the
+same document-access path as any other JWT: it must carry a concrete bucket,
+prefix, and role, and still passes the normal scope/capability checks. Bucket
+administration and cross-bucket moves are the only operations that require the
+service + admin claims (owner role). Prefer a document-scoped token for content
+and reserve a service-admin JWT for administration. The deprecated flat
+collection routes follow the same rule and use `default` unless `?bucket=` is
+supplied by an admin token. `AUTH_DISABLE_COLLECTION_ROUTES=true` disables those
 aliases.
 
 REST uses `Authorization: Bearer <jwt>`. Hocuspocus uses the provider `token`
@@ -156,8 +162,9 @@ edits survive and the document is not resynced.
 
 A changed `accessToken` prop is also sent over the live connection; it no
 longer recreates the provider. Hosts should still refresh proactively (the
-sandbox re-mints its one-hour dev token every 30 minutes) and update the REST
-bearer token at the same time. If no `refreshAccessToken` callback is supplied,
+local BFF mints short-lived tokens, default 5 minutes and capped at 15 minutes,
+and refreshes them before expiry) and update the REST bearer token at the same
+time. If no `refreshAccessToken` callback is supplied,
 a reconnect after `exp` fails as before, and the host must recover by supplying
 a new `accessToken` or remounting the editor. The retry loop is bounded, so an
 invalid token cannot mint new JWTs indefinitely.

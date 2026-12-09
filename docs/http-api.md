@@ -77,8 +77,10 @@ AUTH_DISABLE_COLLECTION_ROUTES=false
 instead of being ignored.
 
 Bucket administration and cross-bucket moves use a short-lived service-admin
-JWT (`service` + `admin` claims). It is **not** accepted by document content
-routes or Hocuspocus. Mint one with `mise run token -- --service --admin`.
+JWT (`service` + `admin` claims). A service JWT with a concrete bucket, prefix,
+and role is also a normal scoped credential for document and collaboration
+access, subject to the usual checks. Mint an admin token with
+`mise run token -- --service --admin`.
 
 MCP and API-only clients must mint a document-scoped JWT with
 `mise run token`; identity headers are never trusted.
