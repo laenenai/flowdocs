@@ -1,12 +1,15 @@
 import {$getBlockId} from '@lexical/extension';
 import {$createListItemNode, $createListNode} from '@lexical/list';
+import {$createHeadingNode, $createQuoteNode} from '@lexical/rich-text';
 import {$createTableNodeWithDimensions} from '@lexical/table';
 import {
   $createParagraphNode,
   $createTextNode,
   $getRoot,
+  $isDecoratorNode,
   $isElementNode,
   type LexicalEditor,
+  type LexicalNode,
 } from 'lexical';
 import {beforeEach, describe, expect, it} from 'vitest';
 
@@ -117,6 +120,57 @@ describe('SectionNode', () => {
       if ($isElementNode(list)) {
         expect($getBlockId(list.getChildAtIndex(0)!)).not.toBeNull();
       }
+    });
+  });
+
+  it('identifies every block container, including table rows, cells, nested lists, and quotes', () => {
+    editor.update(
+      () => {
+        const root = $getRoot();
+        root.clear();
+        const section = $createSectionNode({sectionKey: 's', label: 'S'});
+        const quote = $createQuoteNode();
+        quote.append($createParagraphNode().append($createTextNode('quoted')));
+        section.append(
+          $createParagraphNode().append($createTextNode('body')),
+          $createHeadingNode('h2').append($createTextNode('heading')),
+          $createListNode('bullet').append(
+            $createListItemNode().append(
+              $createTextNode('parent'),
+              $createListNode('number').append(
+                $createListItemNode().append($createTextNode('child')),
+              ),
+            ),
+          ),
+          $createTableNodeWithDimensions(2, 2, true),
+          quote,
+        );
+        root.append(section);
+      },
+      {discrete: true},
+    );
+
+    editor.read(() => {
+      const section = $getRoot().getFirstChildOrThrow();
+      expect($getBlockId(section)).toBeNull();
+      expect($isSectionNode(section)).toBe(true);
+      if (!$isSectionNode(section)) {
+        throw new Error('Expected a section');
+      }
+
+      const visit = (node: LexicalNode): void => {
+        if ($isSectionNode(node)) {
+          for (const child of node.getChildren()) visit(child);
+          return;
+        }
+        if (($isElementNode(node) || $isDecoratorNode(node)) && !node.isInline()) {
+          expect($getBlockId(node), node.getType()).not.toBeNull();
+        }
+        if ($isElementNode(node)) {
+          for (const child of node.getChildren()) visit(child);
+        }
+      };
+      for (const child of section.getChildren()) visit(child);
     });
   });
 

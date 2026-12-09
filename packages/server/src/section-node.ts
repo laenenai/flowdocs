@@ -1,8 +1,9 @@
 import {$defaultIsIdentifiedBlock} from '@lexical/extension';
-import {$isListNode} from '@lexical/list';
-import {$isTableNode} from '@lexical/table';
 import {
   $applyNodeReplacement,
+  $isDecoratorNode,
+  $isElementNode,
+  $isRootNode,
   $isTextNode,
   defineExtension,
   ElementNode,
@@ -161,16 +162,18 @@ export function $isSectionNode(node: unknown): node is SectionNode {
 
 /**
  * The block-id predicate shared by both editors. The section wrapper is
- * structural and must never be addressed as a block, while lists and tables
- * directly under a section are the section's addressable blocks.
+ * structural and must never be addressed as a block; every other non-inline
+ * block container is addressable. Lexical models table, row, and cell nodes as
+ * shadow roots, so shadow-root status does not exclude a canonical block.
  */
 export function $isIdentifiedBlock(node: LexicalNode): boolean {
-  return (
-    !$isSectionNode(node) &&
-    ($defaultIsIdentifiedBlock(node) ||
-      (($isListNode(node) || $isTableNode(node)) &&
-        $isSectionNode(node.getParent())))
-  );
+  if ($isSectionNode(node) || $isRootNode(node)) {
+    return false;
+  }
+  if ($defaultIsIdentifiedBlock(node)) {
+    return true;
+  }
+  return ($isElementNode(node) || $isDecoratorNode(node)) && !node.isInline();
 }
 
 export const SectionNodeExtension = defineExtension({

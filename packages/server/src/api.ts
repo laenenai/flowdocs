@@ -8,6 +8,7 @@ import express, {
   type RequestHandler,
   type Response,
 } from 'express';
+import {CanonicalValidationError} from 'flowdoc-canonical';
 
 import {
   AssetNotFoundError,
@@ -19,6 +20,12 @@ import {
 } from './assets.js';
 import {getAsset} from './assets-db.js';
 import type {AssetVariantName} from './assets-types.js';
+import {
+  CanonicalTooLargeError,
+  CanonicalUnsupportedNodeError,
+  loadCanonicalAssetHashes,
+  projectCanonicalDocument,
+} from './canonical/index.js';
 import {
   addCommentReply,
   createCommentThread,
@@ -1292,6 +1299,40 @@ export function createApi(
         claims.actor,
       );
       res.status(204).end();
+    }),
+  );
+
+  app.get(
+    '/api/documents/:id/canonical',
+    expensiveEndpointLimiter,
+    collaborationReady,
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      await requireDocumentAccess(req, id, 'read');
+      const hashes = await loadCanonicalAssetHashes(id);
+      try {
+        const document = await projectCanonicalDocument(hocuspocus, id, {
+          assets: (assetId) => hashes.get(assetId),
+          requireAssetHashes: true,
+        });
+        res.json(document);
+      } catch (error) {
+        if (error instanceof CanonicalTooLargeError) {
+          throw new HttpError(413, error.message, 'CanonicalTooLarge');
+        }
+        if (error instanceof CanonicalUnsupportedNodeError) {
+          throw new HttpError(422, error.message, 'CanonicalUnsupportedNode');
+        }
+        if (error instanceof CanonicalValidationError) {
+          throw new HttpError(
+            500,
+            'Canonical document validation failed',
+            'CanonicalValidationFailed',
+            {issues: error.issues},
+          );
+        }
+        throw error;
+      }
     }),
   );
 
