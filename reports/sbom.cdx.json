@@ -1,10 +1,10 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:deea5b09-e218-42bc-b418-4ba9edc1e7ca",
+  "serialNumber": "urn:uuid:2cb5fcb5-9e6b-4d34-9336-0f7a54039ea1",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-09T14:05:44.791Z",
+    "timestamp": "2026-12-09T22:08:15.197Z",
     "tools": {
       "components": [
         {
@@ -8640,6 +8640,21 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:npm/packages/pdfium-wasm@0.1.0",
+      "name": "packages/pdfium-wasm",
+      "version": "0.1.0",
+      "purl": "pkg:npm/packages/pdfium-wasm@0.1.0",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:npm/pako@1.0.11",
       "name": "pako",
       "version": "1.0.11",
@@ -10622,13 +10637,6 @@
           "alg": "SHA-512",
           "content": "5e78b7e4d2b38e032bc1ebf2b074c202bb4b0e93efc9ef3357fd04e04c989f8dcfeffeeabd0c0f87d0469077b06ccba5567b5b8a099c4fbadd5f704da3dc1126"
         }
-      ],
-      "licenses": [
-        {
-          "license": {
-            "id": "0BSD"
-          }
-        }
       ]
     },
     {
@@ -11535,7 +11543,9 @@
         "pkg:npm/%40types/node@26.6.11",
         "pkg:npm/concurrently@10.1.0",
         "pkg:npm/marked@18.4.0",
+        "pkg:npm/pdf-lib@1.17.1",
         "pkg:npm/playwright@1.65.2",
+        "pkg:npm/sharp@0.35.6",
         "pkg:npm/tsx@4.23.15",
         "pkg:npm/typescript@5.9.3",
         "pkg:npm/vitest@5.1.2"
@@ -11998,6 +12008,7 @@
         "pkg:npm/flowdoc-template-authoring@0.1.0",
         "pkg:npm/flowdoc@0.1.0",
         "pkg:npm/jsdom@31.0.1",
+        "pkg:npm/packages/pdfium-wasm@0.1.0",
         "pkg:npm/react-dom@19.3.1",
         "pkg:npm/react-router-dom@7.18.7",
         "pkg:npm/react@19.3.1",
@@ -13593,6 +13604,7 @@
         "pkg:npm/%40types/react@19.3.3",
         "pkg:npm/jsdom@31.0.1",
         "pkg:npm/lexical@0.54.0",
+        "pkg:npm/packages/pdfium-wasm@0.1.0",
         "pkg:npm/react-dom@19.3.1",
         "pkg:npm/react@19.3.1",
         "pkg:npm/tsup@9.0.0",
@@ -14381,6 +14393,12 @@
       "ref": "pkg:npm/once@1.4.0",
       "dependsOn": [
         "pkg:npm/wrappy@1.0.2"
+      ]
+    },
+    {
+      "ref": "pkg:npm/packages/pdfium-wasm@0.1.0",
+      "dependsOn": [
+        "pkg:npm/pako@1.0.11"
       ]
     },
     {

@@ -5923,11 +5923,9 @@ numeric limits, the active-content allow/deny policy, the data classes and
 retention rules, the identifier-only audit contract, and the verification
 matrix. A change that weakens it needs security review.</p>
 <p><strong>Status legend:</strong> this is a target-state checklist, not a claim that every
-control is shipped. <code>(planned, Plan 1d)</code> marks artifacts delivered by
-<code>docs/superpowers/plans/2026-12-09-pdf-security-gate.md</code>; <code>(planned, M0)</code> marks
-artifacts delivered by the PDFium-WASM spike
-(<code>docs/superpowers/plans/2026-12-09-pdfium-wasm-spike.md</code>). Other planned
-artifacts name their plan. Unmarked paths exist at this revision.</p>
+control is shipped. Plan 1d (headers, serving, CI, supply chain) and the M0
+PDFium-WASM spike are shipped at this revision, so their paths are unmarked;
+open items are named in the table and in <code>reports/pdf-release-gate.md</code>. Unmarked paths exist at this revision.</p>
 <p>PDF parsing is <strong>off</strong> by default. The runtime flags exist and default to false:
 <code>PDF_FEATURE_ENABLED</code> in the Node API and <code>BFF_PDF_ENABLED</code> in the Go BFF, with
 <code>pdfEnabled</code> surfaced to the SPA in the existing <code>GET /bff/config</code>. The SPA
@@ -6028,8 +6026,15 @@ even reduced to origins. These diagnostics are not a production-readiness
 claim.</p>
 <h3 id="security-pdf-release-gate">PDF release gate<a class="anchor" href="#security-pdf-release-gate" aria-label="Link to this section">#</a></h3>
 <p>A PDF release is blocked until every item has passing evidence in the release
-PR. The required <code>security</code> job (planned, Plan 1d) and the PDF/WASM job
-(planned, M0) must both be green; a red job blocks the feature.</p>
+PR. The required <code>security</code> and <code>pdfium-wasm</code> jobs must both be green; a red job
+blocks the feature.</p>
+<p><strong>Decision at 2026-12-10 (<code>d797b24</code>): NO-GO for production enablement.</strong> Items
+1, 2, 5, 6, 7, and 8 are shipped with passing evidence; item 3 (caps) and item 4
+(active content) are engine-closed with named gaps for non-single-Flate codecs,
+generic object-count/depth accounting, XFA-only documents, and browser-level
+side-effect evidence. Blockers R1–R6, their compensating controls, and the GO
+conditions are in <code>reports/pdf-release-gate.md</code>. The flags stay false by
+default, so this is a configuration decision, not a merge blocker.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -6041,7 +6046,7 @@ PR. The required <code>security</code> job (planned, Plan 1d) and the PDF/WASM j
 <tbody><tr>
 <td>1</td>
 <td><strong>Headers</strong></td>
-<td><code>packages/server/src/security-headers.ts</code> (planned, Plan 1d) sets <code>default-src &#39;none&#39;; script-src &#39;self&#39; &#39;wasm-unsafe-eval&#39;; worker-src &#39;self&#39; blob:; connect-src &lt;api/SSE/Hocuspocus origins&gt;; img-src &#39;self&#39; blob: data:; style-src &#39;self&#39; &#39;unsafe-inline&#39;; object-src &#39;none&#39;; frame-ancestors &#39;none&#39;; base-uri &#39;none&#39;; form-action &#39;self&#39;</code>, plus <code>nosniff</code>, <code>Referrer-Policy</code>, <code>Permissions-Policy</code>, and HSTS at ingress. <code>apps/flowdoc-app/internal/httpserver/security_headers.go</code> (planned, Plan 1d) covers the SPA, <code>/api</code> proxy, and <code>/bff</code> without duplicating conflicting API headers (plan ruling R1). COOP/COEP stay off unless the renderer proves threads are needed and Safari is validated (R2).</td>
+<td><code>packages/server/src/security-headers.ts</code> sets <code>default-src &#39;none&#39;; script-src &#39;self&#39; &#39;wasm-unsafe-eval&#39;; worker-src &#39;self&#39; blob:; connect-src &lt;api/SSE/Hocuspocus origins&gt;; img-src &#39;self&#39; blob: data:; style-src &#39;self&#39; &#39;unsafe-inline&#39;; object-src &#39;none&#39;; frame-ancestors &#39;none&#39;; base-uri &#39;none&#39;; form-action &#39;self&#39;</code>, plus <code>nosniff</code>, <code>Referrer-Policy</code>, <code>Permissions-Policy</code>, and HSTS at ingress. <code>apps/flowdoc-app/internal/httpserver/security_headers.go</code> covers the SPA, <code>/api</code> proxy, and <code>/bff</code> without duplicating conflicting API headers (plan ruling R1). COOP/COEP stay off unless the renderer proves threads are needed and Safari is validated (R2).</td>
 </tr>
 <tr>
 <td>2</td>
@@ -6061,7 +6066,7 @@ PR. The required <code>security</code> job (planned, Plan 1d) and the PDF/WASM j
 <tr>
 <td>5</td>
 <td><strong>Supply chain</strong></td>
-<td>PDFium is pinned by revision and SHA-256 (<code>scripts/pdfium/fetch-pdfium.mjs</code>, planned, M0), the build is reproducible, <code>cargo audit</code> and <code>cargo deny check</code> (planned, Plan 1d) pass, <code>npm run security:check</code> passes (planned, Plan 1d), <code>npm run security:sbom</code> writes <code>reports/sbom.cdx.json</code> (planned, Plan 1d), the license allowlist includes the engine license and any bundled font license, and <code>THIRD_PARTY_NOTICES.md</code> ships the notices.</td>
+<td>PDFium is pinned by revision and SHA-256 (<code>scripts/pdfium/fetch-pdfium.mjs</code>), the build is reproducible, <code>cargo audit</code> and <code>cargo deny check</code> pass, <code>npm run security:check</code> passes, <code>npm run security:sbom</code> writes <code>reports/sbom.cdx.json</code>, the license allowlist includes the engine license and any bundled font license, and <code>THIRD_PARTY_NOTICES.md</code> ships the notices.</td>
 </tr>
 <tr>
 <td>6</td>
@@ -6080,7 +6085,7 @@ PR. The required <code>security</code> job (planned, Plan 1d) and the PDF/WASM j
 </tr>
 </tbody></table></div>
 <p>The gate also covers serving and cache behavior: PDF responses use
-<code>packages/server/src/pdf-serving.ts</code> (planned, Plan 1d) for
+<code>packages/server/src/pdf-serving.ts</code> for
 <code>Content-Disposition: attachment</code>, <code>Cache-Control: no-store</code>, and
 <code>X-Content-Type-Options: nosniff</code>; the client
 thumbnail cache is ciphertext under a per-device, non-extractable WebCrypto key,
