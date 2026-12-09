@@ -73,6 +73,10 @@ run = "npm ci && npm run docs:mcp:check && npm run docs:html:check && npm run te
 description = "Tree browser proof through Dex, the Go BFF, the API, and Vite"
 run = "npm run e2e"
 
+[tasks."ci:parity"]
+description = "JWT + OpenBao + S3 parity smoke"
+run = "node scripts/auth-parity-smoke.mjs"
+
 [tasks."app:dex-up"]
 description = "Start the Dex sidecar for the real app"
 run = "docker compose --profile app up -d dex"

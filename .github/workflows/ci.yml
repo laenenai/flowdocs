@@ -39,3 +39,16 @@ jobs:
             npm-${{ runner.os }}-
 
       - run: mise run ci
+
+  parity:
+    name: auth parity (JWT + OpenBao + S3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          cache: true
+      - run: npm ci
+      - run: npm run build -w @lexical-collab/server
+      - run: mise run ci:parity
