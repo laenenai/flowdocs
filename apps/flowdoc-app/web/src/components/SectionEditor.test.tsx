@@ -173,4 +173,58 @@ describe('SectionEditor', () => {
     await waitFor(() => expect(editorCapture.props).not.toBeNull());
     expect(editorCapture.props?.readOnly).toBe(true);
   });
+
+  it('uses the host token, socket, and config without minting', async () => {
+    const socket = { id: 'shared-socket' } as never;
+    const refresh = vi.fn(async () => 'next');
+    const blocks = { b1: { blockId: 'b1', label: 'Summary', instructions: null, locked: true } };
+    const sections = {
+      s1: { key: 's1', label: 'Intro', instructions: null, capabilities: { read: true, comment: true, write: true, review: true }, canUnlock: false, requiredTotal: 1, requiredMet: 0 },
+    };
+    render(
+      <SectionEditor
+        documentId={TREE_ID}
+        contentDocumentId={CONTENT_ID}
+        readOnly={false}
+        canComment
+        collabUrl="ws://shared.test"
+        collaborationSocket={socket}
+        accessToken="tree-token"
+        refreshAccessToken={refresh}
+        blocks={blocks}
+        sections={sections}
+      />,
+    );
+
+    await waitFor(() => expect(editorCapture.props).not.toBeNull());
+    expect(fetchCollabTokenMock).not.toHaveBeenCalled();
+    expect(getAppConfigMock).not.toHaveBeenCalled();
+    expect(editorCapture.props).toMatchObject({
+      documentId: CONTENT_ID,
+      collabUrl: 'ws://shared.test',
+      collaborationSocket: socket,
+      accessToken: 'tree-token',
+      blocks,
+      sections,
+    });
+  });
+
+  it('waits for a shared token and socket instead of opening a private socket', () => {
+    render(
+      <SectionEditor
+        documentId={TREE_ID}
+        contentDocumentId={CONTENT_ID}
+        readOnly={false}
+        canComment
+        collabUrl="ws://shared.test"
+        collaborationSocket={undefined}
+        accessToken={undefined}
+      />,
+    );
+
+    expect(screen.queryByTestId('collaborative-editor')).toBeNull();
+    expect(screen.getByText('Preparing the section editor…')).toBeTruthy();
+    expect(fetchCollabTokenMock).not.toHaveBeenCalled();
+    expect(getAppConfigMock).not.toHaveBeenCalled();
+  });
 });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { useCollaborationSocket } from 'flowdoc';
 
 import { ApiError } from '../api/client';
 import {
@@ -25,6 +26,8 @@ import { SectionPreview } from '../components/SectionPreview';
 import { TreeOutline, type TreeOutlineStatus } from '../components/TreeOutline';
 import { TreeReviewPanel } from '../components/TreeReviewPanel';
 import { orderTreeNodes } from '../components/treeOrder';
+import { useAppConfig } from '../hooks/useAppConfig';
+import { useCollabToken } from '../hooks/useCollabToken';
 import { useSectionSpy } from '../hooks/useSectionSpy';
 import { useContentEvents } from '../hooks/useContentEvents';
 import { useTreeEvents } from '../hooks/useTreeEvents';
@@ -126,6 +129,17 @@ export function TreePage() {
   const { isMember } = useDocumentMembers(appDocumentId, currentPersonId);
   const mentions = useMentionCandidates(appDocumentId, isMember);
   const commands = useHostCommands();
+
+  // The page owns one collaboration socket and one tree-scoped token for every
+  // section editor it hosts. The token is bound to the tree generation, so it
+  // is refreshed when a structural mutation remounts the active editor.
+  const { config } = useAppConfig();
+  const socket = useCollaborationSocket(config?.collabUrl ?? '');
+  const {
+    token: treeToken,
+    error: treeTokenError,
+    refresh: refreshTreeToken,
+  } = useCollabToken(snapshot?.documentId ?? '', 'tree');
 
   // Monotonic request ids per resource: a late response from an older
   // refresh is discarded instead of regressing the snapshot or projection.
@@ -610,7 +624,11 @@ export function TreePage() {
                   <p className="muted flowdoc-hosted">
                     This section's content is hosted outside the document editor.
                   </p>
-                ) : isActive && activatable ? (
+                ) : isActive && activatable && treeTokenError !== null ? (
+                  <div className="banner banner-error" role="alert">
+                    Could not authenticate this section editor. {treeTokenError.message}
+                  </div>
+                ) : isActive && activatable && config !== null ? (
                   <SectionEditor
                     // A collab token is bound to the tree generation it was
                     // minted for; any structural mutation closes the room. Key
@@ -623,7 +641,15 @@ export function TreePage() {
                     canComment={canComment}
                     mentions={mentions.config}
                     commands={commands.config}
+                    collabUrl={config.collabUrl}
+                    collaborationSocket={socket ?? undefined}
+                    accessToken={treeToken ?? undefined}
+                    refreshAccessToken={refreshTreeToken}
                   />
+                ) : isActive && activatable ? (
+                  <div className="loading-panel" aria-busy="true">
+                    Preparing the section editor…
+                  </div>
                 ) : (
                   <SectionPreview
                     key={`${node.contentDocumentId}:${snapshot.treeVersion}`}

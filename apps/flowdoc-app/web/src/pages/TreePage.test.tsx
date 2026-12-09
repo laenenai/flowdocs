@@ -39,6 +39,9 @@ const editorCapture = vi.hoisted(() => ({
     canComment: boolean;
     mentions?: unknown;
     commands?: unknown;
+    collabUrl?: string;
+    collaborationSocket?: unknown;
+    accessToken?: string;
   }>,
 }));
 
@@ -52,6 +55,34 @@ const authCapture = vi.hoisted(() => ({
 }));
 
 const scrollCapture = vi.hoisted(() => ({ scrollIntoView: null as null | ReturnType<typeof vi.fn> }));
+
+const appConfigCapture = vi.hoisted(() => ({
+  config: { collabUrl: 'ws://collab.test', bucket: 'demo' },
+}));
+const treeTokenCapture = vi.hoisted(() => ({
+  documentId: '',
+  scope: '',
+  token: 'tree-token',
+  refresh: vi.fn(async () => 'tree-token'),
+}));
+const sharedSocket = vi.hoisted(() => ({ id: 'shared-socket' }));
+
+vi.mock('../hooks/useAppConfig', () => ({
+  useAppConfig: () => ({ config: appConfigCapture.config, error: null }),
+}));
+
+vi.mock('../hooks/useCollabToken', () => ({
+  useCollabToken: (documentId: string, scope = 'document') => {
+    treeTokenCapture.documentId = documentId;
+    treeTokenCapture.scope = scope;
+    return { token: treeTokenCapture.token, error: null, refresh: treeTokenCapture.refresh };
+  },
+}));
+
+vi.mock('flowdoc', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('flowdoc')>();
+  return { ...actual, useCollaborationSocket: () => sharedSocket };
+});
 
 vi.mock('../auth/AuthProvider', () => ({
   useAuth: () => ({
@@ -492,6 +523,22 @@ describe('TreePage', () => {
         commands: expect.any(Object),
       }),
     );
+  });
+
+  it('gives the section editor the page socket and tree token', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
+
+    await waitFor(() => expect(editorCapture.props.at(-1)).toMatchObject({
+      documentId: TREE_ID,
+      contentDocumentId: CONTENT_A,
+      collabUrl: 'ws://collab.test',
+      collaborationSocket: sharedSocket,
+      accessToken: 'tree-token',
+    }));
+    expect(treeTokenCapture.documentId).toBe(TREE_ID);
+    expect(treeTokenCapture.scope).toBe('tree');
   });
 
   it('swaps only the activated section into the editor', async () => {
