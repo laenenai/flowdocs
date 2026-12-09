@@ -1,17 +1,21 @@
 // Production-config boot validation for the shipped Nomad API job (review
 // C3): HCL parsing alone cannot prove the job's environment passes the
-// application's own production validation, and it could not — the job
-// shipped AUTH_MODE=jwt with neither AUTH_SERVICE_TOKEN nor
-// AUTH_DISABLE_COLLECTION_ROUTES, which env.ts refuses at boot.
+// application's own production validation.
+//
+// Interim auth state: AUTH_MODE is no longer a startup input and the static
+// AUTH_SERVICE_TOKEN is no longer a startup requirement — service
+// administration is a short-lived JWT claim. The shipped manifest still
+// renders that static token until the Task 16 deployment-artifact cleanup,
+// so this suite keeps pinning the interim rendered environment (and the
+// negative proof that the token is no longer required at boot).
 //
 // This test extracts the environment the job would render (the `env {}`
 // block plus the OpenBao template stanza, with dummy values substituted
 // for secrets), boots the REAL src/env.ts under NODE_ENV=production with
-// it, and asserts the validation passes — plus the negative proof: the
-// same environment minus AUTH_SERVICE_TOKEN must be refused, exactly the
-// defect the review found. It also pins the review's deployment findings:
-// verify-full Postgres TLS with a rendered CA (I7) and the /ws/ready
-// readiness check on the collaboration service registration (I5).
+// it, and asserts the validation passes. It also pins the review's
+// deployment findings: verify-full Postgres TLS with a rendered CA (I7) and
+// the /ws/ready readiness check on the collaboration service registration
+// (I5).
 
 import {readFileSync} from 'node:fs';
 import path from 'node:path';
@@ -132,15 +136,16 @@ afterAll(() => {
 });
 
 describe('the shipped Nomad API job', () => {
-  it('renders a jwt service token for the collection routes (review C3)', () => {
+  it('still renders the interim jwt service token until the Task 16 manifest cleanup', () => {
     const template = templateEnvEntries(JOB);
     expect(
       template,
-      'AUTH_MODE=jwt without AUTH_SERVICE_TOKEN or ' +
-        'AUTH_DISABLE_COLLECTION_ROUTES=true is refused by env.ts at boot — ' +
-        'the job must render the token from OpenBao or opt out explicitly',
+      'the interim manifest still ships the static service token from OpenBao; ' +
+        'it is no longer a startup requirement and Task 16 removes it',
     ).toHaveProperty('AUTH_SERVICE_TOKEN');
     expect(template.AUTH_SERVICE_TOKEN).toContain('kv/data/flowdoc/auth');
+    // The mode is still in the shipped manifest until Task 16; env.ts still
+    // tolerates it until the Task 12 JWT-only cutover.
     expect(envBlockEntries(JOB).AUTH_MODE).toBe('jwt');
   });
 

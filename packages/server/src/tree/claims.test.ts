@@ -423,9 +423,14 @@ describe('toTreeClaims', () => {
     expect(() => parseTreeGrants([...grants, sectionGrant({nodeId: 'node-8'})])).toThrow();
   });
 
-  it('grants no tree access without treeGrants', () => {
+  it('grants no tree access without explicit treeGrants', () => {
     const claims = {actor: {id: 'u', name: 'U'}, bucket: 'acme', prefix: '', role: 'owner'} as const;
-    expect(toTreeClaims(claims as never, {treeId: 't', bucket: 'acme', key: 'k'})).toBeNull();
+    const resource = {treeId: 't', bucket: 'acme', key: 'k'};
+    expect(toTreeClaims(claims as never, resource)).toBeNull();
+    // An empty grant list is equally non-authoritative; only explicit grants
+    // can select a tree role. The red proof that the dev wildcard branch is
+    // gone lands with its deletion in Task 13.
+    expect(toTreeClaims({...claims, treeGrants: []} as never, resource)).toBeNull();
   });
 });
 
