@@ -86,7 +86,7 @@ func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, checker
 		}
 
 		if documentID := documentAPIID(r.URL.Path); documentID != "" {
-			return mintDocumentToken(ctx, issuer, checker, authorizer, sess.Identity, bucket, role, documentID)
+			return mintDocumentToken(ctx, issuer, checker, authorizer, sess.Identity, bucket, documentID)
 		}
 
 		// A cached token with more than the reuse window left is
@@ -138,7 +138,7 @@ func documentAPIID(path string) string {
 // proxy sentinel tells the proxy whether the verdict was 403, 404, or a
 // 502 metadata outage. The proxy never falls back to an ordinary bucket
 // token for a document-addressed request.
-func mintDocumentToken(ctx context.Context, issuer *token.Issuer, checker flowdoc.TreeMetadataChecker, authorizer auth.TreeAuthorizer, identity token.Identity, bucket, role, documentID string) (string, error) {
+func mintDocumentToken(ctx context.Context, issuer *token.Issuer, checker flowdoc.TreeMetadataChecker, authorizer auth.TreeAuthorizer, identity token.Identity, bucket, documentID string) (string, error) {
 	metadataToken, _, err := issuer.Sign(identity, token.Scope{
 		Bucket:     bucket,
 		Prefix:     "",
