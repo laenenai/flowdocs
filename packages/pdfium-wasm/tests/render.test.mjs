@@ -10,6 +10,8 @@ import {
 import {loadFacade} from '../test-helpers/load-facade.mjs';
 
 const referencePng = readFileSync('test-fixtures/shapes-reference.png');
+const reference180Png = readFileSync('test-fixtures/shapes-rotate-180-reference.png');
+const reference126DpiPng = readFileSync('test-fixtures/shapes-reference-126dpi.png');
 const referenceSha256 = 'b8e1abb2f41ab2f14b045d02258bf785d052a0981d07e3f698a7a9d088d4a00b';
 
 test('renders a complete page as RGBA matching the pdftoppm reference', async () => {
@@ -69,6 +71,53 @@ test('rotates a clipped tile by 90 and 270 degrees clockwise', async () => {
   }
 });
 
+test('clips a 180-degree tile using a non-zero bottom-left y origin', async () => {
+  const facade = await loadFacade();
+  const doc = facade.open_document(readFileSync('test-fixtures/shapes.pdf'));
+  try {
+    const rgba = doc.render_tile(0, {x: 30, y: 100, w: 550, h: 500}, 2, 180);
+    expect(rgba.length).toBe(1100 * 1000 * 4);
+    // Independent crop of Poppler's direct /Rotate 180 rendering. The rotated
+    // device crop starts at (right, bottom) = (32, 100) PDF points.
+    const expected = cropDevice(decodePng(reference180Png), 64, 200, 1100, 1000);
+    const png = await rgbaToPng(rgba, 1100, 1000);
+    const comparison = comparePng(png, await rgbaToPng(expected.data, expected.width, expected.height));
+    expect(comparison.mismatchRatio).toBeLessThan(0.005);
+  } finally {
+    doc.free();
+  }
+});
+
+test('aligns asymmetric fractional-scale tiles to rounded device boundaries', async () => {
+  const facade = await loadFacade();
+  const doc = facade.open_document(readFileSync('test-fixtures/shapes.pdf'));
+  try {
+    const rgba = doc.render_tile(0, {x: 30.25, y: 40.5, w: 531.25, h: 700.25}, 1.75, 0);
+    expect(rgba.length).toBe(930 * 1225 * 4);
+    const expected = cropDevice(decodePng(reference126DpiPng), 53, 90, 930, 1225);
+    const png = await rgbaToPng(rgba, 930, 1225);
+    const comparison = comparePng(png, await rgbaToPng(expected.data, expected.width, expected.height));
+    expect(comparison.mismatchRatio).toBeLessThan(0.005);
+  } finally {
+    doc.free();
+  }
+});
+
+test('keeps fractional right and bottom edge tiles on the same sampling origin', async () => {
+  const facade = await loadFacade();
+  const doc = facade.open_document(readFileSync('test-fixtures/shapes.pdf'));
+  try {
+    const rgba = doc.render_tile(0, {x: 80.5, y: 0, w: 531.5, h: 700.25}, 1.75, 0);
+    expect(rgba.length).toBe(930 * 1225 * 4);
+    const expected = cropDevice(decodePng(reference126DpiPng), 141, 161, 930, 1225);
+    const png = await rgbaToPng(rgba, 930, 1225);
+    const comparison = comparePng(png, await rgbaToPng(expected.data, expected.width, expected.height));
+    expect(comparison.mismatchRatio).toBeLessThan(0.005);
+  } finally {
+    doc.free();
+  }
+});
+
 test('reports render failures with a stable error code', async () => {
   const facade = await loadFacade();
   const doc = facade.open_document(readFileSync('test-fixtures/shapes.pdf'));
@@ -97,6 +146,15 @@ function crop(image, clip, scale, rotation) {
   const height = Math.round(clip.h * scale);
   const startX = Math.round(clip.x * scale);
   const startY = Math.round((792 - clip.y - clip.h) * scale);
+  const data = Buffer.alloc(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    const source = ((startY + y) * image.width + startX) * 4;
+    image.data.copy(data, y * width * 4, source, source + width * 4);
+  }
+  return {width, height, data};
+}
+
+function cropDevice(image, startX, startY, width, height) {
   const data = Buffer.alloc(width * height * 4);
   for (let y = 0; y < height; y++) {
     const source = ((startY + y) * image.width + startX) * 4;

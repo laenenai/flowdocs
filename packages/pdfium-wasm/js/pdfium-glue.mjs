@@ -100,18 +100,28 @@ async function verifySha256(bytes, expectedSha256) {
   }
 }
 
-function tileDisplayRect(pageWidth, pageHeight, x, y, w, h, scale, rotation) {
-  const right = pageWidth - x - w;
-  const top = pageHeight - y - h;
+function deviceClipBounds(x, y, w, h, scale) {
+  const left = Math.round(x * scale);
+  const right = Math.round((x + w) * scale);
+  const bottom = Math.round(y * scale);
+  const top = Math.round((y + h) * scale);
+  return {left, right, bottom, top, width: right - left, height: top - bottom};
+}
+
+function tileDisplayRect(pageWidth, pageHeight, clip, scale, rotation) {
+  const deviceWidth = Math.round(pageWidth * scale);
+  const deviceHeight = Math.round(pageHeight * scale);
+  const right = deviceWidth - clip.right;
+  const top = deviceHeight - clip.top;
   switch (rotation) {
     case 0:
-      return [-x * scale, -top * scale, pageWidth * scale, pageHeight * scale, 0];
+      return [-clip.left, -top, deviceWidth, deviceHeight, 0];
     case 90:
-      return [-y * scale, -x * scale, pageHeight * scale, pageWidth * scale, 1];
+      return [-clip.bottom, -clip.left, deviceHeight, deviceWidth, 1];
     case 180:
-      return [-right * scale, -top * scale, pageWidth * scale, pageHeight * scale, 2];
+      return [-right, -clip.bottom, deviceWidth, deviceHeight, 2];
     case 270:
-      return [-top * scale, -right * scale, pageHeight * scale, pageWidth * scale, 3];
+      return [-top, -right, deviceHeight, deviceWidth, 3];
     default:
       throw new Error('rotation must be normalized to 0, 90, 180, or 270');
   }
@@ -190,8 +200,9 @@ function createEngine(module) {
 
     // Renders a PDF-point clip into a new bitmap. The display rect maps PDF's
     // bottom-left coordinates into top-left bitmap coordinates and includes
-    // the requested clockwise rotation. Every PDFium handle is released
-    // before RGBA bytes or a failure are returned.
+    // the requested clockwise rotation. Returns [bitmap, RGBA view]; Rust
+    // copies the view before calling releaseBitmap, avoiding a JS-owned pixel
+    // buffer. Failure paths release the page and bitmap immediately.
     renderTile(handle, page, x, y, w, h, scale, rotation) {
       const doc = documents.get(handle);
       if (doc === undefined) {
@@ -206,9 +217,10 @@ function createEngine(module) {
         lastError = 'rotation must be a multiple of 90 degrees';
         return null;
       }
+      const deviceClip = deviceClipBounds(x, y, w, h, scale);
       const swapDimensions = rotation === 90 || rotation === 270;
-      const width = Math.round((swapDimensions ? h : w) * scale);
-      const height = Math.round((swapDimensions ? w : h) * scale);
+      const width = swapDimensions ? deviceClip.height : deviceClip.width;
+      const height = swapDimensions ? deviceClip.width : deviceClip.height;
       if (
         width <= 0 ||
         height <= 0 ||
@@ -222,6 +234,7 @@ function createEngine(module) {
 
       let pageIdx = 0;
       let bitmap = 0;
+      let keepBitmap = false;
       try {
         pageIdx = module._FPDF_LoadPage(doc.idx, page);
         if (pageIdx === 0) throw new Error(`unable to load page ${page}`);
@@ -233,37 +246,33 @@ function createEngine(module) {
         const display = tileDisplayRect(
           module._FPDF_GetPageWidth(pageIdx),
           module._FPDF_GetPageHeight(pageIdx),
-          x,
-          y,
-          w,
-          h,
+          deviceClip,
           scale,
           rotation,
         );
-        // FPDF_ANNOT = 1. PDFium clips the full-page display rect to our bitmap.
-        module._FPDF_RenderPageBitmap(bitmap, pageIdx, ...display, 1);
+        // FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER. The latter asks PDFium to emit
+        // RGBA directly, so no intermediate JS allocation or channel loop is
+        // needed. PDFium clips the full-page display rect to our bitmap.
+        module._FPDF_RenderPageBitmap(bitmap, pageIdx, ...display, 1 | 16);
 
         const buffer = module._FPDFBitmap_GetBuffer(bitmap);
         const stride = module._FPDFBitmap_GetStride(bitmap);
-        if (buffer === 0 || stride < width * 4) throw new Error('invalid PDFium bitmap buffer');
-        const source = module.HEAPU8;
-        const rgba = new Uint8Array(width * height * 4);
-        for (let row = 0; row < height; row++) {
-          for (let column = 0; column < width; column++) {
-            const from = row * stride + column * 4;
-            const to = (row * width + column) * 4;
-            rgba[to] = source[buffer + from + 2];
-            rgba[to + 1] = source[buffer + from + 1];
-            rgba[to + 2] = source[buffer + from];
-            rgba[to + 3] = source[buffer + from + 3];
-          }
+        if (buffer === 0 || stride !== width * 4) {
+          throw new Error('PDFium returned a non-contiguous RGBA bitmap buffer');
         }
-        return rgba;
+
+        // Closing the page before creating the view also ensures subsequent
+        // PDFium activity cannot grow memory and detach it before Rust copies.
+        module._FPDF_ClosePage(pageIdx);
+        pageIdx = 0;
+        keepBitmap = true;
+        const rgba = module.HEAPU8.subarray(buffer, buffer + width * height * 4);
+        return [bitmap, rgba];
       } catch (error) {
         rememberException(error);
         return null;
       } finally {
-        if (bitmap !== 0) {
+        if (bitmap !== 0 && !keepBitmap) {
           try {
             module._FPDFBitmap_Destroy(bitmap);
           } catch (error) {
@@ -277,6 +286,16 @@ function createEngine(module) {
             rememberException(error);
           }
         }
+      }
+    },
+
+    // Releases the engine-owned bitmap after Rust has copied its RGBA view.
+    releaseBitmap(bitmap) {
+      if (bitmap === 0) return;
+      try {
+        module._FPDFBitmap_Destroy(bitmap);
+      } catch (error) {
+        rememberException(error);
       }
     },
 

@@ -252,7 +252,8 @@ mod engine {
         #[wasm_bindgen(method, catch, js_name = "closeDocument")]
         fn close_document(this: &PdfiumEngine, handle: u32) -> Result<(), JsValue>;
 
-        /// Renders a tile, returning RGBA bytes or JavaScript null on failure.
+        /// Renders a tile as `[bitmap, RGBA view]`, or null on failure. The
+        /// caller must release the bitmap after copying the engine-owned view.
         #[wasm_bindgen(method, catch, js_name = "renderTile")]
         #[allow(clippy::too_many_arguments)]
         fn render_tile(
@@ -266,6 +267,10 @@ mod engine {
             scale: f32,
             rotation: i32,
         ) -> Result<JsValue, JsValue>;
+
+        /// Releases a bitmap whose engine-owned RGBA view has been copied.
+        #[wasm_bindgen(method, catch, js_name = "releaseBitmap")]
+        fn release_bitmap(this: &PdfiumEngine, bitmap: u32) -> Result<(), JsValue>;
     }
 
     thread_local! {
@@ -338,16 +343,37 @@ mod engine {
                     "the PDFium engine threw at the JS boundary: {error:?}"
                 ))
             })?;
-        if pixels.is_null()
-            || pixels.is_undefined()
-            || !pixels.is_instance_of::<js_sys::Uint8Array>()
-        {
+        if pixels.is_null() || pixels.is_undefined() {
             let message = engine.last_error().unwrap_or_else(|_| {
                 "the PDFium engine failed without reporting a reason".to_string()
             });
             return Err(PdfError::render_failed(message));
         }
-        Ok(js_sys::Uint8Array::new(&pixels).to_vec())
+        if !js_sys::Array::is_array(&pixels) {
+            return Err(PdfError::render_failed(
+                "the PDFium engine returned an invalid tile result",
+            ));
+        }
+        let tile = pixels.unchecked_into::<js_sys::Array>();
+        let bitmap = tile.get(0).as_f64().map_or(0, |value| value as u32);
+        let view = tile.get(1);
+        if bitmap == 0 || !view.is_instance_of::<js_sys::Uint8Array>() {
+            if bitmap != 0 {
+                let _ = engine.release_bitmap(bitmap);
+            }
+            return Err(PdfError::render_failed(
+                "the PDFium engine returned an invalid bitmap or RGBA view",
+            ));
+        }
+        // The instance check above makes the cast safe and, unlike calling the
+        // Uint8Array constructor, borrows the existing view without a JS copy.
+        let rgba = view.unchecked_into::<js_sys::Uint8Array>().to_vec();
+        engine.release_bitmap(bitmap).map_err(|error| {
+            PdfError::render_failed(format!(
+                "the PDFium engine threw while releasing a bitmap: {error:?}"
+            ))
+        })?;
+        Ok(rgba)
     }
 
     /// Closes the document behind `handle`; Drop must never throw.
