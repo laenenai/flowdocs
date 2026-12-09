@@ -19,7 +19,7 @@ import {
 } from 'react';
 import {useAssets} from '../assets/AssetsContext';
 import type {AssetsConfig} from '../assets/types';
-import {loadRenderedPdfThumbnail, usePdf} from './PdfProvider';
+import {usePdf, usePdfThumbnailScope} from './PdfProvider';
 import {PdfViewer} from './PdfViewer';
 
 /** The collaborative document's node type string for a PDF block. */
@@ -27,6 +27,14 @@ export const PDF_NODE_TYPE = 'lce-pdf';
 
 /** Serialized schema version; bump when the stored shape changes. */
 export const PDF_NODE_VERSION = 1;
+
+/**
+ * Margin around the viewport that starts cover rendering, in CSS px. A
+ * cover stays pending while its block is further away, so an off-screen PDF
+ * never fetches document bytes or wakes the engine; the explicit
+ * viewer-open path is never gated by it.
+ */
+export const PDF_THUMBNAIL_VIEWPORT_MARGIN = 200;
 
 /**
  * The JSON stored in a collaborative document for a PDF block. It holds only
@@ -153,7 +161,7 @@ export type PdfThumbnailProps = {
  * Renders the PDF block's cover: the host's page-1 thumbnail when
  * `assets.pdf.loadThumbnail` is available, and — when a PDF provider is
  * wired — a page 1 rendered once through the injected renderer at cover
- * scale, cached by asset id. Without either, or when a load fails, the file
+ * scale, cached per provider. Without either, or when a load fails, the file
  * icon plus the stored title is the permanent fallback, so a document
  * containing PDF blocks never breaks the editor. Bytes are fetched through
  * an abortable signal and exposed as one short-lived object URL that is
@@ -161,11 +169,19 @@ export type PdfThumbnailProps = {
  * releases the document handle and bitmap as soon as the image exists. No
  * PDF engine is imported here.
  *
+ * Covers render lazily: the block is observed with a margin around the
+ * viewport (`PDF_THUMBNAIL_VIEWPORT_MARGIN`), so an off-screen PDF never
+ * fetches bytes or wakes the engine. Environments without
+ * `IntersectionObserver` fall back to rendering immediately, and the
+ * observer disconnects once the block nears the viewport or unmounts. The
+ * loading itself is always asynchronous, so the editor never waits.
+ *
  * When a provider value exists the cover is also the block's open button:
  * clicking it (or Enter/Space) mounts the modal `PdfViewer` with the
- * provider's renderer and byte loader, and focus returns to the block when
- * the viewer closes. Without one the cover stays inert — selection only —
- * which keeps zero-configuration behaviour unchanged.
+ * provider's renderer and byte loader — never gated by visibility — and
+ * focus returns to the block when the viewer closes. Without one the cover
+ * stays inert — selection only — which keeps zero-configuration behaviour
+ * unchanged.
  */
 export function PdfThumbnail({
   assetId,
@@ -178,16 +194,50 @@ export function PdfThumbnail({
 }: PdfThumbnailProps): JSX.Element {
   const assets = useAssets();
   const pdf = usePdf();
+  const thumbnailScope = usePdfThumbnailScope();
   const [isSelected, setSelected] = useLexicalNodeSelection(nodeKey);
   const [state, setState] = useState<PdfThumbnailState>(() =>
-    readPdfThumbnailLoader(assets) === undefined && pdf === null
+    readPdfThumbnailLoader(assets) === undefined && thumbnailScope === null
       ? {status: 'unavailable'}
       : {status: 'loading'},
   );
   const [viewerOpen, setViewerOpen] = useState(false);
+  const [nearViewport, setNearViewport] = useState(
+    () => typeof IntersectionObserver === 'undefined',
+  );
   const openButtonRef = useRef<HTMLButtonElement | null>(null);
+  const frameRef = useRef<HTMLSpanElement | null>(null);
+
+  // Covers render lazily: observe the block's frame with a margin around
+  // the viewport. The first intersection releases the load below, and the
+  // observer disconnects right away (and on unmount before that).
+  useEffect(() => {
+    if (nearViewport) {
+      return;
+    }
+    const frame = frameRef.current;
+    if (frame === null || typeof IntersectionObserver === 'undefined') {
+      setNearViewport(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setNearViewport(true);
+        }
+      },
+      {rootMargin: `${PDF_THUMBNAIL_VIEWPORT_MARGIN}px`},
+    );
+    observer.observe(frame);
+    return () => {
+      observer.disconnect();
+    };
+  }, [nearViewport]);
 
   useEffect(() => {
+    if (!nearViewport) {
+      return;
+    }
     const loadThumbnail = readPdfThumbnailLoader(assets);
     const controller = new AbortController();
     let objectUrl: string | null = null;
@@ -196,12 +246,12 @@ export function PdfThumbnail({
     let load: () => Promise<Blob>;
     if (loadThumbnail !== undefined) {
       load = () => loadThumbnail(assetId, controller.signal);
-    } else if (pdf !== null) {
+    } else if (thumbnailScope !== null) {
       // No host hook: render page 1 once through the injected renderer at
-      // cover scale; the provider caches it by asset id, so sibling blocks
-      // and re-mounts never re-render it. The render is async — the editor
-      // never waits on bytes or an engine.
-      load = () => loadRenderedPdfThumbnail(pdf, assetId, thumbnailVersion);
+      // cover scale; the provider-scoped cache serves sibling blocks and
+      // re-mounts. The render is asynchronous — the editor never waits on
+      // bytes or an engine.
+      load = () => thumbnailScope.load(assetId, thumbnailVersion);
     } else {
       setState({status: 'unavailable'});
       return;
@@ -219,6 +269,11 @@ export function PdfThumbnail({
         setState({status: 'loaded', url: objectUrl});
       } catch (error: unknown) {
         if (cancelled || controller.signal.aborted) {
+          return;
+        }
+        // Provider teardown aborts its in-flight renders; the block is
+        // going away or re-rendering, so the icon must not flash for it.
+        if (error instanceof Error && error.name === 'AbortError') {
           return;
         }
         // A failed thumbnail must never break the document; degrade to the
@@ -240,7 +295,7 @@ export function PdfThumbnail({
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [assets, pdf, assetId, thumbnailVersion]);
+  }, [assets, thumbnailScope, assetId, thumbnailVersion, nearViewport]);
 
   // Return focus to the block when the viewer closes: unmounting the
   // portal moves focus to <body>, and the reader should continue from the
@@ -254,17 +309,18 @@ export function PdfThumbnail({
     };
   }, [viewerOpen]);
 
-  // Stable across block re-renders: selection changes while the viewer is
-  // open must not reload the document, and the viewer keeps its `loadBytes`
-  // identity contract.
+  // Keyed on the byte loader itself, not the surrounding `pdf` object: a
+  // host re-creating the value inline must not reload an open document, and
+  // the viewer keeps its `loadBytes` identity contract.
+  const providerLoadBytes = pdf?.loadBytes;
   const loadViewerBytes = useCallback(
     (signal: AbortSignal): Promise<ArrayBuffer | Blob> => {
-      if (pdf === null) {
+      if (providerLoadBytes === undefined) {
         return Promise.reject(new Error('No PDF provider is available.'));
       }
-      return pdf.loadBytes(assetId, signal);
+      return providerLoadBytes(assetId, signal);
     },
-    [pdf, assetId],
+    [providerLoadBytes, assetId],
   );
 
   const openViewer = (event: ReactMouseEvent<HTMLElement>) => {
@@ -326,6 +382,7 @@ export function PdfThumbnail({
       className="lce-pdf-frame"
       contentEditable={false}
       onClick={canOpenViewer ? undefined : select}
+      ref={frameRef}
     >
       {canOpenViewer ? (
         <button

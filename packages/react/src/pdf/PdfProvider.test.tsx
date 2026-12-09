@@ -7,6 +7,12 @@
 // scale, and a document without a PDF block never touches the injected
 // renderer. Every engine here is a test double; the real engine stays lazy
 // (that proof lives in `lazy.test.ts` and `pdfiumRenderer.test.ts`).
+//
+// The cover cache is provider-scoped: co-mounted providers never share
+// entries even for the same asset id, one provider's teardown clears only
+// its own cache and aborts only its own renders, the cache is LRU-bounded,
+// a render aborted mid-flight never wakes the engine, and the cover waits
+// for the block to near the viewport — the viewer-open path never waits.
 import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {
   $getRoot,
@@ -30,6 +36,8 @@ import {
 } from '../index';
 import {$createPdfNode, type PdfNodePayload} from './PdfNode';
 import {PdfExtension} from './PdfExtension';
+import {memoryPdfAnnotations} from './annotations';
+import type {PdfCommentThread, PdfViewerProps} from './types';
 import {
   PDF_THUMBNAIL_MAX_EDGE,
   PdfProvider,
@@ -47,6 +55,37 @@ vi.mock('../useCollaborationSession', () => ({
   useCollaborationSession: vi.fn(),
 }));
 
+/**
+ * Every props object handed to a mounted `PdfViewer`. The mock *delegates to
+ * the real viewer* — all dialog behaviour below is the production code — it
+ * only records the props, which have no DOM surface to assert on yet.
+ */
+const recordedViewerProps = vi.hoisted((): PdfViewerProps[] => []);
+
+vi.mock('./PdfViewer', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./PdfViewer')>();
+  return {
+    PdfViewer: function PdfViewerRecorder(
+      props: Parameters<typeof actual.PdfViewer>[0],
+    ) {
+      recordedViewerProps.push(props);
+      return actual.PdfViewer(props);
+    },
+  };
+});
+
+/** Captures the editor of a `debug` render, exactly as the extensions suite does. */
+const editorCapture = vi.hoisted((): {editor: LexicalEditor | null} => ({
+  editor: null,
+}));
+
+vi.mock('../DebugPanel', () => ({
+  DebugPanel: (props: {editor: LexicalEditor}) => {
+    editorCapture.editor = props.editor;
+    return null;
+  },
+}));
+
 const sessions: CollaborationSession[] = [];
 const provider = {
   configuration: {websocketProvider: {status: 'connected'}},
@@ -61,32 +100,75 @@ const createObjectURL = vi.fn<(blob: Blob) => string>();
 const revokeObjectURL = vi.fn<(url: string) => void>();
 const originalCreateObjectURL = URL.createObjectURL;
 const originalRevokeObjectURL = URL.revokeObjectURL;
+const originalGetContext = HTMLCanvasElement.prototype.getContext;
+const originalToBlob = HTMLCanvasElement.prototype.toBlob;
 let objectUrlCounter = 0;
 
 /**
  * jsdom has no canvas implementation (`getContext` returns null), so the
- * renderer-thumbnail tests stub the two browser seams the cover uses:
- * the 2D context and the PNG encoder. The production code under test is
- * untouched; without the stub its typed 'no canvas' error degrades the
- * block to the file icon, which is the correct jsdom behaviour.
+ * renderer-cover tests stub the two browser seams the cover uses: the 2D
+ * context and the PNG encoder. Both are restored in `afterEach` — always,
+ * even when a test fails midway — so no later test sees a stale seam. The
+ * production code under test is untouched; without the stub its typed
+ * 'no canvas' error degrades the block to the file icon, which is the
+ * correct jsdom behaviour.
  */
-function stubCanvasEncode(): {restore: () => void} {
-  const drawImage = vi.fn();
-  const putImageData = vi.fn();
-  const getContext = vi
-    .spyOn(HTMLCanvasElement.prototype, 'getContext')
-    .mockReturnValue({drawImage, putImageData} as never);
-  const toBlob = vi
-    .spyOn(HTMLCanvasElement.prototype, 'toBlob')
-    .mockImplementation((callback: (blob: Blob | null) => void) => {
-      callback(new Blob(['page-one-png'], {type: 'image/png'}));
-    });
-  return {
-    restore: () => {
-      getContext.mockRestore();
-      toBlob.mockRestore();
-    },
-  };
+function stubCanvasEncode(): void {
+  const context = {drawImage: vi.fn(), putImageData: vi.fn()};
+  HTMLCanvasElement.prototype.getContext =
+    (() => context) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.toBlob = ((callback: (blob: Blob | null) => void) => {
+    callback(new Blob(['page-one-png'], {type: 'image/png'}));
+  }) as typeof HTMLCanvasElement.prototype.toBlob;
+}
+
+/**
+ * Controllable IntersectionObserver double: records instances, observed
+ * elements, and disconnects, and lets a test report intersection on demand.
+ * The environment has no native observer, so installing this fake activates
+ * the production gating path; without it the cover renders immediately
+ * (the documented fallback).
+ */
+class FakeIntersectionObserver {
+  static instances: FakeIntersectionObserver[] = [];
+  callback: IntersectionObserverCallback;
+  options: IntersectionObserverInit | undefined;
+  observed: Element[] = [];
+  disconnected = false;
+
+  constructor(
+    callback: IntersectionObserverCallback,
+    options?: IntersectionObserverInit,
+  ) {
+    this.callback = callback;
+    this.options = options;
+    FakeIntersectionObserver.instances.push(this);
+  }
+
+  observe(element: Element): void {
+    this.observed.push(element);
+  }
+
+  disconnect(): void {
+    this.disconnected = true;
+  }
+
+  /** Test seam: report every observed element as intersecting. */
+  intersect(): void {
+    this.callback(
+      this.observed.map((element) => ({
+        isIntersecting: true,
+        target: element,
+      })) as unknown as IntersectionObserverEntry[],
+      this as unknown as IntersectionObserver,
+    );
+  }
+}
+
+/** Installs the fake observer (cleared by `vi.unstubAllGlobals`). */
+function stubIntersectionObserver(): void {
+  FakeIntersectionObserver.instances = [];
+  vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver);
 }
 
 /** Fake engine double whose handle records every contract call. */
@@ -156,6 +238,40 @@ const twinBlockExtensions = [
   insertPdfBlocksExtension([seededBlock, seededBlock]),
 ] as const;
 
+/**
+ * One more distinct asset than the cover-cache cap
+ * (`PDF_THUMBNAIL_CACHE_MAX_ENTRIES`, 64 in production), for the eviction
+ * tests: loading all of them must push the first entry out of the cache.
+ */
+const CAP_DISTINCT_ASSETS = 65;
+const capPayloads: PdfNodePayload[] = Array.from(
+  {length: CAP_DISTINCT_ASSETS},
+  (_, index) => ({
+    assetId: `cap-asset-${index}`,
+    title: `Cap ${index}`,
+    pageCount: 1,
+    width: 612,
+    height: 792,
+  }),
+);
+// All distinct assets, then the first one again — by then it was evicted.
+const capEvictionBlockExtensions = [
+  PdfExtension,
+  insertPdfBlocksExtension([
+    ...capPayloads,
+    {...capPayloads[0], title: 'Cap 0 again'},
+  ]),
+] as const;
+// Exactly the cap's worth of distinct assets, then the most recent one
+// again — a within-cap reload that must be served from the cache.
+const capHitBlockExtensions = [
+  PdfExtension,
+  insertPdfBlocksExtension([
+    ...capPayloads.slice(0, -1),
+    {...capPayloads[CAP_DISTINCT_ASSETS - 2], title: 'Cap last again'},
+  ]),
+] as const;
+
 /** Default adapter whose `pdf.loadThumbnail` serves a host page-1 image. */
 const defaultHostAssets: AssetsConfig = {
   fetch: async () => new Blob(),
@@ -174,10 +290,12 @@ const defaultHostAssets: AssetsConfig = {
  */
 function EditorWithPdf({
   assets,
+  debug = false,
   extensions = singleBlockExtensions,
   pdf,
 }: {
   assets?: AssetsConfig | null;
+  debug?: boolean;
   extensions?: readonly AnyLexicalExtension[];
   pdf?: PdfProviderValue;
 }): JSX.Element {
@@ -187,6 +305,7 @@ function EditorWithPdf({
     <CollaborativeEditor
       assets={resolvedAssets}
       collabUrl="ws://collab.test"
+      debug={debug}
       documentId="doc-pdf-block"
       extensions={extensions}
       pdf={pdf}
@@ -200,6 +319,8 @@ beforeEach(() => {
   createObjectURL.mockClear();
   revokeObjectURL.mockClear();
   objectUrlCounter = 0;
+  editorCapture.editor = null;
+  FakeIntersectionObserver.instances = [];
   createObjectURL.mockImplementation(
     () => `blob:pdf-provider-test-${objectUrlCounter++}`,
   );
@@ -231,12 +352,15 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // Always restore the stubbed browser seams, even when a test fails midway.
+  HTMLCanvasElement.prototype.getContext = originalGetContext;
+  HTMLCanvasElement.prototype.toBlob = originalToBlob;
+  recordedViewerProps.length = 0;
   for (const session of sessions.splice(0)) {
     session.provider.destroy();
     session.awareness.destroy();
     session.doc.destroy();
   }
-  vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   if (originalCreateObjectURL === undefined) {
@@ -321,6 +445,28 @@ describe('CollaborativeEditor pdf wiring', () => {
     // The viewer released the document handle when it closed.
     expect(fakeRenderer.handle.close).toHaveBeenCalledTimes(1);
   });
+
+  it('forwards comments, annotations, and canAnnotate to the viewer', async () => {
+    const renderer = makeRenderer(2);
+    const loadBytes = vi.fn(async () => new ArrayBuffer(0));
+    const comments: PdfCommentThread[] = [];
+    const annotations = memoryPdfAnnotations();
+    render(
+      <EditorWithPdf
+        pdf={{annotations, canAnnotate: false, comments, loadBytes, renderer}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', {name: /open .*pdf/i}));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+
+    const props = recordedViewerProps.at(-1);
+    expect(props?.threads).toBe(comments);
+    expect(props?.annotations).toBe(annotations);
+    expect(props?.canAnnotate).toBe(false);
+    expect(props?.renderer).toBe(renderer);
+    expect(props?.source.assetId).toBe('asset');
+  });
 });
 
 describe('block cover through the provider', () => {
@@ -357,7 +503,7 @@ describe('block cover through the provider', () => {
   });
 
   it('renders the cover through the renderer at a small scale and releases the engine', async () => {
-    const canvas = stubCanvasEncode();
+    stubCanvasEncode();
     const renderer = makeRenderer(2);
     const loadBytes = vi.fn(
       async (_assetId: string, _signal?: AbortSignal) => new ArrayBuffer(0),
@@ -379,13 +525,10 @@ describe('block cover through the provider', () => {
     );
     expect(renderer.handle.close).toHaveBeenCalledTimes(1);
     expect(renderer.handle.bitmap.close).toHaveBeenCalledTimes(1);
-
-    cleanup();
-    canvas.restore();
   });
 
   it('renders page 1 once for sibling blocks of the same asset', async () => {
-    const canvas = stubCanvasEncode();
+    stubCanvasEncode();
     const renderer = makeRenderer(2);
     const loadBytes = vi.fn(async () => new ArrayBuffer(0));
     render(
@@ -404,13 +547,10 @@ describe('block cover through the provider', () => {
     // Both blocks share one cached render of page 1.
     expect(renderer.open).toHaveBeenCalledTimes(1);
     expect(renderer.handle.renderTile).toHaveBeenCalledTimes(1);
-
-    cleanup();
-    canvas.restore();
   });
 
   it('clears the rendered cover cache when the provider unmounts', async () => {
-    const canvas = stubCanvasEncode();
+    stubCanvasEncode();
     const renderer = makeRenderer(2);
     const loadBytes = vi.fn(async () => new ArrayBuffer(0));
     const first = render(
@@ -424,9 +564,6 @@ describe('block cover through the provider', () => {
     expect(await screen.findByRole('img', {name: 'Contract'})).toBeTruthy();
     // The cache died with the first provider, so the fresh block re-renders.
     expect(renderer.open).toHaveBeenCalledTimes(2);
-
-    cleanup();
-    canvas.restore();
   });
 
   it('keeps the editor interactive while the cover renders and aborts on unmount', async () => {
@@ -472,6 +609,211 @@ describe('block cover through the provider', () => {
       await screen.findByRole('img', {name: 'Contract (PDF, 2 pages)'}),
     ).toBeTruthy();
     expect(loadBytes).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('provider-scoped thumbnail cache', () => {
+  it('never shares cover entries between co-mounted providers', async () => {
+    stubCanvasEncode();
+    const rendererA = makeRenderer(2);
+    const rendererB = makeRenderer(2);
+    const loadBytesA = vi.fn(async () => new ArrayBuffer(1));
+    const loadBytesB = vi.fn(async () => new ArrayBuffer(2));
+    render(
+      <>
+        <EditorWithPdf
+          assets={null}
+          pdf={{renderer: rendererA, loadBytes: loadBytesA}}
+        />
+        <EditorWithPdf
+          assets={null}
+          pdf={{renderer: rendererB, loadBytes: loadBytesB}}
+        />
+      </>,
+    );
+
+    expect(
+      await screen.findAllByRole('img', {name: 'Contract'}),
+    ).toHaveLength(2);
+    // Each provider rendered its own page 1 through its own engine and
+    // bytes: the same asset id in another tenant never aliases a cover.
+    expect(rendererA.open).toHaveBeenCalledTimes(1);
+    expect(rendererB.open).toHaveBeenCalledTimes(1);
+    const [bytesA] = vi.mocked(rendererA.open).mock.calls[0] ?? [];
+    const [bytesB] = vi.mocked(rendererB.open).mock.calls[0] ?? [];
+    expect((bytesA as ArrayBuffer).byteLength).toBe(1);
+    expect((bytesB as ArrayBuffer).byteLength).toBe(2);
+  });
+
+  it("keeps one provider's cache intact when another provider unmounts", async () => {
+    stubCanvasEncode();
+    const rendererA = makeRenderer(2);
+    const rendererB = makeRenderer(2);
+    const loadBytesA = vi.fn(async () => new ArrayBuffer(1));
+    const loadBytesB = vi.fn(async () => new ArrayBuffer(2));
+    const view = render(
+      <>
+        <EditorWithPdf
+          assets={null}
+          key="a"
+          pdf={{renderer: rendererA, loadBytes: loadBytesA}}
+        />
+        <EditorWithPdf
+          assets={null}
+          debug
+          key="b"
+          pdf={{renderer: rendererB, loadBytes: loadBytesB}}
+        />
+      </>,
+    );
+    expect(
+      await screen.findAllByRole('img', {name: 'Contract'}),
+    ).toHaveLength(2);
+    expect(rendererB.open).toHaveBeenCalledTimes(1);
+    const editorB = editorCapture.editor;
+    expect(editorB).not.toBeNull();
+    if (editorB === null) {
+      throw new Error('Editor B was not captured.');
+    }
+
+    // Unmount provider A's editor. Provider B keeps its editor (stable
+    // keys), and a fresh value object around the same renderer and loader
+    // identities must not retire its cache either.
+    view.rerender(
+      <EditorWithPdf
+        assets={null}
+        debug
+        key="b"
+        pdf={{renderer: rendererB, loadBytes: loadBytesB}}
+      />,
+    );
+    editorB.update(() => {
+      $getRoot().append(
+        $createPdfNode({...seededBlock, title: 'Contract again'}),
+      );
+    });
+
+    expect(
+      await screen.findByRole('img', {name: 'Contract again'}),
+    ).toBeTruthy();
+    // The late sibling block hit B's surviving cache — no re-render for
+    // it, and A's teardown never touched B's entries.
+    expect(rendererB.open).toHaveBeenCalledTimes(1);
+  });
+
+  it('evicts the least recently used cover beyond the cache cap', async () => {
+    stubCanvasEncode();
+    const renderer = makeRenderer(2);
+    const loadBytes = vi.fn(async () => new ArrayBuffer(0));
+    render(
+      <EditorWithPdf
+        assets={null}
+        extensions={capEvictionBlockExtensions}
+        pdf={{renderer, loadBytes}}
+      />,
+    );
+
+    // The last block repeats the first asset — by then the cap evicted it,
+    // so it must render again instead of hitting the cache.
+    expect(
+      await screen.findByRole('img', {name: 'Cap 0 again'}),
+    ).toBeTruthy();
+    expect(renderer.open).toHaveBeenCalledTimes(CAP_DISTINCT_ASSETS + 1);
+  });
+
+  it('serves within-cap reloads from the cache', async () => {
+    stubCanvasEncode();
+    const renderer = makeRenderer(2);
+    const loadBytes = vi.fn(async () => new ArrayBuffer(0));
+    render(
+      <EditorWithPdf
+        assets={null}
+        extensions={capHitBlockExtensions}
+        pdf={{renderer, loadBytes}}
+      />,
+    );
+
+    expect(
+      await screen.findByRole('img', {name: 'Cap last again'}),
+    ).toBeTruthy();
+    // Exactly the cap's worth of distinct assets, then a repeat of the
+    // most recent one: served from the cache, never re-rendered.
+    expect(renderer.open).toHaveBeenCalledTimes(CAP_DISTINCT_ASSETS - 1);
+  });
+
+  it('never opens or renders the document when teardown aborts after the bytes resolve', async () => {
+    const renderer = makeRenderer(2);
+    let resolveBytes!: (bytes: ArrayBuffer) => void;
+    const loadBytes = vi.fn(
+      (_assetId: string, _signal?: AbortSignal) =>
+        new Promise<ArrayBuffer>((resolve) => {
+          resolveBytes = resolve;
+        }),
+    );
+    const view = render(
+      <EditorWithPdf assets={null} pdf={{renderer, loadBytes}} />,
+    );
+    await waitFor(() => expect(loadBytes).toHaveBeenCalledTimes(1));
+
+    view.unmount();
+    // The bytes arrive after the provider went away: the pending render
+    // must die before it wakes the engine, not after.
+    resolveBytes(new ArrayBuffer(4));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(renderer.open).not.toHaveBeenCalled();
+    expect(renderer.handle.pageInfo).not.toHaveBeenCalled();
+    expect(renderer.handle.renderTile).not.toHaveBeenCalled();
+  });
+});
+
+describe('viewport thumbnail laziness', () => {
+  it('waits for the block to near the viewport and never gates the viewer', async () => {
+    stubCanvasEncode();
+    stubIntersectionObserver();
+    const renderer = makeRenderer(2);
+    const loadBytes = vi.fn(async () => new ArrayBuffer(0));
+    render(<EditorWithPdf assets={null} pdf={{renderer, loadBytes}} />);
+
+    const observer = FakeIntersectionObserver.instances[0];
+    expect(observer).toBeDefined();
+    // Covers preload with a generous margin around the viewport.
+    expect(observer?.options?.rootMargin).toBe('200px');
+    // Off-screen: the block renders as a skeleton and nothing loaded.
+    expect(screen.getByRole('button', {name: /open .*pdf/i})).toBeTruthy();
+    expect(screen.getByRole('img', {name: 'Loading Contract'})).toBeTruthy();
+    expect(loadBytes).not.toHaveBeenCalled();
+    expect(renderer.open).not.toHaveBeenCalled();
+
+    // The explicit viewer path is never gated by visibility.
+    fireEvent.click(screen.getByRole('button', {name: /open .*pdf/i}));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(renderer.open).toHaveBeenCalledTimes(1);
+
+    // Nearing the viewport releases the cover render, once.
+    observer?.intersect();
+    expect(await screen.findByRole('img', {name: 'Contract'})).toBeTruthy();
+    expect(renderer.open).toHaveBeenCalledTimes(2);
+    expect(loadBytes).toHaveBeenCalledTimes(2);
+    // The observer is done after the first intersection.
+    expect(observer?.disconnected).toBe(true);
+  });
+
+  it('disconnects the observer when the block unmounts before intersecting', () => {
+    stubIntersectionObserver();
+    const renderer = makeRenderer(2);
+    const loadBytes = vi.fn(async () => new ArrayBuffer(0));
+    const view = render(
+      <EditorWithPdf assets={null} pdf={{renderer, loadBytes}} />,
+    );
+
+    expect(FakeIntersectionObserver.instances).toHaveLength(1);
+    const observer = FakeIntersectionObserver.instances[0];
+    expect(observer.disconnected).toBe(false);
+    expect(loadBytes).not.toHaveBeenCalled();
+
+    view.unmount();
+    expect(observer.disconnected).toBe(true);
   });
 });
 

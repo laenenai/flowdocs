@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   type JSX,
   type ReactNode,
 } from 'react';
@@ -25,8 +26,9 @@ export type PdfProviderValue = {
   /**
    * Delivers one asset's decrypted document bytes. Same shape as
    * `AssetsConfig.pdf.loadBytes`, so a host can pass that hook straight
-   * through. Keep the value object stable (module scope or `useMemo`):
-   * a new identity re-renders every PDF block cover.
+   * through. Re-creating the surrounding value object is harmless: only a
+   * new `renderer` or `loadBytes` identity retires this provider's cached
+   * covers.
    */
   loadBytes: (
     assetId: string,
@@ -43,7 +45,26 @@ export type PdfProviderValue = {
   canAnnotate?: boolean;
 };
 
+/**
+ * Thumbnail services bound to one provider instance's renderer and byte
+ * loader. Package-internal: blocks consume it through the provider, and
+ * the package entry exports only `PdfProvider`/`usePdf`.
+ */
+export type PdfThumbnailScope = {
+  /**
+   * Page-1 thumbnail for one asset, rendered once through the injected
+   * renderer and cached per provider.
+   */
+  load(assetId: string, thumbnailVersion: number): Promise<Blob>;
+  /**
+   * Drops this provider's cached thumbnails and aborts its in-flight
+   * renders. Never touches another provider's scope.
+   */
+  dispose(): void;
+};
+
 const PdfContext = createContext<PdfProviderValue | null>(null);
+const PdfThumbnailScopeContext = createContext<PdfThumbnailScope | null>(null);
 
 export type PdfProviderProps = {
   /**
@@ -55,20 +76,40 @@ export type PdfProviderProps = {
 };
 
 /**
- * Makes the host's PDF wiring available to PDF block decorators. The
- * provider is deliberately permissive like `AssetsProvider`: a missing value
- * is a supported state, so a document containing PDF blocks still opens —
- * the blocks degrade to inert covers instead of breaking the editor, which
- * keeps the zero-configuration behaviour unchanged.
+ * Makes the host's PDF wiring available to PDF block decorators, together
+ * with the per-instance thumbnail scope. The provider is deliberately
+ * permissive like `AssetsProvider`: a missing value is a supported state,
+ * so a document containing PDF blocks still opens — the blocks degrade to
+ * inert covers instead of breaking the editor, which keeps the
+ * zero-configuration behaviour unchanged.
  */
 export function PdfProvider({value, children}: PdfProviderProps): JSX.Element {
-  // Covers rendered through a provider are cached by asset id; they must
-  // never outlive the wiring (and byte access) that produced them, so the
-  // cache is dropped — and in-flight renders aborted — whenever this value
-  // goes away or changes.
-  useEffect(() => clearRenderedPdfThumbnails, [value]);
+  const pdf = value ?? null;
+  // The thumbnail cache lives inside this provider instance, keyed on the
+  // fields that decide the rendered bytes: two co-mounted providers never
+  // share entries (different accounts, tenants, watermarks), while a host
+  // re-creating the value object around the same renderer and loader keeps
+  // them.
+  const thumbnailRenderer = pdf?.renderer;
+  const thumbnailLoadBytes = pdf?.loadBytes;
+  const scope = useMemo(
+    () =>
+      thumbnailRenderer !== undefined && thumbnailLoadBytes !== undefined
+        ? createThumbnailScope({
+            loadBytes: thumbnailLoadBytes,
+            renderer: thumbnailRenderer,
+          })
+        : null,
+    [thumbnailLoadBytes, thumbnailRenderer],
+  );
+  // Teardown is scoped to this provider only: unmounting or rewiring it
+  // clears its own cache and aborts its own in-flight renders, never
+  // another provider's.
+  useEffect(() => () => scope?.dispose(), [scope]);
   return (
-    <PdfContext.Provider value={value ?? null}>{children}</PdfContext.Provider>
+    <PdfThumbnailScopeContext.Provider value={scope}>
+      <PdfContext.Provider value={pdf}>{children}</PdfContext.Provider>
+    </PdfThumbnailScopeContext.Provider>
   );
 }
 
@@ -82,6 +123,15 @@ export function usePdf(): PdfProviderValue | null {
 }
 
 /**
+ * Returns the thumbnail services of the nearest provider instance — its
+ * bounded, provider-scoped cache and its abortable renders. `null` exactly
+ * when `usePdf()` is `null`; the two contexts are always provided together.
+ */
+export function usePdfThumbnailScope(): PdfThumbnailScope | null {
+  return useContext(PdfThumbnailScopeContext);
+}
+
+/**
  * Longest page edge a renderer-produced block cover fits, in CSS pixels.
  * Covers are deliberately tiny: the M0 benchmark measured one 4000×3000 page
  * at 144 DPI as a ~48 MB device buffer, so a block cover must never render
@@ -90,27 +140,20 @@ export function usePdf(): PdfProviderValue | null {
  */
 export const PDF_THUMBNAIL_MAX_EDGE = 320;
 
-/** Cached page-1 covers, keyed by `<assetId>\u0000<thumbnailVersion>`. */
-const renderedThumbnails = new Map<string, Promise<Blob>>();
-
-/** Fetch controllers for in-flight cover renders. */
-const activeThumbnailRenders = new Set<AbortController>();
-
-function thumbnailCacheKey(assetId: string, thumbnailVersion: number): string {
-  return `${assetId}\u0000${thumbnailVersion}`;
-}
-
 /**
- * Drops every cached cover and aborts the in-flight renders. Called when the
- * provider's value goes away, so a cover never outlives the engine wiring
- * (and the byte access) that produced it.
+ * Maximum thumbnails cached per provider. Entries are small PNG covers —
+ * each fits inside {@link PDF_THUMBNAIL_MAX_EDGE} — so this bound keeps the
+ * worst case to a few megabytes while still covering a document's worth of
+ * blocks and their revisions. The cache is least-recently-used: hits refresh
+ * recency and inserts beyond the cap evict the stalest entry.
  */
-function clearRenderedPdfThumbnails(): void {
-  renderedThumbnails.clear();
-  for (const controller of activeThumbnailRenders) {
-    controller.abort();
-  }
-  activeThumbnailRenders.clear();
+export const PDF_THUMBNAIL_CACHE_MAX_ENTRIES = 64;
+
+/** Abort marker for renders cancelled by provider teardown; never surfaces. */
+function thumbnailAbortError(): Error {
+  const error = new Error('The PDF thumbnail render was cancelled.');
+  error.name = 'AbortError';
+  return error;
 }
 
 /** True when the tile is an `ImageBitmap` — the one cover input with a release. */
@@ -156,20 +199,41 @@ async function tileToPngBlob(tile: ImageBitmap | ImageData): Promise<Blob> {
   return blob;
 }
 
-/** Renders page 1 once through the injected renderer, releasing the engine. */
+/**
+ * Renders page 1 once through the injected renderer, releasing the engine
+ * resources before the caller sees the blob. The scope's teardown aborts
+ * the signal at any point, so every await is followed by an aborted check:
+ * a render that teardown caught must die before it wakes the engine — and
+ * never render a tile nobody will see — while still releasing any handle
+ * that was already opened (the `finally` blocks below).
+ */
 async function renderPageOneThumbnail(
-  value: PdfProviderValue,
+  value: Pick<PdfProviderValue, 'loadBytes' | 'renderer'>,
   assetId: string,
+  active: Set<AbortController>,
 ): Promise<Blob> {
   const controller = new AbortController();
-  activeThumbnailRenders.add(controller);
+  active.add(controller);
+  const {signal} = controller;
   try {
-    const bytes = await value.loadBytes(assetId, controller.signal);
+    const bytes = await value.loadBytes(assetId, signal);
+    if (signal.aborted) {
+      throw thumbnailAbortError();
+    }
     const buffer = bytes instanceof Blob ? await bytes.arrayBuffer() : bytes;
+    if (signal.aborted) {
+      throw thumbnailAbortError();
+    }
     const handle = await value.renderer.open(buffer);
     let tile: ImageBitmap | ImageData | null = null;
     try {
+      if (signal.aborted) {
+        throw thumbnailAbortError();
+      }
       const info = await handle.pageInfo(0);
+      if (signal.aborted) {
+        throw thumbnailAbortError();
+      }
       const scale = thumbnailScale(info.widthPt, info.heightPt);
       tile = await handle.renderTile(
         0,
@@ -177,9 +241,16 @@ async function renderPageOneThumbnail(
         scale,
         info.rotation,
       );
-      return await tileToPngBlob(tile);
+      if (signal.aborted) {
+        throw thumbnailAbortError();
+      }
+      const blob = await tileToPngBlob(tile);
+      if (signal.aborted) {
+        throw thumbnailAbortError();
+      }
+      return blob;
     } finally {
-      // Release the engine resources before the caller sees the blob: the
+      // Release the engine resources even on the abort paths: the
       // document handle exactly once, and any bitmap the engine produced.
       if (tile !== null && isImageBitmap(tile)) {
         tile.close();
@@ -187,34 +258,61 @@ async function renderPageOneThumbnail(
       handle.close();
     }
   } finally {
-    activeThumbnailRenders.delete(controller);
+    active.delete(controller);
   }
 }
 
 /**
- * Page-1 cover through the injected renderer, cached by asset id (and
- * thumbnail revision) so sibling blocks of one document — and re-mounts —
- * render the page exactly once. The render is never aborted by a single
- * block unmounting, because the shared result would break the other
- * consumers; it is aborted when the provider goes away. Failures are not
- * cached: the next block retries.
+ * The thumbnail scope of one provider instance: a least-recently-used cache
+ * of encoded covers keyed by `<assetId>\u0000<thumbnailVersion>`, plus the
+ * abort controllers of its in-flight renders. Two scopes never see each
+ * other's entries, and `dispose` clears only this cache and aborts only
+ * these renders.
  */
-export function loadRenderedPdfThumbnail(
-  value: PdfProviderValue,
-  assetId: string,
-  thumbnailVersion: number,
-): Promise<Blob> {
-  const key = thumbnailCacheKey(assetId, thumbnailVersion);
-  const cached = renderedThumbnails.get(key);
-  if (cached !== undefined) {
-    return cached;
+function createThumbnailScope(
+  value: Pick<PdfProviderValue, 'loadBytes' | 'renderer'>,
+): PdfThumbnailScope {
+  /**
+   * Finished-or-pending covers in LRU order (Map iteration order): a hit
+   * re-inserts to refresh recency, and inserts beyond the cap evict the
+   * least recently used entry.
+   */
+  const cache = new Map<string, Promise<Blob>>();
+  const active = new Set<AbortController>();
+
+  function load(assetId: string, thumbnailVersion: number): Promise<Blob> {
+    const key = `${assetId}\u0000${thumbnailVersion}`;
+    const cached = cache.get(key);
+    if (cached !== undefined) {
+      cache.delete(key);
+      cache.set(key, cached);
+      return cached;
+    }
+    const promise = renderPageOneThumbnail(value, assetId, active).catch(
+      (error: unknown) => {
+        // Failures are never memoized: the next block retries.
+        cache.delete(key);
+        throw error;
+      },
+    );
+    cache.set(key, promise);
+    if (cache.size > PDF_THUMBNAIL_CACHE_MAX_ENTRIES) {
+      const leastRecentlyUsed = cache.keys().next();
+      if (!leastRecentlyUsed.done) {
+        cache.delete(leastRecentlyUsed.value);
+      }
+    }
+    return promise;
   }
-  const promise = renderPageOneThumbnail(value, assetId).catch(
-    (error: unknown) => {
-      renderedThumbnails.delete(key);
-      throw error;
+
+  return {
+    load,
+    dispose() {
+      cache.clear();
+      for (const controller of active) {
+        controller.abort();
+      }
+      active.clear();
     },
-  );
-  renderedThumbnails.set(key, promise);
-  return promise;
+  };
 }

@@ -91,8 +91,10 @@ export type CollaborativeEditorProps = {
    * rendered once through the injected renderer — and clicking a block
    * opens the modal `PdfViewer` with these values. Omit it to keep PDF
    * blocks as inert covers: no renderer is then ever constructed and no
-   * engine downloaded, exactly like today. Keep the value stable (module
-   * scope or `useMemo`); a new identity re-renders every PDF cover.
+   * engine downloaded, exactly like today. Covers render lazily, only when
+   * a block nears the viewport, and their cache is scoped to this value's
+   * renderer and byte loader: re-creating the value object is harmless, but
+   * a new `renderer` or `loadBytes` identity retires the cached covers.
    */
   pdf?: PdfProviderValue;
   /**
