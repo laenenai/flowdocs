@@ -186,6 +186,14 @@ function validBody(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const ARCHIVE_DURABILITY_REJECTS = [
+  ['a control-character quote', {quote: 'unsafe\u0001quote'}],
+  [
+    'a nested constructor style key',
+    {style: JSON.parse('{"safe":{"nested":{"constructor":true}}}')},
+  ],
+] as const;
+
 async function createAnnotation(
   fixture: Fixture,
   body: Record<string, unknown> = validBody(),
@@ -321,6 +329,20 @@ describe.skipIf(!TEST_DATABASE_URL)('PDF annotation HTTP routes', () => {
     });
   });
 
+  it.each(ARCHIVE_DURABILITY_REJECTS)(
+    'rejects creation with %s using a typed 400 and stores nothing',
+    async (_name, body) => {
+      await withFixture(async (fixture) => {
+        const response = await createAnnotation(fixture, validBody(body));
+        expect(response.status).toBe(400);
+        await expect(response.json()).resolves.toMatchObject({
+          code: 'PdfAnnotationInvalid',
+        });
+        expect(await listAnnotations(fixture)).toEqual([]);
+      });
+    },
+  );
+
   it('returns 404 for list/create on an image asset and stores nothing', async () => {
     await withFixture(async (fixture) => {
       const imageAssetId = randomUUID();
@@ -364,6 +386,29 @@ describe.skipIf(!TEST_DATABASE_URL)('PDF annotation HTTP routes', () => {
       expect(await listAnnotations(fixture)).toEqual([annotation]);
     });
   });
+
+  it.each(ARCHIVE_DURABILITY_REJECTS)(
+    'rejects a patch with %s using a typed 400 without mutation',
+    async (_name, body) => {
+      await withFixture(async (fixture) => {
+        const created = await createAnnotation(fixture);
+        expect(created.status).toBe(201);
+        const annotation = (await created.json()) as Annotation;
+        const response = await request(
+          'PATCH',
+          annotationPath(fixture, annotation.id),
+          'commenter',
+          fixture.documentId,
+          body,
+        );
+        expect(response.status).toBe(400);
+        await expect(response.json()).resolves.toMatchObject({
+          code: 'PdfAnnotationInvalid',
+        });
+        expect(await listAnnotations(fixture)).toEqual([annotation]);
+      });
+    },
+  );
 
   it('keeps documentId, assetId, and authorId immutable while applying mutable patch fields', async () => {
     await withFixture(async (fixture) => {

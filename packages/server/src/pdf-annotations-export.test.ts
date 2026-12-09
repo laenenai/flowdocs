@@ -380,7 +380,7 @@ describe.skipIf(!TEST_DATABASE_URL)('PDF annotation document archives', () => {
     },
   );
 
-  it('drops annotations from the content profile', async () => {
+  it('omits annotations from the content profile with a warning', async () => {
     const fixture = await makeFixture();
     try {
       await createTwoAnnotations(fixture);
@@ -395,6 +395,35 @@ describe.skipIf(!TEST_DATABASE_URL)('PDF annotation document archives', () => {
       });
       expect(exported.manifest.features.pdfAnnotations).toBe(false);
       expect(exported.manifest.requiredFeatures).not.toContain('pdfAnnotations');
+      expect(exported.manifest.warnings).toContain(
+        'annotations omitted for the content profile',
+      );
+    } finally {
+      await pool.query('DELETE FROM flowdoc_transfers WHERE actor_id = $1', [actor.id]);
+      await pool.query('DELETE FROM documents WHERE bucket = $1', [fixture.bucket]);
+      await pool.query('DELETE FROM buckets WHERE name = $1', [fixture.bucket]);
+    }
+  });
+
+  it('keeps archive export fail-closed for a legacy unexportable row', async () => {
+    const fixture = await makeFixture();
+    try {
+      await pool.query(
+        `INSERT INTO pdf_annotations
+           (id, document_id, asset_id, page, kind, geometry, quote, style, author_id)
+         VALUES ($1, $2, $3, 0, 'highlight', '{}'::jsonb, $4, '{}'::jsonb, $5)`,
+        [
+          randomUUID(),
+          fixture.documentId,
+          fixture.assetId,
+          'legacy\u0001quote',
+          actor.id,
+        ],
+      );
+      await expect(exportFixture(fixture)).rejects.toMatchObject({
+        status: 422,
+        code: 'InvalidAnnotations',
+      });
     } finally {
       await pool.query('DELETE FROM flowdoc_transfers WHERE actor_id = $1', [actor.id]);
       await pool.query('DELETE FROM documents WHERE bucket = $1', [fixture.bucket]);

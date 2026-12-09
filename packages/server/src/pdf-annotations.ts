@@ -45,6 +45,10 @@ const KINDS: ReadonlySet<string> = new Set([
   'rect',
   'ink',
 ]);
+const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+// Match the archive durability rules, including allowed tabs and newlines.
+const NUL_C1_RE = /[\u0000\u0080-\u009f]/u;
+const BODY_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000d\u000e-\u001f]/u;
 
 function invalid(message: string): never {
   throw new HttpError(400, message, 'PdfAnnotationInvalid');
@@ -60,6 +64,22 @@ function plainObject(value: unknown): value is Record<string, unknown> {
   }
   const prototype: unknown = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
+}
+
+function rejectPrototypeKeys(root: unknown): void {
+  const pending: unknown[] = [root];
+  const visited = new WeakSet<object>();
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value !== 'object' || value === null || visited.has(value)) continue;
+    visited.add(value);
+    for (const key of Object.keys(value)) {
+      if (PROTOTYPE_KEYS.has(key)) {
+        invalid(`prototype-related key '${key}' is not allowed`);
+      }
+      pending.push((value as Record<string, unknown>)[key]);
+    }
+  }
 }
 
 function finiteNumber(value: unknown, label: string): number {
@@ -132,11 +152,15 @@ function readQuote(value: unknown): string {
   if (Buffer.byteLength(value, 'utf8') > PDF_ANNOTATION_QUOTE_MAX_BYTES) {
     tooLarge('quote must be at most 8 KiB of UTF-8');
   }
+  if (NUL_C1_RE.test(value) || BODY_CONTROL_RE.test(value)) {
+    invalid('quote contains control characters');
+  }
   return value;
 }
 
 function readStyle(value: unknown): Record<string, unknown> {
   if (!plainObject(value)) invalid('style must be a plain object');
+  rejectPrototypeKeys(value);
   return value;
 }
 

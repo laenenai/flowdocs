@@ -243,9 +243,9 @@ async function readExportSnapshot(
     const storedComments = options.profile === 'archive'
       ? await listCommentThreads(documentId, client)
       : [];
-    const storedAnnotations = options.profile === 'archive'
-      ? await listPdfAnnotationsForDocument(documentId, client)
-      : [];
+    // Content still reads live annotations so omission is visible in the
+    // export warnings; only archive serializes their contents.
+    const storedAnnotations = await listPdfAnnotationsForDocument(documentId, client);
     const allAssets = await listAssets(documentId, client);
     const referencedAssetIds = collectReferencedAssetIds(documentState);
     const byId = new Map(allAssets.map((asset) => [asset.id, asset]));
@@ -264,6 +264,9 @@ async function readExportSnapshot(
     }));
 
     const warnings: string[] = [];
+    if (options.profile === 'content' && storedAnnotations.length > 0) {
+      warnings.push('annotations omitted for the content profile');
+    }
     const annotations =
       options.profile === 'archive'
         ? exportAnnotations(storedAnnotations, options.limits, warnings)
