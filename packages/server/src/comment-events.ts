@@ -155,6 +155,15 @@ class CommentEventListeners {
     };
   }
 
+  /**
+   * Whether at least one listener is registered for the document —
+   * the invariant `add`'s unsubscribe maintains by dropping emptied
+   * entries. Reachable from tests through the memory source.
+   */
+  hasListenersFor(documentId: string): boolean {
+    return this.byDocument.has(documentId);
+  }
+
   dispatch(event: CommentEvent, onListenerError?: (error: unknown) => void): void {
     const documentListeners = this.byDocument.get(event.documentId);
     if (documentListeners === undefined) return;
@@ -305,6 +314,18 @@ export class MemoryCommentEventSource implements CommentEventSource {
 
   subscribe(documentId: string, listener: CommentEventHandler): () => void {
     return this.listeners.add(documentId, listener);
+  }
+
+  /**
+   * Whether the document still has a registry entry. Test introspection
+   * for the cleanup guarantee the SSE route relies on: the entry
+   * appears with the first subscriber and is removed by the last
+   * unsubscribe, never before, so per-document state cannot leak.
+   * Deliberately not part of `CommentEventSource`; production
+   * consumers never need it.
+   */
+  hasSubscribers(documentId: string): boolean {
+    return this.listeners.hasListenersFor(documentId);
   }
 
   publish(eventOrPayload: CommentEvent | string | undefined): void {

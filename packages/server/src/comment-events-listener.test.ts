@@ -1,8 +1,10 @@
 // Comment event listening: an event reaches only the subscribers of its
-// document, and an unsubscribe stops delivery without disturbing the
-// other subscriptions. The tests drive the in-memory double, which
-// shares its registry with the Postgres listener, so they exercise the
-// production fan-out.
+// document, an unsubscribe stops delivery without disturbing the other
+// subscriptions — even the other subscribers of the same document — and
+// a document's registry entry lives from its first subscriber to its
+// last unsubscribe, so per-document state cannot leak. The tests drive
+// the in-memory double, which shares its registry with the Postgres
+// listener, so they exercise the production fan-out.
 
 import {describe, expect, it} from 'vitest';
 
@@ -23,6 +25,41 @@ describe('comment event sources', () => {
     source.publish({documentId: 'doc-b', threadId: 't', kind: 'created', at: 'now'});
     expect(a).toHaveLength(1);
     expect(b).toHaveLength(1);
+  });
+
+  it('fans out to every subscriber of a document until the last unsubscribe', () => {
+    const source = new MemoryCommentEventSource();
+    const first: CommentEvent[] = [];
+    const second: CommentEvent[] = [];
+    const event: CommentEvent = {
+      documentId: 'doc-a',
+      threadId: 't',
+      kind: 'created',
+      at: 'now',
+    };
+    expect(source.hasSubscribers('doc-a')).toBe(false);
+    const offFirst = source.subscribe('doc-a', (e) => first.push(e));
+    const offSecond = source.subscribe('doc-a', (e) => second.push(e));
+
+    // The same publish reaches both viewers of the document.
+    source.publish(event);
+    expect(first).toEqual([event]);
+    expect(second).toEqual([event]);
+    expect(source.hasSubscribers('doc-a')).toBe(true);
+
+    // One viewer leaving must not disturb the other, nor drop the entry.
+    offFirst();
+    expect(source.hasSubscribers('doc-a')).toBe(true);
+    source.publish(event);
+    expect(first).toEqual([event]);
+    expect(second).toEqual([event, event]);
+
+    // The document entry is removed only by the last unsubscribe.
+    offSecond();
+    expect(source.hasSubscribers('doc-a')).toBe(false);
+    source.publish(event);
+    expect(first).toEqual([event]);
+    expect(second).toEqual([event, event]);
   });
 
   it('delivers raw notification payloads through the parser', () => {
