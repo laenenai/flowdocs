@@ -1,12 +1,14 @@
 import {createHash} from 'node:crypto';
 import type {SerializedEditorState} from 'lexical';
 
+import {annotationLookup, validateAnnotationsFile} from './annotations.js';
 import {validateCommentsFile} from './comments.js';
 import {validateDocumentState} from './document.js';
 import {FlowdocError} from './errors.js';
 import type {FlowdocLimits} from './limits.js';
 import {buildManifest} from './manifest.js';
 import type {
+  FlowdocAnnotationsFile,
   FlowdocAssetEntry,
   FlowdocCommentsFile,
   FlowdocHistoryFile,
@@ -16,6 +18,7 @@ import type {
   FlowdocSource,
 } from './types.js';
 import {
+  FLOWDOC_ANNOTATIONS_FILE,
   FLOWDOC_COMMENTS_FILE,
   FLOWDOC_DOCUMENT_FILE,
   FLOWDOC_HISTORY_FILE,
@@ -36,9 +39,15 @@ export type BuildFlowdocInput = {
   document: SerializedEditorState;
   /** Ignored (forced to null) for the `content` profile. */
   comments: FlowdocCommentsFile | null;
+  /** Archive writes an empty versioned file when this is omitted. */
+  annotations?: FlowdocAnnotationsFile | null;
   /** Ignored (forced to null) for the `content` profile. */
   history: FlowdocHistoryFile | null;
-  assets: Array<{entry: FlowdocAssetEntry; bytes: Buffer}>;
+  assets: Array<{
+    entry: FlowdocAssetEntry;
+    bytes: Buffer;
+    pageCount?: number | null;
+  }>;
   /** Export-time notes, preserved in order; builder-derived warnings follow. */
   warnings: string[];
   limits: FlowdocLimits;
@@ -54,6 +63,7 @@ const RESERVED_ASSET_PATHS: ReadonlySet<string> = new Set([
   FLOWDOC_MANIFEST_FILE,
   FLOWDOC_DOCUMENT_FILE,
   FLOWDOC_COMMENTS_FILE,
+  FLOWDOC_ANNOTATIONS_FILE,
   FLOWDOC_HISTORY_FILE,
 ]);
 
@@ -99,14 +109,30 @@ export async function buildFlowdoc(
   const providedAssets = validateProvidedAssets(input.assets);
   const assetIds = new Set(providedAssets.map((asset) => asset.entry.id));
 
-  // 2. Comments: archive always writes comments.json (may be empty); the
-  //    content profile drops them entirely.
+  // 2. Annotations precede comments so every PDF anchor can be checked
+  //    against its annotation's asset and page. Archive always writes both
+  //    JSON files (possibly empty); content drops both entirely.
+  let annotations: FlowdocAnnotationsFile | null = null;
   let comments: FlowdocCommentsFile | null = null;
   let threadIds: Set<string> | undefined;
   if (profile === 'archive') {
+    const annotationAssets = new Map(
+      providedAssets.map((asset) => [
+        asset.entry.id,
+        {mimeType: asset.entry.mimeType, pageCount: asset.pageCount},
+      ]),
+    );
+    annotations = validateAnnotationsFile(
+      input.annotations ?? {version: 1, annotations: []},
+      {assets: annotationAssets, limits},
+    );
     const rawComments =
       input.comments === null ? {threads: []} : input.comments;
-    comments = validateCommentsFile(rawComments, {assetIds, limits});
+    comments = validateCommentsFile(rawComments, {
+      assetIds,
+      annotations: annotationLookup(annotations),
+      limits,
+    });
     threadIds = new Set(comments.threads.map((thread) => thread.id));
   }
 
@@ -174,6 +200,15 @@ export async function buildFlowdoc(
   if (comments !== null) {
     files.set(FLOWDOC_COMMENTS_FILE, serializeJson(comments));
   }
+  if (annotations !== null) {
+    const bytes = serializeJson(annotations);
+    if (bytes.length > limits.maxCommentsBytes) {
+      throw payloadTooLarge(
+        `annotations.json is ${bytes.length} bytes, exceeding ${limits.maxCommentsBytes}`,
+      );
+    }
+    files.set(FLOWDOC_ANNOTATIONS_FILE, bytes);
+  }
   if (history !== null) {
     files.set(FLOWDOC_HISTORY_FILE, serializeJson(history));
   }
@@ -197,6 +232,7 @@ export async function buildFlowdoc(
       .map((asset) => asset.entry)
       .sort((a, b) => compareByteWise(a.id, b.id)),
     commentsCount: comments === null ? 0 : comments.threads.length,
+    annotationsCount: annotations === null ? 0 : annotations.annotations.length,
     historyVersions: history === null ? 0 : history.versions.length,
     historyIncluded: history !== null,
     checksums,

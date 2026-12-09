@@ -1,7 +1,8 @@
 import type {SerializedEditorState} from 'lexical';
 
-import type {ProcessedImage} from '../assets.js';
+import type {ProcessedImage, ProcessedPdf} from '../assets.js';
 import type {AssetMimeType} from '../assets-types.js';
+import type {PdfAnnotation} from '../pdf-annotations.js';
 
 export const FLOWDOC_FORMAT = 'flowdoc';
 export const FLOWDOC_FORMAT_VERSION = 1;
@@ -9,6 +10,7 @@ export const FLOWDOC_FILE_EXTENSION = '.flowdoc';
 export const FLOWDOC_MANIFEST_FILE = 'manifest.json';
 export const FLOWDOC_DOCUMENT_FILE = 'document.json';
 export const FLOWDOC_COMMENTS_FILE = 'comments.json';
+export const FLOWDOC_ANNOTATIONS_FILE = 'annotations.json';
 export const FLOWDOC_HISTORY_FILE = 'history.json';
 export const FLOWDOC_ASSETS_DIR = 'assets';
 /**
@@ -24,17 +26,21 @@ export type FlowdocProfile = 'content' | 'archive';
 
 export type FlowdocFeatureName =
   | 'images'
+  | 'pdfs'
   | 'hostAnchors'
   | 'blockIds'
   | 'comments'
+  | 'pdfAnnotations'
   | 'history'
   | 'sealedBlocks';
 
 export type FlowdocFeatures = {
   images: boolean;
+  pdfs: boolean;
   hostAnchors: boolean;
   blockIds: boolean;
   comments: boolean;
+  pdfAnnotations: boolean;
   history: boolean;
   sealedBlocks: boolean;
   /** Unknown optional features are preserved so newer writers round-trip. */
@@ -81,6 +87,12 @@ export type FlowdocCommentsInfo = {
   count: number;
 };
 
+export type FlowdocAnnotationsInfo = {
+  included: boolean;
+  file: typeof FLOWDOC_ANNOTATIONS_FILE | null;
+  count: number;
+};
+
 export type FlowdocHistoryInfo = {
   included: boolean;
   file: typeof FLOWDOC_HISTORY_FILE | null;
@@ -98,6 +110,7 @@ export type FlowdocManifest = {
   requiredFeatures: FlowdocFeatureName[];
   assets: FlowdocAssetEntry[];
   comments: FlowdocCommentsInfo;
+  annotations: FlowdocAnnotationsInfo;
   history: FlowdocHistoryInfo;
   checksumAlgorithm: 'sha256';
   checksums: Record<string, string>;
@@ -134,6 +147,11 @@ export type FlowdocCommentsFile = {
   threads: FlowdocCommentThread[];
 };
 
+export type FlowdocAnnotationsFile = {
+  version: 1;
+  annotations: PdfAnnotation[];
+};
+
 export type FlowdocHistoryVersion = {
   index: number;
   sourceVersionId: number;
@@ -153,7 +171,7 @@ export type FlowdocHistoryFile = {
 export type ParsedFlowdocAsset = {
   entry: FlowdocAssetEntry;
   bytes: Buffer;
-  processed: ProcessedImage;
+  processed: ProcessedImage | ProcessedPdf;
 };
 
 export type ParsedFlowdoc = {
@@ -161,6 +179,7 @@ export type ParsedFlowdoc = {
   document: SerializedEditorState;
   assets: Map<string, ParsedFlowdocAsset>;
   comments: FlowdocCommentsFile | null;
+  annotations: FlowdocAnnotationsFile | null;
   history: FlowdocHistoryFile | null;
   warnings: string[];
 };
@@ -169,8 +188,13 @@ export type ImportPlan = {
   documentId: string;
   title: string;
   document: SerializedEditorState;
-  assets: Array<{sourceId: string; newId: string; processed: ProcessedImage}>;
+  assets: Array<{
+    sourceId: string;
+    newId: string;
+    processed: ProcessedImage | ProcessedPdf;
+  }>;
   comments: FlowdocCommentsFile | null;
+  annotations: FlowdocAnnotationsFile | null;
   history: FlowdocHistoryFile | null;
   warnings: string[];
 };

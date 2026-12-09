@@ -30,6 +30,7 @@ export type FlowdocErrorCode =
   | 'InvalidMention'
   | 'InvalidBlockId'
   | 'InvalidComments'
+  | 'InvalidAnnotations'
   | 'InvalidHistory'
   | 'HistoryTooLarge'
   | 'CommentsTooLarge'

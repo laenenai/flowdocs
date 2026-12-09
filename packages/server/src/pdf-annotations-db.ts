@@ -1,5 +1,7 @@
 import {randomUUID} from 'node:crypto';
 
+import type {PoolClient} from 'pg';
+
 import {pool} from './db-pool.js';
 import type {
   PdfAnnotation,
@@ -36,6 +38,58 @@ function annotationOf(row: PdfAnnotationRow): PdfAnnotation {
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
   };
+}
+
+export async function listPdfAnnotationsForDocument(
+  documentId: string,
+  client?: PoolClient,
+): Promise<PdfAnnotation[]> {
+  const result = await (client ?? pool).query<PdfAnnotationRow>(
+    `SELECT ${COLUMNS}
+       FROM pdf_annotations
+      WHERE document_id = $1 AND deleted_at IS NULL
+      ORDER BY created_at ASC, id ASC`,
+    [documentId],
+  );
+  return result.rows.map(annotationOf);
+}
+
+/** Insert one validated, already-remapped archive set atomically. */
+export async function insertImportedPdfAnnotations(
+  documentId: string,
+  annotations: PdfAnnotation[],
+): Promise<void> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    for (const annotation of annotations) {
+      await client.query(
+        `INSERT INTO pdf_annotations
+           (id, document_id, asset_id, page, kind, geometry, quote, style,
+            author_id, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::jsonb, $9, $10, $11)`,
+        [
+          annotation.id,
+          documentId,
+          annotation.assetId,
+          annotation.page,
+          annotation.kind,
+          JSON.stringify(annotation.geometry),
+          annotation.quote,
+          JSON.stringify(annotation.style),
+          annotation.authorId,
+          new Date(annotation.createdAt),
+          new Date(annotation.updatedAt),
+        ],
+      );
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function listPdfAnnotations(

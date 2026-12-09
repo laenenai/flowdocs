@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 
 import type {SerializedEditorState} from 'lexical';
 
+import {remapAnnotations} from './annotations.js';
 import {remapComments} from './comments.js';
 import {remapDocumentState, stripCommentMarks} from './document.js';
 import {FlowdocError} from './errors.js';
@@ -40,16 +41,23 @@ function invalidComments(message: string): FlowdocError {
   return new FlowdocError(422, 'InvalidComments', `Invalid import comments: ${message}`);
 }
 
+function invalidAnnotations(message: string): FlowdocError {
+  return new FlowdocError(422, 'InvalidAnnotations', `Invalid import annotations: ${message}`);
+}
+
 function isRecord(value: unknown): value is NodeRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function generateUuid(
   generateId: () => string,
-  kind: 'asset' | 'document',
+  kind: 'asset' | 'document' | 'annotation',
 ): string {
   const id: unknown = generateId();
   if (typeof id !== 'string' || !UUID_RE.test(id)) {
+    if (kind === 'annotation') {
+      throw invalidAnnotations('generated annotation id must be a UUID');
+    }
     throw kind === 'document'
       ? invalidDocument('generated document id must be a UUID')
       : invalidAsset('generated asset id must be a UUID');
@@ -192,6 +200,32 @@ export function planImport(parsed: ParsedFlowdoc, options: ImportPlanOptions): I
   }
 
   const isContent = parsed.manifest.profile === 'content';
+
+  // Asset ids are allocated first. Annotation ids come next so the later
+  // comment remap can translate every PDF anchor through a complete map.
+  const annotationIds = new Map<string, string>();
+  const newAnnotationIds = new Set<string>();
+  const sourceAnnotationIds = new Set(
+    parsed.annotations?.annotations.map((annotation) => annotation.id) ?? [],
+  );
+  if (!isContent) {
+    for (const annotation of parsed.annotations?.annotations ?? []) {
+      const newId = generateUuid(generateId, 'annotation');
+      if (sourceAnnotationIds.has(newId)) {
+        throw invalidAnnotations(`generated annotation id '${newId}' reuses a source id`);
+      }
+      if (newAnnotationIds.has(newId)) {
+        throw invalidAnnotations(`generated annotation id '${newId}' is duplicated`);
+      }
+      newAnnotationIds.add(newId);
+      annotationIds.set(annotation.id, newId);
+    }
+  }
+  const annotations =
+    isContent || parsed.annotations === null
+      ? null
+      : remapAnnotations(parsed.annotations, {assetIds, annotationIds});
+
   const sourceDocument = isContent
     ? stripCommentMarks(parsed.document).document
     : parsed.document;
@@ -231,7 +265,11 @@ export function planImport(parsed: ParsedFlowdoc, options: ImportPlanOptions): I
   const comments =
     isContent || parsed.comments === null
       ? null
-      : remapComments(parsed.comments, {...maps, generateId: generateReplyId});
+      : remapComments(parsed.comments, {
+          ...maps,
+          annotationIds,
+          generateId: generateReplyId,
+        });
 
   const missingHistoryWarnings = isContent
     ? []
@@ -261,6 +299,7 @@ export function planImport(parsed: ParsedFlowdoc, options: ImportPlanOptions): I
     document: remappedDocument.document,
     assets,
     comments,
+    annotations,
     history: remappedHistory?.file ?? null,
     warnings,
   };

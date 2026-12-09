@@ -133,8 +133,9 @@ FlowDoc document archives include live annotations in `annotations.json`:
 }
 ```
 
-Each entry retains its id, asset id, page, kind, geometry, quote, style,
+Each entry retains its source id, asset id, page, kind, geometry, quote, style,
 author id, and timestamps. Soft-deleted annotations are omitted. Import
-validates that every asset belongs to the target document; annotation ids are
-preserved for round trips, while duplicate ids and cross-document asset
-references are rejected.
+validates that every asset belongs to the target document, rejects duplicate
+ids and cross-document asset references, then assigns fresh annotation ids and
+remaps every PDF comment anchor through the same asset/annotation id maps. See
+`flowdoc-format.md` for the manifest and remap contract.

@@ -596,12 +596,14 @@ export async function insertImportedCommentThreads(
     for (const thread of threads) {
       const anchor = thread.anchor;
       const isImage = anchor.kind === 'image';
+      const isPdf = anchor.kind === 'pdf';
       await client.query(
         `INSERT INTO comment_threads
            (id, document_id, quote, body, author_id, author_name, author_color,
-            anchor_kind, asset_id, asset_x, asset_y, resolved,
-            created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+            anchor_kind, asset_id, asset_x, asset_y, annotation_id, page,
+            resolved, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                 $14, $15, $16)`,
         [
           thread.id,
           documentId,
@@ -610,10 +612,12 @@ export async function insertImportedCommentThreads(
           thread.author.id,
           thread.author.name,
           thread.author.color ?? null,
-          isImage ? 'image' : 'text',
-          isImage ? anchor.assetId : null,
+          isPdf ? 'pdf' : isImage ? 'image' : 'text',
+          isPdf || isImage ? anchor.assetId : null,
           isImage ? anchor.x : null,
           isImage ? anchor.y : null,
+          isPdf ? anchor.annotationId : null,
+          isPdf ? anchor.page : null,
           thread.resolved,
           new Date(thread.createdAt),
           new Date(thread.updatedAt),
