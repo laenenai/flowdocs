@@ -10,17 +10,33 @@
 - Branch: `feat/tree-adoption-b2`
 - `git diff --name-only 0578e5c..HEAD` for tree paths: (empty)
 
-No tree code changed since the verified baseline. The full `0578e5c..HEAD` diff is
-the app-side encrypted image upload commit `8c4a73c` (merged to `main` in `aeab084`)
-and the docs commits `9567307` and `ce91f7d`; no `packages/server/src/tree`,
-`packages/server/src/collab.ts`, `packages/server/src/collab-config.test.ts`,
-`packages/react/src`, or `migrations` path appears in it. Gates verified at
-`0578e5c` therefore still apply unchanged.
+No tree code changed since the verified baseline. At baseline `ce91f7d`, the full
+`0578e5c..ce91f7d` diff consisted of the app-side encrypted image upload commit
+`8c4a73c` (merged to `main` in `aeab084`) and the docs commits `9567307` and
+`ce91f7d`. Later readiness commits through final HEAD are docs-only, so no
+`packages/server/src/tree`, `packages/server/src/collab.ts`,
+`packages/server/src/collab-config.test.ts`, `packages/react/src`, or `migrations`
+path appears in the final `0578e5c..HEAD` diff. Gates verified at `0578e5c`
+therefore still apply unchanged.
+
+## Traceability
+
+| Task | Commit | Database |
+| --- | --- | --- |
+| 1 Baseline | 9ea8ad3 | — |
+| 2 Migrations | b4572cf | `postgres://lexical:lexical@127.0.0.1:5435/lexical` (disposable `lexical-ci`) |
+| 3 Find bounds | b090d61 | — |
+| 4 Canonical CI | 1792856 | `postgres://lexical:lexical@127.0.0.1:5435/lexical` (CI-managed) |
+| 5 Live proofs | c4f7288 | proof-provisioned Docker stacks |
+| 6 Viewer read-only | 03a1d63 | `.env`: `postgres://lexical@127.0.0.1:55432/flowdoc_showcase` |
+| 7 Close record | faa7df1 | — |
 
 ## Migrations
 
-- Command: `npm run db:migrate`, `npm run db:migrate:down -- 16`, then `npm run db:migrate`.
+- Command: `npm run db:migrate`, `npm run db:migrate:down -- 16`, then `npm run db:migrate`; migration states were checked with `npm run db:migrate:status`.
 - Result: applied `0001`–`0017` (17 migrations, `Pending: 0`); reverted `0017_tree_lifecycle_security.sql` and `0016_template_tree_blueprints.sql` (latest applied `0015`, `Pending: 2`); re-applied `0016_template_tree_blueprints.sql` and `0017_tree_lifecycle_security.sql`; `Pending: 0`.
+- Recovery: the first attempt's `db-e2e` startup was blocked by a stale, idle `lexical-pg-tests` container from a sibling worktree holding port 5435. It was verified to have no clients and removed with its runbook teardown, the `lexical-ci` stack was recreated, and the recorded apply/down/re-apply cycle ran on the fresh database; the first attempt did not produce the recorded results.
+- Teardown: `docker compose -p lexical-ci -f docker-compose.yml --profile e2e down -v`; verified cleanup: `docker volume ls --filter name=lexical-ci` currently returns no volumes.
 
 ## Find bounds
 
@@ -48,18 +64,20 @@ and the docs commits `9567307` and `ce91f7d`; no `packages/server/src/tree`,
 - Seed: `url: http://localhost:5173/tree/04f08eba-67fb-482e-918a-4c95bef7177e`; `viewer: http://localhost:5173/tree/04f08eba-67fb-482e-918a-4c95bef7177e?scoped=viewer&bindings=9cb2b470-d20c-4752-97cc-316971d4f57e:5f8f00dc-1de7-4485-8e63-5b025b583c4b,42183ea6-dc03-4293-bf58-dc8cc9149ecb:2c0651ac-1dc9-496c-a284-66c10b10d77c,5a1334eb-3702-4ce9-b7dc-1c62057089c8:a3a62ed5-2c32-456d-a725-8f9e60fa2573`.
 - Command: `TREE_VIEWER_URL='http://localhost:5173/tree/04f08eba-67fb-482e-918a-4c95bef7177e?scoped=viewer&bindings=9cb2b470-d20c-4752-97cc-316971d4f57e:5f8f00dc-1de7-4485-8e63-5b025b583c4b,42183ea6-dc03-4293-bf58-dc8cc9149ecb:2c0651ac-1dc9-496c-a284-66c10b10d77c,5a1334eb-3702-4ce9-b7dc-1c62057089c8:a3a62ed5-2c32-456d-a725-8f9e60fa2573' node scripts/tree-viewer-readonly.mjs`.
 - Result: pass (exit 0); all three bound sections (`9cb2b470-d20c-4752-97cc-316971d4f57e`, `42183ea6-dc03-4293-bf58-dc8cc9149ecb`, `5a1334eb-3702-4ce9-b7dc-1c62057089c8`) rendered `contenteditable=false`, left their text unchanged after the typed marker, and reported `read-only and connected`; `viewer read-only: ok (3 connected sections, all non-editable)`.
+- Recovery: the initial `mise run dev` hit a worktree-specific Redis port conflict and left two never-started `feat-go-bff-dex-app-*` containers plus a volume. The proof was run with `npm run dev` directly, and the controller later removed the leftovers with `docker rm` and `docker volume rm`. Go app ports 5273, 3100, and 1334 stayed up.
 
 ## Disposition
 
 - Automated, migration, find-bound, canonical CI, and security gates: pass.
 - Live proofs: all re-run and passed.
 - Tree code changed since 0578e5c: no.
+- The release review's whole-branch security and UX/accessibility disposition still applies; no tree code changed after `0578e5c`, so no new whole-branch review was required.
 - B2.1 may start: yes.
 
 ## Open release follow-up
 
 | Item | Owner | Trigger | Revert condition |
 | --- | --- | --- | --- |
-| Full-size Compose load/soak + container-memory growth | release owner | Post-merge, supported host with container-memory measurement | Revert the tree merge if the gate regresses |
+| Full-size Compose load/soak + container-memory growth | Pascal Laenen (maintainer) | Post-merge, supported host with container-memory measurement | Revert the tree merge if the gate regresses |
 
 This item does not gate B2.1.
