@@ -106,6 +106,13 @@ export class PdfViewerError extends Error {
   }
 }
 
+export type PdfCreateThreadInput = {
+  annotationId: string;
+  assetId: string;
+  page: number;
+  quote: string;
+};
+
 export type PdfViewerProps = {
   /** Which document to display. */
   source: PdfViewerSource;
@@ -121,12 +128,20 @@ export type PdfViewerProps = {
    * Without a renderer the viewer shows a typed error instead.
    */
   renderer?: PdfRenderer;
-  /**
-   * Comment threads attached to PDF annotations. The shell accepts them so
-   * the annotation layer (a later milestone) can render pins; it does not
-   * interpret them yet.
-   */
+  /** Comment threads attached to this source's PDF annotations. */
   threads?: PdfCommentThread[];
+  /** Creates a thread after its annotation has been persisted. */
+  onCreateThread?: (
+    input: PdfCreateThreadInput,
+  ) => Promise<PdfCommentThread>;
+  /** Replies to a thread; the host owns persistence and refreshes `threads`. */
+  onReplyThread?: (threadId: string, body: string) => Promise<unknown>;
+  /** Changes a thread's resolved state without changing its annotation. */
+  onResolveThread?: (threadId: string, resolved: boolean) => Promise<unknown>;
+  /** Deletes only a thread, never its annotation. */
+  onDeleteThread?: (threadId: string) => Promise<unknown>;
+  /** Called when the reader opens a thread badge or its annotated pin. */
+  onOpenThread?: (threadId: string) => void;
   /**
    * Annotation backend for the viewer's annotation tools. The shell
    * accepts it for the same later milestone; it never calls it yet.

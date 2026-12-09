@@ -403,6 +403,11 @@ export function PdfThumbnail({
           canAnnotate={pdf.canAnnotate}
           loadBytes={loadViewerBytes}
           onClose={() => setViewerOpen(false)}
+          onCreateThread={pdf.onCreateThread}
+          onDeleteThread={pdf.onDeleteThread}
+          onOpenThread={pdf.onOpenThread}
+          onReplyThread={pdf.onReplyThread}
+          onResolveThread={pdf.onResolveThread}
           renderer={pdf.renderer}
           source={{assetId, pageCount, title}}
           threads={pdf.comments}

@@ -8,7 +8,7 @@ import {
 } from 'react';
 import type {PdfAnnotationsAdapter} from './annotations';
 import type {PdfRenderer} from './renderer';
-import type {PdfCommentThread} from './types';
+import type {PdfCommentThread, PdfCreateThreadInput} from './types';
 
 /**
  * The PDF engine wiring a host injects through `CollaborativeEditor`'s `pdf`
@@ -41,6 +41,13 @@ export type PdfProviderValue = {
   annotations?: PdfAnnotationsAdapter;
   /** Comment threads attached to this document's PDF annotations. */
   comments?: PdfCommentThread[];
+  onCreateThread?: (
+    input: PdfCreateThreadInput,
+  ) => Promise<PdfCommentThread>;
+  onReplyThread?: (threadId: string, body: string) => Promise<unknown>;
+  onResolveThread?: (threadId: string, resolved: boolean) => Promise<unknown>;
+  onDeleteThread?: (threadId: string) => Promise<unknown>;
+  onOpenThread?: (threadId: string) => void;
   /** Whether this user may annotate; forwarded to the viewer. */
   canAnnotate?: boolean;
 };

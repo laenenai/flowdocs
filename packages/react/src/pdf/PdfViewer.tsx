@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type JSX,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -23,7 +24,13 @@ import {
 } from './viewer/annotationLayer';
 import {Camera, type CameraState} from './viewer/camera';
 import {applyFindHighlights, findMatches} from './viewer/find';
-import {buildSelectionQuads} from './viewer/selection';
+import {buildSelectionQuads, pdfRectToViewport} from './viewer/selection';
+import {
+  pdfThreadAnchorRect,
+  pdfThreadsForAnnotation,
+  pdfThreadsForAsset,
+  unresolvedPdfThreadCount,
+} from './pdfThreads';
 import {
   buildTextSpans,
   readSelectionRange,
@@ -38,6 +45,8 @@ import {
 } from './viewer/tileScheduler';
 import {
   PdfViewerError,
+  type PdfCommentThread,
+  type PdfCreateThreadInput,
   type PdfPageInfo,
   type PdfTextChar,
   type PdfTextSelection,
@@ -243,6 +252,12 @@ export function PdfViewer({
   onSelectionChange,
   annotations,
   canAnnotate = false,
+  threads = [],
+  onCreateThread,
+  onReplyThread,
+  onResolveThread,
+  onDeleteThread,
+  onOpenThread,
 }: PdfViewerProps): JSX.Element {
   const [state, setState] = useState<PdfViewerState>({status: 'loading'});
   const [page, setPage] = useState(() => {
@@ -260,6 +275,14 @@ export function PdfViewer({
   const [selection, setSelection] = useState<PdfTextSelection | null>(null);
   const [findQuery, setFindQuery] = useState('');
   const [activeFindMatch, setActiveFindMatch] = useState(0);
+  const [pendingThreadCreate, setPendingThreadCreate] = useState<{
+    input: PdfCreateThreadInput;
+    message: string;
+  } | null>(null);
+  const [threadMutationError, setThreadMutationError] = useState<string | null>(
+    null,
+  );
+  const [replyBodies, setReplyBodies] = useState<Record<string, string>>({});
   const handleRef = useRef<PdfDocumentHandle | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
@@ -290,6 +313,9 @@ export function PdfViewer({
   useEffect(() => {
     setAnnotationItems([]);
     setActiveAnnotationId(null);
+    setPendingThreadCreate(null);
+    setThreadMutationError(null);
+    setReplyBodies({});
     if (annotations === undefined) {
       annotationRefreshRef.current = null;
       return;
@@ -438,6 +464,10 @@ export function PdfViewer({
     findResults.length === 0
       ? 0
       : Math.min(activeFindMatch, findResults.length - 1);
+  const assetThreads = useMemo(
+    () => pdfThreadsForAsset(threads, source.assetId),
+    [source.assetId, threads],
+  );
 
   useEffect(() => {
     const handle = handleRef.current;
@@ -808,17 +838,51 @@ export function PdfViewer({
     onErrorRef.current?.(new PdfAnnotationViewerError(operation, error));
   };
 
+  const threadErrorDetail = (error: unknown, fallback: string): string =>
+    error instanceof Error && error.message ? error.message : fallback;
+
+  const reportThreadError = (action: string, error: unknown): void => {
+    onErrorRef.current?.(
+      new Error(`Could not ${action} the PDF comment thread.`, {cause: error}),
+    );
+  };
+
+  const createThread = async (input: PdfCreateThreadInput): Promise<void> => {
+    if (onCreateThread === undefined) return;
+    setPendingThreadCreate(null);
+    setThreadMutationError(null);
+    try {
+      // The annotation is already durable before this host callback runs.
+      await onCreateThread(input);
+    } catch (error) {
+      setPendingThreadCreate({
+        input,
+        message: threadErrorDetail(error, 'Could not create the comment thread.'),
+      });
+      reportThreadError('create', error);
+    }
+  };
+
   const persistAnnotation = async (input: CreateAnnotationInput) => {
     if (!canCreate || annotations === undefined) return;
+    let created: PdfAnnotation;
     try {
-      const created = await annotations.create(input);
-      const refresh = annotationRefreshRef.current;
-      if (refresh === null) return;
-      setActiveAnnotationId(created.id);
-      await refresh();
+      created = await annotations.create(input);
     } catch (error) {
       reportAnnotationError('create', error);
+      return;
     }
+    const refresh = annotationRefreshRef.current;
+    if (refresh === null) return;
+    setActiveAnnotationId(created.id);
+    await refresh();
+    if (annotationRefreshRef.current !== refresh) return;
+    await createThread({
+      annotationId: created.id,
+      assetId: created.assetId,
+      page: created.page,
+      quote: created.quote,
+    });
   };
 
   const currentSelection = (): PdfTextSelection | null => {
@@ -890,6 +954,62 @@ export function PdfViewer({
     (annotation) =>
       annotation.id === activeAnnotationId && annotation.page === page - 1,
   );
+  const activeThreads =
+    activeAnnotationId === null
+      ? []
+      : pdfThreadsForAnnotation(assetThreads, activeAnnotationId, page - 1);
+  const activePendingThreadCreate =
+    pendingThreadCreate?.input.annotationId === activeAnnotationId &&
+    pendingThreadCreate.input.page === page - 1
+      ? pendingThreadCreate
+      : null;
+
+  const selectAnnotation = (annotationId: string): void => {
+    setActiveAnnotationId(annotationId);
+    setThreadMutationError(null);
+    const thread = assetThreads.find(
+      (candidate) =>
+        candidate.anchor.annotationId === annotationId &&
+        candidate.anchor.page === page - 1,
+    );
+    if (thread !== undefined) onOpenThread?.(thread.id);
+  };
+
+  const openThread = (thread: PdfCommentThread): void => {
+    setActiveAnnotationId(thread.anchor.annotationId);
+    setThreadMutationError(null);
+    onOpenThread?.(thread.id);
+  };
+
+  const runThreadMutation = async (
+    action: string,
+    operation: () => Promise<unknown>,
+  ): Promise<boolean> => {
+    setThreadMutationError(null);
+    try {
+      await operation();
+      return true;
+    } catch (error) {
+      setThreadMutationError(
+        threadErrorDetail(error, `Could not ${action} the comment thread.`),
+      );
+      reportThreadError(action, error);
+      return false;
+    }
+  };
+
+  const replyToThread = async (threadId: string): Promise<void> => {
+    if (onReplyThread === undefined) return;
+    const body = (replyBodies[threadId] ?? '').trim();
+    if (body === '') return;
+    const succeeded = await runThreadMutation('reply to', () =>
+      onReplyThread(threadId, body),
+    );
+    if (succeeded) {
+      setReplyBodies((previous) => ({...previous, [threadId]: ''}));
+    }
+  };
+
   const deleteActiveAnnotation = async () => {
     if (!canCreate || annotations === undefined || activeAnnotation === undefined) {
       return;
@@ -897,7 +1017,11 @@ export function PdfViewer({
     try {
       await annotations.delete(activeAnnotation.id);
       if (annotationRefreshRef.current === null) return;
-      setActiveAnnotationId(null);
+      setPendingThreadCreate((current) =>
+        current?.input.annotationId === activeAnnotation.id ? null : current,
+      );
+      // Keep the active id: an orphaned thread stays readable and explicitly
+      // resolvable/deletable after its mark is gone.
       await annotationRefreshRef.current();
     } catch (error) {
       reportAnnotationError('delete', error);
@@ -944,7 +1068,7 @@ export function PdfViewer({
     if (
       event.target instanceof Element &&
       event.target.closest(
-        '.lce-pdf-text-layer, [data-pdf-annotation-pin]',
+        '.lce-pdf-text-layer, [data-pdf-annotation-pin], [data-pdf-thread-pin]',
       ) !== null
     ) {
       return;
@@ -1142,6 +1266,115 @@ export function PdfViewer({
             ×
           </button>
         </div>
+        {(activeThreads.length > 0 || activePendingThreadCreate !== null) ? (
+          <aside
+            aria-label="PDF comment threads"
+            className="lce-pdf-thread-panel"
+          >
+            {activeAnnotation === undefined && activeThreads.length > 0 ? (
+              <p role="status">
+                The annotation was deleted. This comment thread is no longer
+                anchored; the thread itself was kept.
+              </p>
+            ) : null}
+            {activePendingThreadCreate !== null ? (
+              <div role="alert">
+                <p>
+                  {activePendingThreadCreate.message} The annotation was kept.
+                </p>
+                <button
+                  className="lce-pdf-button"
+                  onClick={() =>
+                    void createThread(activePendingThreadCreate.input)
+                  }
+                  type="button"
+                >
+                  Retry create thread
+                </button>
+              </div>
+            ) : null}
+            {threadMutationError !== null ? (
+              <p role="alert">{threadMutationError}</p>
+            ) : null}
+            {activeThreads.map((thread) => {
+              const replyBody = replyBodies[thread.id] ?? '';
+              return (
+                <section data-pdf-thread-panel={thread.id} key={thread.id}>
+                  {thread.quote !== '' ? (
+                    <blockquote>{thread.quote}</blockquote>
+                  ) : null}
+                  <strong>{thread.author.name}</strong>
+                  <p>{thread.body}</p>
+                  {thread.replies.length > 0 ? (
+                    <ul>
+                      {thread.replies.map((reply) => (
+                        <li key={reply.id}>
+                          <strong>{reply.author.name}</strong>
+                          <p>{reply.body}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {onResolveThread !== undefined ? (
+                    <button
+                      className="lce-pdf-button"
+                      onClick={() =>
+                        void runThreadMutation('resolve', () =>
+                          onResolveThread(thread.id, !thread.resolved),
+                        )
+                      }
+                      type="button"
+                    >
+                      {thread.resolved ? 'Reopen thread' : 'Resolve thread'}
+                    </button>
+                  ) : null}
+                  {onDeleteThread !== undefined ? (
+                    <button
+                      className="lce-pdf-button"
+                      onClick={() =>
+                        void runThreadMutation('delete', () =>
+                          onDeleteThread(thread.id),
+                        )
+                      }
+                      type="button"
+                    >
+                      Delete thread
+                    </button>
+                  ) : null}
+                  {onReplyThread !== undefined ? (
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void replyToThread(thread.id);
+                      }}
+                    >
+                      <label>
+                        Reply to PDF thread
+                        <textarea
+                          onChange={(event) =>
+                            setReplyBodies((previous) => ({
+                              ...previous,
+                              [thread.id]: event.target.value,
+                            }))
+                          }
+                          rows={2}
+                          value={replyBody}
+                        />
+                      </label>
+                      <button
+                        className="lce-pdf-button"
+                        disabled={replyBody.trim() === ''}
+                        type="submit"
+                      >
+                        Reply
+                      </button>
+                    </form>
+                  ) : null}
+                </section>
+              );
+            })}
+          </aside>
+        ) : null}
         <div
           className="lce-pdf-stage"
           onPointerCancel={handlePointerEnd}
@@ -1205,7 +1438,7 @@ export function PdfViewer({
                     <PdfAnnotationLayer
                       activeId={activeAnnotationId}
                       annotations={annotationItems}
-                      onSelect={setActiveAnnotationId}
+                      onSelect={selectAnnotation}
                       pageIndex={pageIndex}
                       viewport={{
                         ...info,
@@ -1215,6 +1448,84 @@ export function PdfViewer({
                         rotation: info.rotation,
                       }}
                     />
+                    <div
+                      className="lce-pdf-thread-layer"
+                      style={{...LAYER_STYLE, zIndex: 3, pointerEvents: 'none'}}
+                    >
+                      {annotationItems
+                        .filter((annotation) => annotation.page === pageIndex)
+                        .flatMap((annotation) => {
+                          const anchoredThreads = pdfThreadsForAnnotation(
+                            assetThreads,
+                            annotation.id,
+                            pageIndex,
+                          );
+                          const rect = pdfThreadAnchorRect(annotation);
+                          if (rect === null) return [];
+                          const viewport = {
+                            ...info,
+                            scale: 1,
+                            offsetX: 0,
+                            offsetY: 0,
+                            rotation: info.rotation,
+                          };
+                          const displayed = pdfRectToViewport(
+                            rect,
+                            viewport,
+                            viewport,
+                          );
+                          return anchoredThreads.map((thread, threadIndex) => {
+                            const count = unresolvedPdfThreadCount(thread);
+                            const top =
+                              displayed.top >= 28
+                                ? displayed.top - 24
+                                : displayed.top + displayed.height + 4;
+                            const style: CSSProperties = {
+                              position: 'absolute',
+                              left:
+                                displayed.left +
+                                displayed.width / 2 -
+                                11 +
+                                threadIndex * 24,
+                              top,
+                              width: 22,
+                              height: 22,
+                              padding: 0,
+                              border: 0,
+                              borderRadius: '50%',
+                              background: thread.resolved
+                                ? 'rgba(100, 116, 139, 0.9)'
+                                : 'rgba(25, 118, 210, 0.95)',
+                              color: 'white',
+                              fontSize: 11,
+                              pointerEvents: 'auto',
+                            };
+                            return (
+                              <button
+                                aria-label={`Open PDF comment thread${
+                                  count > 0
+                                    ? `, ${count} unresolved comments`
+                                    : ', resolved'
+                                }`}
+                                data-pdf-thread-id={thread.id}
+                                data-pdf-thread-pin=""
+                                data-unresolved-count={count}
+                                key={thread.id}
+                                onClick={() => openThread(thread)}
+                                style={style}
+                                title={
+                                  thread.resolved ? 'Resolved thread' : 'Open thread'
+                                }
+                                type="button"
+                              >
+                                <span aria-hidden="true">
+                                  {count > 0 ? count : '✓'}
+                                </span>
+                              </button>
+                            );
+                          });
+                        })}
+                    </div>
                   </div>
                 );
               })}

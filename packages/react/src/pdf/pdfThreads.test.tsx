@@ -1,0 +1,389 @@
+// @vitest-environment jsdom
+import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {afterEach, describe, expect, it, vi} from 'vitest';
+import type {CommentThread} from '../comments/types';
+import {PdfViewer} from './PdfViewer';
+import {
+  memoryPdfAnnotations,
+  type PdfAnnotation,
+  type PdfAnnotationsAdapter,
+} from './annotations';
+import type {PdfDocumentHandle, PdfRenderer} from './renderer';
+import type {PdfCommentThread, PdfTextChar} from './types';
+
+const source = {assetId: 'asset-1', title: 'Doc', pageCount: 1};
+const emptyBytes = async () => new ArrayBuffer(0);
+
+function fakeRenderer(): PdfRenderer {
+  const handle: PdfDocumentHandle = {
+    pageCount: vi.fn(() => 1),
+    pageInfo: vi.fn(async () => ({
+      cropBox: {x: 0, y: 0, w: 612, h: 792},
+      heightPt: 792,
+      mediaBox: {x: 0, y: 0, w: 612, h: 792},
+      rotation: 0,
+      userUnit: 1,
+      widthPt: 612,
+    })),
+    renderTile: vi.fn(async (_page, clip, scale) =>
+      ({
+        width: Math.max(1, Math.round(clip.w * scale)),
+        height: Math.max(1, Math.round(clip.h * scale)),
+        close: vi.fn(),
+      }) as unknown as ImageBitmap,
+    ),
+    textPage: vi.fn(async () => []),
+    close: vi.fn(),
+  };
+  return {open: vi.fn(async () => handle)};
+}
+
+function fakeAnnotations(initial: readonly PdfAnnotation[] = []) {
+  const store = memoryPdfAnnotations(initial);
+  return {
+    store,
+    list: vi.fn(store.list),
+    create: vi.fn(store.create),
+    update: vi.fn(store.update),
+    delete: vi.fn(store.delete),
+    subscribe: vi.fn(store.subscribe),
+  } satisfies PdfAnnotationsAdapter & {store: PdfAnnotationsAdapter};
+}
+
+function seedAnnotation(overrides: Partial<PdfAnnotation> = {}): PdfAnnotation {
+  return {
+    id: 'annotation-1',
+    assetId: source.assetId,
+    page: 0,
+    kind: 'pin',
+    geometry: {rect: {x: 100, y: 100, w: 12, h: 12}},
+    quote: 'Quoted text',
+    style: {},
+    authorId: 'author-1',
+    createdAt: '2026-12-09T00:00:00.000Z',
+    updatedAt: '2026-12-09T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function pdfThread(overrides: Partial<PdfCommentThread> = {}): PdfCommentThread {
+  return {
+    id: 'thread-pdf',
+    documentId: 'document-1',
+    quote: 'Quoted text',
+    body: 'Thread body',
+    author: {id: 'author-1', name: 'Ada'},
+    anchor: {
+      kind: 'pdf',
+      assetId: source.assetId,
+      annotationId: 'annotation-1',
+      page: 0,
+    },
+    resolved: false,
+    createdAt: '2026-12-09T00:00:00.000Z',
+    updatedAt: '2026-12-09T00:00:00.000Z',
+    replies: [
+      {
+        id: 'reply-1',
+        threadId: 'thread-pdf',
+        body: 'First reply',
+        author: {id: 'author-2', name: 'Grace'},
+        createdAt: '2026-12-09T00:01:00.000Z',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function textChars(text: string): PdfTextChar[] {
+  return Array.from(text).map((symbol, index) => ({
+    unicode: symbol.codePointAt(0)!,
+    x: 10 + index * 6,
+    y: 40,
+    w: 6,
+    h: 12,
+    size: 12,
+    dir: 0,
+  }));
+}
+
+function selectTextRange(span: HTMLElement, start: number, end: number): void {
+  const range = document.createRange();
+  range.setStart(span.firstChild!, start);
+  range.setEnd(span.firstChild!, end);
+  const selection = window.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+type ViewerOptions = {
+  annotations?: PdfAnnotationsAdapter;
+  canAnnotate?: boolean;
+  renderer?: PdfRenderer;
+  threads?: CommentThread[];
+  onCreateThread?: (input: {
+    annotationId: string;
+    assetId: string;
+    page: number;
+    quote: string;
+  }) => Promise<PdfCommentThread>;
+  onDeleteThread?: (threadId: string) => Promise<unknown>;
+  onError?: (error: Error) => void;
+  onOpenThread?: (threadId: string) => void;
+  onReplyThread?: (threadId: string, body: string) => Promise<unknown>;
+  onResolveThread?: (threadId: string, resolved: boolean) => Promise<unknown>;
+};
+
+function renderViewer({
+  annotations,
+  canAnnotate = false,
+  renderer = fakeRenderer(),
+  threads = [],
+  onCreateThread,
+  onDeleteThread,
+  onError,
+  onOpenThread,
+  onReplyThread,
+  onResolveThread,
+}: ViewerOptions = {}) {
+  return render(
+    <PdfViewer
+      annotations={annotations}
+      canAnnotate={canAnnotate}
+      loadBytes={emptyBytes}
+      onClose={vi.fn()}
+      onCreateThread={onCreateThread}
+      onDeleteThread={onDeleteThread}
+      onError={onError}
+      onOpenThread={onOpenThread}
+      onReplyThread={onReplyThread}
+      onResolveThread={onResolveThread}
+      renderer={renderer}
+      source={source}
+      threads={threads as PdfCommentThread[]}
+    />,
+  );
+}
+
+async function openThread(threadId = 'thread-pdf'): Promise<void> {
+  const pin = await waitFor(() => {
+    const element = document.querySelector(`[data-pdf-thread-id="${threadId}"]`);
+    expect(element).not.toBeNull();
+    return element!;
+  });
+  fireEvent.click(pin);
+}
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('PDF comment threads', () => {
+  it('renders badges only for PDF threads on the open asset and page', async () => {
+    const textThread: CommentThread = {
+      ...pdfThread({id: 'thread-text'}),
+      anchor: {kind: 'text'},
+    };
+    const annotations = fakeAnnotations([
+      seedAnnotation(),
+      seedAnnotation({id: 'annotation-page-2', page: 1}),
+    ]);
+    renderViewer({
+      annotations,
+      threads: [
+        pdfThread(),
+        textThread,
+        pdfThread({
+          id: 'thread-other-page',
+          anchor: {
+            kind: 'pdf',
+            assetId: source.assetId,
+            annotationId: 'annotation-page-2',
+            page: 1,
+          },
+        }),
+        pdfThread({
+          id: 'thread-other-asset',
+          anchor: {
+            kind: 'pdf',
+            assetId: 'asset-2',
+            annotationId: 'annotation-1',
+            page: 0,
+          },
+        }),
+      ],
+    });
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-pdf-thread-id="thread-pdf"]')).not.toBeNull();
+    });
+    expect(document.querySelector('[data-pdf-thread-id="thread-text"]')).toBeNull();
+    expect(document.querySelector('[data-pdf-thread-id="thread-other-page"]')).toBeNull();
+    expect(document.querySelector('[data-pdf-thread-id="thread-other-asset"]')).toBeNull();
+    expect(
+      document
+        .querySelector('[data-pdf-thread-id="thread-pdf"]')
+        ?.getAttribute('data-unresolved-count'),
+    ).toBe('2');
+  });
+
+  it('opens the active annotation panel, shows replies as text, and sends a reply', async () => {
+    const onOpenThread = vi.fn();
+    const onReplyThread = vi.fn(async () => undefined);
+    renderViewer({
+      annotations: fakeAnnotations([seedAnnotation()]),
+      onOpenThread,
+      onReplyThread,
+      threads: [pdfThread({body: '<img src=x onerror=alert(1)>'})],
+    });
+
+    await openThread();
+    expect(await screen.findByText('First reply')).toBeTruthy();
+    expect(screen.getByText('<img src=x onerror=alert(1)>')).toBeTruthy();
+    expect(document.querySelector('.lce-pdf-thread-panel img')).toBeNull();
+    expect(onOpenThread).toHaveBeenCalledWith('thread-pdf');
+
+    fireEvent.change(screen.getByRole('textbox', {name: 'Reply to PDF thread'}), {
+      target: {value: '  Second reply  '},
+    });
+    fireEvent.click(screen.getByRole('button', {name: 'Reply'}));
+    await waitFor(() => {
+      expect(onReplyThread).toHaveBeenCalledWith('thread-pdf', 'Second reply');
+    });
+  });
+
+  it('resolves the open thread through the host callback', async () => {
+    const onResolveThread = vi.fn(async () => undefined);
+    renderViewer({
+      annotations: fakeAnnotations([seedAnnotation()]),
+      onResolveThread,
+      threads: [pdfThread()],
+    });
+
+    await openThread();
+    fireEvent.click(screen.getByRole('button', {name: 'Resolve thread'}));
+    await waitFor(() => {
+      expect(onResolveThread).toHaveBeenCalledWith('thread-pdf', true);
+    });
+  });
+
+  it('creates the annotation before its thread and passes the new annotation id and quote', async () => {
+    const annotations = fakeAnnotations();
+    const renderer = fakeRenderer();
+    vi.mocked((await renderer.open(new ArrayBuffer(0))).textPage).mockResolvedValue(
+      textChars('Hello'),
+    );
+    const order: string[] = [];
+    vi.mocked(annotations.create).mockImplementation(async (input) => {
+      const created = await annotations.store.create(input);
+      order.push(`annotation:${created.id}`);
+      return created;
+    });
+    const onCreateThread = vi.fn(async (input: {
+      annotationId: string;
+      assetId: string;
+      page: number;
+      quote: string;
+    }) => {
+      order.push(`thread:${input.annotationId}`);
+      return pdfThread({
+        id: 'created-thread',
+        anchor: {
+          kind: 'pdf',
+          assetId: input.assetId,
+          annotationId: input.annotationId,
+          page: input.page,
+        },
+      });
+    });
+    renderViewer({annotations, canAnnotate: true, onCreateThread, renderer});
+
+    const span = await screen.findByText('Hello');
+    selectTextRange(span, 1, 4);
+    fireEvent.mouseUp(span);
+    fireEvent.click(screen.getByRole('button', {name: 'Highlight'}));
+
+    await waitFor(() => expect(onCreateThread).toHaveBeenCalledTimes(1));
+    expect(onCreateThread).toHaveBeenCalledWith({
+      annotationId: 'pdf-ann-1',
+      assetId: source.assetId,
+      page: 0,
+      quote: 'ell',
+    });
+    expect(order).toEqual(['annotation:pdf-ann-1', 'thread:pdf-ann-1']);
+    expect(await annotations.store.list(source.assetId)).toHaveLength(1);
+  });
+
+  it('keeps a new annotation when thread creation fails and retries only the thread', async () => {
+    const annotations = fakeAnnotations();
+    const renderer = fakeRenderer();
+    vi.mocked((await renderer.open(new ArrayBuffer(0))).textPage).mockResolvedValue(
+      textChars('Hello'),
+    );
+    const onError = vi.fn();
+    const onCreateThread = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('comments offline'))
+      .mockResolvedValueOnce(
+        pdfThread({
+          id: 'created-thread',
+          anchor: {
+            kind: 'pdf',
+            assetId: source.assetId,
+            annotationId: 'pdf-ann-1',
+            page: 0,
+          },
+        }),
+      );
+    renderViewer({annotations, canAnnotate: true, onCreateThread, onError, renderer});
+
+    const span = await screen.findByText('Hello');
+    selectTextRange(span, 0, 5);
+    fireEvent.mouseUp(span);
+    fireEvent.click(screen.getByRole('button', {name: 'Highlight'}));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('comments offline');
+    expect(alert.textContent).toContain('annotation was kept');
+    expect(await annotations.store.list(source.assetId)).toHaveLength(1);
+    expect(document.querySelector('[data-pdf-annotation-quad]')).not.toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', {name: 'Retry create thread'}));
+    await waitFor(() => expect(onCreateThread).toHaveBeenCalledTimes(2));
+    expect(annotations.create).toHaveBeenCalledTimes(1);
+    expect(onCreateThread).toHaveBeenLastCalledWith({
+      annotationId: 'pdf-ann-1',
+      assetId: source.assetId,
+      page: 0,
+      quote: 'Hello',
+    });
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it('leaves the thread intact but unanchored after deleting its annotation', async () => {
+    const annotations = fakeAnnotations([seedAnnotation()]);
+    const onDeleteThread = vi.fn(async () => undefined);
+    const onResolveThread = vi.fn(async () => undefined);
+    renderViewer({
+      annotations,
+      canAnnotate: true,
+      onDeleteThread,
+      onResolveThread,
+      threads: [pdfThread()],
+    });
+
+    await openThread();
+    fireEvent.click(screen.getByRole('button', {name: 'Delete annotation'}));
+
+    expect(await screen.findByText(/comment thread is no longer anchored/i)).toBeTruthy();
+    expect(onDeleteThread).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-annotation-id="annotation-1"]')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', {name: 'Resolve thread'}));
+    await waitFor(() => expect(onResolveThread).toHaveBeenCalledWith('thread-pdf', true));
+    fireEvent.click(screen.getByRole('button', {name: 'Delete thread'}));
+    await waitFor(() => expect(onDeleteThread).toHaveBeenCalledWith('thread-pdf'));
+    expect(annotations.delete).toHaveBeenCalledTimes(1);
+  });
+});
