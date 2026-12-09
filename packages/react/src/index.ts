@@ -247,3 +247,17 @@ export type {
   PdfRenderer,
   PdfRendererFactory,
 } from './pdf/renderer';
+export {PdfExtension} from './pdf/PdfExtension';
+export {
+  $createPdfNode,
+  $isPdfNode,
+  PDF_NODE_TYPE,
+  PDF_NODE_VERSION,
+  PdfNode,
+  PdfThumbnail,
+} from './pdf/PdfNode';
+export type {
+  PdfNodePayload,
+  PdfThumbnailProps,
+  SerializedPdfNode,
+} from './pdf/PdfNode';
