@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, configure, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,6 +19,12 @@ import {
   uploadDocumentAsset,
 } from '../api/pdfDemo';
 import { PdfShowcasePage } from './PdfShowcasePage';
+
+// The page's thumbnail path is async (blob encode + object URL). Under a full
+// gate run the machine is loaded enough that Testing Library's 1 s default
+// times out intermittently, which reads as a missing thumbnail rather than
+// slow work. 5 s matches the rest of the suite's async budget.
+configure({asyncUtilTimeout: 5_000});
 
 const DOCUMENT_ID = '2db7472e-f902-41de-b547-ea52df68cb7d';
 const ASSET_ID = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
