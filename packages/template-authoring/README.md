@@ -68,8 +68,10 @@ The manifest source is edited in a CodeMirror 6 editor with:
 - Schema-aware completion, inline checks, and hover, driven by a
   package-local JSON Schema of the manifest input.
 - A keyboard model that avoids traps: Tab moves focus out of the editor,
-  Ctrl/Cmd+Space opens completion, and Escape closes it. Indentation comes from
-  auto-indent on Enter and typed spaces.
+  Ctrl/Cmd+Space opens completion, and Escape closes it. On macOS, Cmd+Space
+  is bound but the system may reserve it for Spotlight, so Ctrl+Space is the
+  combination that always works. Indentation comes from auto-indent on Enter
+  and typed spaces.
 
 Inline suggestions and checks are **advisory**: they never gate publishing.
 The server's **Validate** action is authoritative, and Publish stays disabled

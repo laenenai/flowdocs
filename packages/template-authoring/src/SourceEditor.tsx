@@ -1,4 +1,10 @@
-import {autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap} from '@codemirror/autocomplete';
+import {
+  autocompletion,
+  closeBrackets,
+  closeBracketsKeymap,
+  completionKeymap,
+  startCompletion,
+} from '@codemirror/autocomplete';
 import {defaultKeymap, history, historyKeymap} from '@codemirror/commands';
 import {json} from '@codemirror/lang-json';
 import {yaml} from '@codemirror/lang-yaml';
@@ -139,6 +145,8 @@ export function SourceEditor({
             ...searchKeymap,
             ...historyKeymap,
             ...completionKeymap,
+            // The pinned autocomplete distribution binds Ctrl-Space only.
+            {mac: 'Cmd-Space', run: startCompletion},
             ...lintKeymap,
           ]),
           language.of(languageExtensions(format, schema, assistEnabled)),
