@@ -5,7 +5,7 @@ import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
 import {pool} from '../db.js';
 import {ensureBuiltInTreeTemplates} from '../templates/default-tree.js';
-import {addTreeNode, transactTreeMove} from './authoring.js';
+import {addTreeNode, removeTreeNode, transactTreeMove} from './authoring.js';
 import {MemoryTreeEventBus} from './event-bus.js';
 import {instantiateTree} from './instantiate.js';
 import {
@@ -16,7 +16,7 @@ import {
   reviewEditor,
   reviewOwner,
   reviewerClaims,
-} from './review-test-fixtures.js';
+} from './review.test-helpers.js';
 import {
   acceptTree,
   deriveTreeReviewState,
@@ -213,6 +213,135 @@ describe.skipIf(!TEST_DATABASE_URL)('tree review aggregate', () => {
     );
     expect(row.rows[0]?.acceptance_invalidated_at).not.toBeNull();
     expect(await harness.state(tree)).toBe('accepted');
+  });
+
+  it('never derives accepted for a structurally invalidated tree', () => {
+    expect(
+      deriveTreeReviewState({
+        sections: [section('required', 'accepted')],
+        events: [],
+        acceptanceInvalidated: true,
+      }),
+    ).toBe('draft');
+  });
+
+  it('invalidates an accepted moved section and the tree', async () => {
+    const tree = await harness.newTree();
+    const note = await addTreeNode({
+      documentId: tree.documentId,
+      baseVersion: tree.treeVersion,
+      actor: reviewAuthor,
+      claims: ownerClaims,
+      bus: tree.bus,
+      parentId: tree.rootId,
+      sectionTypeKey: 'note',
+      placementKey: null,
+      position: 1,
+    });
+    await harness.setSummary(tree, 'Ready for tree approval');
+    await harness.accept(tree);
+    await harness.accept(tree, note.node.id);
+    await acceptTree({
+      documentId: tree.documentId,
+      actor: reviewOwner,
+      claims: ownerClaims,
+    });
+    expect(await harness.state(tree, note.node.id)).toBe('accepted');
+
+    await transactTreeMove({
+      documentId: tree.documentId,
+      baseVersion: note.treeVersion,
+      actor: reviewAuthor,
+      claims: ownerClaims,
+      bus: tree.bus,
+      nodeId: note.node.id,
+      parentId: tree.rootId,
+      position: 0,
+    });
+
+    expect(await harness.state(tree, note.node.id)).toBe('changed');
+    const row = await pool.query<{acceptance_invalidated_at: string | null}>(
+      `SELECT acceptance_invalidated_at
+         FROM document_trees WHERE document_id = $1`,
+      [tree.documentId],
+    );
+    expect(row.rows[0]?.acceptance_invalidated_at).not.toBeNull();
+  });
+
+  it('records changed evidence for an accepted removed section', async () => {
+    const tree = await harness.newTree();
+    const note = await addTreeNode({
+      documentId: tree.documentId,
+      baseVersion: tree.treeVersion,
+      actor: reviewAuthor,
+      claims: ownerClaims,
+      bus: tree.bus,
+      parentId: tree.rootId,
+      sectionTypeKey: 'note',
+      placementKey: null,
+      position: 1,
+    });
+    await harness.setSummary(tree, 'Ready for tree approval');
+    await harness.accept(tree);
+    await harness.accept(tree, note.node.id);
+    await acceptTree({
+      documentId: tree.documentId,
+      actor: reviewOwner,
+      claims: ownerClaims,
+    });
+
+    await removeTreeNode({
+      documentId: tree.documentId,
+      baseVersion: note.treeVersion,
+      actor: reviewAuthor,
+      claims: ownerClaims,
+      bus: tree.bus,
+      nodeId: note.node.id,
+    });
+
+    const events = await pool.query<{transition: string}>(
+      `SELECT transition FROM tree_review_events
+        WHERE tree_document_id = $1 AND node_ids @> ARRAY[$2]::text[]
+        ORDER BY seq`,
+      [tree.documentId, note.node.id],
+    );
+    expect(events.rows.map((event) => event.transition)).toContain('changed');
+    const row = await pool.query<{acceptance_invalidated_at: string | null}>(
+      `SELECT acceptance_invalidated_at
+         FROM document_trees WHERE document_id = $1`,
+      [tree.documentId],
+    );
+    expect(row.rows[0]?.acceptance_invalidated_at).not.toBeNull();
+  });
+
+  it('invalidates tree acceptance when a node is added', async () => {
+    const tree = await harness.newTree();
+    await harness.setSummary(tree, 'Ready for tree approval');
+    await harness.accept(tree);
+    await acceptTree({
+      documentId: tree.documentId,
+      actor: reviewOwner,
+      claims: ownerClaims,
+    });
+
+    await addTreeNode({
+      documentId: tree.documentId,
+      baseVersion: tree.treeVersion,
+      actor: reviewAuthor,
+      claims: ownerClaims,
+      bus: tree.bus,
+      parentId: tree.rootId,
+      sectionTypeKey: 'note',
+      placementKey: null,
+      position: 1,
+    });
+
+    const row = await pool.query<{acceptance_invalidated_at: string | null}>(
+      `SELECT acceptance_invalidated_at
+         FROM document_trees WHERE document_id = $1`,
+      [tree.documentId],
+    );
+    expect(row.rows[0]?.acceptance_invalidated_at).not.toBeNull();
   });
 
   it('returns a tree with required node ids and a reason, invalidating acceptance', async () => {

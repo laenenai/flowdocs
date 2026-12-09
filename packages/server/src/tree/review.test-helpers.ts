@@ -123,6 +123,13 @@ export function reviewManifest(id: string): TreeTemplateManifest {
         ],
         review: 'optional',
       },
+      note: {
+        label: 'Note',
+        content: {kind: 'document'},
+        blocks: [],
+        checks: [],
+        review: 'optional',
+      },
     },
     tree: {
       root: {
@@ -160,6 +167,7 @@ export type ReviewFixture = {
   summaryBlockId: string;
   treeVersion: number;
   bus: MemoryTreeEventBus;
+  placementMap: Record<string, string>;
 };
 
 export function createReviewHarness(prefix: string) {
@@ -204,6 +212,7 @@ export function createReviewHarness(prefix: string) {
       summaryBlockId: row.block_id,
       treeVersion: created.treeVersion,
       bus,
+      placementMap: created.placementMap,
     };
   }
 
@@ -248,38 +257,53 @@ export function createReviewHarness(prefix: string) {
     }
   }
 
-  async function requirement(fixture: ReviewFixture) {
+  async function requirement(
+    fixture: ReviewFixture,
+    nodeId = fixture.overviewNodeId,
+  ) {
     const loaded = await loadReviewTree(pool, fixture.documentId);
-    return loadSectionRequirement(loaded, fixture.overviewNodeId, {
+    return loadSectionRequirement(loaded, nodeId, {
       claims: reviewerClaims,
       actor: reviewReviewer,
     });
   }
 
-  async function digest(fixture: ReviewFixture): Promise<string> {
-    return (await requirement(fixture)).digest;
+  async function digest(
+    fixture: ReviewFixture,
+    nodeId = fixture.overviewNodeId,
+  ): Promise<string> {
+    return (await requirement(fixture, nodeId)).digest;
   }
 
-  async function state(fixture: ReviewFixture): Promise<string> {
-    return (await requirement(fixture)).state;
+  async function state(
+    fixture: ReviewFixture,
+    nodeId = fixture.overviewNodeId,
+  ): Promise<string> {
+    return (await requirement(fixture, nodeId)).state;
   }
 
-  async function submit(fixture: ReviewFixture): Promise<void> {
+  async function submit(
+    fixture: ReviewFixture,
+    nodeId = fixture.overviewNodeId,
+  ): Promise<void> {
     await submitSection({
       documentId: fixture.documentId,
-      nodeId: fixture.overviewNodeId,
-      expectedDigest: await digest(fixture),
+      nodeId,
+      expectedDigest: await digest(fixture, nodeId),
       actor: reviewAuthor,
       claims: authorClaims,
     });
   }
 
-  async function accept(fixture: ReviewFixture): Promise<void> {
-    await submit(fixture);
+  async function accept(
+    fixture: ReviewFixture,
+    nodeId = fixture.overviewNodeId,
+  ): Promise<void> {
+    await submit(fixture, nodeId);
     await acceptSection({
       documentId: fixture.documentId,
-      nodeId: fixture.overviewNodeId,
-      expectedDigest: await digest(fixture),
+      nodeId,
+      expectedDigest: await digest(fixture, nodeId),
       actor: reviewReviewer,
       claims: reviewerClaims,
     });

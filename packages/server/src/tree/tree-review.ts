@@ -104,6 +104,8 @@ export function deriveTreeReviewState(input: {
     'review' | 'state' | 'blockingChecksPass'
   >[];
   events: readonly TreeReviewEvent[];
+  /** Durable structural invalidation must never derive back to accepted. */
+  acceptanceInvalidated?: boolean;
 }): TreeReviewState {
   const required = input.sections.filter(
     (section) => section.review === 'required',
@@ -119,6 +121,7 @@ export function deriveTreeReviewState(input: {
     return 'returned';
   }
   if (
+    input.acceptanceInvalidated !== true &&
     required.every(
       (section) =>
         section.state === 'accepted' && section.blockingChecksPass,
@@ -187,6 +190,7 @@ export async function acceptTree(input: {
       fromState: deriveTreeReviewState({
         sections,
         events: tree.treeEvents,
+        acceptanceInvalidated: tree.acceptanceInvalidatedAt !== null,
       }),
       toState: 'accepted',
       guardResults: {
@@ -243,6 +247,7 @@ export async function returnTree(input: {
       fromState: deriveTreeReviewState({
         sections,
         events: tree.treeEvents,
+        acceptanceInvalidated: tree.acceptanceInvalidatedAt !== null,
       }),
       toState: 'returned',
       guardResults: {requiredSections: true, manageTree: true},

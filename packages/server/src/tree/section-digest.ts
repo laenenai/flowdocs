@@ -12,8 +12,12 @@ export type SectionDigestBlock = {
   locked: boolean;
 };
 
+/** The workflow identity in force when a section digest is taken. */
+export type SectionDigestWorkflow = {id: string; version: number} | null;
+
 export type SectionDigestInput = {
   label: string;
+  workflow: SectionDigestWorkflow;
   blocks: readonly SectionDigestBlock[];
   content: readonly BlockProjection[];
 };
@@ -41,13 +45,15 @@ export function blockContentDigest(projection: BlockProjection): string {
 }
 
 /**
- * SHA-256 over the canonical section preimage: the section label, every
- * block row's manifest metadata in order, and the ordered live projection.
- * Live block ids are intentionally excluded from both sides of the binding.
+ * SHA-256 over the canonical section preimage: the section label, the
+ * workflow identity in force, every block row's manifest metadata in order,
+ * and the ordered live projection. Live block ids are intentionally excluded
+ * from both sides of the binding.
  */
 export function sectionDigest(input: SectionDigestInput): string {
   return sha256({
     label: input.label,
+    workflow: input.workflow,
     blocks: input.blocks.map((block) => ({
       blockKey: block.blockKey,
       ordinal: block.ordinal,

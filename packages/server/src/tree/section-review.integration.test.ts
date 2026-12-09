@@ -496,4 +496,190 @@ describe.skipIf(!TEST_DATABASE_URL)('tree section review lifecycle', () => {
     ).rejects.toMatchObject({status: 403, code: 'SelfApproval'});
     await tree.bus.stop();
   });
+
+  it('rejects acceptance after a post-submit edit even with the new digest', async () => {
+    const tree = await newTree();
+    await setSummary(tree, 'Submitted text');
+    const submittedDigest = await currentDigest(tree);
+    await submitSection({
+      documentId: tree.documentId,
+      nodeId: tree.overviewNodeId,
+      expectedDigest: submittedDigest,
+      actor: author,
+      claims: authorClaims,
+    });
+
+    await setSummary(tree, 'Edited after submission');
+    const editedDigest = await currentDigest(tree);
+    expect(editedDigest).not.toBe(submittedDigest);
+
+    await expect(
+      acceptSection({
+        documentId: tree.documentId,
+        nodeId: tree.overviewNodeId,
+        expectedDigest: editedDigest,
+        actor: reviewer,
+        claims: reviewerClaims,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'SectionSubmissionStale'});
+    await expect(
+      acceptSection({
+        documentId: tree.documentId,
+        nodeId: tree.overviewNodeId,
+        expectedDigest: submittedDigest,
+        actor: reviewer,
+        claims: reviewerClaims,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'SectionSubmissionStale'});
+    await tree.bus.stop();
+  });
+
+  it('re-evaluates submission requirements when accepting', async () => {
+    const tree = await newTree();
+    const digest = await currentDigest(tree);
+    // Simulate a submit that bypassed submitSection's guards; accept must not
+    // trust the submitted state alone.
+    await pool.query(
+      `INSERT INTO tree_review_events
+         (tree_document_id, node_ids, transition, from_state, to_state,
+          guard_results, decision_context, actor_id, actor_name, reason)
+       VALUES ($1, ARRAY[$2]::text[], 'submit', 'draft', 'submitted',
+               '{}'::jsonb, jsonb_build_object('digest', $3::text),
+               $4, $5, NULL)`,
+      [tree.documentId, tree.overviewNodeId, digest, author.id, author.name],
+    );
+
+    await expect(
+      acceptSection({
+        documentId: tree.documentId,
+        nodeId: tree.overviewNodeId,
+        expectedDigest: digest,
+        actor: reviewer,
+        claims: reviewerClaims,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'RequirementsNotMet'});
+    await tree.bus.stop();
+  });
+
+  it('rejects submit from submitted and accepted states', async () => {
+    const tree = await newTree();
+    await setSummary(tree, 'Ready for review');
+    const digest = await currentDigest(tree);
+    await submitSection({
+      documentId: tree.documentId,
+      nodeId: tree.overviewNodeId,
+      expectedDigest: digest,
+      actor: author,
+      claims: authorClaims,
+    });
+    await expect(
+      submitSection({
+        documentId: tree.documentId,
+        nodeId: tree.overviewNodeId,
+        expectedDigest: digest,
+        actor: author,
+        claims: authorClaims,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'SectionStateConflict'});
+
+    await acceptSection({
+      documentId: tree.documentId,
+      nodeId: tree.overviewNodeId,
+      expectedDigest: digest,
+      actor: reviewer,
+      claims: reviewerClaims,
+    });
+    await expect(
+      submitSection({
+        documentId: tree.documentId,
+        nodeId: tree.overviewNodeId,
+        expectedDigest: digest,
+        actor: author,
+        claims: authorClaims,
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'SectionStateConflict'});
+    await tree.bus.stop();
+  });
+
+  it('invalidates acceptance when the accepted workflow identity changes', async () => {
+    const tree = await newTree();
+    await setSummary(tree, 'Ready for review');
+    await acceptSectionForTest(tree);
+    expect((await requirement(tree)).state).toBe('accepted');
+
+    await pool.query(
+      `UPDATE tree_section_signoffs SET workflow_version = 2
+        WHERE tree_document_id = $1 AND node_id = $2`,
+      [tree.documentId, tree.overviewNodeId],
+    );
+    expect((await requirement(tree)).state).toBe('changed');
+    await tree.bus.stop();
+  });
+
+  it('records the supplied author on service-created content and blocks their acceptance', async () => {
+    const service: Actor = {id: 'service-account', name: 'Service Account'};
+    const secondReviewer: Actor = {
+      id: 'review-second',
+      name: 'Second Reviewer',
+    };
+    const prefilledId = `test/section-review-prefilled-${randomUUID()}`;
+    templateIds.add(prefilledId);
+    const prefilled = manifest();
+    prefilled.id = prefilledId;
+    prefilled.sectionTypes.overview!.blocks[0]!.initialText =
+      'Created by the supplied author';
+    const serviceTemplate = await publishTemplate({
+      manifest: prefilled,
+      scope: 'deployment',
+    });
+
+    const documentId = randomUUID();
+    treeIds.add(documentId);
+    const bus = new MemoryTreeEventBus();
+    await bus.start();
+    try {
+      const created = await instantiateTree({
+        id: documentId,
+        bucket: 'default',
+        key: `tree-service/${documentId}`,
+        title: 'Service-created tree',
+        owner: author,
+        actor: service,
+        template: serviceTemplate,
+        bus,
+      });
+      const nodeId = created.placementMap.overview!;
+      const loaded = await loadReviewTree(pool, documentId);
+      const digest = (await loadSectionRequirement(loaded, nodeId)).digest;
+
+      await submitSection({
+        documentId,
+        nodeId,
+        expectedDigest: digest,
+        actor: reviewer,
+        claims: reviewerClaims,
+      });
+      await expect(
+        acceptSection({
+          documentId,
+          nodeId,
+          expectedDigest: digest,
+          actor: author,
+          claims: reviewerClaims,
+        }),
+      ).rejects.toMatchObject({status: 403, code: 'SelfApproval'});
+
+      await expect(
+        acceptSection({
+          documentId,
+          nodeId,
+          expectedDigest: digest,
+          actor: secondReviewer,
+          claims: reviewerClaims,
+        }),
+      ).resolves.toMatchObject({state: 'accepted'});
+    } finally {
+      await bus.stop();
+    }
+  });
 });

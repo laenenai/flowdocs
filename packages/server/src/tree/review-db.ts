@@ -64,10 +64,17 @@ type EventRow = {
   transition: TreeReviewEvent['transition'];
   from_state: string | null;
   to_state: string | null;
+  guard_results: unknown | null;
+  decision_context: unknown | null;
   actor_id: string;
   actor_name: string;
   reason: string | null;
   created_at: Date | string;
+};
+
+/** Internal event record retaining the decision context (submission digest). */
+export type ReviewEventRecord = TreeReviewEvent & {
+  decisionContext: Record<string, unknown> | null;
 };
 
 export type ReviewTree = {
@@ -81,8 +88,8 @@ export type ReviewTree = {
   manifest: TreeTemplateManifest;
   rows: TreeNodeRow[];
   signoffs: TreeSignoff[];
-  sectionEvents: TreeReviewEvent[];
-  treeEvents: TreeReviewEvent[];
+  sectionEvents: ReviewEventRecord[];
+  treeEvents: ReviewEventRecord[];
 };
 
 function toIsoString(value: Date | string): string {
@@ -110,7 +117,11 @@ const TREE_TRANSITIONS: ReadonlySet<TreeReviewEvent['transition']> = new Set([
   'tree_reopen',
 ]);
 
-function toEvent(row: EventRow): TreeReviewEvent {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function toEvent(row: EventRow): ReviewEventRecord {
   return {
     seq: Number(row.seq),
     nodeIds: row.node_ids ?? [],
@@ -121,6 +132,9 @@ function toEvent(row: EventRow): TreeReviewEvent {
     actorName: row.actor_name,
     reason: row.reason,
     createdAt: toIsoString(row.created_at),
+    decisionContext: isRecord(row.decision_context)
+      ? row.decision_context
+      : null,
   };
 }
 
@@ -246,8 +260,8 @@ export async function loadReviewTree(
     [documentId],
   );
   const events = await db.query<EventRow>(
-    `SELECT seq, node_ids, transition, from_state, to_state, actor_id,
-            actor_name, reason, created_at
+    `SELECT seq, node_ids, transition, from_state, to_state, guard_results,
+            decision_context, actor_id, actor_name, reason, created_at
        FROM tree_review_events
       WHERE tree_document_id = $1
       ORDER BY seq ASC`,
@@ -284,9 +298,13 @@ export async function loadReviewTree(
  * current digest is `changed`.
  */
 export function deriveSectionState(input: {
-  events: readonly TreeReviewEvent[];
+  events: readonly (TreeReviewEvent & {
+    decisionContext?: Record<string, unknown> | null;
+  })[];
   signoffs: readonly TreeSignoff[];
   currentDigest: string;
+  /** The workflow in force now; a different accepted workflow is stale. */
+  workflow?: {id: string; version: number} | null;
 }): TreeSectionReviewState {
   const acceptSignoffs = input.signoffs.filter(
     (signoff) => signoff.decision === 'accept',
@@ -304,11 +322,20 @@ export function deriveSectionState(input: {
       case 'accept': {
         const signoff = acceptSignoffs[acceptIndex];
         acceptIndex += 1;
+        const workflowMatches =
+          input.workflow === undefined
+            ? true
+            : input.workflow !== null &&
+              signoff !== undefined &&
+              signoff.workflowId === input.workflow.id &&
+              signoff.workflowVersion === input.workflow.version;
         if (stickyChanged) {
           state = 'changed';
         } else {
           state =
-            signoff !== undefined && signoff.digest === input.currentDigest
+            signoff !== undefined &&
+            signoff.digest === input.currentDigest &&
+            workflowMatches
               ? 'accepted'
               : 'changed';
         }
@@ -330,6 +357,26 @@ export function deriveSectionState(input: {
     }
   }
   return state;
+}
+
+/** The latest immutable submission and the digest it was submitted at. */
+export function latestSubmission(
+  tree: ReviewTree,
+  nodeId: string,
+): {actorId: string; digest: string | null} | null {
+  const event = tree.sectionEvents
+    .filter(
+      (candidate) =>
+        candidate.transition === 'submit' &&
+        candidate.nodeIds.includes(nodeId),
+    )
+    .at(-1);
+  if (event === undefined) return null;
+  const value = event.decisionContext?.digest;
+  return {
+    actorId: event.actorId,
+    digest: typeof value === 'string' && value !== '' ? value : null,
+  };
 }
 
 function eventsForNode(
@@ -419,8 +466,10 @@ export async function loadSectionRequirement(
         });
 
   const content = [...projections.values()];
+  const workflow = tree.manifest.workflow ?? null;
   const digest = sectionDigest({
     label: node.label,
+    workflow,
     blocks: node.blocks.map((block) => ({
       blockKey: block.blockKey,
       ordinal: block.ordinal,
@@ -437,7 +486,12 @@ export async function loadSectionRequirement(
   });
   const events = eventsForNode(tree, nodeId);
   const signoffs = signoffsForNode(tree, nodeId);
-  const state = deriveSectionState({events, signoffs, currentDigest: digest});
+  const state = deriveSectionState({
+    events,
+    signoffs,
+    currentDigest: digest,
+    workflow,
+  });
   const requiredMet = node.blocks
     .filter((block) => block.required)
     .every((block) => {

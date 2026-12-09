@@ -10,7 +10,7 @@ import {
   createReviewHarness,
   ownerClaims,
   reviewOwner,
-} from './review-test-fixtures.js';
+} from './review.test-helpers.js';
 
 const harness = createReviewHarness('review-invalidation');
 

@@ -172,7 +172,7 @@ export async function instantiateTree(input: {
           built.state,
           {client, createdBy: input.owner.id, createdByName: input.owner.name},
         );
-        await createdHistory(client, contentDocumentId, built.state, input.actor);
+        await createdHistory(client, contentDocumentId, built.state, input.owner);
         await client.query(
           `INSERT INTO document_tree_content (content_document_id, tree_document_id)
            VALUES ($1, $2)`,

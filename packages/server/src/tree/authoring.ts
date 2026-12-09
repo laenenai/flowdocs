@@ -500,6 +500,12 @@ export async function addTreeNode(
       await insertCompiledNode(client, input, locked, node, seeded.get(node.id) ?? []);
     }
     await applyParentPositions(client, input.documentId, input.parentId, policyNodes(actualRows));
+    await invalidateTreeAcceptance(client, {
+      documentId: input.documentId,
+      actor: input.actor,
+      reason: 'Tree structure changed',
+      nodeIds: additions.map((node) => node.id),
+    });
     const nodes = additions.map(visible);
     return {
       value: {
@@ -591,6 +597,14 @@ export async function removeTreeNode(
         );
       }
     }
+    for (const removedNodeId of plan.removedNodeIds!) {
+      await invalidateSectionAcceptance(client, {
+        documentId: input.documentId,
+        nodeId: removedNodeId,
+        actor: input.actor,
+        reason: 'Section removed',
+      });
+    }
     await client.query(
       `DELETE FROM document_nodes WHERE document_id = $1 AND id = ANY($2::text[])`,
       [input.documentId, plan.removedNodeIds],
@@ -660,6 +674,12 @@ export async function transactTreeMove(
       ? [input.parentId]
       : [original.parentId!, input.parentId!];
     for (const parentId of parents) await applyParentPositions(client, input.documentId, parentId, plan.nodes);
+    await invalidateSectionAcceptance(client, {
+      documentId: input.documentId,
+      nodeId: input.nodeId,
+      actor: input.actor,
+      reason: 'Section moved',
+    });
     await invalidateTreeAcceptance(client, {
       documentId: input.documentId,
       actor: input.actor,

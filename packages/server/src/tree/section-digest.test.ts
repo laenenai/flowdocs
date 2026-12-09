@@ -22,6 +22,7 @@ function projection(overrides: Partial<BlockProjection> = {}): BlockProjection {
 function digestInput(): SectionDigestInput {
   return {
     label: 'Overview',
+    workflow: {id: 'flowdoc/single-review', version: 1},
     blocks: [
       {
         blockKey: 'summary',
@@ -110,5 +111,24 @@ describe('sectionDigest', () => {
         }),
       ).not.toBe(sectionDigest(base));
     }
+  });
+
+  it('binds the workflow identity, including its absence', () => {
+    const base = digestInput();
+    expect(
+      sectionDigest({
+        ...base,
+        workflow: {id: 'flowdoc/single-review', version: 2},
+      }),
+    ).not.toBe(sectionDigest(base));
+    expect(
+      sectionDigest({
+        ...base,
+        workflow: {id: 'flowdoc/other-review', version: 1},
+      }),
+    ).not.toBe(sectionDigest(base));
+    expect(sectionDigest({...base, workflow: null})).not.toBe(
+      sectionDigest(base),
+    );
   });
 });

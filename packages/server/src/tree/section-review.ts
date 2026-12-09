@@ -4,6 +4,7 @@ import type {Actor} from '../auth-types.js';
 import {HttpError} from '../types.js';
 import {
   appendReviewEvent,
+  latestSubmission,
   loadReviewTree,
   loadSectionRequirement,
   resolveNodeCapabilities,
@@ -109,6 +110,50 @@ function digestMismatch(): HttpError {
   );
 }
 
+function submissionStale(): HttpError {
+  return new HttpError(
+    409,
+    'The section changed after it was submitted',
+    'SectionSubmissionStale',
+  );
+}
+
+function submissionMissing(): HttpError {
+  return new HttpError(
+    409,
+    'The section has no recorded submission digest',
+    'SectionSubmissionMissing',
+  );
+}
+
+function submitStateConflict(state: string): HttpError {
+  return new HttpError(
+    409,
+    `A ${state} section cannot be submitted again`,
+    'SectionStateConflict',
+    {state},
+  );
+}
+
+function requirementsNotMet(
+  requiredMet: boolean,
+  blockingChecksPass: boolean,
+  checks: TreeSectionRequirement['checks'],
+): HttpError {
+  return new HttpError(
+    409,
+    'Submission requirements are not met',
+    'RequirementsNotMet',
+    {
+      requiredMet,
+      blockingChecksPass,
+      checks: checks.filter(
+        (check) => check.severity === 'blocking' && check.status !== 'pass',
+      ),
+    },
+  );
+}
+
 function requireReviewCapability(
   tree: ReviewTree,
   nodeId: string,
@@ -191,21 +236,20 @@ export async function submitSection(input: {
       input.nodeId,
       access,
     );
+    if (
+      requirement.state === 'submitted' ||
+      requirement.state === 'accepted'
+    ) {
+      throw submitStateConflict(requirement.state);
+    }
     if (requirement.digest !== input.expectedDigest) {
       throw digestMismatch();
     }
     if (!requirement.requiredMet || !requirement.blockingChecksPass) {
-      throw new HttpError(
-        409,
-        'Submission requirements are not met',
-        'RequirementsNotMet',
-        {
-          requiredMet: requirement.requiredMet,
-          blockingChecksPass: requirement.blockingChecksPass,
-          checks: requirement.checks.filter(
-            (check) => check.severity === 'blocking' && check.status !== 'pass',
-          ),
-        },
+      throw requirementsNotMet(
+        requirement.requiredMet,
+        requirement.blockingChecksPass,
+        requirement.checks,
       );
     }
     await appendReviewEvent(client, {
@@ -252,25 +296,38 @@ export async function acceptSection(input: {
     if (requirement.state !== 'submitted') {
       throw stateConflict('submitted', requirement.state);
     }
-    if (requirement.digest !== input.expectedDigest) {
-      throw digestMismatch();
+    // Acceptance is bound to the immutable submission, never to the caller's
+    // current optimistic digest. An edit after submit leaves the state
+    // `submitted`, but the current digest no longer matches what was reviewed.
+    const submission = latestSubmission(tree, input.nodeId);
+    if (submission === null || submission.digest === null) {
+      throw submissionMissing();
+    }
+    if (
+      requirement.digest !== submission.digest ||
+      input.expectedDigest !== submission.digest
+    ) {
+      throw submissionStale();
+    }
+    // Re-evaluate the submission requirements under the same tree lock. A
+    // previously submitted section can become ineligible (for example after a
+    // template/check change) and must not be accepted.
+    if (!requirement.requiredMet || !requirement.blockingChecksPass) {
+      throw requirementsNotMet(
+        requirement.requiredMet,
+        requirement.blockingChecksPass,
+        requirement.checks,
+      );
     }
     requireReviewCapability(tree, input.nodeId, input.claims);
 
-    const submitter = tree.sectionEvents
-      .filter(
-        (event) =>
-          event.transition === 'submit' &&
-          event.nodeIds.includes(input.nodeId),
-      )
-      .at(-1);
     const author = await sectionAuthorWith(
       client,
       input.documentId,
       input.nodeId,
     );
     if (
-      (submitter !== undefined && submitter.actorId === input.actor.id) ||
+      submission.actorId === input.actor.id ||
       (author !== null && author === input.actor.id)
     ) {
       throw selfApproval();
@@ -280,7 +337,7 @@ export async function acceptSection(input: {
       documentId: input.documentId,
       nodeId: input.nodeId,
       decision: 'accept',
-      digest: requirement.digest,
+      digest: submission.digest,
       workflowId: node.workflow.id,
       workflowVersion: node.workflow.version,
       actor: input.actor,
@@ -293,11 +350,12 @@ export async function acceptSection(input: {
       fromState: requirement.state,
       toState: 'accepted',
       guardResults: {
-        digestMatches: true,
+        submissionDigestMatches: true,
+        requirementsMet: true,
         reviewAllowed: true,
         notSubmitterOrAuthor: true,
       },
-      decisionContext: decisionContext(tree, requirement.digest, node.workflow),
+      decisionContext: decisionContext(tree, submission.digest, node.workflow),
       actor: input.actor,
       reason: normalizedReason(input.reason),
     });
