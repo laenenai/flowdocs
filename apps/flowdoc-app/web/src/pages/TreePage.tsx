@@ -12,8 +12,11 @@ import {
   type TreeSnapshot,
   type TreeNode,
 } from '../api/trees';
+import { getTreeRequirements, type TreeRequirements } from '../api/review';
 import { SectionEditor } from '../components/SectionEditor';
 import { TreeOutline } from '../components/TreeOutline';
+import { TreeReviewPanel } from '../components/TreeReviewPanel';
+import { useTreeEvents } from '../hooks/useTreeEvents';
 
 function directChildren(nodes: readonly TreeNode[], parentId: string): TreeNode[] {
   return nodes
@@ -35,7 +38,10 @@ function optionLabel(label: string | { en?: string; ar?: string }, fallback: str
 export function TreePage() {
   const { id } = useParams<{ id: string }>();
   const [snapshot, setSnapshot] = useState<TreeSnapshot | null>(null);
+  const [requirements, setRequirements] = useState<TreeRequirements | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -48,10 +54,33 @@ export function TreePage() {
     return loaded;
   }, [id]);
 
+  const refreshRequirements = useCallback(async (): Promise<TreeRequirements | null> => {
+    if (id === undefined) return null;
+    setReviewLoading(true);
+    try {
+      const loaded = await getTreeRequirements(id);
+      setRequirements(loaded);
+      setReviewError(null);
+      return loaded;
+    } catch (error: unknown) {
+      setReviewError(describeTreeError(error));
+      return null;
+    } finally {
+      setReviewLoading(false);
+    }
+  }, [id]);
+
+  const refreshAll = useCallback(async (): Promise<void> => {
+    await Promise.all([refresh(), refreshRequirements()]);
+  }, [refresh, refreshRequirements]);
+
   useEffect(() => {
     let active = true;
     setSnapshot(null);
+    setRequirements(null);
     setLoadError(null);
+    setReviewError(null);
+    setReviewLoading(true);
     setSelectedId(null);
     if (id === undefined) return;
     getTree(id)
@@ -61,10 +90,27 @@ export function TreePage() {
       .catch((error: unknown) => {
         if (active) setLoadError(describeTreeError(error));
       });
+    getTreeRequirements(id)
+      .then((loaded) => {
+        if (active) {
+          setRequirements(loaded);
+          setReviewError(null);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) setReviewError(describeTreeError(error));
+      })
+      .finally(() => {
+        if (active) setReviewLoading(false);
+      });
     return () => {
       active = false;
     };
   }, [id]);
+
+  useTreeEvents(id ?? '', () => {
+    void refreshAll();
+  });
 
   const rootNode = useMemo(
     () => snapshot?.nodes.find((node) => node.id === snapshot.rootId) ?? null,
@@ -237,12 +283,34 @@ export function TreePage() {
               This section's content is hosted outside the document editor.
             </p>
           ) : (
-            <SectionEditor
-              documentId={snapshot.documentId}
-              contentDocumentId={selectedNode.contentDocumentId}
-              readOnly={selectedReadOnly}
-            />
+            <>
+              <SectionEditor
+                // A collab token is bound to the tree generation it was
+                // minted for; any structural mutation closes the room. Key
+                // the editor by version so a mutation remounts it with a
+                // freshly minted token for the current generation.
+                key={`${selectedNode.contentDocumentId}:${snapshot.treeVersion}`}
+                documentId={snapshot.documentId}
+                contentDocumentId={selectedNode.contentDocumentId}
+                readOnly={selectedReadOnly}
+              />
+              {/*
+               * Debug-agent extension point: this is the tree-level context
+               * (the tree documentId is `snapshot.documentId`); members,
+               * mentions, and commands can mount beside the editor without
+               * changing the section binding.
+               */}
+              <div className="tree-agent-slot" data-tree-document-id={snapshot.documentId} />
+            </>
           )}
+
+          <TreeReviewPanel
+            documentId={snapshot.documentId}
+            projection={requirements}
+            loading={reviewLoading}
+            error={reviewError}
+            onRefresh={refreshAll}
+          />
         </section>
       </div>
     </main>

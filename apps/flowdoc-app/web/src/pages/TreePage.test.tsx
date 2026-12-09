@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TreePage } from './TreePage';
+import { getTreeRequirements } from '../api/review';
 import {
   addTreeNode,
   getTree,
@@ -20,6 +21,11 @@ const editorCapture = vi.hoisted(() => ({
   mounts: [] as string[],
   unmounts: [] as string[],
   props: [] as Array<{ documentId: string; contentDocumentId: string; readOnly: boolean }>,
+}));
+
+const eventsCapture = vi.hoisted(() => ({
+  documentId: '',
+  onEvent: null as ((event: { type: string }) => void) | null,
 }));
 
 vi.mock('../components/SectionEditor', () => ({
@@ -51,11 +57,45 @@ vi.mock('../api/trees', async (importOriginal) => {
   };
 });
 
+vi.mock('../api/review', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/review')>();
+  return {
+    ...actual,
+    getTreeRequirements: vi.fn(),
+  };
+});
+
+vi.mock('../hooks/useTreeEvents', () => ({
+  useTreeEvents: (documentId: string, onEvent: (event: { type: string }) => void) => {
+    eventsCapture.documentId = documentId;
+    eventsCapture.onEvent = onEvent;
+    return { status: 'open' as const };
+  },
+}));
+
 const getTreeMock = vi.mocked(getTree);
 const addTreeNodeMock = vi.mocked(addTreeNode);
 const renameTreeNodeMock = vi.mocked(renameTreeNode);
 const moveTreeNodeMock = vi.mocked(moveTreeNode);
 const removeTreeNodeMock = vi.mocked(removeTreeNode);
+const getTreeRequirementsMock = vi.mocked(getTreeRequirements);
+
+const emptyRequirements = {
+  documentId: '2db7472e-f902-41de-b547-ea52df68cb7d',
+  treeVersion: 7,
+  state: 'draft' as const,
+  template: null,
+  sections: [],
+  summary: {
+    requiredTotal: 0,
+    requiredAccepted: 0,
+    blockingFailures: 0,
+    submissionMet: false,
+    acceptanceMet: false,
+  },
+  allowedActions: [],
+  latestEvent: null,
+};
 
 const TREE_ID = '2db7472e-f902-41de-b547-ea52df68cb7d';
 const NODE_A = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
@@ -167,7 +207,9 @@ beforeEach(() => {
   renameTreeNodeMock.mockReset();
   moveTreeNodeMock.mockReset();
   removeTreeNodeMock.mockReset();
+  getTreeRequirementsMock.mockReset();
   getTreeMock.mockResolvedValue(snapshot);
+  getTreeRequirementsMock.mockResolvedValue(emptyRequirements);
   addTreeNodeMock.mockResolvedValue({ treeVersion: 8, node: snapshot.nodes[1]! });
   renameTreeNodeMock.mockResolvedValue({ treeVersion: 8, node: snapshot.nodes[1]! });
   moveTreeNodeMock.mockResolvedValue({ treeVersion: 8 });
@@ -281,6 +323,28 @@ describe('TreePage', () => {
     expect(editorCapture.mounts).toContain(CONTENT_B);
   });
 
+  it('remounts the section editor when a structural mutation bumps the tree version', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('section-editor').getAttribute('data-content')).toBe(CONTENT_A),
+    );
+    expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(1);
+
+    getTreeMock.mockResolvedValueOnce({ ...snapshot, treeVersion: 8 });
+    fireEvent.click(screen.getByRole('button', { name: 'Rename Intro' }));
+    fireEvent.change(screen.getByLabelText('New name for Intro'), {
+      target: { value: 'Overview' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save name for Intro' }));
+
+    await waitFor(() =>
+      expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(2),
+    );
+  });
+
   it('does not mount an editor for the tree container', async () => {
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
@@ -289,5 +353,29 @@ describe('TreePage', () => {
 
     expect(screen.queryByTestId('section-editor')).toBeNull();
     expect(screen.getByText(/select a section/i)).toBeTruthy();
+  });
+
+  it('loads the review projection into the review panel', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    expect(getTreeRequirementsMock).toHaveBeenCalledWith(TREE_ID);
+    expect(screen.getByRole('complementary', { name: 'Tree review' })).toBeTruthy();
+    expect(screen.getByText(/no reviewable sections/i)).toBeTruthy();
+  });
+
+  it('refreshes the outline and requirements when the tree stream emits', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    expect(getTreeMock).toHaveBeenCalledTimes(1);
+    expect(getTreeRequirementsMock).toHaveBeenCalledTimes(1);
+
+    expect(eventsCapture.documentId).toBe(TREE_ID);
+    await act(async () => {
+      eventsCapture.onEvent?.({ type: 'tree.changed' });
+    });
+
+    await waitFor(() => expect(getTreeMock).toHaveBeenCalledTimes(2));
+    expect(getTreeRequirementsMock).toHaveBeenCalledTimes(2);
   });
 });

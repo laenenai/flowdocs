@@ -149,27 +149,37 @@ export async function listTrees(): Promise<TreeSummary[]> {
  * deployment default, but the gallery always pins blank-tree explicitly so
  * "New document" is deterministic.
  */
+type CreatedTreeDocument = {
+  id: string;
+  bucket: string;
+  key: string;
+  title: string;
+  updatedAt: string;
+};
+
+/**
+ * The server's create response wraps the summary with the new tree's root and
+ * placement map (`{document, treeVersion, rootId, template, placementMap}`),
+ * so the gallery unwraps `document` rather than assuming a flat summary.
+ */
 export async function createTree(input: {
   title: string;
   templateId?: string;
   templateVersion?: string;
 }): Promise<TreeSummary> {
-  const created = await apiRequest<{
-    id: string;
-    bucket: string;
-    key: string;
-    title: string;
-    updatedAt: string;
-  }>('/api/documents', {
-    method: 'POST',
-    body: JSON.stringify({
-      title: input.title,
-      kind: 'tree',
-      templateId: input.templateId ?? 'flowdoc/blank-tree',
-      templateVersion: input.templateVersion ?? '1.0.0',
-    }),
-  });
-  const document = requireBody(created);
+  const created = await apiRequest<{ document: CreatedTreeDocument }>(
+    '/api/documents',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        title: input.title,
+        kind: 'tree',
+        templateId: input.templateId ?? 'flowdoc/blank-tree',
+        templateVersion: input.templateVersion ?? '1.0.0',
+      }),
+    },
+  );
+  const { document } = requireBody(created);
   return {
     id: document.id,
     bucket: document.bucket,

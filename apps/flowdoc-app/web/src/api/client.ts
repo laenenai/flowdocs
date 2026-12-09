@@ -2,32 +2,13 @@
  * Client for the Go BFF. Every request is same-origin and cookie-carrying;
  * the BFF owns all bearer tokens, so this client never sets an
  * Authorization header (and drops one if a caller tries).
+ *
+ * The SPA is tree-only: tree authoring lives in `trees.ts`, section review in
+ * `review.ts`. This module keeps the shared transport plus the boot config and
+ * the editor's encrypted-asset endpoints.
  */
 
-import { templateCreateBody } from './templates';
 import type { AssetSummary, AssetVariantName } from 'flowdoc';
-import type {
-  DocumentRole,
-  RequirementsProjection,
-  ReviewStatusEvent,
-  TemplateCreateInput,
-  TemplateDetail,
-  TemplateSummary,
-} from './types';
-
-// Page components import the protocol types from this module.
-export type { DocumentRole, ReviewStatusEvent } from './types';
-
-/** A document as the Node API summarizes it (packages/server DocumentSummary). */
-export type DocumentSummary = {
-  id: string;
-  bucket: string;
-  key: string;
-  address: string;
-  title: string;
-  createdAt: string;
-  updatedAt: string;
-};
 
 /** The boot configuration the BFF hands the SPA (GET /bff/config). */
 export type AppConfig = {
@@ -126,167 +107,9 @@ export function requireBody<T>(body: T | undefined): T {
   return body;
 }
 
-export async function listDocuments(): Promise<DocumentSummary[]> {
-  const payload = await apiRequest<{ documents?: DocumentSummary[] }>(
-    '/api/documents',
-  );
-  return payload?.documents ?? [];
-}
-
-export async function createDocument(title: string): Promise<DocumentSummary> {
-  const document = await apiRequest<DocumentSummary>('/api/documents', {
-    method: 'POST',
-    body: JSON.stringify({ title }),
-  });
-  return requireBody(document);
-}
-
-export async function getDocument(id: string): Promise<DocumentSummary> {
-  const document = await apiRequest<DocumentSummary>(
-    `/api/documents/${encodeURIComponent(id)}`,
-  );
-  return requireBody(document);
-}
-
 export async function getAppConfig(): Promise<AppConfig> {
   const config = await apiRequest<AppConfig>('/bff/config');
   return requireBody(config);
-}
-
-// Templates
-
-export async function listTemplates(
-  bucket?: string,
-): Promise<TemplateSummary[]> {
-  const query =
-    bucket === undefined || bucket === ''
-      ? ''
-      : `?bucket=${encodeURIComponent(bucket)}`;
-  const payload = await apiRequest<{ templates: TemplateSummary[] }>(
-    `/api/templates${query}`,
-  );
-  return requireBody(payload).templates;
-}
-
-export async function getTemplate(
-  id: string,
-  version: string,
-): Promise<TemplateDetail> {
-  const detail = await apiRequest<TemplateDetail>(
-    `/api/templates/${encodeURIComponent(id)}/versions/${encodeURIComponent(
-      version,
-    )}`,
-  );
-  return requireBody(detail);
-}
-
-/**
- * Creates a document in the selected bucket from a pinned template version.
- * The canonical route embeds the bucket; the body carries the template fields.
- */
-export async function createDocumentFromTemplate(
-  input: TemplateCreateInput,
-): Promise<DocumentSummary> {
-  const document = await apiRequest<DocumentSummary>(
-    `/api/buckets/${encodeURIComponent(input.bucket)}/documents`,
-    {
-      method: 'POST',
-      body: JSON.stringify(templateCreateBody(input)),
-    },
-  );
-  return requireBody(document);
-}
-
-// Requirements and review lifecycle
-
-/** The checklist and the actions the current actor may take on it. */
-export async function getRequirements(
-  id: string,
-): Promise<RequirementsProjection> {
-  const projection = await apiRequest<RequirementsProjection>(
-    `/api/documents/${encodeURIComponent(id)}/requirements`,
-  );
-  return requireBody(projection);
-}
-
-/** The role the caller's cookie grants; pages gate owner-only surfaces on it. */
-export async function getDocumentAccess(
-  id: string,
-): Promise<{ role: DocumentRole }> {
-  const access = await apiRequest<{ role: DocumentRole }>(
-    `/api/documents/${encodeURIComponent(id)}/access`,
-  );
-  return requireBody(access);
-}
-
-function reasonField(reason: string | undefined): { reason?: string } {
-  const trimmed = reason?.trim() ?? '';
-  return trimmed === '' ? {} : { reason: trimmed };
-}
-
-export async function submitDocument(
-  id: string,
-  expectedManifestDigest: string,
-): Promise<ReviewStatusEvent> {
-  const event = await apiRequest<ReviewStatusEvent>(
-    `/api/documents/${encodeURIComponent(id)}/submit`,
-    {
-      method: 'POST',
-      body: JSON.stringify({ expectedManifestDigest }),
-    },
-  );
-  return requireBody(event);
-}
-
-export async function acceptDocument(
-  id: string,
-  expectedManifestDigest: string,
-  reason?: string,
-): Promise<ReviewStatusEvent> {
-  const event = await apiRequest<ReviewStatusEvent>(
-    `/api/documents/${encodeURIComponent(id)}/accept`,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        expectedManifestDigest,
-        ...reasonField(reason),
-      }),
-    },
-  );
-  return requireBody(event);
-}
-
-export async function returnDocument(
-  id: string,
-  expectedManifestDigest: string,
-  reason: string,
-): Promise<ReviewStatusEvent> {
-  const event = await apiRequest<ReviewStatusEvent>(
-    `/api/documents/${encodeURIComponent(id)}/return`,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        expectedManifestDigest,
-        ...reasonField(reason),
-      }),
-    },
-  );
-  return requireBody(event);
-}
-
-/** The server requires a reason even though the route marks it optional. */
-export async function reopenDocument(
-  id: string,
-  reason: string,
-): Promise<ReviewStatusEvent> {
-  const event = await apiRequest<ReviewStatusEvent>(
-    `/api/documents/${encodeURIComponent(id)}/reopen`,
-    {
-      method: 'POST',
-      body: JSON.stringify(reasonField(reason)),
-    },
-  );
-  return requireBody(event);
 }
 
 // Assets

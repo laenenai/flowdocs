@@ -139,14 +139,20 @@ describe('tree API', () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse(
         {
-          id: TREE_ID,
-          kind: 'tree',
-          bucket: 'demo-bucket',
-          key: 'trees/untitled',
-          address: 'demo-bucket/trees/untitled',
-          title: 'Untitled',
-          createdAt: '2026-12-09T09:00:00Z',
-          updatedAt: '2026-12-09T09:00:00Z',
+          document: {
+            id: TREE_ID,
+            kind: 'tree',
+            bucket: 'demo-bucket',
+            key: 'trees/untitled',
+            address: 'demo-bucket/trees/untitled',
+            title: 'Untitled',
+            createdAt: '2026-12-09T09:00:00Z',
+            updatedAt: '2026-12-09T09:00:00Z',
+          },
+          treeVersion: 1,
+          rootId: TREE_ID,
+          template: { id: 'flowdoc/blank-tree', version: '1.0.0' },
+          placementMap: {},
         },
         201,
       ),
@@ -168,7 +174,24 @@ describe('tree API', () => {
   });
 
   it('creates a tree from a selected template pin', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse({ id: TREE_ID, title: 'Plan' }, 201));
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          document: {
+            id: TREE_ID,
+            bucket: 'demo-bucket',
+            key: 'trees/plan',
+            title: 'Plan',
+            updatedAt: '2026-12-09T09:00:00Z',
+          },
+          treeVersion: 1,
+          rootId: TREE_ID,
+          template: { id: 'flowdoc/default-tree', version: '1.0.0' },
+          placementMap: {},
+        },
+        201,
+      ),
+    );
 
     await createTree({
       title: 'Plan',
