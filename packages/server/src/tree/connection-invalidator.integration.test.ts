@@ -157,6 +157,8 @@ describe.skipIf(!TEST_DATABASE_URL)('durable tree room invalidation', () => {
       owner: actor, actor, template: current, bus, invalidator,
     });
     expect(calls).toHaveLength(1);
+    const notifications: Array<{invalidateRooms?: boolean}> = [];
+    bus.subscribe((notification) => notifications.push(notification));
     const root = (await loadTreeRows(id)).find((row) => row.id === created.rootId)!;
     const renamed = await renameSectionTitle({
       documentId: id, baseVersion: 1, actor, claims, bus, invalidator,
@@ -165,6 +167,17 @@ describe.skipIf(!TEST_DATABASE_URL)('durable tree room invalidation', () => {
     expect(renamed.treeVersion).toBe(2);
     expect(renamed.node.label).toBe('Label-only title');
     expect(calls).toHaveLength(1);
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]).toMatchObject({documentId: id, invalidateRooms: false});
+    const ownerRename = await renameTreeNode({
+      documentId: id, baseVersion: 2, actor, claims, bus, invalidator,
+      nodeId: root.id, label: 'Owner retitle',
+    });
+    expect(ownerRename.treeVersion).toBe(3);
+    expect(calls).toHaveLength(2);
+    expect(notifications).toHaveLength(2);
+    expect(notifications[1]?.invalidateRooms).toBeUndefined();
+    expect(notifications[1]).not.toHaveProperty('invalidateRooms');
     invalidator.close();
     await bus.stop();
   });

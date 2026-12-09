@@ -268,6 +268,21 @@ describe.skipIf(!TEST_DATABASE_URL)('tree authoring v1', () => {
     expect((await nodeRow(tree.created.rootId)).label).toBe(before.label);
   });
 
+  it('forbids a non-canonical owner claim from renaming a section title', async () => {
+    records = await ensureBuiltInTreeTemplates();
+    const tree = await newTree(records.blankTree);
+    const before = await nodeRow(tree.created.rootId);
+    await expect(
+      renameSectionTitle({
+        ...tree.inputAs(1, {role: 'owner'}),
+        nodeId: tree.created.rootId,
+        contentDocumentId: before.contentDocumentId!,
+        label: 'Legacy owner title',
+      }),
+    ).rejects.toMatchObject({status: 403, code: 'TreeForbidden'});
+    expect((await nodeRow(tree.created.rootId)).label).toBe(before.label);
+  });
+
   it('rejects a section title edit whose content document does not match the node', async () => {
     records = await ensureBuiltInTreeTemplates();
     const tree = await newTree(records.blankTree);

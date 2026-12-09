@@ -101,6 +101,9 @@ function sectionTitleAuthority(target: {
   contentDocumentId: string;
 }): TreeMutationAuthority {
   return (claims, locked) => {
+    if (claims.scope === undefined || claims.binding === undefined) {
+      throw new HttpError(403, 'Insufficient permissions', 'TreeForbidden');
+    }
     if (locked === null) return;
     const row = locked.rows.find((entry) => entry.id === target.nodeId);
     if (row === undefined || row.contentDocumentId !== target.contentDocumentId) {
@@ -330,7 +333,12 @@ async function publishAfterCommit(
     await invalidateTreeAfterCommit(input.documentId, eventSeq, input.invalidator);
   }
   try {
-    await input.bus.publish({documentId: input.documentId, eventSeq, treeVersion});
+    await input.bus.publish({
+      documentId: input.documentId,
+      eventSeq,
+      treeVersion,
+      ...(invalidateRooms ? {} : {invalidateRooms: false}),
+    });
   } catch (error) {
     operationalError('TreeAuthoringFailed','/api/documents/:id/tree');
   }

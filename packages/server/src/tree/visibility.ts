@@ -76,14 +76,11 @@ export function resolveNodeCapabilitiesForRows(
   nodeId: string,
   claims: TreeClaims,
 ): Set<TreeCapability> {
-  // The row walk resolves exact ACLs, which only need the canonical claims.
-  // Legacy callers without scope/binding fall back to a non-reserved tree-wide
-  // shape; canonical callers keep their exact binding.
-  const canonical: CanonicalProjectionClaims =
-    claims.scope !== undefined && claims.binding !== undefined
-      ? (claims as CanonicalProjectionClaims)
-      : {...claims, scope: 'tree-wide', binding: claims.binding ?? {}};
-  if (isReservedTreeOwner(canonical)) {
+  // Exact ACL resolution only reads canonical claims. The claim is passed
+  // through unchanged: a non-canonical claim such as `{role: 'owner'}` is not
+  // the reserved owner and resolves to no capabilities.
+  const exactClaims = claims as CanonicalProjectionClaims;
+  if (isReservedTreeOwner(exactClaims)) {
     return new Set(ALL_CAPABILITIES);
   }
   const byId = new Map(rows.map((row) => [row.id, row]));
@@ -102,7 +99,7 @@ export function resolveNodeCapabilitiesForRows(
   for (let index = 0; index < path.length; index += 1) {
     const row = path[index]!;
     capabilities = resolveExactTemplateNodeCapabilities({
-      claims: canonical,
+      claims: exactClaims,
       nodeId: row.id,
       nodeAcl: row.acl,
       parentCapabilities,
