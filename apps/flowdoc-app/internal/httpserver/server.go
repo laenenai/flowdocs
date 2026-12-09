@@ -102,8 +102,9 @@ func New(cfg config.Config, deps Deps) http.Handler {
 	// listens and which bucket the demo grants.
 	mux.HandleFunc("GET /bff/config", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, bffConfig{
-			CollabURL: cfg.CollabURL,
-			Bucket:    cfg.DemoBucket,
+			CollabURL:  cfg.CollabURL,
+			Bucket:     cfg.DemoBucket,
+			PDFEnabled: cfg.PDFEnabled,
 		})
 	})
 
@@ -188,8 +189,9 @@ func New(cfg config.Config, deps Deps) http.Handler {
 // bffConfig is the /bff/config wire shape: where the SPA finds the
 // collaboration server, and which bucket the demo grants it.
 type bffConfig struct {
-	CollabURL string `json:"collabUrl"`
-	Bucket    string `json:"bucket"`
+	CollabURL  string `json:"collabUrl"`
+	Bucket     string `json:"bucket"`
+	PDFEnabled bool   `json:"pdfEnabled"`
 }
 
 // writeJSON marshals v and writes it as one JSON body, so even a

@@ -550,13 +550,13 @@ artifacts delivered by the PDFium-WASM spike
 (`docs/superpowers/plans/2026-12-09-pdfium-wasm-spike.md`). Other planned
 artifacts name their plan. Unmarked paths exist at this revision.
 
-PDF parsing is **off** until the release gate below is green. The runtime flags
-are planned (Plan 2/4) and default to false: `PDF_FEATURE_ENABLED` in the Node
-API, `BFF_PDF_ENABLED` in the Go BFF, and `pdfEnabled` surfaced to the SPA in the
-existing `GET /bff/config`. The SPA refetches that config on window focus and
-before opening a PDF. While false, the block renders its file-icon fallback, PDF
-uploads are rejected with a typed `503`, and the encrypted thumbnail cache is
-purged.
+PDF parsing is **off** by default. The runtime flags exist and default to false:
+`PDF_FEATURE_ENABLED` in the Node API and `BFF_PDF_ENABLED` in the Go BFF, with
+`pdfEnabled` surfaced to the SPA in the existing `GET /bff/config`. The SPA
+refetches that config on mount, window focus, and when the document becomes
+visible. While false, the block renders its file-icon fallback, PDF uploads are
+rejected with a typed `503`, open viewers close, and the in-memory thumbnail
+object URLs are revoked. Existing PDF bytes remain downloadable.
 
 ### PDF release gate
 
@@ -572,8 +572,8 @@ PR. The required `security` job (planned, Plan 1d) and the PDF/WASM job
 | 4 | **Active content** | Embedded JavaScript, Launch/URI/SubmitForm actions, embedded files/attachments, XFA, external streams, multimedia, and remote fonts are disabled or inert. PDFium is built or selected with `PDF_ENABLE_V8=OFF` and `PDF_ENABLE_XFA=OFF`; a prebuilt package's configuration is recorded and verified, not assumed. AcroForm and signatures render statically; encrypted PDFs are rejected in v1. Malicious fixtures assert nothing executes, navigates, or fetches. |
 | 5 | **Supply chain** | PDFium is pinned by revision and SHA-256 (`scripts/pdfium/fetch-pdfium.mjs`, planned, M0), the build is reproducible, `cargo audit` and `cargo deny check` (planned, Plan 1d) pass, `npm run security:check` passes (planned, Plan 1d), `npm run security:sbom` writes `reports/sbom.cdx.json` (planned, Plan 1d), the license allowlist includes the engine license and any bundled font license, and `THIRD_PARTY_NOTICES.md` ships the notices. |
 | 6 | **Audit and observability** | Upload, view, download, annotation create/update/delete, and worker failure record actor, document, asset/annotation, result, and request id — identifiers only, never content — with 365-day retention. Metrics count parse failures, worker crashes, OOM, and CSP violations with bounded labels. |
-| 7 | **Kill switch** | The `PDF_FEATURE_ENABLED` (Node) and `BFF_PDF_ENABLED` (Go) flags, surfaced as `pdfEnabled` in `GET /bff/config`, are planned (Plan 2/4) and default to false. A runtime false closes any open viewer, renders PDF blocks as file icons, rejects new PDF uploads with a typed `503`, and clears the encrypted thumbnail cache without a deploy. No PDF parsing is enabled before every other item passes and this document is updated with the evidence. |
-| 8 | **Server parse isolation** | Server-side PDF metadata parsing (`pdf-lib`, `processPdf` in `packages/server/src/assets.ts`) runs off the request event loop — a worker thread or equivalent isolation with a hard deadline that can actually preempt the parse — before `PDF_FEATURE_ENABLED` is enabled in production. v1 accepts the cooperative `PDF_PARSE_BUDGET_MS` deadline as input-bounded (15 MiB byte cap, 500-page cap, per-actor `/api` rate limits) only while the feature stays disabled: the deadline is checked between parse steps and cannot preempt pdf-lib's synchronous parse, so a crafted ≤15 MiB PDF can block the event loop for the parse duration. The condition and follow-up are recorded in the [threat model](security/PDF_WASM_THREAT_MODEL.md) §8. |
+| 7 | **Kill switch** | The `PDF_FEATURE_ENABLED` (Node) and `BFF_PDF_ENABLED` (Go) flags exist and default to false; the latter surfaces as `pdfEnabled` in `GET /bff/config`. A runtime false rejects new PDF uploads before parser work with `503 PdfFeatureDisabled`, rejects annotation mutations while leaving reads available, closes an open viewer on config refetch, renders PDF blocks as file icons, and clears in-memory thumbnails without a frontend deploy. Existing PDF downloads remain available as `attachment` + `no-store`, so bytes stay recoverable. Enabling PDF in production still requires every other gate and release sign-off. |
+| 8 | **Server parse isolation** | Server-side PDF metadata parsing (`pdf-lib`) runs in a bounded `worker_threads` worker, off the request event loop. `PDF_PARSE_HARD_DEADLINE_MS` terminates a parse that exceeds its preemptive wall-clock deadline; worker memory, global parser concurrency, queue size, and queue wait are bounded by the `PDF_PARSE_*` settings. A timeout or worker failure returns a typed error and never falls back to synchronous request-thread parsing. The event-loop responsiveness and worker lifecycle tests are in `packages/server/src/pdf-parse.test.ts` and `packages/server/src/pdf-parse-admission.test.ts`. |
 
 The gate also covers serving and cache behavior: PDF responses use
 `packages/server/src/pdf-serving.ts` (planned, Plan 1d) for

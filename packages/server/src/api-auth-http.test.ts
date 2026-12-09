@@ -275,6 +275,7 @@ let baseUrl: string;
 
 beforeAll(async () => {
   process.env.NODE_ENV = 'test';
+  process.env.PDF_FEATURE_ENABLED = 'true';
   delete process.env.AUTH_DISABLE_COLLECTION_ROUTES;
 
   vi.resetModules();

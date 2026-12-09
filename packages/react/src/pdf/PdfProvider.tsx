@@ -19,6 +19,13 @@ import type {PdfCommentThread, PdfCreateThreadInput} from './types';
  */
 export type PdfProviderValue = {
   /**
+   * Host kill switch for PDF thumbnails and viewers. Defaults to true for
+   * library consumers because the host is the policy point. False renders the
+   * file-icon fallback, retires this provider's thumbnail scope, and exposes
+   * no viewer open control.
+   */
+  pdfEnabled?: boolean;
+  /**
    * Engine used to open documents. Injected so the package never imports
    * one; `createPdfiumRenderer()` is the lazy default a host may pass.
    */
@@ -100,15 +107,16 @@ export function PdfProvider({value, children}: PdfProviderProps): JSX.Element {
   // them.
   const thumbnailRenderer = pdf?.renderer;
   const thumbnailLoadBytes = pdf?.loadBytes;
+  const pdfEnabled = pdf?.pdfEnabled !== false;
   const scope = useMemo(
     () =>
-      thumbnailRenderer !== undefined && thumbnailLoadBytes !== undefined
+      pdfEnabled && thumbnailRenderer !== undefined && thumbnailLoadBytes !== undefined
         ? createThumbnailScope({
             loadBytes: thumbnailLoadBytes,
             renderer: thumbnailRenderer,
           })
         : null,
-    [thumbnailLoadBytes, thumbnailRenderer],
+    [pdfEnabled, thumbnailLoadBytes, thumbnailRenderer],
   );
   // Teardown is scoped to this provider only: unmounting or rewiring it
   // clears its own cache and aborts its own in-flight renders, never
@@ -132,8 +140,9 @@ export function usePdf(): PdfProviderValue | null {
 
 /**
  * Returns the thumbnail services of the nearest provider instance — its
- * bounded, provider-scoped cache and its abortable renders. `null` exactly
- * when `usePdf()` is `null`; the two contexts are always provided together.
+ * bounded, provider-scoped cache and its abortable renders. `null` when
+ * `usePdf()` is `null` or the host has set `pdfEnabled: false`; the two
+ * contexts are always provided together.
  */
 export function usePdfThumbnailScope(): PdfThumbnailScope | null {
   return useContext(PdfThumbnailScopeContext);

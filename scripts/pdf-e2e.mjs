@@ -807,6 +807,8 @@ async function main() {
       ENCRYPTION_DEV_KEY: 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=',
       STORAGE_PROVIDER: 'local',
       FLOWDOC_TOKEN_TTL: '300s',
+      PDF_FEATURE_ENABLED: 'true',
+      BFF_PDF_ENABLED: 'true',
       BFF_SIGNING_KEY_FILE: signingKeyFile,
       BFF_ALLOW_EPHEMERAL_KEY: 'true',
     }, {installCleanup: () => {}});

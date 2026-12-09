@@ -14,6 +14,8 @@ import type { AssetSummary, AssetVariantName } from 'flowdoc';
 export type AppConfig = {
   collabUrl: string;
   bucket: string;
+  /** Host-controlled PDF opt-in; absent fields fail closed. */
+  pdfEnabled: boolean;
 };
 
 /**
@@ -108,8 +110,12 @@ export function requireBody<T>(body: T | undefined): T {
 }
 
 export async function getAppConfig(): Promise<AppConfig> {
-  const config = await apiRequest<AppConfig>('/bff/config');
-  return requireBody(config);
+  const config = requireBody(
+    await apiRequest<Omit<AppConfig, 'pdfEnabled'> & { pdfEnabled?: unknown }>(
+      '/bff/config',
+    ),
+  );
+  return { ...config, pdfEnabled: config.pdfEnabled === true };
 }
 
 // Assets

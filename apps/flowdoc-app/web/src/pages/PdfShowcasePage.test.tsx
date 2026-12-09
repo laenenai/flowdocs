@@ -10,6 +10,7 @@ import {
   createWorkerPdfRenderer,
 } from 'flowdoc';
 import { useAuth } from '../auth/AuthProvider';
+import { getAppConfig } from '../api/client';
 import {
   createPdfDocument,
   fetchDocumentAsset,
@@ -39,6 +40,13 @@ const commentsSubscribeMock = vi.hoisted(() => vi.fn());
 const bitmapCloseMock = vi.hoisted(() => vi.fn());
 const drawImageMock = vi.hoisted(() => vi.fn());
 const putImageDataMock = vi.hoisted(() => vi.fn());
+const createObjectURLMock = vi.hoisted(() => vi.fn());
+const revokeObjectURLMock = vi.hoisted(() => vi.fn());
+
+vi.mock('../api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../api/client')>()),
+  getAppConfig: vi.fn(),
+}));
 
 vi.mock('react-router-dom', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-router-dom')>()),
@@ -196,6 +204,7 @@ vi.mock('flowdoc', async (importOriginal) => {
 });
 
 const useAuthMock = vi.mocked(useAuth);
+const getAppConfigMock = vi.mocked(getAppConfig);
 const createPdfDocumentMock = vi.mocked(createPdfDocument);
 const listPdfDocumentsMock = vi.mocked(listPdfDocuments);
 const listDocumentAssetsMock = vi.mocked(listDocumentAssets);
@@ -277,9 +286,12 @@ function currentViewerProps(): PdfViewerProps {
 }
 
 async function uploadPdf(file = new File(['%PDF-1.7'], 'review.pdf', { type: 'application/pdf' })) {
-  fireEvent.change(screen.getByLabelText('PDF file'), { target: { files: [file] } });
+  fireEvent.change(await screen.findByLabelText('PDF file'), { target: { files: [file] } });
   await screen.findByRole('img', { name: 'Page 1 thumbnail for Launch review' });
 }
+
+const originalCreateObjectURL = URL.createObjectURL;
+const originalRevokeObjectURL = URL.revokeObjectURL;
 
 beforeEach(() => {
   navigateMock.mockReset();
@@ -298,7 +310,24 @@ beforeEach(() => {
   bitmapCloseMock.mockReset();
   drawImageMock.mockReset();
   putImageDataMock.mockReset();
+  createObjectURLMock.mockReset().mockImplementation(() => 'blob:showcase-thumbnail');
+  revokeObjectURLMock.mockReset();
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: createObjectURLMock,
+    writable: true,
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    value: revokeObjectURLMock,
+    writable: true,
+  });
 
+  getAppConfigMock.mockReset().mockResolvedValue({
+    collabUrl: 'ws://collab.test',
+    bucket: 'default',
+    pdfEnabled: true,
+  });
   useAuthMock.mockReturnValue(
     authValue({ id: 'user-1', name: 'Ada', email: 'ada@example.com', color: '#2563eb' }),
   );
@@ -367,16 +396,92 @@ beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
     () => ({ drawImage: drawImageMock, putImageData: putImageDataMock }) as unknown as CanvasRenderingContext2D,
   );
-  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,dGh1bWI=');
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(
+    (callback: BlobCallback) => callback(new Blob(['thumbnail'], { type: 'image/png' })),
+  );
 });
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  if (originalCreateObjectURL === undefined) {
+    delete (URL as unknown as { createObjectURL?: unknown }).createObjectURL;
+  } else {
+    URL.createObjectURL = originalCreateObjectURL;
+  }
+  if (originalRevokeObjectURL === undefined) {
+    delete (URL as unknown as { revokeObjectURL?: unknown }).revokeObjectURL;
+  } else {
+    URL.revokeObjectURL = originalRevokeObjectURL;
+  }
 });
 
 describe('PdfShowcasePage', () => {
+  it.each(['/pdf', `/pdf/${DOCUMENT_ID}`])(
+    'shows the disabled notice and hides all PDF creation and open controls at %s',
+    async (path) => {
+      getAppConfigMock.mockResolvedValue({
+        collabUrl: 'ws://collab.test',
+        bucket: 'default',
+        pdfEnabled: false,
+      });
+      renderShowcase(path);
+
+      expect(await screen.findByRole('status')).toHaveProperty(
+        'textContent',
+        expect.stringContaining('PDF support is disabled'),
+      );
+      expect(screen.queryByRole('form', { name: 'Create a PDF review' })).toBeNull();
+      expect(screen.queryByLabelText('PDF file')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Use sample PDF' })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Open PDF/ })).toBeNull();
+    },
+  );
+
+  it('refetches on focus, closes the open viewer, clears selection, and revokes thumbnails', async () => {
+    commentsListMock.mockResolvedValue([pdfThread]);
+    renderShowcase(`/pdf/${DOCUMENT_ID}`);
+    await uploadPdf();
+    fireEvent.click(screen.getByRole('button', { name: 'Open PDF 1' }));
+    expect(await screen.findByRole('region', { name: 'PDF viewer' })).toBeTruthy();
+    await waitFor(() => expect(currentViewerProps().threads).toHaveLength(1));
+    act(() => currentViewerProps().onOpenThread?.('thread-1'));
+    expect(screen.getByRole('complementary', { name: 'Selected thread' })).toBeTruthy();
+
+    getAppConfigMock.mockResolvedValue({
+      collabUrl: 'ws://collab.test',
+      bucket: 'default',
+      pdfEnabled: false,
+    });
+    fireEvent.focus(window);
+
+    expect(await screen.findByRole('status')).toHaveProperty(
+      'textContent',
+      expect.stringContaining('PDF support is disabled'),
+    );
+    expect(screen.queryByRole('region', { name: 'PDF viewer' })).toBeNull();
+    expect(screen.queryByRole('complementary', { name: 'Selected thread' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Open PDF/ })).toBeNull();
+    expect(revokeObjectURLMock).toHaveBeenCalledWith('blob:showcase-thumbnail');
+    expect(getAppConfigMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('refetches the kill switch when the document becomes visible', async () => {
+    renderShowcase();
+    expect(await screen.findByRole('button', { name: 'New PDF review' })).toBeTruthy();
+    getAppConfigMock.mockResolvedValue({
+      collabUrl: 'ws://collab.test',
+      bucket: 'default',
+      pdfEnabled: false,
+    });
+
+    fireEvent(document, new Event('visibilitychange'));
+
+    expect(await screen.findByRole('status')).toBeTruthy();
+    expect(getAppConfigMock).toHaveBeenCalledTimes(2);
+  });
+
   it('creates a document and navigates without initializing PDFium on the empty gallery', async () => {
     listPdfDocumentsMock.mockResolvedValue([]);
     renderShowcase();
@@ -384,7 +489,7 @@ describe('PdfShowcasePage', () => {
     expect(await screen.findByText('No PDF reviews yet.')).toBeTruthy();
     expect(workerFactoryMock).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText('PDF document title'), {
+    fireEvent.change(await screen.findByLabelText('PDF document title'), {
       target: { value: '  Launch review  ' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'New PDF review' }));

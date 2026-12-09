@@ -30,6 +30,7 @@ import {
   type PdfDocumentSummary,
 } from '../api/pdfDemo';
 import { useAuth } from '../auth/AuthProvider';
+import { getAppConfig, type AppConfig } from '../api/client';
 
 const THUMBNAIL_LONG_EDGE = 320;
 const COMMENTS_POLL_INTERVAL_MS = 5000;
@@ -66,6 +67,10 @@ export function PdfShowcasePage() {
     [documentId],
   );
 
+  const [appConfig, setAppConfig] = useState<AppConfig | null>(null);
+  const pdfEnabled = appConfig?.pdfEnabled === true;
+  const pdfEnabledRef = useRef(pdfEnabled);
+  pdfEnabledRef.current = pdfEnabled;
   const [documents, setDocuments] = useState<PdfDocumentSummary[] | null>(null);
   const [documentsError, setDocumentsError] = useState<string | null>(null);
   const [title, setTitle] = useState('');
@@ -76,6 +81,7 @@ export function PdfShowcasePage() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
+  const thumbnailsRef = useRef<Record<string, string>>({});
   const [thumbnailErrors, setThumbnailErrors] = useState<Record<string, string>>({});
   const thumbnailJobs = useRef(new Set<string>());
   const mounted = useRef(true);
@@ -98,12 +104,63 @@ export function PdfShowcasePage() {
     [user],
   );
 
+  const revokeThumbnails = useCallback(() => {
+    for (const url of Object.values(thumbnailsRef.current)) {
+      URL.revokeObjectURL(url);
+    }
+    thumbnailsRef.current = {};
+  }, []);
+  const clearThumbnails = useCallback(() => {
+    revokeThumbnails();
+    setThumbnails({});
+    setThumbnailErrors({});
+  }, [revokeThumbnails]);
+
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      revokeThumbnails();
+    };
+  }, [revokeThumbnails]);
+
+  useEffect(() => {
+    let active = true;
+    let requestVersion = 0;
+    const refreshConfig = () => {
+      const version = ++requestVersion;
+      void getAppConfig()
+        .then((config) => {
+          if (active && version === requestVersion) setAppConfig(config);
+        })
+        .catch(() => {
+          // Config failures fail closed and also clear an already-open viewer.
+          if (active && version === requestVersion) setAppConfig(null);
+        });
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refreshConfig();
+    };
+    refreshConfig();
+    window.addEventListener('focus', refreshConfig);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      active = false;
+      requestVersion += 1;
+      window.removeEventListener('focus', refreshConfig);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, []);
+
+  useEffect(() => {
+    if (pdfEnabled) return;
+    setViewerAsset(null);
+    setThreads([]);
+    setActiveThreadId(null);
+    setViewerError(null);
+    setCommentsError(null);
+    clearThumbnails();
+  }, [clearThumbnails, pdfEnabled]);
 
   useEffect(() => {
     let active = true;
@@ -122,18 +179,27 @@ export function PdfShowcasePage() {
 
   const renderThumbnail = useCallback(
     async (asset: AssetSummary) => {
-      if (documentId === undefined || asset.mimeType !== 'application/pdf') return;
+      if (
+        !pdfEnabledRef.current ||
+        documentId === undefined ||
+        asset.mimeType !== 'application/pdf'
+      ) {
+        return;
+      }
       if (thumbnailJobs.current.has(asset.id)) return;
       thumbnailJobs.current.add(asset.id);
       let handle: Awaited<ReturnType<typeof renderer.open>> | null = null;
       let rendered: ImageBitmap | ImageData | null = null;
       try {
         const bytes = await fetchDocumentAsset(documentId, asset.id, 'full');
+        if (!mounted.current || !pdfEnabledRef.current) return;
         handle = await renderer.open(await bytes.arrayBuffer());
+        if (!mounted.current || !pdfEnabledRef.current) return;
         const info = await handle.pageInfo(0);
         const clip = info.cropBox;
         const scale = THUMBNAIL_LONG_EDGE / Math.max(clip.w, clip.h);
         rendered = await handle.renderTile(0, clip, scale, info.rotation);
+        if (!mounted.current || !pdfEnabledRef.current) return;
 
         const canvas = document.createElement('canvas');
         canvas.width = rendered.width;
@@ -145,17 +211,34 @@ export function PdfShowcasePage() {
         } else {
           context.drawImage(rendered as ImageBitmap, 0, 0);
         }
-        const url = canvas.toDataURL('image/png');
-        if (mounted.current) {
-          setThumbnails((current) => ({ ...current, [asset.id]: url }));
-          setThumbnailErrors((current) => {
-            const next = { ...current };
-            delete next[asset.id];
-            return next;
-          });
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob((encoded) => {
+            if (encoded === null) {
+              reject(new Error('The PDF thumbnail could not be encoded.'));
+            } else {
+              resolve(encoded);
+            }
+          }, 'image/png');
+        });
+        canvas.width = 0;
+        canvas.height = 0;
+        if (!mounted.current || !pdfEnabledRef.current) return;
+        const url = URL.createObjectURL(blob);
+        if (!mounted.current || !pdfEnabledRef.current) {
+          URL.revokeObjectURL(url);
+          return;
         }
+        const previous = thumbnailsRef.current[asset.id];
+        if (previous !== undefined && previous !== url) URL.revokeObjectURL(previous);
+        thumbnailsRef.current = { ...thumbnailsRef.current, [asset.id]: url };
+        setThumbnails(thumbnailsRef.current);
+        setThumbnailErrors((current) => {
+          const next = { ...current };
+          delete next[asset.id];
+          return next;
+        });
       } catch (error: unknown) {
-        if (mounted.current) {
+        if (mounted.current && pdfEnabledRef.current) {
           setThumbnailErrors((current) => ({
             ...current,
             [asset.id]: messageFrom(error),
@@ -173,15 +256,15 @@ export function PdfShowcasePage() {
   );
 
   useEffect(() => {
-    if (documentId === undefined) {
+    if (documentId === undefined || !pdfEnabled) {
       setAssets(null);
+      clearThumbnails();
       return;
     }
     let active = true;
     setAssets(null);
     setAssetsError(null);
-    setThumbnails({});
-    setThumbnailErrors({});
+    clearThumbnails();
     setViewerAsset(null);
     setViewerError(null);
     void listDocumentAssets(documentId)
@@ -196,13 +279,13 @@ export function PdfShowcasePage() {
     return () => {
       active = false;
     };
-  }, [documentId, renderThumbnail]);
+  }, [clearThumbnails, documentId, pdfEnabled, renderThumbnail]);
 
   const refreshThreads = useCallback(
     async (signal?: AbortSignal) => {
       if (documentId === undefined) return;
       const listed = await comments.list(documentId, signal);
-      setThreads(onlyPdfThreads(listed));
+      if (pdfEnabledRef.current) setThreads(onlyPdfThreads(listed));
     },
     [comments, documentId],
   );
@@ -235,6 +318,7 @@ export function PdfShowcasePage() {
 
   async function handleCreate(event: FormEvent): Promise<void> {
     event.preventDefault();
+    if (!pdfEnabledRef.current) return;
     const trimmed = title.trim();
     if (trimmed === '') {
       setCreateError('Enter a title for the PDF review.');
@@ -252,7 +336,7 @@ export function PdfShowcasePage() {
   }
 
   async function upload(file: File): Promise<void> {
-    if (uploading || documentId === undefined) return;
+    if (!pdfEnabledRef.current || uploading || documentId === undefined) return;
     if (file.type !== 'application/pdf') {
       setUploadError('Choose a PDF file.');
       return;
@@ -278,6 +362,7 @@ export function PdfShowcasePage() {
   }
 
   async function handleSample(): Promise<void> {
+    if (!pdfEnabledRef.current) return;
     try {
       const response = await fetch('/showcase.pdf');
       if (!response.ok) throw new Error(`The sample PDF returned ${response.status}.`);
@@ -367,6 +452,12 @@ export function PdfShowcasePage() {
     setViewerError(null);
   }, []);
 
+  const disabledNotice = pdfEnabled ? null : (
+    <div className="banner banner-info" role="status">
+      PDF support is disabled by the host. Existing PDF downloads remain available.
+    </div>
+  );
+
   if (documentId === undefined) {
     return (
       <main className="page">
@@ -376,6 +467,8 @@ export function PdfShowcasePage() {
             <p className="muted">Upload, inspect, and annotate standalone PDF documents.</p>
           </div>
         </div>
+        {disabledNotice}
+        {pdfEnabled ? (
         <form
           aria-label="Create a PDF review"
           onSubmit={(event) => void handleCreate(event)}
@@ -395,6 +488,7 @@ export function PdfShowcasePage() {
             {creating ? 'Creating…' : 'New PDF review'}
           </button>
         </form>
+        ) : null}
         {createError !== null ? (
           <div className="banner banner-error" role="alert">{createError}</div>
         ) : null}
@@ -433,6 +527,8 @@ export function PdfShowcasePage() {
             <p className="muted">Upload a PDF, render its first page, and open the review tools.</p>
           </div>
         </div>
+        {disabledNotice}
+        {pdfEnabled ? (
         <section aria-label="Upload a PDF" style={{ display: 'grid', gap: 12, marginBottom: 28 }}>
           <label className="field" htmlFor="pdf-file">
             <span>PDF file</span>
@@ -459,6 +555,9 @@ export function PdfShowcasePage() {
             <div className="banner banner-error" role="alert">{uploadError}</div>
           ) : null}
         </section>
+        ) : null}
+        {pdfEnabled ? (
+        <>
         {assetsError !== null ? (
           <div className="banner banner-error" role="alert">{assetsError}</div>
         ) : null}
@@ -518,6 +617,7 @@ export function PdfShowcasePage() {
                 <button
                   className="button button-primary"
                   onClick={() => {
+                    if (!pdfEnabledRef.current) return;
                     setActiveThreadId(null);
                     setViewerError(null);
                     setViewerAsset(asset);
@@ -530,8 +630,10 @@ export function PdfShowcasePage() {
             ))}
           </ul>
         )}
+        </>
+        ) : null}
       </main>
-      {activeThread !== null ? (
+      {pdfEnabled && activeThread !== null ? (
         <aside
           aria-label="Selected thread"
           style={{
@@ -561,7 +663,7 @@ export function PdfShowcasePage() {
           {activeThread.quote !== '' ? <blockquote>{activeThread.quote}</blockquote> : null}
         </aside>
       ) : null}
-      {viewerError !== null ? (
+      {pdfEnabled && viewerError !== null ? (
         <div
           className="banner banner-error"
           role="alert"
@@ -572,7 +674,7 @@ export function PdfShowcasePage() {
             : `PDF viewer error: ${viewerError.message}`}
         </div>
       ) : null}
-      {viewerAsset !== null && annotations !== undefined ? (
+      {pdfEnabled && viewerAsset !== null && annotations !== undefined ? (
         <PdfViewer
           annotations={annotations}
           canAnnotate={canAnnotate}

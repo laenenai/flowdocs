@@ -176,7 +176,8 @@ export type PdfThumbnailProps = {
  * observer disconnects once the block nears the viewport or unmounts. The
  * loading itself is always asynchronous, so the editor never waits.
  *
- * When a provider value exists the cover is also the block's open button:
+ * When a provider value exists and its host flag is not false the cover is
+ * also the block's open button:
  * clicking it (or Enter/Space) mounts the modal `PdfViewer` with the
  * provider's renderer and byte loader — never gated by visibility — and
  * focus returns to the block when the viewer closes. Without one the cover
@@ -194,10 +195,12 @@ export function PdfThumbnail({
 }: PdfThumbnailProps): JSX.Element {
   const assets = useAssets();
   const pdf = usePdf();
+  const pdfDisabled = pdf?.pdfEnabled === false;
   const thumbnailScope = usePdfThumbnailScope();
   const [isSelected, setSelected] = useLexicalNodeSelection(nodeKey);
   const [state, setState] = useState<PdfThumbnailState>(() =>
-    readPdfThumbnailLoader(assets) === undefined && thumbnailScope === null
+    pdfDisabled ||
+    (readPdfThumbnailLoader(assets) === undefined && thumbnailScope === null)
       ? {status: 'unavailable'}
       : {status: 'loading'},
   );
@@ -235,6 +238,10 @@ export function PdfThumbnail({
   }, [nearViewport]);
 
   useEffect(() => {
+    if (pdfDisabled) {
+      setState({status: 'unavailable'});
+      return;
+    }
     if (!nearViewport) {
       return;
     }
@@ -295,7 +302,13 @@ export function PdfThumbnail({
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [assets, thumbnailScope, assetId, thumbnailVersion, nearViewport]);
+  }, [assets, thumbnailScope, assetId, thumbnailVersion, nearViewport, pdfDisabled]);
+
+  useEffect(() => {
+    if (pdfDisabled) {
+      setViewerOpen(false);
+    }
+  }, [pdfDisabled]);
 
   // Return focus to the block when the viewer closes: unmounting the
   // portal moves focus to <body>, and the reader should continue from the
@@ -337,7 +350,7 @@ export function PdfThumbnail({
   };
 
   let content: JSX.Element;
-  if (state.status === 'loaded') {
+  if (!pdfDisabled && state.status === 'loaded') {
     content = (
       <img
         alt={title}
@@ -349,7 +362,7 @@ export function PdfThumbnail({
         width={width ?? undefined}
       />
     );
-  } else if (state.status === 'loading') {
+  } else if (!pdfDisabled && state.status === 'loading') {
     content = (
       <span
         aria-label={title ? `Loading ${title}` : 'Loading PDF'}
@@ -375,7 +388,7 @@ export function PdfThumbnail({
     );
   }
 
-  const canOpenViewer = pdf !== null;
+  const canOpenViewer = pdf !== null && !pdfDisabled;
 
   return (
     <span

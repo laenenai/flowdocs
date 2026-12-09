@@ -242,8 +242,9 @@ func TestRouterServesBFFConfig(t *testing.T) {
 		t.Fatalf("status = %d, want %d; body = %q", rec.Code, http.StatusOK, rec.Body.String())
 	}
 	var body struct {
-		CollabURL string `json:"collabUrl"`
-		Bucket    string `json:"bucket"`
+		CollabURL  string `json:"collabUrl"`
+		Bucket     string `json:"bucket"`
+		PDFEnabled bool   `json:"pdfEnabled"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode config error = %v, want nil; body = %q", err, rec.Body.String())
@@ -253,6 +254,20 @@ func TestRouterServesBFFConfig(t *testing.T) {
 	}
 	if body.Bucket != "default" {
 		t.Errorf("bucket = %q, want default", body.Bucket)
+	}
+	if body.PDFEnabled {
+		t.Error("pdfEnabled = true, want false by default")
+	}
+
+	enabled := httptest.NewRecorder()
+	New(config.Config{PDFEnabled: true}, Deps{}).ServeHTTP(
+		enabled, httptest.NewRequest(http.MethodGet, "/bff/config", nil),
+	)
+	if err := json.Unmarshal(enabled.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode enabled config error = %v, want nil; body = %q", err, enabled.Body.String())
+	}
+	if !body.PDFEnabled {
+		t.Error("pdfEnabled = false, want true when BFF_PDF_ENABLED is enabled")
 	}
 }
 

@@ -3,21 +3,25 @@ import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import type {Server} from 'node:http';
 
-import {afterAll, afterEach, beforeAll, describe, expect, it} from 'vitest';
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it} from 'vitest';
 import {PDFDocument} from 'pdf-lib';
+import sharp from 'sharp';
 
 import type {DocumentRole} from './auth-types.js';
 import {createApi} from './api.js';
 import {pool} from './db.js';
+import {env} from './env.js';
 import {mintTestToken} from './test-auth.test-helpers.js';
 import {TREE_ROUTE_COVERAGE} from './tree/route-coverage.js';
 
 let httpServer: Server;
 let baseUrl: string;
 const createdDocumentIds: string[] = [];
+const defaultPdfFeatureEnabled = env.PDF_FEATURE_ENABLED;
 
 beforeAll(async () => {
   if (!TEST_DATABASE_URL) return;
+  env.PDF_FEATURE_ENABLED = true;
   const app = createApi(
     {} as never,
     {} as never,
@@ -33,6 +37,10 @@ beforeAll(async () => {
     throw new Error('Test server did not bind to a TCP port');
   }
   baseUrl = `http://127.0.0.1:${address.port}`;
+});
+
+beforeEach(() => {
+  env.PDF_FEATURE_ENABLED = true;
 });
 
 afterEach(async () => {
@@ -88,6 +96,28 @@ async function createPdfDocument(
   });
 }
 
+async function postAssetForTest(
+  documentId: string,
+  actor: {id: string; name: string},
+  bytes: Buffer,
+  contentType: string,
+): Promise<Response> {
+  return fetch(`${baseUrl}/api/documents/${documentId}/assets`, {
+    body: new Uint8Array(bytes),
+    headers: {
+      authorization: `Bearer ${await mintTestToken({
+        actor,
+        bucket: 'default',
+        documentId,
+        prefix: '',
+        role: 'editor',
+      })}`,
+      'content-type': contentType,
+    },
+    method: 'POST',
+  });
+}
+
 async function rowsCreatedBy(actorId: string): Promise<number> {
   const result = await pool.query<{count: number}>(
     'SELECT count(*)::int AS count FROM documents WHERE created_by = $1',
@@ -115,6 +145,10 @@ async function insertAsset(documentId: string, id: string): Promise<void> {
 }
 
 describe('standalone PDF document route registration', () => {
+  it('defaults the PDF feature flag to false', () => {
+    expect(defaultPdfFeatureEnabled).toBe(false);
+  });
+
   it('registers POST /api/pdf-documents with write capability and documents it', async () => {
     expect(TREE_ROUTE_COVERAGE).toContainEqual({
       method: 'POST',
@@ -321,6 +355,72 @@ describe.skipIf(!TEST_DATABASE_URL)('standalone PDF document HTTP routes', () =>
       error: 'title must be 1-200 characters',
     });
     expect(await rowsCreatedBy(actor.id)).toBe(0);
+  });
+
+  it('gates only new PDF work while disabled and preserves downloads and images', async () => {
+    const actor = {id: `pdf-kill-switch-${randomUUID()}`, name: 'Kill Switch Tester'};
+    const documentResponse = await createPdfDocument('editor', {
+      title: `Kill switch ${randomUUID()}`,
+    }, actor);
+    expect(documentResponse.status).toBe(201);
+    const document = await documentResponse.json() as {id: string};
+    createdDocumentIds.push(document.id);
+
+    const pdf = await PDFDocument.create();
+    pdf.addPage([612, 792]);
+    const pdfBytes = Buffer.from(await pdf.save());
+    env.PDF_FEATURE_ENABLED = false;
+    const denied = await postAssetForTest(
+      document.id,
+      actor,
+      pdfBytes,
+      'application/octet-stream',
+    );
+    expect(denied.status).toBe(503);
+    await expect(denied.json()).resolves.toEqual({
+      code: 'PdfFeatureDisabled',
+      error: 'PDF feature is disabled',
+    });
+    await expect(pool.query(
+      'SELECT count(*)::int AS count FROM document_assets WHERE document_id = $1',
+      [document.id],
+    )).resolves.toMatchObject({rows: [{count: 0}]});
+
+    const image = await sharp({
+      create: {
+        width: 1,
+        height: 1,
+        channels: 3,
+        background: {r: 10, g: 20, b: 30},
+      },
+    }).png().toBuffer();
+    const imageResponse = await postAssetForTest(
+      document.id,
+      actor,
+      image,
+      'image/png',
+    );
+    expect(imageResponse.status).toBe(201);
+
+    env.PDF_FEATURE_ENABLED = true;
+    const enabled = await postAssetForTest(
+      document.id,
+      actor,
+      pdfBytes,
+      'application/pdf',
+    );
+    expect(enabled.status).toBe(201);
+    const uploaded = await enabled.json() as {asset: {id: string}};
+
+    env.PDF_FEATURE_ENABLED = false;
+    const download = await fetch(
+      `${baseUrl}/api/documents/${document.id}/assets/${uploaded.asset.id}`,
+      {headers: {authorization: `Bearer ${await documentToken(document.id)}`}},
+    );
+    expect(download.status).toBe(200);
+    expect(download.headers.get('content-disposition')).toBe('attachment');
+    expect(download.headers.get('cache-control')).toBe('no-store');
+    expect(Buffer.from(await download.arrayBuffer())).toEqual(pdfBytes);
   });
 
   it('rejects tree and client-supplied ownership fields without inserting', async () => {

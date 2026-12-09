@@ -452,6 +452,49 @@ does not need a Lexical document or `PdfNode`. The
 [`pdf-e2e` CI job](../.github/workflows/ci.yml) runs the same proof in Chromium
 and WebKit, separately from the Rust/WASM and supply-chain jobs.
 
+### Runtime kill switch and opt-in
+
+The reference host keeps PDF support **disabled by default**. Both switches must
+be enabled deliberately:
+
+- `PDF_FEATURE_ENABLED=true` enables new PDF work in the Node API. It uses the
+  server's normal boolean parser; unset, blank, or `false` is disabled, and an
+  invalid boolean prevents startup.
+- `BFF_PDF_ENABLED=true` enables the PDF showcase in the Go BFF. Unset, blank,
+  or `false` is disabled, and an invalid boolean prevents startup.
+
+`GET /bff/config` keeps the existing `collabUrl` and `bucket` fields and adds
+`pdfEnabled: boolean`, populated from `BFF_PDF_ENABLED`. The SPA treats a
+missing field as `false`. It fetches this config on mount, on window focus, and
+when the document becomes visible, so changing the deployed configuration takes
+effect without another frontend deployment.
+
+While disabled, the showcase shows a status notice and hides document creation,
+PDF upload, sample upload, and viewer-open controls. A false refetch closes an
+already-open viewer, drops its selected asset and thread state, clears thumbnail
+state, and revokes the in-memory thumbnail object URLs. On subsequent focus or
+visibility refreshes, an enabled value restores the normal controls.
+
+The Node API is the enforcement boundary and fails closed independently of the
+SPA: a body beginning with `%PDF-` is rejected with HTTP 503 and error code
+`PdfFeatureDisabled` before parser or worker work starts, and nothing is stored.
+PDF annotation create, update, and delete also return the same typed 503;
+annotation listing remains available. Image upload is unaffected. Existing PDF
+asset GET/download remains available with `Content-Disposition: attachment` and
+`Cache-Control: no-store` so stored bytes stay recoverable.
+
+For library consumers, `PdfProviderValue.pdfEnabled` defaults to `true` when
+absent because the host—not the package—is the policy point. Passing
+`pdfEnabled: false` renders PDF blocks with the existing `lce-pdf-fallback` file
+icon, exposes no open control, loads no thumbnail or viewer, and retires the
+provider-scoped thumbnail cache and its in-flight work.
+
+For a manual showcase run, set both environment variables to `true` before
+starting the app stack. `scripts/pdf-e2e.mjs` injects both values explicitly;
+its assertions therefore exercise the enabled path without changing the secure
+default for other stacks. This kill switch is an operational mitigation, not a
+production-readiness claim or a replacement for the remaining release gates.
+
 ### Standalone-document authorization
 
 The BFF—not the viewer or an annotation adapter—is the policy point for the

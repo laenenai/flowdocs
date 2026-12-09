@@ -42,6 +42,7 @@ type Config struct {
 	FlowDocTokenTTL   time.Duration
 	SigningKeyFile    string
 	AllowEphemeralKey bool
+	PDFEnabled        bool
 	APIUpstream       string
 	CollabURL         string
 	AppDatabaseURL    string
@@ -121,6 +122,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.AllowEphemeralKey, err = boolean("BFF_ALLOW_EPHEMERAL_KEY", false); err != nil {
+		return Config{}, err
+	}
+	if cfg.PDFEnabled, err = boolean("BFF_PDF_ENABLED", false); err != nil {
 		return Config{}, err
 	}
 	if cfg.AppAutoMigrate, err = boolean("APP_AUTO_MIGRATE", false); err != nil {

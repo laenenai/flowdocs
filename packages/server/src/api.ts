@@ -305,6 +305,12 @@ function requireVersionId(value: string): number {
   return id;
 }
 
+function requirePdfFeature(): void {
+  if (!env.PDF_FEATURE_ENABLED) {
+    throw new HttpError(503, 'PDF feature is disabled', 'PdfFeatureDisabled');
+  }
+}
+
 function requireUuid(id: string): string {
   if (!UUID_RE.test(id)) {
     throw new HttpError(400, 'Invalid document id');
@@ -1288,6 +1294,14 @@ export function createApi(
       if (!Buffer.isBuffer(req.body)) {
         throw new UnsupportedImageError('Image body is required');
       }
+      // Sniff the magic bytes before uploadAsset can start any parser or
+      // worker. Images and existing PDF downloads bypass the kill switch.
+      if (
+        !env.PDF_FEATURE_ENABLED &&
+        req.body.subarray(0, 5).toString('ascii') === '%PDF-'
+      ) {
+        requirePdfFeature();
+      }
       const asset = await uploadAsset(id, req.body, claims.actor.id);
       res.status(201).json({asset});
     }),
@@ -1344,6 +1358,7 @@ export function createApi(
       const id = requireUuid(pathParam(req, 'id'));
       const assetId = requireAssetId(pathParam(req, 'assetId'));
       const claims = await requireDocumentAccess(req, id, 'comment');
+      requirePdfFeature();
       const asset = await getAsset(id, assetId);
       if (asset === null || asset.mimeType !== 'application/pdf') {
         throw new HttpError(404, 'Asset not found');
@@ -1366,6 +1381,7 @@ export function createApi(
       const assetId = requireAssetId(pathParam(req, 'assetId'));
       const annotationId = requireAnnotationId(pathParam(req, 'annotationId'));
       const claims = await requireDocumentAccess(req, id, 'comment');
+      requirePdfFeature();
       const asset = await getAsset(id, assetId);
       if (asset === null || asset.mimeType !== 'application/pdf') {
         throw new HttpError(404, 'Asset not found');
@@ -1391,6 +1407,7 @@ export function createApi(
       const assetId = requireAssetId(pathParam(req, 'assetId'));
       const annotationId = requireAnnotationId(pathParam(req, 'annotationId'));
       const claims = await requireDocumentAccess(req, id, 'comment');
+      requirePdfFeature();
       const asset = await getAsset(id, assetId);
       if (asset === null || asset.mimeType !== 'application/pdf') {
         throw new HttpError(404, 'Asset not found');

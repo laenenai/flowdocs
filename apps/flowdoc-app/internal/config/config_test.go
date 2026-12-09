@@ -27,6 +27,7 @@ var allKeys = []string{
 	"FLOWDOC_TOKEN_TTL",
 	"BFF_SIGNING_KEY_FILE",
 	"BFF_ALLOW_EPHEMERAL_KEY",
+	"BFF_PDF_ENABLED",
 	"API_UPSTREAM",
 	"COLLAB_URL",
 	"APP_DATABASE_URL",
@@ -117,8 +118,49 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.AppAutoMigrate {
 		t.Error("AppAutoMigrate = true, want false")
 	}
+	if cfg.PDFEnabled {
+		t.Error("PDFEnabled = true, want false")
+	}
 	if cfg.AppDBMaxConns != 4 {
 		t.Errorf("AppDBMaxConns = %d, want 4", cfg.AppDBMaxConns)
+	}
+}
+
+func TestLoadPDFEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{value: "true", want: true},
+		{value: "false", want: false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			env := maps.Clone(minimalEnv)
+			env["BFF_PDF_ENABLED"] = tc.value
+			setEnv(t, env)
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v, want nil", err)
+			}
+			if cfg.PDFEnabled != tc.want {
+				t.Errorf("PDFEnabled = %v, want %v", cfg.PDFEnabled, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsInvalidPDFEnabled(t *testing.T) {
+	env := maps.Clone(minimalEnv)
+	env["BFF_PDF_ENABLED"] = "sometimes"
+	setEnv(t, env)
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want an error naming BFF_PDF_ENABLED")
+	}
+	if !strings.Contains(err.Error(), "BFF_PDF_ENABLED") {
+		t.Errorf("Load() error = %q, want it to name BFF_PDF_ENABLED", err)
 	}
 }
 

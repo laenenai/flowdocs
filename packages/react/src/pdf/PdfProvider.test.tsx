@@ -407,6 +407,47 @@ describe('CollaborativeEditor pdf wiring', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('renders only the file-icon fallback when the host disables PDFs', async () => {
+    const renderer = makeRenderer(2);
+    const loadBytes = vi.fn(async () => new ArrayBuffer(0));
+    const loadThumbnail = vi.fn(async () => new Blob(['host-cover']));
+    render(
+      <EditorWithPdf
+        assets={{fetch: vi.fn(), upload: vi.fn(), pdf: {loadThumbnail}}}
+        pdf={{renderer, loadBytes, pdfEnabled: false}}
+      />,
+    );
+
+    const fallback = await screen.findByRole('img', {name: 'Contract (PDF, 2 pages)'});
+    expect(fallback.className).toContain('lce-pdf-fallback');
+    expect(screen.queryByRole('button', {name: /open .*pdf/i})).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(loadThumbnail).not.toHaveBeenCalled();
+    expect(loadBytes).not.toHaveBeenCalled();
+    expect(renderer.open).not.toHaveBeenCalled();
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it('closes an open viewer and retires its thumbnail scope when disabled', async () => {
+    const renderer = makeRenderer(2);
+    const loadBytes = vi.fn(async () => new ArrayBuffer(0));
+    const loadThumbnail = vi.fn(async () => new Blob(['host-cover']));
+    const assets = {fetch: vi.fn(), upload: vi.fn(), pdf: {loadThumbnail}};
+    const view = render(<EditorWithPdf assets={assets} pdf={{renderer, loadBytes}} />);
+    expect(await screen.findByRole('img', {name: 'Contract'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', {name: /open .*pdf/i}));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+
+    view.rerender(
+      <EditorWithPdf assets={assets} pdf={{renderer, loadBytes, pdfEnabled: false}} />,
+    );
+
+    expect(await screen.findByRole('img', {name: 'Contract (PDF, 2 pages)'})).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', {name: /open .*pdf/i})).toBeNull();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:pdf-provider-test-0');
+  });
+
   it('never touches the injected renderer for a document without PDF blocks', async () => {
     const renderer = makeRenderer(2);
     const loadBytes = vi.fn(async () => new ArrayBuffer(0));

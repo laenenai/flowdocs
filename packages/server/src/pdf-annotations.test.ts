@@ -2,10 +2,11 @@ import {TEST_DATABASE_URL} from './flowdoc/postgres-integration-env.js';
 import {randomUUID} from 'node:crypto';
 import type {Server} from 'node:http';
 
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import {afterAll, beforeAll, beforeEach, describe, expect, it} from 'vitest';
 
 import type {DocumentRole} from './auth-types.js';
 import {createApi} from './api.js';
+import {env} from './env.js';
 import {pool} from './db.js';
 import {mintTestToken} from './test-auth.test-helpers.js';
 
@@ -35,6 +36,7 @@ let baseUrl: string;
 
 beforeAll(async () => {
   if (!TEST_DATABASE_URL) return;
+  env.PDF_FEATURE_ENABLED = true;
   const app = createApi(
     {} as never,
     {} as never,
@@ -225,7 +227,46 @@ async function listAnnotations(
   return ((await response.json()) as {annotations: Annotation[]}).annotations;
 }
 
+beforeEach(() => {
+  env.PDF_FEATURE_ENABLED = true;
+});
+
 describe.skipIf(!TEST_DATABASE_URL)('PDF annotation HTTP routes', () => {
+  it('rejects annotation mutations with 503 while disabled but keeps reads available', async () => {
+    await withFixture(async (fixture) => {
+      const created = await createAnnotation(fixture);
+      expect(created.status).toBe(201);
+      const annotation = (await created.json()) as Annotation;
+
+      env.PDF_FEATURE_ENABLED = false;
+      for (const [method, path, body] of [
+        ['POST', annotationsPath(fixture), validBody()],
+        ['PATCH', annotationPath(fixture, annotation.id), {quote: 'disabled edit'}],
+        ['DELETE', annotationPath(fixture, annotation.id), undefined],
+      ] as const) {
+        const response = await request(
+          method,
+          path,
+          'commenter',
+          fixture.documentId,
+          body,
+        );
+        expect(response.status).toBe(503);
+        await expect(response.json()).resolves.toMatchObject({
+          code: 'PdfFeatureDisabled',
+        });
+      }
+
+      expect(await listAnnotations(fixture)).toEqual([annotation]);
+      await expect(pool.query(
+        'SELECT quote, deleted_at FROM pdf_annotations WHERE id = $1',
+        [annotation.id],
+      )).resolves.toMatchObject({
+        rows: [{quote: 'selected text', deleted_at: null}],
+      });
+    });
+  });
+
   it('lets a viewer list but rejects every viewer mutation with 403', async () => {
     await withFixture(async (fixture) => {
       expect(await listAnnotations(fixture)).toEqual([]);
