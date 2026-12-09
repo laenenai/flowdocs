@@ -348,6 +348,7 @@ const emptyRequirements: TreeRequirements = {
 const TREE_ID = '2db7472e-f902-41de-b547-ea52df68cb7d';
 const NODE_A = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 const NODE_B = 'b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e';
+const NODE_C = 'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f';
 const CONTENT_A = '11111111-1111-4111-8111-111111111111';
 const CONTENT_B = '22222222-2222-4222-8222-222222222222';
 
@@ -1371,6 +1372,43 @@ describe('TreePage', () => {
     expect(
       screen.queryByRole('button', { name: 'Edit title Launch plan' }),
     ).toBeNull();
+  });
+
+  it('keeps a content-less non-root container title owner-only', async () => {
+    getTreeMock.mockResolvedValue({
+      ...snapshot,
+      nodes: [
+        ...snapshot.nodes,
+        node({
+          id: NODE_C,
+          parentId: TREE_ID,
+          position: 2,
+          label: 'Hosted',
+          contentDocumentId: null,
+          capabilities: {
+            read: true,
+            comment: true,
+            edit: true,
+            review: true,
+            manage_tree: true,
+          },
+        }),
+      ],
+    });
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Hosted' });
+
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Hosted' }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: 'Edit title Hosted' }),
+    ).toBeNull();
+    expect(
+      within(sectionElement(NODE_C)).getByText(
+        /content is hosted outside the document editor/i,
+      ),
+    ).toBeTruthy();
   });
 
   it('rejects an empty inline title without calling the API', async () => {

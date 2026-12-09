@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  cleanup,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -157,5 +164,24 @@ describe('SectionTitle', () => {
 
     expect(props.onSave).not.toHaveBeenCalled();
     expect(screen.getByLabelText('Section title')).toBeTruthy();
+  });
+
+  it('does not save when Cancel is clicked without a focus change (Safari)', () => {
+    const props = renderTitleWithOutside();
+    const input = openEditor();
+    fireEvent.focus(input);
+
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    const mouseDown = createEvent.mouseDown(cancel);
+    fireEvent(cancel, mouseDown);
+
+    // Safari does not focus buttons on click, so the input would blur with a
+    // null relatedTarget and save. Cancelling the mousedown default keeps
+    // focus in the input so the click can cancel instead.
+    expect(mouseDown.defaultPrevented).toBe(true);
+    fireEvent.click(cancel);
+
+    expect(props.onSave).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('Section title')).toBeNull();
   });
 });

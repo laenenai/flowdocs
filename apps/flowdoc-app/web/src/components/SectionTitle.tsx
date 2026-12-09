@@ -140,6 +140,7 @@ export function SectionTitle({
           type="button"
           className="button button-small"
           onClick={cancel}
+          onMouseDown={(event) => event.preventDefault()}
           disabled={saving}
         >
           Cancel
