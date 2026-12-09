@@ -6,6 +6,7 @@
 // published Vendor policy template, the editor renders it as a sectioned
 // document, and the finance section's content syncs live to a second tab and
 // survives a reload. scripts/app-e2e.mjs runs this after the two-tab proofs.
+import assert from 'node:assert/strict';
 import path from 'node:path';
 import process from 'node:process';
 import {fileURLToPath} from 'node:url';
@@ -96,9 +97,14 @@ export async function runShowcaseProof({
         .getByRole('button', {name: 'Confirm publish'})
         .click(),
     );
-    await step('waiting for the publish success', () =>
-      page1.getByText(/Published/i).waitFor({state: 'visible', timeout: 30_000}),
-    );
+    await step('waiting for the publish success', async () => {
+      const publishResult = page1.getByRole('status', {name: 'Publish result'});
+      await publishResult.waitFor({state: 'visible', timeout: 30_000});
+      assert.ok(
+        (await publishResult.innerText()).includes(`Published ${templateId}@1.0.0`),
+        'Publish result did not contain the published template id and version',
+      );
+    });
     console.log(`showcase: template "${templateId}" published through the BFF`);
     await step('returning to the documents page', () =>
       page1.getByRole('button', {name: 'Continue'}).click(),

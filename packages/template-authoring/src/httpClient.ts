@@ -95,6 +95,13 @@ export function createHttpTemplateAuthoringClient(
     if (!response.ok) {
       throw new TemplateAuthoringHttpError(response.status, body);
     }
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      throw new TemplateAuthoringHttpError(
+        0,
+        undefined,
+        'Template authoring success response JSON must be a plain object',
+      );
+    }
     return body as T;
   }
 

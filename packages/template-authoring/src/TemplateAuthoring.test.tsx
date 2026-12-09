@@ -156,6 +156,18 @@ describe('TemplateAuthoring', () => {
     expect(onPublished).toHaveBeenCalled();
   });
 
+  it('omits Continue after publishing when no completion callback is provided', async () => {
+    render(<TemplateAuthoring client={client} />);
+    fireEvent.change(screen.getByLabelText('Manifest source'), {target: {value: SOURCE}});
+    fireEvent.click(screen.getByRole('button', {name: 'Validate'}));
+    await screen.findByText('test-policy');
+    fireEvent.click(screen.getByRole('button', {name: 'Publish'}));
+    fireEvent.click(screen.getByRole('button', {name: 'Confirm publish'}));
+    const publishStatus = await screen.findByRole('status', {name: 'Publish result'});
+    expect(publishStatus.textContent).toContain('Published test-policy@1.0.0');
+    expect(within(publishStatus).queryByRole('button', {name: 'Continue'})).toBeNull();
+  });
+
   it('shows 403 guidance and returns focus to Publish', async () => {
     client.publishTemplateSource.mockRejectedValueOnce(
       new TemplateAuthoringHttpError(403, {error: 'forbidden'}, 'forbidden'),

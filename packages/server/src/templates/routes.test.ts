@@ -312,7 +312,9 @@ type TestServer = {baseUrl: string; server: Server};
 
 async function startServer(): Promise<TestServer> {
   const app = express();
-  app.use(express.json());
+  // Match the production body-parser limit so source-size failures reach the
+  // route's more specific 422 response instead of Express's generic 413.
+  app.use(express.json({limit: '1mb'}));
   mountTemplateRoutes(app, HOCUSPOCUS, {
     templateAuthoringRateLimit: (_req, _res, next) => next(),
   });
@@ -686,6 +688,29 @@ describe('POST /api/templates/validate', () => {
     expect(body.valid).toBe(false);
     expect(body.errors).toHaveLength(1);
     expect(body.errors[0].path).toBe('$.version');
+  });
+
+  it.each([
+    ['an anchor/alias', 'base: &base reviewer\ncopy: *base', '$.base'],
+    ['a duplicate mapping key', 'id: first\nid: second', '$.id'],
+    ['a custom tag', 'id: !custom test-policy', '$.id'],
+    ['an unquoted numeric version', 'version: 1.0', '$.version'],
+  ])('returns 200 valid:false rather than 500 for %s', async (_label, source, path) => {
+    const response = await post('/api/templates/validate', {source, format: 'yaml'});
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      valid: false,
+      errors: [{path, message: expect.any(String)}],
+    });
+  });
+
+  it('rejects multibyte source by UTF-8 bytes rather than code units', async () => {
+    const source = 'é'.repeat(128 * 1024 + 1);
+    expect(source.length).toBeLessThan(256 * 1024);
+    expect(Buffer.byteLength(source, 'utf8')).toBeGreaterThan(256 * 1024);
+    const response = await post('/api/templates/validate', {source, format: 'yaml'});
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toMatchObject({code: 'SourceTooLarge'});
   });
 
   it('rejects a malformed request body with 422 and disables caching', async () => {

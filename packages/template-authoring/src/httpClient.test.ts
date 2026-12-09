@@ -181,4 +181,30 @@ describe('createHttpTemplateAuthoringClient', () => {
       message: expect.stringMatching(/JSON/i),
     });
   });
+
+  const wrongShapeOperations = [
+    ['listBuckets', () => client.listBuckets()],
+    ['validateTemplateSource', () => client.validateTemplateSource({source: 'x', format: 'json'})],
+  ] satisfies Array<[string, () => Promise<unknown>]>;
+
+  describe.each(wrongShapeOperations)('%s', (_name, operation) => {
+    it.each([
+      ['null', null],
+      ['array', []],
+      ['scalar', 'scalar'],
+    ])('rejects a %s success body with a typed error', async (_shape, body) => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(body));
+      const error = await operation().then(
+        () => null,
+        (thrown: unknown) => thrown,
+      );
+      expect(error).toBeInstanceOf(TemplateAuthoringHttpError);
+      expect(error).toMatchObject({
+        status: 0,
+        code: null,
+        body: undefined,
+        message: expect.stringMatching(/plain object/i),
+      });
+    });
+  });
 });

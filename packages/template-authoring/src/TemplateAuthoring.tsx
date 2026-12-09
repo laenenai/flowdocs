@@ -275,13 +275,15 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
           </p>
           <p>Scope: {published.scope}</p>
           <p>Manifest hash: <code>{published.manifestHash}</code></p>
-          <button
-            type="button"
-            className="fta-button fta-button-primary"
-            onClick={() => onPublished?.(published)}
-          >
-            Continue
-          </button>
+          {onPublished !== undefined ? (
+            <button
+              type="button"
+              className="fta-button fta-button-primary"
+              onClick={() => onPublished(published)}
+            >
+              Continue
+            </button>
+          ) : null}
         </div>
       ) : null}
 
