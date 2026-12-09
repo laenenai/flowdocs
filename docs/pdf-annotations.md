@@ -60,14 +60,21 @@ supplied it.
 
 ## Refresh and liveness
 
-The FlowDoc HTTP annotation adapter does not implement `subscribe`. Bare
-annotation marks refresh when the viewer opens an asset, including on
-open/reload; this adapter does not provide live annotation synchronization. A
-host-provided adapter may implement `subscribe` to refresh marks when its
-backend reports changes.
+`subscribe(assetId, listener, signal)` reads `${baseUrl}/comments/events` with
+the same static or function-provided headers as CRUD requests and an
+`Accept: text/event-stream` header. It filters `comments` events to well-formed
+payloads with an `annotationId`, emits `{annotationId, kind}`, and ignores
+heartbeats, other event types, malformed JSON, and comment-only events. The
+viewer responds by re-listing annotations for its open asset. Transport and
+stream failures stay inside the adapter and reconnect with capped exponential
+backoff; unsubscribing or aborting stops both the stream and any pending retry.
 
-Comments are live through the separate comments SSE path. That stream updates
-comment threads, but it does not make bare annotation marks live.
+These are **PDF-anchored comment events** over the existing comments SSE
+stream, not a separate annotation mutation stream. Creating a bare mark with
+no comment thread produces no event for other viewers; those marks still
+refresh on open/reload, and a host that needs live bare-mark updates can poll
+or supply its own adapter/events. A later comment event causes subscribed
+viewers to refresh and discover the associated mark.
 
 ## Routes and permissions
 

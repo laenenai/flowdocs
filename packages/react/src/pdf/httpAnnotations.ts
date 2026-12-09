@@ -81,6 +81,41 @@ function parseAnnotation(body: unknown): PdfAnnotation {
   return annotation;
 }
 
+function parseAnnotationEventFrame(
+  frame: string,
+): {annotationId: string; kind: string} | null {
+  let eventName: string | null = null;
+  const dataLines: string[] = [];
+  for (const rawLine of frame.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (line.length === 0 || line.startsWith(':')) continue;
+    const colon = line.indexOf(':');
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? '' : line.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field === 'event') {
+      eventName = value;
+    } else if (field === 'data') {
+      dataLines.push(value);
+    }
+  }
+  if (eventName !== 'comments' || dataLines.length === 0) return null;
+  try {
+    const data = JSON.parse(dataLines.join('\n')) as unknown;
+    if (data === null || typeof data !== 'object') return null;
+    const {annotationId, kind} = data as {
+      annotationId?: unknown;
+      kind?: unknown;
+    };
+    if (typeof annotationId !== 'string' || typeof kind !== 'string') {
+      return null;
+    }
+    return {annotationId, kind};
+  } catch {
+    return null;
+  }
+}
+
 function annotationPath(assetId: string, annotationId?: string): string {
   const collection = `/assets/${encodeURIComponent(assetId)}/annotations`;
   return annotationId === undefined
@@ -233,6 +268,82 @@ export function createHttpPdfAnnotationsAdapter(
       const assetId = assetFor(id);
       await request<void>(annotationPath(assetId, id), {method: 'DELETE'});
       annotationsById.delete(id);
+    },
+
+    subscribe(_assetId, listener, signal) {
+      if (signal?.aborted) return () => {};
+
+      const controller = new AbortController();
+      let active = true;
+      let retryTimer: ReturnType<typeof setTimeout> | null = null;
+      let retryDelayMs = 1_000;
+
+      function off(): void {
+        if (!active) return;
+        active = false;
+        signal?.removeEventListener('abort', off);
+        if (retryTimer !== null) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+        controller.abort();
+      }
+      signal?.addEventListener('abort', off, {once: true});
+
+      function scheduleReconnect(): void {
+        if (!active) return;
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          void connect();
+        }, retryDelayMs);
+        retryDelayMs = Math.min(retryDelayMs * 2, 30_000);
+      }
+
+      async function connect(): Promise<void> {
+        if (!active) return;
+        try {
+          const dynamicHeaders =
+            typeof options.headers === 'function'
+              ? await options.headers()
+              : (options.headers ?? {});
+          if (!active) return;
+          const headers = new Headers(dynamicHeaders);
+          headers.set('Accept', 'text/event-stream');
+          const response = await doFetch(`${baseUrl}/comments/events`, {
+            headers,
+            signal: controller.signal,
+          });
+          if (!active) return;
+          if (response.ok && response.body) {
+            // A completed handshake resets backoff even if this stream later
+            // drops, while transport/handshake failures keep increasing it.
+            retryDelayMs = 1_000;
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            while (active) {
+              const {done, value} = await reader.read();
+              if (done || !active) break;
+              buffer += decoder.decode(value, {stream: true});
+              let separator = buffer.indexOf('\n\n');
+              while (separator !== -1 && active) {
+                const frame = buffer.slice(0, separator);
+                buffer = buffer.slice(separator + 2);
+                const event = parseAnnotationEventFrame(frame);
+                if (event !== null) listener(event);
+                separator = buffer.indexOf('\n\n');
+              }
+            }
+          }
+        } catch {
+          // Transport failures, aborted reads, and listener errors all stay
+          // inside the adapter. Active subscriptions reconnect; off() stops.
+        }
+        if (active) scheduleReconnect();
+      }
+
+      void connect();
+      return off;
     },
   };
 }

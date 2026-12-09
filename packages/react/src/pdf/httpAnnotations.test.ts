@@ -41,6 +41,13 @@ function validCreateInput(): Omit<PdfAnnotation, 'id' | 'createdAt' | 'updatedAt
   };
 }
 
+/** Lets a mock stream's fetch/read/decoding microtasks settle. */
+function tick(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
 describe('createHttpPdfAnnotationsAdapter', () => {
   it('lists, creates, updates, and deletes with static bearer headers and validated bodies', async () => {
     const calls: string[] = [];
@@ -316,5 +323,146 @@ describe('createHttpPdfAnnotationsAdapter', () => {
       } satisfies Partial<CommentsApiError>);
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('parses multiple comments SSE frames and ignores comments, other events, and malformed data', async () => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({start(controller) {
+      controller.enqueue(encoder.encode(': connected\n\n'));
+      controller.enqueue(encoder.encode(
+        'event: comments\ndata: {"annotationId":"annotation-1","kind":"created"}\n\n',
+      ));
+      controller.enqueue(encoder.encode(
+        'event: comments\ndata: {"kind":"updated"}\n\n',
+      ));
+      controller.enqueue(encoder.encode('event: comments\ndata: not-json\n\n'));
+      controller.enqueue(encoder.encode(
+        'event: other\ndata: {"annotationId":"annotation-2","kind":"updated"}\n\n',
+      ));
+      controller.enqueue(encoder.encode('event: comments\nda'));
+      controller.enqueue(encoder.encode(
+        'ta: {"annotationId":"annotation-2","kind":"updated"}\n\n',
+      ));
+      controller.enqueue(encoder.encode(
+        'event: comments\ndata: {"annotationId":"annotation-3","kind":"deleted"}\n\n',
+      ));
+    }});
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe(`${baseUrl}/comments/events`);
+      const headers = new Headers(init?.headers);
+      expect(headers.get('authorization')).toBe('Bearer stream-token');
+      expect(headers.get('accept')).toBe('text/event-stream');
+      return new Response(body, {
+        status: 200,
+        headers: {'content-type': 'text/event-stream'},
+      });
+    });
+    const adapter = createHttpPdfAnnotationsAdapter({
+      baseUrl,
+      headers: {Authorization: 'Bearer stream-token'},
+      fetch: fetchMock as typeof fetch,
+    });
+    const events: Array<{annotationId: string; kind: string}> = [];
+
+    const off = adapter.subscribe!('asset-1', (event) => events.push(event));
+    await tick();
+    off();
+
+    expect(events).toEqual([
+      {annotationId: 'annotation-1', kind: 'created'},
+      {annotationId: 'annotation-2', kind: 'updated'},
+      {annotationId: 'annotation-3', kind: 'deleted'},
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts the stream and stops delivery on an idempotent unsubscribe', async () => {
+    const encoder = new TextEncoder();
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let fetchSignal: AbortSignal | null | undefined;
+    const body = new ReadableStream<Uint8Array>({start(controller) {
+      stream = controller;
+    }});
+    const adapter = createHttpPdfAnnotationsAdapter({
+      baseUrl,
+      fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        fetchSignal = init?.signal;
+        return new Response(body, {
+          status: 200,
+          headers: {'content-type': 'text/event-stream'},
+        });
+      }) as typeof fetch,
+    });
+    const events: Array<{annotationId: string; kind: string}> = [];
+    const off = adapter.subscribe!('asset-1', (event) => events.push(event));
+    await tick();
+    stream!.enqueue(encoder.encode(
+      'event: comments\ndata: {"annotationId":"before-off","kind":"created"}\n\n',
+    ));
+    await tick();
+    expect(events).toEqual([{annotationId: 'before-off', kind: 'created'}]);
+
+    off();
+    off();
+    expect(fetchSignal?.aborted).toBe(true);
+    stream!.enqueue(encoder.encode(
+      'event: comments\ndata: {"annotationId":"after-off","kind":"created"}\n\n',
+    ));
+    await tick();
+
+    expect(events).toEqual([{annotationId: 'before-off', kind: 'created'}]);
+  });
+
+  it('returns a no-op without resolving headers or fetching when pre-aborted', () => {
+    const controller = new AbortController();
+    controller.abort();
+    const headers = vi.fn(() => ({Authorization: 'Bearer unused'}));
+    const fetchMock = vi.fn(async () => json({}));
+    const adapter = createHttpPdfAnnotationsAdapter({
+      baseUrl,
+      headers,
+      fetch: fetchMock as typeof fetch,
+    });
+
+    const off = adapter.subscribe!('asset-1', () => {}, controller.signal);
+    off();
+
+    expect(headers).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('reconnects after a stream error and cancels a pending retry on unsubscribe', async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const fetchMock = vi.fn(async () => {
+        calls += 1;
+        const body = new ReadableStream<Uint8Array>({start(controller) {
+          if (calls === 1) controller.error(new Error('stream dropped'));
+        }});
+        return new Response(body, {
+          status: 200,
+          headers: {'content-type': 'text/event-stream'},
+        });
+      });
+      const adapter = createHttpPdfAnnotationsAdapter({
+        baseUrl,
+        fetch: fetchMock as typeof fetch,
+      });
+
+      const off = adapter.subscribe!('asset-1', () => {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      off();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
