@@ -933,6 +933,9 @@
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "description": "Unsupported or legacy node, such as a section wrapper, cannot be represented in the level-1 canonical format"
           }
         }
       }

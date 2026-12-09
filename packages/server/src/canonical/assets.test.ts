@@ -25,5 +25,9 @@ describe('loadCanonicalAssetHashes', () => {
       expect.stringContaining('deleted_at IS NULL'),
       ['doc-1'],
     );
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('document_id = $1'),
+      ['doc-1'],
+    );
   });
 });
