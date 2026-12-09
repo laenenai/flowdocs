@@ -8,13 +8,15 @@
 
 ## Coordination (2026-12-09)
 
-Two parallel projects start from `main@e407416`: the **tree-v1 reset** (fresh engine
-schema; trees become the only template kind; document templates/requirements/review
-and legacy tree migration are removed; the Go app becomes the only client and
-`apps/web` is deleted) and **dev-auth removal** (JWT-only server; `AUTH_MODE`,
-`/api/dev/token`, wildcard claims, and `AUTH_SERVICE_TOKEN` removed; local dev is Dex
-+ Go BFF). This design does not overlap their concepts — members/mentions/commands
-are not part of either — but it touches some of the same wiring files.
+Two parallel projects start from `main@e407416`: the **tree-v1 reset**
+(`feat/tree-v1-reset`; fresh engine schema; trees become the only template kind;
+document templates/requirements/review and legacy tree migration are removed; the
+Go app becomes the only client and `apps/web` is deleted) and **dev-auth removal**
+(`feat/jwt-only-auth`; JWT-only server; `AUTH_MODE`, `/api/dev/token`, wildcard
+claims, and `AUTH_SERVICE_TOKEN` removed; local dev is Dex + Go BFF). Both are local
+until their plans are approved and pushed. This design does not overlap their
+concepts — members/mentions/commands are not part of either — but it touches some of
+the same wiring files.
 
 Boundaries agreed with those agents:
 
