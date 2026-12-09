@@ -53,7 +53,7 @@
     "@lexical/utils": "0.54.0",
     "@lexical/yjs": "0.54.0",
     "lexical": "0.54.0",
-    "pdfium-wasm": "workspace:*",
+    "pdfium-wasm": "*",
     "y-protocols": "^1.0.6",
     "yjs": "^13.6.33"
   },

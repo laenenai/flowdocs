@@ -21,6 +21,12 @@ import {getAsset} from './assets-db.js';
 import type {AssetVariantName} from './assets-types.js';
 import {mountCommentEventStream} from './comment-event-stream.js';
 import {
+  MalformedPdfError,
+  PDF_MAX_BYTES,
+  PdfTooManyPagesError,
+} from './assets-types.js';
+import {pdfResponseHeaders} from './pdf-serving.js';
+import {
   addCommentReply,
   createCommentThread,
   deleteCommentThread,
@@ -96,6 +102,7 @@ import {
   createTokenBucket,
   requestClientKey,
 } from './rate-limit.js';
+import {securityHeaders} from './security-headers.js';
 import {
   deleteBlock,
   exportDocumentMarkdown,
@@ -609,6 +616,10 @@ export function createApi(
   // Duration tracking runs before the body parser too, so parse time is
   // included and parse errors are recorded (as `unmatched` routes).
   app.use(httpRequestMetrics);
+  // Security headers ahead of the body parser and every route, so API
+  // JSON, docs pages, assets, SSE, and error responses all carry the
+  // PDF-safe CSP and hardening headers.
+  app.use(securityHeaders());
   app.use(express.json({limit: '1mb'}));
 
   // Operational metrics. Intentionally unauthenticated: the endpoint is
@@ -1139,7 +1150,14 @@ export function createApi(
 
   app.post(
     '/api/documents/:id/assets',
-    express.raw({type: '*/*', limit: env.ASSET_MAX_BYTES}),
+    // The transport cap accommodates the largest accepted asset: PDFs may be
+    // up to PDF_MAX_BYTES even when images are capped lower through
+    // ASSET_MAX_BYTES. Each pipeline still enforces its own typed limit
+    // after the sniff, so an oversized image or PDF is rejected there.
+    express.raw({
+      type: '*/*',
+      limit: Math.max(env.ASSET_MAX_BYTES, PDF_MAX_BYTES),
+    }),
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const claims = await requireDocumentAccess(req, id, 'write');
@@ -1162,8 +1180,11 @@ export function createApi(
       res.setHeader('Content-Type', asset.mimeType);
       res.setHeader('Content-Length', String(asset.bytes.length));
       res.setHeader('ETag', `"${asset.sha256}"`);
-      res.setHeader('Cache-Control', 'private, max-age=3600, immutable');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
+      for (const [name, value] of Object.entries(
+        pdfResponseHeaders(asset.mimeType),
+      )) {
+        res.setHeader(name, value);
+      }
       res.status(200).end(asset.bytes);
     }),
   );
@@ -1615,6 +1636,14 @@ export function createApi(
       }
       if (error instanceof UnsupportedImageError) {
         res.status(415).json({error: 'Unsupported or malformed image'});
+        return;
+      }
+      if (error instanceof MalformedPdfError) {
+        res.status(415).json({error: 'Unsupported or malformed PDF'});
+        return;
+      }
+      if (error instanceof PdfTooManyPagesError) {
+        res.status(422).json({error: 'PDF exceeds the page limit'});
         return;
       }
       if (error instanceof AssetNotFoundError) {

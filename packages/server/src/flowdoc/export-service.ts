@@ -438,6 +438,8 @@ function assetExtension(mimeType: AssetSummary['mimeType']): string {
       return '.gif';
     case 'image/avif':
       return '.avif';
+    case 'application/pdf':
+      return '.pdf';
   }
 }
 

@@ -2,13 +2,18 @@
   "intentionalChanges": [
     {
       "file": "package.json",
-      "sha256": "dbb1034d25c83a35c943478d7681ea3564b6b91bf24894126282209a76376ea1",
-      "reason": "JWT-only local onboarding: the root dev script starts the full Dex/BFF/SPA stack; no other root manifest field changes."
+      "sha256": "4275b1138afe769184316215c06392af930c4e9e907c5e140a14b726ace1abbc",
+      "reason": "JWT-only local onboarding plus the Task 4 supply-chain gate: the root manifest adds only the security:check and security:sbom script entries; dependencies are unchanged."
     },
     {
       "file": "packages/server/package.json",
-      "sha256": "5c3fc7f499a8370f7f6788be3c32890c1f797dff49ac5288f637b01f1d4d915a",
-      "reason": "JWT-only token CLI: expose the flowdoc-token bin for the built dist/token-cli.js; dependencies are unchanged."
+      "sha256": "9c6f53b0f68d4dedf3b91bf5d53671bc669a3403b0e3482e56ccf4dbbc074d60",
+      "reason": "Server PDF asset support (Task 1): adds pdf-lib as the only new dependency, for upload-time PDF metadata parsing (page count, page-1 MediaBox/CropBox) under the 15 MiB and 500-page limits; no other manifest or dependency change."
+    },
+    {
+      "file": "package-lock.json",
+      "sha256": "4e95890087a5176ceccbacde35fb3b8ac9a7f600b20d9a86a93d61104d2e2f65",
+      "reason": "Lockfile update for the pdf-lib addition (Task 1): pdf-lib@1.17.1 plus its transitive dependencies @pdf-lib/standard-fonts@1.0.0, @pdf-lib/upng@1.0.1, pako@1.0.11, and tslib@1.14.1 (nested; the hoisted root tslib@2.9.1 is unchanged). No other package changes. pako's (MIT AND Zlib) expression is accepted per the 2026-12-09 release security review; Zlib is now on the license allowlist."
     }
   ]
 }

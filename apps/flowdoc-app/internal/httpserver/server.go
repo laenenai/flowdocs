@@ -163,7 +163,15 @@ func New(cfg config.Config, deps Deps) http.Handler {
 	mux.Handle("/api/", orUnavailable(deps.APIProxy, "api proxy"))
 	mux.Handle("/", orUnavailable(deps.Web, "spa"))
 
-	return mux
+	// The security headers wrap the whole mux, so every BFF answer —
+	// the SPA, /healthz, the JWKS, the /bff family, and the proxied
+	// /api per the ownership split documented on withSecurityHeaders —
+	// carries the PDF-safe policy.
+	return withSecurityHeaders(mux, SecurityHeadersConfig{
+		CSPConnectSrc: cfg.CSPConnectSrc,
+		CSPReportOnly: cfg.CSPReportOnly,
+		HSTS:          cfg.HSTS,
+	})
 }
 
 // bffConfig is the /bff/config wire shape: where the SPA finds the

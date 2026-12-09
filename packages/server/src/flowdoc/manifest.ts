@@ -69,6 +69,7 @@ const ASSET_MIME_EXTENSIONS: Record<AssetMimeType, string> = {
   'image/webp': '.webp',
   'image/avif': '.avif',
   'image/gif': '.gif',
+  'application/pdf': '.pdf',
 };
 
 const KNOWN_FEATURES: readonly FlowdocFeatureName[] = [
