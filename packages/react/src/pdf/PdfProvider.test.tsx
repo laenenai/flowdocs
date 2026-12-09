@@ -446,14 +446,30 @@ describe('CollaborativeEditor pdf wiring', () => {
     expect(fakeRenderer.handle.close).toHaveBeenCalledTimes(1);
   });
 
-  it('forwards comments, annotations, and canAnnotate to the viewer', async () => {
+  it('forwards comments, thread callbacks, annotations, and canAnnotate to the viewer', async () => {
     const renderer = makeRenderer(2);
     const loadBytes = vi.fn(async () => new ArrayBuffer(0));
     const comments: PdfCommentThread[] = [];
     const annotations = memoryPdfAnnotations();
+    const onCreateThread = vi.fn(async () => comments[0]!);
+    const onReplyThread = vi.fn(async () => undefined);
+    const onResolveThread = vi.fn(async () => undefined);
+    const onDeleteThread = vi.fn(async () => undefined);
+    const onOpenThread = vi.fn();
     render(
       <EditorWithPdf
-        pdf={{annotations, canAnnotate: false, comments, loadBytes, renderer}}
+        pdf={{
+          annotations,
+          canAnnotate: false,
+          comments,
+          loadBytes,
+          onCreateThread,
+          onDeleteThread,
+          onOpenThread,
+          onReplyThread,
+          onResolveThread,
+          renderer,
+        }}
       />,
     );
 
@@ -462,6 +478,11 @@ describe('CollaborativeEditor pdf wiring', () => {
 
     const props = recordedViewerProps.at(-1);
     expect(props?.threads).toBe(comments);
+    expect(props?.onCreateThread).toBe(onCreateThread);
+    expect(props?.onReplyThread).toBe(onReplyThread);
+    expect(props?.onResolveThread).toBe(onResolveThread);
+    expect(props?.onDeleteThread).toBe(onDeleteThread);
+    expect(props?.onOpenThread).toBe(onOpenThread);
     expect(props?.annotations).toBe(annotations);
     expect(props?.canAnnotate).toBe(false);
     expect(props?.renderer).toBe(renderer);

@@ -66,6 +66,19 @@ function seedAnnotation(overrides: Partial<PdfAnnotation> = {}): PdfAnnotation {
   };
 }
 
+function threadReply(
+  threadId: string,
+  body: string,
+): PdfCommentThread['replies'][number] {
+  return {
+    id: `${threadId}-reply`,
+    threadId,
+    body,
+    author: {id: 'author-2', name: 'Grace'},
+    createdAt: '2026-12-09T00:01:00.000Z',
+  };
+}
+
 function pdfThread(overrides: Partial<PdfCommentThread> = {}): PdfCommentThread {
   return {
     id: 'thread-pdf',
@@ -82,15 +95,7 @@ function pdfThread(overrides: Partial<PdfCommentThread> = {}): PdfCommentThread 
     resolved: false,
     createdAt: '2026-12-09T00:00:00.000Z',
     updatedAt: '2026-12-09T00:00:00.000Z',
-    replies: [
-      {
-        id: 'reply-1',
-        threadId: 'thread-pdf',
-        body: 'First reply',
-        author: {id: 'author-2', name: 'Grace'},
-        createdAt: '2026-12-09T00:01:00.000Z',
-      },
-    ],
+    replies: [threadReply('thread-pdf', 'First reply')],
     ...overrides,
   };
 }
@@ -184,10 +189,7 @@ describe('PDF comment threads', () => {
       ...pdfThread({id: 'thread-text'}),
       anchor: {kind: 'text'},
     };
-    const annotations = fakeAnnotations([
-      seedAnnotation(),
-      seedAnnotation({id: 'annotation-page-2', page: 1}),
-    ]);
+    const annotations = fakeAnnotations([seedAnnotation()]);
     renderViewer({
       annotations,
       threads: [
@@ -198,7 +200,7 @@ describe('PDF comment threads', () => {
           anchor: {
             kind: 'pdf',
             assetId: source.assetId,
-            annotationId: 'annotation-page-2',
+            annotationId: 'annotation-1',
             page: 1,
           },
         }),
@@ -252,6 +254,55 @@ describe('PDF comment threads', () => {
     });
   });
 
+  it('routes each badge to the matching thread quote, body, and replies', async () => {
+    const onOpenThread = vi.fn();
+    renderViewer({
+      annotations: fakeAnnotations([
+        seedAnnotation(),
+        seedAnnotation({id: 'annotation-2'}),
+      ]),
+      onOpenThread,
+      threads: [
+        pdfThread({
+          id: 'thread-one',
+          quote: 'First quote',
+          body: 'First body',
+          replies: [threadReply('thread-one', 'First thread reply')],
+        }),
+        pdfThread({
+          id: 'thread-two',
+          quote: 'Second quote',
+          body: 'Second body',
+          anchor: {
+            kind: 'pdf',
+            assetId: source.assetId,
+            annotationId: 'annotation-2',
+            page: 0,
+          },
+          replies: [threadReply('thread-two', 'Second thread reply')],
+        }),
+      ],
+    });
+
+    await openThread('thread-one');
+    expect(await screen.findByText('First quote')).toBeTruthy();
+    expect(screen.getByText('First body')).toBeTruthy();
+    expect(screen.getByText('First thread reply')).toBeTruthy();
+    expect(screen.queryByText('Second quote')).toBeNull();
+    expect(screen.queryByText('Second body')).toBeNull();
+    expect(screen.queryByText('Second thread reply')).toBeNull();
+    expect(onOpenThread).toHaveBeenLastCalledWith('thread-one');
+
+    await openThread('thread-two');
+    expect(await screen.findByText('Second quote')).toBeTruthy();
+    expect(screen.getByText('Second body')).toBeTruthy();
+    expect(screen.getByText('Second thread reply')).toBeTruthy();
+    expect(screen.queryByText('First quote')).toBeNull();
+    expect(screen.queryByText('First body')).toBeNull();
+    expect(screen.queryByText('First thread reply')).toBeNull();
+    expect(onOpenThread).toHaveBeenLastCalledWith('thread-two');
+  });
+
   it('resolves the open thread through the host callback', async () => {
     const onResolveThread = vi.fn(async () => undefined);
     renderViewer({
@@ -264,6 +315,28 @@ describe('PDF comment threads', () => {
     fireEvent.click(screen.getByRole('button', {name: 'Resolve thread'}));
     await waitFor(() => {
       expect(onResolveThread).toHaveBeenCalledWith('thread-pdf', true);
+    });
+  });
+
+  it('shows a zero count for a resolved badge and reopens its thread', async () => {
+    const onResolveThread = vi.fn(async () => undefined);
+    renderViewer({
+      annotations: fakeAnnotations([seedAnnotation()]),
+      onResolveThread,
+      threads: [pdfThread({resolved: true})],
+    });
+
+    await waitFor(() => {
+      expect(
+        document
+          .querySelector('[data-pdf-thread-id="thread-pdf"]')
+          ?.getAttribute('data-unresolved-count'),
+      ).toBe('0');
+    });
+    await openThread();
+    fireEvent.click(screen.getByRole('button', {name: 'Reopen thread'}));
+    await waitFor(() => {
+      expect(onResolveThread).toHaveBeenCalledWith('thread-pdf', false);
     });
   });
 
@@ -359,6 +432,58 @@ describe('PDF comment threads', () => {
       quote: 'Hello',
     });
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it('retains reply text and thread controls when reply, resolve, and delete fail', async () => {
+    const onError = vi.fn();
+    const onReplyThread = vi.fn(async () => {
+      throw new Error('reply offline');
+    });
+    const onResolveThread = vi.fn(async () => {
+      throw new Error('resolve offline');
+    });
+    const onDeleteThread = vi.fn(async () => {
+      throw new Error('delete offline');
+    });
+    renderViewer({
+      annotations: fakeAnnotations([seedAnnotation()]),
+      onDeleteThread,
+      onError,
+      onReplyThread,
+      onResolveThread,
+      threads: [pdfThread()],
+    });
+
+    await openThread();
+    const replyBox = screen.getByRole('textbox', {
+      name: 'Reply to PDF thread',
+    }) as HTMLTextAreaElement;
+    fireEvent.change(replyBox, {target: {value: 'Keep this reply'}});
+
+    fireEvent.click(screen.getByRole('button', {name: 'Reply'}));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('reply offline');
+    });
+    expect(onReplyThread).toHaveBeenCalledWith('thread-pdf', 'Keep this reply');
+    expect(replyBox.value).toBe('Keep this reply');
+    expect(screen.getByText('Thread body')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', {name: 'Resolve thread'}));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('resolve offline');
+    });
+    expect(replyBox.value).toBe('Keep this reply');
+    expect(screen.getByRole('button', {name: 'Resolve thread'})).toBeTruthy();
+    expect(screen.getByText('Thread body')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', {name: 'Delete thread'}));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('delete offline');
+    });
+    expect(replyBox.value).toBe('Keep this reply');
+    expect(screen.getByRole('button', {name: 'Delete thread'})).toBeTruthy();
+    expect(screen.getByText('Thread body')).toBeTruthy();
+    expect(onError).toHaveBeenCalledTimes(3);
   });
 
   it('leaves the thread intact but unanchored after deleting its annotation', async () => {
