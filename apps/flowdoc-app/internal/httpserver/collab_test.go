@@ -31,6 +31,10 @@ const testCollabTTL = 5 * time.Minute
 // testDocumentID is a version-4 UUID the FlowDoc API accepts.
 const testDocumentID = "123e4567-e89b-42d3-a456-426614174000"
 
+// testContentDocumentID is a second version-4 UUID, standing in for a
+// section content document.
+const testContentDocumentID = "123e4567-e89b-42d3-a456-426614174999"
+
 // documentQuery is the query the SPA sends for the test document.
 func documentQuery() string {
 	return "documentId=" + url.QueryEscape(testDocumentID)
@@ -52,57 +56,67 @@ func newTestIssuer(t *testing.T) (*token.Issuer, ed25519.PublicKey) {
 	return issuer, publicKey
 }
 
-// fakeChecker records what the endpoint minted and answers a canned
-// verdict, so the tests run without a network.
-type fakeChecker struct {
-	err error
-	// What the endpoint sent, filled in by Check.
+// fakeMetadataChecker records the metadata credential and answers a
+// canned projection, so the tests run without a network.
+type fakeMetadataChecker struct {
+	metadata flowdoc.TreeMetadata
+	err      error
+	// What the endpoint sent, filled in by Metadata.
 	calls    int
 	gotToken string
 	gotDoc   string
 }
 
-func (f *fakeChecker) Check(_ context.Context, token, documentID string) error {
+func (f *fakeMetadataChecker) Metadata(_ context.Context, token, documentID string) (flowdoc.TreeMetadata, error) {
 	f.calls++
 	f.gotToken = token
 	f.gotDoc = documentID
-	return f.err
+	return f.metadata, f.err
 }
 
 // Compile-time proof that the fake satisfies the interface the endpoint
 // depends on.
-var _ flowdoc.DocumentChecker = (*fakeChecker)(nil)
+var _ flowdoc.TreeMetadataChecker = (*fakeMetadataChecker)(nil)
 
-// refusingAuthorizer grants no scope at all, so a test can pin the 403.
+// refusingAuthorizer grants no tree at all, so a test can pin the 403.
 type refusingAuthorizer struct{}
 
-func (refusingAuthorizer) ScopeFor(context.Context, token.Identity, string) (token.Scope, error) {
-	return token.Scope{}, errors.New("authorizer: no scope for this document")
+func (refusingAuthorizer) TreeGrant(context.Context, token.Identity, flowdoc.TreeMetadata) (token.TreeGrant, error) {
+	return token.TreeGrant{}, errors.New("authorizer: no grant for this tree")
 }
 
 // Compile-time proof that the fake satisfies the interface the endpoint
 // depends on.
-var _ auth.Authorizer = refusingAuthorizer{}
+var _ auth.TreeAuthorizer = refusingAuthorizer{}
 
-// collabFixture wires the endpoint the way Task 8 will: the real session
-// store, the real issuer, and the real demo authorizer. Only the
-// document checker is a fake, so the tests need no API.
-type collabFixture struct {
-	sessions   *session.MemoryStore
-	issuer     *token.Issuer
-	publicKey  ed25519.PublicKey
-	authorizer auth.Authorizer
-	checker    *fakeChecker
-	handler    http.Handler
-	session    session.Session
+// treeMetadata is the verified projection the fake returns for the
+// test tree.
+func treeMetadata() flowdoc.TreeMetadata {
+	return flowdoc.TreeMetadata{
+		ID: testDocumentID, Bucket: "default", Key: "trees/spec", Kind: "tree",
+	}
 }
 
-func newCollabFixture(t *testing.T, checker *fakeChecker) *collabFixture {
+// collabFixture wires the endpoint the way the router does: the real
+// session store, the real issuer, and the real demo tree authorizer.
+// Only the metadata checker is a fake, so the tests need no API.
+type collabFixture struct {
+	sessions      *session.MemoryStore
+	issuer        *token.Issuer
+	publicKey     ed25519.PublicKey
+	authorizer    auth.TreeAuthorizer
+	checker       *fakeMetadataChecker
+	handler       http.Handler
+	session       session.Session
+	metadataScope token.Scope
+}
+
+func newCollabFixture(t *testing.T, checker *fakeMetadataChecker) *collabFixture {
 	t.Helper()
 	issuer, publicKey := newTestIssuer(t)
-	authorizer, err := auth.NewDemoAuthorizer("default", token.RoleOwner)
+	authorizer, err := auth.NewDemoTreeAuthorizer("default", token.RoleOwner)
 	if err != nil {
-		t.Fatalf("auth.NewDemoAuthorizer error = %v, want nil", err)
+		t.Fatalf("auth.NewDemoTreeAuthorizer error = %v, want nil", err)
 	}
 	sessions := session.NewMemoryStore(testSessionTTL)
 	created, err := sessions.Create(session.Session{
@@ -116,14 +130,16 @@ func newCollabFixture(t *testing.T, checker *fakeChecker) *collabFixture {
 	if err != nil {
 		t.Fatalf("sessions.Create error = %v, want nil", err)
 	}
+	metadataScope := token.Scope{Bucket: "default", Prefix: "", Role: token.RoleViewer}
 	return &collabFixture{
-		sessions:   sessions,
-		issuer:     issuer,
-		publicKey:  publicKey,
-		authorizer: authorizer,
-		checker:    checker,
-		handler:    NewCollabTokenHandler(sessions, issuer, checker, authorizer, "", nil),
-		session:    created,
+		sessions:      sessions,
+		issuer:        issuer,
+		publicKey:     publicKey,
+		authorizer:    authorizer,
+		checker:       checker,
+		handler:       NewCollabTokenHandler(sessions, issuer, checker, authorizer, metadataScope, "", nil),
+		session:       created,
+		metadataScope: metadataScope,
 	}
 }
 
@@ -165,8 +181,33 @@ func assertNoToken(t *testing.T, w *httptest.ResponseRecorder) {
 	}
 }
 
-func TestCollabTokenMintsDocumentScopedToken(t *testing.T) {
-	f := newCollabFixture(t, &fakeChecker{})
+// parseToken verifies a token the way the collaboration server does and
+// returns its claims.
+func (f *collabFixture) parseToken(t *testing.T, signed string) *token.Claims {
+	t.Helper()
+	claims := &token.Claims{}
+	parsed, err := jwt.ParseWithClaims(
+		signed,
+		claims,
+		func(*jwt.Token) (any, error) { return f.publicKey, nil },
+		jwt.WithValidMethods([]string{"EdDSA"}),
+		jwt.WithIssuer("https://flowdoc.test"),
+		jwt.WithAudience("flowdoc"),
+		jwt.WithExpirationRequired(),
+		jwt.WithNotBeforeRequired(),
+		jwt.WithIssuedAt(),
+	)
+	if err != nil {
+		t.Fatalf("ParseWithClaims error = %v, want nil", err)
+	}
+	if !parsed.Valid {
+		t.Fatal("the token does not verify against the issuer's public key")
+	}
+	return claims
+}
+
+func TestCollabTokenMintsATreeGrantAfterVerifyingMetadata(t *testing.T) {
+	f := newCollabFixture(t, &fakeMetadataChecker{metadata: treeMetadata()})
 
 	before := time.Now()
 	w := f.do(collabRequest(http.MethodGet, documentQuery(), f.sessionCookie()))
@@ -193,66 +234,46 @@ func TestCollabTokenMintsDocumentScopedToken(t *testing.T) {
 		t.Fatal("the response carries no token")
 	}
 
-	// The API was asked about exactly the token the browser received:
-	// what was checked is what was handed out.
+	// The API was asked with the metadata credential, not the final
+	// token, and about exactly the requested document.
 	if f.checker.calls != 1 {
 		t.Errorf("checker called %d times, want 1", f.checker.calls)
-	}
-	if f.checker.gotToken != response.Token {
-		t.Error("the checker saw a different token than the response carries")
 	}
 	if f.checker.gotDoc != testDocumentID {
 		t.Errorf("the checker saw document %q, want %q", f.checker.gotDoc, testDocumentID)
 	}
-
-	// Verify like the collaboration server does: EdDSA only, pinned
-	// issuer and audience, required registered claims.
-	claims := &token.Claims{}
-	parsed, err := jwt.ParseWithClaims(
-		response.Token,
-		claims,
-		func(*jwt.Token) (any, error) { return f.publicKey, nil },
-		jwt.WithValidMethods([]string{"EdDSA"}),
-		jwt.WithIssuer("https://flowdoc.test"),
-		jwt.WithAudience("flowdoc"),
-		jwt.WithExpirationRequired(),
-		jwt.WithNotBeforeRequired(),
-		jwt.WithIssuedAt(),
-	)
-	if err != nil {
-		t.Fatalf("ParseWithClaims error = %v, want nil", err)
+	metadataClaims := f.parseToken(t, f.checker.gotToken)
+	if metadataClaims.Role != token.RoleViewer {
+		t.Errorf("metadata token role = %q, want viewer", metadataClaims.Role)
 	}
-	if !parsed.Valid {
-		t.Fatal("the response token does not verify against the issuer's public key")
+	if len(metadataClaims.TreeGrants) != 0 {
+		t.Errorf("metadata token treeGrants = %+v, want none", metadataClaims.TreeGrants)
+	}
+	if metadataClaims.Doc != testDocumentID {
+		t.Errorf("metadata token doc = %q, want the requested document", metadataClaims.Doc)
 	}
 
-	// Identity and scope claims, exactly as the collaboration server
-	// reads them.
-	if claims.Subject != "u1" {
-		t.Errorf("sub = %q, want u1", claims.Subject)
-	}
-	if claims.Name != "Ada" {
-		t.Errorf("name = %q, want Ada", claims.Name)
-	}
-	if claims.Color != "#2563eb" {
-		t.Errorf("color = %q, want the session's color", claims.Color)
-	}
-	if claims.Bucket != "default" {
-		t.Errorf("bucket = %q, want default", claims.Bucket)
-	}
-	if claims.Prefix != "" {
-		t.Errorf("prefix = %q, want the whole bucket", claims.Prefix)
-	}
-	if claims.Role != token.RoleOwner {
-		t.Errorf("role = %q, want owner", claims.Role)
+	// The browser's token carries the verified tree-wide grant.
+	claims := f.parseToken(t, response.Token)
+	if claims.Subject != "u1" || claims.Name != "Ada" {
+		t.Errorf("identity = %q/%q, want u1/Ada", claims.Subject, claims.Name)
 	}
 	if claims.Doc != testDocumentID {
 		t.Errorf("doc = %q, want the requested document", claims.Doc)
 	}
+	if len(claims.TreeGrants) != 1 {
+		t.Fatalf("treeGrants = %+v, want one grant", claims.TreeGrants)
+	}
+	grant := claims.TreeGrants[0]
+	want := token.TreeGrant{TreeID: testDocumentID, Bucket: "default", Prefix: "", Role: token.RoleOwner}
+	if grant != want {
+		t.Errorf("treeGrants[0] = %+v, want %+v", grant, want)
+	}
+	if claims.Bucket != "default" || claims.Role != token.RoleOwner {
+		t.Errorf("bucket/role = %q/%q, want default/owner", claims.Bucket, claims.Role)
+	}
 
-	// exp: one token TTL after signing. The response's expiresAt is the
-	// same moment; both truncate to whole seconds, so they may differ by
-	// at most one.
+	// exp: one token TTL after signing.
 	if claims.ExpiresAt == nil {
 		t.Fatal("exp claim is missing")
 	}
@@ -268,8 +289,57 @@ func TestCollabTokenMintsDocumentScopedToken(t *testing.T) {
 	}
 }
 
+func TestCollabTokenResolvesASectionContentDocumentToItsTree(t *testing.T) {
+	metadata := treeMetadata()
+	metadata.ContentDocumentID = testContentDocumentID
+	f := newCollabFixture(t, &fakeMetadataChecker{metadata: metadata})
+
+	w := f.do(collabRequest(http.MethodGet, "documentId="+url.QueryEscape(testContentDocumentID), f.sessionCookie()))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body = %q", w.Code, http.StatusOK, w.Body.String())
+	}
+	var response struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response error = %v, want nil", err)
+	}
+
+	claims := f.parseToken(t, response.Token)
+	if claims.Doc != testContentDocumentID {
+		t.Errorf("doc = %q, want the content document id", claims.Doc)
+	}
+	if len(claims.TreeGrants) != 1 || claims.TreeGrants[0].TreeID != testDocumentID {
+		t.Errorf("treeGrants = %+v, want the tree id %q", claims.TreeGrants, testDocumentID)
+	}
+}
+
+func TestCollabTokenRejectsATreeOutsideTheDemoBucket(t *testing.T) {
+	metadata := treeMetadata()
+	metadata.Bucket = "acme"
+	f := newCollabFixture(t, &fakeMetadataChecker{metadata: metadata})
+
+	w := f.do(collabRequest(http.MethodGet, documentQuery(), f.sessionCookie()))
+	if w.Code != http.StatusForbidden {
+		t.Errorf("status = %d, want %d", w.Code, http.StatusForbidden)
+	}
+	assertNoToken(t, w)
+}
+
+func TestCollabTokenRejectsNonTreeMetadata(t *testing.T) {
+	metadata := treeMetadata()
+	metadata.Kind = "document"
+	f := newCollabFixture(t, &fakeMetadataChecker{metadata: metadata})
+
+	w := f.do(collabRequest(http.MethodGet, documentQuery(), f.sessionCookie()))
+	if w.Code != http.StatusForbidden {
+		t.Errorf("status = %d, want %d", w.Code, http.StatusForbidden)
+	}
+	assertNoToken(t, w)
+}
+
 func TestCollabTokenRequiresGet(t *testing.T) {
-	f := newCollabFixture(t, &fakeChecker{})
+	f := newCollabFixture(t, &fakeMetadataChecker{metadata: treeMetadata()})
 
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		t.Run(method, func(t *testing.T) {
@@ -290,7 +360,7 @@ func TestCollabTokenRequiresGet(t *testing.T) {
 }
 
 func TestCollabTokenRequiresADocumentID(t *testing.T) {
-	f := newCollabFixture(t, &fakeChecker{})
+	f := newCollabFixture(t, &fakeMetadataChecker{metadata: treeMetadata()})
 
 	for name, query := range map[string]string{
 		"missing parameter":      "",
@@ -319,7 +389,7 @@ func TestCollabTokenRequiresADocumentID(t *testing.T) {
 }
 
 func TestCollabTokenRequiresALiveSession(t *testing.T) {
-	f := newCollabFixture(t, &fakeChecker{})
+	f := newCollabFixture(t, &fakeMetadataChecker{metadata: treeMetadata()})
 
 	for name, cookie := range map[string]*http.Cookie{
 		"no cookie":          nil,
@@ -342,12 +412,12 @@ func TestCollabTokenRequiresALiveSession(t *testing.T) {
 }
 
 func TestCollabTokenTreatsExpiredSessionAsUnauthenticated(t *testing.T) {
-	f := newCollabFixture(t, &fakeChecker{})
+	f := newCollabFixture(t, &fakeMetadataChecker{metadata: treeMetadata()})
 
 	// The store still hands out the session (its clock is real), but the
 	// endpoint's own clock is past ExpiresAt — a store with a different
 	// janitor policy still answers unauthenticated here.
-	handler := NewCollabTokenHandler(f.sessions, f.issuer, f.checker, f.authorizer, "",
+	handler := NewCollabTokenHandler(f.sessions, f.issuer, f.checker, f.authorizer, f.metadataScope, "",
 		func() time.Time { return time.Now().Add(testSessionTTL + time.Minute) })
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, collabRequest(http.MethodGet, documentQuery(), f.sessionCookie()))
@@ -361,25 +431,23 @@ func TestCollabTokenTreatsExpiredSessionAsUnauthenticated(t *testing.T) {
 	assertNoToken(t, w)
 }
 
-func TestCollabTokenMapsTheAPIVerdict(t *testing.T) {
+func TestCollabTokenMapsTheMetadataVerdict(t *testing.T) {
 	for name, tc := range map[string]struct {
 		err  error
 		want int
 	}{
 		"a document the API does not know":    {flowdoc.ErrNotFound, http.StatusNotFound},
 		"a document the token may not read":   {flowdoc.ErrForbidden, http.StatusForbidden},
+		"a document that is not a tree":       {flowdoc.ErrNotTree, http.StatusForbidden},
 		"an API that answered nothing usable": {errors.New("connection reset by peer"), http.StatusBadGateway},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newCollabFixture(t, &fakeChecker{err: tc.err})
+			f := newCollabFixture(t, &fakeMetadataChecker{err: tc.err})
 			w := f.do(collabRequest(http.MethodGet, documentQuery(), f.sessionCookie()))
 
 			if w.Code != tc.want {
 				t.Fatalf("status = %d, want %d", w.Code, tc.want)
 			}
-			// The API was asked — with the token that would have been
-			// handed out — and its refusal means the browser gets no
-			// token at all.
 			if f.checker.calls != 1 {
 				t.Errorf("checker called %d times, want 1", f.checker.calls)
 			}
@@ -389,23 +457,24 @@ func TestCollabTokenMapsTheAPIVerdict(t *testing.T) {
 }
 
 func TestCollabTokenAnswersAnAuthorizerRefusalWithForbidden(t *testing.T) {
-	f := newCollabFixture(t, &fakeChecker{})
+	f := newCollabFixture(t, &fakeMetadataChecker{metadata: treeMetadata()})
 
-	handler := NewCollabTokenHandler(f.sessions, f.issuer, f.checker, refusingAuthorizer{}, "", nil)
+	handler := NewCollabTokenHandler(f.sessions, f.issuer, f.checker, refusingAuthorizer{}, f.metadataScope, "", nil)
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, collabRequest(http.MethodGet, documentQuery(), f.sessionCookie()))
 
 	if w.Code != http.StatusForbidden {
 		t.Errorf("status = %d, want %d", w.Code, http.StatusForbidden)
 	}
-	if f.checker.calls != 0 {
-		t.Errorf("checker called %d times, want 0: no scope, no token, no check", f.checker.calls)
+	// The metadata check must succeed before the authorizer is asked.
+	if f.checker.calls != 1 {
+		t.Errorf("checker called %d times, want 1", f.checker.calls)
 	}
 	assertNoToken(t, w)
 }
 
 func TestCollabTokenAnswersASigningFailureWithServerError(t *testing.T) {
-	f := newCollabFixture(t, &fakeChecker{})
+	f := newCollabFixture(t, &fakeMetadataChecker{metadata: treeMetadata()})
 
 	// A session whose identity cannot be signed. The OIDC callback
 	// refuses to create one without a subject, but the store accepts
@@ -423,13 +492,13 @@ func TestCollabTokenAnswersASigningFailureWithServerError(t *testing.T) {
 		t.Errorf("status = %d, want %d", w.Code, http.StatusInternalServerError)
 	}
 	if f.checker.calls != 0 {
-		t.Errorf("checker called %d times, want 0: an unsigned token is never offered to the API", f.checker.calls)
+		t.Errorf("checker called %d times, want 0: a metadata token that cannot be signed is never offered", f.checker.calls)
 	}
 	assertNoToken(t, w)
 }
 
 func TestCollabTokenIgnoresUnknownQueryParameters(t *testing.T) {
-	f := newCollabFixture(t, &fakeChecker{})
+	f := newCollabFixture(t, &fakeMetadataChecker{metadata: treeMetadata()})
 
 	// The first documentId wins (net/http's Query().Get), so the token
 	// is scoped to the requested document, not the trailing decoy.
@@ -454,11 +523,11 @@ func TestCollabTokenIgnoresUnknownQueryParameters(t *testing.T) {
 }
 
 func TestCollabTokenHonorsTheConfiguredCookieName(t *testing.T) {
-	f := newCollabFixture(t, &fakeChecker{})
+	f := newCollabFixture(t, &fakeMetadataChecker{metadata: treeMetadata()})
 
 	// A configured name: the default cookie no longer opens the
 	// endpoint.
-	handler := NewCollabTokenHandler(f.sessions, f.issuer, f.checker, f.authorizer, "custom_sid", nil)
+	handler := NewCollabTokenHandler(f.sessions, f.issuer, f.checker, f.authorizer, f.metadataScope, "custom_sid", nil)
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, collabRequest(http.MethodGet, documentQuery(), f.sessionCookie()))
 	if w.Code != http.StatusUnauthorized {

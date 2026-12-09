@@ -358,9 +358,89 @@ func TestSignOmitsOptionalClaims(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode payload error = %v, want nil", err)
 	}
-	for _, claim := range []string{`"doc"`, `"color"`, `"templateRoles"`} {
+	for _, claim := range []string{`"doc"`, `"color"`, `"treeGrants"`} {
 		if strings.Contains(string(payload), claim) {
 			t.Errorf("token payload contains %s, want it omitted", claim)
 		}
+	}
+}
+
+func TestSignCarriesCanonicalTreeGrants(t *testing.T) {
+	issuer, publicKey := newTestIssuer(t)
+	treeID := "123e4567-e89b-42d3-a456-426614174000"
+
+	signed, _, err := issuer.Sign(
+		Identity{ID: "u1", Name: "Ada"},
+		Scope{
+			Bucket: "default", Prefix: "", Role: RoleOwner, DocumentID: treeID,
+			TreeGrants: []TreeGrant{{
+				TreeID: treeID, Bucket: "default", Prefix: "", Role: RoleOwner,
+			}},
+		},
+	)
+	if err != nil {
+		t.Fatalf("Sign error = %v, want nil", err)
+	}
+
+	claims := &Claims{}
+	parsed, err := jwt.ParseWithClaims(
+		signed,
+		claims,
+		func(*jwt.Token) (any, error) { return publicKey, nil },
+		jwt.WithValidMethods([]string{"EdDSA"}),
+	)
+	if err != nil {
+		t.Fatalf("ParseWithClaims error = %v, want nil", err)
+	}
+	if !parsed.Valid {
+		t.Fatal("parsed token is invalid")
+	}
+	if len(claims.TreeGrants) != 1 {
+		t.Fatalf("treeGrants = %+v, want one grant", claims.TreeGrants)
+	}
+	grant := claims.TreeGrants[0]
+	want := TreeGrant{TreeID: treeID, Bucket: "default", Prefix: "", Role: RoleOwner}
+	if grant != want {
+		t.Errorf("treeGrants[0] = %+v, want %+v", grant, want)
+	}
+
+	// The wire payload uses the canonical camelCase keys and never
+	// carries the removed templateRoles claim.
+	parts := strings.Split(signed, ".")
+	payload, err := (&jwt.Parser{}).DecodeSegment(parts[1])
+	if err != nil {
+		t.Fatalf("decode payload error = %v, want nil", err)
+	}
+	for _, wantKey := range []string{`"treeGrants"`, `"treeId"`, `"bucket"`, `"prefix"`, `"role"`} {
+		if !strings.Contains(string(payload), wantKey) {
+			t.Errorf("payload = %s, want %s", payload, wantKey)
+		}
+	}
+	if strings.Contains(string(payload), "templateRoles") {
+		t.Errorf("payload = %s, want templateRoles gone", payload)
+	}
+}
+
+func TestSignRejectsInvalidTreeGrants(t *testing.T) {
+	issuer, _ := newTestIssuer(t)
+	treeID := "123e4567-e89b-42d3-a456-426614174000"
+	for name, grant := range map[string]TreeGrant{
+		"malformed tree id": {TreeID: "doc-1", Bucket: "default", Prefix: "", Role: RoleEditor},
+		"malformed bucket":  {TreeID: treeID, Bucket: "Default", Prefix: "", Role: RoleEditor},
+		"bad prefix":        {TreeID: treeID, Bucket: "default", Prefix: "trees", Role: RoleEditor},
+		"invalid role":      {TreeID: treeID, Bucket: "default", Prefix: "", Role: "root"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			signed, expiresAt, err := issuer.Sign(
+				Identity{ID: "u1", Name: "Ada"},
+				Scope{Bucket: "default", Role: RoleEditor, TreeGrants: []TreeGrant{grant}},
+			)
+			if err == nil {
+				t.Error("Sign error = nil, want an error")
+			}
+			if signed != "" || !expiresAt.IsZero() {
+				t.Error("Sign returned a token or expiry alongside the error")
+			}
+		})
 	}
 }

@@ -5,12 +5,15 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/auth"
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/flowdoc"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/proxy"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/session"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/token"
@@ -20,10 +23,12 @@ import (
 // memory store, the real issuer, and a live session — only the clock
 // and the cookie are the tests' own.
 type tokenSourceFixture struct {
-	sessions *session.MemoryStore
-	issuer   *token.Issuer
-	public   any
-	session  session.Session
+	sessions   *session.MemoryStore
+	issuer     *token.Issuer
+	public     any
+	session    session.Session
+	checker    *fakeMetadataChecker
+	authorizer *auth.DemoTreeAuthorizer
 	// now is the clock the source reads; nil means time.Now.
 	now func() time.Time
 }
@@ -44,18 +49,24 @@ func newTokenSourceFixture(t *testing.T) *tokenSourceFixture {
 	if err != nil {
 		t.Fatalf("sessions.Create error = %v, want nil", err)
 	}
+	authorizer, err := auth.NewDemoTreeAuthorizer("default", token.RoleOwner)
+	if err != nil {
+		t.Fatalf("auth.NewDemoTreeAuthorizer error = %v, want nil", err)
+	}
 	return &tokenSourceFixture{
-		sessions: sessions,
-		issuer:   issuer,
-		public:   publicKey,
-		session:  created,
+		sessions:   sessions,
+		issuer:     issuer,
+		public:     publicKey,
+		session:    created,
+		checker:    &fakeMetadataChecker{metadata: treeMetadata()},
+		authorizer: authorizer,
 	}
 }
 
 // source returns the token source for bucket and role, reading the
 // default flowdoc_sid cookie and the fixture's clock.
 func (f *tokenSourceFixture) source(bucket, role string) proxy.TokenSource {
-	return NewSessionTokenSource(f.sessions, f.issuer, "", bucket, role, f.now)
+	return NewSessionTokenSource(f.sessions, f.issuer, f.checker, f.authorizer, "", bucket, role, f.now)
 }
 
 // get calls the source with the fixture session's cookie.
@@ -159,7 +170,7 @@ func TestTokenSourceRefusesUnknownAndExpiredSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expired.Create error = %v, want nil", err)
 	}
-	expiredSource := NewSessionTokenSource(expired, f.issuer, "", "default", token.RoleOwner, nil)
+	expiredSource := NewSessionTokenSource(expired, f.issuer, f.checker, f.authorizer, "", "default", token.RoleOwner, nil)
 	r = httptest.NewRequest(http.MethodGet, "/api/documents", nil)
 	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: created.ID})
 	if _, err := expiredSource(context.Background(), r); !errors.Is(err, proxy.ErrUnauthenticated) {
@@ -352,7 +363,7 @@ var _ session.Store = updateFailingStore{}
 func TestTokenSourceUpdateFailureIsUnauthenticated(t *testing.T) {
 	f := newTokenSourceFixture(t)
 	sessions := updateFailingStore{sessions: f.sessions, err: session.ErrNotFound}
-	source := NewSessionTokenSource(sessions, f.issuer, "", "default", token.RoleOwner, nil)
+	source := NewSessionTokenSource(sessions, f.issuer, f.checker, f.authorizer, "", "default", token.RoleOwner, nil)
 
 	_, err := f.get(source)
 
@@ -396,7 +407,7 @@ func TestTokenSourceSigningFailureIsNotUnauthenticated(t *testing.T) {
 // unauthenticated sentinel. Meaningful under go test -race.
 func TestTokenSourceConcurrentFirstRequestsAreRaceFree(t *testing.T) {
 	f := newTokenSourceFixture(t)
-	source := NewSessionTokenSource(f.sessions, f.issuer, "", "default", token.RoleOwner, nil)
+	source := NewSessionTokenSource(f.sessions, f.issuer, f.checker, f.authorizer, "", "default", token.RoleOwner, nil)
 
 	const callers = 32
 	var wg sync.WaitGroup
@@ -422,7 +433,7 @@ func TestTokenSourceConcurrentFirstRequestsAreRaceFree(t *testing.T) {
 // default flowdoc_sid cookie entirely.
 func TestTokenSourceReadsTheConfiguredCookieName(t *testing.T) {
 	f := newTokenSourceFixture(t)
-	source := NewSessionTokenSource(f.sessions, f.issuer, "my_sid", "default", token.RoleOwner, nil)
+	source := NewSessionTokenSource(f.sessions, f.issuer, f.checker, f.authorizer, "my_sid", "default", token.RoleOwner, nil)
 
 	// The default cookie is ignored.
 	r := httptest.NewRequest(http.MethodGet, "/api/documents", nil)
@@ -436,5 +447,120 @@ func TestTokenSourceReadsTheConfiguredCookieName(t *testing.T) {
 	r.AddCookie(&http.Cookie{Name: "my_sid", Value: f.session.ID})
 	if _, err := source(context.Background(), r); err != nil {
 		t.Errorf("configured cookie: error = %v, want nil", err)
+	}
+}
+
+// TestTokenSourceMintsTreeGrantForDocumentPath pins the tree-aware
+// branch: a document-addressed request verifies metadata with a viewer
+// credential, then signs the ordinary token with the canonical
+// tree-wide grant. The document-addressed token is never cached.
+func TestTokenSourceMintsTreeGrantForDocumentPath(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	source := f.source("default", token.RoleOwner)
+
+	r := httptest.NewRequest(http.MethodGet, "/api/documents/"+testDocumentID, nil)
+	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+	got, err := source(context.Background(), r)
+	if err != nil {
+		t.Fatalf("source error = %v, want nil", err)
+	}
+
+	claims := verifyToken(t, f, got)
+	if claims.Doc != testDocumentID {
+		t.Errorf("doc = %q, want the requested document", claims.Doc)
+	}
+	if len(claims.TreeGrants) != 1 {
+		t.Fatalf("treeGrants = %+v, want one grant", claims.TreeGrants)
+	}
+	want := token.TreeGrant{TreeID: testDocumentID, Bucket: "default", Prefix: "", Role: token.RoleOwner}
+	if claims.TreeGrants[0] != want {
+		t.Errorf("treeGrants[0] = %+v, want %+v", claims.TreeGrants[0], want)
+	}
+	if strings.Contains(got, "templateRoles") {
+		t.Error("token payload mentions the removed templateRoles claim")
+	}
+
+	// The metadata credential is a viewer token with no tree grant.
+	if f.checker.calls != 1 || f.checker.gotDoc != testDocumentID {
+		t.Fatalf("checker calls/doc = %d/%q, want 1/%q", f.checker.calls, f.checker.gotDoc, testDocumentID)
+	}
+	metadataClaims := verifyToken(t, f, f.checker.gotToken)
+	if metadataClaims.Role != token.RoleViewer || len(metadataClaims.TreeGrants) != 0 {
+		t.Errorf("metadata token role/grants = %q/%+v, want viewer/none", metadataClaims.Role, metadataClaims.TreeGrants)
+	}
+
+	// A per-tree token is never cached: reusing it for a different tree
+	// would be wrong.
+	stored, err := f.sessions.Get(f.session.ID)
+	if err != nil {
+		t.Fatalf("sessions.Get error = %v, want nil", err)
+	}
+	if stored.APIToken != "" {
+		t.Errorf("session APIToken = %q, want the document token not cached", stored.APIToken)
+	}
+}
+
+// TestTokenSourceMintsTreeGrantForDescendantPath pins that any path
+// below a document gets the same verified grant, because the SPA's tree
+// and review calls all start /api/documents/<id>.
+func TestTokenSourceMintsTreeGrantForDescendantPath(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	source := f.source("default", token.RoleOwner)
+
+	r := httptest.NewRequest(http.MethodGet, "/api/documents/"+testDocumentID+"/tree/requirements", nil)
+	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+	got, err := source(context.Background(), r)
+	if err != nil {
+		t.Fatalf("source error = %v, want nil", err)
+	}
+	claims := verifyToken(t, f, got)
+	if len(claims.TreeGrants) != 1 || claims.TreeGrants[0].TreeID != testDocumentID {
+		t.Errorf("treeGrants = %+v, want the tree grant", claims.TreeGrants)
+	}
+}
+
+// TestTokenSourceSendsNoTreeGrantForTemplatePath pins the other branch:
+// collection and template requests reuse the ordinary bucket token and
+// never call the metadata API.
+func TestTokenSourceSendsNoTreeGrantForTemplatePath(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	source := f.source("default", token.RoleOwner)
+
+	r := httptest.NewRequest(http.MethodGet, "/api/templates", nil)
+	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+	got, err := source(context.Background(), r)
+	if err != nil {
+		t.Fatalf("source error = %v, want nil", err)
+	}
+	claims := verifyToken(t, f, got)
+	if len(claims.TreeGrants) != 0 {
+		t.Errorf("treeGrants = %+v, want none for a template request", claims.TreeGrants)
+	}
+	if f.checker.calls != 0 {
+		t.Errorf("checker called %d times, want 0", f.checker.calls)
+	}
+}
+
+// TestTokenSourceFallsBackForNonTreeDocument pins the fail-closed
+// fallback: when the metadata API does not resolve a tree, the token is
+// the ordinary bucket token with no tree grant, so tree authority stays
+// absent while ordinary document reads still work.
+func TestTokenSourceFallsBackForNonTreeDocument(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	f.checker.err = flowdoc.ErrNotFound
+	source := f.source("default", token.RoleOwner)
+
+	r := httptest.NewRequest(http.MethodGet, "/api/documents/"+testDocumentID, nil)
+	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+	got, err := source(context.Background(), r)
+	if err != nil {
+		t.Fatalf("source error = %v, want nil", err)
+	}
+	claims := verifyToken(t, f, got)
+	if len(claims.TreeGrants) != 0 {
+		t.Errorf("treeGrants = %+v, want none for a non-tree document", claims.TreeGrants)
+	}
+	if claims.Doc != testDocumentID {
+		t.Errorf("doc = %q, want the requested document", claims.Doc)
 	}
 }

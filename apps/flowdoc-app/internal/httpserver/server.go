@@ -40,12 +40,12 @@ type Deps struct {
 	// Provider builds authorization URLs and verifies the OIDC
 	// responses.
 	Provider auth.Provider
-	// Checker asks the FlowDoc API whether a token may read a
-	// document, for the collaboration-token endpoint.
-	Checker flowdoc.DocumentChecker
-	// Authorizer decides the scope a collaboration token is signed
-	// with.
-	Authorizer auth.Authorizer
+	// Checker resolves a document to its tree metadata, for the
+	// collaboration-token endpoint and the API proxy.
+	Checker flowdoc.TreeMetadataChecker
+	// Authorizer decides the tree grant a collaboration token is
+	// signed with, after the metadata check.
+	Authorizer auth.TreeAuthorizer
 	// APIProxy forwards the SPA's authenticated REST traffic to the
 	// FlowDoc API, swapping the session cookie for a minted token.
 	APIProxy http.Handler
@@ -115,9 +115,12 @@ func New(cfg config.Config, deps Deps) http.Handler {
 	mux.HandleFunc("POST /bff/logout", handlers.Logout)
 
 	// The collaboration-token endpoint, mounted from the very
-	// collaborators the wiring built.
+	// collaborators the wiring built. The metadata token is a viewer
+	// credential for the demo bucket: the endpoint narrows it to the
+	// requested document and strips tree grants before signing.
 	mux.Handle("GET /bff/collab-token", NewCollabTokenHandler(
 		deps.Sessions, deps.Issuer, deps.Checker, deps.Authorizer,
+		token.Scope{Bucket: cfg.DemoBucket, Prefix: "", Role: token.RoleViewer},
 		cfg.CookieName, time.Now,
 	))
 

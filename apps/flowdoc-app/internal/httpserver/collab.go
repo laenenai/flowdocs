@@ -1,10 +1,10 @@
 // The collaboration-token endpoint: the SPA's ticket into a live
 // editing session. The browser presents its session cookie and the
-// document it wants to open; the BFF proves — with the very token it is
-// about to hand out — that the FlowDoc API considers the document
-// readable, and returns the token only when the API agrees. Task 8
-// mounts this handler at GET /bff/collab-token; until then it stands
-// alone behind its constructor.
+// document it wants to open; the BFF asks the FlowDoc API what that
+// document resolves to, refuses anything that is not a tree in the
+// session's scope, and only then mints a short-lived token carrying the
+// canonical tree grant. The grant is never derived from client input:
+// the tree id, bucket, and key come from the verified metadata.
 
 package httpserver
 
@@ -28,35 +28,38 @@ const defaultSessionCookieName = "flowdoc_sid"
 
 // NewCollabTokenHandler returns the collaboration-token endpoint. The
 // SPA calls it with its session cookie as GET /bff/collab-token?
-// documentId=<uuid> and passes the returned short-lived, document-scoped
+// documentId=<uuid> and passes the returned short-lived, tree-scoped
 // token to the collaboration server. cookieName is the session cookie
 // the endpoint reads (empty means the flowdoc_sid default); now is the
 // endpoint's clock (nil means time.Now).
 //
-// The endpoint never touches the session's cached API token: the proxy
-// that fills it lands later, and the document check runs with the very
-// token the browser would receive, so what is checked is what is handed
-// out.
-func NewCollabTokenHandler(sessions session.Store, issuer *token.Issuer, checker flowdoc.DocumentChecker, authorizer auth.Authorizer, cookieName string, now func() time.Time) http.Handler {
+// metadataScope is the bucket/prefix the endpoint uses for the
+// short-lived viewer token it presents to the metadata API. The
+// endpoint forces the role to viewer and strips any tree grants, so a
+// wiring mistake cannot widen the metadata check. The final token's
+// grant comes from the authorizer, never from this scope.
+func NewCollabTokenHandler(sessions session.Store, issuer *token.Issuer, checker flowdoc.TreeMetadataChecker, authorizer auth.TreeAuthorizer, metadataScope token.Scope, cookieName string, now func() time.Time) http.Handler {
 	return collabHandler{
-		sessions:   sessions,
-		issuer:     issuer,
-		checker:    checker,
-		authorizer: authorizer,
-		cookieName: cookieName,
-		now:        now,
+		sessions:      sessions,
+		issuer:        issuer,
+		checker:       checker,
+		authorizer:    authorizer,
+		metadataScope: metadataScope,
+		cookieName:    cookieName,
+		now:           now,
 	}
 }
 
 // collabHandler serves one mint per request and holds no per-request
 // state, so a single value serves every request.
 type collabHandler struct {
-	sessions   session.Store
-	issuer     *token.Issuer
-	checker    flowdoc.DocumentChecker
-	authorizer auth.Authorizer
-	cookieName string
-	now        func() time.Time
+	sessions      session.Store
+	issuer        *token.Issuer
+	checker       flowdoc.TreeMetadataChecker
+	authorizer    auth.TreeAuthorizer
+	metadataScope token.Scope
+	cookieName    string
+	now           func() time.Time
 }
 
 // Compile-time proof that the constructor's answer satisfies the
@@ -65,8 +68,8 @@ var _ http.Handler = collabHandler{}
 
 // ServeHTTP answers GET /bff/collab-token?documentId=<uuid> with
 // {"token":"...","expiresAt":"RFC3339"} for a live session whose
-// document the FlowDoc API confirms readable. The flow, with the status
-// each failure answers:
+// document the FlowDoc API resolves to a tree in scope. The flow, with
+// the status each failure answers:
 //
 //   - any method but GET: 405 — the endpoint only reads state, it
 //     mints nothing the browser could carry back.
@@ -77,26 +80,21 @@ var _ http.Handler = collabHandler{}
 //     session the endpoint's own clock considers past ExpiresAt: 401.
 //     All three answer identically, so the browser learns nothing about
 //     which sessions exist.
-//   - an authorizer that grants no scope for this identity and
-//     document: 403 — its refusal is an authorization decision, answered
-//     like the API's own refusal below. (The demo authorizer only
-//     refuses a non-UUID document ID, which the 400 above already
-//     catches; the 403 is the honest answer for any other Authorizer
-//     that refuses a scope.)
-//   - a signing failure: 500 — the session is live and the scope
-//     granted, so only a bug in the identity or the key material
-//     explains it, and the browser cannot retry its way out.
-//   - the API rejecting the minted token: 404 for a document it does
-//     not know, 403 for one it refuses this token, 502 for any other
-//     answer — the API spoke, but not in a verdict the BFF can
-//     translate, and the browser cannot fix that by retrying.
+//   - a metadata token that cannot be signed, or a final token that
+//     cannot be signed: 500 — the session is live and the grant
+//     verified, so only a bug in the identity or key material explains
+//     it.
+//   - the metadata API saying the document is missing or not readable:
+//     404 or 403. A resolved non-tree, or an authorizer that refuses
+//     the verified metadata (different bucket, out-of-prefix key,
+//     scoped owner), is 403. Any other metadata failure is 502 — the
+//     API spoke, but not in a verdict the BFF can translate.
 //
-// The minted token travels to the API's document endpoint and, only when
-// that succeeds, to the browser — so the token the SPA presents to the
-// collaboration server is exactly the token the API vouched for. Tokens
-// never appear in error bodies or logs: the endpoint writes static
-// phrases and logs nothing, and the flowdoc client echoes no header
-// values.
+// The browser only ever receives the final token, which is signed with
+// the verified tree grant and the requested document's id (tree or
+// section content document). Tokens never appear in error bodies or
+// logs: the endpoint writes static phrases and logs nothing, and the
+// flowdoc client echoes no header values.
 func (h collabHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
@@ -132,35 +130,48 @@ func (h collabHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The authorizer turns the live identity and the document into the
-	// scope the token will carry.
-	scope, err := h.authorizer.ScopeFor(r.Context(), sess.Identity, documentID)
-	if err != nil {
-		http.Error(w, "not authorized for this document", http.StatusForbidden)
-		return
-	}
-
-	// Sign first, check second: the token the API is asked to accept is
-	// the token the browser would receive, so the check proves exactly
-	// what is handed out. A signing failure this late is unexpected —
-	// the session is live and the scope granted — so it answers 500.
-	minted, expiresAt, err := h.issuer.Sign(sess.Identity, scope)
+	// Prove the document is a tree with the same credential the browser
+	// could receive: a viewer token with no tree grant, narrowed to the
+	// requested document. The metadata API authenticates the token and
+	// resolves a section content document to its tree.
+	metadataToken, _, err := h.issuer.Sign(sess.Identity, h.metadataTokenScope(documentID))
 	if err != nil {
 		http.Error(w, "token signing failed", http.StatusInternalServerError)
 		return
 	}
-
-	// The minted token is the check's credential; only the API's verdict
-	// decides whether it ever reaches the browser.
-	if err := h.checker.Check(r.Context(), minted, documentID); err != nil {
+	metadata, err := h.checker.Metadata(r.Context(), metadataToken, documentID)
+	if err != nil {
 		switch {
 		case errors.Is(err, flowdoc.ErrNotFound):
 			http.Error(w, "document not found", http.StatusNotFound)
-		case errors.Is(err, flowdoc.ErrForbidden):
+		case errors.Is(err, flowdoc.ErrForbidden), errors.Is(err, flowdoc.ErrNotTree):
 			http.Error(w, "document not readable", http.StatusForbidden)
 		default:
-			http.Error(w, "document check failed", http.StatusBadGateway)
+			http.Error(w, "document metadata check failed", http.StatusBadGateway)
 		}
+		return
+	}
+
+	// The authorizer turns the verified metadata into the canonical
+	// tree-wide grant. Its refusal is an authorization decision.
+	grant, err := h.authorizer.TreeGrant(r.Context(), sess.Identity, metadata)
+	if err != nil {
+		http.Error(w, "not authorized for this tree", http.StatusForbidden)
+		return
+	}
+
+	// The final token names the requested document (tree or content) and
+	// carries the verified grant. The top-level bucket/prefix/role mirror
+	// the grant; tree authority comes only from treeGrants.
+	minted, expiresAt, err := h.issuer.Sign(sess.Identity, token.Scope{
+		Bucket:     grant.Bucket,
+		Prefix:     grant.Prefix,
+		Role:       grant.Role,
+		DocumentID: documentID,
+		TreeGrants: []token.TreeGrant{grant},
+	})
+	if err != nil {
+		http.Error(w, "token signing failed", http.StatusInternalServerError)
 		return
 	}
 
@@ -182,6 +193,18 @@ func (h collabHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(payload)
+}
+
+// metadataTokenScope builds the viewer token used for the metadata
+// check. It forces viewer and clears tree grants, so the scope that
+// reaches the API is exactly a read credential for the requested
+// document.
+func (h collabHandler) metadataTokenScope(documentID string) token.Scope {
+	scope := h.metadataScope
+	scope.Role = token.RoleViewer
+	scope.DocumentID = documentID
+	scope.TreeGrants = nil
+	return scope
 }
 
 // collabTokenResponse is the endpoint's wire shape: the signed token the
