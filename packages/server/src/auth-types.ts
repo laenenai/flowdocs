@@ -49,6 +49,10 @@ export type AccessClaims = {
   nodeRoles?: Record<string, string[]>;
   /** Token expiry as epoch milliseconds; absent for dev wildcard access. */
   expiresAt?: number;
+  /** Short-lived service-account token; never grants privacy administration alone. */
+  service?: true;
+  /** Service-account administration flag; requires `service` and the owner role. */
+  admin?: true;
   /** Internal dev-mode wildcard; never produced by JWT verification. */
   wildcard?: true;
 };

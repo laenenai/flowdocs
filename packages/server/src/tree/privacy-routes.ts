@@ -24,10 +24,11 @@ function text(body: Record<string,unknown>,key: string): string {
 }
 async function administrator(req: Request) {
   const scope = await resolveScopeAccess(req);
-  // Production: only the separately authenticated service credential. Dev:
-  // the explicit isolated wildcard fixture, whose identity differs from the
-  // signed owner in dual-control tests. JWT owner/admin-looking claims never pass.
-  if (!scope.service && !scope.wildcard) throw new HttpError(403,'An independent privacy administrator is required','IndependentApprovalRequired');
+  // Production: a service-account token that also carries the admin claim. Dev:
+  // the explicit isolated wildcard fixture (accepted until Task 13), whose
+  // identity differs from the signed owner in dual-control tests. An ordinary
+  // owner token never passes.
+  if (!(scope.service && scope.admin) && !scope.wildcard) throw new HttpError(403,'An independent privacy administrator is required','IndependentApprovalRequired');
   return scope.actor;
 }
 

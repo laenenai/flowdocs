@@ -206,11 +206,6 @@ if (AUTH_MODE === 'jwt') {
       'AUTH_JWKS_URL or AUTH_PUBLIC_KEY_FILE is required when AUTH_MODE=jwt',
     );
   }
-  if (!AUTH_SERVICE_TOKEN && !AUTH_DISABLE_COLLECTION_ROUTES) {
-    throw new Error(
-      'AUTH_SERVICE_TOKEN is required when AUTH_MODE=jwt; set AUTH_DISABLE_COLLECTION_ROUTES=true to expose document routes without collection create/list',
-    );
-  }
 }
 
 const API_PORT = readInt('API_PORT', 3000);

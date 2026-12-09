@@ -827,17 +827,16 @@ describe('production startup boundaries', () => {
     );
   });
 
-  it('rejects jwt mode without AUTH_SERVICE_TOKEN', () => {
+  it('allows jwt mode without AUTH_SERVICE_TOKEN', () => {
+    // Service administration is a short-lived JWT claim; the static service
+    // token is no longer a startup requirement.
     const result = runEnv({
       ...baseEnv(),
       AUTH_DISABLE_COLLECTION_ROUTES: '',
       AUTH_JWKS_URL: '',
       AUTH_SERVICE_TOKEN: '',
     });
-    expect(result.status).not.toBe(0);
-    expect(String(result.stderr)).toContain(
-      'AUTH_SERVICE_TOKEN is required when AUTH_MODE=jwt',
-    );
+    expect(result.status).toBe(0);
   });
 
   it('allows jwt mode without a service token when collection routes are disabled', () => {

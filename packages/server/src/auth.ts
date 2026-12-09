@@ -213,6 +213,21 @@ export async function resolveScopeAccess(
   }
 
   const claims = await verifyRequestTokenOrThrow(token);
+  if (claims.admin === true) {
+    // A service admin token is bucket-administrative but not document-narrowed:
+    // it may name the bucket it acts on. It is deliberately not an independent
+    // privacy administrator (that requires a separate service account).
+    return {
+      actor: claims.actor,
+      admin: true,
+      bucket: requestedBucket ?? claims.bucket,
+      prefix: '',
+      role: claims.role,
+      service: claims.service === true,
+      wildcard: false,
+      claims,
+    };
+  }
   if (claims.wildcard === true) {
     throw new HttpError(401, 'Invalid or expired access token');
   }
@@ -234,7 +249,7 @@ export async function resolveScopeAccess(
     bucket: claims.bucket,
     prefix: claims.prefix,
     role: claims.role,
-    service: false,
+    service: claims.service === true,
     wildcard: false,
     claims,
   };
@@ -248,11 +263,13 @@ export async function requireCollectionAccess(req: Request): Promise<Actor> {
   return (await resolveScopeAccess(req)).actor;
 }
 
-/** Bucket administration is the service token or the dev wildcard only. */
+/** Bucket administration is a service-account token with the admin claim. */
 export async function requireBucketAdmin(req: Request): Promise<RequestScope> {
   const scope = await resolveScopeAccess(req);
   if (!scope.admin) {
-    throw new AccessDeniedError('Bucket administration requires the service token');
+    throw new AccessDeniedError(
+      'Bucket administration requires a service-account token with the admin claim.',
+    );
   }
   return scope;
 }

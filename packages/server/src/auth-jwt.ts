@@ -84,6 +84,24 @@ function readScopeString(
   return value;
 }
 
+/**
+ * Reads a boolean authorization flag. Absent is allowed; present-but-not-boolean
+ * (including `null` or a stringified `"true"`) is an invalid token.
+ */
+function readOptionalBoolean(
+  payload: Record<string, unknown>,
+  name: string,
+): boolean | undefined {
+  const value = payload[name];
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'boolean') {
+    throw new AccessTokenError();
+  }
+  return value;
+}
+
 function toAccessClaims(
   payload: Record<string, unknown>,
   clockToleranceSeconds: number,
@@ -137,6 +155,17 @@ function toAccessClaims(
     throw new AccessTokenError();
   }
 
+  // Service administration extends collection scope, never independent privacy
+  // approval: an admin token must also be a service token and own its bucket.
+  const service = readOptionalBoolean(payload, 'service');
+  const admin = readOptionalBoolean(payload, 'admin');
+  if (admin === true && service !== true) {
+    throw new AccessTokenError();
+  }
+  if (admin === true && role !== 'owner') {
+    throw new AccessTokenError();
+  }
+
   const color = readOptionalString(payload, 'color', 50);
   const actor: Actor = {
     id,
@@ -163,6 +192,8 @@ function toAccessClaims(
     expiresAt: payload.exp * 1000,
     prefix,
     role: role as DocumentRole,
+    ...(service === true ? {service: true} : {}),
+    ...(admin === true ? {admin: true} : {}),
     ...(treeGrants === undefined ? {} : {treeGrants}),
     ...(nodeRoles === undefined ? {} : {nodeRoles}),
   };

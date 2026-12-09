@@ -183,16 +183,17 @@ describe('the shipped Nomad API job', () => {
     expect(env.DB_POOL_MAX).toBe(20);
   });
 
-  it('refuses the pre-fix job shape: jwt mode without a service token fails validation', async () => {
-    // The negative proof: the same rendered environment minus the service
-    // token (the shape the job shipped before review C3) must be refused
-    // by the application itself, so HCL syntax checks can never pass it.
-    const broken = productionProcessEnv(JOB);
-    broken.AUTH_SERVICE_TOKEN = '';
+  it('boots jwt mode without a static service token', async () => {
+    // Service administration now comes from short-lived JWT claims, so the
+    // static token is no longer a startup requirement.
+    const withoutToken = productionProcessEnv(JOB);
+    withoutToken.AUTH_SERVICE_TOKEN = '';
     delete process.env.AUTH_SERVICE_TOKEN;
-    Object.assign(process.env, broken);
+    Object.assign(process.env, withoutToken);
     vi.resetModules();
-    await expect(import('./env.js')).rejects.toThrow(/AUTH_SERVICE_TOKEN/);
+    const {env} = await import('./env.js');
+    expect(env.AUTH_MODE).toBe('jwt');
+    expect(env.AUTH_SERVICE_TOKEN).toBe('');
   });
 
   it('refuses the pre-fix TLS shape: sslmode=require is not accepted as the production form', async () => {

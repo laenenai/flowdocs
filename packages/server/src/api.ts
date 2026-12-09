@@ -577,7 +577,7 @@ function readOptionalLocale(value: unknown): string | undefined {
 }
 
 /**
- * A service-token template create happens on behalf of a person. The actor is
+ * A service-account template create happens on behalf of a person. The actor is
  * recorded because the self-approval check would otherwise compare against
  * the synthetic service account.
  */
@@ -585,7 +585,7 @@ function readServiceAuthor(value: unknown): {id: string; name: string} {
   if (typeof value !== 'object' || value === null) {
     throw new HttpError(
       422,
-      'author is required when creating from a template with the service token',
+      'author is required when creating from a template with the service account',
       'AuthorRequired',
     );
   }
