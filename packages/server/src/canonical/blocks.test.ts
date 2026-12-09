@@ -261,6 +261,65 @@ describe('$blockToCanonical', () => {
     });
   });
 
+  it('round-trips an empty table cell as children: []', () => {
+    const canonical: CanonicalBlock = {
+      id: 'tbl_empty',
+      type: 'table',
+      attrs: {},
+      children: [
+        {
+          id: 'row_empty',
+          type: 'table-row',
+          attrs: {},
+          children: [
+            {
+              id: 'cell_empty',
+              type: 'table-cell',
+              attrs: {colSpan: 1, rowSpan: 1, header: false},
+              children: [],
+            },
+          ],
+        },
+      ],
+    };
+
+    const editor = createHeadlessEditor();
+    editor.update(
+      () => {
+        const root = $getRoot();
+        root.clear();
+        root.append($blockFromCanonical(canonical, ctx));
+      },
+      {discrete: true},
+    );
+
+    const projected = editor.read('latest', () =>
+      $blockToCanonical($getRoot().getFirstChildOrThrow(), ctx),
+    );
+
+    expect(projected).toEqual(canonical);
+  });
+
+  it('projects a live table with an empty cell as children: []', () => {
+    const editor = createHeadlessEditor();
+    editor.update(
+      () => {
+        const root = $getRoot();
+        root.clear();
+        root.append($createTableNodeWithDimensions(1, 1, false));
+      },
+      {discrete: true},
+    );
+
+    const table = editor.read('latest', () =>
+      $blockToCanonical($getRoot().getFirstChildOrThrow(), ctx),
+    );
+    const cell = table.children?.[0]?.children?.[0];
+
+    expect(cell).toMatchObject({type: 'table-cell', attrs: {colSpan: 1}});
+    expect(cell?.children).toEqual([]);
+  });
+
   it('round-trips a horizontal rule', () => {
     const block = roundTrip(() => $createHorizontalRuleNode());
 

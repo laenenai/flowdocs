@@ -246,6 +246,7 @@ const ASSET_ID = '33333333-3333-4333-8333-333333333333';
 const OTHER_ASSET_ID = '44444444-4444-4444-8444-444444444444';
 
 let api: typeof import('./api.js');
+let CanonicalValidationError: typeof import('flowdoc-canonical').CanonicalValidationError;
 let HttpError: typeof import('./types.js').HttpError;
 let httpServer: Server;
 let baseUrl: string;
@@ -255,9 +256,10 @@ beforeAll(async () => {
   delete process.env.AUTH_DISABLE_COLLECTION_ROUTES;
 
   vi.resetModules();
-  // Re-import the error class after resetting modules: `instanceof` in the
-  // freshly loaded API must match the constructor these tests throw.
+  // Re-import the error classes after resetting modules: `instanceof` in the
+  // freshly loaded API must match the constructors these tests throw.
   ({HttpError} = await import('./types.js'));
+  ({CanonicalValidationError} = await import('flowdoc-canonical'));
   api = await import('./api.js');
 
   const accessClaims = {
@@ -709,6 +711,31 @@ describe('real HTTP auth boundaries', () => {
         requireAssetHashes: true,
       },
     );
+  });
+
+  it('returns a structured 500 when canonical validation fails', async () => {
+    mocks.loadCanonicalAssetHashes.mockResolvedValueOnce(new Map());
+    mocks.projectCanonicalDocument.mockRejectedValueOnce(
+      new CanonicalValidationError([
+        {path: '$.blocks[1].id', message: 'Duplicate block id "blk_dup"'},
+      ]),
+    );
+
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/canonical`,
+      {headers: bearer(await token('viewer'))},
+    );
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      error: 'Canonical document validation failed',
+      code: 'CanonicalValidationFailed',
+      details: {
+        issues: [
+          {path: '$.blocks[1].id', message: 'Duplicate block id "blk_dup"'},
+        ],
+      },
+    });
   });
 
   it('returns 404 when a token for document A reads document B canonical', async () => {

@@ -29,6 +29,7 @@ import {describe, expect, it, vi} from 'vitest';
 import * as Y from 'yjs';
 import {
   canonicalBlockIds,
+  validateCanonicalDocument,
   walkCanonicalBlocks,
   type CanonicalBlock,
   type CanonicalDocument,
@@ -204,6 +205,11 @@ describe('$documentToCanonical', () => {
     });
 
     const document = project(editor);
+
+    // The projection is the reference producer, so its full output has to pass
+    // the canonical validator, not just its own hand-written assertions.
+    expect(() => validateCanonicalDocument(document)).not.toThrow();
+    expect(validateCanonicalDocument(document)).toEqual(document);
 
     expect(document.blocks.map((block) => block.type)).toEqual([
       'heading',

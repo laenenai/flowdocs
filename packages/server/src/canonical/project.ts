@@ -1,6 +1,10 @@
 import type {Hocuspocus} from '@hocuspocus/server';
 import {$getRoot} from 'lexical';
-import type {CanonicalBlock, CanonicalDocument} from 'flowdoc-canonical';
+import {
+  validateCanonicalDocument,
+  type CanonicalBlock,
+  type CanonicalDocument,
+} from 'flowdoc-canonical';
 
 import {SERVICE_ACTOR} from '../auth.js';
 import {withLiveDocument} from '../live-document.js';
@@ -31,7 +35,10 @@ export function $documentToCanonical(
     }
     blocks.push($blockToCanonical(child, ctx));
   }
-  return {schemaVersion: 1, blocks};
+  // The projection is the reference producer, so it validates its own output
+  // instead of emitting a structurally broken document (for example, two
+  // blocks that share an id).
+  return validateCanonicalDocument({schemaVersion: 1, blocks});
 }
 
 /** Byte size of the canonical serialization, counted in UTF-8. */

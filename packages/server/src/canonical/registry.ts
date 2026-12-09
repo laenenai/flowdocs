@@ -24,6 +24,7 @@ import {
 import {
   $createParagraphNode,
   $isElementNode,
+  $isParagraphNode,
   type LexicalEditor,
   type LexicalNode,
 } from 'lexical';
@@ -316,6 +317,21 @@ const tableRowHandler: CanonicalBlockHandler = {
   },
 };
 
+/**
+ * Lexical normalizes an empty table cell to one empty paragraph. The canonical
+ * format spells that cell as `children: []`, so detect the normalized form and
+ * collapse it back to an empty child list. This keeps canonical → editor →
+ * canonical an identity instead of manufacturing a paragraph with a new id.
+ */
+function isEmptyTableCell(cell: TableCellNode): boolean {
+  const children = cell.getChildren();
+  if (children.length !== 1) {
+    return false;
+  }
+  const onlyChild = children[0]!;
+  return $isParagraphNode(onlyChild) && onlyChild.getChildrenSize() === 0;
+}
+
 const tableCellHandler: CanonicalBlockHandler = {
   canonicalTypes: ['table-cell'],
   toCanonical: (node, ctx) => {
@@ -328,7 +344,7 @@ const tableCellHandler: CanonicalBlockHandler = {
         rowSpan: cell.getRowSpan(),
         header: cell.hasHeader(),
       },
-      children: blockChildren(node, ctx),
+      children: isEmptyTableCell(cell) ? [] : blockChildren(node, ctx),
     };
   },
   fromCanonical: (block, ctx) => {

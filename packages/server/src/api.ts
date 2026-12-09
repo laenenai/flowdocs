@@ -8,6 +8,7 @@ import express, {
   type RequestHandler,
   type Response,
 } from 'express';
+import {CanonicalValidationError} from 'flowdoc-canonical';
 
 import {
   AssetNotFoundError,
@@ -1321,6 +1322,14 @@ export function createApi(
         }
         if (error instanceof CanonicalUnsupportedNodeError) {
           throw new HttpError(422, error.message, 'CanonicalUnsupportedNode');
+        }
+        if (error instanceof CanonicalValidationError) {
+          throw new HttpError(
+            500,
+            'Canonical document validation failed',
+            'CanonicalValidationFailed',
+            {issues: error.issues},
+          );
         }
         throw error;
       }
