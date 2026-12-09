@@ -257,10 +257,19 @@ deep nesting; the parser or the tab runs out of memory.
 pages, 64 MiB decoded per stream, 256 MiB decoded per document, 200,000 objects,
 nesting depth 64, and a 400 MB worker ceiling. The main thread also enforces
 wall-clock deadlines and calls `worker.terminate()` on breach. Server-side
-metadata parsing (`pdf-lib`) runs under page and time limits (Gate, Plan 2).
-Upload rejects a file above `ASSET_MAX_BYTES` before reading the body; the route
-already uses `express.raw({type: '*/*', limit: env.ASSET_MAX_BYTES})` in
-`packages/server/src/api.ts`.
+metadata parsing (`pdf-lib`, `processPdf` in `packages/server/src/assets.ts`)
+runs under the 15 MiB and 500-page caps and a cooperative parse deadline
+(`PDF_PARSE_BUDGET_MS`, §4); the deadline is checked between parse steps and
+**cannot preempt pdf-lib's synchronous parse**, so a crafted ≤15 MiB PDF can
+block the Node event loop for the parse duration. That residual risk is
+recorded in §8 and closed by the **Server parse isolation** gate row (§7,
+item 9): worker-thread isolation with a hard deadline before PDF is enabled
+in production. Upload transport accepts at most the largest legal asset —
+the route uses
+`express.raw({type: '*/*', limit: Math.max(env.ASSET_MAX_BYTES, PDF_MAX_BYTES)})`
+in `packages/server/src/api.ts` — and each pipeline enforces its own typed
+cap after the byte sniff: `ASSET_MAX_BYTES` for images, `PDF_MAX_BYTES` for
+PDFs.
 
 **Verification:** a stream-bomb fixture (small file, huge decoded stream) and an
 object-bomb fixture assert `PdfError { code: "LimitExceeded" }`, worker
@@ -505,6 +514,7 @@ value needs security review and an updated corpus run.
 | --- | --- | --- | --- |
 | PDF file | 15 MiB (15,728,640 bytes) | `ASSET_MAX_BYTES` in `packages/server/src/env.ts`; `express.raw` limit in `api.ts` | Existing ceiling; default is 10 MiB |
 | Pages | 500 | server metadata parse and worker `page_count` check | Gate (Plan 2) |
+| Server metadata parse | 10 s cooperative deadline (`PDF_PARSE_BUDGET_MS`) | `processPdf` in `packages/server/src/assets.ts` | Existing; cooperative — cannot preempt the synchronous parse; release blocker, §8 |
 | Page side | 14,400 pt (200 in) | worker page-info check | Default |
 | Page area | 25,000,000 pt² | worker page-info check | Default |
 | Decoded stream | 64 MiB per stream | worker/facade stream budget | Default |
@@ -653,6 +663,7 @@ artifacts name their plan. Unmarked paths exist at this revision.
 | 6 | **Audit and observability** | Upload/view/download/annotation CRUD/worker failure emit the §6 contract with identifiers only and 365-day retention; metrics for parse failures, worker crashes, OOM, and CSP violations; a test asserts no content in the serialized record. |
 | 7 | **Kill switch** | The `PDF_FEATURE_ENABLED` (Node) and `BFF_PDF_ENABLED` (Go) flags, surfaced as `pdfEnabled` in the existing `GET /bff/config`, are planned (Plan 2/4) and default to `false` until sign-off. The SPA refetches `/bff/config` on focus and before opening a PDF; a runtime false rejects PDF upload with a typed 503, closes any open viewer, renders the block as a file icon, and purges the encrypted thumbnail cache without a deploy. Downloads remain available as `attachment` + `no-store` for data recovery. |
 | 8 | **Serving and cache** | `packages/server/src/pdf-serving.ts` (planned, Plan 1d) returns `Content-Disposition: attachment`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` for PDFs; image behavior unchanged; encrypted IndexedDB cache verified with no plaintext; logout/delete purge (TH-13). |
+| 9 | **Server parse isolation** | Server-side `pdf-lib` metadata parsing (`processPdf` in `packages/server/src/assets.ts`) runs off the request event loop — a worker thread or equivalent isolation with a hard deadline that can actually preempt the parse — before `PDF_FEATURE_ENABLED` is enabled in any production deployment. v1 accepts the cooperative `PDF_PARSE_BUDGET_MS` deadline as input-bounded (15 MiB byte cap, 500-page cap, per-actor `/api` rate limits) only while the feature stays disabled; the exact condition and follow-up are recorded in §8. Evidence: the isolation implementation plus a test proving the event loop stays responsive (or the request is aborted) during a worst-case ≤15 MiB crafted-PDF parse. |
 
 ### Gate commands
 
@@ -699,6 +710,7 @@ with the corpus; see the spec's "Corpus and provenance".
 | Audit is append-only, not tamper-evident | Accepted, shared with ADR 0017 | Incident review uses DB access controls; hash chaining is a future platform decision. |
 | Client-side PDF rendering exposes plaintext to the user's own browser | Inherent | Not a boundary; the user is authorized to read the document. |
 | `ASSET_MAX_BYTES` default is 10 MiB, below the 15 MiB design envelope | Open config item | Set `ASSET_MAX_BYTES=15728640` where the full envelope is required; the 15 MiB startup ceiling already holds. |
+| Server-side `pdf-lib` metadata parsing runs on the Node request event loop; the cooperative `PDF_PARSE_BUDGET_MS` deadline is checked between parse steps and **cannot preempt pdf-lib's synchronous parse**, so a crafted ≤15 MiB PDF can block the event loop for the parse duration | Accepted for v1 as input-bounded (15 MiB byte cap, 500-page cap, per-actor `/api` rate limits); **release blocker** — PDF must not be enabled in production before this closes | Follow-up: move `processPdf` into a worker thread (or equivalent isolation) with a hard preemptive deadline before any production deployment enables `PDF_FEATURE_ENABLED`, and prove the event loop stays responsive during a worst-case ≤15 MiB crafted-PDF parse. Owner: server workstream; tracked as the **Server parse isolation** gate rows (§7 item 9 and the `docs/SECURITY.md` PDF release gate). |
 | OFL-1.1 font license not yet in the allowlist | Open if a Noto pack ships, gate item 5 | Add the license and notice in Plan 1d Task 4; do not ship fonts without it, or record the system-font decision. |
 | PDF audit/metrics implementation (Plan 5) and the exact audit table | Open, gate item 6 | Land before enabling `PDF_FEATURE_ENABLED`; the contract in §6 is the acceptance test. |
 | CSP violation metric collection needs a client-to-server report path | Open, gate item 6 | Prefer counting only directive names, never blocked URLs; if no path exists, assert zero violations in E2E and record the gap. |
