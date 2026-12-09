@@ -18,9 +18,9 @@ whole-project gates on a fresh database and isolated Compose projects.
 
 | Check | Result |
 | --- | --- |
-| First `npm run db:migrate` | **PASS** — applied `0001`–`0009` |
+| First `npm run db:migrate` | **PASS** — applied `0001`–`0010` |
 | Second `npm run db:migrate` | **PASS** — `Database schema is up to date.` |
-| `npm run db:migrate:status` | **PASS** — `Applied: 9`, `Pending: 0` |
+| `npm run db:migrate:status` | **PASS** — `Applied: 10`, `Pending: 0` |
 
 ### Test and build gates
 
@@ -59,6 +59,81 @@ containers on the documented stacks were not stopped. Shared Redis rate keys
 
 `npm run e2e` and `npm run app:e2e` both resolve to
 `node scripts/app-tree-e2e.mjs`.
+
+## Whole-branch review fixes (2026-12-09, follow-up)
+
+The Stage 5 review found five server-side blockers. They are fixed on the same
+branch; the BFF/SPA round has not started.
+
+| Gate | Result |
+| --- | --- |
+| Focused review/stream/event/lock/persistence/migration suites | **PASS** — 16 files / 245 tests |
+| Full server suite | **PASS** — 141 files / 1694 tests, 0 failed, 0 skipped |
+| Full Go suite | **PASS** — all `apps/flowdoc-app` packages |
+| Fresh `0001`–`0010` migrate, status, idempotent rerun | **PASS** — `Applied: 10`, `Pending: 0` |
+| Root typecheck / build | **PASS** |
+| `git diff --check` | **PASS** |
+
+### Blockers closed
+
+1. **Canonical capabilities.** `submitSection` now requires the canonical
+   `edit` capability from `resolveNodeCapabilities`; accept/return/reopen
+   already required `review`, and tree transitions require `manage_tree`.
+   HTTP prechecks for review/lock/tree transitions now authorize only top-level
+   `read`, so the canonical grant wins in both directions (top-level owner with
+   a reviewer grant cannot submit; top-level viewer with an editor grant can).
+   Service and HTTP disagreement tests cover both directions.
+2. **SSE fail-closed.** Admission resolves the tree address and pin, requires a
+   canonical grant for pinned trees, and rejects grantless owner tokens with
+   `403 TreeForbidden`. `hasCanonicalTreeGrant` accepts a section grant without
+   widening it. Replay/live delivery closes a pinned subscriber when
+   `loadSnapshot` returns `null`; unpinned legacy documents keep the
+   legacy-owner path. Tests cover grantless owner, mixed pinned/unpinned
+   documents, pinned-null replay silence, and hidden-section recipient behavior.
+3. **Durable review/lock/invalidation stream.** Submit/accept/return/reopen,
+   block lock/unlock, tree accept/return/reopen, and content invalidation append
+   one `document_tree_events` row in the same transaction as the mutation, then
+   publish its `eventSeq` after commit. Review/lock rows use
+   `type='tree.changed'`, `review_only=true`, do not bump `tree_version`, and do
+   not close editing rooms (`invalidateRooms:false`; room head ignores
+   review-only rows). A real Postgres two-hub proof covers immediate delivery,
+   second-instance delivery, disconnect/replay, and a replay cursor that does
+   not repeat the acknowledged event.
+4. **Atomic content invalidation.** `tree_content_invalidations` is a mandatory
+   transactional outbox written in the content store transaction, including
+   no-history stores. Review/read/lock paths drain it under the tree lock and
+   fail closed if an unprocessed row appears after the pre-drain. The captured
+   section digest is compared to the latest accept digest, so edit-then-undo
+   stays invalidated. An unref'd sweeper retries failed drains; failures are
+   logged. Tests cover post-submit edit, edit/undo, no-history stores,
+   tree-invalidation draining, and an injected pending row.
+5. **Restore body closed.** The restore route uses `bodyFields(req.body,
+   ['version'])`; an unknown field returns `422 InvalidRequest`.
+
+### Schema/event design
+
+- Migration `0010_tree_review_stream.sql` drops the
+  `(document_id, tree_version)` uniqueness (several review rows may share a
+  version), adds `document_tree_events.review_only` and a partial room-head
+  index, and creates the `tree_content_invalidations` outbox with a pending
+  unique index and a drain index.
+- `event_seq` remains the only replay cursor. Review rows are delivered by SSE
+  but excluded from `loadTreeRoomEventHead`, which drives room fencing and
+  admission generation checks.
+- The outbox owns the edit-to-invalidation transition. Review paths never accept
+  over a pending row; the sweeper closes a missed-drain gap without rolling back
+  committed content.
+- Migration `0009`'s role-grant loop now enumerates `current_schema()` instead
+  of hard-coded `public`, so isolated-schema migration tests remain correct.
+
+### Remaining for the BFF/SPA round
+
+- Mint/verify canonical SSE grants for section recipients and wire them through
+  the BFF; the server now fails closed but section-recipient SSE is not yet a
+  product surface.
+- Gallery/listing, comments/history affordances, and the expanded browser
+  proofs (two-tab review, multi-instance review replay, restore/erasure) against
+  the new event stream.
 
 ## Proof/fixture migration
 

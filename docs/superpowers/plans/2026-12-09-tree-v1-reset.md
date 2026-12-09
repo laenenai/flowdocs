@@ -2220,3 +2220,41 @@ git commit -m "docs: record tree v1 reset proof"
    trees, section review, tree grants, and database/asset backups. Historical
    `docs/adr/` and `docs/superpowers/` records were left intact.
 6. **Evidence:** `docs/superpowers/reviews/2026-12-09-tree-v1-reset-proof.md`.
+
+---
+
+## Follow-up: whole-branch review server blockers (2026-12-09)
+
+The whole-branch review on `feat/tree-v1-reset` found five server-side issues.
+They are closed without starting the BFF/SPA round.
+
+1. **Canonical capabilities win.** `submitSection` enforces canonical `edit`;
+   accept/return/reopen/tree transitions keep canonical `review`/`manage_tree`.
+   HTTP review/lock/tree routes now precheck only top-level `read`, so the
+   canonical grant decides both denials and positive authorization.
+2. **SSE fails closed on pinned trees.** Admission resolves the tree address and
+   pin and requires a canonical grant (tree-wide or section) for pinned trees.
+   A grantless owner gets `403`; replay/live delivery closes a pinned subscriber
+   when the filtered snapshot is unavailable. Unpinned/legacy documents retain
+   the legacy-owner path.
+3. **Review/lock/invalidation evidence is durable.** Every transition appends a
+   `document_tree_events` row in the same transaction (`type='tree.changed'`,
+   `review_only=true`) and publishes its `event_seq` after commit. Pure review
+   transitions do not bump `tree_version` and do not fence editing rooms.
+4. **Content invalidation is an outbox.** `tree_content_invalidations` is written
+   inside the content store transaction (history and no-history paths). Review,
+   read, and lock paths drain it under the tree lock and fail closed if a row
+   remains. The sweeper retries failed drains; the digest comparison keeps
+   edit-then-undo invalidated.
+5. **Restore rejects unknown fields.** The route uses
+   `bodyFields(req.body, ['version'])` and returns `422` for anything else.
+
+Schema/event design lives in `0010_tree_review_stream.sql`: it relaxes the
+per-version event uniqueness, adds `review_only` plus a room-head partial index,
+and creates the outbox. `event_seq` stays the replay cursor; room fencing uses
+`loadTreeRoomEventHead`, which excludes review-only rows. Migration `0009`'s
+grant loop now uses `current_schema()` so isolated-schema migration tests apply
+the same grants as production.
+
+Verification is recorded in
+`docs/superpowers/reviews/2026-12-09-tree-v1-reset-proof.md`.
