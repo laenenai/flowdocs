@@ -2,6 +2,32 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {cleanup, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 
+// The authoring tests drive the source editor through a labelled textarea
+// test double with the same value/onChange/format contract, so jsdom never
+// needs CodeMirror and the `Manifest source` selectors keep working.
+vi.mock('./SourceEditor.js', () => ({
+  SourceEditor: ({
+    value,
+    onChange,
+    format,
+    assistEnabled,
+  }: {
+    value: string;
+    onChange: (value: string) => void;
+    format: string;
+    assistEnabled: boolean;
+  }) => (
+    <textarea
+      aria-label="Manifest source"
+      data-format={format}
+      data-assist={String(assistEnabled)}
+      autoCapitalize="off"
+      value={value}
+      onChange={(event) => onChange(event.currentTarget.value)}
+    />
+  ),
+}));
+
 import {TemplateAuthoring} from './TemplateAuthoring.js';
 import {TemplateAuthoringHttpError} from './errors.js';
 import type {
@@ -399,6 +425,27 @@ describe('TemplateAuthoring', () => {
     expect(screen.getByText(/256 KiB/)).toBeTruthy();
     fireEvent.change(source, {target: {value: SOURCE}});
     expect(screen.getByText(new RegExp(`^${SOURCE.length} characters`))).toBeTruthy();
+  });
+
+  it('passes the selected format and source to the editor', async () => {
+    render(<TemplateAuthoring client={client} />);
+    const source = screen.getByLabelText('Manifest source');
+    expect(source.getAttribute('data-format')).toBe('yaml');
+    fireEvent.change(source, {target: {value: SOURCE}});
+    fireEvent.change(screen.getByLabelText('Format'), {target: {value: 'json'}});
+    expect(screen.getByLabelText('Manifest source').getAttribute('data-format')).toBe('json');
+  });
+
+  it('shows the advisory schema note and the large-source cutoff note', () => {
+    render(<TemplateAuthoring client={client} />);
+    const source = screen.getByLabelText('Manifest source');
+    expect(screen.getByText(/Inline suggestions and checks are advisory/i)).toBeTruthy();
+    expect(source.getAttribute('data-assist')).toBe('true');
+    fireEvent.change(source, {
+      target: {value: 'x'.repeat(128 * 1024 + 1)},
+    });
+    expect(screen.getByText(/Inline suggestions are off for large sources/i)).toBeTruthy();
+    expect(source.getAttribute('data-assist')).toBe('false');
   });
 
   it('disables conversion until the source validates', async () => {

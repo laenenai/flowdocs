@@ -19,8 +19,9 @@ npm install flowdoc-template-authoring react react-dom
 
 React 18 or newer is a peer dependency. The package is ESM-only and ships its
 CSS; the default import includes the styles, and `flowdoc-template-authoring/styles.css`
-is exported for bundlers that need the explicit path. The package has no
-runtime dependencies.
+is exported for bundlers that need the explicit path. The source editor brings
+runtime dependencies (CodeMirror 6 plus its JSON-Schema extension); `npm install`
+installs them with the package, and React stays a peer.
 
 You also need a running FlowDoc server whose registry routes are reachable:
 
@@ -58,6 +59,32 @@ which bucket the page opens on, and where **Back** and a successful publish
 navigate. The component never reads configuration beyond the injected
 `TemplateAuthoringClient`.
 
+## Source editor
+
+The manifest source is edited in a CodeMirror 6 editor with:
+
+- YAML and JSON syntax highlighting, line numbers, code folding, search,
+  bracket matching, and undo/redo.
+- Schema-aware completion, inline checks, and hover, driven by a
+  package-local JSON Schema of the manifest input.
+- A keyboard model that avoids traps: Tab moves focus out of the editor,
+  Ctrl/Cmd+Space opens completion, and Escape closes it. On macOS, Cmd+Space
+  is bound but the system may reserve it for Spotlight, so Ctrl+Space is the
+  combination that always works. Indentation comes from auto-indent on Enter
+  and typed spaces.
+
+Inline suggestions and checks are **advisory**: they never gate publishing.
+The server's **Validate** action is authoritative, and Publish stays disabled
+until the current source has a successful server validation.
+
+To keep the editor responsive near the size cap, inline assistance switches off
+above 128 KiB of source; the 256 KiB maximum source size is unchanged.
+
+CodeMirror 6 and its JSON-Schema extension are runtime dependencies of this
+package; React remains a peer dependency. If the authoring page is one route of
+a larger app, lazy-load that route (for example with `React.lazy` and
+`Suspense`) so the editor stays out of the main bundle.
+
 ## Formats and conversion
 
 - Existing templates load in the currently selected format; YAML is the
@@ -66,8 +93,9 @@ navigate. The component never reads configuration beyond the injected
   rewrites the source from the server-normalized manifest and re-validates it.
 - Conversion is canonical: comments and hand-written formatting are not
   preserved because the registry stores the normalized manifest.
-- The package still has zero runtime dependencies; the internal YAML emitter
-  only emits, and parsing/validation stay on the server.
+- Manifest parsing, normalization, and validation stay on the server; the
+  editor's syntax/schema tooling parses locally only for highlighting and
+  advisory diagnostics.
 
 ## HTTP client options
 
@@ -155,7 +183,8 @@ survives tree-shaking.
 ## Compatibility
 
 - ESM only (`"type": "module"`), TypeScript declarations included.
-- React 18+ as a peer dependency; no runtime dependencies.
+- React 18+ as a peer dependency; CodeMirror 6 and its JSON-Schema extension
+  are runtime dependencies.
 - Browser-only; the client contract is the only way it talks to a server.
 
 ## Versioning

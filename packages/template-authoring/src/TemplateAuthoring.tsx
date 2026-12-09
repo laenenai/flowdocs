@@ -1,8 +1,11 @@
 import {useEffect, useId, useRef, useState, type ChangeEvent, type ReactNode} from 'react';
 
+import {shouldOfferSchemaAssist} from './editor-utils.js';
+import {manifestSchema} from './manifest-schema.js';
 import {ManifestPreview} from './ManifestPreview.js';
 import {authoringBody, describePublishError, localizedText, summarizeManifest, validateBody} from './model.js';
 import {PublishDialog} from './PublishDialog.js';
+import {SourceEditor} from './SourceEditor.js';
 import type {
   BucketSummary,
   PublishedTemplate,
@@ -70,8 +73,12 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
   const bucketId = useId();
   const scopeId = useId();
   const formatId = useId();
-  const sourceId = useId();
+  const sourceLabelId = useId();
+  const sourceHintId = useId();
   const loadId = useId();
+
+  /** Inline schema assistance is advisory and disabled above the large-source cutoff. */
+  const assistEnabled = shouldOfferSchemaAssist(source);
 
   // Buckets load once; the chosen bucket seeds the saved-template list.
   useEffect(() => {
@@ -137,8 +144,8 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
     }
   }, [publish]);
 
-  const handleSourceChange = (event: ChangeEvent<HTMLTextAreaElement>): void => {
-    setSource(event.currentTarget.value);
+  const handleSourceChange = (value: string): void => {
+    setSource(value);
     invalidate();
   };
 
@@ -379,16 +386,22 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
       </div>
 
       <div className="fta-field">
-        <label htmlFor={sourceId}>Manifest source</label>
-        <textarea
-          id={sourceId}
-          className="fta-source"
+        <label id={sourceLabelId}>Manifest source</label>
+        <SourceEditor
           value={source}
+          format={format}
           onChange={handleSourceChange}
-          spellCheck={false}
-          autoCapitalize="off"
+          schema={manifestSchema}
+          assistEnabled={assistEnabled}
+          labelId={sourceLabelId}
+          hintId={sourceHintId}
         />
-        <p className="fta-hint">{source.length} characters. Maximum source size: 256 KiB in UTF-8 bytes.</p>
+        <p id={sourceHintId} className="fta-hint">
+          {source.length} characters. Maximum source size: 256 KiB in UTF-8 bytes.{' '}
+          {assistEnabled
+            ? 'Inline suggestions and checks are advisory; Validate is authoritative.'
+            : 'Inline suggestions are off for large sources.'}
+        </p>
       </div>
 
       {missingBucket ? (

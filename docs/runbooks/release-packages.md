@@ -236,8 +236,12 @@ npm view flowdoc-template-authoring peerDependencies
 ### Verify in a clean app
 
 Do this in a temporary directory, not in the monorepo (a workspace install
-can hide missing files). The `css.d.ts` shim stands in for the host's CSS
-handling; a real app gets that from its bundler:
+can hide missing files). The package now ships runtime dependencies —
+CodeMirror 6 and its JSON-Schema extension — declared in the tarball's
+`package.json`, so the clean-app `npm install` below installs the tarball
+**plus its dependencies**. That is deliberate: the check also proves the real
+dependency graph resolves outside the workspace. The `css.d.ts` shim stands
+in for the host's CSS handling; a real app gets that from its bundler:
 
 ```bash
 tmp=$(mktemp -d)

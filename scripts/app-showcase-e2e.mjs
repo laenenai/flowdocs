@@ -74,20 +74,49 @@ export async function runShowcaseProof({
     await step('opening the template authoring page', () =>
       page1.getByRole('link', {name: 'New template'}).click(),
     );
+    const sourceEditor = page1.getByRole('textbox', {name: 'Manifest source'});
     await step('waiting for the authoring source field', () =>
-      page1.getByLabel('Manifest source').waitFor({state: 'visible', timeout: 30_000}),
+      sourceEditor.waitFor({state: 'visible', timeout: 30_000}),
     );
+    await step('checking that Tab leaves the source editor', async () => {
+      await sourceEditor.focus();
+      await page1.keyboard.press('Tab');
+      const focusTrapped = await page1.evaluate(() =>
+        Boolean(document.activeElement?.closest('.cm-editor')),
+      );
+      assert.ok(!focusTrapped, 'Tab must move focus out of the source editor');
+    });
+    await step('opening schema completions', async () => {
+      await sourceEditor.click();
+      await page1.keyboard.press('ControlOrMeta+A');
+      await page1.keyboard.insertText('schema: 1\n');
+      await page1.keyboard.insertText('i');
+      await page1.keyboard.press('Control+Space');
+      const completion = page1.locator('.cm-tooltip-autocomplete');
+      await completion.waitFor({state: 'visible', timeout: 30_000});
+      assert.ok(
+        (await completion.innerText()).includes('id'),
+        'Schema completion did not contain id',
+      );
+      await page1.keyboard.press('Escape');
+      await completion.waitFor({state: 'hidden'});
+    });
     await step('selecting JSON format', () =>
       page1.getByLabel('Format').selectOption('json'),
     );
-    await step('entering the template source', () =>
-      page1.getByLabel('Manifest source').fill(templateSource),
-    );
+    await step('entering the template source', async () => {
+      await sourceEditor.click();
+      await page1.keyboard.press('ControlOrMeta+A');
+      await page1.keyboard.insertText(templateSource);
+    });
     await step('validating the template', () =>
       page1.getByRole('button', {name: 'Validate'}).click(),
     );
     await step('waiting for the valid preview', () =>
       page1.getByText(templateId).first().waitFor({state: 'visible', timeout: 30_000}),
+    );
+    await step('converting the template source to YAML', () =>
+      page1.getByRole('button', {name: 'Convert to YAML'}).click(),
     );
     await step('opening publish confirmation', () =>
       page1.getByRole('button', {name: 'Publish'}).click(),
