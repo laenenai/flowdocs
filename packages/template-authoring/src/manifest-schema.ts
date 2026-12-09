@@ -1,8 +1,9 @@
 // Advisory JSON Schema for the template authoring input, not normalized output.
 // The server remains authoritative (packages/server/src/templates/validate.ts and
 // tree-manifest.ts). In particular, schemas 1/2 accept an omitted defaultLocale
-// (the server defaults it to "en"), and schema-2 ACL input accepts "edit" and
-// normalizes it to "write".
+// (the server defaults it to "en"), schema-2 ACL input accepts "edit" and
+// normalizes it to "write", and a schema-2 section capability may be a single
+// capability or an array (tree ACL capabilities must be arrays).
 
 const nonEmptyString = {type: 'string', minLength: 1};
 const version = {type: 'string', pattern: '^\\d+\\.\\d+\\.\\d+$'};
@@ -52,6 +53,14 @@ const policyFields = [
   'renamable',
   'movable',
 ];
+
+// The document ACL parser accepts one capability or a non-empty array; the
+// tree parser requires arrays.
+const documentCapability = {enum: ['read', 'comment', 'edit', 'write', 'review']};
+
+const documentCapabilities = {
+  oneOf: [documentCapability, {type: 'array', items: documentCapability}],
+};
 
 const treeCapabilities = {
   type: 'array',
@@ -160,10 +169,7 @@ export const manifestSchema: Record<string, unknown> = {
       required: ['key', 'label'],
       additionalProperties: false,
     },
-    documentCapabilities: {
-      type: 'array',
-      items: {enum: ['read', 'comment', 'edit', 'write', 'review']},
-    },
+    documentCapabilities,
     documentAcl: {
       type: 'object',
       additionalProperties: {

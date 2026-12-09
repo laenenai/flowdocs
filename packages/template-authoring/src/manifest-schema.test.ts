@@ -116,6 +116,12 @@ describe('manifestSchema', () => {
     expect(errorsFor(normalized)).toEqual([]);
   });
 
+  it('accepts a schema-2 section capability as a single string', () => {
+    const scalar = structuredClone(schemaTwo);
+    (scalar.acl.editor.sections as Record<string, unknown>).intro = 'read';
+    expect(errorsFor(scalar)).toEqual([]);
+  });
+
   it('rejects unknown root fields', () => {
     const errors = errorsFor({...schemaOne, nope: true});
     expect(errors.some((error) => error.keyword === 'additionalProperties')).toBe(true);
