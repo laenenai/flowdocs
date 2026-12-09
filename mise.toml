@@ -92,7 +92,7 @@ run = "node scripts/app-build.mjs"
 
 [tasks."app:test"]
 description = "Run the Go BFF tests and the embedded app tests"
-run = "cd apps/flowdoc-app && go test ./... && cd ../.. && npm test -w @flowdoc/app-web"
+run = "cd apps/flowdoc-app && go test ./... && cd ../.. && npm test -w @flowdoc/app-web && node --test scripts/app-lifecycle.test.mjs"
 
 [tasks."app:e2e"]
 description = "Run the Dex login + tree authoring/review proof"

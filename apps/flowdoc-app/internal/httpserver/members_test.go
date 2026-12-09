@@ -222,7 +222,7 @@ func TestMembersBootstrapReturnsMembersAndCaller(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %q", rec.Code, rec.Body.String())
 	}
-	wantBody := `{"members":[{"personId":"ada@example.com","label":"Ada Lovelace","detail":"Legal","role":"owner","addedAt":"2026-12-09T09:00:00Z"}],"canManage":true}`
+	wantBody := `{"members":[{"id":"ada@example.com","label":"Ada Lovelace","detail":"Legal","role":"owner","addedAt":"2026-12-09T09:00:00Z"}],"canManage":true}`
 	if got := rec.Body.String(); got != wantBody {
 		t.Errorf("body = %q, want %q", got, wantBody)
 	}
@@ -262,7 +262,7 @@ func TestMembersListComputesCanManageFromCallerRole(t *testing.T) {
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200; body = %q", rec.Code, rec.Body.String())
 			}
-			wantBody := fmt.Sprintf(`{"members":[{"personId":"ada@example.com","label":"Ada Lovelace","detail":"Legal","role":"owner","addedAt":"2026-12-09T09:00:00Z"}],"canManage":%t}`, tc.canManage)
+			wantBody := fmt.Sprintf(`{"members":[{"id":"ada@example.com","label":"Ada Lovelace","detail":"Legal","role":"owner","addedAt":"2026-12-09T09:00:00Z"}],"canManage":%t}`, tc.canManage)
 			if got := rec.Body.String(); got != wantBody {
 				t.Errorf("body = %q, want %q", got, wantBody)
 			}
@@ -352,7 +352,7 @@ func TestMembersAddReturnsCreatedMember(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201; body = %q", rec.Code, rec.Body.String())
 	}
-	wantBody := `{"member":{"personId":"grace@example.com","label":"Grace Hopper","detail":"Engineering","role":"member","addedAt":"2026-12-09T09:00:00Z"}}`
+	wantBody := `{"member":{"id":"grace@example.com","label":"Grace Hopper","detail":"Engineering","role":"member","addedAt":"2026-12-09T09:00:00Z"}}`
 	if got := rec.Body.String(); got != wantBody {
 		t.Errorf("body = %q, want %q", got, wantBody)
 	}

@@ -89,6 +89,26 @@ describe('useMentionCandidates', () => {
     expect(result.current.error).toBeNull();
   });
 
+  it('preserves an engine authorization 403 as an error', async () => {
+    searchMock.mockRejectedValueOnce(
+      new ApiError(403, { error: 'document access forbidden' }),
+    );
+    const { result } = renderHook(() =>
+      useMentionCandidates('doc-1', true),
+    );
+    const initialConfig = result.current.config;
+
+    let candidates: MentionCandidate[] | undefined;
+    await act(async () => {
+      candidates = await result.current.config?.search('Ada');
+    });
+
+    expect(candidates).toEqual([]);
+    expect(result.current.notAMember).toBe(false);
+    expect(result.current.error).toBe('document access forbidden');
+    expect(result.current.config).toBe(initialConfig);
+  });
+
   it('surfaces other search failures without rejecting into the editor', async () => {
     searchMock.mockRejectedValueOnce(
       new ApiError(500, { error: 'mentions unavailable' }),

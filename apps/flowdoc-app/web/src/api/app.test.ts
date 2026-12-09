@@ -96,13 +96,26 @@ describe('app data API', () => {
     );
   });
 
-  it('addMember POSTs the person id and unwraps the new member', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse({ member: owner }, 201));
-
-    await expect(addMember('doc/1', 'ada@example.test')).resolves.toEqual(
-      owner,
+  it('addMember accepts the exact Go member shape and POSTs personId', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          member: {
+            id: 'ada@example.test',
+            label: 'Ada Lovelace',
+            detail: 'Legal',
+            role: 'owner',
+            addedAt: '2026-12-09T09:00:00Z',
+          },
+        },
+        201,
+      ),
     );
 
+    const member = await addMember('doc/1', 'ada@example.test');
+
+    expect(member).toEqual(owner);
+    expect(member.id).toBe('ada@example.test');
     const [path, init] = fetchMock.mock.calls[0];
     expect(path).toBe('/bff/documents/doc%2F1/members');
     expect(init.method).toBe('POST');

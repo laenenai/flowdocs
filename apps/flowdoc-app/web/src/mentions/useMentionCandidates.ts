@@ -53,7 +53,14 @@ export function useMentionCandidates(
         return people;
       } catch (cause) {
         if (mountedRef.current && generationRef.current === generation) {
-          if (cause instanceof ApiError && cause.status === 403) {
+          const membershipDenied =
+            cause instanceof ApiError &&
+            cause.status === 403 &&
+            typeof cause.body === 'object' &&
+            cause.body !== null &&
+            'error' in cause.body &&
+            cause.body.error === 'NotAMember';
+          if (membershipDenied) {
             setNotAMember(true);
             setError(null);
           } else {

@@ -338,7 +338,7 @@ Contracts:
 {"people":[{"id":"ada@flowdoc.local","label":"Ada Lovelace","detail":"Legal"}]}
 
 // POST /bff/documents/{id}/members/bootstrap
-{"members":[{"personId":"demo@flowdoc.local","label":"Demo User","detail":"",
+{"members":[{"id":"demo@flowdoc.local","label":"Demo User","detail":"",
              "role":"owner","addedAt":"2026-12-09T09:00:00Z"}],
  "canManage":true}
 

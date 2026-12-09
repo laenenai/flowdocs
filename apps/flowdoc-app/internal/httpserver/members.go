@@ -26,7 +26,7 @@ func NewMembersHandler(access documentAccess, store appdb.Store) *membersHandler
 }
 
 type memberResponse struct {
-	PersonID string    `json:"personId"`
+	PersonID string    `json:"id"`
 	Label    string    `json:"label"`
 	Detail   string    `json:"detail"`
 	Role     string    `json:"role"`

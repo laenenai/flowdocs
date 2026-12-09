@@ -15,6 +15,14 @@ ON CONFLICT DO NOTHING;
 
 -- +goose Down
 DELETE FROM commands WHERE id IN ('insert-date', 'insert-user');
+DELETE FROM document_members WHERE person_id IN (
+  'demo@flowdoc.local',
+  'ada@flowdoc.local',
+  'finance@flowdoc.local',
+  'legal@flowdoc.local',
+  'security@flowdoc.local',
+  'product@flowdoc.local'
+);
 DELETE FROM people WHERE id IN (
   'demo@flowdoc.local',
   'ada@flowdoc.local',
