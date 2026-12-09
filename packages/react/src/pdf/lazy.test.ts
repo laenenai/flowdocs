@@ -15,10 +15,11 @@
 // of these modules anywhere in the editor render path fails the test.
 //
 // The editor is imported from its module, not the package entry: the entry
-// deliberately re-exports the PDF shell statically (`PdfViewer`, `PdfNode`,
-// … — components only, no engine), and laziness is a property of the render
-// path, not of the entry's export graph. A host that renders no PDF block
-// never pays for the engine.
+// deliberately re-exports the PDF surface statically (`PdfViewer`,
+// `PdfNode`, … components plus the engine-free `createPdfiumRenderer`
+// loader factory, never the engine itself), and laziness is a property of
+// the render path, not of the entry's export graph. A host that renders no
+// PDF block never pays for the engine.
 //
 // Maintenance: the engine loader module (`pdfiumRenderer`, a
 // `createPdfiumRenderer` factory around a dynamic `import()`) is mocked

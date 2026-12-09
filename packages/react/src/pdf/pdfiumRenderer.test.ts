@@ -2,12 +2,21 @@
 // Adapter tests for the lazy PDFium renderer. The engine is the
 // `pdfium-wasm` workspace package, whose facade surface is snake_case
 // (`open_document`, `page_count`, `page_info`, `render_tile`, `text_page`);
-// real WASM rendering belongs to that package's own suite, so every test
-// here injects a fake `loadModule` and proves the adapter's mapping:
+// real WASM rendering belongs to that package's own suite, so the mapping
+// tests inject a fake `loadModule` and prove the adapter's translation:
 // snake_case records to the camelCase contract, RGBA tile bytes to an
 // `ImageData` shaped by the facade's device-pixel geometry (including the
 // 90°/270° axis swap), and `close()` releasing the facade document exactly
 // once.
+//
+// Laziness has its own durable guard below: the engine *specifier* is mocked
+// (`vi.mock('pdfium-wasm')`), and the real adapter module — imported
+// unmocked above — must load nothing at import or construction and exactly
+// one module on the first `open()`. Mocking the specifier instead of the
+// adapter keeps the guard working after `packages/pdfium-wasm` lands: a
+// top-level engine import added to pdfiumRenderer.ts trips the import-time
+// assertion whether or not the package resolves — a hole `lazy.test.ts`
+// cannot see because it must mock the adapter module itself.
 //
 // jsdom ships no `ImageData` (that needs the native canvas package), so the
 // suite stubs the standard constructor — a browser API seam, like the fetch
@@ -24,6 +33,50 @@ import {
   PDFIUM_MODULE_ID as entryPdfiumModuleId,
 } from '../index';
 import type {PdfRect} from './types';
+
+/**
+ * The mocked `pdfium-wasm` facade for the default-loader laziness guard:
+ * records every engine load (`loads`, one per factory run) and every
+ * document release (`frees`). `vi.hoisted` because the `vi.mock` factory is
+ * hoisted above every other binding in the file.
+ */
+const mockedEngine = vi.hoisted(() => {
+  const state = {loads: 0, frees: 0};
+  const facadeDocument = {
+    page_count: () => 2,
+    page_info: () => ({
+      width_pt: 612,
+      height_pt: 792,
+      rotation: 0,
+      media_box: {x: 0, y: 0, w: 612, h: 792},
+      crop_box: {x: 0, y: 0, w: 612, h: 792},
+      user_unit: 1,
+    }),
+    render_tile: () => new Uint8Array(4),
+    text_page: () => [],
+    free: () => {
+      state.frees++;
+    },
+  };
+  return {
+    state,
+    module: {
+      open_document: (bytes: Uint8Array) => {
+        if (bytes.length === 0) {
+          throw new Error('OpenFailed: the PDF data is empty');
+        }
+        return facadeDocument;
+      },
+    },
+  };
+});
+
+vi.mock('pdfium-wasm', () => {
+  // The load ledger for the whole file: the factory runs exactly once per
+  // first import of the specifier in this process.
+  mockedEngine.state.loads++;
+  return mockedEngine.module;
+});
 
 /**
  * Stand-in for the standard constructor: rejects mismatched data like the
@@ -260,6 +313,31 @@ test('loads the engine lazily, once, only when a document opens', async () => {
 test('constructing the default renderer does not load the engine', () => {
   expect(() => createPdfiumRenderer()).not.toThrow();
   expect(PDFIUM_MODULE_ID).toBe('pdfium-wasm');
+});
+
+test('loads no engine at import or construction, exactly one on first open', async () => {
+  // Importing the adapter (and the entry re-export) at the top of this file
+  // must not have touched the engine — neither before nor after the
+  // `pdfium-wasm` package exists.
+  expect(mockedEngine.state.loads).toBe(0);
+
+  // Constructing the default renderer must not touch it either.
+  const renderer = createPdfiumRenderer();
+  expect(mockedEngine.state.loads).toBe(0);
+
+  // The first open loads the engine module exactly once and serves the
+  // document through it.
+  const first = await renderer.open(new Uint8Array([1]));
+  expect(mockedEngine.state.loads).toBe(1);
+  expect(first.pageCount()).toBe(2);
+
+  // A second open reuses the memoized module load.
+  const second = await renderer.open(new Uint8Array([2]));
+  expect(mockedEngine.state.loads).toBe(1);
+
+  first.close();
+  second.close();
+  expect(mockedEngine.state.frees).toBe(2);
 });
 
 test('retries the engine load after a failure', async () => {
