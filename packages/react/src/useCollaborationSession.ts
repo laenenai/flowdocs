@@ -24,6 +24,26 @@ function toError(value: unknown): Error {
   return new Error('Unknown collaboration error');
 }
 
+function releaseProvider(
+  provider: HocuspocusProvider,
+  socket: CollaborationSocket | null,
+): void {
+  if (
+    socket !== null &&
+    socket.status !== 'connected' &&
+    socket.configuration?.providerMap !== undefined
+  ) {
+    // A detached provider normally sends a CloseMessage for its document. On a
+    // socket that is not connected that message is queued and replayed after
+    // the next reconnect, where it can close the replacement provider's
+    // document connection for the same name. There is no live document
+    // connection to close while the socket is down, so drop the name from the
+    // map first; the provider's own detach becomes a no-op.
+    socket.configuration.providerMap.delete(provider.effectiveName);
+  }
+  provider.destroy();
+}
+
 function destroyAfterFailedAttach(
   provider: HocuspocusProvider,
   socket: CollaborationSocket,
@@ -42,7 +62,7 @@ function destroyAfterFailedAttach(
     }
     return;
   }
-  provider.destroy();
+  releaseProvider(provider, socket);
 }
 
 /** Bound on in-place token refreshes before the host must recover another way. */
@@ -191,7 +211,7 @@ export function useCollaborationSession(
         // awareness.destroy() explicitly so the lifecycle is obvious and
         // complete even if that implementation detail changes. A shared
         // socket is only detached here; its owner destroys it.
-        created.provider.destroy();
+        releaseProvider(created.provider, socket ?? null);
         created.awareness.destroy();
         // Never leave a destroyed session in state for the tick before the
         // replacement provider exists; the editor renders a loading state.
