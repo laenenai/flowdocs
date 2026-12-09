@@ -1,5 +1,8 @@
 import './styles.css';
 
+import {TemplateAuthoring} from './TemplateAuthoring.js';
+
+export {TemplateAuthoring};
 export {TemplateAuthoringHttpError} from './errors.js';
 export {
   createHttpTemplateAuthoringClient,

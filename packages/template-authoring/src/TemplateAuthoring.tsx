@@ -1,0 +1,372 @@
+import {useEffect, useId, useRef, useState, type ChangeEvent, type ReactNode} from 'react';
+
+import {ManifestPreview} from './ManifestPreview.js';
+import {authoringBody, describePublishError, localizedText, summarizeManifest, validateBody} from './model.js';
+import {PublishDialog} from './PublishDialog.js';
+import type {
+  BucketSummary,
+  PublishedTemplate,
+  TemplateAuthoringProps,
+  TemplateScope,
+  TemplateSourceError,
+  TemplateSourceFormat,
+  TemplateSummary,
+} from './types.js';
+
+type ValidationPhase = 'idle' | 'validating' | 'valid' | 'invalid';
+type PublishPhase = 'idle' | 'confirming' | 'publishing' | 'published';
+type ErrorState =
+  | {kind: 'message'; message: string}
+  | {kind: 'errors'; errors: TemplateSourceError[]};
+type ValidatedManifest = {manifest: unknown; manifestHash: string};
+
+/** The `<option>` pin for the load-existing select: `${id}@${version}`. */
+function loadOptionValue(id: string, version: string): string {
+  return `${id}@${version}`;
+}
+
+function splitLoadValue(value: string): {id: string; version: string} | null {
+  const at = value.lastIndexOf('@');
+  if (at <= 0 || at === value.length - 1) return null;
+  return {id: value.slice(0, at), version: value.slice(at + 1)};
+}
+
+function loadOptionLabel(entry: TemplateSummary): string {
+  const label = localizedText(entry.label);
+  return label === '' ? `${entry.id} (${entry.version})` : `${label} — ${entry.id} (${entry.version})`;
+}
+
+/**
+ * The FlowDoc template authoring surface: pick a bucket, load a saved
+ * template or write source, validate it against the registry, and publish
+ * through an explicit confirmation dialog. Validation state is client-side
+ * gating only — the server re-validates on publish.
+ */
+export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: TemplateAuthoringProps) {
+  const [buckets, setBuckets] = useState<BucketSummary[]>([]);
+  const [bucket, setBucket] = useState('');
+  const [scope, setScope] = useState<TemplateScope>('bucket');
+  const [format, setFormat] = useState<TemplateSourceFormat>('yaml');
+  const [source, setSource] = useState('');
+  const [validation, setValidation] = useState<ValidationPhase>('idle');
+  const [validated, setValidated] = useState<ValidatedManifest | null>(null);
+  const [publish, setPublish] = useState<PublishPhase>('idle');
+  const [published, setPublished] = useState<PublishedTemplate | null>(null);
+  const [error, setError] = useState<ErrorState | null>(null);
+  const [templates, setTemplates] = useState<TemplateSummary[]>([]);
+  const [loadKey, setLoadKey] = useState(0);
+  const [busy, setBusy] = useState(false);
+
+  const publishRef = useRef<HTMLButtonElement>(null);
+  const bucketId = useId();
+  const scopeId = useId();
+  const formatId = useId();
+  const sourceId = useId();
+  const loadId = useId();
+
+  // Buckets load once; the chosen bucket seeds the saved-template list.
+  useEffect(() => {
+    let cancelled = false;
+    client
+      .listBuckets()
+      .then((list) => {
+        if (cancelled) return;
+        const names = list.map((entry) => entry.name);
+        setBuckets(list);
+        setBucket(
+          typeof initialBucket === 'string' && names.includes(initialBucket)
+            ? initialBucket
+            : names.includes('default')
+              ? 'default'
+              : (names[0] ?? ''),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setBuckets([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, initialBucket]);
+
+  // The saved-template list follows the chosen bucket; failures leave the
+  // select usable rather than breaking the editor.
+  useEffect(() => {
+    if (bucket === '') return;
+    let cancelled = false;
+    client
+      .listTemplates(bucket)
+      .then((list) => {
+        if (!cancelled) setTemplates(list);
+      })
+      .catch(() => {
+        if (!cancelled) setTemplates([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bucket, client]);
+
+  /** Editing the source or format invalidates everything derived from it. */
+  const invalidate = (): void => {
+    setValidation('idle');
+    setValidated(null);
+    setError(null);
+    setPublished(null);
+    setPublish('idle');
+  };
+
+  const focusPublish = (): void => {
+    publishRef.current?.focus();
+  };
+
+  const handleSourceChange = (event: ChangeEvent<HTMLTextAreaElement>): void => {
+    setSource(event.currentTarget.value);
+    invalidate();
+  };
+
+  const handleFormatChange = (event: ChangeEvent<HTMLSelectElement>): void => {
+    setFormat(event.currentTarget.value as TemplateSourceFormat);
+    invalidate();
+  };
+
+  const handleValidate = async (): Promise<void> => {
+    setBusy(true);
+    setValidation('validating');
+    setError(null);
+    try {
+      const result = await client.validateTemplateSource(validateBody({source, format}));
+      if (result.valid) {
+        setValidation('valid');
+        setValidated({manifest: result.manifest, manifestHash: result.manifestHash});
+      } else {
+        setValidation('invalid');
+        setValidated(null);
+        setError({kind: 'errors', errors: result.errors});
+      }
+    } catch (caught) {
+      setValidation('idle');
+      setValidated(null);
+      setError({kind: 'message', message: describePublishError(caught)});
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePublishOpen = (): void => {
+    setError(null);
+    setPublish('confirming');
+  };
+
+  const handleDialogCancel = (): void => {
+    setPublish('idle');
+    focusPublish();
+  };
+
+  const handleConfirmPublish = async (): Promise<void> => {
+    if (publish !== 'confirming') return;
+    setPublish('publishing');
+    try {
+      const record = await client.publishTemplateSource(
+        authoringBody({
+          source,
+          format,
+          scope,
+          bucket: scope === 'bucket' ? bucket : undefined,
+        }),
+      );
+      setPublished(record);
+      setPublish('published');
+      setError(null);
+      focusPublish();
+    } catch (caught) {
+      // Keep the dialog open so the guidance is read in context.
+      setError({kind: 'message', message: describePublishError(caught)});
+      setPublish('confirming');
+    }
+  };
+
+  const handleLoadExisting = async (value: string): Promise<void> => {
+    const parsed = splitLoadValue(value);
+    if (parsed === null) return;
+    setBusy(true);
+    try {
+      const detail = await client.getTemplate(parsed.id, parsed.version);
+      setSource(JSON.stringify(detail.manifest, null, 2));
+      setFormat('json');
+      invalidate();
+      setLoadKey((key) => key + 1);
+    } catch (caught) {
+      setError({kind: 'message', message: describePublishError(caught)});
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const errorAlert: ReactNode =
+    error === null ? null : (
+      <div role="alert" className="fta-error">
+        {error.kind === 'message' ? (
+          error.message.split('\n').map((line, index) => (
+            <p key={index} className="fta-error-line">
+              {line}
+            </p>
+          ))
+        ) : (
+          <>
+            <p className="fta-error-line">The template source is not valid yet. Fix the entries below and validate again.</p>
+            <ul className="fta-error-list">
+              {error.errors.map((item) => (
+                <li key={`${item.path}\n${item.message}`} className="fta-error-item">
+                  <code className="fta-error-path">{item.path}</code>
+                  <span className="fta-error-message">{item.message}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
+    );
+
+  const dialogOpen = publish === 'confirming' || publish === 'publishing';
+  const validatedSummary =
+    dialogOpen && validated !== null ? summarizeManifest(validated.manifest) : null;
+
+  return (
+    <div className="fta-authoring">
+      {publish === 'published' && published !== null ? (
+        <div className="fta-published">
+          <p className="fta-published-text">
+            Published {published.templateId}@{published.version}
+          </p>
+          <button
+            type="button"
+            className="fta-button fta-button-primary"
+            onClick={() => onPublished?.(published)}
+          >
+            Continue
+          </button>
+        </div>
+      ) : null}
+
+      <div className="fta-row">
+        <div className="fta-field">
+          <label htmlFor={bucketId}>Bucket</label>
+          <select
+            id={bucketId}
+            value={bucket}
+            onChange={(event) => setBucket(event.currentTarget.value)}
+            disabled={scope === 'deployment'}
+          >
+            {buckets.length === 0 ? <option value="">No buckets yet</option> : null}
+            {buckets.map((entry) => (
+              <option key={entry.name} value={entry.name}>
+                {entry.displayName ?? entry.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="fta-field">
+          <label htmlFor={scopeId}>Scope</label>
+          <select
+            id={scopeId}
+            value={scope}
+            onChange={(event) => setScope(event.currentTarget.value as TemplateScope)}
+          >
+            <option value="bucket">Bucket</option>
+            <option value="deployment">Deployment</option>
+          </select>
+        </div>
+        <div className="fta-field">
+          <label htmlFor={formatId}>Format</label>
+          <select id={formatId} value={format} onChange={handleFormatChange}>
+            <option value="yaml">YAML</option>
+            <option value="json">JSON</option>
+          </select>
+        </div>
+        <div className="fta-field fta-field-wide">
+          <label htmlFor={loadId}>Load an existing template</label>
+          <select
+            id={loadId}
+            key={loadKey}
+            value=""
+            onChange={(event) => void handleLoadExisting(event.currentTarget.value)}
+            disabled={busy}
+          >
+            <option value="">
+              {templates.length === 0 ? 'No saved templates' : 'Choose a template'}
+            </option>
+            {templates.map((entry) => (
+              <option
+                key={loadOptionValue(entry.id, entry.version)}
+                value={loadOptionValue(entry.id, entry.version)}
+              >
+                {loadOptionLabel(entry)}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <div className="fta-field">
+        <label htmlFor={sourceId}>Manifest source</label>
+        <textarea
+          id={sourceId}
+          className="fta-source"
+          value={source}
+          onChange={handleSourceChange}
+          spellCheck={false}
+        />
+      </div>
+
+      <div className="fta-actions">
+        <button
+          type="button"
+          className="fta-button"
+          onClick={() => void handleValidate()}
+          disabled={busy}
+        >
+          Validate
+        </button>
+        <button
+          ref={publishRef}
+          type="button"
+          className="fta-button fta-button-primary"
+          onClick={handlePublishOpen}
+          disabled={busy || validation !== 'valid'}
+        >
+          Publish
+        </button>
+        {onBack !== undefined ? (
+          <button type="button" className="fta-button fta-button-ghost" onClick={onBack}>
+            Back
+          </button>
+        ) : null}
+      </div>
+
+      {dialogOpen ? null : errorAlert}
+
+      {validation === 'valid' && validated !== null ? (
+        <ManifestPreview manifest={validated.manifest} manifestHash={validated.manifestHash} />
+      ) : null}
+
+      {dialogOpen ? (
+        <PublishDialog
+          busy={publish === 'publishing'}
+          onCancel={handleDialogCancel}
+          onConfirm={() => void handleConfirmPublish()}
+        >
+          {validatedSummary !== null ? (
+            <p className="fta-dialog-summary">
+              Publish {validatedSummary.id}@{validatedSummary.version} to{' '}
+              {scope === 'bucket' && bucket !== '' ? `bucket ${bucket}` : 'the deployment'}.
+            </p>
+          ) : (
+            <p className="fta-dialog-summary">Publish the validated manifest.</p>
+          )}
+          {errorAlert}
+        </PublishDialog>
+      ) : null}
+    </div>
+  );
+}
