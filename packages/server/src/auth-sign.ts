@@ -3,10 +3,8 @@ import {SignJWT} from 'jose';
 
 import {
   isDocumentRole,
-  parseTemplateRoleGrants,
   type Actor,
   type DocumentRole,
-  type TemplateRoleGrants,
   type TreeGrant,
 } from './auth-types.js';
 import {validateBucketName, validateTokenPrefix} from './scope.js';
@@ -24,7 +22,6 @@ export type SignAccessTokenInput = {
   prefix?: string;
   role: DocumentRole;
   documentId?: string;
-  templateRoles?: unknown;
   treeGrants?: unknown;
   nodeRoles?: unknown;
   service?: boolean;
@@ -66,8 +63,6 @@ export function accessTokenClaims(
   const bucket = validateBucketName(input.bucket);
   const prefix = validateTokenPrefix(input.prefix ?? '');
 
-  const templateRoles: TemplateRoleGrants | undefined =
-    parseTemplateRoleGrants(input.templateRoles);
   const treeGrants: TreeGrant[] | undefined = parseTreeGrants(input.treeGrants);
   const nodeRoles: Record<string, string[]> | undefined =
     parseNodeRoleGrants(input.nodeRoles);
@@ -99,7 +94,6 @@ export function accessTokenClaims(
     exp: now + ttlSeconds,
     ...(input.documentId === undefined ? {} : {doc: input.documentId}),
     ...(input.actor.color === undefined ? {} : {color: input.actor.color}),
-    ...(templateRoles === undefined ? {} : {templateRoles}),
     ...(treeGrants === undefined ? {} : {treeGrants}),
     ...(nodeRoles === undefined ? {} : {nodeRoles}),
     ...(input.service === true ? {service: true} : {}),

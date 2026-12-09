@@ -109,7 +109,6 @@ export type TestTokenInput = {
   prefix?: string;
   role?: DocumentRole;
   documentId?: string;
-  templateRoles?: unknown;
   treeGrants?: unknown;
   nodeRoles?: unknown;
   service?: boolean;
@@ -128,7 +127,6 @@ export async function mintTestToken(input: TestTokenInput = {}): Promise<string>
     prefix: input.prefix ?? '',
     role: input.role ?? 'owner',
     documentId: input.documentId,
-    templateRoles: input.templateRoles,
     treeGrants: input.treeGrants,
     nodeRoles: input.nodeRoles,
     service: input.service,

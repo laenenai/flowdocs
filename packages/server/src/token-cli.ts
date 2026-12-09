@@ -30,7 +30,6 @@ const VALUE_FLAGS = new Set([
   'name',
   'subject',
   'color',
-  'template-role',
   'tree-grants',
   'node-roles',
   'ttl',
@@ -59,7 +58,6 @@ export type TokenCliOptions = {
   name?: string;
   subject?: string;
   color?: string;
-  templateRoles: Record<string, string[]>;
   treeGrants?: unknown;
   nodeRoles?: unknown;
   service: boolean;
@@ -113,7 +111,6 @@ export function parseTokenArgs(argv: string[]): TokenCliOptions {
   const options: TokenCliOptions = {
     prefix: '',
     role: 'owner',
-    templateRoles: {},
     service: false,
     admin: false,
     ttlSeconds: DEFAULT_TTL_SECONDS,
@@ -167,20 +164,6 @@ export function parseTokenArgs(argv: string[]): TokenCliOptions {
       case 'color':
         options.color = value;
         break;
-      case 'template-role': {
-        const separator = value!.indexOf('=');
-        if (separator <= 0) {
-          throw new Error('--template-role expects <templateId>=<role,role>');
-        }
-        const templateId = value!.slice(0, separator);
-        const roles = value!
-          .slice(separator + 1)
-          .split(',')
-          .map((entry) => entry.trim())
-          .filter((entry) => entry !== '');
-        options.templateRoles[templateId] = roles;
-        break;
-      }
       case 'tree-grants':
         options.treeGrants = parseJsonOrFile(value!);
         break;
@@ -393,9 +376,6 @@ export async function runTokenCli(
     prefix: options.prefix,
     role: options.role,
     ...(options.document === undefined ? {} : {documentId: options.document}),
-    ...(Object.keys(options.templateRoles).length === 0
-      ? {}
-      : {templateRoles: options.templateRoles}),
     ...(options.treeGrants === undefined ? {} : {treeGrants: options.treeGrants}),
     ...(options.nodeRoles === undefined ? {} : {nodeRoles: options.nodeRoles}),
     service: options.service,

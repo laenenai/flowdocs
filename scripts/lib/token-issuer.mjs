@@ -59,7 +59,6 @@ function buildClaims(input, defaults) {
     exp: now + ttlSeconds,
     ...(input.documentId === undefined ? {} : {doc: input.documentId}),
     ...(actor.color === undefined ? {} : {color: actor.color}),
-    ...(input.templateRoles === undefined ? {} : {templateRoles: input.templateRoles}),
     ...(input.treeGrants === undefined ? {} : {treeGrants: input.treeGrants}),
     ...(input.nodeRoles === undefined ? {} : {nodeRoles: input.nodeRoles}),
     ...(input.service === true ? {service: true} : {}),

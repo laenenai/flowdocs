@@ -448,7 +448,7 @@ describe('bucket document routes', () => {
     const author = {id: 'service-author', name: 'Service Author'};
     const response = await request('/api/buckets/acme/documents', {
       body: JSON.stringify({title: 'Service Tree', author}),
-      headers: jsonHeaders(SERVICE_TOKEN),
+      headers: jsonHeaders(serviceToken),
       method: 'POST',
     });
     expect(response.status).toBe(201);

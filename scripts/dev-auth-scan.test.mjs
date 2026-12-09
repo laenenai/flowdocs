@@ -10,7 +10,7 @@ import {test} from 'node:test';
 const IN_SCOPE = [
   'auth-parity-smoke.mjs',
   'chaos-multi-instance.mjs', 'ci.mjs', 'collab-smoke.ts', 'crypto-smoke.mjs',
-  'flowdoc-quota-smoke.mjs', 'flowdoc-smoke.mjs', 'history-smoke.mjs',
+  'history-smoke.mjs',
   'load-collab.mjs', 'multi-instance-e2e.mjs', 'security-multi-instance.mjs',
   'translation-smoke.mjs', 'tree-collaboration-security-e2e.mjs',
   'tree-multi-instance-e2e.mjs', 'tree-shared-socket-spike.mjs',

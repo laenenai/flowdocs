@@ -24,7 +24,6 @@ const FILES = [
   'docs/concepts.md',
   'docs/glossary.md',
   'docs/templates.md',
-  'docs/runbooks/flowdoc-import-export.md',
   'docs/mcp.md',
   'docs/adr/0012-jwt-roles-and-enforcement.md',
   'docs/adr/0016-buckets-and-path-scoped-access.md',
