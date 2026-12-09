@@ -45,6 +45,10 @@ run = "npm run test"
 description = "Build the server, React package, MCP package, and web app"
 run = "npm run build"
 
+[tasks.token]
+description = "Mint a short-lived JWT for API-only work"
+run = "npm exec --no -- tsx packages/server/src/token-cli.ts"
+
 [tasks.migrate]
 description = "Apply versioned SQL migrations"
 run = "npm run db:migrate"
