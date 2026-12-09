@@ -7,6 +7,13 @@ A different backend needs no FlowDoc routes or types: implement the adapter
 contract instead. Annotation bytes, quote text, geometry, and comment bodies
 remain application data; the viewer package never imports server types.
 
+The [standalone PDF showcase](pdf-integration.md#standalone-pdf-showcase) is the
+complete reference composition: its `/pdf` page wires this adapter and the
+comments adapter to `PdfViewer`, while the Go BFF enforces `document_members`
+before minting tokens. Its walkthrough covers highlight, reply, resolve, live
+SSE refresh, and persistence after reload, and states the archive and iPad
+limitations explicitly.
+
 ## Construct the adapter
 
 `baseUrl` is the **document-scoped FlowDoc API URL**, including the document id.

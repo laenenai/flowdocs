@@ -2,30 +2,38 @@
 
 How a third-party host adds PDF blocks and the PDF viewer to an app using only
 the public `flowdoc` package. The package ships the PDF *surface* — an optional
-block, a modal viewer shell, and the adapter contracts — while the document
-bytes, the engine, annotations, and their persistence stay on the host side.
-**The FlowDoc server is one adapter implementation, not a requirement**; see
+block, a modal viewer with text, find, annotation, and comment tools, and the
+adapter contracts — while the document bytes, the engine, annotations, and
+their persistence stay on the host side. **The FlowDoc server is one adapter
+implementation, not a requirement**; see
 [FlowDoc is one implementation](#flowdoc-is-one-implementation-not-a-requirement).
 
 ## Scope of this milestone
 
-The viewer is a shell: it owns the modal dialog, focus trapping, Escape and
-backdrop handling, the toolbar, page navigation, loading / empty / error
-states, and the canvas, text, and annotation layer containers. It opens a
-document through an **injected renderer** and reports the authoritative page
-count. Tiling, text extraction, and annotation drawing arrive in later
-milestones; the block renders the host's page-1 thumbnail or a file icon
-fallback.
+The viewer owns the modal dialog, focus trapping, Escape and backdrop handling,
+the toolbar, page navigation, loading / empty / error states, and tiled canvas,
+text, and annotation layers. It supports native text selection, find with match
+navigation, annotation marks, comment pins and threads, adapter-driven live
+annotation refresh, and read-only gating. It opens a document through an
+**injected renderer** and reports the authoritative page count. The block
+renders the host's page-1 thumbnail or a file icon fallback.
 
 What that means for a host today:
 
-- You can register the block, insert it into documents, render thumbnails,
-  and open the viewer dialog end to end.
+- You can register the block, insert it into documents, render thumbnails, and
+  open the interactive viewer end to end.
 - You supply the engine through the `renderer` prop. Without one, the viewer
   shows a typed `no-renderer` error instead of crashing — so UI can ship before
   the engine does.
+- You supply annotation and comment adapters/callbacks to enable their tools.
+  `canAnnotate={false}` keeps documents and threads readable while hiding
+  mutation controls; your backend remains the authorization boundary.
 - The adapter contracts below are stable landing pads: `AssetsConfig.pdf`,
   `PdfAnnotationsAdapter`, `PdfRenderer`, and `PdfCommentAnchor`.
+
+This is a working showcase and browser proof, **not production sign-off**.
+Worker isolation and the real-iPad rendering probe remain open; see
+[Limitations and verification](#limitations-and-verification).
 
 ## Install
 
@@ -49,7 +57,7 @@ $createPdfNode, $isPdfNode        // insert and detect the node
 PdfNode, PdfThumbnail             // classes/components, rarely needed directly
 PDF_NODE_TYPE, PDF_NODE_VERSION    // 'lce-pdf' and the schema version
 
-// Viewer shell
+// Viewer
 PdfViewer, PdfViewerError         // component and its typed error
 
 // Contracts your code implements or consumes
@@ -61,6 +69,7 @@ AssetsConfig, AssetSummary                           // pdf hooks live here
 PdfViewerProps, PdfViewerSource, PdfViewerErrorCode
 PdfAssetMetadata, PdfPageInfo, PdfRect, PdfTextChar
 PdfCommentAnchor, PdfCommentThread                   // comment anchoring
+PdfTextSelection                                    // native selection
 SerializedPdfNode, PdfNodePayload, PdfThumbnailProps
 ```
 
@@ -70,9 +79,9 @@ PDF support is opt-in. A host that does not include `PdfExtension` keeps the
 base editor bundle. The important guarantee: **the editor's render path never
 reaches `pdf/`, and no module there touches an engine**, so a document without
 PDF blocks never imports or downloads one. The package entry re-exports the
-engine-free PDF shell statically (`PdfViewer`, `PdfNode`, `PdfExtension`, and
+engine-free PDF viewer statically (`PdfViewer`, `PdfNode`, `PdfExtension`, and
 the adapter types), so the guarantee is about the render path, not the entry's
-export graph — importing `flowdoc` does load the shell code, which is small
+export graph — importing `flowdoc` does load the viewer code, which is small
 and engine-free. `src/pdf/lazy.test.ts` proves the render-path half at the
 import boundary.
 
@@ -165,12 +174,19 @@ const assets: AssetsConfig = {
 | `source` | `PdfViewerSource` | yes | — | `{assetId, title, pageCount, metadata?}`. References only — never bytes. |
 | `loadBytes` | `(signal: AbortSignal) => Promise<ArrayBuffer \| Blob>` | yes | — | Fetches the (decrypted) document bytes. Keep it stable (module scope or `useCallback`); a new identity reloads the document. |
 | `renderer` | `PdfRenderer` | no | — | The injected engine. Missing ⇒ typed `no-renderer` error state. |
+| `annotations` | `PdfAnnotationsAdapter` | no | — | Loads and mutates marks; optional `subscribe` refreshes the open asset. |
+| `threads` | `PdfCommentThread[]` | no | — | PDF-anchored comment threads rendered as pins and in the thread panel. |
+| `canAnnotate` | `boolean` | no | `false` | Enables annotation and thread mutation controls when their adapters/callbacks exist. This is UI gating, not backend authorization. |
+| `onCreateThread` | `(input: {annotationId, assetId, page, quote}) => Promise<PdfCommentThread>` | no | — | Persists a thread after the viewer has persisted its annotation. |
+| `onReplyThread` | `(threadId: string, body: string) => Promise<unknown>` | no | — | Persists a reply; the host refreshes `threads`. |
+| `onResolveThread` | `(threadId: string, resolved: boolean) => Promise<unknown>` | no | — | Resolves or reopens a thread without changing its annotation. |
+| `onDeleteThread` | `(threadId: string) => Promise<unknown>` | no | — | Deletes only the thread, never its annotation. |
+| `onOpenThread` | `(threadId: string) => void` | no | — | Called when a reader opens a badge or annotation pin. |
 | `initialPage` | `number` | no | `1` | 1-based; clamped to the page count. |
-| `threads` | `PdfCommentThread[]` | no | — | Comment threads attached to PDF annotations. Accepted so the annotation layer (a later milestone) can render pins; not interpreted yet. |
-| `canAnnotate` | `boolean` | no | — | Kept for the later annotation tools. |
 | `onClose` | `() => void` | yes | — | Called on Escape, backdrop click, and the close button. |
 | `onPageChange` | `(page: number) => void` | no | — | New 1-based page from toolbar navigation. Not fired when `initialPage` is clamped during opening. |
-| `onError` | `(error: Error) => void` | no | — | Once per failure with a `PdfViewerError` (`code`: `no-renderer`, `load`, or `open`, cause on `.cause`). Never fired for aborts. |
+| `onSelectionChange` | `(selection: PdfTextSelection \| null) => void` | no | — | Deduplicated native PDF character selection, or `null` when cleared. |
+| `onError` | `(error: Error) => void` | no | — | Reports viewer and annotation failures. Document failures use `PdfViewerError` (`code`: `no-renderer`, `load`, or `open`, cause on `.cause`). Never fired for aborts. |
 
 A changed `source.assetId` reloads the document; the viewer aborts the fetch,
 closes the previous handle exactly once, and closes the handle on unmount.
@@ -208,9 +224,10 @@ const rendererFactory: PdfRendererFactory = () =>
 // below), then pass the resolved PdfRenderer to the viewer.
 ```
 
-FlowDoc's own PDFium-WASM engine (a separate `pdfium-wasm` package) will be one
-`PdfRenderer` implementation. Any engine — or a test double in jsdom — works;
-the shell's tests run against a fake renderer with no WASM at all.
+FlowDoc's own PDFium-WASM engine (the separate `pdfium-wasm` package) is one
+`PdfRenderer` implementation and is injected by the standalone showcase. Any
+engine — or a test double in jsdom — works; the viewer tests run against a fake
+renderer with no WASM at all.
 
 ## Persist annotations with `PdfAnnotationsAdapter`
 
@@ -259,10 +276,14 @@ type PdfCommentThread = Omit<CommentThread, 'anchor'> & {
 };
 ```
 
-The viewer accepts `threads` and `canAnnotate` so the annotation layer can
-render pins later. Wiring the `{kind: 'pdf'}` anchor into the bundled comments
-panel is a later milestone; today text and image threads work as before, and
-PDF threads may be passed to the viewer shell.
+The viewer renders `threads` as annotation pins and in its comments panel. The
+host supplies `onCreateThread`, `onReplyThread`, `onResolveThread`, and
+`onDeleteThread` to persist those actions; create the annotation first, then
+anchor its thread as shown in the [HTTP adapter guide](pdf-annotations.md).
+With `canAnnotate={false}`, pins and thread contents remain readable while the
+annotation and thread mutation controls are hidden. A host must also refresh
+`threads` from its comments subscription; `annotations.subscribe` refreshes
+annotation geometry, not the thread list.
 
 ## CSP and worker requirements
 
@@ -309,9 +330,10 @@ Worker isolation rules the engine must meet:
   bytes with `Cache-Control: no-store`, or host the viewer on a dedicated
   origin.
 
-None of this is required merely to *embed* the shell — without a renderer the
-viewer shows a typed error — but a host that wires an engine should treat the
-list above as release requirements, exactly as FlowDoc does.
+None of this is required merely to *embed* the viewer UI — without a renderer
+the viewer shows a typed error — but a host that wires an engine should treat
+the list above as release requirements. The passing showcase E2E does not close
+the worker-isolation or real-iPad items.
 
 ## Minimal host example
 
@@ -403,9 +425,124 @@ export function DocumentScreen({documentId, token}: Props) {
 Styling note: the PDF components render stable `lce-pdf-*` class names (for
 example `lce-pdf-backdrop`, `lce-pdf-panel`, `lce-pdf-frame`,
 `lce-pdf-fallback`) and follow the package's `--lce-*` variable theming. Base
-styles for the viewer chrome ship with the rendering milestones; until then,
-style the `lce-pdf-*` hooks in your own stylesheet and do not depend on
-internal DOM structure.
+styles for the viewer chrome ship with the package; use the `lce-pdf-*` hooks
+for overrides and do not depend on internal DOM structure.
+
+## Standalone PDF showcase
+
+The Go BFF app is the reference host. Its [`/pdf`
+route](../apps/flowdoc-app/web/src/pages/PdfShowcasePage.tsx) composes the public
+`flowdoc` exports and `createPdfiumRenderer` directly; a standalone PDF review
+does not need a Lexical document or `PdfNode`. The
+[`pdf-e2e` CI job](../.github/workflows/ci.yml) runs the same proof in Chromium
+and WebKit, separately from the Rust/WASM and supply-chain jobs.
+
+### Standalone-document authorization
+
+The BFF—not the viewer or an annotation adapter—is the policy point for the
+reference host:
+
+- `POST /bff/pdf-documents` creates the Node document and records its app-DB
+  `pdf_documents` row; the creator receives a `document_members` owner row.
+  `GET /bff/pdf-documents` lists only the session person's documents.
+- For a document-addressed asset, comment, or annotation request, the BFF
+  resolves `pdf_documents` and checks `document_members` **before minting** a
+  document-scoped token. A signed-in non-member receives no token and cannot
+  reach upstream data through that path. Tree documents continue through the
+  separate tree authorizer; standalone documents carry no tree grant.
+- Tokens use the least privileged role for the operation: `viewer` for
+  GET/HEAD, `commenter` for comment and annotation mutations, and `editor` only
+  for asset writes that require the Node write capability. The browser cannot
+  choose a role by changing the request path.
+- The comments SSE path performs the same standalone `document_members` check
+  before minting its read-only stream token. Live updates therefore do not
+  bypass the ACL.
+
+**A third-party host must replace this membership check with its own
+authorization policy before minting upstream tokens or serving bytes.** The
+React package's `canAnnotate` flag only gates controls; neither it nor the HTTP
+adapters establish identity, membership, or permission.
+
+### End-to-end walkthrough
+
+The reference path is **create → upload → thumbnail → viewer → select/copy →
+find → highlight → comment → resolve → live → reload**:
+
+1. Sign in through Dex, open `/pdf`, enter a title, and choose **New PDF
+   review**. Upload `showcase.pdf`; the host uses the injected PDFium renderer
+   to draw the first-page thumbnail. **Open PDF 1** then proves a non-blank
+   PDFium canvas and a populated text layer.
+2. Select the first paragraph in the text layer and copy its exact native
+   selection through a trusted user gesture. Search for `synthetic`, confirm
+   both matches, and exercise next/previous match navigation.
+3. Select the paragraph and create a highlight. The viewer persists the
+   annotation before creating its PDF-anchored comment thread. Add a reply and
+   resolve the thread from a second authenticated context. PDF comment events
+   over the existing comments SSE stream refresh annotations and threads in
+   both contexts; the E2E requires the second context's new pin and reply within
+   two seconds, then verifies that resolved state propagates back. Reload both
+   contexts and verify the highlight quads, exact quote, reply, and resolved
+   state persist.
+
+Run the real proof from a fresh checkout (Docker and Go are required):
+
+```bash
+mise install
+npm ci
+mise run pdf:build
+npm run build -w flowdoc
+npx playwright install chromium webkit
+node scripts/pdf-e2e.mjs
+```
+
+The harness itself starts one isolated, free-port Compose stack for Dex,
+Postgres, Redis, OpenBao, and SeaweedFS, plus the Go BFF, Node API, and Vite. It
+always tears the stack down. CI additionally installs Playwright's Ubuntu
+system dependencies with `--with-deps`; omitting `--browser=` runs both engines
+and a failure in either fails the job. The run writes
+[`pdf-showcase-chromium.png`](screenshots/pdf-showcase-chromium.png) and
+[`pdf-showcase-webkit.png`](screenshots/pdf-showcase-webkit.png). The CI job
+removes stale images first and uses `if: always()` to upload any screenshots
+produced before a failure.
+
+### Sample provenance and verification
+
+The E2E uploads `apps/flowdoc-app/web/public/showcase.pdf`, not customer data.
+It is the MIT-licensed, synthetic `text-report-en` fixture produced by the safe
+corpus pipeline: `scripts/pdf-corpus/generate.mjs` renders
+`scripts/pdf-corpus/sources/text-report-en.html` with
+`soffice --headless --convert-to pdf` (LibreOffice 26.8.3.1). The source,
+generator, fixture path, license, and SHA-256 are committed in
+`scripts/pdf-corpus/provenance.json`.
+
+Run the standalone verifier:
+
+```bash
+node scripts/pdf-demo-sample.mjs
+```
+
+It requires byte-for-byte SHA-256 equality with the corpus fixture, checks the
+PDF signature and provenance fields, and checks representative source text.
+`scripts/pdf-e2e.mjs` invokes this verifier before starting the stack.
+
+### Limitations and verification
+
+**Archive gap:** annotation/comment archive export and re-import are covered by
+a service-level round-trip against the same isolated, migrated database. The
+standalone showcase has **no public browser archive export/re-import route or
+UI**; the E2E does not claim or exercise one. Its service check is:
+
+```bash
+npm test -w @lexical-collab/server -- src/pdf-annotations-export.test.ts
+```
+
+**WebKit/iPad limitation:** the `pdf-e2e` proof runs the complete desktop
+showcase flow in Playwright WebKit on Linux, but that is not a real iPad/iOS
+device probe. Worker isolation remains open, as does the required real-iPad
+proof of worker `OffscreenCanvas` and `ImageBitmap`. Treat the viewer and showcase as shipped
+integration progress, not production-ready security or device-compatibility
+sign-off. The release requirements above and the broader PDF security gate
+still apply.
 
 ## FlowDoc is one implementation, not a requirement
 
@@ -417,7 +554,7 @@ The package couples to contracts, not to FlowDoc:
 | PDF bytes, thumbnails, metadata (`AssetsConfig.pdf`) | No — any backend that can serve them | FlowDoc's encrypted `document_assets` pipeline |
 | Annotation persistence (`PdfAnnotationsAdapter`) | No | FlowDoc's `pdf_annotations` API |
 | Comments backend (`CommentsAdapter`) | No | `createHttpCommentsAdapter` speaks the FlowDoc REST shape; implement the interface for yours |
-| PDF engine (`PdfRenderer`) | No — injected | The `pdfium-wasm` package (a later milestone) |
+| PDF engine (`PdfRenderer`) | No — injected | The `pdfium-wasm` package, injected by the standalone showcase |
 
 A host can adopt the block and viewer today with its own asset API and no
 FlowDoc server tables, routes, or types — the package imports none of them.

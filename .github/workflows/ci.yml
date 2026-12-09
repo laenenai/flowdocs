@@ -58,6 +58,49 @@ jobs:
       - run: test -f pkg/pdfium_wasm_bg.wasm
         working-directory: packages/pdfium-wasm
 
+  pdf-e2e:
+    name: PDF showcase E2E (Chromium + WebKit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      - run: mise install
+      - run: npm ci
+      - run: mise exec -- rustup target add wasm32-unknown-unknown
+      - run: mise run pdf:build
+      - run: npm run build -w flowdoc
+
+      - name: Install Playwright browsers and system dependencies
+        run: npx playwright install --with-deps chromium webkit
+
+      - name: Check isolated stack prerequisites
+        run: |
+          docker info
+          docker compose version
+          go version
+
+      # The harness starts and always removes a disposable, free-port Compose
+      # stack for Dex, Postgres, Redis, OpenBao, and SeaweedFS. Running without
+      # --browser makes either Chromium or WebKit failure fail this job.
+      - name: Start the isolated stack and run both browser proofs
+        run: |
+          rm -f docs/screenshots/pdf-showcase-chromium.png docs/screenshots/pdf-showcase-webkit.png
+          node scripts/pdf-e2e.mjs
+
+      - name: Upload PDF showcase screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdf-showcase-screenshots
+          path: docs/screenshots/pdf-showcase-*.png
+          if-no-files-found: warn
+          retention-days: 7
+
   parity:
     name: auth parity (JWT + OpenBao + S3)
     runs-on: ubuntu-latest
