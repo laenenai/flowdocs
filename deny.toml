@@ -1,7 +1,7 @@
 # cargo-deny checks for the FlowDoc Rust workspace (packages/pdfium-wasm).
 #
 # Run by `npm run security:check` as
-#   cargo deny check --config deny.toml
+#   cargo deny --config deny.toml check
 # from packages/pdfium-wasm, once packages/pdfium-wasm/Cargo.lock exists.
 # The gate skips this only while the Rust crate itself is absent.
 #

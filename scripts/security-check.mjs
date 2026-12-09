@@ -132,7 +132,7 @@ export function spawnCargoSync(args, cwd) {
  * Stage 3: the Rust supply-chain gates. Skipped only when the pinned
  * `packages/pdfium-wasm/Cargo.lock` is absent; once it exists the stage
  * fails closed on a missing cargo, a failed `cargo audit`, or a failed
- * `cargo deny check` (root deny.toml).
+ * `cargo deny --config deny.toml check`.
  */
 export function runCargoSupplyChainGates(root, spawnCargo = spawnCargoSync) {
   if (!cargoLockExists(root)) {
@@ -156,7 +156,7 @@ export function runCargoSupplyChainGates(root, spawnCargo = spawnCargoSync) {
     return {name: 'cargo supply chain', ran: true, ok: false, detail};
   }
 
-  const deny = spawnCargo(['deny', 'check', '--config', denyConfig], crateDir);
+  const deny = spawnCargo(['deny', '--config', denyConfig, 'check'], crateDir);
   if (deny.error || deny.signal || deny.status !== 0) {
     const detail = deny.error
       ? `cargo is not available (${deny.error.code ?? 'spawn error'}); install cargo-deny to check licenses, bans, and sources`

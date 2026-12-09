@@ -135,7 +135,7 @@ describe('security:check', () => {
     assert.equal(result.status, 0);
     assert.equal(calls.length, 2);
     assert.deepEqual(calls[0].args, ['audit']);
-    assert.deepEqual(calls[1].args.slice(0, 2), ['deny', 'check']);
+    assert.deepEqual(calls[1].args.slice(0, 2), ['deny', '--config']);
     assert.ok(calls[1].args.includes(path.join(root, 'deny.toml')));
     assert.equal(calls[0].cwd, path.join(root, CARGO_MANIFEST_DIR));
     assert.equal(calls[1].cwd, path.join(root, CARGO_MANIFEST_DIR));
