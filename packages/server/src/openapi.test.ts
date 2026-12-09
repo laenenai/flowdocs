@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {describe, expect, it} from 'vitest';
 
 import {issueOpaqueSubscriptionCursor} from './tree/recipient-events.js';
+import {DEFAULT_HEARTBEAT_MS} from './comment-event-stream.js';
 
 type OpenApiDocument = {
   openapi: string;
@@ -145,6 +146,7 @@ describe('OpenAPI document', () => {
       '/api/documents/{id}/comments/events'
     ]?.get as
       | {
+          description?: string;
           security?: Array<Record<string, unknown>>;
           responses?: Record<
             string,
@@ -164,6 +166,11 @@ describe('OpenAPI document', () => {
     for (const status of ['400', '401', '403', '404']) {
       expect(operation?.responses?.[status], status).toBeDefined();
     }
+    // The heartbeat prose must track the implementation constant, so a
+    // default change fails here until the spec follows it.
+    expect(operation?.description).toContain(
+      `every ${DEFAULT_HEARTBEAT_MS / 1000} seconds`,
+    );
 
     const event = document.components.schemas.CommentEvent as {
       required?: string[];

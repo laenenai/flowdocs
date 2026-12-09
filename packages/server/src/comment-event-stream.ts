@@ -10,8 +10,9 @@ const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 // The comments stream keeps the live-comments 25 s cadence, deliberately
-// not the 15 s tree default.
-const DEFAULT_HEARTBEAT_MS = 25_000;
+// not the 15 s tree default. Exported so tests can pin the divergence and
+// the OpenAPI prose can be held against it.
+export const DEFAULT_HEARTBEAT_MS = 25_000;
 
 function asyncRoute(
   handler: (req: Request, res: Response) => Promise<void>,

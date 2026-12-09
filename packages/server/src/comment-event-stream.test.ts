@@ -7,7 +7,10 @@ vi.mock('./auth.js', () => ({
 
 import {requireDocumentAccess} from './auth.js';
 import {MemoryCommentEventSource} from './comment-events.js';
-import {mountCommentEventStream} from './comment-event-stream.js';
+import {
+  DEFAULT_HEARTBEAT_MS,
+  mountCommentEventStream,
+} from './comment-event-stream.js';
 import {HttpError} from './types.js';
 
 const DOC = '11111111-1111-4111-8111-111111111111';
@@ -26,9 +29,13 @@ async function startStream(
 ): Promise<Started> {
   const source = new MemoryCommentEventSource();
   const app = express();
+  // No heartbeatMs fallback here: omitting the option must exercise the
+  // route's own default, or a test could never tell them apart.
   mountCommentEventStream(app, {
     source,
-    heartbeatMs: options.heartbeatMs ?? 25_000,
+    ...(options.heartbeatMs === undefined
+      ? {}
+      : {heartbeatMs: options.heartbeatMs}),
   });
   app.use(
     (
@@ -251,6 +258,48 @@ describe('GET /api/documents/:id/comments/events', () => {
       expect(text).toContain(': heartbeat');
     } finally {
       await harness.close();
+    }
+  });
+
+  it('schedules the 25 second heartbeat by default and honors the override', async () => {
+    // The 25 s cadence is a deliberate divergence from the tree stream's
+    // 15 s (plan ruling R4). The constant is pinned outright, and the
+    // scheduling is observed through the timer the route really uses, so a
+    // silent default change fails here.
+    expect(DEFAULT_HEARTBEAT_MS).toBe(25_000);
+    const plain = await startStream();
+    const fast = await startStream({heartbeatMs: 10});
+    const schedule = vi.spyOn(globalThis, 'setInterval');
+    try {
+      const first = await readHeadersAndConnect(
+        plain,
+        `/api/documents/${DOC}/comments/events`,
+      );
+      await readUntil(
+        first.reader,
+        (value) => value.includes(': ready'),
+        2_000,
+        first.text,
+      );
+      expect(schedule).toHaveBeenCalledWith(
+        expect.any(Function),
+        25_000,
+      );
+
+      const second = await readHeadersAndConnect(
+        fast,
+        `/api/documents/${DOC}/comments/events`,
+      );
+      await readUntil(
+        second.reader,
+        (value) => value.includes(': ready'),
+        2_000,
+        second.text,
+      );
+      expect(schedule).toHaveBeenCalledWith(expect.any(Function), 10);
+    } finally {
+      await plain.close();
+      await fast.close();
     }
   });
 
