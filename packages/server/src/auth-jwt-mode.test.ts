@@ -151,6 +151,31 @@ function unsignedToken(): string {
   })}.`;
 }
 
+async function signWithTimes({
+  iatOffset,
+  expOffset,
+}: {
+  iatOffset: number;
+  expOffset: number;
+}): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({
+    bucket: 'acme',
+    color: '#2563eb',
+    doc: DOCUMENT_ID,
+    name: 'Ada Lovelace',
+    prefix: 'contracts/',
+    role: 'editor',
+  })
+    .setProtectedHeader({alg: 'EdDSA', typ: 'JWT'})
+    .setSubject('user_123')
+    .setIssuer(ISSUER)
+    .setAudience(AUDIENCE)
+    .setIssuedAt(now + iatOffset)
+    .setExpirationTime(now + expOffset)
+    .sign(privateKey);
+}
+
 async function hmacToken(): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({
@@ -259,6 +284,19 @@ describe('JWT-mode REST boundaries', () => {
       ),
       401,
     );
+  });
+
+  it('rejects a token expired beyond the 5-second skew and accepts one inside it', async () => {
+    await expect(
+      authRequest.verifyAccessToken(
+        await signWithTimes({iatOffset: -20, expOffset: -10}),
+      ),
+    ).rejects.toThrow('Invalid or expired');
+    await expect(
+      authRequest.verifyAccessToken(
+        await signWithTimes({iatOffset: -20, expOffset: -2}),
+      ),
+    ).resolves.toMatchObject({role: 'editor'});
   });
 
   it('returns 404 for document A on document B (no cross-bucket probing)', async () => {

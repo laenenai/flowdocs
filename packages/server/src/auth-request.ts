@@ -66,16 +66,13 @@ async function buildVerifier(): Promise<AccessTokenVerifier> {
       key: createRemoteJWKSet(new URL(env.AUTH_JWKS_URL)),
     });
   }
-  if (env.AUTH_PUBLIC_KEY_FILE !== '') {
-    const pem = await readFile(env.AUTH_PUBLIC_KEY_FILE, 'utf8');
-    const publicKey = await importSPKI(pem, 'Ed25519');
-    return createJwtVerifier({
-      audience: env.AUTH_AUDIENCE,
-      issuer: env.AUTH_ISSUER,
-      key: publicKey,
-    });
-  }
-  throw new Error('No JWT verification key configured');
+  const pem = await readFile(env.AUTH_PUBLIC_KEY_FILE, 'utf8');
+  const publicKey = await importSPKI(pem, 'Ed25519');
+  return createJwtVerifier({
+    audience: env.AUTH_AUDIENCE,
+    issuer: env.AUTH_ISSUER,
+    key: publicKey,
+  });
 }
 
 /**

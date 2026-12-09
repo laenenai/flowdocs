@@ -61,6 +61,7 @@ import {
   createPostgresHealthMonitor,
   type PostgresHealth,
 } from './postgres-health.js';
+import {createAuthVerifierProbe} from './auth-readiness.js';
 import {createReadiness} from './readiness.js';
 import {buildRedisConfig} from './redis-extension.js';
 import {createHeartbeatTransport} from './redis-heartbeat-transport.js';
@@ -497,6 +498,10 @@ export async function main(): Promise<void> {
     // on dead pooled connections.
     postgres: async () => postgresMonitor.isHealthy(),
     databaseRoles: hasRestrictedRuntimeDatabaseRole,
+    authVerifier: createAuthVerifierProbe({
+      jwksUrl: env.AUTH_JWKS_URL,
+      publicKeyFile: env.AUTH_PUBLIC_KEY_FILE,
+    }),
     migrations: async () => {
       const status = await getMigrationStatus({
         connectionString: env.DATABASE_URL,
