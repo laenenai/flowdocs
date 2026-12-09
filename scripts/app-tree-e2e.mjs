@@ -203,6 +203,19 @@ export async function runTreeProof({
     await step('waiting for the gallery after the blank tree', () =>
       page1.locator('#new-document-title').waitFor({state: 'visible', timeout: 30_000}),
     );
+    await step('reloading the gallery after the blank tree', () =>
+      page1.reload({waitUntil: 'domcontentloaded'}),
+    );
+    await step('waiting for the gallery after reload', () =>
+      page1.locator('#new-document-title').waitFor({state: 'visible', timeout: 30_000}),
+    );
+    await step('asserting the created blank tree is listed after reload', () =>
+      page1
+        .locator('.tree-list-section')
+        .getByRole('link', {name: blankTitle})
+        .waitFor({state: 'visible', timeout: 30_000}),
+    );
+    console.log('tree proof: created blank tree remains listed after gallery reload');
     await step('waiting for the Default tree template option', () =>
       page1.getByRole('option', {name: 'Default tree'}).waitFor({state: 'attached', timeout: 30_000}),
     );
@@ -378,6 +391,15 @@ export async function runTreeProof({
         .filter({hasText: 'accepted'})
         .waitFor({state: 'visible', timeout: 30_000}),
     );
+    // The author tab must learn about the reviewer's accept through the
+    // BFF-proxied SSE stream, not a reload.
+    await step('waiting for the author tab to receive the reviewer accept over SSE', () =>
+      sectionRow(page1, 'Overview')
+        .locator('.review-state')
+        .filter({hasText: 'accepted'})
+        .waitFor({state: 'visible', timeout: 30_000}),
+    );
+    console.log('tree proof: author tab received the reviewer accept over SSE');
     await step('asserting one accepted section does not accept the tree', async () => {
       assert.notEqual(await treeState(adaPage), 'accepted', 'The tree must wait for every required section');
     });
@@ -398,6 +420,25 @@ export async function runTreeProof({
       assert.equal(await treeState(adaPage), 'accepted', 'The tree should be accepted once every required section is accepted');
     });
     console.log('tree proof: reviewer accepted every required section; tree accepted');
+
+    await step('returning to the gallery after review', () =>
+      page1.getByRole('link', {name: 'Back to trees'}).click(),
+    );
+    await step('reloading the gallery after review', () =>
+      page1.reload({waitUntil: 'domcontentloaded'}),
+    );
+    await step('waiting for the gallery after review reload', () =>
+      page1.locator('#new-document-title').waitFor({state: 'visible', timeout: 30_000}),
+    );
+    await step('asserting both created trees are still listed after reload', async () => {
+      for (const title of [blankTitle, structuredTitle]) {
+        await page1
+          .locator('.tree-list-section')
+          .getByRole('link', {name: title})
+          .waitFor({state: 'visible', timeout: 30_000});
+      }
+    });
+    console.log('tree proof: both created trees remain listed after review reload');
   } catch (error) {
     console.error(`app tree proof: failed — ${String(error)}`);
     console.error(`author page observed text:\n${await observedText(page1)}`);
