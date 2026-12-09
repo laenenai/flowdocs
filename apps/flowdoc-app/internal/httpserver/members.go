@@ -14,6 +14,8 @@ import (
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/session"
 )
 
+const maxMemberAddBodyBytes = 4096
+
 type membersHandler struct {
 	access documentAccess
 	store  appdb.Store
@@ -123,7 +125,7 @@ func (h *membersHandler) Add(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		PersonID string `json:"personId"`
 	}
-	decoder := json.NewDecoder(r.Body)
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxMemberAddBodyBytes))
 	if err := decoder.Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid member request")
 		return

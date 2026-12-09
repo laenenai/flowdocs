@@ -391,6 +391,20 @@ func TestMembersAddRejectsMalformedOrEmptyInput(t *testing.T) {
 	}
 }
 
+func TestMembersAddRejectsOversizedBody(t *testing.T) {
+	f := newMembersFixture()
+	route := membersTestRoutes[2]
+	body := `{"personId":"` + strings.Repeat("a", 5000) + `"}`
+	rec := httptest.NewRecorder()
+
+	route.serve(f.handler(), rec, f.request(route, route.method, accessTestDocumentID, body))
+
+	assertJSONError(t, rec, http.StatusBadRequest)
+	if f.store.addCalls != 0 {
+		t.Errorf("AddMember calls = %d, want 0", f.store.addCalls)
+	}
+}
+
 func TestMembersAddMapsStoreErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
