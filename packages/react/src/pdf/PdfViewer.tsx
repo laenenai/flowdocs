@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type JSX,
@@ -11,6 +12,8 @@ import {
 import {createPortal} from 'react-dom';
 import type {PdfDocumentHandle} from './renderer';
 import {Camera, type CameraState} from './viewer/camera';
+import {applyFindHighlights, findMatches} from './viewer/find';
+import {buildTextSpans, renderTextSpans} from './viewer/textLayer';
 import {
   fullPageClip,
   selectPageTopology,
@@ -21,6 +24,7 @@ import {
 import {
   PdfViewerError,
   type PdfPageInfo,
+  type PdfTextChar,
   type PdfViewerErrorCode,
   type PdfViewerProps,
 } from './types';
@@ -28,6 +32,11 @@ import {
 const PAGE_GAP = 16;
 const DEFAULT_VIEWPORT = {width: 800, height: 600};
 const LAYER_STYLE = {position: 'absolute', inset: 0} as const;
+const TEXT_FIND_STYLES = `
+.lce-pdf-text-layer span::selection { background: rgba(50, 120, 220, 0.35); }
+::highlight(flowdoc-pdf-find) { background-color: rgba(255, 213, 79, 0.45); }
+::highlight(flowdoc-pdf-find-current) { background-color: rgba(255, 152, 0, 0.65); }
+`;
 
 type PdfViewerState =
   | {status: 'loading'}
@@ -202,6 +211,9 @@ export function PdfViewer({
   const [renderRequest, setRenderRequest] = useState<RenderRequest | null>(
     null,
   );
+  const [textPages, setTextPages] = useState<PdfTextChar[][]>([]);
+  const [findQuery, setFindQuery] = useState('');
+  const [activeFindMatch, setActiveFindMatch] = useState(0);
   const handleRef = useRef<PdfDocumentHandle | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
@@ -214,6 +226,7 @@ export function PdfViewer({
   const offsetsRef = useRef<number[]>([]);
   const retainedPagesRef = useRef<number[]>([]);
   const canvasLayersRef = useRef(new Map<number, HTMLDivElement>());
+  const textLayersRef = useRef(new Map<number, HTMLDivElement>());
   const generationRef = useRef(0);
   const measurementsRef = useRef(new Map<number, PageMeasurements>());
   const topologiesRef = useRef(new Map<number, string>());
@@ -241,6 +254,9 @@ export function PdfViewer({
     let stage: 'load' | 'open' = 'load';
     setState({status: 'loading'});
     setRenderRequest(null);
+    setTextPages([]);
+    setFindQuery('');
+    setActiveFindMatch(0);
 
     void (async () => {
       let opened: PdfDocumentHandle | null = null;
@@ -301,6 +317,37 @@ export function PdfViewer({
 
   const pages = state.status === 'open' ? state.pages : null;
   const pageCount = state.status === 'open' ? state.pageCount : null;
+  const pageTexts = useMemo(
+    () =>
+      textPages.map((chars) =>
+        chars.map((char) => String.fromCodePoint(char.unicode)).join(''),
+      ),
+    [textPages],
+  );
+  const findResults = useMemo(
+    () => findMatches(pageTexts, findQuery),
+    [pageTexts, findQuery],
+  );
+  const currentFindMatch =
+    findResults.length === 0
+      ? 0
+      : Math.min(activeFindMatch, findResults.length - 1);
+
+  useEffect(() => {
+    const handle = handleRef.current;
+    if (pages === null || handle === null) return;
+    let cancelled = false;
+    void Promise.all(
+      pages.map((_, pageIndex) =>
+        handle.textPage(pageIndex).catch((): PdfTextChar[] => []),
+      ),
+    ).then((extracted) => {
+      if (!cancelled && handleRef.current === handle) setTextPages(extracted);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pages]);
 
   // The camera lives outside React. Only its settled position requests tiles.
   useEffect(() => {
@@ -352,6 +399,7 @@ export function PdfViewer({
       generationRef.current += 1;
       scheduler.clear();
       canvasLayersRef.current.clear();
+      textLayersRef.current.clear();
       retainedPagesRef.current = [];
       fullPageScalesRef.current.clear();
     };
@@ -524,6 +572,36 @@ export function PdfViewer({
   }, [pages, renderRequest, source.metadata]);
 
   useEffect(() => {
+    if (pages === null) return;
+    for (const [pageIndex, layer] of textLayersRef.current) {
+      const info = pages[pageIndex];
+      if (info === undefined) continue;
+      // Camera zoom/pan is inherited from the canvas through the same world
+      // element; only PDF-point to CSS-point conversion happens here.
+      const spans = buildTextSpans(textPages[pageIndex] ?? [], {
+        ...info,
+        scale: 1,
+      });
+      renderTextSpans(layer, spans);
+    }
+  }, [pages, renderRequest, textPages]);
+
+  useEffect(() => {
+    applyFindHighlights(
+      textLayersRef.current,
+      findResults,
+      currentFindMatch,
+    );
+  }, [currentFindMatch, findResults, renderRequest, textPages]);
+
+  useEffect(
+    () => () => {
+      applyFindHighlights(new Map(), [], 0);
+    },
+    [],
+  );
+
+  useEffect(() => {
     closeRef.current?.focus();
   }, []);
 
@@ -577,6 +655,18 @@ export function PdfViewer({
     [pageCount, onPageChange],
   );
 
+  const goToMatch = useCallback(
+    (direction: -1 | 1) => {
+      if (findResults.length === 0) return;
+      const next =
+        (currentFindMatch + direction + findResults.length) %
+        findResults.length;
+      setActiveFindMatch(next);
+      goToPage((findResults[next]?.page ?? 0) + 1);
+    },
+    [currentFindMatch, findResults, goToPage],
+  );
+
   const handleBackdrop = (event: ReactMouseEvent<HTMLDivElement>) => {
     event.stopPropagation();
     if (event.target === event.currentTarget) onClose();
@@ -584,6 +674,12 @@ export function PdfViewer({
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest('.lce-pdf-text-layer') !== null
+    ) {
+      return;
+    }
     dragRef.current = {id: event.pointerId, x: event.clientX, y: event.clientY};
     event.currentTarget.setPointerCapture(event.pointerId);
   };
@@ -662,6 +758,7 @@ export function PdfViewer({
       role="dialog"
     >
       <div className="lce-pdf-panel" ref={panelRef} tabIndex={-1}>
+        <style>{TEXT_FIND_STYLES}</style>
         <div className="lce-pdf-toolbar">
           <div className="lce-pdf-toolbar-title">
             <span className="lce-pdf-title">{source.title}</span>
@@ -688,6 +785,48 @@ export function PdfViewer({
             >
               Next page
             </button>
+            <div className="lce-pdf-find" role="search">
+              <input
+                aria-label="Find in PDF"
+                autoComplete="off"
+                disabled={pages === null}
+                onChange={(event) => {
+                  setFindQuery(event.target.value);
+                  setActiveFindMatch(0);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    goToMatch(event.shiftKey ? -1 : 1);
+                  }
+                }}
+                placeholder="Find"
+                type="text"
+                value={findQuery}
+              />
+              <button
+                className="lce-pdf-button"
+                disabled={findResults.length === 0}
+                onClick={() => goToMatch(-1)}
+                type="button"
+              >
+                Previous match
+              </button>
+              {findQuery.length > 0 ? (
+                <span aria-label="Find results">
+                  {findResults.length === 0 ? 0 : currentFindMatch + 1}
+                  {` / ${findResults.length}`}
+                </span>
+              ) : null}
+              <button
+                className="lce-pdf-button"
+                disabled={findResults.length === 0}
+                onClick={() => goToMatch(1)}
+                type="button"
+              >
+                Next match
+              </button>
+            </div>
           </div>
           <button
             aria-label="Close PDF"
@@ -749,12 +888,23 @@ export function PdfViewer({
                         if (layer === null) canvasLayersRef.current.delete(pageIndex);
                         else canvasLayersRef.current.set(pageIndex, layer);
                       }}
-                      style={LAYER_STYLE}
+                      style={{...LAYER_STYLE, pointerEvents: 'none'}}
                     />
-                    <div className="lce-pdf-text-layer" style={LAYER_STYLE} />
+                    <div
+                      className="lce-pdf-text-layer"
+                      ref={(layer) => {
+                        if (layer === null) textLayersRef.current.delete(pageIndex);
+                        else textLayersRef.current.set(pageIndex, layer);
+                      }}
+                      style={{...LAYER_STYLE, zIndex: 1}}
+                    />
                     <div
                       className="lce-pdf-annotation-layer"
-                      style={LAYER_STYLE}
+                      style={{
+                        ...LAYER_STYLE,
+                        zIndex: 2,
+                        pointerEvents: 'none',
+                      }}
                     />
                   </div>
                 );

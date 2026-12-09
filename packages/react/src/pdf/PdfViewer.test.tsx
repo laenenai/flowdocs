@@ -12,7 +12,11 @@ import {
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {PdfViewer} from './PdfViewer';
 import type {PdfDocumentHandle, PdfRenderer} from './renderer';
-import {PdfViewerError, type PdfViewerSource} from './types';
+import {
+  PdfViewerError,
+  type PdfTextChar,
+  type PdfViewerSource,
+} from './types';
 import {
   PdfViewer as entryPdfViewer,
   PdfViewerError as entryPdfViewerError,
@@ -40,9 +44,7 @@ function fakeHandle(pageCount: number): PdfDocumentHandle {
         close: vi.fn(),
       } as unknown as ImageBitmap;
     }),
-    textPage: vi.fn(async () => {
-      throw new Error('the shell must not extract text');
-    }),
+    textPage: vi.fn(async () => []),
     close: vi.fn(),
   };
 }
@@ -60,6 +62,18 @@ function fakeRenderer(options: {
 
 const source = {assetId: 'asset-1', title: 'Doc', pageCount: 3};
 const emptyBytes = async () => new ArrayBuffer(0);
+
+function textChars(text: string): PdfTextChar[] {
+  return Array.from(text).map((symbol, index) => ({
+    unicode: symbol.codePointAt(0)!,
+    x: 10 + index * 6,
+    y: 40,
+    w: 6,
+    h: 12,
+    size: 12,
+    dir: 0,
+  }));
+}
 
 function renderViewer({
   renderer = fakeRenderer({pageCount: 3}),
@@ -515,6 +529,42 @@ describe('PdfViewer', () => {
       ?.value;
     unmount();
     expect(result.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('builds selectable text spans and navigates find matches across pages', async () => {
+    const renderer = fakeRenderer({pageCount: 2});
+    vi.mocked(renderer.handle.textPage).mockImplementation(async (pageIndex) =>
+      textChars(pageIndex === 0 ? 'Hello hello' : 'HELLO'),
+    );
+    renderViewer({renderer});
+
+    expect(await screen.findByText('Hello hello')).toBeTruthy();
+    await waitFor(() => {
+      expect(renderer.handle.textPage).toHaveBeenCalledTimes(2);
+    });
+    const firstSpan = document.querySelector<HTMLElement>(
+      '[data-page="1"] .lce-pdf-text-layer span',
+    );
+    expect(firstSpan?.dataset.charIndex).toBe('0');
+    expect(firstSpan?.style.color).toBe('transparent');
+
+    fireEvent.change(screen.getByRole('textbox', {name: 'Find in PDF'}), {
+      target: {value: 'hello'},
+    });
+    expect(screen.getByLabelText('Find results').textContent).toBe('1 / 3');
+
+    fireEvent.click(screen.getByRole('button', {name: 'Next match'}));
+    expect(screen.getByLabelText('Find results').textContent).toBe('2 / 3');
+    expect(screen.getByText('1 / 2')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', {name: 'Next match'}));
+    expect(screen.getByLabelText('Find results').textContent).toBe('3 / 3');
+    expect(await screen.findByText('2 / 2')).toBeTruthy();
+    expect(await screen.findByText('HELLO')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', {name: 'Previous match'}));
+    expect(screen.getByLabelText('Find results').textContent).toBe('2 / 3');
+    expect(await screen.findByText('1 / 2')).toBeTruthy();
   });
 
   it('exports the viewer contract from the package entry', () => {
