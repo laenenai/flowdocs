@@ -205,17 +205,17 @@ export function mountTreeReviewRoutes(
     '/api/documents/:id/tree/requirements',
     asyncRoute(async (req, res) => {
       const documentId = requireUuid(pathParam(req, 'id'), 'document id');
-      const {access, tree, location} = await treeForRequest(
+      const {access, location} = await treeForRequest(
         req,
         documentId,
         'read',
       );
-      const claims = selectTreeClaims(access, tree, location);
       res.json(
         await getTreeRequirements({
           documentId,
           actor: access.actor,
-          claims,
+          access,
+          resource: {bucket: location.bucket, key: location.key},
         }),
       );
     }),
@@ -368,7 +368,8 @@ export function mountTreeReviewRoutes(
         await getTreeRequirements({
           documentId,
           actor: access.actor,
-          claims,
+          access,
+          resource: {bucket: location.bucket, key: location.key},
         }),
       );
     }),
@@ -397,7 +398,8 @@ export function mountTreeReviewRoutes(
         await getTreeRequirements({
           documentId,
           actor: access.actor,
-          claims,
+          access,
+          resource: {bucket: location.bucket, key: location.key},
         }),
       );
     }),
@@ -425,7 +427,8 @@ export function mountTreeReviewRoutes(
         await getTreeRequirements({
           documentId,
           actor: access.actor,
-          claims,
+          access,
+          resource: {bucket: location.bucket, key: location.key},
         }),
       );
     }),
