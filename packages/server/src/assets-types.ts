@@ -37,6 +37,25 @@ export class PdfTooManyPagesError extends Error {
   }
 }
 
+/** Thrown when isolated PDF parsing exceeds its hard wall-clock deadline. */
+export class PdfParseTimeoutError extends Error {
+  constructor(
+    message = 'PDF parsing exceeded the hard deadline',
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = 'PdfParseTimeoutError';
+  }
+}
+
+/** Thrown when the isolated parser cannot start, crashes, or exits early. */
+export class PdfParseWorkerError extends Error {
+  constructor(message = 'PDF parse worker failed', options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'PdfParseWorkerError';
+  }
+}
+
 /** A PDF user-space rectangle: origin bottom-left, y up, in points. */
 export type PdfBox = {
   x: number;

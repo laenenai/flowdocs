@@ -152,6 +152,14 @@ const STORAGE_PROVIDER = readStorageProvider(NODE_ENV);
 const ASSET_LOCAL_DIR =
   process.env.ASSET_LOCAL_DIR?.trim() || '.data/assets';
 const ASSET_MAX_PIXELS = readInt('ASSET_MAX_PIXELS', 40_000_000);
+const PDF_PARSE_HARD_DEADLINE_MS = readInt(
+  'PDF_PARSE_HARD_DEADLINE_MS',
+  10_000,
+);
+const PDF_PARSE_WORKER_MEMORY_MB = readInt(
+  'PDF_PARSE_WORKER_MEMORY_MB',
+  256,
+);
 const S3_ENDPOINT = process.env.S3_ENDPOINT?.trim() ?? '';
 const S3_REGION = process.env.S3_REGION?.trim() || 'us-east-1';
 const S3_BUCKET = process.env.S3_BUCKET?.trim() ?? '';
@@ -367,6 +375,8 @@ export const env = {
   ASSET_LOCAL_DIR,
   ASSET_MAX_BYTES,
   ASSET_MAX_PIXELS,
+  PDF_PARSE_HARD_DEADLINE_MS,
+  PDF_PARSE_WORKER_MEMORY_MB,
   S3_ENDPOINT,
   S3_REGION,
   S3_BUCKET,
