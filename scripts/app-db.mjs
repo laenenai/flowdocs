@@ -3,9 +3,10 @@ import process from 'node:process';
 
 import pg from 'pg';
 
-const [command, databaseURL, ...extra] = process.argv.slice(2);
+const [command, ...extra] = process.argv.slice(2);
+const databaseURL = process.env.APP_DATABASE_URL;
 if (!['ensure', 'drop'].includes(command) || !databaseURL || extra.length > 0) {
-  console.error('Usage: node scripts/app-db.mjs ensure|drop <url>');
+  console.error('Usage: APP_DATABASE_URL=<url> node scripts/app-db.mjs ensure|drop');
   process.exit(2);
 }
 

@@ -118,6 +118,12 @@ function readPort(env, name) {
   return value;
 }
 
+export function deriveAppDatabaseURL(databaseURL, databaseName = 'flowdoc_app') {
+  const url = new URL(databaseURL);
+  url.pathname = `/${databaseName}`;
+  return url.toString();
+}
+
 function deriveAppEnvironment(overrides) {
   const configured = loadAppEnvironment(overrides);
   const ports = Object.fromEntries(
@@ -130,11 +136,7 @@ function deriveAppEnvironment(overrides) {
   const webPort = ports.APP_WEB_PORT;
   const bffOrigin = `http://localhost:${bffPort}`;
   const appUrl = `http://localhost:${webPort}`;
-  const appDatabaseURL = configured.APP_DATABASE_URL || (() => {
-    const url = new URL(configured.DATABASE_URL);
-    url.pathname = '/flowdoc_app';
-    return url.toString();
-  })();
+  const appDatabaseURL = configured.APP_DATABASE_URL || deriveAppDatabaseURL(configured.DATABASE_URL);
   const derived = {
     ...Object.fromEntries(Object.entries(ports).map(([name, value]) => [name, String(value)])),
     APP_DATABASE_URL: appDatabaseURL,

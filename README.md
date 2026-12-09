@@ -165,8 +165,9 @@ APP_WEB_PORT=5273
 
 The scripts refuse to take over another process. `app:e2e` defaults to the
 isolated ports `3100`, `1334`, `1335`, `8188`, and `5273`, so an ordinary
-development stack can remain running. It uses `flowdoc_app_e2e` on the same
-Postgres server and drops that database during teardown. A non-default web
+development stack can remain running. It uses a per-run
+`flowdoc_app_e2e_<pid>` database on the same Postgres server and drops that
+owned database during teardown. A non-default web
 port must also be
 registered as a Dex redirect URI (`http://localhost:<port>/bff/callback`);
 the isolated `5273` callback is already in `docker/dex/config.yaml`.
