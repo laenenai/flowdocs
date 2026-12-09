@@ -1,6 +1,7 @@
 import {HocuspocusProvider} from '@hocuspocus/provider';
 import * as Y from 'yjs';
 
+import {unwrapCreatedDocument} from './lib/document-create.mjs';
 import {mintFromEnvironment} from './lib/token-issuer.mjs';
 
 const API_URL = process.env.COLLAB_API_URL ?? 'http://localhost:3000';
@@ -117,7 +118,7 @@ async function main() {
   if (!otherResponse.ok) {
     throw new Error(`Create failed: ${otherResponse.status}`);
   }
-  const otherDocument = (await otherResponse.json()) as {id: string};
+  const otherDocument = unwrapCreatedDocument(await otherResponse.json());
   const wrongDocumentToken = await smokeToken(otherDocument.id);
   await expectRejected(
     document.id,

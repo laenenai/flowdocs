@@ -41,21 +41,22 @@ import path from 'node:path';
 import process from 'node:process';
 import {fileURLToPath} from 'node:url';
 
+import {allocateFreePorts} from './lib/free-ports.mjs';
+import {writeAuthOverride} from './lib/harness-auth.mjs';
+import {createTokenIssuer} from './lib/token-issuer.mjs';
+
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const COMPOSE_PROJECT = 'flowdoc-ingress';
 const MULTI_FILE = 'docker-compose.multi.yml';
 const SHIPPED_INGRESS_CONFIG = path.join(ROOT, 'deploy', 'haproxy', 'haproxy.cfg');
 
-const HOST_PORTS = [3001, 3002, 3003, 1234, 1235, 1236, 1237, 1238, 1239, 8080, 8443, 8444];
-// The derived config binds the standard ports inside the container; the
-// compose override publishes them as 8080/8443/8444 (like the security
-// harness). The clients run INSIDE the network, so they dial the
-// container's own 443.
-const INSTANCE_READY = [
-  'http://127.0.0.1:3001/api/ready',
-  'http://127.0.0.1:3002/api/ready',
-  'http://127.0.0.1:3003/api/ready',
-];
+// All host-facing ports are allocated per run; the clients run INSIDE the
+// network and dial the ingress container's own 443, so no fixed host port is
+// assumed. The three API ports are only for host-side readiness probes.
+let hostPorts = [];
+let instanceReady = [];
+let authFile = null;
+let issuer = null;
 
 const READY_TIMEOUT_MS = 300_000;
 const LIMITED_TIMEOUT_S = 120; // per-client curl loop budget
@@ -114,7 +115,13 @@ async function runCaptureOk(command, args, options = {}) {
 }
 
 function composeArgs(args) {
-  return ['compose', '-p', COMPOSE_PROJECT, '-f', MULTI_FILE, '-f', path.join(tmpDir, 'override.yml'), ...args];
+  return [
+    'compose', '-p', COMPOSE_PROJECT,
+    '-f', MULTI_FILE,
+    '-f', path.join(tmpDir, 'override.yml'),
+    '-f', authFile,
+    ...args,
+  ];
 }
 
 function composeInherit(args) {
@@ -133,7 +140,10 @@ function composeInherit(args) {
 
 async function containerId(service) {
   const stdout = await runCaptureOk('docker', [
-    'compose', '-p', COMPOSE_PROJECT, '-f', MULTI_FILE, '-f', path.join(tmpDir, 'override.yml'),
+    'compose', '-p', COMPOSE_PROJECT,
+    '-f', MULTI_FILE,
+    '-f', path.join(tmpDir, 'override.yml'),
+    '-f', authFile,
     'ps', '-q', service,
   ]);
   const id = stdout.trim();
@@ -160,15 +170,14 @@ async function clientStatuses(client, script, timeoutMs = 90_000) {
 }
 
 // The unauthenticated hammer loop: every request presents an INVALID
-// bearer, which answers 401 in both auth modes, and each 401 costs 1
+// bearer, which the JWT-only verifier answers 401, and each 401 costs 1
 // token plus the limiter's 24-token penalty — so a fresh 600-token bucket
 // exhausts in ~25 requests on one instance; through the round-robin
 // ingress all three instances' buckets for the client drain within ~75
-// requests. (A missing Authorization header is not used: dev mode treats
-// it as the wildcard principal and answers 200.) The spoofed
-// X-Forwarded-For rides every request: with a TRUSTED header it must
-// change nothing; with a naive passthrough it would give both clients
-// the same bucket.
+// requests. A missing header is avoided so the proof exercises the same
+// credential-failure path on every instance. The spoofed X-Forwarded-For
+// rides every request: with a TRUSTED header it must change nothing; with
+// a naive passthrough it would give both clients the same bucket.
 const HAMMER = (count) =>
   `for i in $(seq 1 ${count}); do ` +
   `curl -sk -o /dev/null -w '%{http_code}\\n' -H 'Authorization: Bearer not-a-real-token' ` +
@@ -239,9 +248,18 @@ services:
         tmpfs:
           mode: 0777
     ports:
-      - "8080:80"
-      - "8443:443"
-      - "8444:444"
+      - "127.0.0.1:${hostPorts[3]}:80"
+      - "127.0.0.1:${hostPorts[4]}:443"
+      - "127.0.0.1:${hostPorts[5]}:444"
+  server-1:
+    ports: !override
+      - "127.0.0.1:${hostPorts[0]}:3000"
+  server-2:
+    ports: !override
+      - "127.0.0.1:${hostPorts[1]}:3000"
+  server-3:
+    ports: !override
+      - "127.0.0.1:${hostPorts[2]}:3000"
   client-a:
     image: curlimages/curl:8.11.1
     entrypoint: ["sh", "-c", "sleep 900"]
@@ -270,7 +288,7 @@ async function preflight() {
   const net = await import('node:net');
   const busy = [];
   await Promise.all(
-    HOST_PORTS.map(
+    hostPorts.map(
       (port) =>
         new Promise((resolve) => {
           const socket = net.connect({host: '127.0.0.1', port});
@@ -294,7 +312,7 @@ async function preflight() {
 
 async function waitForReady() {
   const deadline = Date.now() + READY_TIMEOUT_MS;
-  for (const url of INSTANCE_READY) {
+  for (const url of instanceReady) {
     for (;;) {
       if (Date.now() > deadline) {
         fail(`instance readiness timed out: ${url}`);
@@ -310,8 +328,12 @@ async function waitForReady() {
 
 async function main() {
   log(`# ingress rate-limit proof ${runId}`);
+  hostPorts = await allocateFreePorts(6);
+  instanceReady = hostPorts.slice(0, 3).map((port) => `http://127.0.0.1:${port}/api/ready`);
   await preflight();
   tmpDir = mkdtempSync(path.join(os.tmpdir(), 'flowdoc-ingress-'));
+  issuer = await createTokenIssuer({audience: 'flowdoc-ingress'});
+  authFile = writeAuthOverride(path.join(tmpDir, 'auth.yml'), issuer);
   await writeOverride();
   log(`# stack: docker compose project "${COMPOSE_PROJECT}" (multi + shipped ingress + two client containers)`);
   try {
@@ -406,6 +428,7 @@ async function main() {
         // Best effort: never mask the test result with a teardown failure.
       }
     }
+    issuer?.cleanup();
   }
 }
 

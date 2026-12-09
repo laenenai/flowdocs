@@ -1,3 +1,4 @@
+import {unwrapCreatedDocument} from './lib/document-create.mjs';
 import {mintFromEnvironment} from './lib/token-issuer.mjs';
 
 const BASE = process.env.API_URL ?? 'http://localhost:3000';
@@ -47,7 +48,7 @@ const created = await request('/api/documents', {
   headers: {...auth(aliceSetupToken), 'content-type': 'application/json'},
   body: JSON.stringify({ title: 'History smoke' }),
 });
-const id = created.id;
+const id = unwrapCreatedDocument(created).id;
 const aliceToken = await smokeToken(id, 'owner', 'Alice');
 const bobToken = await smokeToken(id, 'editor', 'Bob');
 

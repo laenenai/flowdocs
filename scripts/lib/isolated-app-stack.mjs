@@ -9,40 +9,15 @@
  */
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import process from 'node:process';
 
 import {ROOT, startAppStack, stopAll} from '../app-stack.mjs';
+import {allocateFreePorts} from './free-ports.mjs';
 
 const COMPOSE_FILE = path.join(ROOT, 'docker-compose.yml');
 const DEX_TEMPLATE = path.join(ROOT, 'docker/dex/config.yaml');
 const OPENBAO_POLICY = path.join(ROOT, 'docker/openbao/policy.hcl');
-
-function listenOnFreePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve(server));
-  });
-}
-
-async function closeServer(server) {
-  await new Promise((resolve) => server.close(() => resolve()));
-}
-
-export async function allocateFreePorts(count) {
-  const servers = await Promise.all(
-    Array.from({length: count}, () => listenOnFreePort()),
-  );
-  const ports = servers.map((server) => server.address().port);
-  await Promise.all(servers.map(closeServer));
-  if (new Set(ports).size !== ports.length) {
-    throw new Error(`Free-port allocation returned duplicates: ${ports.join(', ')}`);
-  }
-  return ports;
-}
 
 function runCompose(args, {timeoutMs = 300_000} = {}) {
   return new Promise((resolve, reject) => {

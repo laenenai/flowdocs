@@ -36,6 +36,9 @@
  *   S3_FORCE_PATH_STYLE    default true
  *   S3_BACKUP_DIR          default a fresh temp dir
  *   RESTORE_API            default http://127.0.0.1:3001 (server-1)
+ *   RESTORE_API_TOKEN      bearer JWT for every API call. Optional when the
+ *                          drill boots its own stack (the harness mints one);
+ *                          required with RESTORE_BOOT_STACK=0.
  *   RESTORE_BOOT_STACK     default 1 — boot the drill stack; set 0 to run
  *                          the same drill against an ALREADY-RUNNING
  *                          stack/endpoint (the production procedure).
@@ -50,7 +53,13 @@ import path from 'node:path';
 import process from 'node:process';
 import {fileURLToPath} from 'node:url';
 
+import {unwrapCreatedDocument} from './lib/document-create.mjs';
+import {allocateFreePorts} from './lib/free-ports.mjs';
+import {writeAuthOverride} from './lib/harness-auth.mjs';
+import {createTokenIssuer} from './lib/token-issuer.mjs';
+
 import {
+  CreateBucketCommand,
   DeleteObjectCommand,
   GetObjectCommand,
   ListObjectsV2Command,
@@ -62,14 +71,16 @@ const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const COMPOSE_PROJECT = 'flowdoc-restore';
 const MULTI_FILE = 'docker-compose.multi.yml';
 
-const S3_ENDPOINT = process.env.S3_ENDPOINT ?? 'http://127.0.0.1:8333';
+let S3_ENDPOINT = process.env.S3_ENDPOINT ?? 'http://127.0.0.1:8333';
 const S3_BUCKET = process.env.S3_BUCKET ?? 'lexical-assets';
 const S3_ACCESS_KEY_ID = process.env.S3_ACCESS_KEY_ID ?? 'lexical';
 const S3_SECRET_ACCESS_KEY = process.env.S3_SECRET_ACCESS_KEY ?? 'lexical-e2e-secret';
 const S3_FORCE_PATH_STYLE = process.env.S3_FORCE_PATH_STYLE !== 'false';
 const S3_BACKUP_DIR = process.env.S3_BACKUP_DIR ?? mkdtempSync(path.join(os.tmpdir(), 'flowdoc-s3-backup-'));
-const RESTORE_API = process.env.RESTORE_API ?? 'http://127.0.0.1:3001';
+let RESTORE_API = process.env.RESTORE_API ?? 'http://127.0.0.1:3001';
 const BOOT_STACK = process.env.RESTORE_BOOT_STACK !== '0';
+let apiToken = (process.env.RESTORE_API_TOKEN ?? '').trim();
+let issuer = null;
 
 const runId = `${new Date().toISOString()} ${randomUUID().slice(0, 8)}`;
 let stackUp = false;
@@ -124,7 +135,8 @@ async function runCaptureOk(command, args, options = {}) {
 
 function composeInherit(args) {
   return new Promise((resolve, reject) => {
-    const child = spawn('docker', ['compose', '-p', COMPOSE_PROJECT, '-f', MULTI_FILE, ...args], {
+    const compose = stackFiles.flatMap((file) => ['-f', file]);
+    const child = spawn('docker', ['compose', '-p', COMPOSE_PROJECT, ...compose, ...args], {
       cwd: ROOT,
       stdio: 'inherit',
     });
@@ -154,6 +166,7 @@ async function fetchJson(url, options = {}) {
 }
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const apiHeaders = (extra = {}) => ({authorization: `Bearer ${apiToken}`, ...extra});
 
 // The tiny 1x1 PNG used by the repo's smoke scripts (a real, processable image).
 const TINY_PNG = Buffer.from(
@@ -162,11 +175,27 @@ const TINY_PNG = Buffer.from(
 );
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-/** Boots the drill stack: the multi compose file plus the SeaweedFS override. */
+/** Boots the drill stack: multi compose plus isolated S3/JWT/port overrides. */
 async function bootStack() {
-  const override = path.join(os.tmpdir(), 'opencode', `flowdoc-restore-s3-${randomUUID().slice(0, 8)}.yml`);
-  const server = (name) => `
+  const workDir = path.join(os.tmpdir(), 'opencode', `flowdoc-restore-s3-${randomUUID().slice(0, 8)}`);
+  mkdirSync(workDir, {recursive: true});
+  const override = path.join(workDir, 'compose.override.yml');
+  const authFile = path.join(workDir, 'auth.yml');
+  const [api1, api2, api3, s3Port] = await allocateFreePorts(4);
+  RESTORE_API = `http://127.0.0.1:${api1}`;
+  S3_ENDPOINT = `http://127.0.0.1:${s3Port}`;
+  issuer = await createTokenIssuer({audience: 'flowdoc-restore'});
+  writeAuthOverride(authFile, issuer);
+  apiToken = await issuer.mint({
+    actor: {id: 'restore-drill', name: 'Restore Drill'},
+    bucket: 'default',
+    role: 'owner',
+  });
+
+  const server = (name, apiPort) => `
   ${name}:
+    ports: !override
+      - "127.0.0.1:${apiPort}:3000"
     environment:
       STORAGE_PROVIDER: s3
       S3_ENDPOINT: http://seaweedfs:8333
@@ -175,7 +204,7 @@ async function bootStack() {
       S3_ACCESS_KEY_ID: lexical
       S3_SECRET_ACCESS_KEY: lexical-e2e-secret
       S3_FORCE_PATH_STYLE: "true"
-      S3_AUTO_CREATE_BUCKET: "true"
+      S3_AUTO_CREATE_BUCKET: "false"
     depends_on:
       seaweedfs:
         condition: service_healthy
@@ -197,27 +226,27 @@ services:
       - -filer.port=8888
     volumes:
       - ${path.join(ROOT, 'docker', 'seaweedfs', 's3.json')}:/etc/seaweedfs/s3.json:ro
-    ports:
-      - "8333:8333"
+    ports: !override
+      - "127.0.0.1:${s3Port}:8333"
     healthcheck:
       test: ["CMD-SHELL", "nc -z 127.0.0.1 8333"]
       interval: 2s
       timeout: 3s
       retries: 30
-${server('server-1')}${server('server-2')}${server('server-3')}
+${server('server-1', api1)}${server('server-2', api2)}${server('server-3', api3)}
 `,
   );
-  stackFiles = [MULTI_FILE, override];
-  log(`# stack: docker compose project "${COMPOSE_PROJECT}" (multi + SeaweedFS S3)`);
+  stackFiles = [MULTI_FILE, override, authFile];
+  log(`# stack: docker compose project "${COMPOSE_PROJECT}" (multi + SeaweedFS S3, api ${api1}, s3 ${s3Port})`);
   try {
-    await runCapture('docker', ['compose', '-p', COMPOSE_PROJECT, '-f', MULTI_FILE, '-f', override, 'down', '-v', '--remove-orphans'], {stdio: 'ignore'});
+    await runCapture('docker', ['compose', '-p', COMPOSE_PROJECT, ...stackFiles.flatMap((file) => ['-f', file]), 'down', '-v', '--remove-orphans'], {stdio: 'ignore'});
   } catch {
     // Nothing was running.
   }
   await new Promise((resolve, reject) => {
     const child = spawn(
       'docker',
-      ['compose', '-p', COMPOSE_PROJECT, '-f', MULTI_FILE, '-f', override, 'up', '-d', '--build', '--wait', '--wait-timeout', '600'],
+      ['compose', '-p', COMPOSE_PROJECT, ...stackFiles.flatMap((file) => ['-f', file]), 'up', '-d', '--build', '--wait', '--wait-timeout', '600'],
       {cwd: ROOT, stdio: 'inherit'},
     );
     child.on('error', reject);
@@ -252,6 +281,8 @@ async function main() {
 
   if (BOOT_STACK) {
     await bootStack();
+  } else if (apiToken === '') {
+    fail('RESTORE_API_TOKEN is required when RESTORE_BOOT_STACK=0 targets an existing stack');
   }
   await waitForReady();
 
@@ -265,22 +296,34 @@ async function main() {
     forcePathStyle: S3_FORCE_PATH_STYLE,
   });
 
+  // The servers start with S3_AUTO_CREATE_BUCKET=false so a slow SeaweedFS
+  // S3 gateway cannot race instance startup. Create the drill bucket once the
+  // stack is ready; an existing bucket is not an error.
+  try {
+    await s3.send(new CreateBucketCommand({Bucket: S3_BUCKET}));
+  } catch (error) {
+    const name = error && typeof error === 'object' ? error.name : '';
+    if (name !== 'BucketAlreadyOwnedByYou' && name !== 'BucketAlreadyExists') {
+      throw error;
+    }
+  }
+
   try {
     // 1. Upload through the application and read the SERVED object back.
     const document = await fetchJson(`${RESTORE_API}/api/documents`, {
       method: 'POST',
-      headers: {'content-type': 'application/json'},
+      headers: apiHeaders({'content-type': 'application/json'}),
       body: JSON.stringify({title: `s3 restore drill ${runId}`}),
     });
-    assert(document.body?.id, `document create failed: ${JSON.stringify(document.body)}`);
-    const upload = await fetchJson(`${RESTORE_API}/api/documents/${document.body.id}/assets`, {
+    const documentId = unwrapCreatedDocument(document.body).id;
+    const upload = await fetchJson(`${RESTORE_API}/api/documents/${documentId}/assets`, {
       method: 'POST',
-      headers: {'content-type': 'image/png'},
+      headers: apiHeaders({'content-type': 'image/png'}),
       body: TINY_PNG,
     });
     assert(upload.ok && upload.body?.asset?.id, `asset upload failed: ${JSON.stringify(upload.body)}`);
     const assetId = upload.body.asset.id;
-    const baseline = await fetch(`${RESTORE_API}/api/documents/${document.body.id}/assets/${assetId}`);
+    const baseline = await fetch(`${RESTORE_API}/api/documents/${documentId}/assets/${assetId}`, {headers: apiHeaders()});
     assert(baseline.ok, `baseline asset read failed: ${baseline.status}`);
     const baselineBytes = Buffer.from(await baseline.arrayBuffer());
     assert(
@@ -311,7 +354,7 @@ async function main() {
     }
     const afterWipe = await s3.send(new ListObjectsV2Command({Bucket: S3_BUCKET}));
     assert((afterWipe.Contents ?? []).length === 0, 'the wipe left objects behind');
-    const wipedRead = await fetch(`${RESTORE_API}/api/documents/${document.body.id}/assets/${assetId}`);
+    const wipedRead = await fetch(`${RESTORE_API}/api/documents/${documentId}/assets/${assetId}`, {headers: apiHeaders()});
     assert(wipedRead.status === 404, `expected a fail-closed 404 after the wipe, got ${wipedRead.status}`);
     ok('wipe: bucket emptied through the S3 API and the application fails closed (404, never partial plaintext)');
 
@@ -329,7 +372,7 @@ async function main() {
     assert((afterRestore.Contents ?? []).length === backup.length, 'the restore did not put every object back');
 
     // 5. The application serves the asset again, byte-identical.
-    const restored = await fetch(`${RESTORE_API}/api/documents/${document.body.id}/assets/${assetId}`);
+    const restored = await fetch(`${RESTORE_API}/api/documents/${documentId}/assets/${assetId}`, {headers: apiHeaders()});
     assert(restored.ok, `restored asset read failed: ${restored.status}`);
     const restoredBytes = Buffer.from(await restored.arrayBuffer());
     assert(
@@ -346,6 +389,7 @@ async function main() {
         // Best effort: never mask the drill result with a teardown failure.
       }
     }
+    issuer?.cleanup();
   }
 }
 

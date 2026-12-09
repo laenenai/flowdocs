@@ -3,7 +3,7 @@
   "info": {
     "title": "FlowDoc Collaboration API",
     "version": "0.1.0",
-    "description": "HTTP API for the FlowDoc collaborative document server. Every request must carry a verified JWT. Document content routes require a bucket/prefix-scoped document token; bucket administration and cross-bucket moves require a short-lived service-admin JWT. Hocuspocus WebSocket synchronization is documented separately and is not part of this HTTP contract.",
+    "description": "HTTP API for the FlowDoc collaborative document server. Application data and document routes require a verified JWT; document content routes require a bucket/prefix-scoped document token, while bucket administration and cross-bucket moves require a short-lived service-admin JWT. Operational endpoints are intentionally unauthenticated exceptions: GET /api/health, GET /api/ready, GET /metrics, and the OpenAPI/discovery surfaces (/openapi.json, /docs, /api). Hocuspocus WebSocket synchronization is documented separately and is not part of this HTTP contract.",
     "license": {
       "name": "Proprietary"
     },

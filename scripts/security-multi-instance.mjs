@@ -825,12 +825,17 @@ async function main() {
     const body = await api(SERVER_1, `/api/buckets/${bucket}/documents`, {
       method: 'POST',
       headers: {...auth(serviceToken), 'content-type': 'application/json'},
-      body: JSON.stringify({title, key}),
+      body: JSON.stringify({
+        title,
+        key,
+        author: {id: 'security-service', name: 'Security Service'},
+      }),
     });
-    if (typeof body?.id !== 'string') {
-      fail(`service-admin document create in ${bucket} returned no id: ${JSON.stringify(body)}`);
+    try {
+      return unwrapCreatedDocument(body);
+    } catch (error) {
+      fail(`service-admin document create in ${bucket}: ${error instanceof Error ? error.message : String(error)}`);
     }
-    return body;
   };
 
   const docA = await createDoc(alpha, 'security/doc-a', 'Security matrix A');

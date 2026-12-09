@@ -1,3 +1,4 @@
+import {unwrapCreatedDocument} from './lib/document-create.mjs';
 import {mintFromEnvironment} from './lib/token-issuer.mjs';
 
 const BASE = process.env.API_URL ?? 'http://localhost:3000';
@@ -83,7 +84,7 @@ const setupToken = await mintFromEnvironment({
 });
 authHeader = {authorization: `Bearer ${setupToken}`};
 const created = await ok('/api/documents', jsonRequest('POST', {title: 'Translation smoke'}));
-const id = created.id;
+const id = unwrapCreatedDocument(created).id;
 authHeader = {authorization: `Bearer ${await smokeToken(id)}`};
 
 try {

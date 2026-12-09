@@ -6,6 +6,7 @@
  */
 import pg from 'pg';
 
+import {unwrapCreatedDocument} from './lib/document-create.mjs';
 import {mintFromEnvironment} from './lib/token-issuer.mjs';
 
 const BASE = process.env.API_URL ?? 'http://localhost:3000';
@@ -74,7 +75,7 @@ try {
     headers: {...auth(setupToken), 'content-type': 'application/json'},
     body: JSON.stringify({title: 'Crypto smoke'}),
   });
-  documentId = created.id;
+  documentId = unwrapCreatedDocument(created).id;
   token = await smokeToken(documentId, 'owner', 'Crypto smoke');
 
   await request(`/api/documents/${documentId}/markdown`, {
