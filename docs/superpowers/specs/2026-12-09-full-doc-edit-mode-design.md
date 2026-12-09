@@ -25,8 +25,9 @@ for every section in a large FlowDoc.
   scroll near the viewport; release far-away editors.
 - Preserve comments: a section with comment rights but no edit rights still
   shows a read-only live editor when near the viewport.
-- Keep read-only/locked sections as previews (or read-only editors) and keep
-  their save-time refresh behaviour.
+- Keep read-only sections as previews or read-only editors; a section with
+  locked blocks stays editable where its unlocked blocks are, and read-only
+  sections keep their save-time refresh behaviour.
 - Keep the navigator, review rail, history, members, mentions, commands, and
   server `authoring` hints working as they do today.
 
@@ -71,27 +72,32 @@ Lazy-mount 2–4 visible sections, each with its own socket.
 1. **One page socket.** `TreePage` creates the socket with
    `useCollaborationSocket(collabUrl)` and passes it to every editor.
 2. **One tree-scoped token.** Add a tree-wide mode to `/bff/collab-token`. The
-   token carries the verified tree grant with **no `DocumentID` binding**, so
-   every section provider on the socket authenticates with the same token. The
-   server still resolves each content document to its tree and checks the grant
-   per document.
+   token is signed with the verified tree's bucket, `Prefix:
+   .flowdoc-tree/<treeId>/`, the grant role, `TreeGrants: [grant]`, and
+   `DocumentID: ""`. The narrowed prefix is the security boundary: it admits
+   exactly that tree's section content documents and refuses unrelated
+   documents and tree-container rooms. The server still resolves each content
+   document to its tree and checks the grant per document.
 3. **Lazy live slots.** A new `useNearViewport` hook reports sections within a
    generous margin (roughly one viewport above and below). Editable sections
    in that set render `SectionEditor`; others render `SectionPreview`. The
    focused section stays mounted even if it leaves the margin.
 4. **Edit / comment / preview rule** per section:
-   - `capabilities.edit === true` and not section-locked → live editable
-     editor.
+   - `capabilities.edit === true` → live editable editor. Locked blocks inside
+     it stay read-only while unlocked blocks remain editable (see “Locked
+     sections and blocks”).
    - otherwise `capabilities.comment === true` → live read-only editor (the
      editor still provides comments).
    - otherwise → static preview.
-   The server remains authoritative: if it sets the collab connection
-   read-only, the editor shows the server's state.
-5. **Focus, not activation.** `focusedId` is set by clicking a section, its
+   The editor's `readOnly` prop is derived from the page's capabilities. The
+   server independently enforces read-only and rejects writes, but the provider
+   does not expose a server read-only verdict to the UI, so a projection/server
+   race surfaces as a rejected write rather than a UI state change.
+5. **Focus, not activation.** `focusedId` is set by clicking a live editor, an
    outline row, or by the scroll-spy. It drives the outline `aria-current` and
    the HistoryPanel's content document. It no longer swaps an editor.
    `visibleId` remains the subtle scroll-spy highlight.
-6. **Keep the preview refresh stream.** Locked/read-only sections still use
+6. **Keep the preview refresh stream.** Sections rendered as previews still use
    `/api/content-events`; a pause refresh updates them in place.
 
 ## Architecture
@@ -107,9 +113,12 @@ Lazy-mount 2–4 visible sections, each with its own socket.
   const token = useTreeCollabToken(snapshot.documentId);
   ```
 - `SectionEditor` gains optional `collabUrl`, `collaborationSocket`,
-  `accessToken`, and `refreshAccessToken` props. When supplied it must not
-  fetch the config or mint a per-section token. Its existing self-contained
-  mode remains for other hosts and tests.
+  `accessToken`, `refreshAccessToken`, `blocks`, and `sections` props. When
+  supplied it must not fetch the config or mint a per-section token. It forwards
+  `blocks`/`sections` to `CollaborativeEditor`; its existing self-contained mode
+  remains for other hosts and tests.
+- `TreePage` derives each live section's `BlockPolicyMap` from the review
+  requirements it already loads.
 - All live section editors share the socket and the tree token.
 
 ### Tree-scoped collaboration token
@@ -118,14 +127,23 @@ Lazy-mount 2–4 visible sections, each with its own socket.
   - verify the requested id is a tree in the session's scope, exactly as the
     current handler does;
   - derive the tree grant from the verified metadata;
-  - sign with `Bucket`, `Prefix`, `Role`, `TreeGrants: [grant]`, and
+  - sign with `Bucket: grant.Bucket`, `Prefix:
+    .flowdoc-tree/<treeId>/`, `Role: grant.Role`, `TreeGrants: [grant]`, and
     `DocumentID: ""`.
+- `grant.Prefix` is the bucket-wide prefix (often `""`), so it must **not** be
+  copied into the top-level token scope. The literal
+  `.flowdoc-tree/<treeId>/` prefix is what keeps a no-`DocumentID` token from
+  opening ordinary documents or a tree-container room. The grant itself keeps
+  its own prefix; `authorizeCurrentTreeContent` only applies it to content
+  documents that resolve to that tree.
 - Existing per-document behaviour stays the default when `scope` is absent.
-- Server side, `authenticateConnection` already accepts a token with no
-  `DocumentID`; `authorizeCurrentTreeContent` resolves each content document to
-  its tree and applies the grant. No new authorization bypass.
+- Server side, `authenticateConnection` accepts a token with no `DocumentID`;
+  `assertClaimsAccess` then requires the located document key to start with the
+  token prefix, and `authorizeCurrentTreeContent` resolves each content document
+  to its tree and applies the grant. Ordinary documents and tree-container
+  rooms fail the prefix check. No new authorization bypass.
 - The token is short-lived and refreshed on the same schedule. A page refresh
-  mints a new one.
+  mints a new one; every provider on the socket shares it.
 
 ### Server admission fencing
 
@@ -142,17 +160,18 @@ Changes:
 - `releaseConnection(connectionId, documentId?)`: with a document id, release
   only that document (per-document `onDisconnect`); with no document id,
   release every document for the socket (socket teardown).
-- Token-expiry timers close only that document's connection
-  (`server.closeConnections(documentId)`), not the whole socket. A tree-wide
-  token means all admissions normally expire together, but per-document
-  release keeps the model honest.
-- `closeDocumentOnce`/tree invalidation already closes rooms by document id;
-  it stays the same.
+- Token-expiry timers evict only the expired socket's connection for that
+  document, through the per-`(connectionId, documentId)` closer. They must not
+  call `server.closeConnections(documentId)`, which closes every collaborator
+  in the room. A tree-wide token means one user's admissions normally expire
+  together, but each document is still closed through its own closer.
+- `closeDocumentOnce`/tree invalidation still closes rooms by document id; that
+  is a structural invalidation, not an identity expiry, and stays room-wide.
 - `connected` and `beforeHandleMessage` pass `documentName` to
   `assertUpdateAllowed`.
-- `connectionClosers` becomes per `(connectionId, documentId)` or is replaced
-  by the document close path above. Do not let one document's disconnect delete
-  the closer used by another document on the same socket.
+- `connectionClosers` is keyed by `(connectionId, documentId)`. Disconnecting
+  one document deletes only that closer; socket teardown deletes every closer
+  for the socket.
 
 ### Lazy live slots
 
@@ -180,34 +199,65 @@ Changes:
     <SectionPreview revision={contentRevisions[node.contentDocumentId] ?? 0} ... />
   )
   ```
-- The editor keeps the existing key
-  `contentDocumentId:treeVersion:contentRevision` so structural changes still
-  remount safely.
+- Track content revisions in a `Record<contentDocumentId, number>` rather than
+  one page-level counter. A restore or pause refresh for one section bumps only
+  that section's revision, so it cannot remount every live editor. The editor
+  key becomes `contentDocumentId:treeVersion:contentRevisions[id] ?? 0`; the
+  structural `treeVersion` still remounts everything when the tree changes.
 - Swap previews for editors only after the editor reports a usable session?
   The editor already renders its own “Connecting…” state; keep that initial
   state bounded. If it causes visible churn, render the preview until the
   editor's first sync and then reveal it.
 
+### Preview content events
+
+`useContentEvents` currently names every content document in one request, and
+the BFF rejects more than fifty. Keep the SSE stream but pass only the content
+documents currently rendered as previews near the viewport. Live editors already
+receive their updates over Hocuspocus, and an off-screen preview fetches fresh
+Markdown when it next enters the viewport, so neither needs an event
+subscription. This keeps the request bounded by viewport size instead of FlowDoc
+size. If an off-screen preview is retained after scrolling away, re-run its
+fetch when it re-enters the viewport so it cannot come back stale.
+
 ### Focus, outline, and history
 
 - `focusedId` is the selected section for the navigator and history.
-- Clicking a section body/heading or an outline row sets `focusedId` and
-  scrolls when the click came from the outline.
+- Clicking a live editor's body or an outline row sets `focusedId`; an outline
+  click also scrolls.
+- A read-only, non-commentable section can be focused from the outline. That
+  updates history but does not mount an editor, and its static preview body is
+  not itself a focus target.
 - Scroll-spy updates `visibleId`; it may also update `focusedId` when the
   current focus has left the viewport, but it never unmounts an editor.
 - `HistoryPanel` binds to `focusedNode.contentDocumentId`.
 - The section header loses the Edit/Done controls. A small “Read-only” or
   “Locked” indicator may be shown when applicable; review status chips remain.
 
-### Locked sections
+### Locked sections and blocks
 
-- Treat `capabilities.edit === false` as not editable. Render a read-only live
-  editor only when comment rights exist; otherwise preview.
-- If the review projection reports locked blocks for a section, render that
-  section read-only and show the existing lock/status information. The server
-  remains the final authority for any write.
-- Block-level locks are not redesigned here; the editor package's existing
-  section policy and the server's write authorization still apply.
+The product decision is **per-block editing**: a section the viewer may write
+stays an editable live editor even when some of its blocks are locked. Unlocked
+blocks remain editable; locked blocks are read-only.
+
+- `TreePage` builds a `BlockPolicyMap` for each section from
+  `requirements.sections[].blocks[]`, keyed by `blockId`, carrying the block's
+  localized label and its `locked` flag. The requirements projection already
+  refreshes over the tree event stream.
+- `SectionEditor` accepts optional `blocks` (and `sections`) props and forwards
+  them to `CollaborativeEditor`. `SectionPolicyPlugin` already rejects mutations
+  when the targeted block is locked, so no editor-package change is required.
+- Section content documents are flat: their blocks are root children with no
+  `SectionNode` wrapper. The block map is therefore the operative policy and a
+  section map is not needed to enforce locks.
+- `readOnly` stays `!capabilities.edit`. A section with edit rights and some
+  locked blocks is not read-only; only the locked blocks are.
+- A section with `capabilities.edit === false` renders a read-only editor when
+  `capabilities.comment === true`, otherwise a preview.
+- Block locks are enforced by the editor plugin, not by the collaboration
+  server, which still authorizes writes per section. A client that bypasses the
+  plugin could still write a locked block; adding a server-side block check is a
+  follow-up, not part of this change.
 
 ## Testing
 
@@ -215,19 +265,26 @@ Changes:
   one leaves the other; expiring one closes only its document; a tree
   invalidation fences all documents in that tree.
 - Server auth: a tree-scoped token authorizes two different content documents
-  in the same tree; a section-scoped grant still limits capabilities; a token
-  for a different tree is rejected.
-- BFF: `scope=tree` mints a token with an empty `DocumentID` and the verified
-  grant; non-tree ids are rejected; the default per-document mode is unchanged.
+  in the same tree; an ordinary document and a tree-container room are refused
+  by the narrowed prefix; a section-scoped grant still limits capabilities; a
+  token for a different tree is rejected.
+- BFF: `scope=tree` mints a token with an empty `DocumentID`, the
+  `.flowdoc-tree/<treeId>/` prefix, and the verified grant; non-tree ids are
+  rejected; the default per-document mode is unchanged.
 - Client hooks: near-viewport membership; editors mount/unmount as sections
-  enter and leave; the focused section stays mounted.
+  enter and leave; the focused section stays mounted; the content-event request
+  stays bounded by the preview set, not the section count.
 - Page: one `useCollaborationSocket` call, one token request; editable sections
-  near the viewport render editors; far sections render previews; locked
-  sections render read-only; comment-only sections render a read-only editor.
+  near the viewport render editors; far sections render previews; comment-only
+  sections render a read-only editor; an outline click focuses a read-only
+  preview without mounting an editor.
+- Page block policy: a section with edit rights and one locked block renders an
+  editor; a mutation in the locked block is rejected by the plugin while an
+  unlocked block accepts edits; a section without edit rights renders read-only.
 - Browser proof: two identities, one page each. Assert the browser opened
   exactly one collaboration WebSocket per tab, both users see live edits in a
-  visible section, and an off-screen section is still a preview until scrolled
-  into view.
+  visible section, an off-screen section is still a preview until scrolled into
+  view, and an unlocked block is editable beside a locked block.
 
 ## Risks
 
@@ -235,8 +292,14 @@ Changes:
   disconnect cleanup, token refresh, and room closing all currently assume one
   document per connection; every call site must pass the document id.
 - **Token broadening**: the tree-scoped token can open any section room in the
-  tree. The grant already permits that tree-wide; the token is short-lived and
-  still capability-checked per document.
+  tree. The narrowed `.flowdoc-tree/<treeId>/` prefix keeps it out of unrelated
+  documents and tree-container rooms; the grant already permits that tree-wide,
+  and the token is short-lived and still capability-checked per document.
+- **Block-lock drift**: lock state reaches the editor through the requirements
+  projection and is applied client-side. If a lock change has not refreshed
+  yet, the editor may briefly allow a block the review panel just locked; the
+  server remains the final authority for section writes. Refresh the block map
+  on the same tree event that refreshes the review panel.
 - **Editor memory** grows with the number of mounted editors. The viewport
   margin bounds it; the focused editor is retained.
 - **Visible swap churn** when scrolling across many sections. A generous margin
