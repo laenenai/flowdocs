@@ -31,6 +31,8 @@ describe('OpenAPI document', () => {
         './tree/routes.ts',
         './tree/authoring-routes.ts',
         './tree/review-routes.ts',
+        './tree/event-stream.ts',
+        './tree/privacy-routes.ts',
       ].map((file) => readFile(new URL(file, import.meta.url), 'utf8')),
     );
     const routes = sources.flatMap((source) =>
@@ -49,6 +51,147 @@ describe('OpenAPI document', () => {
         `missing OpenAPI operation ${route.method.toUpperCase()} ${route.path}`,
       ).toBeDefined();
     }
+  });
+
+  it('resolves every local $ref in the document', async () => {
+    const document = await readDocument();
+
+    function resolvePointer(pointer: string): unknown {
+      if (!pointer.startsWith('#/')) return undefined;
+      let current: unknown = document;
+      for (const token of pointer.slice(2).split('/')) {
+        const key = token.replace(/~1/g, '/').replace(/~0/g, '~');
+        if (
+          current === null ||
+          typeof current !== 'object' ||
+          !(key in (current as Record<string, unknown>))
+        ) {
+          return undefined;
+        }
+        current = (current as Record<string, unknown>)[key];
+      }
+      return current;
+    }
+
+    const unresolved = new Set<string>();
+    const seen = new Set<string>();
+    const visit = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (const item of value) visit(item);
+        return;
+      }
+      if (value === null || typeof value !== 'object') return;
+      const record = value as Record<string, unknown>;
+      const ref = record.$ref;
+      if (typeof ref === 'string' && ref.startsWith('#/')) {
+        if (seen.has(ref)) return;
+        seen.add(ref);
+        const target = resolvePointer(ref);
+        if (target === undefined) {
+          unresolved.add(ref);
+          return;
+        }
+        visit(target);
+        return;
+      }
+      for (const nested of Object.values(record)) visit(nested);
+    };
+    visit(document);
+
+    expect([...unresolved]).toEqual([]);
+  });
+
+  it('documents the mounted SSE event stream', async () => {
+    const document = await readDocument();
+    const operation = document.paths['/api/events']?.get as
+      | {
+          security?: Array<Record<string, unknown>>;
+          parameters?: Array<{
+            name?: string;
+            in?: string;
+            required?: boolean;
+          }>;
+          responses?: Record<
+            string,
+            {content?: Record<string, unknown>}
+          >;
+        }
+      | undefined;
+
+    expect(operation, 'GET /api/events').toBeDefined();
+    expect(operation?.security).toEqual([{bearerAuth: []}]);
+    expect(operation?.parameters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({name: 'documents', in: 'query', required: true}),
+        expect.objectContaining({name: 'afterEventSeq', in: 'query'}),
+        expect.objectContaining({name: 'Last-Event-ID', in: 'header'}),
+      ]),
+    );
+    expect(
+      operation?.responses?.['200']?.content,
+    ).toHaveProperty('text/event-stream');
+    for (const status of ['400', '401', '403']) {
+      expect(operation?.responses?.[status], status).toBeDefined();
+    }
+  });
+
+  it('documents section submit with exactly the route body', async () => {
+    const document = await readDocument();
+    const operation = document.paths[
+      '/api/documents/{id}/tree/sections/{nodeId}/submit'
+    ]?.post as
+      | {
+          requestBody?: {
+            content?: Record<
+              string,
+              {
+                schema?: {
+                  type?: string;
+                  additionalProperties?: boolean;
+                  required?: string[];
+                  properties?: Record<string, unknown>;
+                };
+              }
+            >;
+          };
+        }
+      | undefined;
+
+    const schema =
+      operation?.requestBody?.content?.['application/json']?.schema;
+    expect(schema).toEqual({
+      type: 'object',
+      additionalProperties: false,
+      required: ['expectedDigest'],
+      properties: {
+        expectedDigest: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'The submission digest returned by get_tree_requirements.',
+        },
+      },
+    });
+  });
+
+  it('describes JWT access with canonical treeGrants semantics', async () => {
+    const document = await readDocument();
+    const scheme = (
+      document as unknown as {
+        components: {
+          securitySchemes: Record<string, {description?: string}>;
+        };
+      }
+    ).components.securitySchemes.bearerAuth;
+    const description = scheme?.description ?? '';
+
+    expect(description).toContain('treeGrants');
+    expect(description).toContain('tree-wide');
+    expect(description).toContain('document');
+    expect(description).toContain('section');
+    expect(description).not.toContain('templateRoles');
+    expect(description).not.toMatch(/schema[- ]?2/i);
+    expect(description).not.toContain('role inference');
   });
 
   it('documents tree requirements, section review, locks, tree review, and metadata', async () => {

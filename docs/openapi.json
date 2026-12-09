@@ -3237,9 +3237,6 @@
                     "type": "string",
                     "minLength": 1,
                     "description": "The submission digest returned by get_tree_requirements."
-                  },
-                  "reason": {
-                    "type": "string"
                   }
                 }
               }
@@ -4036,6 +4033,76 @@
           }
         }
       }
+    },
+    "/api/events": {
+      "get": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "Stream tree events over Server-Sent Events",
+        "description": "One filtered SSE stream per tab. Every listed document is authorized for read before the stream opens; section-bound tokens receive only events they may see. The durable event log makes the connection stateless and resumable.",
+        "operationId": "streamTreeEvents",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "documents",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Comma-separated list of 1–50 document UUIDs to follow."
+          },
+          {
+            "name": "afterEventSeq",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            },
+            "description": "Resume after this event sequence; ignored when Last-Event-ID is present."
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            },
+            "description": "Standard SSE resume cursor; takes precedence over afterEventSeq."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE stream of filtered tree events and reset snapshots",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequest: missing/duplicate/invalid document ids or cursor"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4044,7 +4111,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT",
-        "description": "Bucket/prefix-scoped JWT with claims iss, aud, sub, name, color, bucket, prefix, optional doc, optional templateRoles, role (viewer, commenter, editor, reviewer, owner), exp. Reviewer adds the review capability; owner also administers the bucket/prefix. templateRoles maps a pinned template id to named schema-2 role keys; it can only add section grants, and the base role remains a floor."
+        "description": "Bucket/prefix-scoped JWT with claims iss, aud, sub, name, color, bucket, prefix, optional doc, optional treeGrants, role (viewer, commenter, editor, reviewer, owner), exp. treeGrants is the only tree authorization input: each grant names a treeId, bucket, prefix, and role. An unbound grant is tree-wide; a grant bound by documentId or nodeId is scoped to that section. Grants are never inferred from roles, aliases, or wildcards. Reviewer adds the review capability; owner also administers the bucket/prefix."
       },
       "serviceToken": {
         "type": "http",
@@ -4185,56 +4252,6 @@
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/Error"
-            }
-          }
-        }
-      },
-      "FlowdocTransferError": {
-        "description": "FlowDoc transfer failure with a stable machine-readable code",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/FlowdocTransferError"
-            }
-          }
-        }
-      },
-      "FlowdocRateLimited": {
-        "description": "The caller exceeded the per-actor FlowDoc transfer quota",
-        "headers": {
-          "Retry-After": {
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 3600
-            },
-            "description": "Seconds until the oldest counted attempt leaves the one-hour quota window."
-          }
-        },
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/FlowdocTransferError"
-            }
-          }
-        }
-      },
-      "FlowdocUnavailable": {
-        "description": "The in-process transfer queue is full or its bounded wait timed out",
-        "headers": {
-          "Retry-After": {
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "const": 5
-            }
-          }
-        },
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/FlowdocTransferError"
             }
           }
         }
