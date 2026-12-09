@@ -2,7 +2,10 @@ import {randomUUID} from 'node:crypto';
 
 import type {SerializedEditorState} from 'lexical';
 
-import {remapAnnotations} from './annotations.js';
+import {
+  assertContentProfileAnnotationsAbsent,
+  remapAnnotations,
+} from './annotations.js';
 import {remapComments} from './comments.js';
 import {remapDocumentState, stripCommentMarks} from './document.js';
 import {FlowdocError} from './errors.js';
@@ -200,6 +203,9 @@ export function planImport(parsed: ParsedFlowdoc, options: ImportPlanOptions): I
   }
 
   const isContent = parsed.manifest.profile === 'content';
+  if (isContent) {
+    assertContentProfileAnnotationsAbsent(parsed.annotations);
+  }
 
   // Asset ids are allocated first. Annotation ids come next so the later
   // comment remap can translate every PDF anchor through a complete map.

@@ -1,7 +1,11 @@
 import {createHash} from 'node:crypto';
 import type {SerializedEditorState} from 'lexical';
 
-import {annotationLookup, validateAnnotationsFile} from './annotations.js';
+import {
+  annotationLookup,
+  assertContentProfileAnnotationsAbsent,
+  validateAnnotationsFile,
+} from './annotations.js';
 import {validateCommentsFile} from './comments.js';
 import {validateDocumentState} from './document.js';
 import {FlowdocError} from './errors.js';
@@ -104,6 +108,9 @@ export async function buildFlowdoc(
 ): Promise<BuildFlowdocResult> {
   const profile = requireProfile(input.profile);
   const limits = input.limits;
+  if (profile === 'content') {
+    assertContentProfileAnnotationsAbsent(input.annotations);
+  }
 
   // 1. Provided assets must be internally consistent before anything else.
   const providedAssets = validateProvidedAssets(input.assets);

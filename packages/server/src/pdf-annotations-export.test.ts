@@ -116,11 +116,15 @@ async function createTwoAnnotations(fixture: Fixture) {
   return {first, second, deleted};
 }
 
-async function exportFixture(fixture: Fixture, profile: 'archive' | 'content' = 'archive') {
+async function exportFixture(
+  fixture: Fixture,
+  profile: 'archive' | 'content' = 'archive',
+  overrides: Partial<typeof limits> = {},
+) {
   return exportFlowdoc(
     {flush: async () => undefined},
     fixture.documentId,
-    {profile, includeHistory: false, limits},
+    {profile, includeHistory: false, limits: {...limits, ...overrides}},
     actor,
   );
 }
@@ -302,6 +306,79 @@ describe.skipIf(!TEST_DATABASE_URL)('PDF annotation document archives', () => {
       await pool.query('DELETE FROM buckets WHERE name = $1', [fixture.bucket]);
     }
   });
+
+  it.each(['count', 'byte'] as const)(
+    'truncates annotations at the %s budget with a warning and no dangling PDF anchors',
+    async (budget) => {
+      const fixture = await makeFixture();
+      try {
+        const {first, second} = await createTwoAnnotations(fixture);
+        await createCommentThread(fixture.documentId, {
+          id: `pdf-thread-${randomUUID()}`,
+          quote: '',
+          body: 'Discuss this ink mark',
+          author: actor,
+          assetId: fixture.assetId,
+          annotationId: second.id,
+          page: second.page,
+        });
+        if (budget === 'count') {
+          // maxCommentThreads also bounds comments, so keep only the thread
+          // whose annotation will be dropped by the count truncation.
+          await pool.query(
+            'DELETE FROM comment_threads WHERE document_id = $1 AND annotation_id = $2',
+            [fixture.documentId, first.id],
+          );
+        }
+        const baseline = await exportFixture(fixture);
+        const baselineFile = await annotationsEntry(baseline.bytes);
+        const oneAnnotationBytes = Buffer.byteLength(
+          `${JSON.stringify({
+            version: 1,
+            annotations: [baselineFile.annotations[0]],
+          }, null, 2)}\n`,
+        );
+        const exported = await exportFixture(
+          fixture,
+          'archive',
+          budget === 'count'
+            ? {maxCommentThreads: 1}
+            : {maxCommentsBytes: oneAnnotationBytes},
+        );
+        const file = await annotationsEntry(exported.bytes);
+        expect(file.annotations.map((annotation) => annotation.id)).toEqual([first.id]);
+        expect(exported.manifest.warnings).toContain(
+          'annotations truncated to fit export limits',
+        );
+
+        const files = await readFlowdocZip(exported.bytes, limits);
+        const comments = JSON.parse(files.get('comments.json')!.toString('utf8')) as {
+          threads: Array<{
+            body: string;
+            anchor: {kind: string; annotationId?: string};
+          }>;
+        };
+        expect(comments.threads).toHaveLength(budget === 'count' ? 1 : 2);
+        if (budget === 'byte') {
+          expect(comments.threads.find((thread) => thread.body === 'Discuss this highlight')?.anchor)
+            .toMatchObject({kind: 'pdf', annotationId: first.id});
+        }
+        expect(comments.threads.find((thread) => thread.body === 'Discuss this ink mark')?.anchor)
+          .toEqual({kind: 'text'});
+        const liveIds = new Set(file.annotations.map((annotation) => annotation.id));
+        for (const thread of comments.threads) {
+          if (thread.anchor.kind === 'pdf') {
+            expect(liveIds.has(thread.anchor.annotationId!)).toBe(true);
+          }
+        }
+      } finally {
+        await pool.query('DELETE FROM flowdoc_transfers WHERE actor_id = $1', [actor.id]);
+        await pool.query('DELETE FROM flowdoc_imports WHERE actor_id = $1', [actor.id]);
+        await pool.query('DELETE FROM documents WHERE bucket = $1', [fixture.bucket]);
+        await pool.query('DELETE FROM buckets WHERE name = $1', [fixture.bucket]);
+      }
+    },
+  );
 
   it('drops annotations from the content profile', async () => {
     const fixture = await makeFixture();

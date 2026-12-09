@@ -63,6 +63,18 @@ function invalidAnnotations(message: string): FlowdocError {
   );
 }
 
+export function assertContentProfileAnnotationsAbsent(
+  file: FlowdocAnnotationsFile | null | undefined,
+): void {
+  if ((file?.annotations.length ?? 0) > 0) {
+    throw new FlowdocError(
+      422,
+      'InvalidAnnotations',
+      'the content profile cannot include annotations',
+    );
+  }
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
