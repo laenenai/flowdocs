@@ -405,6 +405,9 @@ export async function createCommentThread(
       threadId: input.id,
       kind: 'created',
       at: new Date().toISOString(),
+      ...(isPdf && input.annotationId !== undefined
+        ? {annotationId: input.annotationId}
+        : {}),
     },
     pool,
   );
@@ -449,6 +452,9 @@ export async function addCommentReply(
       threadId,
       kind: 'updated',
       at: new Date().toISOString(),
+      ...(exists.anchor.kind === 'pdf'
+        ? {annotationId: exists.anchor.annotationId}
+        : {}),
     },
     pool,
   );
@@ -470,6 +476,7 @@ export async function setCommentResolved({
   actor,
 }: SetCommentResolvedInput): Promise<CommentThread | null> {
   const client = await pool.connect();
+  let annotationId: string | undefined;
   try {
     try {
       await client.query('BEGIN');
@@ -477,8 +484,11 @@ export async function setCommentResolved({
         'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
         [documentId],
       );
-      const existing = await client.query(
-        `SELECT id FROM comment_threads
+      const existing = await client.query<{
+        anchor_kind: string | null;
+        annotation_id: string | null;
+      }>(
+        `SELECT anchor_kind, annotation_id FROM comment_threads
           WHERE document_id = $1 AND id = $2
           FOR UPDATE`,
         [documentId, threadId],
@@ -487,6 +497,9 @@ export async function setCommentResolved({
         await client.query('ROLLBACK');
         return null;
       }
+      annotationId = existing.rows[0].anchor_kind === 'pdf'
+        ? existing.rows[0].annotation_id ?? undefined
+        : undefined;
       await client.query(
         `UPDATE comment_threads
             SET resolved = $3, updated_at = now()
@@ -508,6 +521,7 @@ export async function setCommentResolved({
         threadId,
         kind: 'updated',
         at: new Date().toISOString(),
+        ...(annotationId === undefined ? {} : {annotationId}),
       },
       client,
     );
@@ -528,6 +542,7 @@ export async function deleteCommentThread({
   threadId,
 }: DeleteCommentThreadInput): Promise<boolean> {
   const client = await pool.connect();
+  let annotationId: string | undefined;
   try {
     try {
       await client.query('BEGIN');
@@ -535,8 +550,11 @@ export async function deleteCommentThread({
         'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
         [documentId],
       );
-      const existing = await client.query(
-        `SELECT id FROM comment_threads
+      const existing = await client.query<{
+        anchor_kind: string | null;
+        annotation_id: string | null;
+      }>(
+        `SELECT anchor_kind, annotation_id FROM comment_threads
           WHERE document_id = $1 AND id = $2
           FOR UPDATE`,
         [documentId, threadId],
@@ -545,6 +563,9 @@ export async function deleteCommentThread({
         await client.query('ROLLBACK');
         return false;
       }
+      annotationId = existing.rows[0].anchor_kind === 'pdf'
+        ? existing.rows[0].annotation_id ?? undefined
+        : undefined;
       await client.query(
         'DELETE FROM comment_threads WHERE document_id = $1 AND id = $2',
         [documentId, threadId],
@@ -563,6 +584,7 @@ export async function deleteCommentThread({
         threadId,
         kind: 'deleted',
         at: new Date().toISOString(),
+        ...(annotationId === undefined ? {} : {annotationId}),
       },
       client,
     );

@@ -142,6 +142,100 @@ describe.skipIf(!TEST_DATABASE_URL)('comment change notifications', () => {
     }
   });
 
+  it('includes the annotation id on every PDF thread event', async () => {
+    const notify = spyOnNotify();
+    const documentId = await createDocument();
+    const annotationId = 'annotation-pdf-events';
+    try {
+      const thread = await createCommentThread(documentId, {
+        id: randomUUID(),
+        quote: 'PDF quote',
+        body: 'PDF comment',
+        author: actor,
+        assetId: randomUUID(),
+        annotationId,
+        page: 3,
+      });
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify.mock.calls[0]?.[0]).toEqual({
+        documentId,
+        threadId: thread.id,
+        kind: 'created',
+        at: expect.any(String),
+        annotationId,
+      });
+
+      async function expectEvent(
+        kind: 'updated' | 'deleted',
+        mutate: () => Promise<unknown>,
+      ): Promise<void> {
+        notify.mockClear();
+        await mutate();
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(notify.mock.calls[0]?.[0]).toEqual({
+          documentId,
+          threadId: thread.id,
+          kind,
+          at: expect.any(String),
+          annotationId,
+        });
+      }
+
+      await expectEvent('updated', () => addCommentReply(documentId, thread.id, {
+        id: randomUUID(),
+        body: 'PDF reply',
+        author: actor,
+      }));
+      await expectEvent('updated', () => setCommentResolved({
+        documentId,
+        threadId: thread.id,
+        resolved: true,
+        actor,
+      }));
+      await expectEvent('updated', () => setCommentResolved({
+        documentId,
+        threadId: thread.id,
+        resolved: false,
+        actor,
+      }));
+      await expectEvent('deleted', () => deleteCommentThread({
+        documentId,
+        threadId: thread.id,
+        actor,
+      }));
+    } finally {
+      await pool.query('DELETE FROM documents WHERE id = $1', [documentId]);
+    }
+  });
+
+  it('omits annotation ids when creating text and image thread events', async () => {
+    const notify = spyOnNotify();
+    const documentId = await createDocument();
+    try {
+      await createCommentThread(documentId, {
+        id: randomUUID(),
+        quote: 'Text quote',
+        body: 'Text comment',
+        author: actor,
+      });
+      await createCommentThread(documentId, {
+        id: randomUUID(),
+        quote: '',
+        body: 'Image comment',
+        author: actor,
+        assetId: randomUUID(),
+        x: 0.25,
+        y: 0.75,
+      });
+
+      expect(notify).toHaveBeenCalledTimes(2);
+      expect(notify.mock.calls[0]?.[0]).not.toHaveProperty('annotationId');
+      expect(notify.mock.calls[1]?.[0]).not.toHaveProperty('annotationId');
+    } finally {
+      await pool.query('DELETE FROM documents WHERE id = $1', [documentId]);
+    }
+  });
+
   it('publishes one updated event for a reply and bumps updated_at', async () => {
     const notify = spyOnNotify();
     const documentId = await createDocument();

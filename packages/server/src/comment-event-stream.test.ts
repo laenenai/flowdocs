@@ -217,6 +217,7 @@ describe('GET /api/documents/:id/comments/events', () => {
           threadId: 'thread-1',
           kind: 'created',
           at: AT,
+          annotationId: 'annotation-1',
           body: 'secret comment body',
           author: {id: 'author-1', name: 'Author'},
         }),
@@ -229,7 +230,7 @@ describe('GET /api/documents/:id/comments/events', () => {
         ready,
       );
       expect(chunk).toContain(
-        `event: comments\ndata: {"documentId":"${DOC}","threadId":"thread-1","kind":"created","at":"${AT}"}\n\n`,
+        `event: comments\ndata: {"documentId":"${DOC}","threadId":"thread-1","kind":"created","at":"${AT}","annotationId":"annotation-1"}\n\n`,
       );
       expect(chunk).toContain('"kind":"created"');
       // Identifier-only: no body, author, or any other payload field.
