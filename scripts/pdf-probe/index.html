@@ -1,0 +1,93 @@
+<!doctype html>
+<!-- Task 9 probe page: spawns the dedicated module worker (probe.mjs), waits
+     for its result, and exposes it as window.__probeResult for
+     probe.spec.ts. The worker loads the pdfium-wasm facade, renders one
+     512x512 device-pixel tile of a real PDF into an OffscreenCanvas,
+     transfers an ImageBitmap, and posts it here. The transferred bitmap is
+     drawn to the visible canvas so a human can eyeball the tile on a real
+     iPad during the manual checklist. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF worker rendering probe</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem; color: #1a1a1a; }
+  canvas { width: 512px; max-width: 100%; height: auto; border: 1px solid #ccc; }
+  .ok { color: #0a7d28; }
+  .fail { color: #b00020; }
+  pre { white-space: pre-wrap; background: #f5f5f5; padding: 1rem; }
+</style>
+</head>
+<body>
+<h1>PDF worker rendering probe</h1>
+<p id="status">starting dedicated worker&hellip;</p>
+<canvas id="tile" width="512" height="512" aria-label="Rendered PDF tile"></canvas>
+<pre id="report"></pre>
+<script>
+  'use strict';
+  // Contract with probe.spec.ts: assigned exactly once, when the worker
+  // posts its result. It holds the worker's {ok, ms, offscreenCanvas,
+  // imageBitmap, error} record plus a timing breakdown and capability
+  // flags. The transferred ImageBitmap itself is stripped out (and drawn
+  // to the canvas below) because it does not survive Playwright's
+  // evaluate serialization.
+  window.__probeResult = undefined;
+
+  const status = document.getElementById('status');
+  const report = document.getElementById('report');
+  const tileCanvas = document.getElementById('tile');
+  const worker = new Worker('probe.mjs', {type: 'module'});
+
+  function finish(result) {
+    if (window.__probeResult !== undefined) return; // First result wins.
+    window.__probeResult = result;
+    status.textContent = result.ok
+      ? `rendered in a worker in ${result.ms} ms`
+      : `probe failed: ${result.error}`;
+    status.className = result.ok ? 'ok' : 'fail';
+    report.textContent = JSON.stringify(result, null, 2);
+  }
+
+  worker.onmessage = (event) => {
+    const {bitmap, ...result} = event.data;
+    if (bitmap) {
+      tileCanvas.getContext('2d').drawImage(bitmap, 0, 0);
+      result.bitmapDrawn = true;
+      bitmap.close();
+    }
+    finish(result);
+  };
+
+  // Module load failures inside the worker surface here.
+  worker.onerror = (event) => {
+    finish({
+      ok: false,
+      ms: 0,
+      offscreenCanvas: typeof OffscreenCanvas !== 'undefined',
+      imageBitmap: typeof ImageBitmap !== 'undefined',
+      error: `worker failed to start: ${event.message} (${event.filename}:${event.lineno})`,
+      tile: null,
+      timings: {},
+      supports: {},
+      userAgent: navigator.userAgent,
+    });
+  };
+
+  // A postMessage the page could not structured-clone.
+  worker.onmessageerror = (event) => {
+    finish({
+      ok: false,
+      ms: 0,
+      offscreenCanvas: typeof OffscreenCanvas !== 'undefined',
+      imageBitmap: typeof ImageBitmap !== 'undefined',
+      error: `worker posted an unserializable message: ${JSON.stringify(event.data)}`,
+      tile: null,
+      timings: {},
+      supports: {},
+      userAgent: navigator.userAgent,
+    });
+  };
+</script>
+</body>
+</html>
