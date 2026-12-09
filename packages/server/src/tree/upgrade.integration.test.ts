@@ -17,6 +17,7 @@ import type {TemplateRecord} from '../templates/types.js';
 import {MemoryTreeEventBus} from './event-bus.js';
 import {instantiateTree} from './instantiate.js';
 import {
+  ownerClaims,
   reviewAuthor,
   reviewManifest,
   reviewOwner,
@@ -26,6 +27,7 @@ import {
 } from './review.test-helpers.js';
 import {loadReviewTree, loadSectionRequirement} from './review-db.js';
 import {acceptSection, submitSection} from './section-review.js';
+import {acceptTree} from './tree-review.js';
 import {applyTreeTemplate, previewTreeTemplate} from './upgrade.js';
 
 const run = randomUUID();
@@ -187,6 +189,40 @@ async function readBlockText(
     bound.dispose();
     doc.destroy();
   }
+}
+
+async function acceptOverviewSection(input: {
+  documentId: string;
+  nodeId: string;
+}): Promise<void> {
+  const target = await pool.query<{
+    content_document_id: string;
+    block_id: string;
+  }>(
+    `SELECT n.content_document_id, b.block_id
+       FROM document_nodes n JOIN tree_section_blocks b ON b.node_id = n.id
+      WHERE n.document_id = $1 AND n.id = $2 AND b.block_key = 'summary'`,
+    [input.documentId, input.nodeId],
+  );
+  const contentDocumentId = target.rows[0]!.content_document_id;
+  const summaryBlockId = target.rows[0]!.block_id;
+  await setReviewSummary({contentDocumentId, summaryBlockId}, 'Ready for review');
+  const loaded = await loadReviewTree(pool, input.documentId);
+  const digest = (await loadSectionRequirement(loaded, input.nodeId)).digest;
+  await submitSection({
+    documentId: input.documentId,
+    nodeId: input.nodeId,
+    expectedDigest: digest,
+    actor: reviewAuthor,
+    claims: {role: 'editor', scope: 'tree-wide', binding: {}},
+  });
+  await acceptSection({
+    documentId: input.documentId,
+    nodeId: input.nodeId,
+    expectedDigest: digest,
+    actor: reviewReviewer,
+    claims: reviewerClaims,
+  });
 }
 
 describe.skipIf(!TEST_DATABASE_URL)('tree template upgrade', () => {
@@ -526,6 +562,246 @@ describe.skipIf(!TEST_DATABASE_URL)('tree template upgrade', () => {
         [documentId],
       );
       expect(version.rows[0]?.tree_version).toBe('1');
+    } finally {
+      await bus.stop();
+    }
+  });
+
+  it('invalidates an accepted section when a placement moves or reorders', async () => {
+    const templateId = `test/upgrade-move-${randomUUID()}`;
+    templateIds.add(templateId);
+    const currentManifest = reviewManifest(templateId);
+    const targetManifest = structuredClone(currentManifest);
+    targetManifest.version = '1.1.0';
+    targetManifest.tree.root.children.unshift({
+      key: 'details-first',
+      type: 'details',
+      label: 'Details first',
+      authoring: {presence: 'optional', initial: 'included'},
+      children: [],
+    });
+    const currentTemplate = await publishTemplate({
+      manifest: currentManifest,
+      scope: 'deployment',
+    });
+    const targetTemplate = await publishTemplate({
+      manifest: targetManifest,
+      scope: 'deployment',
+    });
+    const documentId = randomUUID();
+    documents.add(documentId);
+    const bus = new MemoryTreeEventBus();
+    await bus.start();
+    try {
+      const created = await instantiateTree({
+        id: documentId,
+        bucket: 'default',
+        key: `tree-upgrade-move/${documentId}`,
+        title: 'Upgrade move tree',
+        owner: reviewOwner,
+        actor: reviewAuthor,
+        template: currentTemplate,
+        bus,
+      });
+      const overviewNodeId = created.placementMap.overview!;
+      await acceptOverviewSection({documentId, nodeId: overviewNodeId});
+
+      const preview = await previewTreeTemplate({
+        documentId,
+        templateVersion: targetTemplate.version,
+        claims,
+      });
+      expect(preview.diff.moved).toContain(overviewNodeId);
+      expect(
+        preview.sectionChanges.find(
+          (change) => change.nodeId === overviewNodeId,
+        )?.structureChanged,
+      ).toBe(true);
+      await applyTreeTemplate({
+        documentId,
+        templateVersion: targetTemplate.version,
+        planHash: preview.planHash,
+        baseVersion: 1,
+        actor,
+        claims,
+        bus,
+      });
+
+      const changed = await pool.query<{node_ids: string[]}>(
+        `SELECT node_ids FROM tree_review_events
+          WHERE tree_document_id = $1 AND transition = 'changed'`,
+        [documentId],
+      );
+      expect(
+        changed.rows.flatMap((row) => row.node_ids),
+      ).toContain(overviewNodeId);
+      const restored = await loadReviewTree(pool, documentId);
+      expect(
+        (await loadSectionRequirement(restored, overviewNodeId)).state,
+      ).toBe('changed');
+    } finally {
+      await bus.stop();
+    }
+  });
+
+  it('invalidates an accepted section when its section type changes', async () => {
+    const templateId = `test/upgrade-retype-${randomUUID()}`;
+    templateIds.add(templateId);
+    const currentManifest = reviewManifest(templateId);
+    const targetManifest = structuredClone(currentManifest);
+    targetManifest.version = '1.1.0';
+    targetManifest.tree.root.children[0]!.type = 'note';
+    const currentTemplate = await publishTemplate({
+      manifest: currentManifest,
+      scope: 'deployment',
+    });
+    const targetTemplate = await publishTemplate({
+      manifest: targetManifest,
+      scope: 'deployment',
+    });
+    const documentId = randomUUID();
+    documents.add(documentId);
+    const bus = new MemoryTreeEventBus();
+    await bus.start();
+    try {
+      const created = await instantiateTree({
+        id: documentId,
+        bucket: 'default',
+        key: `tree-upgrade-retype/${documentId}`,
+        title: 'Upgrade retype tree',
+        owner: reviewOwner,
+        actor: reviewAuthor,
+        template: currentTemplate,
+        bus,
+      });
+      const overviewNodeId = created.placementMap.overview!;
+      await acceptOverviewSection({documentId, nodeId: overviewNodeId});
+
+      const preview = await previewTreeTemplate({
+        documentId,
+        templateVersion: targetTemplate.version,
+        claims,
+      });
+      expect(
+        preview.sectionChanges.find(
+          (change) => change.nodeId === overviewNodeId,
+        )?.structureChanged,
+      ).toBe(true);
+      await applyTreeTemplate({
+        documentId,
+        templateVersion: targetTemplate.version,
+        planHash: preview.planHash,
+        baseVersion: 1,
+        actor,
+        claims,
+        bus,
+      });
+
+      const node = await pool.query<{section_type_key: string}>(
+        `SELECT section_type_key FROM document_nodes
+          WHERE document_id = $1 AND id = $2`,
+        [documentId, overviewNodeId],
+      );
+      expect(node.rows[0]?.section_type_key).toBe('note');
+      const changed = await pool.query<{node_ids: string[]}>(
+        `SELECT node_ids FROM tree_review_events
+          WHERE tree_document_id = $1 AND transition = 'changed'`,
+        [documentId],
+      );
+      expect(
+        changed.rows.flatMap((row) => row.node_ids),
+      ).toContain(overviewNodeId);
+      const restored = await loadReviewTree(pool, documentId);
+      expect(
+        (await loadSectionRequirement(restored, overviewNodeId)).state,
+      ).toBe('changed');
+    } finally {
+      await bus.stop();
+    }
+  });
+
+  it('invalidates an accepted tree when the target only adds a section', async () => {
+    const templateId = `test/upgrade-add-${randomUUID()}`;
+    templateIds.add(templateId);
+    const currentManifest = reviewManifest(templateId);
+    const targetManifest = structuredClone(currentManifest);
+    targetManifest.version = '1.1.0';
+    targetManifest.sectionTypes.silent = {
+      label: 'Silent',
+      content: {kind: 'document'},
+      blocks: [],
+      checks: [],
+      review: 'none',
+    };
+    targetManifest.tree.root.children.push({
+      key: 'silent',
+      type: 'silent',
+      label: 'Silent',
+      authoring: {presence: 'optional', initial: 'included'},
+      children: [],
+    });
+    const currentTemplate = await publishTemplate({
+      manifest: currentManifest,
+      scope: 'deployment',
+    });
+    const targetTemplate = await publishTemplate({
+      manifest: targetManifest,
+      scope: 'deployment',
+    });
+    const documentId = randomUUID();
+    documents.add(documentId);
+    const bus = new MemoryTreeEventBus();
+    await bus.start();
+    try {
+      const created = await instantiateTree({
+        id: documentId,
+        bucket: 'default',
+        key: `tree-upgrade-add/${documentId}`,
+        title: 'Upgrade add tree',
+        owner: reviewOwner,
+        actor: reviewAuthor,
+        template: currentTemplate,
+        bus,
+      });
+      await acceptOverviewSection({
+        documentId,
+        nodeId: created.placementMap.overview!,
+      });
+      await acceptTree({
+        documentId,
+        actor: reviewOwner,
+        claims: ownerClaims,
+      });
+
+      const preview = await previewTreeTemplate({
+        documentId,
+        templateVersion: targetTemplate.version,
+        claims,
+      });
+      expect(preview.diff.added).toContain('silent');
+      expect(
+        preview.sectionChanges.some(
+          (change) => change.nodeId === '__add-silent',
+        ),
+      ).toBe(false);
+      await applyTreeTemplate({
+        documentId,
+        templateVersion: targetTemplate.version,
+        planHash: preview.planHash,
+        baseVersion: 1,
+        actor,
+        claims,
+        bus,
+      });
+
+      const treeRow = await pool.query<{
+        acceptance_invalidated_at: string | null;
+      }>(
+        `SELECT acceptance_invalidated_at FROM document_trees
+          WHERE document_id = $1`,
+        [documentId],
+      );
+      expect(treeRow.rows[0]?.acceptance_invalidated_at).not.toBeNull();
     } finally {
       await bus.stop();
     }

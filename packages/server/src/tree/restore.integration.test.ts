@@ -268,4 +268,205 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
     );
     expect(treeRow.rows[0]?.acceptance_invalidated_at).not.toBeNull();
   });
+
+  it('marks moved and removed accepted sections changed on restore', async () => {
+    const templateId = `test/restore-structural-${randomUUID()}`;
+    templateIds.add(templateId);
+    const template = await publishTemplate({
+      manifest: reviewManifest(templateId),
+      scope: 'deployment',
+    });
+    const bus = new MemoryTreeEventBus();
+    await bus.start();
+    const documentId = randomUUID();
+    treeIds.push(documentId);
+    try {
+      const created = await instantiateTree({
+        id: documentId,
+        bucket: 'default',
+        key: `tree-restore-structural/${documentId}`,
+        title: 'Restore structural tree',
+        owner: reviewOwner,
+        actor: reviewAuthor,
+        template,
+        bus,
+      });
+      const overviewNodeId = created.placementMap.overview!;
+      const overview = await pool.query<{
+        content_document_id: string;
+        block_id: string;
+      }>(
+        `SELECT n.content_document_id, b.block_id
+           FROM document_nodes n JOIN tree_section_blocks b ON b.node_id = n.id
+          WHERE n.document_id = $1 AND n.id = $2 AND b.block_key = 'summary'`,
+        [documentId, overviewNodeId],
+      );
+      const overviewContentId = overview.rows[0]!.content_document_id;
+      const overviewBlockId = overview.rows[0]!.block_id;
+      await setReviewSummary(
+        {contentDocumentId: overviewContentId, summaryBlockId: overviewBlockId},
+        'Ready for review',
+      );
+      let loaded = await loadReviewTree(pool, documentId);
+      const overviewDigest = (
+        await loadSectionRequirement(loaded, overviewNodeId)
+      ).digest;
+      await submitSection({
+        documentId,
+        nodeId: overviewNodeId,
+        expectedDigest: overviewDigest,
+        actor: reviewAuthor,
+        claims: {role: 'editor', scope: 'tree-wide', binding: {}},
+      });
+      await acceptSection({
+        documentId,
+        nodeId: overviewNodeId,
+        expectedDigest: overviewDigest,
+        actor: reviewReviewer,
+        claims: reviewerClaims,
+      });
+
+      const added = await addTreeNode({
+        ...input(documentId, 1, bus),
+        parentId: created.rootId,
+        sectionTypeKey: 'note',
+        placementKey: null,
+        position: 1,
+      });
+      const noteNodeId = added.node.id;
+      loaded = await loadReviewTree(pool, documentId);
+      const noteDigest = (await loadSectionRequirement(loaded, noteNodeId)).digest;
+      await submitSection({
+        documentId,
+        nodeId: noteNodeId,
+        expectedDigest: noteDigest,
+        actor: reviewAuthor,
+        claims: {role: 'editor', scope: 'tree-wide', binding: {}},
+      });
+      await acceptSection({
+        documentId,
+        nodeId: noteNodeId,
+        expectedDigest: noteDigest,
+        actor: reviewReviewer,
+        claims: reviewerClaims,
+      });
+
+      await pool.query(
+        `UPDATE document_nodes SET position = position + 10
+          WHERE document_id = $1 AND id = $2`,
+        [documentId, overviewNodeId],
+      );
+      await restoreTreeVersion({
+        documentId,
+        version: 1,
+        baseVersion: 2,
+        actor: reviewAuthor,
+        claims: ownerClaims,
+        bus,
+      });
+
+      const changed = await pool.query<{
+        transition: string;
+        node_ids: string[];
+      }>(
+        `SELECT transition, node_ids FROM tree_review_events
+          WHERE tree_document_id = $1 AND transition = 'changed'`,
+        [documentId],
+      );
+      const changedIds = new Set(changed.rows.flatMap((row) => row.node_ids));
+      expect(changedIds.has(overviewNodeId)).toBe(true);
+      expect(changedIds.has(noteNodeId)).toBe(true);
+
+      const restored = await loadReviewTree(pool, documentId);
+      expect(
+        (await loadSectionRequirement(restored, overviewNodeId)).state,
+      ).toBe('changed');
+      expect(restored.rows.some((row) => row.id === noteNodeId)).toBe(false);
+    } finally {
+      await bus.stop();
+    }
+  });
+
+  it('rekeys a missing live block row while preserving surviving ids', async () => {
+    const templateId = `test/restore-rekey-${randomUUID()}`;
+    templateIds.add(templateId);
+    const template = await publishTemplate({
+      manifest: reviewManifest(templateId),
+      scope: 'deployment',
+    });
+    const bus = new MemoryTreeEventBus();
+    await bus.start();
+    const documentId = randomUUID();
+    treeIds.push(documentId);
+    try {
+      const created = await instantiateTree({
+        id: documentId,
+        bucket: 'default',
+        key: `tree-restore-rekey/${documentId}`,
+        title: 'Restore rekey tree',
+        owner: reviewOwner,
+        actor: reviewAuthor,
+        template,
+        bus,
+      });
+      const overviewNodeId = created.placementMap.overview!;
+      const overview = await pool.query<{block_id: string}>(
+        `SELECT block_id FROM tree_section_blocks
+          WHERE tree_document_id = $1 AND node_id = $2 AND block_key = 'summary'`,
+        [documentId, overviewNodeId],
+      );
+      const originalOverviewBlockId = overview.rows[0]!.block_id;
+      const details = await addTreeNode({
+        ...input(documentId, 1, bus),
+        parentId: created.rootId,
+        sectionTypeKey: 'details',
+        placementKey: null,
+        position: 1,
+      });
+      const detailsBlock = await pool.query<{block_id: string}>(
+        `SELECT block_id FROM tree_section_blocks
+          WHERE tree_document_id = $1 AND node_id = $2 AND block_key = 'items'`,
+        [documentId, details.node.id],
+      );
+      const survivingDetailsBlockId = detailsBlock.rows[0]!.block_id;
+      await addTreeNode({
+        ...input(documentId, 2, bus),
+        parentId: created.rootId,
+        sectionTypeKey: 'note',
+        placementKey: null,
+        position: 2,
+      });
+
+      await pool.query(
+        `DELETE FROM tree_section_blocks
+          WHERE tree_document_id = $1 AND node_id = $2 AND block_key = 'summary'`,
+        [documentId, overviewNodeId],
+      );
+      await restoreTreeVersion({
+        documentId,
+        version: 2,
+        baseVersion: 3,
+        actor: reviewAuthor,
+        claims: ownerClaims,
+        bus,
+      });
+
+      const restoredOverview = await pool.query<{block_id: string}>(
+        `SELECT block_id FROM tree_section_blocks
+          WHERE tree_document_id = $1 AND node_id = $2 AND block_key = 'summary'`,
+        [documentId, overviewNodeId],
+      );
+      const restoredDetails = await pool.query<{block_id: string}>(
+        `SELECT block_id FROM tree_section_blocks
+          WHERE tree_document_id = $1 AND node_id = $2 AND block_key = 'items'`,
+        [documentId, details.node.id],
+      );
+      expect(restoredOverview.rows[0]?.block_id).not.toBe(
+        originalOverviewBlockId,
+      );
+      expect(restoredDetails.rows[0]?.block_id).toBe(survivingDetailsBlockId);
+    } finally {
+      await bus.stop();
+    }
+  });
 });

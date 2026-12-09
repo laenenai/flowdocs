@@ -66,6 +66,7 @@ export type TreeSectionChange = {
   checksChanged: boolean;
   reviewChanged: boolean;
   workflowChanged: boolean;
+  structureChanged: boolean;
 };
 
 export type TreeTemplateUpgradePlan = {
@@ -337,6 +338,15 @@ export function buildTreeTemplateUpgradePlan(input: {
     const currentBlocks = row.blocks ?? [];
     const currentKeys = new Set((currentType?.blocks ?? []).map((block) => block.key));
     const targetKeys = new Set((targetType.blocks ?? []).map((block) => block.key));
+    const currentPlacement = row.placementKey == null
+      ? undefined
+      : currentIndex.get(row.placementKey);
+    const structureChanged =
+      row.sectionTypeKey !== sectionTypeKey ||
+      (entry !== undefined &&
+        currentPlacement !== undefined &&
+        (currentPlacement.parentKey !== entry.parentKey ||
+          currentPlacement.position !== entry.position));
     for (const block of currentBlocks) {
       if (!currentKeys.has(block.blockKey) && !targetKeys.has(block.blockKey)) {
         conflicts.push({
@@ -354,6 +364,7 @@ export function buildTreeTemplateUpgradePlan(input: {
       checksChanged: !isDeepStrictEqual(currentType?.checks ?? [], targetType.checks ?? []),
       reviewChanged: currentType?.review !== targetType.review,
       workflowChanged,
+      structureChanged,
     });
     if (change !== null) sectionChanges.push(change);
   }
@@ -426,7 +437,9 @@ function sectionChange(input: {
   checksChanged: boolean;
   reviewChanged: boolean;
   workflowChanged: boolean;
+  structureChanged?: boolean;
 }): TreeSectionChange | null {
+  const structureChanged = input.structureChanged === true;
   const currentByKey = new Map(input.currentBlocks.map((block) => [block.blockKey, block]));
   const targetKeys = new Set(input.targetBlocks.map((block) => block.key));
   const blocksAdded = input.targetBlocks
@@ -453,7 +466,8 @@ function sectionChange(input: {
     blocksLockedChanged.length === 0 &&
     !input.checksChanged &&
     !input.reviewChanged &&
-    !input.workflowChanged
+    !input.workflowChanged &&
+    !structureChanged
   ) {
     return null;
   }
@@ -467,6 +481,7 @@ function sectionChange(input: {
     checksChanged: input.checksChanged,
     reviewChanged: input.reviewChanged,
     workflowChanged: input.workflowChanged,
+    structureChanged,
   };
 }
 

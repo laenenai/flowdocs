@@ -247,7 +247,7 @@ async function plannedRows(prepared: Awaited<ReturnType<typeof prepare>>, freshI
     result.push({
       ...row, parentId, position: target.position, content: row.content!,
       placementKey: row.placementKey, sectionTypeKey: target.placement.type,
-      acl: selectExactNodeAcl(prepared.target.manifest, {placementKey: row.placementKey, sectionTypeKey: row.sectionTypeKey!}),
+      acl: selectExactNodeAcl(prepared.target.manifest, {placementKey: row.placementKey, sectionTypeKey: target.placement.type}),
     });
   }
 
@@ -465,7 +465,8 @@ export async function applyTreeTemplate(input: AuthoringInput & {
         change.blocksLockedChanged.length > 0 ||
         change.checksChanged ||
         change.reviewChanged ||
-        change.workflowChanged
+        change.workflowChanged ||
+        change.structureChanged
       ) {
         await invalidateSectionAcceptance(client, {
           documentId: input.documentId,
@@ -475,7 +476,12 @@ export async function applyTreeTemplate(input: AuthoringInput & {
         });
       }
     }
-    if (reviewed.sectionChanges.length > 0 || removedIds.length > 0) {
+    if (
+      reviewed.sectionChanges.length > 0 ||
+      removedIds.length > 0 ||
+      reviewed.diff.added.length > 0 ||
+      reviewed.diff.moved.length > 0
+    ) {
       await invalidateTreeAcceptance(client, {
         documentId: input.documentId,
         actor: input.actor,

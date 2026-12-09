@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 
 import type {PoolClient} from 'pg';
@@ -336,15 +337,29 @@ export async function restoreTreeVersion(input: RestoreTreeInput): Promise<Resto
       sectionTypeKey: node.sectionTypeKey,
       blocks: node.blocks.map((block) => ({
         ...block,
-        blockId: liveBlockIds.get(`${node.id}\u0000${block.blockKey}`) ?? block.blockId,
+        blockId: liveBlockIds.get(`${node.id}\u0000${block.blockKey}`) ?? randomUUID(),
       })),
       acl: selectExactNodeAcl(manifest, node),
     }));
     const changedNodes = appliedRows.filter((node) => {
       const current = currentById.get(node.id);
-      return current === undefined || !isDeepStrictEqual(current.blocks, node.blocks) ||
-        current.label !== node.label;
+      return current === undefined ||
+        current.parentId !== node.parentId ||
+        current.position !== node.position ||
+        current.placementKey !== node.placementKey ||
+        current.sectionTypeKey !== node.sectionTypeKey ||
+        current.label !== node.label ||
+        !isDeepStrictEqual(current.blocks, node.blocks);
     });
+
+    for (const removed of currentRows.filter((row) => !targetIdSet.has(row.id))) {
+      await invalidateSectionAcceptance(client, {
+        documentId: input.documentId,
+        nodeId: removed.id,
+        actor: input.actor,
+        reason: 'Section removed by tree restore',
+      });
+    }
 
     // All validation is complete. Only node rows are replaced; document bodies,
     // nested history, retained markers, and the current pin are left untouched.
