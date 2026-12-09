@@ -8,14 +8,16 @@ import type {TreeClaims} from './claims.js';
 import {
   authorClaims,
   createReviewHarness,
+  ownerClaims,
   reviewAuthor,
+  reviewEditor,
   reviewManifest,
   reviewerClaims,
   reviewReviewer,
 } from './review.test-helpers.js';
 import type {ReviewFixture} from './review.test-helpers.js';
 import {getTreeRequirements} from './requirements.js';
-import {acceptSection} from './section-review.js';
+import {acceptSection, submitSection} from './section-review.js';
 
 const harness = createReviewHarness('requirements');
 
@@ -100,7 +102,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree requirements projection', () => {
     expect(requirements.latestEvent).toBeNull();
   });
 
-  it('withholds accept from the section author', async () => {
+  it('withholds accept from the section author without review authority', async () => {
     const tree = await harness.newTree();
     const requirements = await getTreeRequirements({
       documentId: tree.documentId,
@@ -110,6 +112,56 @@ describe.skipIf(!TEST_DATABASE_URL)('tree requirements projection', () => {
     expect(requirements.sections[0]?.allowedActions).not.toContain('accept');
     expect(requirements.sections[0]?.allowedActions).not.toContain('reopen');
     expect(requirements.allowedActions).not.toContain('accept');
+  });
+
+  it('withholds Accept from an edit+review submitter but keeps Return', async () => {
+    const tree = await harness.newTree();
+    await harness.setSummary(tree, 'Ready for a self-approval check');
+    await submitSection({
+      documentId: tree.documentId,
+      nodeId: tree.overviewNodeId,
+      expectedDigest: await harness.digest(tree),
+      actor: reviewEditor,
+      claims: ownerClaims,
+    });
+
+    const own = await getTreeRequirements({
+      documentId: tree.documentId,
+      actor: reviewEditor,
+      claims: ownerClaims,
+    });
+    expect(own.sections[0]?.state).toBe('submitted');
+    expect(own.sections[0]?.allowedActions).not.toContain('accept');
+    expect(own.sections[0]?.allowedActions).toContain('return');
+    expect(own.allowedActions).not.toContain('accept');
+
+    const other = await getTreeRequirements({
+      documentId: tree.documentId,
+      actor: reviewReviewer,
+      claims: reviewerClaims,
+    });
+    expect(other.sections[0]?.allowedActions).toContain('accept');
+    expect(other.sections[0]?.allowedActions).toContain('return');
+  });
+
+  it('withholds Accept from the section last editor', async () => {
+    const tree = await harness.newTree();
+    await harness.setSummary(tree, 'Ready for a last-editor check');
+    await submitSection({
+      documentId: tree.documentId,
+      nodeId: tree.overviewNodeId,
+      expectedDigest: await harness.digest(tree),
+      actor: reviewEditor,
+      claims: ownerClaims,
+    });
+
+    const lastEditor = await getTreeRequirements({
+      documentId: tree.documentId,
+      actor: reviewAuthor,
+      claims: ownerClaims,
+    });
+    expect(lastEditor.sections[0]?.allowedActions).not.toContain('accept');
+    expect(lastEditor.sections[0]?.allowedActions).toContain('return');
   });
 
   it('reports submitted and accepted requirements with tree actions', async () => {

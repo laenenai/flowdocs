@@ -5,7 +5,7 @@ import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
 import {pool} from '../db.js';
 import {ensureBuiltInTreeTemplates} from '../templates/default-tree.js';
-import {addTreeNode, removeTreeNode, transactTreeMove} from './authoring.js';
+import {addTreeNode, removeTreeNode, renameTreeNode, transactTreeMove} from './authoring.js';
 import {MemoryTreeEventBus} from './event-bus.js';
 import {instantiateTree} from './instantiate.js';
 import {
@@ -15,8 +15,11 @@ import {
   reviewAuthor,
   reviewEditor,
   reviewOwner,
+  reviewReviewer,
   reviewerClaims,
+  reviewManifest,
 } from './review.test-helpers.js';
+import {getTreeRequirements} from './requirements.js';
 import {
   acceptTree,
   deriveTreeReviewState,
@@ -158,6 +161,61 @@ describe.skipIf(!TEST_DATABASE_URL)('tree review aggregate', () => {
       [tree.documentId],
     );
     expect(events.rows.map((event) => event.transition)).toContain('tree_accept');
+  });
+
+  it('invalidates derived acceptance when an optional sibling is renamed', async () => {
+    const tree = await harness.newTreeWithManifest((id) => {
+      const manifest = reviewManifest(id);
+      manifest.tree.root.children = [
+        ...(manifest.tree.root.children ?? []),
+        {
+          key: 'note',
+          type: 'note',
+          label: 'Note',
+          authoring: {presence: 'optional', initial: 'included'},
+          children: [],
+        },
+      ];
+      return manifest;
+    });
+    const noteId = tree.placementMap.note;
+    expect(noteId).toBeTruthy();
+    await harness.setSummary(tree, 'Ready for derived approval');
+    await harness.accept(tree);
+
+    const before = await getTreeRequirements({
+      documentId: tree.documentId,
+      actor: reviewReviewer,
+      claims: reviewerClaims,
+    });
+    expect(before.state).toBe('accepted');
+    const initial = await pool.query<{acceptance_invalidated_at: string | null}>(
+      `SELECT acceptance_invalidated_at FROM document_trees WHERE document_id = $1`,
+      [tree.documentId],
+    );
+    expect(initial.rows[0]?.acceptance_invalidated_at).toBeNull();
+
+    await renameTreeNode({
+      documentId: tree.documentId,
+      baseVersion: tree.treeVersion,
+      nodeId: noteId!,
+      label: 'Renamed note',
+      actor: reviewAuthor,
+      claims: ownerClaims,
+      bus: tree.bus,
+    });
+
+    const invalidated = await pool.query<{acceptance_invalidated_at: string | null}>(
+      `SELECT acceptance_invalidated_at FROM document_trees WHERE document_id = $1`,
+      [tree.documentId],
+    );
+    expect(invalidated.rows[0]?.acceptance_invalidated_at).not.toBeNull();
+    const after = await getTreeRequirements({
+      documentId: tree.documentId,
+      actor: reviewReviewer,
+      claims: reviewerClaims,
+    });
+    expect(after.state).not.toBe('accepted');
   });
 
   it('requires manage_tree to accept a tree', async () => {

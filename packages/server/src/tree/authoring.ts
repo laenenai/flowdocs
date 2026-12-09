@@ -505,6 +505,7 @@ export async function addTreeNode(
       actor: input.actor,
       reason: 'Tree structure changed',
       nodeIds: additions.map((node) => node.id),
+      force: true,
     });
     const nodes = additions.map(visible);
     return {
@@ -549,6 +550,7 @@ export async function renameTreeNode(
       actor: input.actor,
       reason: 'Section renamed',
       nodeIds: [input.nodeId],
+      force: true,
     });
     return {
       value: {node: visible({...row, label: input.label, content: row.content!, placementKey: row.placementKey ?? null, sectionTypeKey: row.sectionTypeKey!})},
@@ -615,6 +617,7 @@ export async function removeTreeNode(
       actor: input.actor,
       reason: 'Tree structure changed',
       nodeIds: plan.removedNodeIds,
+      force: true,
     });
     return {
       value: {
@@ -685,6 +688,7 @@ export async function transactTreeMove(
       actor: input.actor,
       reason: 'Tree structure changed',
       nodeIds: [input.nodeId],
+      force: true,
     });
     return {
       value: {node: toVisibleTreeNode(finalNode), from, to},

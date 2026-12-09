@@ -495,6 +495,7 @@ function allowedActionsFor(input: {
   contentDocumentId: string | null;
   canWrite: boolean;
   canReview: boolean;
+  selfApproval: boolean;
 }): TreeReviewAction[] {
   const actions: TreeReviewAction[] = [];
   if (input.contentDocumentId !== null) actions.push('open');
@@ -511,7 +512,8 @@ function allowedActionsFor(input: {
     actions.push('submit');
   }
   if (input.state === 'submitted' && input.canReview) {
-    actions.push('accept', 'return');
+    if (!input.selfApproval) actions.push('accept');
+    actions.push('return');
   }
   if (input.state === 'accepted' && input.canReview) {
     actions.push('reopen');
@@ -526,7 +528,7 @@ export async function loadSectionRequirement(
   tree: ReviewTree,
   nodeId: string,
   access?: SectionAccess,
-  options?: {contentState?: Uint8Array},
+  options?: {contentState?: Uint8Array; sectionAuthor?: string | null},
 ): Promise<TreeSectionRequirement> {
   const node = tree.rows.find((row) => row.id === nodeId);
   if (node === undefined) {
@@ -604,6 +606,13 @@ export async function loadSectionRequirement(
     };
   });
 
+  const submission = latestSubmission(tree, nodeId);
+  const selfApproval =
+    access !== undefined &&
+    (submission?.actorId === access.actor.id ||
+      (options?.sectionAuthor !== undefined &&
+        options.sectionAuthor !== null &&
+        options.sectionAuthor === access.actor.id));
   const actions = allowedActionsFor({
     state,
     review: sectionType.review,
@@ -612,6 +621,7 @@ export async function loadSectionRequirement(
     contentDocumentId: node.contentDocumentId,
     canWrite: capabilities?.has('edit') ?? false,
     canReview: capabilities?.has('review') ?? false,
+    selfApproval,
   });
   if (
     capabilities?.has('edit') === true &&
@@ -716,11 +726,19 @@ async function sectionAuthorWith(
  * The latest editor of the section's content document, falling back to the
  * document creator. `document_versions` records the actor as `actor_id`.
  */
+export async function loadSectionAuthorWith(
+  db: Queryable,
+  documentId: string,
+  nodeId: string,
+): Promise<string | null> {
+  return sectionAuthorWith(db, documentId, nodeId);
+}
+
 export async function loadSectionAuthor(
   documentId: string,
   nodeId: string,
 ): Promise<string | null> {
-  return sectionAuthorWith(pool, documentId, nodeId);
+  return loadSectionAuthorWith(pool, documentId, nodeId);
 }
 
 export {sectionAuthorWith};

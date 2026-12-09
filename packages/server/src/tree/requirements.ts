@@ -4,6 +4,7 @@ import {HttpError} from '../types.js';
 import {toTreeClaims, type TreeClaims} from './claims.js';
 import {
   loadReviewTree,
+  loadSectionAuthor,
   loadSectionRequirement,
   resolveNodeCapabilities,
   resolveTreeCapabilities,
@@ -152,10 +153,12 @@ export async function getTreeRequirements(input: {
     if (claims === null) continue;
     if (!resolveNodeCapabilities(tree, row.id, claims).has('read')) continue;
     readable = true;
-    const requirement = await loadSectionRequirement(tree, row.id, {
-      claims,
-      actor: input.actor,
-    });
+    const requirement = await loadSectionRequirement(
+      tree,
+      row.id,
+      {claims, actor: input.actor},
+      {sectionAuthor: await loadSectionAuthor(tree.documentId, row.id)},
+    );
     if (requirement.review !== 'none') sections.push(requirement);
   }
   if (!readable) {

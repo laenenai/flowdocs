@@ -8,6 +8,7 @@ import {
   drainContentInvalidationsForTree,
   latestSubmission,
   loadReviewTree,
+  loadSectionAuthorWith,
   loadSectionRequirement,
   recordReviewStreamEvent,
   resolveNodeCapabilities,
@@ -193,7 +194,8 @@ async function reloadRequirement(
   access: SectionAccess,
 ): Promise<TreeSectionRequirement> {
   const fresh = await loadReviewTree(client, documentId);
-  return loadSectionRequirement(fresh, nodeId, access);
+  const sectionAuthor = await loadSectionAuthorWith(client, documentId, nodeId);
+  return loadSectionRequirement(fresh, nodeId, access, {sectionAuthor});
 }
 
 async function insertSignoff(
