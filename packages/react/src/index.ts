@@ -277,7 +277,11 @@ export type {
   SerializedPdfNode,
 } from './pdf/PdfNode';
 export {createPdfiumRenderer, PDFIUM_MODULE_ID} from './pdf/pdfiumRenderer';
-export {createWorkerPdfRenderer} from './pdf/worker/workerRenderer';
+export {
+  createWorkerPdfRenderer,
+  PDF_WORKER_REQUEST_TIMEOUT_MS,
+  PdfWorkerTimeoutError,
+} from './pdf/worker/workerRenderer';
 export type {CreateWorkerPdfRendererOptions} from './pdf/worker/workerRenderer';
 export type {
   CreatePdfiumRendererOptions,

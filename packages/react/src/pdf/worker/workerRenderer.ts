@@ -19,6 +19,19 @@ const FACADE_WASM_URL = new URL(
   import.meta.url,
 );
 
+export const PDF_WORKER_REQUEST_TIMEOUT_MS = 30_000;
+
+export class PdfWorkerTimeoutError extends Error {
+  readonly code = 'PdfWorkerTimeout';
+
+  constructor(readonly operation: PdfWorkerRequest['op']) {
+    super(
+      `PDF worker ${operation} timed out after ${PDF_WORKER_REQUEST_TIMEOUT_MS} ms.`,
+    );
+    this.name = 'PdfWorkerTimeoutError';
+  }
+}
+
 export type CreateWorkerPdfRendererOptions = {
   workerFactory?: () => Worker;
 };
@@ -62,7 +75,11 @@ function throwIfAborted(signal?: AbortSignal): void {
 class WorkerConnection {
   private readonly pending = new Map<
     number,
-    {resolve: (result: unknown) => void; reject: (error: Error) => void}
+    {
+      resolve: (result: unknown) => void;
+      reject: (error: Error) => void;
+      timeout: ReturnType<typeof setTimeout>;
+    }
   >();
   private nextId = 0;
   private discarded = false;
@@ -73,12 +90,17 @@ class WorkerConnection {
       const request = this.pending.get(response.id);
       if (request === undefined) return;
       this.pending.delete(response.id);
+      clearTimeout(request.timeout);
       if (response.ok) {
         request.resolve(response.result);
       } else {
-        request.reject(
-          new Error(response.error ?? 'The PDF worker operation failed.'),
+        const failure = new Error(
+          response.error ?? 'The PDF worker operation failed.',
         );
+        request.reject(failure);
+        if (response.fatal) {
+          this.discard(failure);
+        }
       }
     };
     worker.onerror = (event: ErrorEvent) => {
@@ -106,13 +128,18 @@ class WorkerConnection {
     }
     const id = ++this.nextId;
     return new Promise<T>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.discard(new PdfWorkerTimeoutError(request.op));
+      }, PDF_WORKER_REQUEST_TIMEOUT_MS);
       this.pending.set(id, {
         resolve: (result) => resolve(result as T),
         reject,
+        timeout,
       });
       try {
         this.worker.postMessage({...request, id} as PdfWorkerRequest, transfer);
       } catch (error: unknown) {
+        clearTimeout(timeout);
         this.pending.delete(id);
         const failure = new Error(errorMessage(error));
         this.discard(failure);
@@ -135,6 +162,7 @@ class WorkerConnection {
     this.discarded = true;
     this.worker.terminate();
     for (const request of this.pending.values()) {
+      clearTimeout(request.timeout);
       request.reject(error);
     }
     this.pending.clear();

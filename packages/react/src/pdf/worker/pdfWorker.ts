@@ -34,6 +34,36 @@ function respond(
   workerScope.postMessage({id, ok: true, result}, transfer);
 }
 
+function isFatalEngineError(error: unknown): boolean {
+  if (error instanceof RangeError) return true;
+  const candidate = typeof error === 'object' && error !== null
+    ? error as {
+        name?: unknown;
+        code?: unknown;
+        type?: unknown;
+        abort?: unknown;
+        oom?: unknown;
+      }
+    : {};
+  const tags = [candidate.name, candidate.code, candidate.type]
+    .filter((tag): tag is string => typeof tag === 'string')
+    .map((tag) => tag.toLowerCase());
+  if (
+    tags.some((tag) =>
+      tag === 'runtimeerror' ||
+      tag === 'rangeerror' ||
+      tag === 'abort' ||
+      tag === 'aborterror' ||
+      tag === 'oom'
+    ) ||
+    candidate.abort === true ||
+    candidate.oom === true
+  ) {
+    return true;
+  }
+  return /unreachable|out of memory|memory access/i.test(errorMessage(error));
+}
+
 function mapPageInfo(info: PdfiumPageInfo): PdfPageInfo {
   return {
     widthPt: info.width_pt,
@@ -148,6 +178,7 @@ workerScope.onmessage = (event: MessageEvent<PdfWorkerRequest>): void => {
         id: request.id,
         ok: false,
         error: errorMessage(error),
+        ...(isFatalEngineError(error) ? {fatal: true} : {}),
       });
     }
   })();

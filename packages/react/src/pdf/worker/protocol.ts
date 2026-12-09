@@ -32,6 +32,7 @@ export type PdfWorkerResponse = {
   ok: boolean;
   result?: unknown;
   error?: string;
+  fatal?: boolean;
 };
 
 /** Device-pixel geometry returned by the facade, including quarter turns. */

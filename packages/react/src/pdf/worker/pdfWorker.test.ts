@@ -57,4 +57,32 @@ describe('pdfWorker', () => {
       error: 'WASM initialization failed',
     });
   });
+
+  it.each([
+    ['RuntimeError', Object.assign(new Error('unreachable'), {name: 'RuntimeError'})],
+    ['RangeError', new RangeError('allocation failed')],
+    ['unreachable message', new Error('PDFium hit unreachable code')],
+    ['out-of-memory message', new Error('PDFium out of memory')],
+    ['memory-access message', new Error('memory access out of bounds')],
+    ['Abort shape', {name: 'Abort'}],
+    ['OOM shape', {code: 'OOM'}],
+  ])('marks %s as a fatal engine failure', async (_name, error) => {
+    loadPdfiumMock.mockRejectedValue(error);
+    await importWorker();
+
+    request({
+      id: 9,
+      op: 'open',
+      bytes: new Uint8Array([1]).buffer,
+      wasmBinary: new ArrayBuffer(4),
+      facadeWasmBinary: new ArrayBuffer(4),
+    });
+
+    await vi.waitFor(() => expect(scope.messages).toHaveLength(1));
+    expect(scope.messages[0].message).toMatchObject({
+      id: 9,
+      ok: false,
+      fatal: true,
+    });
+  });
 });

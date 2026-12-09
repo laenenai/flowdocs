@@ -229,6 +229,16 @@ FlowDoc's own PDFium-WASM engine (the separate `pdfium-wasm` package) is one
 engine — or a test double in jsdom — works; the viewer tests run against a fake
 renderer with no WASM at all.
 
+`createPdfiumRenderer()` uses `createWorkerPdfRenderer()` by default when the
+browser has `Worker`, with `{worker: false}` as the explicit main-thread
+fallback. The default worker resolves `pdfWorker.js` and both WASM files
+relative to the built `flowdoc` package, so **all three assets must be available
+from your app's origin**. It is not a standalone cross-origin CDN loader:
+importing only the JavaScript from a CDN while leaving its sibling package
+assets unavailable is unsupported. Self-host `flowdoc` and `pdfium-wasm`
+through your bundler, or inject a custom `PdfRenderer` for a separately hosted
+engine/CDN and align its CSP explicitly.
+
 ## Persist annotations with `PdfAnnotationsAdapter`
 
 Bare marks (highlights, underlines, strikeouts, pins, rectangles, ink strokes)
@@ -307,8 +317,12 @@ What each piece is for:
 
 - `'wasm-unsafe-eval'` — instantiating WebAssembly is blocked by `script-src`
   without it. Avoid the broader `'unsafe-eval'`.
-- `worker-src 'self' blob:'` — the engine parses and renders inside a dedicated
-  worker, possibly created from a blob.
+- `worker-src 'self' blob:'` — required to construct the default module worker;
+  `worker-src` must include the worker URL's origin. CSP `child-src`, if used,
+  does not replace it. The default worker also requires `script-src 'self'
+  'wasm-unsafe-eval'` as shown above; any CDN variation needs explicit
+  `worker-src`, `script-src`, and `connect-src` origins instead of an
+  incompatible `'self'`-only policy.
 - `connect-src` — must cover the `.wasm` module, the document bytes your
   `loadBytes` fetches, and your comment/annotation endpoints.
 - `img-src blob: data:` — the block's thumbnail and viewer surfaces use
@@ -323,7 +337,8 @@ Worker isolation rules the engine must meet:
   credentials, and no network; give the worker's own document
   `connect-src 'none'`.
 - Terminate and replace the worker on panic, OOM, or a resource breach; never
-  share worker state across documents.
+  share worker state across documents. Every request has a 30-second deadline;
+  a silent worker rejects with `PdfWorkerTimeoutError` and is terminated.
 - Prove worker `OffscreenCanvas` and `ImageBitmap` on Safari and iPad, not
   just Chrome.
 - Serve PDF downloads with `Content-Disposition: attachment` and sensitive

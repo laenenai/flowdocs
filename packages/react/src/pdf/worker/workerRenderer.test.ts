@@ -2,7 +2,11 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {createPdfiumRenderer} from '../pdfiumRenderer';
 import type {PdfDocumentHandle} from '../renderer';
-import {createWorkerPdfRenderer} from './workerRenderer';
+import {
+  createWorkerPdfRenderer,
+  PDF_WORKER_REQUEST_TIMEOUT_MS,
+  PdfWorkerTimeoutError,
+} from './workerRenderer';
 
 type ProtocolRequest = {
   id: number;
@@ -15,6 +19,7 @@ type ProtocolResponse = {
   ok: boolean;
   result?: unknown;
   error?: string;
+  fatal?: boolean;
 };
 
 class FakeImageData {
@@ -38,6 +43,12 @@ class FakeWorker {
   }> = [];
   readonly transfers: Transferable[][] = [];
   terminated = false;
+  terminationCount = 0;
+  silent = false;
+  postError: Error | null = null;
+  bitmap: ImageBitmap | null = null;
+  readonly responseTransfers: Transferable[][] = [];
+  private exitListener: EventListener | null = null;
   onmessage: ((event: MessageEvent<ProtocolResponse>) => void) | null = null;
   onerror: ((event: ErrorEvent) => void) | null = null;
   onmessageerror: ((event: MessageEvent) => void) | null = null;
@@ -47,9 +58,10 @@ class FakeWorker {
   }
 
   postMessage(message: ProtocolRequest, transfer: Transferable[] = []): void {
+    if (this.postError !== null) throw this.postError;
     this.messages.push({message, transfer});
     this.transfers.push(transfer);
-    if (message.op === 'close') return;
+    if (message.op === 'close' || this.silent) return;
 
     let result: unknown;
     switch (message.op) {
@@ -67,17 +79,23 @@ class FakeWorker {
         };
         break;
       case 'renderTile':
-        result = {
-          width: 1,
-          height: 1,
-          rgba: new Uint8Array([1, 2, 3, 255]).buffer,
-        };
+        result = this.bitmap === null
+          ? {
+              width: 1,
+              height: 1,
+              rgba: new Uint8Array([1, 2, 3, 255]).buffer,
+            }
+          : {width: 1, height: 1, bitmap: this.bitmap};
         break;
       case 'textPage':
         result = [
           {unicode: 65, x: 1, y: 2, w: 3, h: 4, size: 12, dir: 0},
         ];
         break;
+    }
+    if (message.op === 'renderTile') {
+      const tile = result as {bitmap?: ImageBitmap; rgba?: ArrayBuffer};
+      this.responseTransfers.push([tile.bitmap ?? tile.rgba!]);
     }
     queueMicrotask(() => {
       this.onmessage?.({
@@ -88,12 +106,19 @@ class FakeWorker {
 
   terminate(): void {
     this.terminated = true;
+    this.terminationCount++;
   }
 
-  addEventListener(): void {}
+  addEventListener(type: string, listener: EventListener): void {
+    if (type === 'exit') this.exitListener = listener;
+  }
   removeEventListener(): void {}
   dispatchEvent(): boolean {
     return true;
+  }
+
+  exit(code: number): void {
+    this.exitListener?.({code} as unknown as Event);
   }
 
   fail(message = 'PDFium worker crashed'): void {
@@ -134,6 +159,7 @@ beforeEach(() => {
 
 afterEach(() => {
   FakeWorker.instances = [];
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -204,6 +230,207 @@ describe('createWorkerPdfRenderer', () => {
     replacement.close();
   });
 
+  it.each(['messageerror', 'exit'] as const)(
+    'discards pending work after %s and replaces the worker',
+    async (failureKind) => {
+      const renderer = createWorkerPdfRenderer({
+        workerFactory: () => asWorker(new FakeWorker()),
+      });
+      const document = await openDocument(renderer);
+      const worker = FakeWorker.instances[0];
+      worker.silent = true;
+      const pending = document.pageInfo(0);
+
+      if (failureKind === 'messageerror') {
+        worker.onmessageerror?.({} as MessageEvent);
+      } else {
+        worker.exit(1);
+      }
+
+      await expect(pending).rejects.toThrow(
+        failureKind === 'messageerror'
+          ? 'The PDF worker returned an unreadable message.'
+          : 'The PDF worker exited with code 1.',
+      );
+      expect(worker.terminationCount).toBe(1);
+      const replacement = await openDocument(renderer);
+      expect(FakeWorker.instances).toHaveLength(2);
+      replacement.close();
+    },
+  );
+
+  it('rejects and terminates when postMessage fails', async () => {
+    const renderer = createWorkerPdfRenderer({
+      workerFactory: () => asWorker(new FakeWorker()),
+    });
+    const document = await openDocument(renderer);
+    const worker = FakeWorker.instances[0];
+    worker.postError = new Error('structured clone failed');
+
+    await expect(document.pageInfo(0)).rejects.toThrow(
+      'structured clone failed',
+    );
+    await expect(document.textPage(0)).rejects.toThrow(/no longer available/i);
+    expect(worker.terminationCount).toBe(1);
+  });
+
+  it('terminates when aborted after worker construction', async () => {
+    let first = true;
+    const renderer = createWorkerPdfRenderer({
+      workerFactory: () => {
+        const worker = new FakeWorker();
+        worker.silent = first;
+        first = false;
+        return asWorker(worker);
+      },
+    });
+    const controller = new AbortController();
+    const opening = openDocument(renderer, controller.signal);
+    await vi.waitFor(() => expect(FakeWorker.instances).toHaveLength(1));
+
+    controller.abort();
+
+    await expect(opening).rejects.toMatchObject({name: 'AbortError'});
+    expect(FakeWorker.instances[0].terminationCount).toBe(1);
+    const replacement = await openDocument(renderer);
+    expect(FakeWorker.instances).toHaveLength(2);
+    replacement.close();
+  });
+
+  it('ignores duplicate and late responses', async () => {
+    const renderer = createWorkerPdfRenderer({
+      workerFactory: () => asWorker(new FakeWorker()),
+    });
+    const document = await openDocument(renderer);
+    const worker = FakeWorker.instances[0];
+    const pagePromise = document.pageInfo(0);
+    const pageRequest = worker.messages.find(
+      ({message}) => message.op === 'pageInfo',
+    )!;
+    await expect(pagePromise).resolves.toMatchObject({widthPt: 612});
+
+    const duplicate = {
+      data: {
+        id: pageRequest.message.id,
+        ok: false,
+        fatal: true,
+        error: 'duplicate response must be ignored',
+      },
+    } as MessageEvent<ProtocolResponse>;
+    worker.onmessage?.(duplicate);
+    const textPromise = document.textPage(0);
+    worker.onmessage?.(duplicate);
+    await expect(textPromise).resolves.toEqual([
+      {unicode: 65, x: 1, y: 2, w: 3, h: 4, size: 12, dir: 0},
+    ]);
+    expect(worker.terminationCount).toBe(0);
+
+    document.close();
+    const textRequest = worker.messages.find(
+      ({message}) => message.op === 'textPage',
+    )!;
+    expect(() => worker.onmessage?.({
+      data: {id: textRequest.message.id, ok: true, result: []},
+    } as MessageEvent<ProtocolResponse>)).not.toThrow();
+    expect(worker.terminationCount).toBe(1);
+  });
+
+  it('returns an ImageBitmap without copying through ImageData', async () => {
+    const bitmap = {width: 1, height: 1, close: vi.fn()} as unknown as ImageBitmap;
+    const renderer = createWorkerPdfRenderer({
+      workerFactory: () => {
+        const worker = new FakeWorker();
+        worker.bitmap = bitmap;
+        return asWorker(worker);
+      },
+    });
+    const document = await openDocument(renderer);
+
+    const tile = await document.renderTile(
+      0,
+      {x: 0, y: 0, w: 1, h: 1},
+      1,
+      0,
+    );
+
+    expect(tile).toBe(bitmap);
+    expect(FakeWorker.instances[0].responseTransfers).toEqual([[bitmap]]);
+    document.close();
+  });
+
+  it('rejects every pending request and terminates on a fatal response', async () => {
+    const renderer = createWorkerPdfRenderer({
+      workerFactory: () => asWorker(new FakeWorker()),
+    });
+    const document = await openDocument(renderer);
+    const worker = FakeWorker.instances[0];
+    worker.silent = true;
+    vi.useFakeTimers();
+    const pageInfo = document.pageInfo(0);
+    const textPage = document.textPage(0);
+    let textRejection: unknown;
+    void textPage.catch((error: unknown) => {
+      textRejection = error;
+    });
+    const pageRequest = worker.messages.find(
+      ({message}) => message.op === 'pageInfo',
+    )!;
+
+    worker.onmessage?.({
+      data: {
+        id: pageRequest.message.id,
+        ok: false,
+        fatal: true,
+        error: 'RuntimeError: unreachable',
+      },
+    } as MessageEvent<ProtocolResponse>);
+
+    await expect(pageInfo).rejects.toThrow('RuntimeError: unreachable');
+    await Promise.resolve();
+    expect(textRejection).toBeInstanceOf(Error);
+    expect((textRejection as Error).message).toBe('RuntimeError: unreachable');
+    expect(worker.terminationCount).toBe(1);
+
+    const replacementPromise = openDocument(renderer);
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = await replacementPromise;
+    expect(FakeWorker.instances).toHaveLength(2);
+    replacement.close();
+  });
+
+  it('keeps the worker after an ordinary operation error', async () => {
+    const renderer = createWorkerPdfRenderer({
+      workerFactory: () => asWorker(new FakeWorker()),
+    });
+    const document = await openDocument(renderer);
+    const worker = FakeWorker.instances[0];
+    worker.silent = true;
+    const pageInfo = document.pageInfo(0);
+    const textPage = document.textPage(0);
+    const pageRequest = worker.messages.find(
+      ({message}) => message.op === 'pageInfo',
+    )!;
+    const textRequest = worker.messages.find(
+      ({message}) => message.op === 'textPage',
+    )!;
+
+    worker.onmessage?.({
+      data: {
+        id: pageRequest.message.id,
+        ok: false,
+        error: 'RenderFailed: invalid page',
+      },
+    } as MessageEvent<ProtocolResponse>);
+
+    await expect(pageInfo).rejects.toThrow('RenderFailed: invalid page');
+    expect(worker.terminationCount).toBe(0);
+    worker.onmessage?.({
+      data: {id: textRequest.message.id, ok: true, result: []},
+    } as MessageEvent<ProtocolResponse>);
+    await expect(textPage).resolves.toEqual([]);
+    document.close();
+  });
+
   it('never shares a worker between two documents', async () => {
     const renderer = createWorkerPdfRenderer({
       workerFactory: () => asWorker(new FakeWorker()),
@@ -232,6 +459,62 @@ describe('createWorkerPdfRenderer', () => {
     });
     expect(FakeWorker.instances).toHaveLength(0);
   });
+
+  it('times out a silent open, terminates once, and replaces the worker', async () => {
+    vi.useFakeTimers();
+    let hangNextWorker = true;
+    const renderer = createWorkerPdfRenderer({
+      workerFactory: () => {
+        const worker = new FakeWorker();
+        worker.silent = hangNextWorker;
+        hangNextWorker = false;
+        return asWorker(worker);
+      },
+    });
+
+    let rejection: unknown;
+    const opening = openDocument(renderer);
+    void opening.catch((error: unknown) => {
+      rejection = error;
+    });
+    await vi.advanceTimersByTimeAsync(PDF_WORKER_REQUEST_TIMEOUT_MS);
+
+    expect(rejection).toBeInstanceOf(PdfWorkerTimeoutError);
+    expect(FakeWorker.instances[0].terminationCount).toBe(1);
+
+    const replacementPromise = openDocument(renderer);
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = await replacementPromise;
+    expect(FakeWorker.instances).toHaveLength(2);
+    replacement.close();
+  });
+
+  it.each(['pageInfo', 'renderTile', 'textPage'] as const)(
+    'times out a silent %s request and terminates once',
+    async (operation) => {
+      const renderer = createWorkerPdfRenderer({
+        workerFactory: () => asWorker(new FakeWorker()),
+      });
+      const document = await openDocument(renderer);
+      const worker = FakeWorker.instances[0];
+      worker.silent = true;
+      vi.useFakeTimers();
+
+      let rejection: unknown;
+      const pending = operation === 'pageInfo'
+        ? document.pageInfo(0)
+        : operation === 'renderTile'
+          ? document.renderTile(0, {x: 0, y: 0, w: 1, h: 1}, 1, 0)
+          : document.textPage(0);
+      void pending.catch((error: unknown) => {
+        rejection = error;
+      });
+      await vi.advanceTimersByTimeAsync(PDF_WORKER_REQUEST_TIMEOUT_MS);
+
+      expect(rejection).toBeInstanceOf(PdfWorkerTimeoutError);
+      expect(worker.terminationCount).toBe(1);
+    },
+  );
 
   it('is the default PDFium renderer when Worker is supported', async () => {
     vi.stubGlobal('Worker', FakeWorker);
