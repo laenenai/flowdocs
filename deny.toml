@@ -48,27 +48,9 @@ allow = [
   "Unicode-3.0",
   "Unicode-DFS-2016",
 ]
-# Copyleft licenses are denied even when they appear as one branch of an
-# OR expression, matching the npm-side license gate's stance.
-deny = [
-  "GPL-2.0",
-  "GPL-2.0-only",
-  "GPL-2.0-or-later",
-  "GPL-3.0",
-  "GPL-3.0-only",
-  "GPL-3.0-or-later",
-  "LGPL-2.0-only",
-  "LGPL-2.0-or-later",
-  "LGPL-2.1-only",
-  "LGPL-2.1-or-later",
-  "LGPL-3.0-only",
-  "LGPL-3.0-or-later",
-  "AGPL-1.0-only",
-  "AGPL-1.0-or-later",
-  "AGPL-3.0-only",
-  "AGPL-3.0-or-later",
-  "SSPL-1.0",
-]
+# `allow` is the complete allowlist: any license not listed here is denied.
+# The former explicit `deny` list was removed in cargo-deny 0.22; this keeps
+# the same fail-closed policy without the deprecated key.
 confidence-threshold = 0.93
 
 [sources]

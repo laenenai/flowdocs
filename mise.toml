@@ -8,6 +8,8 @@ cmake = "4.5"
 ninja = "1.13"
 emsdk = "7.0"
 "cargo:wasm-pack" = "0.15"
+"cargo:cargo-audit" = "0.23"
+"cargo:cargo-deny" = "0.22"
 poppler = "26.12"
 
 [tasks.install]
