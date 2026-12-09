@@ -19,6 +19,11 @@ import {
 } from './assets.js';
 import {getAsset} from './assets-db.js';
 import type {AssetVariantName} from './assets-types.js';
+import {
+  MalformedPdfError,
+  PDF_MAX_BYTES,
+  PdfTooManyPagesError,
+} from './assets-types.js';
 import {pdfResponseHeaders} from './pdf-serving.js';
 import {
   addCommentReply,
@@ -1141,7 +1146,14 @@ export function createApi(
 
   app.post(
     '/api/documents/:id/assets',
-    express.raw({type: '*/*', limit: env.ASSET_MAX_BYTES}),
+    // The transport cap accommodates the largest accepted asset: PDFs may be
+    // up to PDF_MAX_BYTES even when images are capped lower through
+    // ASSET_MAX_BYTES. Each pipeline still enforces its own typed limit
+    // after the sniff, so an oversized image or PDF is rejected there.
+    express.raw({
+      type: '*/*',
+      limit: Math.max(env.ASSET_MAX_BYTES, PDF_MAX_BYTES),
+    }),
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const claims = await requireDocumentAccess(req, id, 'write');
@@ -1617,6 +1629,14 @@ export function createApi(
       }
       if (error instanceof UnsupportedImageError) {
         res.status(415).json({error: 'Unsupported or malformed image'});
+        return;
+      }
+      if (error instanceof MalformedPdfError) {
+        res.status(415).json({error: 'Unsupported or malformed PDF'});
+        return;
+      }
+      if (error instanceof PdfTooManyPagesError) {
+        res.status(422).json({error: 'PDF exceeds the page limit'});
         return;
       }
       if (error instanceof AssetNotFoundError) {

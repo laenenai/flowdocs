@@ -6,6 +6,7 @@ import {
 } from 'node:crypto';
 
 import sharp, {type Metadata} from 'sharp';
+import {PDFDocument, PDFName, PDFNumber} from 'pdf-lib';
 
 import {
   ASSET_ENCRYPTION_SCHEME,
@@ -34,13 +35,22 @@ import type {
   AssetSummary,
   AssetVariantName,
   AssetVariantSummary,
+  PdfAssetMetadata,
+  PdfBox,
   StoredAssetVariantName,
 } from './assets-types.js';
-import {sortAssetVariants} from './assets-types.js';
+import {
+  MalformedPdfError,
+  PdfTooManyPagesError,
+  PDF_MAX_BYTES,
+  PDF_MAX_PAGES,
+  sortAssetVariants,
+} from './assets-types.js';
 import {
   applyAssetOutputFormat,
   assetOutputMatchesMime,
   generateAssetVariants,
+  type GeneratedAssetVariant,
 } from './assets-variants.js';
 import {getKeyProvider, unwrapKeyWithProvider} from './crypto.js';
 import {env} from './env.js';
@@ -98,6 +108,178 @@ export type ProcessedImage = {
   height: number;
   sha256: string;
 };
+
+export type PdfLimits = {
+  maxBytes: number;
+  maxPages: number;
+  /** Cooperative deadline for pdf-lib parsing, in milliseconds. */
+  parseBudgetMs: number;
+};
+
+/** Default time budget for parsing one uploaded PDF. */
+export const PDF_PARSE_BUDGET_MS = 10_000;
+
+/**
+ * A validated PDF, ready for storage. `bytes` is the caller's original
+ * buffer: pdf-lib only reads the document, so nothing is re-encoded and the
+ * served bytes are byte-for-byte what was uploaded.
+ */
+export type ProcessedPdf = {
+  bytes: Buffer;
+  pageCount: number;
+  width: number;
+  height: number;
+  metadata: PdfAssetMetadata;
+};
+
+/** Fallback page-1 dimensions when the boxes cannot be parsed. */
+const PDF_FALLBACK_WIDTH = 612;
+const PDF_FALLBACK_HEIGHT = 792;
+
+/** The PDF magic header, sniffed at offset 0; Content-Type is never trusted. */
+export function looksLikePdf(input: Buffer): boolean {
+  return (
+    Buffer.isBuffer(input) &&
+    input.subarray(0, 5).toString('latin1') === '%PDF-'
+  );
+}
+
+function isFiniteBox(box: PdfBox | null): box is PdfBox {
+  return (
+    box !== null &&
+    Number.isFinite(box.width) &&
+    Number.isFinite(box.height) &&
+    box.width > 0 &&
+    box.height > 0
+  );
+}
+
+type RawBox = {x: number; y: number; width: number; height: number};
+
+function readBox(raw: RawBox | null): PdfBox | null {
+  const box: PdfBox | null = raw === null ? null : {...raw};
+  return isFiniteBox(box) ? box : null;
+}
+
+function pageOneMetadata(pdf: PDFDocument): PdfAssetMetadata {
+  const page = pdf.getPage(0);
+  const rotation = page.getRotation().angle;
+  // pdf-lib has no UserUnit accessor; read it from the page dictionary and
+  // default to the spec value of 1 when the entry is absent.
+  const userUnitRaw = page.node.lookup(PDFName.of('UserUnit'));
+  const userUnit =
+    userUnitRaw instanceof PDFNumber ? userUnitRaw.asNumber() : 1;
+  return {
+    mediaBox: readBox(page.getMediaBox()),
+    cropBox: readBox(page.getCropBox()),
+    rotation: Number.isFinite(rotation) ? rotation : 0,
+    userUnit: Number.isFinite(userUnit) ? userUnit : 1,
+  };
+}
+
+/**
+ * Validate an uploaded PDF under the byte, page, and time limits.
+ *
+ * The bytes must sniff as `%PDF-` — the declared Content-Type is never
+ * consulted. pdf-lib then reads the page count and the page-1 boxes without
+ * rendering. A file that cannot be parsed (including an encrypted PDF, whose
+ * secret the server does not have) is rejected as malformed; only a page-1
+ * box that is unreadable or degenerate falls back to 612x792 while the rest
+ * of the asset is still stored.
+ */
+export async function processPdf(
+  input: Buffer,
+  limits: Partial<PdfLimits> = {},
+): Promise<ProcessedPdf> {
+  const maxBytes = limits.maxBytes ?? PDF_MAX_BYTES;
+  const maxPages = limits.maxPages ?? PDF_MAX_PAGES;
+  const parseBudgetMs = limits.parseBudgetMs ?? PDF_PARSE_BUDGET_MS;
+
+  if (!Buffer.isBuffer(input) || input.length === 0) {
+    throw new MalformedPdfError('PDF body is empty');
+  }
+  if (input.length > maxBytes) {
+    throw new AssetTooLargeError('PDF exceeds the size limit');
+  }
+  if (!looksLikePdf(input)) {
+    throw new MalformedPdfError('PDF header is missing');
+  }
+
+  // pdf-lib parses in synchronous bursts, so the deadline cannot preempt a
+  // pathological parse mid-flight; the byte cap bounds the input first and
+  // the deadline catches work that stalls between the observable steps.
+  const deadline = Date.now() + parseBudgetMs;
+  let pdf: PDFDocument;
+  try {
+    pdf = await PDFDocument.load(input);
+  } catch (error) {
+    throw new MalformedPdfError('Malformed PDF', {cause: error});
+  }
+  if (Date.now() >= deadline) {
+    throw new MalformedPdfError('PDF parsing exceeded the time budget');
+  }
+
+  // pdf-lib's loader is lenient: a file with a valid header but no readable
+  // catalog "loads" and only fails when the page tree is touched, so the
+  // page-count read is part of the malformed rejection surface too.
+  let pageCount: number;
+  try {
+    pageCount = pdf.getPageCount();
+  } catch (error) {
+    throw new MalformedPdfError('Malformed PDF', {cause: error});
+  }
+  if (!Number.isInteger(pageCount) || pageCount <= 0) {
+    throw new MalformedPdfError('PDF has no pages');
+  }
+  if (pageCount > maxPages) {
+    throw new PdfTooManyPagesError(
+      `PDF has ${pageCount} pages, exceeding the limit of ${maxPages}`,
+    );
+  }
+
+  // A page whose dictionaries are unreadable keeps the asset storable: the
+  // boxes are recorded as null and the stored dimensions take the explicit
+  // 612x792 fallback.
+  let metadata: PdfAssetMetadata;
+  try {
+    metadata = pageOneMetadata(pdf);
+  } catch (error) {
+    metadata = {
+      mediaBox: null,
+      cropBox: null,
+      rotation: 0,
+      userUnit: 1,
+    };
+  }
+
+  // The visible page is the CropBox (clipped to the MediaBox per the spec),
+  // so layout dimensions come from it first; a 90/270 degree rotation swaps
+  // the rendered aspect.
+  const layoutBox =
+    metadata.cropBox && isFiniteBox(metadata.cropBox)
+      ? metadata.cropBox
+      : metadata.mediaBox && isFiniteBox(metadata.mediaBox)
+        ? metadata.mediaBox
+        : null;
+  let width = PDF_FALLBACK_WIDTH;
+  let height = PDF_FALLBACK_HEIGHT;
+  if (layoutBox !== null) {
+    width = layoutBox.width;
+    height = layoutBox.height;
+    const quarterTurns = Math.abs(metadata.rotation % 360);
+    if (quarterTurns === 90 || quarterTurns === 270) {
+      [width, height] = [height, width];
+    }
+  }
+
+  return {
+    bytes: input,
+    pageCount,
+    width,
+    height,
+    metadata,
+  };
+}
 
 export type DecryptedAsset = {
   bytes: Buffer;
@@ -236,6 +418,10 @@ function summaryOf(record: AssetSummary): AssetSummary {
     height: record.height,
     sha256: record.sha256,
     createdAt: record.createdAt,
+    ...(record.pageCount === undefined ? {} : {pageCount: record.pageCount}),
+    ...(record.pdfMetadata === undefined
+      ? {}
+      : {pdfMetadata: record.pdfMetadata}),
     variants: [],
   };
 }
@@ -287,15 +473,52 @@ async function prepareAssetObject(
   };
 }
 
+/** The normalized shape both processed kinds map onto for storage. */
+type PreparedAssetSource = {
+  data: Buffer;
+  mimeType: AssetMimeType;
+  width: number;
+  height: number;
+  sha256: string;
+  pageCount: number | null;
+  pdfMetadata: PdfAssetMetadata | null;
+};
+
 export async function storeProcessedAsset(
   documentId: string,
-  processed: ProcessedImage,
+  processed: ProcessedImage | ProcessedPdf,
   options: {assetId?: string; createdBy?: string | null} = {},
 ): Promise<AssetSummary> {
   if (options.assetId !== undefined && !UUID_RE.test(options.assetId)) {
     throw new Error('Invalid asset id');
   }
-  const generated = await generateAssetVariants(processed);
+  let source: PreparedAssetSource;
+  let generated: GeneratedAssetVariant[];
+  if ('mimeType' in processed) {
+    generated = await generateAssetVariants(processed);
+    source = {
+      data: processed.data,
+      mimeType: processed.mimeType,
+      width: processed.width,
+      height: processed.height,
+      sha256: processed.sha256,
+      pageCount: null,
+      pdfMetadata: null,
+    };
+  } else {
+    // PDFs are full-only: sharp never runs on the bytes, and no thumb/medium
+    // variants are generated. The client renders its own page-1 thumbnail.
+    generated = [];
+    source = {
+      data: processed.bytes,
+      mimeType: 'application/pdf',
+      width: processed.width,
+      height: processed.height,
+      sha256: createHash('sha256').update(processed.bytes).digest('hex'),
+      pageCount: processed.pageCount,
+      pdfMetadata: processed.metadata,
+    };
+  }
   const assetId = options.assetId ?? randomUUID();
   const createdBy = options.createdBy ?? null;
   const attemptId = randomUUID();
@@ -304,7 +527,7 @@ export async function storeProcessedAsset(
     assetId,
     documentId,
     'full',
-    processed,
+    source,
     attemptId,
   );
   const variantObjects = await Promise.all(
@@ -340,6 +563,8 @@ export async function storeProcessedAsset(
     sha256: fullObject.sha256,
     width: fullObject.width,
     height: fullObject.height,
+    pageCount: source.pageCount,
+    pdfMetadata: source.pdfMetadata,
     encryption: ASSET_ENCRYPTION_SCHEME,
     wrappedDek: fullObject.wrappedDek,
     keyVersion: fullObject.keyVersion,
@@ -443,7 +668,13 @@ export async function uploadAsset(
   input: Buffer,
   createdBy: string | null = null,
 ): Promise<AssetSummary> {
-  return storeProcessedAsset(documentId, await processImage(input), {createdBy});
+  // The sniff decides the pipeline; the request Content-Type is never
+  // consulted. A PDF bypasses sharp entirely, and everything else keeps the
+  // existing image path with all of its limits unchanged.
+  const processed = looksLikePdf(input)
+    ? await processPdf(input)
+    : await processImage(input);
+  return storeProcessedAsset(documentId, processed, {createdBy});
 }
 
 async function decryptStoredObject(
