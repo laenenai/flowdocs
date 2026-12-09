@@ -2187,3 +2187,36 @@ git commit -m "docs: record tree v1 reset proof"
 7. **Review-evidence redaction.** Erasure keeps `node_id`, `decision`, `digest`, and actor ids; sets sign-off `reason` and review-event `reason`/`decision_context` to `NULL`. This preserves audit evidence while removing free text and locator context.
 8. **No tree-level self-approval rule beyond sections.** Tree accept requires `manage_tree`; it may be performed by an owner who did not author content, because required sections still require a different principal to accept them.
 9. **`changed` is recorded, not only derived.** `tree_review_events` accepts a `changed` transition so an accepted section stays invalidated after an edit-then-undo; the state remains derived from the latest transition, but the invalidation is durable history rather than a digest comparison that undo could erase.
+
+---
+
+## Stage 5 execution deviations (2026-12-09)
+
+1. **Live proof set changed with `apps/web`.** The plan named
+   `tree-authoring-e2e.mjs`, `tree-viewer-readonly.mjs`, and
+   `tree-outline-navigation.mjs`, but those drove the retired sandbox. They were
+   deleted with `apps/web`; authoring/review coverage moved to
+   `scripts/app-tree-e2e.mjs`, and `scripts/tree-two-tab-sync.mjs` was rewritten
+   as a self-contained Go-app proof. The live proofs are now
+   `app-tree-e2e`, `tree-two-tab-sync`, `tree-multi-instance-e2e`, and
+   `tree-collaboration-security-e2e`.
+2. **Proof seeds use the schema-1 contract.** Section types carry explicit
+   `blocks`/`checks` arrays, node content bonds are exactly
+   `{kind:'document'}`, nodes use real placement keys, proof SQL omits the
+   removed `templates.schema_version` and `document_trees.migration_state`
+   columns, and the baseline history row is asserted as `source: 'mutation'`.
+3. **`yaml` is a server runtime dependency.** The production Docker image
+   installs with `--omit=dev`; leaving `yaml` in devDependencies crashed every
+   container on import.
+4. **Dead archive code and smoke scripts were removed.** `flowdoc-routes.ts`
+   was unmounted but still declared the retired export/import routes, and
+   `smoke:flowdoc`/`smoke:mcp` still called them. They were deleted so the
+   plan's own archive grep can pass; `scripts/ci.mjs` keeps migrate/status/
+   templates/tests/idempotence and drops the retired smoke phase.
+5. **Current docs beyond `API.md`/`http-api.md` were reconciled.** Schema-2 and
+   `templateRoles` material remained in `templates.md`, `concepts.md`,
+   `glossary.md`, `SECURITY.md`, `troubleshooting.md`, `operations.md`,
+   `getting-started.md`, and the embedding guide. They now describe schema-1
+   trees, section review, tree grants, and database/asset backups. Historical
+   `docs/adr/` and `docs/superpowers/` records were left intact.
+6. **Evidence:** `docs/superpowers/reviews/2026-12-09-tree-v1-reset-proof.md`.
