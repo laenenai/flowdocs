@@ -12,9 +12,6 @@ export type SectionPreviewState =
 
 export type SectionPreviewProps = {
   contentDocumentId: string;
-  active: boolean;
-  canActivate: boolean;
-  onActivate(): void;
   /** Bumped when another user's content change should be refetched. */
   revision?: number;
 };
@@ -31,9 +28,6 @@ function previewError(error: unknown): string {
 /** A lazy, socket-free read-only rendering of one section. */
 export function SectionPreview({
   contentDocumentId,
-  active,
-  canActivate,
-  onActivate,
   revision = 0,
 }: SectionPreviewProps) {
   const [state, setState] = useState<SectionPreviewState>({ status: 'loading' });
@@ -44,13 +38,16 @@ export function SectionPreview({
   const [visible, setVisible] = useState(
     () => typeof IntersectionObserver === 'undefined',
   );
-  const placeholderRef = useRef<HTMLDivElement | null>(null);
+  // The same root is rendered in every state so the visibility observer keeps
+  // one stable element to watch while the content moves between loading and
+  // ready.
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const renderedDocumentId = useRef<string | null>(null);
   const hasRendered = useRef(false);
 
   useEffect(() => {
     if (visible || typeof IntersectionObserver === 'undefined') return undefined;
-    const element = placeholderRef.current;
+    const element = rootRef.current;
     if (element === null) return undefined;
     const observer = new IntersectionObserver(
       (entries) => {
@@ -65,7 +62,7 @@ export function SectionPreview({
   }, [visible]);
 
   useEffect(() => {
-    if (active || !visible) return;
+    if (!visible) return;
     // A pause refresh (revision bump) must not blank the section the reader is
     // already looking at. Only a new content document or the first load shows
     // the loading placeholder.
@@ -94,17 +91,14 @@ export function SectionPreview({
         setState({ status: 'error', message: previewError(error) });
       });
     return () => controller.abort();
-  }, [active, contentDocumentId, retry, revision, visible]);
+  }, [contentDocumentId, retry, revision, visible]);
 
-  function activate(): void {
-    if (canActivate) onActivate();
-  }
-
-  if (!visible) {
+  if (!visible || state.status === 'loading' || state.status === 'idle') {
     return (
       <div
-        ref={placeholderRef}
+        ref={rootRef}
         className="section-preview section-preview-loading"
+        data-testid="section-preview"
         aria-busy="true"
       >
         Loading section…
@@ -112,17 +106,14 @@ export function SectionPreview({
     );
   }
 
-  if (state.status === 'loading' || state.status === 'idle') {
-    return (
-      <div className="section-preview section-preview-loading" aria-busy="true">
-        Loading section…
-      </div>
-    );
-  }
-
   if (state.status === 'error') {
     return (
-      <div className="section-preview section-preview-error" role="alert">
+      <div
+        ref={rootRef}
+        className="section-preview section-preview-error"
+        data-testid="section-preview"
+        role="alert"
+      >
         <p>{state.message}</p>
         <button
           type="button"
@@ -138,9 +129,9 @@ export function SectionPreview({
   if (state.html.trim() === '') {
     return (
       <div
+        ref={rootRef}
         className="section-preview section-preview-empty"
         data-testid="section-preview"
-        onClick={activate}
       >
         This section is empty.
       </div>
@@ -149,21 +140,9 @@ export function SectionPreview({
 
   return (
     <div
-      className={`section-preview${canActivate ? ' is-activatable' : ''}`}
+      ref={rootRef}
+      className="section-preview"
       data-testid="section-preview"
-      onClick={(event) => {
-        if ((event.target as HTMLElement).closest('a') !== null) return;
-        activate();
-      }}
-      onKeyDown={(event) => {
-        if (!canActivate) return;
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          activate();
-        }
-      }}
-      role={canActivate ? 'button' : undefined}
-      tabIndex={canActivate ? 0 : undefined}
       // The HTML comes from the editor package's Markdown renderer, not raw
       // user HTML; links/images are emitted by that renderer.
       dangerouslySetInnerHTML={{ __html: state.html }}

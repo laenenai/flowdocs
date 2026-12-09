@@ -25,9 +25,6 @@ describe('SectionPreview', () => {
     render(
       <SectionPreview
         contentDocumentId="content-1"
-        active={false}
-        canActivate
-        onActivate={vi.fn()}
       />,
     );
 
@@ -36,41 +33,11 @@ describe('SectionPreview', () => {
     expect(screen.getByText('bold')).toBeTruthy();
   });
 
-  it('activates on click only when allowed', async () => {
-    loadMock.mockResolvedValue('Body');
-    const onActivate = vi.fn();
-    const { rerender } = render(
-      <SectionPreview
-        contentDocumentId="content-1"
-        active={false}
-        canActivate
-        onActivate={onActivate}
-      />,
-    );
-    await screen.findByText('Body');
-    fireEvent.click(screen.getByTestId('section-preview'));
-    expect(onActivate).toHaveBeenCalledOnce();
-
-    rerender(
-      <SectionPreview
-        contentDocumentId="content-1"
-        active={false}
-        canActivate={false}
-        onActivate={onActivate}
-      />,
-    );
-    fireEvent.click(screen.getByTestId('section-preview'));
-    expect(onActivate).toHaveBeenCalledOnce();
-  });
-
   it('shows an actionable error and can retry', async () => {
     loadMock.mockRejectedValueOnce(new Error('nope')).mockResolvedValueOnce('Recovered');
     render(
       <SectionPreview
         contentDocumentId="content-1"
-        active={false}
-        canActivate
-        onActivate={vi.fn()}
       />,
     );
 
@@ -84,9 +51,6 @@ describe('SectionPreview', () => {
     render(
       <SectionPreview
         contentDocumentId="content-1"
-        active={false}
-        canActivate
-        onActivate={vi.fn()}
       />,
     );
     expect(await screen.findByText('This section is empty.')).toBeTruthy();
@@ -97,9 +61,6 @@ describe('SectionPreview', () => {
     const { rerender } = render(
       <SectionPreview
         contentDocumentId="content-1"
-        active={false}
-        canActivate
-        onActivate={vi.fn()}
         revision={0}
       />,
     );
@@ -108,9 +69,6 @@ describe('SectionPreview', () => {
     rerender(
       <SectionPreview
         contentDocumentId="content-1"
-        active={false}
-        canActivate
-        onActivate={vi.fn()}
         revision={1}
       />,
     );
@@ -130,9 +88,6 @@ describe('SectionPreview', () => {
     const { rerender } = render(
       <SectionPreview
         contentDocumentId="content-1"
-        active={false}
-        canActivate
-        onActivate={vi.fn()}
         revision={0}
       />,
     );
@@ -141,9 +96,6 @@ describe('SectionPreview', () => {
     rerender(
       <SectionPreview
         contentDocumentId="content-1"
-        active={false}
-        canActivate
-        onActivate={vi.fn()}
         revision={1}
       />,
     );
@@ -190,9 +142,6 @@ describe('SectionPreview', () => {
       render(
         <SectionPreview
           contentDocumentId="content-1"
-          active={false}
-          canActivate
-          onActivate={vi.fn()}
         />,
       );
 
@@ -214,9 +163,6 @@ describe('SectionPreview', () => {
     render(
       <SectionPreview
         contentDocumentId="content-1"
-        active={false}
-        canActivate
-        onActivate={vi.fn()}
       />,
     );
     expect(

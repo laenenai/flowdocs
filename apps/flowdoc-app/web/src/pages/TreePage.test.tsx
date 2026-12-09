@@ -170,19 +170,12 @@ vi.mock('../components/SectionEditor', () => ({
 vi.mock('../components/SectionPreview', () => ({
   SectionPreview: (props: {
     contentDocumentId: string;
-    active: boolean;
-    canActivate: boolean;
     revision?: number;
-    onActivate(): void;
   }) => (
     <div
       data-testid="section-preview"
       data-content={props.contentDocumentId}
-      data-activatable={props.canActivate ? 'true' : 'false'}
       data-revision={String(props.revision ?? 0)}
-      onClick={() => {
-        if (props.canActivate) props.onActivate();
-      }}
     />
   ),
 }));
@@ -232,6 +225,7 @@ type FakeEntry = { target: Element; top: number; intersecting: boolean };
 
 class FakeIntersectionObserver {
   static instances: FakeIntersectionObserver[] = [];
+  readonly rootMargin: string;
   readonly elements = new Set<Element>();
   private readonly callback: (
     entries: IntersectionObserverEntry[],
@@ -243,13 +237,20 @@ class FakeIntersectionObserver {
       entries: IntersectionObserverEntry[],
       observer: IntersectionObserver,
     ) => void,
+    options?: IntersectionObserverInit,
   ) {
     this.callback = callback;
+    this.rootMargin = options?.rootMargin ?? '';
     FakeIntersectionObserver.instances.push(this);
   }
 
   observe(element: Element): void {
     this.elements.add(element);
+    if (this.rootMargin === '100% 0px') {
+      queueMicrotask(() => {
+        this.emit([{ target: element, top: 0, intersecting: true }]);
+      });
+    }
   }
 
   unobserve(element: Element): void {
@@ -277,6 +278,14 @@ class FakeIntersectionObserver {
       this as unknown as IntersectionObserver,
     );
   }
+}
+
+function observerFor(rootMargin: string): FakeIntersectionObserver {
+  const observer = FakeIntersectionObserver.instances.find(
+    (entry) => entry.rootMargin === rootMargin,
+  );
+  if (observer === undefined) throw new Error(`missing observer ${rootMargin}`);
+  return observer;
 }
 
 const getTreeMock = vi.mocked(getTree);
@@ -482,29 +491,58 @@ describe('TreePage', () => {
     ).map((heading) => heading.textContent);
     expect(headings).toEqual(['Intro', 'Details']);
     expect(screen.getByRole('heading', { level: 1, name: 'Launch plan' })).toBeTruthy();
-    expect(screen.getAllByTestId('section-preview')).toHaveLength(2);
-    expect(screen.queryByTestId('section-editor')).toBeNull();
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+    expect(screen.queryByTestId('section-preview')).toBeNull();
   });
 
-  it('refetches only the preview for a changed content document', async () => {
+  it('mounts a live editor for every editable section near the viewport', async () => {
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
 
-    expect(contentEventsCapture.ids.sort()).toEqual([CONTENT_A, CONTENT_B].sort());
-    const preview = (id: string) =>
-      screen
-        .getAllByTestId('section-preview')
-        .find((element) => element.getAttribute('data-content') === id)!;
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+    expect(screen.queryByTestId('section-preview')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+  });
 
-    expect(preview(CONTENT_A).getAttribute('data-revision')).toBe('0');
-    expect(preview(CONTENT_B).getAttribute('data-revision')).toBe('0');
+  it('releases a far section to a preview and remounts it when it returns', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+
+    const near = observerFor('100% 0px');
+    const details = sectionElement(NODE_B);
+    await act(async () => {
+      near.emit([{ target: details, top: 900, intersecting: false }]);
+    });
+    expect(screen.getAllByTestId('section-editor')).toHaveLength(1);
+    expect(screen.getByTestId('section-preview').getAttribute('data-content')).toBe(CONTENT_B);
 
     await act(async () => {
-      contentEventsCapture.onChanged?.(CONTENT_A);
+      near.emit([{ target: details, top: 10, intersecting: true }]);
+    });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+  });
+
+  it('keeps the focused section mounted when it leaves the viewport', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    fireEvent.click(screen.getByRole('button', { name: 'Select Details' }));
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+
+    const near = observerFor('100% 0px');
+    await act(async () => {
+      near.emit([{ target: sectionElement(NODE_B), top: 900, intersecting: false }]);
     });
 
-    expect(preview(CONTENT_A).getAttribute('data-revision')).toBe('1');
-    expect(preview(CONTENT_B).getAttribute('data-revision')).toBe('0');
+    expect(
+      within(sectionElement(NODE_B))
+        .getByTestId('section-editor')
+        .getAttribute('data-content'),
+    ).toBe(CONTENT_B);
+    expect(
+      screen.getByRole('button', { name: 'Select Details' }).getAttribute('aria-current'),
+    ).toBe('true');
   });
 
   it('opens and closes the members dialog from the FlowDoc header', async () => {
@@ -526,8 +564,9 @@ describe('TreePage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
     await waitFor(() =>
-      expect(editorCapture.props.at(-1)).toMatchObject({
-        contentDocumentId: CONTENT_A,
+      expect(
+        editorCapture.props.find((props) => props.contentDocumentId === CONTENT_A),
+      ).toMatchObject({
         mentions: expect.any(Object),
         commands: expect.any(Object),
       }),
@@ -539,13 +578,16 @@ describe('TreePage', () => {
     await screen.findByRole('button', { name: 'Select Intro' });
     fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
 
-    await waitFor(() => expect(editorCapture.props.at(-1)).toMatchObject({
-      documentId: TREE_ID,
-      contentDocumentId: CONTENT_A,
-      collabUrl: 'ws://collab.test',
-      collaborationSocket: sharedSocket,
-      accessToken: 'tree-token',
-    }));
+    await waitFor(() =>
+      expect(
+        editorCapture.props.find((props) => props.contentDocumentId === CONTENT_A),
+      ).toMatchObject({
+        documentId: TREE_ID,
+        collabUrl: 'ws://collab.test',
+        collaborationSocket: sharedSocket,
+        accessToken: 'tree-token',
+      }),
+    );
     expect(treeTokenCapture.documentId).toBe(TREE_ID);
     expect(treeTokenCapture.scope).toBe('tree');
   });
@@ -558,65 +600,66 @@ describe('TreePage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
 
     expect(
-      await screen.findByText(
+      (await screen.findAllByText(
         /Could not load the collaboration configuration\. offline/,
-      ),
-    ).toBeTruthy();
+      )).length,
+    ).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('Preparing the section editor…')).toBeNull();
     expect(screen.queryByTestId('section-editor')).toBeNull();
   });
 
-  it('swaps only the activated section into the editor', async () => {
+  it('focus does not unmount other live editors', async () => {
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
 
     fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
-    await waitFor(() =>
-      expect(screen.getByTestId('section-editor').getAttribute('data-content')).toBe(CONTENT_A),
-    );
-    expect(screen.getAllByTestId('section-preview')).toHaveLength(1);
-    expect(screen.getByTestId('section-preview').getAttribute('data-content')).toBe(CONTENT_B);
+    expect(sectionElement(NODE_A).className).toContain('is-active');
+    expect(screen.getAllByTestId('section-editor')).toHaveLength(2);
 
     fireEvent.click(screen.getByRole('button', { name: 'Select Details' }));
-    await waitFor(() =>
-      expect(screen.getByTestId('section-editor').getAttribute('data-content')).toBe(CONTENT_B),
-    );
-    expect(screen.getAllByTestId('section-preview')).toHaveLength(1);
-    expect(screen.getAllByTestId('section-editor')).toHaveLength(1);
-    expect(editorCapture.unmounts).toContain(CONTENT_A);
-    expect(editorCapture.mounts).toContain(CONTENT_B);
+    expect(sectionElement(NODE_B).className).toContain('is-active');
+    expect(sectionElement(NODE_A).className).not.toContain('is-active');
+    expect(screen.getAllByTestId('section-editor')).toHaveLength(2);
+    expect(
+      screen.getByRole('button', { name: 'Select Details' }).getAttribute('aria-current'),
+    ).toBe('true');
+    expect(editorCapture.unmounts).toEqual([]);
   });
 
-  it('scrolls a clicked outline row into view and activates it', async () => {
+  it('scrolls a clicked outline row into view and focuses it', async () => {
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
 
     fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
 
     expect(scrollCapture.scrollIntoView).toHaveBeenCalled();
-    await waitFor(() =>
-      expect(screen.getByTestId('section-editor').getAttribute('data-content')).toBe(CONTENT_A),
-    );
+    expect(sectionElement(NODE_A).className).toContain('is-active');
+    expect(
+      screen.getByRole('button', { name: 'Select Intro' }).getAttribute('aria-current'),
+    ).toBe('true');
   });
 
   it('scroll-spy highlights the visible section without switching the editor', async () => {
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
 
     const intro = sectionElement(NODE_A);
     const details = sectionElement(NODE_B);
-    fireEvent.click(within(intro).getByRole('button', { name: 'Edit' }));
-    await waitFor(() => expect(screen.getByTestId('section-editor')).toBeTruthy());
+    // Focus A without a programmatic scroll, so the spy is not suppressed.
+    fireEvent.click(intro);
 
-    const observer = FakeIntersectionObserver.instances.at(-1)!;
+    const spy = observerFor('-96px 0px -55% 0px');
     await act(async () => {
-      observer.emit([
+      spy.emit([
         { target: intro, top: -320, intersecting: false },
         { target: details, top: -4, intersecting: true },
       ]);
     });
 
-    expect(screen.getByTestId('section-editor').getAttribute('data-content')).toBe(CONTENT_A);
+    expect(screen.getAllByTestId('section-editor')).toHaveLength(2);
+    expect(editorCapture.unmounts).toEqual([]);
     expect(screen.getByRole('button', { name: 'Select Intro' }).getAttribute('aria-current')).toBe('true');
     expect(screen.getByRole('treeitem', { name: /Details/ }).className).toContain('is-visible');
   });
@@ -757,19 +800,18 @@ describe('TreePage', () => {
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
-    await waitFor(() => expect(editorCapture.props.at(-1)).toMatchObject({
-      contentDocumentId: CONTENT_A,
+    await waitFor(() => expect(
+      editorCapture.props.find((props) => props.contentDocumentId === CONTENT_A),
+    ).toMatchObject({
       readOnly: true,
       canComment: true,
     }));
-
-    fireEvent.click(screen.getByRole('button', { name: 'Select Details' }));
-    await waitFor(() => expect(editorCapture.props.at(-1)).toMatchObject({
-      contentDocumentId: CONTENT_B,
+    expect(
+      editorCapture.props.find((props) => props.contentDocumentId === CONTENT_B),
+    ).toMatchObject({
       readOnly: false,
       canComment: false,
-    }));
+    });
   });
 
   it('keeps a section with neither edit nor comment as a static preview', async () => {
@@ -783,12 +825,13 @@ describe('TreePage', () => {
     });
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(1));
 
     const intro = sectionElement(NODE_A);
     expect(within(intro).queryByRole('button', { name: 'Edit' })).toBeNull();
-    expect(within(intro).getByTestId('section-preview').getAttribute('data-activatable')).toBe('false');
+    expect(within(intro).getByTestId('section-preview')).toBeTruthy();
     fireEvent.click(within(intro).getByTestId('section-preview'));
-    expect(screen.queryByTestId('section-editor')).toBeNull();
+    expect(within(intro).queryByTestId('section-editor')).toBeNull();
   });
 
   it('renders a section-scoped snapshot without inventing structure', async () => {
@@ -883,10 +926,14 @@ describe('TreePage', () => {
   it('does not mount an editor for the FlowDoc container row', async () => {
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
 
     fireEvent.click(screen.getByRole('button', { name: 'Select Launch plan' }));
 
-    expect(screen.queryByTestId('section-editor')).toBeNull();
+    // The container is not a content section, so focusing it never adds a
+    // third editor or a section element for the container row.
+    expect(screen.getAllByTestId('section-editor')).toHaveLength(2);
+    expect(document.getElementById(`node-${TREE_ID}`)).toBeNull();
     expect(screen.getByText(/select a section/i)).toBeTruthy();
   });
 
@@ -896,9 +943,8 @@ describe('TreePage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
     await waitFor(() =>
-      expect(screen.getByTestId('section-editor').getAttribute('data-content')).toBe(CONTENT_A),
+      expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(1),
     );
-    expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(1);
 
     getTreeMock.mockResolvedValueOnce({ ...snapshot, treeVersion: 8 });
     fireEvent.click(screen.getByRole('button', { name: 'More actions for Intro' }));
