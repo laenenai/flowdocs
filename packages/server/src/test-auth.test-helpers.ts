@@ -67,11 +67,11 @@ function getPrivateKey(current: TestAuthState): Promise<CryptoKey> {
 export function installTestAuthEnvironment(): void {
   const current = ensureState();
 
-  // The JWT-only contract refuses these variables when they are non-empty,
-  // so remove them rather than setting blank values.
-  delete process.env.AUTH_MODE;
-  delete process.env.ALLOW_UNSAFE_PUBLIC_DEV_AUTH;
-  delete process.env.AUTH_SERVICE_TOKEN;
+  // The JWT-only contract treats blank as unset. Keep the keys defined but
+  // empty so dotenv cannot backfill stale dev values from a developer .env.
+  process.env.AUTH_MODE = '';
+  process.env.ALLOW_UNSAFE_PUBLIC_DEV_AUTH = '';
+  process.env.AUTH_SERVICE_TOKEN = '';
   process.env.AUTH_JWKS_URL = '';
 
   process.env.AUTH_ISSUER = current.issuer;
@@ -89,6 +89,10 @@ export function testAuthEnv(): NodeJS.ProcessEnv {
     AUTH_ISSUER: current.issuer,
     AUTH_AUDIENCE: current.audience,
     AUTH_PUBLIC_KEY_FILE: current.publicKeyFile,
+    // Defined-but-empty blocks a child's dotenv from backfilling stale values.
+    AUTH_MODE: '',
+    ALLOW_UNSAFE_PUBLIC_DEV_AUTH: '',
+    AUTH_SERVICE_TOKEN: '',
     TEST_AUTH_PRIVATE_KEY_FILE: current.privateKeyFile,
     TEST_AUTH_ISSUER: current.issuer,
     TEST_AUTH_AUDIENCE: current.audience,
