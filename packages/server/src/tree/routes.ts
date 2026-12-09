@@ -149,7 +149,7 @@ function treeEtag(snapshot: TreeSnapshot | RecipientTreeSnapshot): string {
 
 function ownerProjection(access: AccessClaims, documentId: string): boolean {
   if (access.role !== 'owner') return false;
-  if (access.wildcard === true || access.treeGrants === undefined) return true;
+  if (access.treeGrants === undefined) return true;
   return access.treeGrants.some((grant) =>
     grant.treeId === documentId && grant.role === 'owner' &&
     grant.nodeId === undefined && grant.documentId === undefined

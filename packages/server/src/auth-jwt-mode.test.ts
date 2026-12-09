@@ -805,16 +805,14 @@ describe('production startup boundaries', () => {
     );
   });
 
-  it('rejects AUTH_MODE=dev in production', () => {
+  it('rejects AUTH_MODE in production under the removed-variable contract', () => {
     const result = runEnv({
       ...baseEnv(),
       AUTH_MODE: 'dev',
       NODE_ENV: 'production',
     });
     expect(result.status).not.toBe(0);
-    expect(String(result.stderr)).toContain(
-      'AUTH_MODE=dev is not allowed when NODE_ENV=production',
-    );
+    expect(String(result.stderr)).toContain('AUTH_MODE was removed');
   });
 
   it('allows jwt mode without AUTH_SERVICE_TOKEN', () => {

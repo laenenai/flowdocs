@@ -102,10 +102,33 @@ function readOptionalBoolean(
   return value;
 }
 
+/**
+ * Rejects auth claims removed with dev mode and malformed privilege flags.
+ * A legacy `wildcard` claim must never be accepted; `service`/`admin` must be
+ * booleans, and `admin` requires `service`.
+ */
+export function assertNoLegacyAuthClaims(
+  payload: Record<string, unknown>,
+): void {
+  if (payload.wildcard !== undefined) {
+    throw new AccessTokenError();
+  }
+  for (const name of ['service', 'admin'] as const) {
+    const value = payload[name];
+    if (value !== undefined && typeof value !== 'boolean') {
+      throw new AccessTokenError();
+    }
+  }
+  if (payload.admin === true && payload.service !== true) {
+    throw new AccessTokenError();
+  }
+}
+
 function toAccessClaims(
   payload: Record<string, unknown>,
   clockToleranceSeconds: number,
 ): AccessClaims {
+  assertNoLegacyAuthClaims(payload);
   // `jwtVerify` validates iss/aud/exp/nbf and the signature. Our contract also
   // requires these scope and identity claims. Fail closed when any of them are
   // missing or malformed; there is no compatibility window for flat tokens.

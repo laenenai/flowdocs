@@ -200,11 +200,15 @@ job "flowdoc-api" {
         NODE_ENV = "production"
 
         # Production contract (refused by the app otherwise):
-        AUTH_MODE                = "jwt"
         AUTO_MIGRATE             = "false"
         ALLOW_PENDING_MIGRATIONS = "false"
         ENCRYPTION_PROVIDER      = "openbao"
         STORAGE_PROVIDER         = "s3"
+
+        # The container listens on every interface; the loopback default is
+        # only for local processes.
+        API_BIND_HOST    = "0.0.0.0"
+        COLLAB_BIND_HOST = "0.0.0.0"
 
         # Instance identity: allocation-unique id + the client's DC.
         INSTANCE_DC = "${node.datacenter}"
@@ -249,18 +253,14 @@ job "flowdoc-api" {
       # REDIS_SENTINEL_PASSWORD authenticates the Sentinel processes
       # themselves when they require it.
       #
-      # Auth: AUTH_MODE=jwt requires either a service token (collection
-      # create/list routes) or AUTH_DISABLE_COLLECTION_ROUTES=true. The
-      # API job ships the service token, rendered from OpenBao; jobs that
-      # must not expose collection routes at all may delete this line and
-      # set AUTH_DISABLE_COLLECTION_ROUTES=true instead — env.ts rejects
-      # any jwt-mode configuration with neither (proved by
-      # packages/server/src/nomad-production-config.test.ts).
+      # Auth: service administration is a short-lived JWT minted with
+      # `mise run token -- --service --admin`; there is no static service
+      # token. Jobs that must not expose collection routes at all may set
+      # AUTH_DISABLE_COLLECTION_ROUTES=true.
       template {
         data = <<EOT
 DATABASE_URL=postgres://{{ with secret "database/static-creds/flowdoc-runtime" }}{{ .Data.username }}:{{ .Data.password }}{{ end }}@postgres.flowdoc.internal:5432/flowdoc?uselibpqcompat=true&sslmode=verify-full&sslrootcert=/secrets/postgres-ca.pem
 INSTANCE_ID={{ env "NOMAD_ALLOC_ID" }}
-AUTH_SERVICE_TOKEN={{ with secret "kv/data/flowdoc/auth" }}{{ .Data.data.service_token }}{{ end }}
 REDIS_SENTINELS=sentinel-1.flowdoc.internal:26379,sentinel-2.flowdoc.internal:26379,sentinel-3.flowdoc.internal:26379
 REDIS_NAME=flowdoc
 REDIS_PASSWORD={{ with secret "kv/data/flowdoc/redis" }}{{ .Data.data.password }}{{ end }}

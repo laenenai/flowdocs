@@ -20,7 +20,7 @@ import {
 import type {PoolClient} from 'pg';
 import * as Y from 'yjs';
 
-import {getDevUser, type Actor} from './auth.js';
+import {SERVICE_ACTOR, type Actor} from './auth.js';
 import {pool} from './db-pool.js';
 import {bindHeadlessDocument, createHeadlessEditor} from './editor.js';
 import {
@@ -140,8 +140,11 @@ export async function listBlocks(
   documentId: string,
 ): Promise<BlockSummary[]> {
   return withDocumentLock(documentId, () =>
-    withLiveDocument(hocuspocus, documentId, ({editor}) =>
-      editor.read('latest', () => $blockSummaries()),
+    withLiveDocument(
+      hocuspocus,
+      documentId,
+      ({editor}) => editor.read('latest', () => $blockSummaries()),
+      SERVICE_ACTOR,
     ),
   );
 }
@@ -151,20 +154,24 @@ export async function readDocumentSegments(
   documentId: string,
 ): Promise<TranslationSegment[]> {
   return withDocumentLock(documentId, () =>
-    withLiveDocument(hocuspocus, documentId, ({editor}) =>
-      editor.read('latest', () => {
-        const segments: TranslationSegment[] = [];
-        for (const {node} of $walkDocumentBlocks()) {
-          const blockId = $getBlockId(node);
-          if (blockId) {
-            segments.push({
-              blockId,
-              markdown: $blockMarkdown(node),
-            });
+    withLiveDocument(
+      hocuspocus,
+      documentId,
+      ({editor}) =>
+        editor.read('latest', () => {
+          const segments: TranslationSegment[] = [];
+          for (const {node} of $walkDocumentBlocks()) {
+            const blockId = $getBlockId(node);
+            if (blockId) {
+              segments.push({
+                blockId,
+                markdown: $blockMarkdown(node),
+              });
+            }
           }
-        }
-        return segments;
-      }),
+          return segments;
+        }),
+      SERVICE_ACTOR,
     ),
   );
 }
@@ -175,8 +182,11 @@ export async function readBlockMarkdown(
   blockId: string,
 ): Promise<string> {
   return withDocumentLock(documentId, () =>
-    withLiveDocument(hocuspocus, documentId, ({editor}) =>
-      editor.read('latest', () => $blockMarkdown($blockById(blockId))),
+    withLiveDocument(
+      hocuspocus,
+      documentId,
+      ({editor}) => editor.read('latest', () => $blockMarkdown($blockById(blockId))),
+      SERVICE_ACTOR,
     ),
   );
 }
@@ -186,8 +196,11 @@ export async function exportDocumentMarkdown(
   documentId: string,
 ): Promise<string> {
   return withDocumentLock(documentId, () =>
-    withLiveDocument(hocuspocus, documentId, ({editor}) =>
-      editor.read('latest', () => $documentMarkdown()),
+    withLiveDocument(
+      hocuspocus,
+      documentId,
+      ({editor}) => editor.read('latest', () => $documentMarkdown()),
+      SERVICE_ACTOR,
     ),
   );
 }
@@ -210,7 +223,7 @@ export async function importDocumentMarkdown(
   hocuspocus: Hocuspocus,
   documentId: string,
   markdown: string,
-  actor: Actor = getDevUser(),
+  actor: Actor,
 ): Promise<void> {
   await withDocumentLock(documentId, () =>
     withLiveDocument(
@@ -244,7 +257,7 @@ export async function replaceBlockMarkdown(
   documentId: string,
   blockId: string,
   markdown: string,
-  actor: Actor = getDevUser(),
+  actor: Actor,
 ): Promise<string> {
   return withDocumentLock(documentId, () =>
     withLiveDocument(
@@ -289,7 +302,7 @@ export async function replacePlannedTextEdits(
   hocuspocus: Hocuspocus,
   documentId: string,
   edits: readonly PlannedTextEdit[],
-  actor: Actor = getDevUser(),
+  actor: Actor,
 ): Promise<PlannedTextEditResult> {
   assertReplacementTextsWithinLimit(edits.map((edit) => edit.replacement));
   return withDocumentLock(documentId, () =>
@@ -347,8 +360,8 @@ export async function insertBlocks(
   hocuspocus: Hocuspocus,
   documentId: string,
   markdown: string,
-  afterBlockId?: string,
-  actor: Actor = getDevUser(),
+  afterBlockId: string | undefined,
+  actor: Actor,
 ): Promise<{inserted: number; blockIds: string[]}> {
   return withDocumentLock(documentId, () =>
     withLiveDocument(hocuspocus, documentId, async ({editor, transact}) => {
@@ -413,7 +426,7 @@ export async function deleteBlock(
   hocuspocus: Hocuspocus,
   documentId: string,
   blockId: string,
-  actor: Actor = getDevUser(),
+  actor: Actor,
 ): Promise<void> {
   await withDocumentLock(documentId, () =>
     withLiveDocument(
@@ -487,7 +500,7 @@ export async function restoreDocumentFromJSON(
   hocuspocus: Hocuspocus,
   documentId: string,
   json: SerializedEditorState,
-  actor: Actor = getDevUser(),
+  actor: Actor,
 ): Promise<Uint8Array> {
   return withDocumentLock(documentId, async () => {
     return withLiveDocument(

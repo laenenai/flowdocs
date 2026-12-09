@@ -2,7 +2,7 @@ import type {onChangePayload} from '@hocuspocus/server';
 import type {PoolClient} from 'pg';
 import * as Y from 'yjs';
 
-import {getDevUser, type Actor} from './auth.js';
+import {SERVICE_ACTOR, type Actor} from './auth.js';
 import type {StoreRevisionInput, StoredRevision} from './document-persistence.js';
 import {insertVersion, insertVersionAt} from './history-db.js';
 import {getInstanceState} from './instance.js';
@@ -103,7 +103,7 @@ function actorFromPayload(payload: onChangePayload): Actor {
   const directContext = payload.context as
     | {user?: Actor; skipHistory?: boolean}
     | undefined;
-  return connectionContext?.user ?? directContext?.user ?? getDevUser();
+  return connectionContext?.user ?? directContext?.user ?? SERVICE_ACTOR;
 }
 
 function shouldSkip(payload: onChangePayload): boolean {

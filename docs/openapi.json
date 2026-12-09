@@ -138,28 +138,6 @@
         }
       }
     },
-    "/api/auth/config": {
-      "get": {
-        "tags": [
-          "Auth"
-        ],
-        "summary": "Public auth mode",
-        "description": "Non-secret configuration used by the sandbox to decide whether to request a development token.",
-        "operationId": "getAuthConfig",
-        "responses": {
-          "200": {
-            "description": "Current auth mode",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AuthConfig"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/privacy/erasures": {
       "post": {
         "tags": [
@@ -380,44 +358,6 @@
           },
           "403": {
             "description": "Privacy service required"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/api/dev/token": {
-      "post": {
-        "tags": [
-          "Auth"
-        ],
-        "summary": "Mint a development token",
-        "description": "Available only when AUTH_MODE=dev. Production must use a host-minted JWT.",
-        "operationId": "createDevToken",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DevTokenRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Signed development token",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DevTokenResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -4322,68 +4262,6 @@
                 }
               }
             }
-          }
-        }
-      },
-      "AuthConfig": {
-        "type": "object",
-        "required": [
-          "mode"
-        ],
-        "properties": {
-          "mode": {
-            "type": "string",
-            "enum": [
-              "dev",
-              "jwt"
-            ]
-          }
-        }
-      },
-      "DevTokenRequest": {
-        "type": "object",
-        "required": [
-          "role"
-        ],
-        "properties": {
-          "documentId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "bucket": {
-            "type": "string",
-            "minLength": 3,
-            "maxLength": 63
-          },
-          "prefix": {
-            "type": "string",
-            "description": "Empty or ends with \"/\"."
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "viewer",
-              "commenter",
-              "editor",
-              "owner"
-            ]
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 80
-          }
-        },
-        "description": "Provide documentId OR bucket (with optional prefix), never both. Available only when AUTH_MODE=dev."
-      },
-      "DevTokenResponse": {
-        "type": "object",
-        "required": [
-          "token"
-        ],
-        "properties": {
-          "token": {
-            "type": "string"
           }
         }
       },

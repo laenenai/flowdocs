@@ -33,6 +33,7 @@ import {
   type TextFormatType,
 } from 'lexical';
 
+import {SERVICE_ACTOR} from '../auth.js';
 import {$isHostAnchorNode, type HostAnchorNode} from '../host-anchor-node.js';
 import {$isImageNode} from '../image-node.js';
 import {withLiveDocument} from '../live-document.js';
@@ -518,6 +519,7 @@ export async function projectDocument(
             blocks,
           };
         }),
+      SERVICE_ACTOR,
     ),
   );
 }

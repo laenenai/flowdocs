@@ -582,17 +582,6 @@ export function buildCollaborationServerConfiguration(
     // the subsequent crossws/ws handshake short-circuit on its
     // readable/writable check, so nothing is written to it.
     async onUpgrade({socket}) {
-      if (env.AUTH_MODE === 'dev' && !env.ALLOW_UNSAFE_PUBLIC_DEV_AUTH) {
-        const peer = socket.remoteAddress ?? '';
-        // A real TCP peer is always present. Bare configuration probes may
-        // omit it; their admission gate assertion remains authoritative.
-        if (peer !== '' && !(peer === '::1' || peer.startsWith('127.') || peer.startsWith('::ffff:127.'))) {
-          // A public/proxy peer is never promoted into dev trust by headers.
-          socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-          socket.destroy();
-          return;
-        }
-      }
       const dependencyAdmission = options.gate?.admit();
       const admission = dependencyAdmission !== undefined && !dependencyAdmission.ok
         ? dependencyAdmission

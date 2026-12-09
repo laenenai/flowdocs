@@ -2,13 +2,10 @@
 // C3): HCL parsing alone cannot prove the job's environment passes the
 // application's own production validation.
 //
-// Interim auth state: env.ts still reads AUTH_MODE (including its production
-// refusal) until the Task 12 JWT-only cutover, but the static
-// AUTH_SERVICE_TOKEN is no longer a startup requirement — service
-// administration is a short-lived JWT claim. The shipped manifest still
-// renders that static token until the Task 16 deployment-artifact cleanup,
-// so this suite keeps pinning the interim rendered environment (and the
-// negative proof that the token is no longer required at boot).
+// JWT-only auth contract: the shipped manifest no longer renders AUTH_MODE or
+// AUTH_SERVICE_TOKEN (env.ts refuses both), sets explicit container binds,
+// and configures issuer/audience plus exactly one key source. Service
+// administration is a short-lived JWT claim minted with `mise run token`.
 //
 // This test extracts the environment the job would render (the `env {}`
 // block plus the OpenBao template stanza, with dummy values substituted
@@ -93,7 +90,6 @@ function renderedEnvironment(hcl: string): Record<string, string> {
       '?uselibpqcompat=true&sslmode=verify-full&sslrootcert=/secrets/postgres-ca.pem',
     INSTANCE_ID: 'alloc-dummy',
     INSTANCE_DC: 'dc1',
-    AUTH_SERVICE_TOKEN: 'dummy-service-token',
     REDIS_PASSWORD: 'dummy',
     REDIS_SENTINEL_PASSWORD: 'dummy',
     OPENBAO_TOKEN: 'dummy',
@@ -123,6 +119,13 @@ function productionProcessEnv(hcl: string): NodeJS.ProcessEnv {
     ENCRYPTION_ALLOW_LEGACY_PLAINTEXT: 'false',
     OPENBAO_ALLOW_HTTP: 'false',
     API_DOCS_ENABLED: 'true',
+    // The manifest configures AUTH_JWKS_URL, so the other key source and the
+    // removed dev variables must be absent even when the test process has
+    // them in its ambient environment.
+    AUTH_PUBLIC_KEY_FILE: '',
+    AUTH_MODE: '',
+    AUTH_SERVICE_TOKEN: '',
+    ALLOW_UNSAFE_PUBLIC_DEV_AUTH: '',
   };
 }
 
@@ -137,17 +140,24 @@ afterAll(() => {
 });
 
 describe('the shipped Nomad API job', () => {
-  it('still renders the interim jwt service token until the Task 16 manifest cleanup', () => {
+  it('renders no removed dev-auth variables and sets explicit container binds', () => {
+    const envBlock = envBlockEntries(JOB);
     const template = templateEnvEntries(JOB);
-    expect(
-      template,
-      'the interim manifest still ships the static service token from OpenBao; ' +
-        'it is no longer a startup requirement and Task 16 removes it',
-    ).toHaveProperty('AUTH_SERVICE_TOKEN');
-    expect(template.AUTH_SERVICE_TOKEN).toContain('kv/data/flowdoc/auth');
-    // The mode is still in the shipped manifest until Task 16; env.ts still
-    // tolerates it until the Task 12 JWT-only cutover.
-    expect(envBlockEntries(JOB).AUTH_MODE).toBe('jwt');
+    for (const key of [
+      'AUTH_MODE',
+      'AUTH_SERVICE_TOKEN',
+      'ALLOW_UNSAFE_PUBLIC_DEV_AUTH',
+    ]) {
+      expect(envBlock).not.toHaveProperty(key);
+      expect(template).not.toHaveProperty(key);
+    }
+    expect(envBlock.API_BIND_HOST).toBe('0.0.0.0');
+    expect(envBlock.COLLAB_BIND_HOST).toBe('0.0.0.0');
+    expect(envBlock.AUTH_ISSUER).toBe('https://sso.example.com');
+    expect(envBlock.AUTH_AUDIENCE).toBe('flowdoc');
+    expect(envBlock.AUTH_JWKS_URL).toBe(
+      'https://sso.example.com/.well-known/jwks.json',
+    );
   });
 
   it('demands verify-full postgres TLS with the rendered cluster CA (review I7)', () => {
@@ -179,8 +189,10 @@ describe('the shipped Nomad API job', () => {
     Object.assign(process.env, productionProcessEnv(JOB));
     const {env} = await import('./env.js');
     expect(env.NODE_ENV).toBe('production');
-    expect(env.AUTH_MODE).toBe('jwt');
-    expect(env.AUTH_SERVICE_TOKEN).toBe('dummy-service-token');
+    expect('AUTH_MODE' in env).toBe(false);
+    expect('AUTH_SERVICE_TOKEN' in env).toBe(false);
+    expect(env.API_BIND_HOST).toBe('0.0.0.0');
+    expect(env.COLLAB_BIND_HOST).toBe('0.0.0.0');
     expect(env.AUTO_MIGRATE).toBe(false);
     expect(env.ALLOW_PENDING_MIGRATIONS).toBe(false);
     expect(env.ENCRYPTION_PROVIDER).toBe('openbao');
@@ -189,17 +201,18 @@ describe('the shipped Nomad API job', () => {
     expect(env.DB_POOL_MAX).toBe(20);
   });
 
-  it('boots jwt mode without a static service token', async () => {
-    // Service administration now comes from short-lived JWT claims, so the
-    // static token is no longer a startup requirement.
-    const withoutToken = productionProcessEnv(JOB);
-    withoutToken.AUTH_SERVICE_TOKEN = '';
-    delete process.env.AUTH_SERVICE_TOKEN;
-    Object.assign(process.env, withoutToken);
+  it('refuses a reintroduced AUTH_MODE even in production', async () => {
+    Object.assign(process.env, {
+      ...productionProcessEnv(JOB),
+      AUTH_MODE: 'jwt',
+    });
     vi.resetModules();
-    const {env} = await import('./env.js');
-    expect(env.AUTH_MODE).toBe('jwt');
-    expect(env.AUTH_SERVICE_TOKEN).toBe('');
+    try {
+      await expect(import('./env.js')).rejects.toThrow('AUTH_MODE was removed');
+    } finally {
+      delete process.env.AUTH_MODE;
+      vi.resetModules();
+    }
   });
 
   it('refuses the pre-fix TLS shape: sslmode=require is not accepted as the production form', async () => {

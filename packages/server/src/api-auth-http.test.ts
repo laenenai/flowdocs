@@ -392,6 +392,40 @@ describe('real HTTP auth boundaries', () => {
     );
   });
 
+  it('attributes a REST markdown mutation to the verified token actor', async () => {
+    mocks.importDocumentMarkdown.mockClear();
+    const attributed = await mintTestToken({
+      actor: {color: '#123456', id: 'user_999', name: 'Grace Hopper'},
+      bucket: 'acme',
+      documentId: DOCUMENT_ID,
+      prefix: 'contracts/',
+      role: 'editor',
+    });
+    const response = await request(`/api/documents/${DOCUMENT_ID}/markdown`, {
+      body: JSON.stringify({markdown: '# attributed'}),
+      headers: {
+        ...bearer(attributed),
+        'content-type': 'application/json',
+        'x-actor-id': 'mallory',
+        'x-actor-name': 'Mallory',
+      },
+      method: 'PUT',
+    });
+    expect(response.status).toBe(200);
+    expect(mocks.importDocumentMarkdown).toHaveBeenCalledWith(
+      expect.anything(),
+      DOCUMENT_ID,
+      '# attributed',
+      {color: '#123456', id: 'user_999', name: 'Grace Hopper'},
+    );
+    expect(mocks.importDocumentMarkdown).not.toHaveBeenCalledWith(
+      expect.anything(),
+      DOCUMENT_ID,
+      '# attributed',
+      {id: 'service-account', name: 'Service'},
+    );
+  });
+
   it('keeps whole-document writes on the base write capability', async () => {
     const sectionEditor = await token('commenter', DOCUMENT_ID);
     mocks.importDocumentMarkdown.mockClear();

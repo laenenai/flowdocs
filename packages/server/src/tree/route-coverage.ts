@@ -227,7 +227,6 @@ const ALWAYS_COLLECTION_ROUTES: TreeRouteCoverageEntry[] = [
   publicRoute('GET', '/metrics'),
   publicRoute('GET', '/api/health'),
   publicRoute('GET', '/api/ready'),
-  publicRoute('GET', '/api/auth/config'),
 ];
 
 const DOC_ROUTES = [
@@ -241,9 +240,6 @@ export const TREE_ROUTE_COVERAGE: readonly TreeRouteCoverageEntry[] = [
   ...ALWAYS_DOCUMENT_ROUTES,
   ...ALWAYS_COLLECTION_ROUTES,
   ...(env.API_DOCS_ENABLED ? DOC_ROUTES : []),
-  ...(env.AUTH_MODE === 'dev'
-    ? [{method: 'POST', path: '/api/dev/token', documentIdFrom: 'body', capability: 'tree-control'} as const]
-    : []),
   ...(!env.AUTH_DISABLE_COLLECTION_ROUTES
     ? [collection('GET', '/api/documents'), collection('POST', '/api/documents')]
     : []),

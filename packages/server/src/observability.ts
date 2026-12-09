@@ -10,7 +10,7 @@ export type OperationalEvent = {
 
 const ROUTES = new Set([
   '/api/documents/:id', '/api/documents/:id/markdown', '/api/documents/:id/tree',
-  '/api/documents/:id/comments', '/api/events', '/api/dev/token', '/api/ready',
+  '/api/documents/:id/comments', '/api/events', '/api/ready',
   '/api/privacy/erasures', '/api/privacy/erasures/:erasureId/approve',
   '/api/privacy/holds', '/api/privacy/holds/:holdId', '/metrics', 'hocuspocus:update',
   'hocuspocus:authenticate', 'tree-retention-worker', 'unknown', 'unmatched',
