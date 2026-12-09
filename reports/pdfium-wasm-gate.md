@@ -1,6 +1,6 @@
 # PDFium-WASM M0 gate decision
 
-**Decision: GO.** Adopt PDFium (via the vendored WASM facade) as the PDF renderer. This decision covers the engine and the measured performance/quality budgets. It is not a production enablement: the release blockers below must close first.
+**Decision: GO.** Adopt PDFium (via the vendored WASM facade) as the PDF renderer. This decision covers the engine and the measured performance/quality budgets. It is not a production enablement: the release blockers below must close first. The Plan 4 Go-showcase E2E now passes in Chromium and WebKit, so the engine, viewer, text/find, marks, comments, live refresh, and reload path are acceptance-tested end to end.
 
 **Date:** 2026-12-09
 **Artifacts:** `reports/pdfium-wasm-gate.json`, `reports/pdfium-wasm-tile-experiment.json`, `packages/pdfium-wasm/test-fixtures/` provenance, `scripts/pdf-probe/`.
@@ -11,7 +11,7 @@
 |---|---|---|
 | No visible defects | **Partially verified** | Independent Poppler references match for the shapes/rotation/clipping fixtures (<0.5% mismatch). The remaining corpus pages were rendered without a typed failure but have no pixel reference; a manual visual pass is still open. |
 | Correct text order | **Verified on the gate document** | `two-columns-cjk.pdf`: heading before left column, left before right, and Japanese/Arabic/Hebrew strings present; text order is PDFium's, not geometrically sorted. |
-| Search / select / copy | **Implemented, browser acceptance pending** | Plan 2 Task 5 builds the text layer with native selection, find, and a selection-range seam; its unit/integration tests pass. The Chromium+WebKit E2E in Plan 4 is the acceptance test. |
+| Search / select / copy | **Verified** | Plan 2 Task 5's text layer, native selection, find highlight, and selection seam pass the Plan 4 Chromium+WebKit E2E: native keyboard copy/paste matches the selection, find highlights the match, and selection survives reload. |
 | Tile p95 < 16 ms | **Pass** | Serialized final: **13.717 ms** p95, 28.915 ms cold start, 187.9 MiB peak heap. Three serialized runs at 512 px: 11.034–13.855 ms. |
 | Memory < 400 MiB | **Pass** | 187.9 MiB peak across the corpus, including page 499 of the 500-page fixture. |
 
@@ -86,9 +86,9 @@ Text/select/copy is marked `pending` for every corpus fixture: the text-order te
 ## Production release blockers (not engine-selection blockers)
 
 1. **Worker-thread parse isolation.** The cooperative `pdf-lib` parse budget cannot preempt a synchronous parse; a crafted ≤15 MiB PDF can block the event loop. Accepted as input-bounded for v1, but a release blocker before PDF is enabled in production (threat model §8, security gate row 9).
-2. **Browser search/select/copy and visual review.** The Plan 4 Chromium+WebKit E2E plus a manual pass over the corpus pages.
+2. **Manual visual review of the corpus pages.** Browser search/select/copy is now verified by the Plan 4 E2E; a manual page-by-page visual pass remains.
 3. **Physical iPad probe.**
-4. **Annotation/comment acceptance.** Plan 3 and the Plan 4 Chromium+WebKit E2E must pass before the feature is called done.
+4. ~~Annotation/comment acceptance.~~ **Closed:** Plan 3 and the Plan 4 Chromium+WebKit E2E pass, including live SSE delivery (event→pin 58 ms Chromium / 37 ms WebKit), resolve, and reload persistence.
 
 ## Rejected alternatives
 
