@@ -611,6 +611,49 @@ describe('block cover through the provider', () => {
     expect(renderer.handle.renderTile).toHaveBeenCalledTimes(1);
   });
 
+  it('aborts an in-flight renderer scope and starts with an empty cache after re-enabling', async () => {
+    stubCanvasEncode();
+    const renderer = makeRenderer(2);
+    const signals: Array<AbortSignal | undefined> = [];
+    let resolveFirst!: (bytes: ArrayBuffer) => void;
+    const loadBytes = vi.fn(
+      (_assetId: string, signal?: AbortSignal) =>
+        new Promise<ArrayBuffer>((resolve) => {
+          signals.push(signal);
+          if (signals.length === 1) {
+            resolveFirst = resolve;
+          } else {
+            resolve(new ArrayBuffer(0));
+          }
+        }),
+    );
+    const view = render(<EditorWithPdf assets={null} pdf={{renderer, loadBytes}} />);
+    await waitFor(() => expect(loadBytes).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('img', {name: 'Loading Contract'})).toBeTruthy();
+
+    view.rerender(
+      <EditorWithPdf assets={null} pdf={{renderer, loadBytes, pdfEnabled: false}} />,
+    );
+    expect(
+      await screen.findByRole('img', {name: 'Contract (PDF, 2 pages)'}),
+    ).toBeTruthy();
+    expect(signals[0]?.aborted).toBe(true);
+    expect(renderer.open).not.toHaveBeenCalled();
+
+    view.rerender(<EditorWithPdf assets={null} pdf={{renderer, loadBytes}} />);
+    expect(await screen.findByRole('img', {name: 'Contract'})).toBeTruthy();
+    // A fresh scope reloads bytes instead of reusing the retired pending entry.
+    expect(loadBytes).toHaveBeenCalledTimes(2);
+    expect(renderer.open).toHaveBeenCalledTimes(1);
+
+    // Late bytes from the retired scope cannot render into the new one.
+    resolveFirst(new ArrayBuffer(4));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(renderer.open).toHaveBeenCalledTimes(1);
+    expect(renderer.handle.pageInfo).toHaveBeenCalledTimes(1);
+    expect(signals[1]?.aborted).toBe(false);
+  });
+
   it('clears the rendered cover cache when the provider unmounts', async () => {
     stubCanvasEncode();
     const renderer = makeRenderer(2);

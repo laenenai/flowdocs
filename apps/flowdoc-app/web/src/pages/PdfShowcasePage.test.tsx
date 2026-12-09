@@ -285,6 +285,14 @@ function currentViewerProps(): PdfViewerProps {
   return viewerState.props as PdfViewerProps;
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 async function uploadPdf(file = new File(['%PDF-1.7'], 'review.pdf', { type: 'application/pdf' })) {
   fireEvent.change(await screen.findByLabelText('PDF file'), { target: { files: [file] } });
   await screen.findByRole('img', { name: 'Page 1 thumbnail for Launch review' });
@@ -480,6 +488,74 @@ describe('PdfShowcasePage', () => {
 
     expect(await screen.findByRole('status')).toBeTruthy();
     expect(getAppConfigMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores an older enabled response that arrives after a newer disabled response', async () => {
+    const mountRequest = deferred<{ collabUrl: string; bucket: string; pdfEnabled: boolean }>();
+    const focusRequest = deferred<{ collabUrl: string; bucket: string; pdfEnabled: boolean }>();
+    getAppConfigMock
+      .mockImplementationOnce(() => mountRequest.promise)
+      .mockImplementationOnce(() => focusRequest.promise);
+    renderShowcase(`/pdf/${DOCUMENT_ID}`);
+    await waitFor(() => expect(getAppConfigMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.focus(window);
+    expect(getAppConfigMock).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      focusRequest.resolve({
+        collabUrl: 'ws://collab.test',
+        bucket: 'default',
+        pdfEnabled: false,
+      });
+      await focusRequest.promise;
+    });
+    await act(async () => {
+      mountRequest.resolve({
+        collabUrl: 'ws://collab.test',
+        bucket: 'default',
+        pdfEnabled: true,
+      });
+      await mountRequest.promise;
+    });
+
+    expect(screen.getByRole('status').textContent).toContain('PDF support is disabled');
+    expect(screen.queryByLabelText('PDF file')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Open PDF/ })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'PDF viewer' })).toBeNull();
+  });
+
+  it('ignores an older disabled response that arrives after a newer enabled response', async () => {
+    const mountRequest = deferred<{ collabUrl: string; bucket: string; pdfEnabled: boolean }>();
+    const focusRequest = deferred<{ collabUrl: string; bucket: string; pdfEnabled: boolean }>();
+    getAppConfigMock
+      .mockImplementationOnce(() => mountRequest.promise)
+      .mockImplementationOnce(() => focusRequest.promise);
+    renderShowcase();
+    await waitFor(() => expect(getAppConfigMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.focus(window);
+    expect(getAppConfigMock).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      focusRequest.resolve({
+        collabUrl: 'ws://collab.test',
+        bucket: 'default',
+        pdfEnabled: true,
+      });
+      await focusRequest.promise;
+    });
+    expect(await screen.findByRole('button', { name: 'New PDF review' })).toBeTruthy();
+    await act(async () => {
+      mountRequest.resolve({
+        collabUrl: 'ws://collab.test',
+        bucket: 'default',
+        pdfEnabled: false,
+      });
+      await mountRequest.promise;
+    });
+
+    expect(screen.getByRole('button', { name: 'New PDF review' })).toBeTruthy();
+    expect(screen.queryByRole('form', { name: 'Create a PDF review' })).not.toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
   });
 
   it('creates a document and navigates without initializing PDFium on the empty gallery', async () => {
