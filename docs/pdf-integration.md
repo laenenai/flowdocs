@@ -317,7 +317,7 @@ What each piece is for:
 
 - `'wasm-unsafe-eval'` — instantiating WebAssembly is blocked by `script-src`
   without it. Avoid the broader `'unsafe-eval'`.
-- `worker-src 'self' blob:'` — required to construct the default module worker;
+- `worker-src 'self' blob:` — required to construct the default module worker;
   `worker-src` must include the worker URL's origin. CSP `child-src`, if used,
   does not replace it. The default worker also requires `script-src 'self'
   'wasm-unsafe-eval'` as shown above; any CDN variation needs explicit
