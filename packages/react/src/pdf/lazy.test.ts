@@ -20,9 +20,10 @@
 // path, not of the entry's export graph. A host that renders no PDF block
 // never pays for the engine.
 //
-// Maintenance: when a real engine loader module lands under `src/pdf/`
-// (for example a `createPdfiumRenderer` factory around a dynamic `import()`),
-// add it to the mock list below so this proof keeps covering it.
+// Maintenance: the engine loader module (`pdfiumRenderer`, a
+// `createPdfiumRenderer` factory around a dynamic `import()`) is mocked
+// below. When another engine-touching module lands under `src/pdf/`, add it
+// to the mock list too so this proof keeps covering it.
 import {cleanup, render, waitFor} from '@testing-library/react';
 import {createElement} from 'react';
 import {Awareness} from 'y-protocols/awareness';
@@ -68,6 +69,15 @@ vi.mock('./annotations', () => {
 vi.mock('./renderer', () => {
   pdfModuleLoads.add('pdf/renderer');
   return {};
+});
+vi.mock('./pdfiumRenderer', () => {
+  pdfModuleLoads.add('pdf/pdfiumRenderer');
+  return {
+    PDFIUM_MODULE_ID: 'pdfium-wasm',
+    createPdfiumRenderer: () => {
+      throw new Error('pdf module must not load');
+    },
+  };
 });
 vi.mock('./types', () => {
   pdfModuleLoads.add('pdf/types');

@@ -268,3 +268,12 @@ export type {
   PdfThumbnailProps,
   SerializedPdfNode,
 } from './pdf/PdfNode';
+export {createPdfiumRenderer, PDFIUM_MODULE_ID} from './pdf/pdfiumRenderer';
+export type {
+  CreatePdfiumRendererOptions,
+  PdfiumDocument,
+  PdfiumModule,
+  PdfiumPageInfo,
+  PdfiumRect,
+  PdfiumTextChar,
+} from './pdf/pdfiumRenderer';
