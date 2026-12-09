@@ -139,7 +139,7 @@ describe.skipIf(!TEST_DATABASE_URL)('PDF comment anchor persistence', () => {
     });
   });
 
-  it.each([-1, 1.5])('rejects invalid PDF page %s without storing a thread', async (page) => {
+  it.each([-1, 1.5, 2_147_483_648, 1e100])('rejects invalid PDF page %s without storing a thread', async (page) => {
     await withDocument(async (documentId) => {
       const id = randomUUID();
       await expect(createCommentThread(documentId, {

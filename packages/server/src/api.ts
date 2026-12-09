@@ -472,7 +472,11 @@ function readPdfAnchor(body: CommentAnchorBody): PdfAnchorInput | undefined {
   ) {
     throw new HttpError(400, 'Invalid annotation id');
   }
-  if (!Number.isInteger(body.page) || (body.page as number) < 0) {
+  if (
+    !Number.isInteger(body.page) ||
+    (body.page as number) < 0 ||
+    (body.page as number) > 2_147_483_647
+  ) {
     throw new HttpError(400, 'page must be a non-negative integer');
   }
   return {

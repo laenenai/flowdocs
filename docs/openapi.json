@@ -4934,11 +4934,13 @@
             "format": "uuid"
           },
           "annotationId": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
           },
           "page": {
             "type": "integer",
             "minimum": 0,
+            "maximum": 2147483647,
             "description": "Zero-based PDF page index."
           }
         }
@@ -5151,11 +5153,13 @@
           },
           "annotationId": {
             "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
             "description": "PDF annotation linked to this thread; supply with assetId and page."
           },
           "page": {
             "type": "integer",
             "minimum": 0,
+            "maximum": 2147483647,
             "description": "Zero-based PDF page index; supply with assetId and annotationId."
           },
           "blockId": {

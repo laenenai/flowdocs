@@ -365,7 +365,10 @@ export async function createCommentThread(
   ) {
     throw new Error('PDF anchor requires assetId and annotationId');
   }
-  if (isPdf && (!Number.isInteger(input.page) || input.page! < 0)) {
+  if (
+    isPdf &&
+    (!Number.isInteger(input.page) || input.page! < 0 || input.page! > 2_147_483_647)
+  ) {
     throw new Error('PDF anchor page must be a non-negative integer');
   }
   await pool.query(

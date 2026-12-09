@@ -571,6 +571,11 @@ describe('real HTTP auth boundaries', () => {
       'assetId, annotationId, and page must be supplied together',
     ],
     [
+      'PDF fields without asset',
+      {annotationId: 'annotation-1', page: 3},
+      'assetId, annotationId, and page must be supplied together',
+    ],
+    [
       'negative page',
       {assetId: ASSET_ID, annotationId: 'annotation-1', page: -1},
       'page must be a non-negative integer',
@@ -578,6 +583,16 @@ describe('real HTTP auth boundaries', () => {
     [
       'fractional page',
       {assetId: ASSET_ID, annotationId: 'annotation-1', page: 1.5},
+      'page must be a non-negative integer',
+    ],
+    [
+      'page above Postgres int4',
+      {assetId: ASSET_ID, annotationId: 'annotation-1', page: 2_147_483_648},
+      'page must be a non-negative integer',
+    ],
+    [
+      'very large integer page',
+      {assetId: ASSET_ID, annotationId: 'annotation-1', page: 1e100},
       'page must be a non-negative integer',
     ],
     [
@@ -599,14 +614,14 @@ describe('real HTTP auth boundaries', () => {
     expect(mocks.createCommentThread).not.toHaveBeenCalled();
   });
 
-  it('rejects image coordinates mixed with a PDF anchor', async () => {
+  it.each([{x: 0.5}, {y: 0.5}])('rejects image coordinates mixed with a PDF anchor: %j', async (coordinates) => {
     mocks.createCommentThread.mockClear();
 
     const response = await postComment('commenter', {
       assetId: ASSET_ID,
       annotationId: 'annotation-1',
       page: 3,
-      x: 0.5,
+      ...coordinates,
       body: 'mixed anchors',
       id: 'mixed-anchor',
     });
