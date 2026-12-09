@@ -11,7 +11,7 @@
 |---|---|---|
 | No visible defects | **Partially verified** | Independent Poppler references match for the shapes/rotation/clipping fixtures (<0.5% mismatch). The remaining corpus pages were rendered without a typed failure but have no pixel reference; a manual visual pass is still open. |
 | Correct text order | **Verified on the gate document** | `two-columns-cjk.pdf`: heading before left column, left before right, and Japanese/Arabic/Hebrew strings present; text order is PDFium's, not geometrically sorted. |
-| Search / select / copy | **Not yet verified** | The UI lands in Plan 2 Task 5; this report cannot claim it. |
+| Search / select / copy | **Implemented, browser acceptance pending** | Plan 2 Task 5 builds the text layer with native selection, find, and a selection-range seam; its unit/integration tests pass. The Chromium+WebKit E2E in Plan 4 is the acceptance test. |
 | Tile p95 < 16 ms | **Pass** | Serialized final: **13.717 ms** p95, 28.915 ms cold start, 187.9 MiB peak heap. Three serialized runs at 512 px: 11.034–13.855 ms. |
 | Memory < 400 MiB | **Pass** | 187.9 MiB peak across the corpus, including page 499 of the 500-page fixture. |
 
@@ -86,7 +86,7 @@ Text/select/copy is marked `pending` for every corpus fixture: the text-order te
 ## Production release blockers (not engine-selection blockers)
 
 1. **Worker-thread parse isolation.** The cooperative `pdf-lib` parse budget cannot preempt a synchronous parse; a crafted ≤15 MiB PDF can block the event loop. Accepted as input-bounded for v1, but a release blocker before PDF is enabled in production (threat model §8, security gate row 9).
-2. **Search/select/copy and visual review.** Plan 2 Task 5 plus a manual pass over the corpus pages.
+2. **Browser search/select/copy and visual review.** The Plan 4 Chromium+WebKit E2E plus a manual pass over the corpus pages.
 3. **Physical iPad probe.**
 4. **Annotation/comment acceptance.** Plan 3 and the Plan 4 Chromium+WebKit E2E must pass before the feature is called done.
 
