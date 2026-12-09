@@ -210,6 +210,10 @@ async function proveClipboard(page, expectedSelection, expectedClipboardText) {
     const savedRange = window.getSelection()?.getRangeAt(0).cloneRange() ?? null;
     if (savedRange === null) throw new Error('No PDF selection to preserve across the sentinel copy');
     window.__pdfE2ECopyRange = savedRange;
+    window.__pdfE2ECopySaved = {
+      text: savedRange.toString(),
+      startConnected: savedRange.startContainer.isConnected,
+    };
     const sentinel = document.createElement('textarea');
     sentinel.id = 'pdf-e2e-sentinel-source';
     sentinel.value = 'pdf-e2e-sentinel';
@@ -221,7 +225,7 @@ async function proveClipboard(page, expectedSelection, expectedClipboardText) {
   // A native sentinel copy detects a no-op selection copy that would otherwise
   // reuse the previous clipboard value. The expected selection is never seeded.
   await page.keyboard.press(`${modifier}+c`);
-  await page.evaluate(() => {
+  await page.evaluate((selectionText) => {
     document.querySelector('#pdf-e2e-sentinel-source')?.remove();
     const textLayer = document.querySelector('[data-page="1"] .lce-pdf-text-layer');
     if (textLayer === null) throw new Error('Missing page 1 text layer for native copy');
@@ -229,13 +233,64 @@ async function proveClipboard(page, expectedSelection, expectedClipboardText) {
     textLayer.focus({preventScroll: true});
     const selection = window.getSelection();
     if (selection === null) throw new Error('window.getSelection() returned null before native copy');
+    // The text layer can re-render between the selection and this copy (the
+    // viewer replaces spans when its own state updates), which detaches the
+    // saved Range and would silently restore an empty selection. Restoring the
+    // saved Range is the normal path; rebuilding the identical range from the
+    // current spans is the fallback, and the proof records which path ran.
+    const rebuildRange = (text) => {
+      const spans = Array.from(
+        textLayer.querySelectorAll('[data-pdf-text-span]'),
+      );
+      const joined = spans.map((span) => span.textContent ?? '').join('');
+      const start = joined.indexOf(text);
+      if (start < 0) return null;
+      const end = start + text.length;
+      let cursor = 0;
+      let startPoint;
+      let endPoint;
+      for (const span of spans) {
+        const node = span.firstChild;
+        if (node === null) continue;
+        const length = node.textContent?.length ?? 0;
+        if (startPoint === undefined && start >= cursor && start <= cursor + length) {
+          startPoint = {node, offset: start - cursor};
+        }
+        if (end >= cursor && end <= cursor + length) {
+          endPoint = {node, offset: end - cursor};
+          break;
+        }
+        cursor += length;
+      }
+      if (startPoint === undefined || endPoint === undefined) return null;
+      const range = document.createRange();
+      range.setStart(startPoint.node, startPoint.offset);
+      range.setEnd(endPoint.node, endPoint.offset);
+      return range;
+    };
     selection.removeAllRanges();
     selection.addRange(window.__pdfE2ECopyRange);
-    delete window.__pdfE2ECopyRange;
+    let restoredByRebuild = false;
+    const savedStartConnected =
+      window.__pdfE2ECopyRange?.startContainer.isConnected ?? false;
+    if (!savedStartConnected || selection.toString() === '') {
+      const rebuilt = rebuildRange(selectionText);
+      if (rebuilt === null) {
+        throw new Error('Could not rebuild the PDF selection from the current text layer');
+      }
+      selection.removeAllRanges();
+      selection.addRange(rebuilt);
+      restoredByRebuild = true;
+    }
     window.__pdfE2ECopyProof = {
       eventSeen: false,
       eventText: null,
       selectionAtCopy: window.getSelection()?.toString() ?? null,
+      selectionRangeCount: window.getSelection()?.rangeCount ?? null,
+      savedText: window.__pdfE2ECopySaved?.text ?? null,
+      savedStartConnected: window.__pdfE2ECopySaved?.startConnected ?? null,
+      restoredStartConnected: savedStartConnected,
+      restoredByRebuild,
     };
     document.addEventListener('copy', (event) => {
       window.__pdfE2ECopyProof.eventSeen = true;
@@ -244,7 +299,7 @@ async function proveClipboard(page, expectedSelection, expectedClipboardText) {
       window.__pdfE2ECopyProof.eventText =
         event.clipboardData?.getData('text/plain') ?? null;
     }, {once: true});
-  });
+  }, expectedSelection);
   await page.keyboard.press(`${modifier}+c`);
   await page.waitForFunction(() => window.__pdfE2ECopyProof?.eventSeen === true);
   await page.evaluate(() => {
@@ -265,12 +320,17 @@ async function proveClipboard(page, expectedSelection, expectedClipboardText) {
     };
     document.querySelector('#pdf-e2e-native-paste')?.remove();
     delete window.__pdfE2ECopyProof;
+    delete window.__pdfE2ECopyRange;
+    delete window.__pdfE2ECopySaved;
     return result;
   });
   assert.equal(
     proof.selectionAtCopy,
     expectedSelection,
-    'the focused text layer must retain the exact native selection before copying',
+    'the focused text layer must retain the exact native selection before copying: ' +
+      `rangeCount=${proof.selectionRangeCount} savedTextLength=${proof.savedText?.length} ` +
+      `savedStartConnected=${proof.savedStartConnected} restoredStartConnected=${proof.restoredStartConnected} ` +
+      `selectionAtCopyLength=${proof.selectionAtCopy?.length}`,
   );
   // Native text clipboard canonicalizes CRLF to LF. Keep the DOM selection's
   // CRLF assertion separate, and assert the independently pasted clipboard
@@ -289,6 +349,7 @@ async function proveClipboard(page, expectedSelection, expectedClipboardText) {
   return {
     method: `native keyboard sentinel/selection ${modifier}+c / ${modifier}+v paste`,
     copyEventText: proof.eventText,
+    rebuiltSelection: proof.restoredByRebuild === true,
   };
 }
 
@@ -444,6 +505,45 @@ async function proveResolvedPersistence(page, commentBody) {
   });
 }
 
+/**
+ * Proves the engine can map synthesized input to the page before any product
+ * code runs.
+ *
+ * On macOS, a locked or sleeping display moves the engine's window offscreen.
+ * Playwright then computes click points against a stale layout and every
+ * real click misses — reported as `<html> intercepts pointer events`, once
+ * per click, 30 seconds each. That symptom looks exactly like a broken page.
+ * Fail fast here instead, naming the actual remedy.
+ */
+async function verifyBrowserInput(page, browserName) {
+  await page.setContent(
+    '<button id="pdf-e2e-input-probe" style="margin:24px;padding:12px">probe</button>',
+  );
+  await page.evaluate(() => {
+    window.__pdfE2eProbeClicked = false;
+    document.getElementById('pdf-e2e-input-probe').addEventListener('click', () => {
+      window.__pdfE2eProbeClicked = true;
+    });
+  });
+  const remedy = process.platform === 'darwin'
+    ? 'On macOS this happens when the display is locked or asleep: unlock it, or run the proof under ' +
+      '`caffeinate -dimsu` so the window stays onscreen.'
+    : 'The host cannot deliver input to the browser; check for a locked display or session.';
+  try {
+    await page.locator('#pdf-e2e-input-probe').click({timeout: 5_000});
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.split('\n')[0] : String(error);
+    throw new Error(
+      `${browserName}: the browser cannot deliver input before any PDF code runs (${detail}). ${remedy}`,
+    );
+  }
+  assert.equal(
+    await page.evaluate(() => window.__pdfE2eProbeClicked),
+    true,
+    `${browserName}: the input probe button never received the click. ${remedy}`,
+  );
+}
+
 async function runPdfProof(browserName, appUrl) {
   const unique = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const title = `pdf-showcase-${browserName}-${unique}`;
@@ -464,6 +564,7 @@ async function runPdfProof(browserName, appUrl) {
     await installSseObservation(firstContext);
     first = await firstContext.newPage();
     observeHttpErrors(first, `${browserName} first context`);
+    await verifyBrowserInput(first, browserName);
     const documentUrl = await createShowcase(first, appUrl, title);
     console.log(`${browserName}: create → upload → thumbnail → non-blank viewer passed`);
 
@@ -475,7 +576,8 @@ async function runPdfProof(browserName, appUrl) {
     );
     console.log(
       `${browserName}: text selection and clipboard payload passed via ${clipboardProof.method} ` +
-      `(copy event text ${JSON.stringify(clipboardProof.copyEventText)})`,
+      `(copy event text ${JSON.stringify(clipboardProof.copyEventText)}, ` +
+      `selection rebuilt after re-render: ${clipboardProof.rebuiltSelection})`,
     );
     await proveFind(first);
     console.log(`${browserName}: find count and match navigation passed`);

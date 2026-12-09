@@ -513,7 +513,13 @@ node scripts/pdf-e2e.mjs
 The harness itself starts one isolated, free-port Compose stack for Dex,
 Postgres, Redis, OpenBao, and SeaweedFS, plus the Go BFF, Node API, and Vite. It
 cleans up after completion or failure and installs SIGINT/SIGTERM handlers that
-tear the isolated stack down on cancellation. The workflow has no separate
+tear the isolated stack down on cancellation. It also proves input delivery
+before any product code runs: on macOS a locked or sleeping display moves the
+WebKit window offscreen, so every click lands elsewhere and looks like an
+`intercepts pointer events` page bug. Run locally with
+`caffeinate -dimsu node scripts/pdf-e2e.mjs` (or unlock the display); the
+harness fails fast with that remedy instead of timing out per click. The
+workflow has no separate
 always-run teardown step; those signal handlers are the cancellation cleanup
 path. CI additionally installs Playwright's Ubuntu system dependencies with
 `--with-deps`; omitting `--browser=` runs both engines and a failure in either
@@ -556,11 +562,12 @@ npm test -w @lexical-collab/server -- src/pdf-annotations-export.test.ts
 
 **WebKit/iPad limitation:** the `pdf-e2e` proof runs the complete desktop
 showcase flow in Playwright WebKit on Linux, but that is not a real iPad/iOS
-device probe. Worker isolation remains open, as does the required real-iPad
-proof of worker `OffscreenCanvas` and `ImageBitmap`. Treat the viewer and showcase as shipped
-integration progress, not production-ready security or device-compatibility
-sign-off. The release requirements above and the broader PDF security gate
-still apply.
+device probe. Rendering defaults to a dedicated worker that owns the engine and
+has per-request deadlines plus fatal-error termination (worker isolation), but
+the required real-iPad proof of worker `OffscreenCanvas` and `ImageBitmap`
+remains open. Treat the viewer and showcase as shipped integration progress,
+not production-ready security or device-compatibility sign-off. The release
+requirements above and the broader PDF security gate still apply.
 
 ## FlowDoc is one implementation, not a requirement
 
