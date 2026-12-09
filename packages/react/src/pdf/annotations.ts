@@ -66,6 +66,20 @@ export interface PdfAnnotationsAdapter {
 
 type PdfAnnotationEvent = {annotationId: string; kind: string};
 
+/** Every annotation kind `validatePdfAnnotation` accepts. */
+const PDF_ANNOTATION_KINDS = [
+  'highlight',
+  'underline',
+  'strikeout',
+  'pin',
+  'rect',
+  'ink',
+] as const satisfies readonly PdfAnnotationKind[];
+
+const PDF_ANNOTATION_KIND_SET: ReadonlySet<string> = new Set<string>(
+  PDF_ANNOTATION_KINDS,
+);
+
 function requireFinite(label: string, value: unknown): void {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     throw new Error(
@@ -74,63 +88,119 @@ function requireFinite(label: string, value: unknown): void {
   }
 }
 
-function requireFiniteRect(rect: PdfRect | undefined, label: string): void {
-  requireFinite(`${label}.x`, rect?.x);
-  requireFinite(`${label}.y`, rect?.y);
-  requireFinite(`${label}.w`, rect?.w);
-  requireFinite(`${label}.h`, rect?.h);
+/**
+ * Requires a JSON-style record — `null`, arrays, and primitives are all
+ * hostile — and returns it as a record so further checks can read fields.
+ */
+function requirePlainObject(
+  value: unknown,
+  label: string,
+): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(
+      `Invalid PDF annotation: ${label} must be a plain object.`,
+    );
+  }
+  return value as Record<string, unknown>;
+}
+
+function requireFiniteRect(rect: unknown, label: string): void {
+  const record = requirePlainObject(rect, label);
+  requireFinite(`${label}.x`, record.x);
+  requireFinite(`${label}.y`, record.y);
+  requireFinite(`${label}.w`, record.w);
+  requireFinite(`${label}.h`, record.h);
 }
 
 /**
- * Rejects annotations that could not have come from a real page: the page
- * index must be a non-negative (0-based) integer — page 0 is the first
- * page — and every stored coordinate must be a finite number, so hostile
- * or truncated payloads fail loudly at the adapter boundary instead of
- * corrupting geometry downstream. Deliberately small; never coupled to the
- * server schema.
+ * Rejects annotations that could not have come from a real page or a real
+ * client: the page index must be a non-negative (0-based) integer — page 0
+ * is the first page — `kind` must be one of the declared kinds,
+ * `assetId`/`authorId`/`quote` must be strings, `style` and `geometry` must
+ * be plain objects, and every stored coordinate must be a finite number.
+ * Geometry components treat `undefined` as absent while `null` marks a
+ * hostile value, so `{quads: null}` is rejected rather than silently
+ * normalized. Keeps hostile or truncated payloads failing loudly at the
+ * adapter boundary instead of corrupting geometry downstream.
+ * Deliberately small; never coupled to the server schema.
  */
 export function validatePdfAnnotation(
   input: Omit<PdfAnnotation, 'id' | 'createdAt' | 'updatedAt'>,
 ): void {
-  const {page, geometry} = input;
+  const page: unknown = input.page;
   if (typeof page !== 'number' || !Number.isInteger(page) || page < 0) {
     throw new Error(
       `Invalid PDF annotation: page must be a non-negative integer (0-based page index), got ${String(page)}.`,
     );
   }
-  if (geometry == null || typeof geometry !== 'object') {
-    throw new Error('Invalid PDF annotation: geometry must be an object.');
+
+  const kind: unknown = input.kind;
+  if (typeof kind !== 'string' || !PDF_ANNOTATION_KIND_SET.has(kind)) {
+    throw new Error(
+      `Invalid PDF annotation: kind must be one of ${PDF_ANNOTATION_KINDS.join(', ')}; got ${String(kind)}.`,
+    );
   }
-  if (geometry.quads != null) {
-    if (!Array.isArray(geometry.quads)) {
+
+  const assetId: unknown = input.assetId;
+  if (typeof assetId !== 'string') {
+    throw new Error(
+      `Invalid PDF annotation: assetId must be a string, got ${String(assetId)}.`,
+    );
+  }
+  const authorId: unknown = input.authorId;
+  if (typeof authorId !== 'string') {
+    throw new Error(
+      `Invalid PDF annotation: authorId must be a string, got ${String(authorId)}.`,
+    );
+  }
+  const quote: unknown = input.quote;
+  if (typeof quote !== 'string') {
+    throw new Error(
+      `Invalid PDF annotation: quote must be a string, got ${String(quote)}.`,
+    );
+  }
+
+  requirePlainObject(input.style, 'style');
+
+  const geometry = requirePlainObject(input.geometry, 'geometry');
+  const quads: unknown = geometry.quads;
+  if (quads !== undefined) {
+    if (!Array.isArray(quads)) {
       throw new Error(
         'Invalid PDF annotation: geometry.quads must be an array.',
       );
     }
-    geometry.quads.forEach((quad, index) => {
+    quads.forEach((quad, index) => {
       requireFiniteRect(quad, `geometry.quads[${index}]`);
     });
   }
-  if (geometry.rect != null) {
-    requireFiniteRect(geometry.rect, 'geometry.rect');
+  const rect: unknown = geometry.rect;
+  if (rect !== undefined) {
+    requireFiniteRect(rect, 'geometry.rect');
   }
-  if (geometry.points != null) {
-    if (!Array.isArray(geometry.points)) {
+  const points: unknown = geometry.points;
+  if (points !== undefined) {
+    if (!Array.isArray(points)) {
       throw new Error(
         'Invalid PDF annotation: geometry.points must be an array.',
       );
     }
-    geometry.points.forEach((point, index) => {
+    points.forEach((point, index) => {
+      const record = requirePlainObject(point, `geometry.points[${index}]`);
       const label = `geometry.points[${index}]`;
-      requireFinite(`${label}.x`, point?.x);
-      requireFinite(`${label}.y`, point?.y);
-      if (point?.pressure !== undefined) {
-        requireFinite(`${label}.pressure`, point.pressure);
+      requireFinite(`${label}.x`, record.x);
+      requireFinite(`${label}.y`, record.y);
+      const pressure: unknown = record.pressure;
+      if (pressure !== undefined) {
+        requireFinite(`${label}.pressure`, pressure);
       }
     });
   }
 }
 
+// Both `validatePdfAnnotation` and this copier treat `undefined` as absent;
+// `null` and other hostile component values are rejected before any copy
+// happens, so only valid-or-absent geometry ever reaches here.
 function copyGeometry(geometry: PdfAnnotationGeometry): PdfAnnotationGeometry {
   const copy: PdfAnnotationGeometry = {};
   if (geometry.quads !== undefined) {
@@ -145,9 +215,13 @@ function copyGeometry(geometry: PdfAnnotationGeometry): PdfAnnotationGeometry {
   return copy;
 }
 
+// Geometry is copied deeply; the opaque `style` record is copied shallowly
+// so callers mutating a returned or passed annotation cannot reach the
+// store's objects.
 function copyAnnotation(annotation: PdfAnnotation): PdfAnnotation {
   return {
     ...annotation,
+    style: {...annotation.style},
     geometry: copyGeometry(annotation.geometry),
   };
 }
@@ -199,13 +273,12 @@ export function memoryPdfAnnotations(
     ): Promise<PdfAnnotation> {
       validatePdfAnnotation(input);
       const now = new Date().toISOString();
-      const annotation: PdfAnnotation = {
+      const annotation = copyAnnotation({
         ...input,
-        geometry: copyGeometry(input.geometry),
         id: mintId(),
         createdAt: now,
         updatedAt: now,
-      };
+      });
       annotations.set(annotation.id, annotation);
       notify(annotation.assetId, {annotationId: annotation.id, kind: 'create'});
       return copyAnnotation(annotation);
@@ -222,13 +295,16 @@ export function memoryPdfAnnotations(
       const previousAssetId = stored.assetId;
       const merged: PdfAnnotation = {...stored, ...patch, id};
       validatePdfAnnotation(merged);
-      merged.updatedAt = new Date().toISOString();
-      annotations.set(id, merged);
-      if (merged.assetId !== previousAssetId) {
+      const next = copyAnnotation({
+        ...merged,
+        updatedAt: new Date().toISOString(),
+      });
+      annotations.set(id, next);
+      if (next.assetId !== previousAssetId) {
         notify(previousAssetId, {annotationId: id, kind: 'update'});
       }
-      notify(merged.assetId, {annotationId: id, kind: 'update'});
-      return copyAnnotation(merged);
+      notify(next.assetId, {annotationId: id, kind: 'update'});
+      return copyAnnotation(next);
     },
 
     async delete(id: string): Promise<void> {
@@ -245,6 +321,11 @@ export function memoryPdfAnnotations(
       listener: (event: PdfAnnotationEvent) => void,
       signal?: AbortSignal,
     ): () => void {
+      // An already-aborted signal must never register the listener; the
+      // 'abort' event has already fired and would never fire again.
+      if (signal?.aborted) {
+        return () => {};
+      }
       let listeners = subscribers.get(assetId);
       if (listeners === undefined) {
         listeners = new Set();

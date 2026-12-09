@@ -2,10 +2,11 @@
 // Contract tests for the PDF annotation surface. `PdfAnnotationsAdapter` is a
 // host contract, not a server client: an in-memory implementation must
 // round-trip the fixed annotation shape, and `validatePdfAnnotation` must
-// reject geometry that could not have come from a real page — non-finite
-// coordinates and invalid page indexes — without coupling to the server
-// schema. The AssetsConfig/AssetSummary checks pin the optional PDF hooks
-// hosts use to wire the adapter and the viewer.
+// reject payloads that could not have come from a real page or client —
+// non-finite coordinates, invalid page indexes, unknown kinds, and mistyped
+// or null fields — without coupling to the server schema. The
+// AssetsConfig/AssetSummary checks pin the optional PDF hooks hosts use to
+// wire the adapter and the viewer.
 import {describe, expect, it, test} from 'vitest';
 import {
   memoryPdfAnnotations,
@@ -92,7 +93,7 @@ describe('validatePdfAnnotation', () => {
     ).toThrow(/finite number/);
   });
 
-  it('rejects non-finite rect and point coordinates', () => {
+  it('rejects non-finite rect coordinates', () => {
     expect(() =>
       validatePdfAnnotation({
         ...highlightInput(),
@@ -100,13 +101,26 @@ describe('validatePdfAnnotation', () => {
         geometry: {rect: {x: Number.NEGATIVE_INFINITY, y: 20, w: 100, h: 50}},
       }),
     ).toThrow(/finite number/);
+  });
+
+  it('rejects non-finite point coordinates', () => {
     expect(() =>
       validatePdfAnnotation({
         ...highlightInput(),
         kind: 'ink',
-        geometry: {points: [{x: 0, y: Number.NaN}, {x: 5, y: 5, pressure: 1.5}]},
+        geometry: {points: [{x: 0, y: Number.NaN}]},
       }),
     ).toThrow(/finite number/);
+  });
+
+  it('rejects non-finite pen pressure in isolation', () => {
+    expect(() =>
+      validatePdfAnnotation({
+        ...highlightInput(),
+        kind: 'ink',
+        geometry: {points: [{x: 0, y: 0, pressure: Number.NaN}]},
+      }),
+    ).toThrow(/pressure/);
   });
 
   it('rejects negative, fractional, and non-numeric page indexes', () => {
@@ -119,6 +133,74 @@ describe('validatePdfAnnotation', () => {
     expect(() =>
       validatePdfAnnotation({...highlightInput(), page: Number.NaN}),
     ).toThrow(/page/);
+  });
+
+  it('rejects kinds outside the whitelist', () => {
+    expect(() =>
+      validatePdfAnnotation({
+        ...highlightInput(),
+        kind: 'wat' as PdfAnnotationKind,
+      }),
+    ).toThrow(/kind/);
+    expect(() =>
+      validatePdfAnnotation({
+        ...highlightInput(),
+        kind: 7 as unknown as PdfAnnotationKind,
+      }),
+    ).toThrow(/kind/);
+  });
+
+  it('rejects non-string assetId, authorId, and quote', () => {
+    expect(() =>
+      validatePdfAnnotation({
+        ...highlightInput(),
+        assetId: 42 as unknown as string,
+      }),
+    ).toThrow(/assetId/);
+    expect(() =>
+      validatePdfAnnotation({
+        ...highlightInput(),
+        authorId: null as unknown as string,
+      }),
+    ).toThrow(/authorId/);
+    expect(() =>
+      validatePdfAnnotation({
+        ...highlightInput(),
+        quote: {text: 'hi'} as unknown as string,
+      }),
+    ).toThrow(/quote/);
+  });
+
+  it('rejects style that is not a plain object', () => {
+    for (const style of ['red', null, ['color'], 42, undefined]) {
+      expect(() =>
+        validatePdfAnnotation({
+          ...highlightInput(),
+          style: style as unknown as Record<string, unknown>,
+        }),
+      ).toThrow(/style must be a plain object/);
+    }
+  });
+
+  it('treats null geometry components as present and rejects them', () => {
+    expect(() =>
+      validatePdfAnnotation({
+        ...highlightInput(),
+        geometry: {quads: null as unknown as PdfAnnotationGeometry['quads']},
+      }),
+    ).toThrow(/geometry\.quads must be an array/);
+    expect(() =>
+      validatePdfAnnotation({
+        ...highlightInput(),
+        geometry: {rect: null as unknown as PdfAnnotationGeometry['rect']},
+      }),
+    ).toThrow(/geometry\.rect must be a plain object/);
+    expect(() =>
+      validatePdfAnnotation({
+        ...highlightInput(),
+        geometry: {points: null as unknown as PdfAnnotationGeometry['points']},
+      }),
+    ).toThrow(/geometry\.points must be an array/);
   });
 
   it('rejects geometry that is not a plain object', () => {
@@ -179,11 +261,34 @@ describe('memoryPdfAnnotations', () => {
     const adapter = memoryPdfAnnotations();
     const created = await adapter.create(highlightInput());
     created.geometry.quads![0].x = 999;
+    created.style.hint = 'boom';
     expect((await adapter.list('a'))[0].geometry.quads![0].x).toBe(10);
+    expect((await adapter.list('a'))[0].style).toEqual({});
 
     const [listed] = await adapter.list('a');
     listed.geometry.quads![0].y = 999;
+    listed.style.hint = 'boom';
     expect((await adapter.list('a'))[0].geometry.quads![0].y).toBe(20);
+    expect((await adapter.list('a'))[0].style).toEqual({});
+  });
+
+  it('keeps the store isolated from patches passed to update', async () => {
+    const adapter = memoryPdfAnnotations();
+    const created = await adapter.create(highlightInput());
+    const patch: Partial<PdfAnnotation> = {
+      quote: 'patched',
+      geometry: {rect: {x: 1, y: 2, w: 3, h: 4}},
+    };
+    const updated = await adapter.update(created.id, patch);
+
+    patch.geometry!.rect!.x = 999;
+    patch.quote = 'mutated';
+    const [listed] = await adapter.list('a');
+    expect(listed.quote).toBe('patched');
+    expect(listed.geometry.rect).toEqual({x: 1, y: 2, w: 3, h: 4});
+
+    updated.style.hint = 'boom';
+    expect((await adapter.list('a'))[0].style).toEqual({});
   });
 
   it('seeds initial annotations for read-only rendering', async () => {
@@ -222,6 +327,22 @@ describe('memoryPdfAnnotations', () => {
     );
   });
 
+  it('rejects null geometry components before they can corrupt the store', async () => {
+    const adapter = memoryPdfAnnotations();
+    await expect(
+      adapter.create({
+        ...highlightInput(),
+        geometry: {quads: null as unknown as PdfAnnotationGeometry['quads']},
+      }),
+    ).rejects.toThrow(/geometry\.quads must be an array/);
+    await expect(
+      adapter.create({
+        ...highlightInput(),
+        geometry: {rect: null as unknown as PdfAnnotationGeometry['rect']},
+      }),
+    ).rejects.toThrow(/geometry\.rect must be a plain object/);
+  });
+
   it('notifies subscribers and honors unsubscribe and abort', async () => {
     const adapter = memoryPdfAnnotations();
     const events: Array<{annotationId: string; kind: string}> = [];
@@ -254,6 +375,24 @@ describe('memoryPdfAnnotations', () => {
     controller.abort();
     await adapter.delete(createdAgain.id);
     expect(abortedEvents).toEqual([]);
+  });
+
+  it('never registers a listener whose signal is already aborted', async () => {
+    const adapter = memoryPdfAnnotations();
+    const controller = new AbortController();
+    controller.abort();
+    const events: Array<{annotationId: string; kind: string}> = [];
+    const unsubscribe = adapter.subscribe!(
+      'a',
+      (event) => {
+        events.push(event);
+      },
+      controller.signal,
+    );
+
+    await adapter.create(highlightInput());
+    expect(events).toEqual([]);
+    expect(() => unsubscribe()).not.toThrow();
   });
 });
 
