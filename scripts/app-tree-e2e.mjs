@@ -10,6 +10,9 @@
 //      the submitting owner's self-accept is refused; a second identity
 //      (ada) accepts the required section, at which point the tree aggregate
 //      becomes accepted.
+//   3. Members and host input: a tree starts with its opener as owner, the
+//      header dialog adds Ada, the editor's `@` menu offers that member, and
+//      the `/date` host command inserts the server-rendered date.
 //
 // Run directly (`node scripts/app-tree-e2e.mjs`) to start an isolated stack
 // and tear down only the processes this script spawned.
@@ -21,7 +24,14 @@ import {fileURLToPath} from 'node:url';
 
 import {chromium} from 'playwright';
 
-import {ROOT, startAppStack, stopAll} from './app-stack.mjs';
+import {
+  ROOT,
+  deriveAppDatabaseURL,
+  run,
+  startAppStack,
+  stopAll,
+} from './app-stack.mjs';
+import {cleanupAppE2E} from './app-e2e-cleanup.mjs';
 import {startIsolatedAppStack} from './lib/isolated-app-stack.mjs';
 import {signIn} from './app-browser.mjs';
 
@@ -677,6 +687,99 @@ export async function runTreeProof({
       }
     });
     console.log('tree proof: both created trees remain listed after review reload');
+
+    // --- Members, mentions, and host commands -------------------------------
+    const membersTitle = `tree-members-${unique}`;
+    await step('creating the members tree', async () => {
+      await page1.locator('#new-document-title').fill(membersTitle);
+      await page1.getByRole('button', {name: 'New document'}).click();
+      await page1.waitForURL(/\/doc\//, {timeout: 30_000});
+    });
+    await step('adding the members tree section', async () => {
+      const add = page1.getByRole('button', {name: 'Add section'});
+      await add.waitFor({state: 'visible', timeout: 30_000});
+      await add.click();
+    });
+    const membersEditor = page1
+      .locator('.section-editor [contenteditable="true"]')
+      .first();
+    await step('waiting for the members section editor', () =>
+      membersEditor.waitFor({state: 'visible', timeout: 30_000}),
+    );
+    // Let the tree membership bootstrap and the collaboration room settle
+    // before the dialog and the typeahead menus read from the BFF.
+    await page1.waitForTimeout(1_500);
+
+    const membersDialog = page1.getByRole('dialog', {name: 'Document members'});
+    await step('opening the document members dialog', () =>
+      page1.getByRole('button', {name: 'Members'}).click(),
+    );
+    await step('waiting for the caller owner row', () =>
+      membersDialog.getByText('You').waitFor({state: 'visible', timeout: 15_000}),
+    );
+    await step('searching the people directory for Ada', () =>
+      membersDialog.getByLabel('Search people').fill('ada'),
+    );
+    await step('adding Ada as a document member', () =>
+      membersDialog.getByRole('button', {name: /^Add ada$/i}).click(),
+    );
+    await step('waiting for the added member row', () =>
+      membersDialog
+        .locator('.app-members-member')
+        .filter({hasText: /ada/i})
+        .waitFor({state: 'visible', timeout: 15_000}),
+    );
+    await step('closing the members dialog', () =>
+      membersDialog.getByRole('button', {name: 'Close'}).click(),
+    );
+    console.log('tree proof: document member added through the header dialog');
+
+    await step('focusing the section editor for a mention', async () => {
+      await membersEditor.click();
+      await page1.keyboard.press('End');
+      await page1.keyboard.type(' @');
+    });
+    const peopleMenu = page1.getByRole('listbox', {name: 'People'});
+    await step('waiting for the member mention candidate', () =>
+      peopleMenu
+        .getByRole('option', {name: /ada/i})
+        .waitFor({state: 'visible', timeout: 15_000}),
+    );
+    await step('inserting the mention', () =>
+      peopleMenu.getByRole('option', {name: /ada/i}).click(),
+    );
+    await step('asserting the mention chip', () =>
+      page1
+        .locator('.section-editor .lce-mention')
+        .filter({hasText: /ada/i})
+        .first()
+        .waitFor({state: 'visible', timeout: 10_000}),
+    );
+    console.log('tree proof: document member inserted as a mention');
+
+    await step('starting a host slash command', async () => {
+      await membersEditor.click();
+      await page1.keyboard.press('End');
+      await page1.keyboard.press('Enter');
+      await page1.keyboard.type('/date');
+    });
+    const commandsMenu = page1.getByRole('listbox', {name: 'Commands'});
+    await step('waiting for the insert-date host command', () =>
+      commandsMenu
+        .getByRole('option', {name: /Insert date/})
+        .waitFor({state: 'visible', timeout: 15_000}),
+    );
+    await step('running the insert-date host command', () =>
+      commandsMenu.getByRole('option', {name: /Insert date/}).click(),
+    );
+    const today = new Date().toISOString().slice(0, 10);
+    await step('asserting the server-rendered date', () =>
+      page1
+        .locator('.section-editor', {hasText: today})
+        .first()
+        .waitFor({state: 'visible', timeout: 10_000}),
+    );
+    console.log('tree proof: host slash command inserted the server-rendered date');
   } catch (error) {
     console.error(`app tree proof: failed — ${String(error)}`);
     console.error(`author page observed text:\n${await observedText(page1)}`);
@@ -697,6 +800,16 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   fs.mkdirSync(keyDir, {recursive: true});
   fs.rmSync(signingKeyFile, {force: true});
 
+  const databaseURL =
+    process.env.DATABASE_URL ??
+    'postgres://lexical:lexical@127.0.0.1:5435/flowdoc_treev1_test';
+  // Each run owns its app database, so teardown can drop it without risking
+  // a database another stack is using.
+  const appDatabaseURL = deriveAppDatabaseURL(
+    databaseURL,
+    `flowdoc_app_e2e_${process.pid}`,
+  );
+
   let stack;
   try {
     const startStack = process.env.APP_ISOLATED === '1'
@@ -708,9 +821,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
       APP_WS_HEALTH_PORT: process.env.APP_WS_HEALTH_PORT ?? '1235',
       APP_BFF_PORT: process.env.APP_BFF_PORT ?? '8088',
       APP_WEB_PORT: process.env.APP_WEB_PORT ?? '5173',
-      DATABASE_URL:
-        process.env.DATABASE_URL ??
-        'postgres://lexical:lexical@127.0.0.1:5435/flowdoc_treev1_test',
+      DATABASE_URL: databaseURL,
+      APP_DATABASE_URL: appDatabaseURL,
       REDIS_URL: process.env.REDIS_URL ?? 'redis://127.0.0.1:6379',
       ENCRYPTION_PROVIDER: 'local',
       ENCRYPTION_DEV_KEY: 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=',
@@ -725,8 +837,18 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     process.exitCode = 1;
     console.error(`app tree e2e: failed — ${error instanceof Error ? error.message : String(error)}`);
   } finally {
-    await stopAll();
+    await cleanupAppE2E({
+      stop: stopAll,
+      // The app database lives on the stack's Postgres server, so drop it
+      // before the isolated Compose project (and its volumes) is removed.
+      dropDatabase: () =>
+        run('node', ['scripts/app-db.mjs', 'drop'], {
+          env: {...process.env, APP_DATABASE_URL: appDatabaseURL},
+        }).catch((error) => {
+          console.error(`app tree e2e database cleanup: ${error.message}`);
+        }),
+      removeSigningKey: () => fs.rmSync(signingKeyFile, {force: true}),
+    }).catch(() => {});
     await stack?.stopIsolated?.();
-    fs.rmSync(signingKeyFile, {force: true});
   }
 }

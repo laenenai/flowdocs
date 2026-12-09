@@ -13,11 +13,16 @@ import {
   type TreeNode,
 } from '../api/trees';
 import { getTreeRequirements, type TreeRequirements } from '../api/review';
+import { useAuth } from '../auth/AuthProvider';
+import { useHostCommands } from '../commands/useHostCommands';
 import { HistoryPanel } from '../components/HistoryPanel';
 import { SectionEditor } from '../components/SectionEditor';
 import { TreeOutline } from '../components/TreeOutline';
 import { TreeReviewPanel } from '../components/TreeReviewPanel';
 import { useTreeEvents } from '../hooks/useTreeEvents';
+import { MembersDialog } from '../members/MembersDialog';
+import { useDocumentMembers } from '../members/useDocumentMembers';
+import { useMentionCandidates } from '../mentions/useMentionCandidates';
 
 function directChildren(nodes: readonly TreeNode[], parentId: string): TreeNode[] {
   return nodes
@@ -50,6 +55,19 @@ export function TreePage() {
   // Bumped after a section-content restore so the editor remounts against the
   // restored live state instead of keeping stale local Yjs content.
   const [contentRevision, setContentRevision] = useState(0);
+  const [membersOpen, setMembersOpen] = useState(false);
+
+  // Membership is scoped to the tree container, not the selected section.
+  // The BFF derives the person id from the session email, with the identity
+  // id as the fallback, so the SPA uses the same derivation.
+  const { user } = useAuth();
+  const currentPersonId = user
+    ? user.email.trim().toLowerCase() || user.id
+    : '';
+  const appDocumentId = snapshot?.documentId ?? '';
+  const { isMember } = useDocumentMembers(appDocumentId, currentPersonId);
+  const mentions = useMentionCandidates(appDocumentId, isMember);
+  const commands = useHostCommands();
 
   // Monotonic request ids per resource: a late response from an older
   // refresh is discarded instead of regressing the snapshot or projection.
@@ -122,6 +140,7 @@ export function TreePage() {
     setReviewLoading(true);
     setSelectedId(null);
     setRootChoice(0);
+    setMembersOpen(false);
     if (id === undefined) return;
     void refresh();
     void refreshRequirements();
@@ -249,16 +268,23 @@ export function TreePage() {
       </div>
 
       <header className="tree-heading" data-tree-document-id={snapshot.documentId}>
-        {/*
-         * Debug-agent extension point: members, mentions, and commands UI can
-         * mount here with the tree documentId (`snapshot.documentId`), without
-         * taking over the section editor or the review panel.
-         */}
-        <h1>{rootNode?.label ?? 'Tree'}</h1>
-        <p className="muted">
-          Select a section to edit it. Structure actions come from the server's
-          authoring policy.
-        </p>
+        <div className="tree-heading-copy">
+          <h1>{rootNode?.label ?? 'Tree'}</h1>
+          <p className="muted">
+            Select a section to edit it. Structure actions come from the server's
+            authoring policy.
+          </p>
+        </div>
+        <div className="tree-heading-actions">
+          <button
+            type="button"
+            className="button"
+            onClick={() => setMembersOpen(true)}
+            disabled={currentPersonId === ''}
+          >
+            Members
+          </button>
+        </div>
       </header>
 
       {actionError !== null ? (
@@ -328,6 +354,8 @@ export function TreePage() {
                 contentDocumentId={selectedNode.contentDocumentId}
                 readOnly={selectedReadOnly}
                 canComment={selectedNode.capabilities?.comment === true}
+                mentions={mentions.config}
+                commands={commands.config}
               />
               {/*
                * Debug-agent extension point: this is the tree-level context
@@ -362,6 +390,15 @@ export function TreePage() {
           />
         </section>
       </div>
+
+      {membersOpen ? (
+        <MembersDialog
+          open
+          onClose={() => setMembersOpen(false)}
+          documentId={snapshot.documentId}
+          currentPersonId={currentPersonId}
+        />
+      ) : null}
     </main>
   );
 }

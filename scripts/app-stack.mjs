@@ -118,6 +118,12 @@ function readPort(env, name) {
   return value;
 }
 
+export function deriveAppDatabaseURL(databaseURL, databaseName = 'flowdoc_app') {
+  const url = new URL(databaseURL);
+  url.pathname = `/${databaseName}`;
+  return url.toString();
+}
+
 function deriveAppEnvironment(overrides) {
   const configured = loadAppEnvironment(overrides);
   const ports = Object.fromEntries(
@@ -130,8 +136,12 @@ function deriveAppEnvironment(overrides) {
   const webPort = ports.APP_WEB_PORT;
   const bffOrigin = `http://localhost:${bffPort}`;
   const appUrl = `http://localhost:${webPort}`;
+  const appDatabaseURL = configured.APP_DATABASE_URL || deriveAppDatabaseURL(configured.DATABASE_URL);
   const derived = {
     ...Object.fromEntries(Object.entries(ports).map(([name, value]) => [name, String(value)])),
+    APP_DATABASE_URL: appDatabaseURL,
+    APP_AUTO_MIGRATE: 'true',
+    APP_DB_MAX_CONNS: '4',
     // Internal probes/dials use the IPv4 loopback the server binds by
     // default. Browser-facing URLs stay on localhost for OIDC callbacks.
     API_UPSTREAM: `http://${INTERNAL_LOOPBACK_HOST}:${apiPort}`,
@@ -278,6 +288,7 @@ async function probeHttpDependency(label, url) {
 
 export async function checkDependencies(env) {
   await probeTcpDependency('Postgres', requiredEnv(env, 'DATABASE_URL'), 5432);
+  await probeTcpDependency('App database', requiredEnv(env, 'APP_DATABASE_URL'), 5432);
   await probeTcpDependency('Redis', requiredEnv(env, 'REDIS_URL'), 6379);
 
   const issuer = requiredEnv(env, 'OIDC_ISSUER').replace(/\/+$/, '');
@@ -483,6 +494,7 @@ export async function startAppStackFrom(
   try {
     await assertPortsFree(Object.values(ports));
     await check(env);
+    await runCommand('node', ['scripts/app-db.mjs', 'ensure'], {env});
     // Reuse an already-running Dex when its configured discovery endpoint
     // answers. The default Dex issuer and its redirect URIs are bound to
     // port 5556, so a second default instance cannot share them. Isolated

@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/appdb"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/auth"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/config"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/flowdoc"
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/proxy"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/session"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/token"
 )
@@ -49,6 +51,10 @@ type Deps struct {
 	// APIProxy forwards the SPA's authenticated REST traffic to the
 	// FlowDoc API, swapping the session cookie for a minted token.
 	APIProxy http.Handler
+	// APITokens mints API tokens for document access checks.
+	APITokens proxy.TokenSource
+	// AppStore owns people, document membership, and command data.
+	AppStore appdb.Store
 	// Web serves the SPA's static build.
 	Web http.Handler
 }
@@ -123,6 +129,35 @@ func New(cfg config.Config, deps Deps) http.Handler {
 		token.Scope{Bucket: cfg.DemoBucket, Prefix: "", Role: token.RoleViewer},
 		cfg.CookieName, time.Now,
 	))
+
+	// The BFF-owned app data. People and commands need only a session;
+	// member and mention routes additionally verify engine read access.
+	reader := newSessionReader(deps.Sessions, cfg.CookieName, time.Now)
+	access := newDocumentAccess(deps.Sessions, deps.APITokens, deps.Checker, cfg.CookieName, time.Now)
+	appRoute := func(handler http.Handler, what string) http.Handler {
+		if deps.Sessions == nil || deps.AppStore == nil {
+			return unavailable(what)
+		}
+		return handler
+	}
+	mux.Handle("GET /bff/people", appRoute(
+		NewPeopleHandler(reader.sessions, reader.cookieName, deps.AppStore, reader.now), "people store",
+	))
+	mux.Handle("GET /bff/commands", appRoute(
+		NewCommandsHandler(reader.sessions, reader.cookieName, deps.AppStore, reader.now), "commands store",
+	))
+	members := NewMembersHandler(access, deps.AppStore)
+	memberRoute := func(handler http.HandlerFunc) http.Handler {
+		if deps.Sessions == nil || deps.APITokens == nil || deps.Checker == nil || deps.AppStore == nil {
+			return unavailable("document members")
+		}
+		return handler
+	}
+	mux.Handle("POST /bff/documents/{id}/members/bootstrap", memberRoute(members.Bootstrap))
+	mux.Handle("GET /bff/documents/{id}/members", memberRoute(members.List))
+	mux.Handle("POST /bff/documents/{id}/members", memberRoute(members.Add))
+	mux.Handle("DELETE /bff/documents/{id}/members/{personId}", memberRoute(members.Remove))
+	mux.Handle("GET /bff/documents/{id}/mentions", memberRoute(members.Mentions))
 
 	// The SPA's REST traffic, through the proxy; then the SPA itself.
 	mux.Handle("/api/", orUnavailable(deps.APIProxy, "api proxy"))

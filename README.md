@@ -141,9 +141,15 @@ mise run dev                 # up + Node API, Go BFF, and Vite
 `mise run dev` runs `mise run up` and then the app stack. For dependencies that
 are already running, `mise run app:dev` (or `npm run app:dev`) starts only the
 host processes: it checks Postgres, Redis, Dex discovery, OpenBao, and S3,
-fails with `mise run up` guidance if one is missing, runs migrations, then
-starts the Node API, Go BFF, and app Vite server. Development defaults to ports
-`3000`, `1234`, `1235`, `8088`, and `5173`; the `APP_API_PORT`,
+fails with `mise run up` guidance if one is missing, creates the separate
+`flowdoc_app` database when needed, runs engine and BFF migrations, then
+starts the Node API, Go BFF, and app Vite server. The BFF requires
+`APP_DATABASE_URL`; the app stack uses the configured value or derives it by
+replacing `DATABASE_URL`'s database name with `flowdoc_app`.
+`APP_AUTO_MIGRATE` controls the BFF's embedded migrations (default `false` for
+a directly run BFF; the app stack sets `true`), and the positive
+`APP_DB_MAX_CONNS` sets its pool size (default `4`). Development defaults to
+ports `3000`, `1234`, `1235`, `8088`, and `5173`; the `APP_API_PORT`,
 `APP_COLLAB_PORT`, `APP_WS_HEALTH_PORT`, `APP_BFF_PORT`, and `APP_WEB_PORT`
 environment variables derive a different set when needed. Put those overrides
 in `.env.app` so `mise run app:dev` picks them up without an inline environment:
@@ -159,7 +165,10 @@ APP_WEB_PORT=5273
 
 The scripts refuse to take over another process. `app:e2e` defaults to the
 isolated ports `3100`, `1334`, `1335`, `8188`, and `5273`, so an ordinary
-development stack can remain running. A non-default web port must also be
+development stack can remain running. It uses a per-run
+`flowdoc_app_e2e_<pid>` database on the same Postgres server and drops that
+owned database during teardown. A non-default web
+port must also be
 registered as a Dex redirect URI (`http://localhost:<port>/bff/callback`);
 the isolated `5273` callback is already in `docker/dex/config.yaml`.
 

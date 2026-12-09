@@ -44,6 +44,9 @@ type Config struct {
 	AllowEphemeralKey bool
 	APIUpstream       string
 	CollabURL         string
+	AppDatabaseURL    string
+	AppAutoMigrate    bool
+	AppDBMaxConns     int
 	SessionTTL        time.Duration
 	CookieName        string
 	SecureCookies     bool
@@ -86,6 +89,7 @@ func Load() (Config, error) {
 		{"FLOWDOC_AUDIENCE", &cfg.FlowDocAudience},
 		{"API_UPSTREAM", &cfg.APIUpstream},
 		{"COLLAB_URL", &cfg.CollabURL},
+		{"APP_DATABASE_URL", &cfg.AppDatabaseURL},
 	} {
 		if *field.dst, err = require(field.key); err != nil {
 			return Config{}, err
@@ -114,6 +118,14 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.AllowEphemeralKey, err = boolean("BFF_ALLOW_EPHEMERAL_KEY", false); err != nil {
+		return Config{}, err
+	}
+	if cfg.AppAutoMigrate, err = boolean("APP_AUTO_MIGRATE", false); err != nil {
+		return Config{}, err
+	}
+
+	// Integers.
+	if cfg.AppDBMaxConns, err = positiveInt("APP_DB_MAX_CONNS", 4); err != nil {
 		return Config{}, err
 	}
 
@@ -177,6 +189,20 @@ func boolean(key string, fallback bool) (bool, error) {
 	parsed, err := strconv.ParseBool(value)
 	if err != nil {
 		return false, fmt.Errorf("invalid %s %q: %w", key, value, err)
+	}
+	return parsed, nil
+}
+
+// positiveInt parses the environment variable named key as a positive integer,
+// or returns fallback when the variable is unset or empty.
+func positiveInt(key string, fallback int) (int, error) {
+	value := optional(key, strconv.Itoa(fallback))
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s %q: %w", key, value, err)
+	}
+	if parsed <= 0 {
+		return 0, fmt.Errorf("%s must be positive, got %d", key, parsed)
 	}
 	return parsed, nil
 }

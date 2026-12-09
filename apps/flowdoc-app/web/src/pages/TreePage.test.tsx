@@ -25,7 +25,52 @@ const editorCapture = vi.hoisted(() => ({
     contentDocumentId: string;
     readOnly: boolean;
     canComment: boolean;
+    mentions?: unknown;
+    commands?: unknown;
   }>,
+}));
+
+const authCapture = vi.hoisted(() => ({
+  user: {
+    id: 'dex-demo',
+    name: 'Demo User',
+    email: ' Demo@Flowdoc.local ',
+    color: '#123456',
+  },
+}));
+
+vi.mock('../auth/AuthProvider', () => ({
+  useAuth: () => ({
+    loading: false,
+    user: authCapture.user,
+    login: vi.fn(),
+    logout: vi.fn(async () => {}),
+  }),
+}));
+
+vi.mock('../members/useDocumentMembers', () => ({
+  useDocumentMembers: () => ({
+    members: [],
+    canManage: false,
+    isMember: true,
+    loading: false,
+    error: null,
+    refresh: async () => {},
+    add: async () => {},
+    remove: async () => {},
+  }),
+}));
+
+vi.mock('../mentions/useMentionCandidates', () => ({
+  useMentionCandidates: () => ({
+    config: { search: async () => [] },
+    notAMember: false,
+    error: null,
+  }),
+}));
+
+vi.mock('../commands/useHostCommands', () => ({
+  useHostCommands: () => ({ config: { items: [] }, error: null }),
 }));
 
 const eventsCapture = vi.hoisted(() => ({
@@ -243,6 +288,33 @@ describe('TreePage', () => {
     expect(await screen.findByRole('button', { name: 'Select Intro' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Select Details' })).toBeTruthy();
     expect(getTreeMock).toHaveBeenCalledWith(TREE_ID);
+  });
+
+  it('opens and closes the members dialog from the tree header', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Members' }));
+    expect(await screen.findByRole('dialog', { name: 'Document members' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Document members' })).toBeNull(),
+    );
+  });
+
+  it('forwards mention and command configs to the section editor', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
+    await waitFor(() =>
+      expect(editorCapture.props.at(-1)).toMatchObject({
+        contentDocumentId: CONTENT_A,
+        mentions: expect.any(Object),
+        commands: expect.any(Object),
+      }),
+    );
   });
 
   it('adds a root section at the next root position', async () => {
