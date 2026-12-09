@@ -18,6 +18,7 @@ import type {Actor} from '../auth-types.js';
 import {pool} from '../db.js';
 import {ensureBuiltInTreeTemplates} from '../templates/default-tree.js';
 import {MemoryTreeEventBus} from './event-bus.js';
+import {treeChanged} from './events.js';
 import {listTreeHistory, loadTreeVersionDetail} from './history.js';
 import {moveNode} from './move.js';
 import type {TreeSnapshotState} from './snapshot.js';
@@ -27,6 +28,7 @@ import type {NodeAcl, TreeEvent} from './types.js';
 import {
   buildCurrentTreeSnapshot,
   ensureTreeSnapshot,
+  writeTreeStreamEvent,
   writeTreeVersion,
 } from './version-writer.js';
 
@@ -313,6 +315,110 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history', () => {
       expect(
         await loadTreeVersionDetail({documentId: randomUUID(), version: 1}),
       ).toBeNull();
+    } finally {
+      await deleteTreeFixtures(documentIds);
+    }
+  });
+
+  it('keeps history versions unique and pageable when review events share a version', async () => {
+    const documentId = randomUUID();
+    const contentRoot = randomUUID();
+    const contentA = randomUUID();
+    const contentB = randomUUID();
+    const rootId = randomUUID();
+    const aId = randomUUID();
+    const bId = randomUUID();
+    const documentIds = [documentId, contentRoot, contentA, contentB];
+    try {
+      await insertDocument(documentId, 'Review history');
+      await insertDocument(contentRoot, 'Root content');
+      await insertDocument(contentA, 'A content');
+      await insertDocument(contentB, 'B content');
+      await createTree({
+        documentId,
+        root: {
+          id: rootId,
+          label: 'Review history',
+          contentDocumentId: contentRoot,
+          acl: ACL,
+        },
+      });
+      await insertNode({
+        id: aId,
+        documentId,
+        parentId: rootId,
+        position: 0,
+        label: 'A',
+        contentDocumentId: contentA,
+        acl: ACL,
+      });
+      await insertNode({
+        id: bId,
+        documentId,
+        parentId: rootId,
+        position: 1,
+        label: 'B',
+        contentDocumentId: contentB,
+        acl: ACL,
+      });
+      await pinMoveFixture(documentId, rootId);
+      await withTransaction((client) =>
+        ensureTreeSnapshot(client, {documentId, treeVersion: 1}),
+      );
+      const bus = new MemoryTreeEventBus();
+      await bus.start();
+      await moveNode({
+        documentId,
+        nodeId: aId,
+        parentId: rootId,
+        position: 1,
+        baseVersion: 1,
+        actor,
+        claims: OWNER,
+        bus,
+      });
+      await moveNode({
+        documentId,
+        nodeId: aId,
+        parentId: rootId,
+        position: 0,
+        baseVersion: 2,
+        actor,
+        claims: OWNER,
+        bus,
+      });
+      await bus.stop();
+
+      // Two review transitions share the structural version. The history
+      // join must still return one line per snapshot.
+      await withTransaction(async (client) => {
+        for (const name of ['reviewer-a', 'reviewer-b']) {
+          await writeTreeStreamEvent(client, {
+            documentId,
+            treeVersion: 3,
+            event: treeChanged(3),
+            actor: {id: name, name},
+            reviewOnly: true,
+          });
+        }
+      });
+
+      const first = await listTreeHistory({documentId, limit: 2});
+      expect(first.versions.map((version) => version.treeVersion)).toEqual([
+        3, 2,
+      ]);
+      expect(first.nextBeforeVersion).toBe(2);
+      expect(first.versions[0]).toMatchObject({
+        eventType: 'tree.node.moved',
+      });
+
+      const second = await listTreeHistory({
+        documentId,
+        limit: 2,
+        beforeVersion: 2,
+      });
+      expect(second.versions.map((version) => version.treeVersion)).toEqual([1]);
+      expect(second.nextBeforeVersion).toBeNull();
     } finally {
       await deleteTreeFixtures(documentIds);
     }

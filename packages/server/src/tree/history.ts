@@ -148,6 +148,7 @@ export async function listTreeHistory(input: {
       FROM document_tree_snapshots s
       LEFT JOIN document_tree_events e
         ON e.document_id = s.document_id AND e.tree_version = s.tree_version
+       AND e.review_only = false
      WHERE s.document_id = $1
        AND ($2::bigint IS NULL OR s.tree_version < $2)
      ORDER BY s.tree_version DESC
