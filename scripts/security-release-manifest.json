@@ -7,8 +7,8 @@
     },
     {
       "file": "packages/server/package.json",
-      "sha256": "9c6f53b0f68d4dedf3b91bf5d53671bc669a3403b0e3482e56ccf4dbbc074d60",
-      "reason": "Server PDF asset support (Plan 2 Task 1): pdf-lib is the only new dependency, for upload-time page count and page-1 MediaBox/CropBox parsing under the 15 MiB and 500-page limits. Reviewed."
+      "sha256": "bf4c659c4fb93b0938ab4bb7f5249905e129ad5c1467b451fafa001925675482",
+      "reason": "Server PDF asset support (Plan 2 Task 1) plus parse isolation (Plan 5 Task 1): pdf-lib is the only added dependency, for upload-time page count and page-1 MediaBox/CropBox parsing; the build script now also copies pdf-parse-core.mjs into dist so the parse worker loads in production. No other dependency or manifest change."
     },
     {
       "file": "package-lock.json",
