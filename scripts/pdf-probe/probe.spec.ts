@@ -17,7 +17,7 @@ const PROBE_RESULT_TIMEOUT = 60_000;
 
 const TILE_DEVICE_PX = 512;
 
-test('renders in a worker on WebKit', async ({page}) => {
+test('renders one 512 device-px tile in a dedicated worker', async ({page}) => {
   const response = await page.goto('/scripts/pdf-probe/index.html');
   expect(response?.ok(), `probe page returned HTTP ${response?.status()}`).toBe(true);
 
@@ -39,12 +39,15 @@ test('renders in a worker on WebKit', async ({page}) => {
   expect(result.ok, JSON.stringify(result)).toBe(true);
   expect(result.error).toBeUndefined();
 
-  // Capability flags must be reported explicitly by the probe, not inferred.
-  expect(result.offscreenCanvas, JSON.stringify(result)).toBe(true);
-  expect(result.imageBitmap, JSON.stringify(result)).toBe(true);
+  // Capability flags are reported by the worker, not inferred on the page.
+  expect(result.supports.webAssembly, JSON.stringify(result)).toBe(true);
+  expect(result.supports.offscreenCanvas, JSON.stringify(result)).toBe(true);
+  expect(result.supports.transferToImageBitmap, JSON.stringify(result)).toBe(true);
+  expect(result.supports.imageBitmap, JSON.stringify(result)).toBe(true);
+  expect(result.supports.secureContext, JSON.stringify(result)).toBe(true);
 
-  // The transferred ImageBitmap crossed the worker -> page boundary and
-  // drew into the page's canvas.
+  // The transferred ImageBitmap crossed the worker -> page boundary, drew
+  // into the page canvas, and was read back successfully.
   expect(result.bitmapDrawn, JSON.stringify(result)).toBe(true);
 
   // One 512 device-px RGBA tile, with actual (non-blank) rendered content.
@@ -52,4 +55,13 @@ test('renders in a worker on WebKit', async ({page}) => {
   expect(result.tile.height, JSON.stringify(result)).toBe(TILE_DEVICE_PX);
   expect(result.tile.bytes, JSON.stringify(result)).toBe(TILE_DEVICE_PX * TILE_DEVICE_PX * 4);
   expect(result.tile.nonWhitePixels, JSON.stringify(result)).toBeGreaterThan(0);
+
+  // The page-side readback proves the transferred bitmap really reached the
+  // page, not just that the worker produced bytes before the transfer.
+  expect(result.pageReadback.width, JSON.stringify(result)).toBe(TILE_DEVICE_PX);
+  expect(result.pageReadback.height, JSON.stringify(result)).toBe(TILE_DEVICE_PX);
+  expect(result.pageReadback.bytes, JSON.stringify(result)).toBe(TILE_DEVICE_PX * TILE_DEVICE_PX * 4);
+  expect(result.pageReadback.nonWhitePixels, JSON.stringify(result)).toBeGreaterThan(0);
+  expect(result.pageReadback.inkFraction, JSON.stringify(result)).toBeGreaterThanOrEqual(0.01);
+  expect(result.pageReadback.inkFraction, JSON.stringify(result)).toBeLessThanOrEqual(0.5);
 });
