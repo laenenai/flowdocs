@@ -39,6 +39,10 @@
       "description": "S3-style bucket and key addressing"
     },
     {
+      "name": "Canonical",
+      "description": "Editor-neutral canonical document projection"
+    },
+    {
       "name": "Comments",
       "description": "Text and image-anchored threads"
     },
@@ -886,6 +890,49 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/canonical": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Canonical"
+        ],
+        "summary": "Read the canonical content document",
+        "operationId": "readCanonicalDocument",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The editor-neutral canonical document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanonicalDocument"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
           }
         }
       }
@@ -4592,6 +4639,62 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "CanonicalDocument": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "blocks"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CanonicalBlock"
+            }
+          }
+        }
+      },
+      "CanonicalBlock": {
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "attrs"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "type": {
+            "type": "string"
+          },
+          "attrs": {
+            "type": "object"
+          },
+          "content": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CanonicalBlock"
+            }
+          },
+          "meta": {
+            "type": "object"
           }
         }
       },

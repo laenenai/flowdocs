@@ -71,8 +71,10 @@ const mocks = vi.hoisted(() => {
     listDocuments: vi.fn(async () => []),
     listTranslations: vi.fn(async () => []),
     listVersions: vi.fn(async () => []),
+    loadCanonicalAssetHashes: vi.fn(async () => new Map<string, string>()),
     markdownFromYState: vi.fn(() => ''),
     pool: {query: vi.fn(async () => ({rowCount: 0, rows: []}))},
+    projectCanonicalDocument: vi.fn(),
     readAsset: vi.fn(
       async (
         documentId: string,
@@ -228,6 +230,14 @@ vi.mock('./translation-db.js', () => ({
 
 vi.mock('./translation.js', () => ({
   translateDocument: mocks.translateDocument,
+}));
+
+vi.mock('./canonical/assets.js', () => ({
+  loadCanonicalAssetHashes: mocks.loadCanonicalAssetHashes,
+}));
+
+vi.mock('./canonical/project.js', () => ({
+  projectCanonicalDocument: mocks.projectCanonicalDocument,
 }));
 
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
@@ -677,6 +687,42 @@ describe('real HTTP auth boundaries', () => {
     expect(response.status).toBe(403);
     expect(mocks.getAsset).not.toHaveBeenCalled();
     expect(mocks.createCommentThread).not.toHaveBeenCalled();
+  });
+
+  it('returns the canonical document to a reader', async () => {
+    const canonical = {schemaVersion: 1, blocks: []};
+    mocks.loadCanonicalAssetHashes.mockResolvedValueOnce(new Map());
+    mocks.projectCanonicalDocument.mockResolvedValueOnce(canonical);
+
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/canonical`,
+      {headers: bearer(await token('viewer'))},
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(canonical);
+    expect(mocks.projectCanonicalDocument).toHaveBeenCalledWith(
+      expect.anything(),
+      DOCUMENT_ID,
+      {
+        assets: expect.any(Function),
+        requireAssetHashes: true,
+      },
+    );
+  });
+
+  it('returns 404 when a token for document A reads document B canonical', async () => {
+    mocks.loadCanonicalAssetHashes.mockClear();
+    mocks.projectCanonicalDocument.mockClear();
+
+    const response = await request(
+      `/api/documents/${OTHER_DOCUMENT_ID}/canonical`,
+      {headers: bearer(await token('viewer', DOCUMENT_ID))},
+    );
+
+    expect(response.status).toBe(404);
+    expect(mocks.loadCanonicalAssetHashes).not.toHaveBeenCalled();
+    expect(mocks.projectCanonicalDocument).not.toHaveBeenCalled();
   });
 
   it('serves asset bytes to viewers with the required immutable headers', async () => {

@@ -171,6 +171,7 @@ const ALWAYS_DOCUMENT_ROUTES: TreeRouteCoverageEntry[] = [
   document('PUT', '/api/documents/:id/blocks/:blockId/markdown', 'write'),
   document('POST', '/api/documents/:id/blocks', 'write'),
   document('DELETE', '/api/documents/:id/blocks/:blockId', 'write'),
+  document('GET', '/api/documents/:id/canonical', 'read'),
   document('GET', '/api/documents/:id/translations', 'read'),
   document('GET', '/api/documents/:id/translations/:language', 'read'),
   document('POST', '/api/documents/:id/translations/:language', 'write'),

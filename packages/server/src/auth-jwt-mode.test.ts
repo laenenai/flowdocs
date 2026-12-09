@@ -527,6 +527,7 @@ describe('api.ts route capability audit', () => {
       ['PUT /api/documents/:id/blocks/:blockId/markdown', 'write'],
       ['POST /api/documents/:id/blocks', 'write'],
       ['DELETE /api/documents/:id/blocks/:blockId', 'write'],
+      ['GET /api/documents/:id/canonical', 'read'],
       ['GET /api/documents/:id/translations', 'read'],
       ['GET /api/documents/:id/translations/:language', 'read'],
       ['POST /api/documents/:id/translations/:language', 'write'],
