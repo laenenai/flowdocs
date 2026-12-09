@@ -82,7 +82,7 @@ No hook, state, effect, or handler line changes.
 In `packages/template-authoring/src/styles.css`:
 
 - `.fta-authoring`: replace `max-width: 60rem;` with `width: 100%; max-width: none; height: 100%; min-height: 0;` and set `display: grid; grid-template-columns: minmax(16rem, 20rem) minmax(0, 1fr); gap: 0.25rem 1.5rem; align-items: stretch;` (keep `color`/`font`). Remove the old column `flex-direction`/`gap` usage from the root.
-- `.fta-rail`: `display: flex; flex-direction: column; gap: 0.9rem; min-width: 0; min-height: 0; overflow-y: auto; padding: 0 0.35rem 0.35rem 0;` so focus outlines are not clipped.
+- `.fta-rail`: `display: flex; flex-direction: column; gap: 0.9rem; min-width: 0; min-height: 0; overflow-y: auto; padding: 0 0.35rem 0.35rem 0.35rem;` so focus outlines are not clipped.
 - `.fta-editor-pane`: `display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; min-height: 0;`.
 - `.fta-editor-pane > label` gets the existing `.fta-field > label` look (`font-size: 0.875rem; font-weight: 600;`).
 - `.fta-rail .fta-row`: `display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; align-items: start;` and `.fta-rail .fta-field`, `.fta-rail .fta-field-wide` get `min-width: 0;` (Load spans both columns: `.fta-rail .fta-field-wide { grid-column: 1 / -1; }`).
@@ -102,6 +102,7 @@ In `packages/template-authoring/src/styles.css`:
   .fta-rail {
     overflow: visible;
     padding-right: 0;
+    padding-left: 0;
   }
 
   .fta-editor {
@@ -185,10 +186,13 @@ In `apps/flowdoc-app/web/src/styles.css`, immediately after the `.page` rule:
 
 ```css
 /* Authoring uses the viewport height below the header: controls in a rail,
-   the source editor filling the rest. */
+   the source editor filling the rest. The basis is a definite 0px (not the
+   `flex: 1` percentage basis) so the page's height stays definite even
+   though the app shell is min-height-only; otherwise the editor's content
+   would size the shell and the document would scroll. */
 .page-authoring {
   display: flex;
-  flex: 1;
+  flex: 1 1 0px;
   flex-direction: column;
   min-height: 0;
   max-width: 1400px;

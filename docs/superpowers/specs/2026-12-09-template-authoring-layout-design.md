@@ -95,13 +95,17 @@ Markup only; no hooks or handlers change.
 
 - `main` className becomes `page page-authoring`.
 - `.page-authoring` in `apps/flowdoc-app/web/src/styles.css`:
-  - `flex: 1; min-height: 0; display: flex; flex-direction: column;`
+  - `flex: 1 1 0px; min-height: 0; display: flex; flex-direction: column;`
   - `max-width: 1400px; padding-bottom: 24px;`
   - `> .fta-authoring { flex: 1; min-height: 0; }`
   The existing `.app-shell` is `min-height: 100vh; display: flex;
   flex-direction: column`, so the page takes exactly the height left below
-  the header.
-- `@media (max-width: 60rem)`: `.page-authoring { min-height: auto; }` so
+  the header. Because the shell's height is only a `min-height`, plain
+  `flex: 1` uses a percentage basis, which falls back to the page's content
+  size against the shell's indeterminate height — the editor's content
+  would size the shell and the document would scroll — so the basis must be
+  a definite `0px`.
+- `@media (max-width: 60rem)`: `.page-authoring { flex: none; }` so
   the stacked layout can grow.
 
 ### Tests and docs
