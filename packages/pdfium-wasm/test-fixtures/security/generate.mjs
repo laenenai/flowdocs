@@ -58,13 +58,20 @@ class PdfBuilder {
     const chunks = [Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n', 'latin1')];
     const offsets = [0];
     let offset = chunks[0].length;
-    for (let number = 1; number < this.objects.length; number++) {
+    const emissionOrder = this.order ?? Array.from({length: this.objects.length - 1}, (_, index) => index + 1);
+    if (
+      new Set(emissionOrder).size !== this.objects.length - 1 ||
+      emissionOrder.some((number) => number < 1 || number >= this.objects.length)
+    ) {
+      throw new Error('invalid object emission order');
+    }
+    for (const number of emissionOrder) {
       const object = this.objects[number];
       if (object === null) throw new Error(`unset PDF object ${number}`);
       const body = Buffer.isBuffer(object) ? object : Buffer.from(object, 'latin1');
       const prefix = Buffer.from(`${number} 0 obj\n`, 'latin1');
       const suffix = Buffer.from('\nendobj\n', 'latin1');
-      offsets.push(offset);
+      offsets[number] = offset;
       chunks.push(prefix, body, suffix);
       offset += prefix.length + body.length + suffix.length;
     }
@@ -229,6 +236,61 @@ function indirectLength() {
     const length = pdf.add(String(data.length));
     return pdf.addRawStream(`/Filter /FlateDecode /Length ${length} 0 R`, data);
   }});
+}
+
+function forwardIndirectLength() {
+  return document({content: (pdf) => {
+    const data = deflateSync(Buffer.from('q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n'));
+    const length = pdf.reserve();
+    const stream = pdf.addRawStream(`/Filter /FlateDecode /Length ${length} 0 R`, data);
+    pdf.set(length, String(data.length));
+    // Object 4 is deliberately emitted after object 5, with xref offsets rebuilt.
+    pdf.order = [1, 2, 3, stream, length];
+    return stream;
+  }});
+}
+
+function duplicateLengthReference() {
+  return document({content: (pdf) => {
+    const data = deflateSync(Buffer.from('q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n'));
+    const length = pdf.reserve();
+    const stream = pdf.addRawStream(`/Filter /FlateDecode /Length ${length} 0 R`, data);
+    pdf.set(length, String(data.length));
+    pdf.order = [1, 2, 3, stream, length, length];
+    return stream;
+  }});
+}
+
+function nonNumberLengthReference() {
+  return document({content: (pdf) => {
+    const data = deflateSync(Buffer.from('q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n'));
+    const length = pdf.add('(not a byte count)');
+    return pdf.addRawStream(`/Filter /FlateDecode /Length ${length} 0 R`, data);
+  }});
+}
+
+function missingLengthReference() {
+  return document({content: (pdf) => {
+    const data = deflateSync(Buffer.from('q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n'));
+    return pdf.addRawStream('/Filter /FlateDecode /Length 999 0 R', data);
+  }});
+}
+
+function deepNesting() {
+  const depth = 4000;
+  return Buffer.from(
+    `%PDF-1.7\n1 0 obj ${'['.repeat(depth)}0${']'.repeat(depth)} endobj\n%%EOF\n`,
+    'latin1',
+  );
+}
+
+function quadraticHeaders() {
+  const fragment = Buffer.from('1 0 obj (', 'latin1');
+  const bytes = Buffer.alloc(15 * 1024 * 1024);
+  for (let offset = 0; offset < bytes.length; offset += fragment.length) {
+    fragment.copy(bytes, offset, 0, Math.min(fragment.length, bytes.length - offset));
+  }
+  return bytes;
 }
 
 function corruptLength() {
@@ -421,6 +483,42 @@ const FIXTURES = [
     file: 'indirect-length.pdf',
     bytes: indirectLength(),
     notes: 'Valid Flate page whose /Length is an indirect scalar; must resolve and render.',
+  },
+  {
+    id: 'flate-forward-indirect-length',
+    file: 'forward-indirect-length.pdf',
+    bytes: forwardIndirectLength(),
+    notes: 'Valid Flate page whose scalar /Length object is emitted after the stream; must resolve and render with valid xref offsets.',
+  },
+  {
+    id: 'duplicate-length-reference',
+    file: 'duplicate-length-reference.pdf',
+    bytes: duplicateLengthReference(),
+    notes: 'Two definitions claim the same indirect /Length object number; the reference is ambiguous and must fail closed.',
+  },
+  {
+    id: 'non-number-length-reference',
+    file: 'non-number-length-reference.pdf',
+    bytes: nonNumberLengthReference(),
+    notes: 'Indirect /Length resolves to a literal string rather than a byte count; must fail closed.',
+  },
+  {
+    id: 'missing-length-reference',
+    file: 'missing-length-reference.pdf',
+    bytes: missingLengthReference(),
+    notes: 'Indirect /Length points at an absent object; must fail closed rather than scanning unbounded stream bytes.',
+  },
+  {
+    id: 'deep-nesting-work-budget',
+    file: 'deep-nesting.pdf',
+    bytes: deepNesting(),
+    notes: 'Four thousand nested arrays; the nesting guard must reject before JavaScript stack exhaustion.',
+  },
+  {
+    id: 'quadratic-headers-work-budget',
+    file: 'quadratic-headers.pdf',
+    bytes: quadraticHeaders(),
+    notes: 'Fifteen MiB of unterminated apparent object headers; single-pass preflight must reject quickly without PDFium.',
   },
   {
     id: 'flate-object-stream',

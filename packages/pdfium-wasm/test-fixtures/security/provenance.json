@@ -109,6 +109,60 @@
       "notes": "Valid Flate page whose /Length is an indirect scalar; must resolve and render."
     },
     {
+      "id": "flate-forward-indirect-length",
+      "path": "packages/pdfium-wasm/test-fixtures/security/forward-indirect-length.pdf",
+      "bytes": 561,
+      "sha256": "79b3638151f5fb89e7d678499cd2d998487d4f07f42c87e5d5f9bd761c7fb7d8",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Valid Flate page whose scalar /Length object is emitted after the stream; must resolve and render with valid xref offsets."
+    },
+    {
+      "id": "duplicate-length-reference",
+      "path": "packages/pdfium-wasm/test-fixtures/security/duplicate-length-reference.pdf",
+      "bytes": 579,
+      "sha256": "7ead8f513d0f634292f54da1d72cba3782f30c0f5d81d52a6c61fd0cba4cd4e7",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Two definitions claim the same indirect /Length object number; the reference is ambiguous and must fail closed."
+    },
+    {
+      "id": "non-number-length-reference",
+      "path": "packages/pdfium-wasm/test-fixtures/security/non-number-length-reference.pdf",
+      "bytes": 577,
+      "sha256": "3a33d4d4548a2d832dd66e1140345a7e38bb10e8541b6753c20b023d560df6ec",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Indirect /Length resolves to a literal string rather than a byte count; must fail closed."
+    },
+    {
+      "id": "missing-length-reference",
+      "path": "packages/pdfium-wasm/test-fixtures/security/missing-length-reference.pdf",
+      "bytes": 525,
+      "sha256": "9995219c42894639cd0b8ac99b9132493d6dad16f74cd4ac66e8c2e5ac169de9",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Indirect /Length points at an absent object; must fail closed rather than scanning unbounded stream bytes."
+    },
+    {
+      "id": "deep-nesting-work-budget",
+      "path": "packages/pdfium-wasm/test-fixtures/security/deep-nesting.pdf",
+      "bytes": 8032,
+      "sha256": "c0faa4075a2fe388ba831c4e3af26b8109ae733d82d16dc34d4c67d6c97b7506",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Four thousand nested arrays; the nesting guard must reject before JavaScript stack exhaustion."
+    },
+    {
+      "id": "quadratic-headers-work-budget",
+      "path": "packages/pdfium-wasm/test-fixtures/security/quadratic-headers.pdf",
+      "bytes": 15728640,
+      "sha256": "2e27c881ebcff83e5a9aaa4a78ddac5ed3dd3a9d55ca53b3713dc3db73cc63e3",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Fifteen MiB of unterminated apparent object headers; single-pass preflight must reject quickly without PDFium."
+    },
+    {
       "id": "flate-object-stream",
       "path": "packages/pdfium-wasm/test-fixtures/security/object-stream.pdf",
       "bytes": 610,

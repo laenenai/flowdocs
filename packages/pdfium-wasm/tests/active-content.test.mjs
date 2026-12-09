@@ -22,6 +22,7 @@ const XFA_ENTRY_POINTS = [
 ];
 
 let facade;
+let pdfiumOpenCalls = 0;
 const xfaEntryPointCalls = [];
 const sideEffects = {
   network: [],
@@ -42,6 +43,11 @@ async function createInstrumentedFacade() {
   });
   const wasmBinary = readFileSync(new URL('../vendor/pdfium/pdfium.wasm', import.meta.url));
   const {module} = await PDFiumLibrary.init({wasmBinary});
+  const originalOpen = module._FPDF_LoadMemDocument;
+  module._FPDF_LoadMemDocument = function (...args) {
+    pdfiumOpenCalls++;
+    return originalOpen.apply(this, args);
+  };
   for (const name of XFA_ENTRY_POINTS) {
     expect(module[name], `required XFA/action export ${name} must be instrumentable`).toBeTypeOf('function');
     const original = module[name];
@@ -146,6 +152,7 @@ beforeAll(async () => {
 beforeEach(() => {
   resetObject(sideEffects);
   xfaEntryPointCalls.length = 0;
+  pdfiumOpenCalls = 0;
   globalThis.__pdfActiveContentExecuted = 0;
   globalThis.__pdfXfaScriptExecuted = 0;
 });
@@ -161,7 +168,7 @@ describe('generated security fixture provenance', () => {
     expect(provenance.synthetic).toBe(true);
     expect(provenance.customerData).toBe(false);
     expect(provenance.generator).toBe('packages/pdfium-wasm/test-fixtures/security/generate.mjs');
-    expect(provenance.fixtures).toHaveLength(17);
+    expect(provenance.fixtures).toHaveLength(23);
     for (const record of provenance.fixtures) {
       const bytes = readFileSync(new URL(`../../../${record.path}`, import.meta.url));
       expect(record.bytes).toBe(bytes.length);
@@ -269,6 +276,7 @@ describe('resource limits fail closed with a typed error', () => {
 
   test.each([
     'indirect-length.pdf',
+    'forward-indirect-length.pdf',
     'object-stream.pdf',
     'xref-stream.pdf',
     'multiple-filter.pdf',
@@ -289,10 +297,28 @@ describe('resource limits fail closed with a typed error', () => {
   test.each([
     'corrupt-length.pdf',
     'missing-length.pdf',
+    'duplicate-length-reference.pdf',
+    'non-number-length-reference.pdf',
+    'missing-length-reference.pdf',
     'encrypted-stream.pdf',
   ])('fails closed on inconclusive or encrypted stream syntax: %s', (name) => {
     expect(() => facade.open_document(fixture(name)))
       .toThrow(/^OpenFailed: (?:UnsupportedStreamSyntax: )?/);
+  });
+
+  test('rejects quadratic apparent object headers within the preflight work budget', () => {
+    const started = performance.now();
+    expect(() => facade.open_document(fixture('quadratic-headers.pdf')))
+      .toThrow(/^OpenFailed: /);
+    const elapsedMs = performance.now() - started;
+    expect(elapsedMs, `preflight took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(1000);
+    expect(pdfiumOpenCalls, 'PDFium must not open the hostile input').toBe(0);
+  });
+
+  test('rejects container nesting before stack exhaustion', () => {
+    expect(() => facade.open_document(fixture('deep-nesting.pdf')))
+      .toThrow(/^OpenFailed: UnsupportedStreamSyntax: .*nesting/);
+    expect(pdfiumOpenCalls, 'PDFium must not open the deeply nested input').toBe(0);
   });
 
   test('fails closed when preflight cannot fully decode a Flate stream', () => {

@@ -1,13 +1,18 @@
 // Browser-safe resource checks performed before PDFium sees untrusted bytes.
-// A conservative object-aware tokenizer inventories stream dictionaries and
-// resolves references; no regular expression decides whether bytes are taxed.
-// Pako emits 64 KiB chunks through onData, so over-budget Flate output is
-// rejected without materializing its decoded representation in JavaScript.
+// A conservative single-pass tokenizer inventories stream dictionaries and
+// resolves references without rescanning suffixes. Pako emits 64 KiB chunks,
+// so over-budget Flate output never materializes in JavaScript.
 import pako from 'pako';
 
 export const MAX_DOCUMENT_BYTES = 15 * 1024 * 1024;
 export const MAX_DECODED_STREAM_BYTES = 64 * 1024 * 1024;
 export const MAX_DECODED_DOCUMENT_BYTES = 256 * 1024 * 1024;
+export const MAX_OBJECTS = 200_000;
+export const MAX_STREAMS = 100_000;
+export const MAX_TOKENS = 1_000_000;
+export const MAX_NESTING_DEPTH = 64;
+
+const MAX_SCAN_WORK = 64 * 1024 * 1024;
 
 export class ResourceLimitError extends RangeError {
   constructor(detail) {
@@ -40,55 +45,77 @@ function referenceKey(number, generation) {
 }
 
 class Parser {
-  constructor(source, objects, candidates, dependencies) {
+  constructor(source, objects) {
     this.source = source;
     this.position = 0;
     this.objects = objects;
-    this.candidates = candidates;
-    this.dependencies = dependencies;
+    this.tokens = 0;
+    this.work = 0;
+  }
+
+  spend(amount) {
+    this.work += amount;
+    if (!Number.isSafeInteger(this.work) || amount < 0 || this.work > MAX_SCAN_WORK) {
+      fail(`PDF token/scan work exceeds ${MAX_SCAN_WORK} units`);
+    }
+  }
+
+  advance() {
+    this.spend(1);
+    return this.source[this.position++];
+  }
+
+  advanceTo(target) {
+    if (!Number.isSafeInteger(target) || target < this.position || target > this.source.length) {
+      fail('invalid forward parser cursor');
+    }
+    this.spend(target - this.position);
+    this.position = target;
   }
 
   skipIgnored() {
     for (;;) {
-      while (this.position < this.source.length) {
-        const byte = this.source.charCodeAt(this.position);
-        if (!WHITESPACE.has(byte)) break;
-        this.position++;
+      while (this.position < this.source.length && WHITESPACE.has(this.source.charCodeAt(this.position))) {
+        this.advance();
       }
       if (this.source[this.position] !== '%') return;
       while (this.position < this.source.length) {
-        const character = this.source[this.position++];
+        const character = this.advance();
         if (character === '\r' || character === '\n') break;
       }
     }
   }
 
   nextToken() {
+    this.tokens++;
+    if (this.tokens > MAX_TOKENS) fail(`PDF token count exceeds ${MAX_TOKENS}`);
     this.skipIgnored();
     if (this.position >= this.source.length) return null;
     const start = this.position;
-    const character = this.source[this.position++];
-    if (character === '/' ) return this.name(start);
+    const character = this.advance();
+    if (character === '/') return this.name(start);
     if (character === '(') return this.literalString(start);
     if (character === '<') {
       if (this.source[this.position] === '<') {
-        this.position++;
+        this.advance();
         return {type: 'dictStart', start, end: this.position};
       }
       return this.hexString(start);
     }
     if (character === '>' && this.source[this.position] === '>') {
-      this.position++;
+      this.advance();
       return {type: 'dictEnd', start, end: this.position};
     }
     if (character === '[') return {type: 'arrayStart', start, end: this.position};
     if (character === ']') return {type: 'arrayEnd', start, end: this.position};
-    if (DELIMITERS.has(character)) return {type: 'delimiter', value: character, start, end: this.position};
+    if (DELIMITERS.has(character)) {
+      return {type: 'delimiter', value: character, start, end: this.position};
+    }
 
     while (this.position < this.source.length) {
       const byte = this.source.charCodeAt(this.position);
       if (WHITESPACE.has(byte) || DELIMITERS.has(this.source[this.position])) break;
-      this.position++;
+      this.advance();
     }
     const value = this.source.slice(start, this.position);
     if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) {
@@ -110,10 +137,9 @@ class Parser {
           fail(`invalid escaped PDF name at byte ${this.position}`);
         }
         value += String.fromCharCode(Number.parseInt(`${high}${low}`, 16));
-        this.position += 3;
+        this.advanceTo(this.position + 3);
       } else {
-        value += character;
-        this.position++;
+        value += this.advance();
       }
     }
     if (this.position === start + 1) fail(`empty PDF name at byte ${start}`);
@@ -123,15 +149,15 @@ class Parser {
   literalString(start) {
     let depth = 1;
     while (this.position < this.source.length) {
-      const character = this.source[this.position++];
+      const character = this.advance();
       if (character === '\\') {
         if (this.position >= this.source.length) break;
-        const escaped = this.source[this.position++];
-        if (escaped === '\r' && this.source[this.position] === '\n') this.position++;
+        const escaped = this.advance();
+        if (escaped === '\r' && this.source[this.position] === '\n') this.advance();
         else if (/[0-7]/.test(escaped)) {
           let digits = 1;
           while (digits < 3 && /[0-7]/.test(this.source[this.position] ?? '')) {
-            this.position++;
+            this.advance();
             digits++;
           }
         }
@@ -146,19 +172,20 @@ class Parser {
   }
 
   hexString(start) {
-    let digits = 0;
     while (this.position < this.source.length) {
-      const character = this.source[this.position++];
+      const character = this.advance();
       const byte = character.charCodeAt(0);
       if (character === '>') return {type: 'hexString', start, end: this.position};
       if (WHITESPACE.has(byte)) continue;
       if (!HEX.test(character)) fail(`invalid hexadecimal string at byte ${start}`);
-      digits++;
     }
     return fail(`unterminated hexadecimal string at byte ${start}`);
   }
 
-  parseValue() {
+  parseValue(depth = 0) {
+    if (depth > MAX_NESTING_DEPTH) {
+      fail(`PDF container nesting exceeds ${MAX_NESTING_DEPTH}`);
+    }
     const token = this.nextToken();
     if (token === null) fail('unexpected end of PDF while reading an object value');
     switch (token.type) {
@@ -170,7 +197,7 @@ class Parser {
           if (next === null) fail(`unterminated array at byte ${token.start}`);
           if (next.type === 'arrayEnd') return {type: 'array', values};
           this.position = afterValue;
-          values.push(this.parseValue());
+          values.push(this.parseValue(depth + 1));
         }
       }
       case 'dictStart': {
@@ -181,7 +208,7 @@ class Parser {
           if (key.type === 'dictEnd') return {type: 'dict', entries};
           if (key.type !== 'name') fail(`dictionary key is not a name at byte ${key.start}`);
           if (entries.has(key.value)) fail(`duplicate dictionary key /${key.value}`);
-          entries.set(key.value, this.parseValue());
+          entries.set(key.value, this.parseValue(depth + 1));
         }
       }
       case 'number': {
@@ -228,26 +255,26 @@ class Parser {
     return {number: number.value, generation: generation.value, start: number.start};
   }
 
-  resolveReference(reference) {
+  definition(reference, optional = false) {
     const key = referenceKey(reference.number, reference.generation);
-    const known = this.objects.get(key);
-    if (known !== undefined) return known.value;
-    const candidates = this.candidates.get(key) ?? [];
-    if (candidates.length !== 1) {
-      fail(`indirect object ${key} is missing or ambiguous`);
+    const definitions = this.objects.get(key);
+    if (definitions === undefined) {
+      if (optional) return undefined;
+      return fail(`indirect object ${key} is missing`);
     }
-    this.dependencies.add(key);
-    return candidates[0].value;
+    if (definitions.length !== 1) fail(`indirect object ${key} is ambiguous`);
+    return definitions[0].value;
   }
 
-  resolveLength(value) {
+  resolveLength(value, optional = false) {
     let resolved = value;
     const visited = new Set();
     while (resolved?.type === 'reference') {
       const key = referenceKey(resolved.number, resolved.generation);
       if (visited.has(key)) fail(`cyclic stream length reference ${key}`);
       visited.add(key);
-      resolved = resolved.type === 'reference' ? this.resolveReference(resolved) : resolved;
+      resolved = this.definition(resolved, optional);
+      if (resolved === undefined) return null;
     }
     if (
       resolved?.type !== 'number' ||
@@ -257,6 +284,46 @@ class Parser {
       fail('stream /Length is not a non-negative safe integer');
     }
     return resolved.value;
+  }
+
+  exactStream(dataStart, length, number) {
+    const dataEnd = dataStart + length;
+    if (!Number.isSafeInteger(dataEnd) || dataEnd > this.source.length) {
+      fail(`stream object ${number} extends beyond the PDF input`);
+    }
+    let endstreamAt = dataEnd;
+    if (this.source.startsWith('\r\n', endstreamAt)) endstreamAt += 2;
+    else if (this.source[endstreamAt] === '\n' || this.source[endstreamAt] === '\r') endstreamAt++;
+    if (!this.source.startsWith('endstream', endstreamAt)) {
+      fail(`stream object ${number} length does not reach endstream`);
+    }
+    this.advanceTo(endstreamAt + 'endstream'.length);
+    const end = this.nextToken();
+    if (end?.type !== 'keyword' || end.value !== 'endobj') {
+      fail(`stream object ${number} has no endobj after endstream`);
+    }
+    return {dataStart, dataEnd, endstreamAt, lengthValue: null};
+  }
+
+  forwardStream(dataStart, number) {
+    // A forward /Length needs a provisional boundary so discovery can reach its
+    // definition. The cursor never returns to an earlier byte; final validation
+    // compares the declared length with this exact endstream/endobj candidate.
+    while (this.position < this.source.length) {
+      const marker = this.source.indexOf('endstream', this.position);
+      if (marker === -1) {
+        this.advanceTo(this.source.length);
+        return fail(`stream object ${number} has an unresolvable forward /Length`);
+      }
+      this.advanceTo(marker + 'endstream'.length);
+      const end = this.nextToken();
+      if (end?.type === 'keyword' && end.value === 'endobj') {
+        return {dataStart, dataEnd: marker, endstreamAt: marker};
+      }
+      // If this was not endstream/endobj, continue after tokens already seen;
+      // no suffix (including this marker) is scanned a second time.
+    }
+    return fail(`stream object ${number} has no endstream`);
   }
 
   readObject(header) {
@@ -275,62 +342,18 @@ class Parser {
 
     const lengthValue = value.entries.get('Length');
     if (lengthValue === undefined) fail(`stream object ${header.number} has no /Length`);
-    const length = this.resolveLength(lengthValue);
-    const dataEnd = dataStart + length;
-    if (!Number.isSafeInteger(dataEnd) || dataEnd > this.source.length) {
-      fail(`stream object ${header.number} extends beyond the PDF input`);
-    }
-    let trailer = dataEnd;
-    if (this.source.startsWith('\r\n', trailer)) trailer += 2;
-    else if (this.source[trailer] === '\n' || this.source[trailer] === '\r') trailer++;
-    if (!this.source.startsWith('endstream', trailer)) {
-      fail(`stream object ${header.number} length does not reach endstream`);
-    }
-    this.position = trailer + 'endstream'.length;
-    const end = this.nextToken();
-    if (end?.type !== 'keyword' || end.value !== 'endobj') {
-      fail(`stream object ${header.number} has no endobj after endstream`);
-    }
-    return {value, stream: {dataStart, dataEnd}};
+    const length = this.resolveLength(lengthValue, true);
+    if (length !== null) return {value, stream: this.exactStream(dataStart, length, header.number)};
+    return {value, stream: {...this.forwardStream(dataStart, header.number), lengthValue}};
   }
-}
-
-function candidateObjects(source) {
-  const candidates = new Map();
-  // This pass only locates reference candidates. The strict pass must later
-  // visit every candidate used for a forward /Length outside stream bytes.
-  const header = /(?<![A-Za-z0-9])(\d+)[\x00\t\n\f\r ]+(\d+)[\x00\t\n\f\r ]+obj(?=[\x00\t\n\f\r \[\]<()/%])/g;
-  for (const match of source.matchAll(header)) {
-    const number = Number(match[1]);
-    const generation = Number(match[2]);
-    if (!Number.isSafeInteger(number) || !Number.isSafeInteger(generation)) continue;
-    const parser = new Parser(source, new Map(), new Map(), new Set());
-    parser.position = match.index;
-    try {
-      const parsedHeader = parser.objectHeader();
-      if (parsedHeader === null) continue;
-      const parsed = parser.readObject({number, generation});
-      if (parsed.stream !== null) continue;
-      const key = referenceKey(number, generation);
-      const entries = candidates.get(key) ?? [];
-      entries.push({offset: match.index, value: parsed.value});
-      candidates.set(key, entries);
-    } catch {
-      // A byte pattern inside a string or random stream need not be an object.
-      // A reference that resolves only to such a pattern is rejected later.
-    }
-  }
-  return candidates;
 }
 
 function inventory(source) {
-  const candidates = candidateObjects(source);
   const objects = new Map();
-  const dependencies = new Set();
-  const visited = new Set();
   const streams = [];
-  const parser = new Parser(source, objects, candidates, dependencies);
+  const parser = new Parser(source, objects);
   let encrypted = false;
+  let objectCount = 0;
 
   while (parser.position < source.length) {
     const tokenPosition = parser.position;
@@ -350,17 +373,34 @@ function inventory(source) {
       continue;
     }
     const parsed = parser.readObject(header);
+    objectCount++;
+    if (objectCount > MAX_OBJECTS) fail(`PDF object count exceeds ${MAX_OBJECTS}`);
     const key = referenceKey(header.number, header.generation);
-    visited.add(key);
-    objects.set(key, parsed);
+    const definitions = objects.get(key) ?? [];
+    definitions.push(parsed);
+    objects.set(key, definitions);
     if (parsed.value.type === 'dict' && parsed.value.entries.has('Encrypt')) encrypted = true;
-    if (parsed.stream !== null) streams.push({number: header.number, ...parsed.stream, dictionary: parsed.value});
+    if (parsed.stream !== null) {
+      streams.push({number: header.number, ...parsed.stream, dictionary: parsed.value});
+      if (streams.length > MAX_STREAMS) fail(`PDF stream count exceeds ${MAX_STREAMS}`);
+    }
   }
 
-  // Raw candidate lookup is permitted only to bridge a forward /Length. A
-  // definition found solely inside skipped stream bytes is never authoritative.
-  for (const key of dependencies) {
-    if (!visited.has(key)) fail(`indirect stream /Length object ${key} is missing`);
+  // Resolve all retained object definitions exactly once after the single pass.
+  for (const stream of streams) {
+    if (stream.lengthValue === null) continue;
+    const length = parser.resolveLength(stream.lengthValue);
+    const dataEnd = stream.dataStart + length;
+    if (!Number.isSafeInteger(dataEnd) || dataEnd > source.length) {
+      fail(`stream object ${stream.number} extends beyond the PDF input`);
+    }
+    let endstreamAt = dataEnd;
+    if (source.startsWith('\r\n', endstreamAt)) endstreamAt += 2;
+    else if (source[endstreamAt] === '\n' || source[endstreamAt] === '\r') endstreamAt++;
+    if (endstreamAt !== stream.endstreamAt || !source.startsWith('endstream', endstreamAt)) {
+      fail(`stream object ${stream.number} forward /Length disagrees with its boundary`);
+    }
+    stream.dataEnd = dataEnd;
   }
   if (encrypted) fail('encrypted streams are unsupported');
   return {objects, streams};
@@ -372,8 +412,10 @@ function resolveObject(value, objects, visited = new Set()) {
     const key = referenceKey(resolved.number, resolved.generation);
     if (visited.has(key)) fail(`cyclic indirect object reference ${key}`);
     visited.add(key);
-    resolved = objects.get(key)?.value;
-    if (resolved === undefined) fail(`referenced indirect object ${key} is missing`);
+    const definitions = objects.get(key);
+    if (definitions === undefined) fail(`referenced indirect object ${key} is missing`);
+    if (definitions.length !== 1) fail(`referenced indirect object ${key} is ambiguous`);
+    resolved = definitions[0].value;
   }
   return resolved;
 }
@@ -420,22 +462,35 @@ export function checkDecodedStreamLimits(input) {
     throw new ResourceLimitError(`PDF input exceeds ${MAX_DOCUMENT_BYTES} bytes`);
   }
 
-  // windows-1252 has exactly one JavaScript code unit per input byte, so every
-  // token/data offset in this string is also an offset into the Uint8Array.
-  const source = latin1.decode(bytes);
-  const {objects, streams} = inventory(source);
-  let documentDecodedBytes = 0;
-  for (const stream of streams) {
-    const filters = filtersIn(stream.dictionary, objects);
-    let accounted = stream.dataEnd - stream.dataStart;
-    if (filters.length === 1 && FLATE.has(filters[0])) {
-      accounted = decodedFlateSize(bytes.subarray(stream.dataStart, stream.dataEnd));
+  try {
+    // One code unit per input byte keeps token offsets equal to byte offsets.
+    const source = latin1.decode(bytes);
+    const {objects, streams} = inventory(source);
+    let documentDecodedBytes = 0;
+    for (const stream of streams) {
+      const filters = filtersIn(stream.dictionary, objects);
+      let accounted = stream.dataEnd - stream.dataStart;
+      if (filters.length === 1 && FLATE.has(filters[0])) {
+        accounted = decodedFlateSize(bytes.subarray(stream.dataStart, stream.dataEnd));
+      }
+      documentDecodedBytes += accounted;
+      if (documentDecodedBytes > MAX_DECODED_DOCUMENT_BYTES) {
+        throw new ResourceLimitError(
+          `decoded document streams exceed ${MAX_DECODED_DOCUMENT_BYTES} bytes`,
+        );
+      }
     }
-    documentDecodedBytes += accounted;
-    if (documentDecodedBytes > MAX_DECODED_DOCUMENT_BYTES) {
-      throw new ResourceLimitError(
-        `decoded document streams exceed ${MAX_DECODED_DOCUMENT_BYTES} bytes`,
+  } catch (error) {
+    if (error instanceof ResourceLimitError || error instanceof UnsupportedStreamSyntaxError) {
+      throw error;
+    }
+    if (error instanceof RangeError) {
+      throw new UnsupportedStreamSyntaxError(
+        `PDF nesting depth exceeded parser capacity: ${error.message}`,
       );
     }
+    throw new UnsupportedStreamSyntaxError(
+      `PDF preflight could not inventory the input: ${error?.message ?? String(error)}`,
+    );
   }
 }

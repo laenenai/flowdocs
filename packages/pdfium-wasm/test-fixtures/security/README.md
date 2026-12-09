@@ -24,7 +24,13 @@ node packages/pdfium-wasm/test-fixtures/security/generate.mjs
 | `stream-bomb-indirect-filter.pdf` | The same bomb with `/Filter` resolved through an indirect object. |
 | `stream-bomb-escaped-filter.pdf` | The same bomb using the equivalent escaped name `/Flate#44ecode`. |
 | `stream-bomb-comment-dictionary.pdf` | The same bomb with a comment between `/Filter` and its value and a literal `(>>)` string in the dictionary. |
-| `indirect-length.pdf` | A valid Flate page with indirect `/Length`; must resolve, open, and render. |
+| `indirect-length.pdf` | A valid Flate page with backward indirect `/Length`; must resolve, open, and render. |
+| `forward-indirect-length.pdf` | A valid Flate page whose length object is emitted after the stream; must validate the boundary, open, and render with rebuilt xref offsets. |
+| `duplicate-length-reference.pdf` | Two objects claim the same `/Length` number; ambiguous reference must fail closed. |
+| `non-number-length-reference.pdf` | Indirect `/Length` points to a literal string; must fail closed. |
+| `missing-length-reference.pdf` | Indirect `/Length` points to an absent object; must fail closed. |
+| `deep-nesting.pdf` | Four thousand nested arrays; must hit the depth guard before PDFium. |
+| `quadratic-headers.pdf` | Exactly 15 MiB of unterminated apparent headers; must reject in under one second with zero engine open calls. |
 | `object-stream.pdf` | A valid Flate object stream and xref stream; both must pass bounded preflight. |
 | `xref-stream.pdf` | A valid Flate xref stream without an object stream; must pass and render. |
 | `corrupt-length.pdf` | A wrong direct `/Length` splits the stream; must fail closed. |
@@ -36,5 +42,10 @@ The committed PDFs make the security tests self-contained. They are not opaque
 blob inputs: the readable generator above is the authority for every object,
 stream, action, and payload. Provenance records SHA-256, byte counts, and the
 Node/zlib runtime. `security-fixtures-determinism.test.mjs` regenerates to a
-fresh directory and byte-compares all 17 PDFs and `provenance.json` against the
+fresh directory and byte-compares all 23 PDFs and `provenance.json` against the
 committed files.
+
+Preflight work is bounded independently of decoded bytes: at most 200,000 object
+definitions, 100,000 streams, 1,000,000 tokens, 64 MiB of scan-work units, and
+64 nested arrays/dictionaries. Excess and unexpected stack/depth failures become
+`OpenFailed` without handing the document to PDFium.
