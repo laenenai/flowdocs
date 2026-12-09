@@ -131,4 +131,25 @@ describe('useContentEvents', () => {
       vi.useRealTimers();
     }
   });
+
+  it('does not resync when the document list changes the stream', () => {
+    vi.useFakeTimers();
+    try {
+      const onResync = vi.fn();
+      const { rerender } = render(
+        <Harness ids={['a']} onChanged={vi.fn()} onResync={onResync} />,
+      );
+      act(() => FakeEventSource.instances[0]!.open());
+      expect(onResync).not.toHaveBeenCalled();
+
+      rerender(<Harness ids={['a', 'b']} onChanged={vi.fn()} onResync={onResync} />);
+      act(() => vi.advanceTimersByTime(400));
+      expect(FakeEventSource.instances).toHaveLength(2);
+
+      act(() => FakeEventSource.instances[1]!.open());
+      expect(onResync).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

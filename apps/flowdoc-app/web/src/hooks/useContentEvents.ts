@@ -19,7 +19,10 @@ export function useContentEvents(
   onChangedRef.current = onChanged;
   const onResyncRef = useRef(onResync);
   onResyncRef.current = onResync;
-  const openedOnce = useRef(false);
+  // Only a stream that was actually dropped (error) needs a resync on reopen.
+  // Swapping the document list tears the old stream down cleanly, so it must
+  // not refetch every preview just because the reader scrolled.
+  const resyncOnOpen = useRef(false);
 
   const idsKey = [...new Set(documentIds)].sort().join(',');
   // Scrolling swaps the near previews constantly; debounce the reconnect so a
@@ -53,14 +56,17 @@ export function useContentEvents(
       source.onopen = () => {
         if (closed) return;
         setStatus('open');
-        if (openedOnce.current) onResyncRef.current?.();
-        openedOnce.current = true;
+        if (resyncOnOpen.current) {
+          resyncOnOpen.current = false;
+          onResyncRef.current?.();
+        }
       };
       source.onerror = () => {
         if (closed) return;
         source?.close();
         source = null;
         setStatus('connecting');
+        resyncOnOpen.current = true;
         reconnectTimer = window.setTimeout(connect, RECONNECT_DELAY_MS);
       };
 

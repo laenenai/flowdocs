@@ -580,6 +580,40 @@ describe('TreePage', () => {
     expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(1);
   });
 
+  it('resyncs every near preview but a single change bumps only its section', async () => {
+    getTreeMock.mockResolvedValue({
+      ...snapshot,
+      nodes: snapshot.nodes.map((entry) =>
+        entry.id === NODE_A || entry.id === NODE_B
+          ? { ...entry, capabilities: { ...entry.capabilities!, edit: false, comment: false } }
+          : entry,
+      ),
+    });
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(contentEventsCapture.ids).toEqual([CONTENT_A, CONTENT_B]));
+
+    const revisions = (): Record<string, string | null> => {
+      const result: Record<string, string | null> = {};
+      for (const element of screen.getAllByTestId('section-preview')) {
+        result[element.getAttribute('data-content') ?? ''] =
+          element.getAttribute('data-revision');
+      }
+      return result;
+    };
+    expect(revisions()).toEqual({ [CONTENT_A]: '0', [CONTENT_B]: '0' });
+
+    await act(async () => {
+      contentEventsCapture.onChanged?.(CONTENT_A);
+    });
+    expect(revisions()).toEqual({ [CONTENT_A]: '1', [CONTENT_B]: '0' });
+
+    await act(async () => {
+      contentEventsCapture.onResync?.();
+    });
+    expect(revisions()).toEqual({ [CONTENT_A]: '2', [CONTENT_B]: '1' });
+  });
+
   it('drops a far preview from the content-event subscription', async () => {
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
