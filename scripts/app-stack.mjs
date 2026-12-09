@@ -217,22 +217,65 @@ function endpoint(raw, fallbackPort) {
   };
 }
 
-async function checkDependencies(env) {
-  for (const [label, raw, fallbackPort] of [
-    ['Postgres', env.DATABASE_URL, 5432],
-    ['Redis', env.REDIS_URL, 6379],
-  ]) {
-    const {host, port} = endpoint(raw, fallbackPort);
-    try {
-      await tcpProbe(host, port);
-    } catch (error) {
-      throw new Error(
-        `${label} is not ready at ${host}:${port}: ${error.message}. ` +
-        'Start the showcase Postgres/Redis services first; app:dev does not start the compose db or redis services.',
-      );
-    }
-    console.log(`${label}: ready at ${host}:${port}`);
+function dependencyError(label, location, error) {
+  return new Error(
+    `${label} is not ready at ${location}: ${error.message}. ` +
+    'Start the local dependencies with `mise run up`.',
+  );
+}
+
+function requiredEnv(env, name) {
+  const value = env[name]?.trim();
+  if (!value) {
+    throw new Error(
+      `${name} is not configured. Start the local dependencies with \`mise run up\`.`,
+    );
   }
+  return value;
+}
+
+function localhostUrl(raw) {
+  const url = new URL(raw);
+  if (url.hostname === 'localhost') url.hostname = '127.0.0.1';
+  return url;
+}
+
+async function probeTcpDependency(label, raw, fallbackPort) {
+  const {host, port} = endpoint(raw, fallbackPort);
+  try {
+    await tcpProbe(host, port);
+  } catch (error) {
+    throw dependencyError(label, `${host}:${port}`, error);
+  }
+  console.log(`${label}: ready at ${host}:${port}`);
+}
+
+async function probeHttpDependency(label, url) {
+  let response;
+  try {
+    response = await fetch(url, {signal: AbortSignal.timeout(2_000)});
+  } catch (error) {
+    throw dependencyError(label, url, error);
+  }
+  if (!response.ok) {
+    throw dependencyError(label, url, new Error(`HTTP ${response.status}`));
+  }
+  console.log(`${label}: ready at ${url}`);
+}
+
+export async function checkDependencies(env) {
+  await probeTcpDependency('Postgres', requiredEnv(env, 'DATABASE_URL'), 5432);
+  await probeTcpDependency('Redis', requiredEnv(env, 'REDIS_URL'), 6379);
+
+  const issuer = requiredEnv(env, 'OIDC_ISSUER').replace(/\/+$/, '');
+  const discovery = localhostUrl(`${issuer}/.well-known/openid-configuration`);
+  await probeHttpDependency('Dex discovery', discovery.toString());
+
+  const openbao = requiredEnv(env, 'OPENBAO_ADDR').replace(/\/+$/, '');
+  const openbaoHealth = localhostUrl(`${openbao}/v1/sys/health`);
+  await probeHttpDependency('OpenBao', openbaoHealth.toString());
+
+  await probeTcpDependency('S3', requiredEnv(env, 'S3_ENDPOINT'), 8333);
 }
 
 export function run(command, args, {cwd = ROOT, env = process.env, timeoutMs = 120_000} = {}) {
@@ -310,6 +353,22 @@ async function waitForHttp(url, label, {timeoutMs = 30_000, child} = {}) {
   throw new Error(`Timed out waiting for ${label} at ${url} after ${timeoutMs}ms: ${lastError}`);
 }
 
+export async function waitForAppReadiness({
+  apiPort,
+  wsHealthPort,
+  bffOrigin,
+  waitForHttp: wait = waitForHttp,
+  child,
+}) {
+  await wait(`http://localhost:${apiPort}/api/health`, 'Node API', {
+    timeoutMs: 60_000,
+    child,
+  });
+  await wait(`${bffOrigin}/healthz`, 'Go BFF', {child});
+  await wait(`${bffOrigin}/.well-known/jwks.json`, 'Go BFF JWKS', {child});
+  await wait(`http://localhost:${wsHealthPort}/ws/ready`, 'Collaboration readiness', {child});
+}
+
 export async function startAppStack(overrides = {}, {onUnexpectedExit} = {}) {
   installProcessCleanup();
   const {
@@ -360,9 +419,6 @@ export async function startAppStack(overrides = {}, {onUnexpectedExit} = {}) {
       timeoutMs: 60_000,
       child: server,
     });
-    await waitForHttp(`http://localhost:${ports.APP_WS_HEALTH_PORT}/ws/ready`, 'Collaboration readiness', {
-      child: server,
-    });
 
     const startBff = async () => {
       const bff = start('bff', 'go', ['run', './cmd/flowdoc'], {
@@ -372,9 +428,14 @@ export async function startAppStack(overrides = {}, {onUnexpectedExit} = {}) {
       });
       running.set('bff', bff);
       await waitForHttp(`${bffOrigin}/healthz`, 'Go BFF', {child: bff});
+      await waitForHttp(`${bffOrigin}/.well-known/jwks.json`, 'Go BFF JWKS', {child: bff});
       return bff;
     };
     await startBff();
+
+    await waitForHttp(`http://localhost:${ports.APP_WS_HEALTH_PORT}/ws/ready`, 'Collaboration readiness', {
+      child: server,
+    });
 
     const vite = start('web', 'npm', ['run', 'dev', '-w', '@flowdoc/app-web'], {
       env,
