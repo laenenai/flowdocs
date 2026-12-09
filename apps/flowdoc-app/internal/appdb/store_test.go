@@ -89,6 +89,66 @@ func TestStoreBootstrapMembership(t *testing.T) {
 	}
 }
 
+func TestStoreBootstrapMembershipConcurrentFirstOpeners(t *testing.T) {
+	store, _ := newTestStore(t)
+	ctx := context.Background()
+	callers := []Person{
+		{ID: "first@flowdoc.local", Label: "First Opener"},
+		{ID: "second@flowdoc.local", Label: "Second Opener"},
+	}
+	type bootstrapResult struct {
+		callerID  string
+		canManage bool
+		err       error
+	}
+
+	start := make(chan struct{})
+	results := make(chan bootstrapResult, len(callers))
+	for i := range callers {
+		caller := callers[i]
+		go func() {
+			<-start
+			_, canManage, err := store.BootstrapMembership(ctx, testDocumentID, caller)
+			results <- bootstrapResult{callerID: caller.ID, canManage: canManage, err: err}
+		}()
+	}
+	close(start)
+
+	managerCount := 0
+	managerID := ""
+	for range callers {
+		result := <-results
+		if result.err != nil {
+			t.Errorf("BootstrapMembership(%s): %v", result.callerID, result.err)
+		}
+		if result.canManage {
+			managerCount++
+			managerID = result.callerID
+		}
+	}
+	if managerCount != 1 {
+		t.Fatalf("canManage=true results = %d, want exactly one", managerCount)
+	}
+
+	members, err := store.ListMembers(ctx, testDocumentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(members) != 1 {
+		t.Fatalf("document members = %#v, want exactly one owner", members)
+	}
+	owner := members[0]
+	if owner.Role != "owner" {
+		t.Fatalf("sole member role = %q, want owner", owner.Role)
+	}
+	if owner.PersonID != callers[0].ID && owner.PersonID != callers[1].ID {
+		t.Fatalf("owner = %q, want one of the concurrent callers", owner.PersonID)
+	}
+	if owner.PersonID != managerID {
+		t.Fatalf("database owner = %q, canManage caller = %q; want the same winner", owner.PersonID, managerID)
+	}
+}
+
 func TestStoreGetMemberRole(t *testing.T) {
 	store, pool := newTestStore(t)
 	ctx := context.Background()
