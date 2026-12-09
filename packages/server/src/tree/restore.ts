@@ -35,6 +35,7 @@ import type {TreeClaims, TreeEvent, TreeNodeRow} from './types.js';
 import {writeNextTreeVersion} from './version-writer.js';
 import {isTreeContentErased} from './activity-store.js';
 import {readLifecycleDays} from './lifecycle.js';
+import {rekeyStoredBlockIds} from './section-content.js';
 import {
   invalidateSectionAcceptance,
   invalidateTreeAcceptance,
@@ -186,7 +187,7 @@ function policyNode(node: {
   };
 }
 
-/** Replaces structure only; pin, permissions, section bodies, and host state stay current. */
+/** Replaces structure (re-keying only missing block ids in section bodies); pin, permissions, and host state stay current. */
 export async function restoreTreeVersion(input: RestoreTreeInput): Promise<RestoreTreeResult> {
   assertOwner(input.claims);
   const client = await pool.connect();
@@ -330,17 +331,34 @@ export async function restoreTreeVersion(input: RestoreTreeInput): Promise<Resto
         liveBlockIds.set(`${row.id}\u0000${block.blockKey}`, block.blockId);
       }
     }
-    const appliedRows: TreeNodeRow[] = orderSnapshotNodes(target).map((node) => ({
-      id: node.id, documentId: input.documentId, parentId: node.parentId, position: node.position,
-      kind: 'section', label: node.label, contentDocumentId: node.contentDocumentId,
-      content: structuredClone(node.content), placementKey: node.placementKey,
-      sectionTypeKey: node.sectionTypeKey,
-      blocks: node.blocks.map((block) => ({
-        ...block,
-        blockId: liveBlockIds.get(`${node.id}\u0000${block.blockKey}`) ?? randomUUID(),
-      })),
-      acl: selectExactNodeAcl(manifest, node),
-    }));
+    const rekeys = new Map<string, Map<string, string>>();
+    const appliedRows: TreeNodeRow[] = orderSnapshotNodes(target).map((node) => {
+      const blocks = node.blocks.map((block) => {
+        const liveBlockId = liveBlockIds.get(`${node.id}\u0000${block.blockKey}`);
+        if (liveBlockId !== undefined) {
+          return {...block, blockId: liveBlockId};
+        }
+        const freshBlockId = randomUUID();
+        if (
+          node.contentDocumentId !== null &&
+          block.blockId !== freshBlockId
+        ) {
+          const replacements =
+            rekeys.get(node.contentDocumentId) ?? new Map<string, string>();
+          replacements.set(block.blockId, freshBlockId);
+          rekeys.set(node.contentDocumentId, replacements);
+        }
+        return {...block, blockId: freshBlockId};
+      });
+      return {
+        id: node.id, documentId: input.documentId, parentId: node.parentId, position: node.position,
+        kind: 'section', label: node.label, contentDocumentId: node.contentDocumentId,
+        content: structuredClone(node.content), placementKey: node.placementKey,
+        sectionTypeKey: node.sectionTypeKey,
+        blocks,
+        acl: selectExactNodeAcl(manifest, node),
+      };
+    });
     const changedNodes = appliedRows.filter((node) => {
       const current = currentById.get(node.id);
       return current === undefined ||
@@ -361,8 +379,17 @@ export async function restoreTreeVersion(input: RestoreTreeInput): Promise<Resto
       });
     }
 
-    // All validation is complete. Only node rows are replaced; document bodies,
-    // nested history, retained markers, and the current pin are left untouched.
+    for (const [contentDocumentId, replacements] of rekeys) {
+      await rekeyStoredBlockIds({
+        documentId: contentDocumentId,
+        replacements,
+        client,
+      });
+    }
+
+    // All validation is complete. Node rows are replaced and a re-seeded block
+    // id is mirrored into its content body; nested history, retained markers,
+    // and the current pin are left untouched.
     await client.query(`DELETE FROM document_nodes WHERE document_id = $1`, [input.documentId]);
     for (const node of appliedRows) {
       await client.query(

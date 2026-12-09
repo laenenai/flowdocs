@@ -1,4 +1,4 @@
-import {blockIdState} from '@lexical/extension';
+import {$getBlockId, blockIdState} from '@lexical/extension';
 import {
   $createListItemNode,
   $createListNode,
@@ -19,9 +19,12 @@ import {
   $setState,
   type LexicalNode,
 } from 'lexical';
+import type {PoolClient} from 'pg';
 import * as Y from 'yjs';
 
+import {readStoredState, writeStoredState} from '../document-store.js';
 import {bindHeadlessDocument, createHeadlessEditor} from '../editor.js';
+import {withDocumentLock} from '../locks.js';
 import type {
   LocalizedText,
   TemplateBlock,
@@ -178,4 +181,52 @@ export function buildSectionContent(input: {
   } finally {
     bound.dispose();
   }
+}
+
+/**
+ * Atomically rewrites live Lexical block ids in a stored section body. Restore
+ * uses this when a `tree_section_blocks` row is gone but the content bytes
+ * still carry the old id; the row and the body must agree or projection and
+ * `requiredMet` disagree about which blocks exist.
+ */
+export async function rekeyStoredBlockIds(input: {
+  documentId: string;
+  replacements: ReadonlyMap<string, string>;
+  client: Pick<PoolClient, 'query'>;
+}): Promise<void> {
+  if (input.replacements.size === 0) return;
+  await withDocumentLock(input.documentId, async () => {
+    const state = await readStoredState(input.documentId, input.client);
+    if (state === null) return;
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, state);
+    const editor = createHeadlessEditor();
+    const bound = bindHeadlessDocument(editor, doc, input.documentId);
+    let changed = false;
+    try {
+      editor.update(
+        () => {
+          for (const node of $getRoot().getChildren()) {
+            const current = $getBlockId(node);
+            if (current === null) continue;
+            const replacement = input.replacements.get(current);
+            if (replacement === undefined || replacement === current) continue;
+            $setState(node, blockIdState, replacement);
+            changed = true;
+          }
+        },
+        {discrete: true},
+      );
+      if (!changed) return;
+      await writeStoredState({
+        documentId: input.documentId,
+        state: Y.encodeStateAsUpdate(doc),
+        instanceId: 'tree-restore-rekey',
+        client: input.client,
+      });
+    } finally {
+      bound.dispose();
+      doc.destroy();
+    }
+  });
 }

@@ -410,12 +410,24 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
         bus,
       });
       const overviewNodeId = created.placementMap.overview!;
-      const overview = await pool.query<{block_id: string}>(
-        `SELECT block_id FROM tree_section_blocks
-          WHERE tree_document_id = $1 AND node_id = $2 AND block_key = 'summary'`,
+      const overview = await pool.query<{
+        content_document_id: string;
+        block_id: string;
+      }>(
+        `SELECT n.content_document_id, b.block_id
+           FROM document_nodes n JOIN tree_section_blocks b ON b.node_id = n.id
+          WHERE n.document_id = $1 AND n.id = $2 AND b.block_key = 'summary'`,
         [documentId, overviewNodeId],
       );
+      const overviewContentId = overview.rows[0]!.content_document_id;
       const originalOverviewBlockId = overview.rows[0]!.block_id;
+      await setReviewSummary(
+        {
+          contentDocumentId: overviewContentId,
+          summaryBlockId: originalOverviewBlockId,
+        },
+        'Recovered content',
+      );
       const details = await addTreeNode({
         ...input(documentId, 1, bus),
         parentId: created.rootId,
@@ -465,6 +477,19 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
         originalOverviewBlockId,
       );
       expect(restoredDetails.rows[0]?.block_id).toBe(survivingDetailsBlockId);
+
+      const restoredTree = await loadReviewTree(pool, documentId);
+      const requirement = await loadSectionRequirement(
+        restoredTree,
+        overviewNodeId,
+      );
+      const summary = requirement.blocks.find(
+        (block) => block.blockKey === 'summary',
+      );
+      expect(summary?.present).toBe(true);
+      expect(summary?.locked).toBe(false);
+      expect(summary?.digest).not.toBe('');
+      expect(requirement.requiredMet).toBe(true);
     } finally {
       await bus.stop();
     }
