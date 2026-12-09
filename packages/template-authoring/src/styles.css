@@ -52,20 +52,54 @@
 
 /* Manifest source editor. */
 
-.fta-authoring > .fta-field .fta-source,
-.fta-source {
+.fta-editor {
+  box-sizing: border-box;
   width: 100%;
-  min-height: 16rem;
-  resize: vertical;
-  padding: 0.75rem;
+  height: 22rem;
+  overflow: hidden;
   border: 1px solid #cbd5e1;
   border-radius: 0.5rem;
   background: #fff;
   color: #0f172a;
+}
+
+.fta-editor:focus-within {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+.fta-editor .cm-editor {
+  height: 100%;
+}
+
+.fta-editor .cm-scroller {
+  overflow: auto;
   font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
   font-size: 0.85rem;
   line-height: 1.55;
-  tab-size: 2;
+}
+
+.fta-editor .cm-content {
+  padding: 0.75rem 0;
+  caret-color: #0f172a;
+}
+
+.fta-editor .cm-gutters {
+  border-right: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #64748b;
+}
+
+.fta-editor .cm-activeLine {
+  background: #f1f5f9;
+}
+
+.fta-editor .cm-selectionBackground {
+  background: #bfdbfe;
+}
+
+.fta-editor .cm-gutter-lint {
+  background: #f8fafc;
 }
 
 /* Actions. */

@@ -8,7 +8,12 @@ export default defineConfig({
   clean: true,
   dts: true,
   entry: ['src/index.ts'],
-  external: ['react'],
+  external: [
+    'react',
+    /^@codemirror\//,
+    /^@lezer\//,
+    /^@valtown\//,
+  ],
   format: ['esm'],
   platform: 'browser',
   sourcemap: true,
