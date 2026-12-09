@@ -7,7 +7,7 @@ import type { AssetSummary, PdfCommentThread, PdfViewerProps } from 'flowdoc';
 import {
   createHttpCommentsAdapter,
   createHttpPdfAnnotationsAdapter,
-  createPdfiumRenderer,
+  createWorkerPdfRenderer,
 } from 'flowdoc';
 import { useAuth } from '../auth/AuthProvider';
 import {
@@ -25,9 +25,7 @@ const ASSET_ID = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 const navigateMock = vi.hoisted(() => vi.fn());
 const viewerState = vi.hoisted(() => ({ props: null as unknown }));
 const openDocumentMock = vi.hoisted(() => vi.fn());
-const rawOpenDocumentMock = vi.hoisted(() => vi.fn());
-const initializedPdfiumFacade = vi.hoisted(() => ({ open_document: openDocumentMock }));
-const loadPdfiumMock = vi.hoisted(() => vi.fn());
+const workerFactoryMock = vi.hoisted(() => vi.fn());
 const pageInfoMock = vi.hoisted(() => vi.fn());
 const renderTileMock = vi.hoisted(() => vi.fn());
 const freeDocumentMock = vi.hoisted(() => vi.fn());
@@ -57,10 +55,86 @@ vi.mock('../api/pdfDemo', () => ({
   fetchDocumentAsset: vi.fn(),
 }));
 
-vi.mock('pdfium-wasm', () => ({
-  open_document: rawOpenDocumentMock,
-  loadPdfium: loadPdfiumMock,
-}));
+
+type WorkerRequest = {
+  id: number;
+  op: 'open' | 'pageInfo' | 'renderTile' | 'textPage' | 'close';
+  bytes?: ArrayBuffer;
+  page?: number;
+  clip?: { x: number; y: number; w: number; h: number };
+  scale?: number;
+  rotation?: number;
+};
+
+/** Browser Worker double: all renderer state and dispatch stay real. */
+class ProtocolWorker {
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onerror: ((event: ErrorEvent) => void) | null = null;
+  onmessageerror: ((event: MessageEvent) => void) | null = null;
+  terminated = false;
+  private document: ReturnType<typeof openDocumentMock> | null = null;
+
+  postMessage(request: WorkerRequest): void {
+    if (request.op === 'close') {
+      this.document?.free();
+      this.document = null;
+      return;
+    }
+    queueMicrotask(() => {
+      try {
+        let result: unknown;
+        if (request.op === 'open') {
+          this.document = openDocumentMock(new Uint8Array(request.bytes!));
+          result = { pageCount: this.document.page_count() };
+        } else if (request.op === 'pageInfo') {
+          const info = this.document!.page_info(request.page);
+          result = {
+            widthPt: info.width_pt,
+            heightPt: info.height_pt,
+            rotation: info.rotation,
+            mediaBox: info.media_box,
+            cropBox: info.crop_box,
+            userUnit: info.user_unit,
+          };
+        } else if (request.op === 'renderTile') {
+          const clip = request.clip!;
+          const scale = request.scale!;
+          const rotation = request.rotation!;
+          const rgba = this.document!.render_tile(request.page, clip, scale, rotation);
+          const quarter = ((rotation % 360) + 360) % 360;
+          const width = Math.round(clip.w * scale);
+          const height = Math.round(clip.h * scale);
+          result = {
+            width: quarter === 90 || quarter === 270 ? height : width,
+            height: quarter === 90 || quarter === 270 ? width : height,
+            rgba: rgba.buffer,
+          };
+        } else {
+          result = this.document!.text_page(request.page);
+        }
+        this.onmessage?.({ data: { id: request.id, ok: true, result } } as MessageEvent);
+      } catch (error: unknown) {
+        this.onmessage?.({
+          data: {
+            id: request.id,
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        } as MessageEvent);
+      }
+    });
+  }
+
+  terminate(): void {
+    this.terminated = true;
+  }
+
+  addEventListener(): void {}
+  removeEventListener(): void {}
+  dispatchEvent(): boolean {
+    return true;
+  }
+}
 
 vi.mock('flowdoc', async (importOriginal) => {
   const actual = await importOriginal<typeof import('flowdoc')>();
@@ -115,7 +189,9 @@ vi.mock('flowdoc', async (importOriginal) => {
     PdfViewer: MockPdfViewer,
     createHttpCommentsAdapter: vi.fn(),
     createHttpPdfAnnotationsAdapter: vi.fn(),
-    createPdfiumRenderer: vi.fn(actual.createPdfiumRenderer),
+    createWorkerPdfRenderer: vi.fn(() =>
+      actual.createWorkerPdfRenderer({ workerFactory: workerFactoryMock }),
+    ),
   };
 });
 
@@ -127,7 +203,7 @@ const uploadDocumentAssetMock = vi.mocked(uploadDocumentAsset);
 const fetchDocumentAssetMock = vi.mocked(fetchDocumentAsset);
 const createCommentsMock = vi.mocked(createHttpCommentsAdapter);
 const createAnnotationsMock = vi.mocked(createHttpPdfAnnotationsAdapter);
-const createRendererMock = vi.mocked(createPdfiumRenderer);
+const createWorkerRendererMock = vi.mocked(createWorkerPdfRenderer);
 
 const documentSummary = {
   id: DOCUMENT_ID,
@@ -231,8 +307,15 @@ beforeEach(() => {
   listDocumentAssetsMock.mockReset().mockResolvedValue([]);
   uploadDocumentAssetMock.mockReset().mockResolvedValue(uploadedAsset);
   fetchDocumentAssetMock.mockReset().mockResolvedValue(new Blob(['%PDF-1.7']));
-  createRendererMock.mockClear();
-  loadPdfiumMock.mockReset().mockResolvedValue(initializedPdfiumFacade);
+  createWorkerRendererMock.mockClear();
+  workerFactoryMock.mockReset().mockImplementation(
+    () => new ProtocolWorker() as unknown as Worker,
+  );
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(new Uint8Array([0, 97, 115, 109]))),
+  );
+
   createAnnotationsMock.mockReset().mockReturnValue({
     list: vi.fn(),
     create: vi.fn(),
@@ -299,7 +382,8 @@ describe('PdfShowcasePage', () => {
     renderShowcase();
 
     expect(await screen.findByText('No PDF reviews yet.')).toBeTruthy();
-    expect(loadPdfiumMock).not.toHaveBeenCalled();
+    expect(workerFactoryMock).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText('PDF document title'), {
       target: { value: '  Launch review  ' },
     });
@@ -307,25 +391,16 @@ describe('PdfShowcasePage', () => {
 
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith(`/pdf/${DOCUMENT_ID}`));
     expect(createPdfDocumentMock).toHaveBeenCalledWith('Launch review');
-    expect(loadPdfiumMock).not.toHaveBeenCalled();
+    expect(workerFactoryMock).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('injects a loader that resolves to the initialized PDFium facade', async () => {
+  it('constructs the worker renderer without starting a worker on the gallery', () => {
     renderShowcase();
 
-    expect(createRendererMock).toHaveBeenCalledTimes(1);
-    expect(createRendererMock).toHaveBeenCalledWith({
-      loadModule: expect.any(Function),
-    });
-    const options = createRendererMock.mock.calls[0]?.[0];
-    if (options?.loadModule === undefined) throw new Error('Missing PDFium loader');
-    const loaded = await options.loadModule();
-    const namespace = await import('pdfium-wasm');
-
-    expect(loaded).toBe(initializedPdfiumFacade);
-    expect(loaded).not.toBe(namespace);
-    expect(loaded.open_document).toBe(openDocumentMock);
-    expect(loaded.open_document).not.toBe(namespace.open_document);
+    expect(createWorkerRendererMock).toHaveBeenCalledTimes(1);
+    expect(createWorkerRendererMock).toHaveBeenCalledWith();
+    expect(workerFactoryMock).not.toHaveBeenCalled();
   });
 
   it('uploads, renders and releases a 320px thumbnail, then opens the viewer with one byte load', async () => {
@@ -343,7 +418,7 @@ describe('PdfShowcasePage', () => {
     expect(putImageDataMock).toHaveBeenCalledTimes(1);
     expect(freeDocumentMock).toHaveBeenCalledTimes(1);
     expect(bitmapCloseMock).toHaveBeenCalledTimes(1);
-    expect(loadPdfiumMock).toHaveBeenCalledTimes(1);
+    expect(workerFactoryMock).toHaveBeenCalledTimes(1);
 
     fetchDocumentAssetMock.mockClear();
     fireEvent.click(screen.getByRole('button', { name: 'Open PDF 1' }));
@@ -392,7 +467,7 @@ describe('PdfShowcasePage', () => {
   });
 
   it('uploads the generated public sample as showcase.pdf', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response('%PDF-1.7'));
+    const fetchMock = vi.fn().mockImplementation(async () => new Response('%PDF-1.7'));
     vi.stubGlobal('fetch', fetchMock);
     renderShowcase(`/pdf/${DOCUMENT_ID}`);
 

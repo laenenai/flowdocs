@@ -1,16 +1,17 @@
 // Lazy adapter between the `pdfium-wasm` workspace package and the `PdfRenderer`
 // contract from `renderer.ts`. The facade is deliberately coarse and snake_case
-// (`open_document`, `page_count`, `page_info`, `render_tile`, `text_page`); this
-// module is the single place that knows its surface, mapping it to the package's
-// camelCase contract so the viewer shell stays engine-agnostic.
+// (`open_document`, `page_count`, `page_info`, `render_tile`, `text_page`). This
+// module owns the explicit main-thread fallback; `worker/pdfWorker` owns the same
+// mapping inside the isolated default renderer, keeping the viewer engine-agnostic.
 //
-// Laziness contract: the engine is imported only inside `loadPdfiumModule`,
-// which runs on the first `open()`, never at module scope. Nothing else in the
-// package may import `pdfium-wasm`, so a host that renders no PDF block never
-// downloads the WASM engine (see `lazy.test.ts`, which mocks this module to
-// keep that proof covering it).
+// Laziness contract: the fallback engine is imported only inside
+// `loadPdfiumModule`, which runs on the first `open()`, never at module scope.
+// The default worker imports the engine only in its separately emitted entry,
+// so a host that renders no PDF block never downloads the engine (see
+// `lazy.test.ts`, which mocks this module to keep that proof covering it).
 import type {PdfDocumentHandle, PdfRenderer} from './renderer';
 import type {PdfPageInfo, PdfRect, PdfTextChar} from './types';
+import {createWorkerPdfRenderer} from './worker/workerRenderer';
 
 /**
  * Bare specifier of the workspace engine package. Exported so hosts can wire
@@ -78,11 +79,14 @@ export type PdfiumModule = {
 /** Options for {@link createPdfiumRenderer}. */
 export type CreatePdfiumRendererOptions = {
   /**
-   * Supplies the facade module, so tests inject a fake and hosts control
-   * how — and whether — the engine is fetched. The default lazy-loads the
-   * `pdfium-wasm` workspace package on the first `open()`.
+   * Supplies the facade module to the explicit main-thread fallback, so tests
+   * inject a fake and hosts control how the engine is loaded there.
    */
   loadModule?: () => Promise<PdfiumModule>;
+  /** Set to false to opt into main-thread rendering. Defaults to a worker. */
+  worker?: boolean;
+  /** Overrides worker construction, principally for hosts and tests. */
+  workerFactory?: () => Worker;
 };
 
 /**
@@ -233,6 +237,10 @@ function createHandle(document: PdfiumDocument): PdfDocumentHandle {
 export function createPdfiumRenderer(
   options: CreatePdfiumRendererOptions = {},
 ): PdfRenderer {
+  if (options.worker !== false && typeof Worker !== 'undefined') {
+    return createWorkerPdfRenderer({workerFactory: options.workerFactory});
+  }
+
   const loadModule = options.loadModule ?? loadPdfiumModule;
   let modulePromise: Promise<PdfiumModule> | null = null;
 

@@ -1,13 +1,22 @@
+import {readFile, writeFile} from 'node:fs/promises';
 import {defineConfig} from 'tsup';
+
+const cssBanner = 'import "./index.css";\n';
 
 export default defineConfig({
   // tsup extracts the CSS import into dist/index.css but drops the import from
-  // the ESM output. Re-add it as a banner so consumers that import the package
-  // (including the Vite sandbox) get the styles without a second import.
-  banner: {js: 'import "./index.css";'},
+  // the ESM output. Re-add it only to the main entry: a global banner would
+  // make the engine worker import DOM-dependent CSS runtime code.
+  async onSuccess() {
+    const entryUrl = new URL('./dist/index.js', import.meta.url);
+    const source = await readFile(entryUrl, 'utf8');
+    if (!source.startsWith(cssBanner)) {
+      await writeFile(entryUrl, cssBanner + source);
+    }
+  },
   clean: true,
   dts: true,
-  entry: ['src/index.ts'],
+  entry: {index: 'src/index.ts', pdfWorker: 'src/pdf/worker/pdfWorker.ts'},
   external: ['react', 'react-dom'],
   format: ['esm'],
   platform: 'browser',

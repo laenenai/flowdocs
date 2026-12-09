@@ -13,14 +13,13 @@ import {
   PdfViewerError,
   createHttpCommentsAdapter,
   createHttpPdfAnnotationsAdapter,
-  createPdfiumRenderer,
+  createWorkerPdfRenderer,
   type AssetSummary,
   type CommentAuthor,
   type CommentThread,
   type PdfCommentThread,
   type PdfViewerProps,
 } from 'flowdoc';
-import { loadPdfium } from 'pdfium-wasm';
 
 import {
   createPdfDocument,
@@ -55,10 +54,7 @@ export function PdfShowcasePage() {
   const { id: documentId } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const renderer = useMemo(
-    () => createPdfiumRenderer({ loadModule: loadPdfium }),
-    [],
-  );
+  const renderer = useMemo(() => createWorkerPdfRenderer(), []);
   const comments = useMemo(() => createHttpCommentsAdapter({ baseUrl: '' }), []);
   const annotations = useMemo(
     () =>
