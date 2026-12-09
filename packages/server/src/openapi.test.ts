@@ -2,6 +2,8 @@ import {readFile} from 'node:fs/promises';
 
 import {describe, expect, it} from 'vitest';
 
+import {issueOpaqueSubscriptionCursor} from './tree/recipient-events.js';
+
 type OpenApiDocument = {
   openapi: string;
   paths: Record<string, Record<string, unknown>>;
@@ -132,6 +134,45 @@ describe('OpenAPI document', () => {
     ).toHaveProperty('text/event-stream');
     for (const status of ['400', '401', '403']) {
       expect(operation?.responses?.[status], status).toBeDefined();
+    }
+  });
+
+  it('accepts server-issued opaque section cursors for the SSE resume parameters', async () => {
+    const document = await readDocument();
+    const operation = document.paths['/api/events']?.get as
+      | {
+          parameters?: Array<{
+            name?: string;
+            schema?: {type?: string; format?: string; pattern?: string};
+            description?: string;
+          }>;
+        }
+      | undefined;
+
+    const cursor = issueOpaqueSubscriptionCursor({
+      subscriptionId: 'subscription',
+      eventSeq: 7,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    // A section-scoped cursor is base64url, so the old ^\d+$ pattern rejected it.
+    expect(cursor).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(cursor).not.toMatch(/^\d+$/);
+
+    for (const name of ['afterEventSeq', 'Last-Event-ID']) {
+      const parameter = operation?.parameters?.find(
+        (candidate) => candidate.name === name,
+      );
+      expect(parameter, name).toBeDefined();
+      const schema = parameter!.schema ?? {};
+      expect(schema.type, name).toBe('string');
+      expect(schema.pattern, name).toBeTruthy();
+      expect(schema.pattern, name).not.toBe('^\\d+$');
+      expect(
+        new RegExp(schema.pattern!).test(cursor),
+        `${name} pattern ${schema.pattern} must accept the issued cursor`,
+      ).toBe(true);
+      expect(parameter!.description ?? '', name).toMatch(/opaque/i);
     }
   });
 

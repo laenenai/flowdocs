@@ -4063,9 +4063,9 @@
             "required": false,
             "schema": {
               "type": "string",
-              "pattern": "^\\d+$"
+              "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "Resume after this event sequence; ignored when Last-Event-ID is present."
+            "description": "Opaque resume cursor previously issued by the server (base64url for section-scoped recipients, numeric for tree owners); ignored when Last-Event-ID is present."
           },
           {
             "name": "Last-Event-ID",
@@ -4073,9 +4073,9 @@
             "required": false,
             "schema": {
               "type": "string",
-              "pattern": "^\\d+$"
+              "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "Standard SSE resume cursor; takes precedence over afterEventSeq."
+            "description": "Opaque resume cursor previously issued by the server (base64url for section-scoped recipients, numeric for tree owners). Standard SSE resume cursor; takes precedence over afterEventSeq."
           }
         ],
         "responses": {
