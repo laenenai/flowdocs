@@ -48,8 +48,11 @@ export async function invalidateSectionAcceptance(
 }
 
 /**
- * Marks a previously accepted tree as invalid. `accepted_at` stays as
- * evidence; only a new tree accept clears `acceptance_invalidated_at`.
+ * Marks the tree's acceptance as invalid. `accepted_at` stays as evidence;
+ * only a new tree accept clears `acceptance_invalidated_at`. Structural
+ * changes stamp the field even when the tree itself was never accepted, so a
+ * later derivation cannot drift back to `accepted` after sections were
+ * re-seeded.
  */
 export async function invalidateTreeAcceptance(
   client: PoolClient,
@@ -64,7 +67,6 @@ export async function invalidateTreeAcceptance(
     `UPDATE document_trees
         SET acceptance_invalidated_at = now(), updated_at = now()
       WHERE document_id = $1
-        AND accepted_at IS NOT NULL
         AND acceptance_invalidated_at IS NULL`,
     [input.documentId],
   );

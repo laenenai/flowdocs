@@ -170,6 +170,48 @@ export type ReviewFixture = {
   placementMap: Record<string, string>;
 };
 
+export async function setReviewSummary(
+  fixture: Pick<ReviewFixture, 'contentDocumentId' | 'summaryBlockId'>,
+  text: string,
+  actor: Actor = reviewAuthor,
+): Promise<void> {
+  const state = await readStoredState(fixture.contentDocumentId, pool);
+  if (state === null) throw new Error('Section content state missing');
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, state);
+  const editor = createHeadlessEditor();
+  const bound = bindHeadlessDocument(editor, doc, fixture.contentDocumentId);
+  try {
+    editor.update(
+      () => {
+        for (const node of $getRoot().getChildren()) {
+          if (
+            $getBlockId(node) === fixture.summaryBlockId &&
+            $isElementNode(node)
+          ) {
+            node.clear();
+            node.append($createTextNode(text));
+          }
+        }
+      },
+      {discrete: true},
+    );
+    await documentPersistence.storeRevision({
+      documentId: fixture.contentDocumentId,
+      state: Y.encodeStateAsUpdate(doc),
+      instanceId: 'section-review-test',
+      history: {
+        actor,
+        actors: [actor],
+        summary: 'Edit the section summary',
+      },
+    });
+  } finally {
+    bound.dispose();
+    doc.destroy();
+  }
+}
+
 export function createReviewHarness(prefix: string) {
   const treeIds = new Set<string>();
   const templateIds = new Set<string>();
@@ -220,41 +262,7 @@ export function createReviewHarness(prefix: string) {
     fixture: ReviewFixture,
     text: string,
   ): Promise<void> {
-    const state = await readStoredState(fixture.contentDocumentId, pool);
-    if (state === null) throw new Error('Section content state missing');
-    const doc = new Y.Doc();
-    Y.applyUpdate(doc, state);
-    const editor = createHeadlessEditor();
-    const bound = bindHeadlessDocument(editor, doc, fixture.contentDocumentId);
-    try {
-      editor.update(
-        () => {
-          for (const node of $getRoot().getChildren()) {
-            if (
-              $getBlockId(node) === fixture.summaryBlockId &&
-              $isElementNode(node)
-            ) {
-              node.clear();
-              node.append($createTextNode(text));
-            }
-          }
-        },
-        {discrete: true},
-      );
-      await documentPersistence.storeRevision({
-        documentId: fixture.contentDocumentId,
-        state: Y.encodeStateAsUpdate(doc),
-        instanceId: 'section-review-test',
-        history: {
-          actor: reviewAuthor,
-          actors: [reviewAuthor],
-          summary: 'Edit the section summary',
-        },
-      });
-    } finally {
-      bound.dispose();
-      doc.destroy();
-    }
+    await setReviewSummary(fixture, text);
   }
 
   async function requirement(

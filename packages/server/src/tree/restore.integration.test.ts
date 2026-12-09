@@ -6,6 +6,7 @@ import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
 import type {Actor} from '../auth-types.js';
 import {pool} from '../db.js';
+import {publishTemplate} from '../templates/db.js';
 import {ensureBuiltInTreeTemplates} from '../templates/default-tree.js';
 import type {TemplateRecord} from '../templates/types.js';
 import {addTreeNode, type AuthoringInput} from './authoring.js';
@@ -13,12 +14,23 @@ import {MemoryTreeEventBus} from './event-bus.js';
 import {instantiateTree} from './instantiate.js';
 import {moveNode} from './move.js';
 import {restoreTreeVersion} from './restore.js';
+import {
+  reviewAuthor,
+  reviewManifest,
+  reviewOwner,
+  reviewReviewer,
+  reviewerClaims,
+  setReviewSummary,
+} from './review.test-helpers.js';
+import {acceptSection, submitSection} from './section-review.js';
+import {loadReviewTree, loadSectionRequirement} from './review-db.js';
 
 const owner = {id: 'restore-owner', name: 'Restore Owner'};
 const actor: Actor = {id: 'restore-actor', name: 'Restore Actor'};
 const ownerClaims = {role: 'owner', scope: 'tree-wide', binding: {}} as const;
 const viewerClaims = {role: 'viewer', scope: 'tree-wide', binding: {}} as const;
 const treeIds: string[] = [];
+const templateIds = new Set<string>();
 let records: Awaited<ReturnType<typeof ensureBuiltInTreeTemplates>>;
 
 beforeAll(async () => {
@@ -31,6 +43,9 @@ afterAll(async () => {
       WHERE document_id = ANY($1::text[]) AND content_document_id IS NOT NULL`,
     [treeIds],
   );
+  await pool.query('DELETE FROM tree_section_block_lock_events WHERE tree_document_id = ANY($1::text[])', [treeIds]);
+  await pool.query('DELETE FROM tree_review_events WHERE tree_document_id = ANY($1::text[])', [treeIds]);
+  await pool.query('DELETE FROM tree_section_signoffs WHERE tree_document_id = ANY($1::text[])', [treeIds]);
   await pool.query('DELETE FROM tree_section_blocks WHERE tree_document_id = ANY($1::text[])', [treeIds]);
   await pool.query('DELETE FROM document_tree_content WHERE tree_document_id = ANY($1::text[])', [treeIds]);
   await pool.query('DELETE FROM document_tree_events WHERE document_id = ANY($1::text[])', [treeIds]);
@@ -40,6 +55,7 @@ afterAll(async () => {
   await pool.query('DELETE FROM documents WHERE id = ANY($1::text[])', [
     [...treeIds, ...content.rows.map((row) => row.content_document_id)],
   ]);
+  await pool.query('DELETE FROM templates WHERE template_id = ANY($1::text[])', [[...templateIds]]);
   await pool.end();
 });
 
@@ -161,5 +177,95 @@ describe.skipIf(!TEST_DATABASE_URL)('tree restore', () => {
       bus,
     })).resolves.toEqual({treeVersion: 1, restoredFrom: 1, noop: true});
     await bus.stop();
+  });
+
+  it('restores structure, re-seeds blocks, and retains sign-off evidence', async () => {
+    const templateId = `test/restore-review-${randomUUID()}`;
+    templateIds.add(templateId);
+    const template = await publishTemplate({
+      manifest: reviewManifest(templateId),
+      scope: 'deployment',
+    });
+    const bus = new MemoryTreeEventBus();
+    await bus.start();
+    const documentId = randomUUID();
+    treeIds.push(documentId);
+    const created = await instantiateTree({
+      id: documentId,
+      bucket: 'default',
+      key: `tree-restore-review/${documentId}`,
+      title: 'Restore review tree',
+      owner: reviewOwner,
+      actor: reviewAuthor,
+      template,
+      bus,
+    });
+    const overviewNodeId = created.placementMap.overview!;
+    const target = await pool.query<{content_document_id: string; block_id: string}>(
+      `SELECT n.content_document_id, b.block_id
+         FROM document_nodes n JOIN tree_section_blocks b ON b.node_id = n.id
+        WHERE n.document_id = $1 AND n.id = $2 AND b.block_key = 'summary'`,
+      [documentId, overviewNodeId],
+    );
+    const contentDocumentId = target.rows[0]!.content_document_id;
+    const summaryBlockId = target.rows[0]!.block_id;
+    await addTreeNode({
+      ...input(documentId, 1, bus),
+      parentId: created.rootId,
+      sectionTypeKey: 'details',
+      placementKey: null,
+      position: 1,
+    });
+    await setReviewSummary({contentDocumentId, summaryBlockId}, 'Ready for review');
+    const loaded = await loadReviewTree(pool, documentId);
+    const digest = (await loadSectionRequirement(loaded, overviewNodeId)).digest;
+    await submitSection({
+      documentId,
+      nodeId: overviewNodeId,
+      expectedDigest: digest,
+      actor: reviewAuthor,
+      claims: {role: 'editor', scope: 'tree-wide', binding: {}},
+    });
+    await acceptSection({
+      documentId,
+      nodeId: overviewNodeId,
+      expectedDigest: digest,
+      actor: reviewReviewer,
+      claims: reviewerClaims,
+    });
+    const signoffBefore = await pool.query<{seq: string}>(
+      `SELECT seq FROM tree_section_signoffs WHERE tree_document_id = $1 ORDER BY seq`,
+      [documentId],
+    );
+    expect(signoffBefore.rows.length).toBeGreaterThan(0);
+
+    await setReviewSummary({contentDocumentId, summaryBlockId}, 'Edited after acceptance');
+    await restoreTreeVersion({
+      documentId,
+      version: 1,
+      baseVersion: 2,
+      actor: reviewAuthor,
+      claims: ownerClaims,
+      bus,
+    });
+    await bus.stop();
+
+    const signoffAfter = await pool.query<{seq: string}>(
+      `SELECT seq FROM tree_section_signoffs WHERE tree_document_id = $1 ORDER BY seq`,
+      [documentId],
+    );
+    expect(signoffAfter.rows.map((row) => row.seq)).toEqual(
+      signoffBefore.rows.map((row) => row.seq),
+    );
+    const blocks = await pool.query<{block_key: string}>(
+      `SELECT block_key FROM tree_section_blocks WHERE node_id = $1 ORDER BY ordinal`,
+      [overviewNodeId],
+    );
+    expect(blocks.rows[0]?.block_key).toBe('summary');
+    const treeRow = await pool.query<{acceptance_invalidated_at: string | null}>(
+      `SELECT acceptance_invalidated_at FROM document_trees WHERE document_id = $1`,
+      [documentId],
+    );
+    expect(treeRow.rows[0]?.acceptance_invalidated_at).not.toBeNull();
   });
 });

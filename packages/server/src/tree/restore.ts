@@ -34,6 +34,10 @@ import type {TreeClaims, TreeEvent, TreeNodeRow} from './types.js';
 import {writeNextTreeVersion} from './version-writer.js';
 import {isTreeContentErased} from './activity-store.js';
 import {readLifecycleDays} from './lifecycle.js';
+import {
+  invalidateSectionAcceptance,
+  invalidateTreeAcceptance,
+} from './review-invalidation.js';
 
 export type RestoreTreeInput = {
   documentId: string;
@@ -319,13 +323,28 @@ export async function restoreTreeVersion(input: RestoreTreeInput): Promise<Resto
       }
     }
 
+    const liveBlockIds = new Map<string, string>();
+    for (const row of currentRows) {
+      for (const block of row.blocks) {
+        liveBlockIds.set(`${row.id}\u0000${block.blockKey}`, block.blockId);
+      }
+    }
     const appliedRows: TreeNodeRow[] = orderSnapshotNodes(target).map((node) => ({
       id: node.id, documentId: input.documentId, parentId: node.parentId, position: node.position,
       kind: 'section', label: node.label, contentDocumentId: node.contentDocumentId,
       content: structuredClone(node.content), placementKey: node.placementKey,
-      sectionTypeKey: node.sectionTypeKey, blocks: structuredClone(node.blocks),
+      sectionTypeKey: node.sectionTypeKey,
+      blocks: node.blocks.map((block) => ({
+        ...block,
+        blockId: liveBlockIds.get(`${node.id}\u0000${block.blockKey}`) ?? block.blockId,
+      })),
       acl: selectExactNodeAcl(manifest, node),
     }));
+    const changedNodes = appliedRows.filter((node) => {
+      const current = currentById.get(node.id);
+      return current === undefined || !isDeepStrictEqual(current.blocks, node.blocks) ||
+        current.label !== node.label;
+    });
 
     // All validation is complete. Only node rows are replaced; document bodies,
     // nested history, retained markers, and the current pin are left untouched.
@@ -357,6 +376,20 @@ export async function restoreTreeVersion(input: RestoreTreeInput): Promise<Resto
         );
       }
     }
+
+    for (const node of changedNodes) {
+      await invalidateSectionAcceptance(client, {
+        documentId: input.documentId,
+        nodeId: node.id,
+        actor: input.actor,
+        reason: 'Tree restored',
+      });
+    }
+    await invalidateTreeAcceptance(client, {
+      documentId: input.documentId,
+      actor: input.actor,
+      reason: 'Tree restored',
+    });
 
     const snapshot = buildTreeSnapshot(appliedRows, {
       source: 'restore', template: state.pin, manifest,

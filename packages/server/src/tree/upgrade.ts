@@ -22,10 +22,15 @@ import {
 import {assertValidTreeGraph} from '../templates/tree-policy.js';
 import {selectExactNodeAcl} from '../templates/exact-acl.js';
 import type {TemplateRecord} from '../templates/types.js';
+import type {TemplateBlock} from '../templates/types.js';
 import {templateManifestHash} from '../templates/validate.js';
 import {HttpError} from '../types.js';
 import {assertTreeAuthoringOwner, type AuthoringInput} from './authoring.js';
 import {invalidateTreeAfterCommit} from './connection-invalidator.js';
+import {
+  invalidateSectionAcceptance,
+  invalidateTreeAcceptance,
+} from './review-invalidation.js';
 import {buildTreeSnapshot} from './snapshot.js';
 import {
   buildTreeTemplateUpgradePlan,
@@ -332,6 +337,30 @@ async function createAdditionDocuments(
   return seeded;
 }
 
+function planSectionBlocks(input: {
+  targetBlocks: readonly TemplateBlock[];
+  existingBlocks: readonly SectionSeedBlock[];
+  createBlockId: () => string;
+}): SectionSeedBlock[] {
+  const existingByKey = new Map(
+    input.existingBlocks.map((block) => [block.blockKey, block]),
+  );
+  return input.targetBlocks.map((target, ordinal) => {
+    const existing = existingByKey.get(target.key);
+    return {
+      blockId: existing?.blockId ?? input.createBlockId(),
+      blockKey: target.key,
+      blockType: target.type,
+      ordinal,
+      label: target.label,
+      instructions: target.instructions ?? null,
+      required: target.required,
+      readonly: target.readonly ?? false,
+      locked: target.readonly ?? false,
+    };
+  });
+}
+
 export async function applyTreeTemplate(input: AuthoringInput & {
   templateVersion: string;
   planHash: string;
@@ -363,11 +392,20 @@ export async function applyTreeTemplate(input: AuthoringInput & {
     })));
     const finalIds = new Set(finalRows.map((row) => row.id));
     const removedIds = prepared.rows.filter((row) => !finalIds.has(row.id)).map((row) => row.id);
+    for (const removedId of removedIds) {
+      await invalidateSectionAcceptance(client, {
+        documentId: input.documentId,
+        nodeId: removedId,
+        actor: input.actor,
+        reason: 'Section removed by template upgrade',
+      });
+    }
     if (removedIds.length > 0) {
       await client.query(`DELETE FROM document_nodes WHERE document_id = $1 AND id = ANY($2::text[])`, [input.documentId, removedIds]);
     }
     await client.query(`UPDATE document_nodes SET position = position + 1000000 WHERE document_id = $1`, [input.documentId]);
     const seededBlocks = await createAdditionDocuments(client, input, prepared, finalRows);
+    const currentById = new Map(prepared.rows.map((row) => [row.id, row]));
     for (const node of finalRows) {
       await client.query(
         `INSERT INTO document_nodes
@@ -382,13 +420,32 @@ export async function applyTreeTemplate(input: AuthoringInput & {
           node.contentDocumentId, JSON.stringify(node.content), node.placementKey,
           node.sectionTypeKey, JSON.stringify(node.acl)],
       );
-      for (const block of seededBlocks.get(node.id) ?? []) {
+      const targetType = prepared.target.manifest.sectionTypes[node.sectionTypeKey!]!;
+      const blocks = seededBlocks.get(node.id) ?? planSectionBlocks({
+        targetBlocks: targetType.blocks ?? [],
+        existingBlocks: currentById.get(node.id)?.blocks ?? [],
+        createBlockId: () => randomUUID(),
+      });
+      node.blocks = blocks;
+      await client.query(
+        `DELETE FROM tree_section_blocks
+          WHERE tree_document_id = $1 AND node_id = $2
+            AND block_key <> ALL($3::text[])`,
+        [input.documentId, node.id, blocks.map((block) => block.blockKey)],
+      );
+      for (const block of blocks) {
         await client.query(
           `INSERT INTO tree_section_blocks
              (tree_document_id, node_id, block_id, block_key, block_type, ordinal,
               required, readonly, locked, label, instructions, placement,
               section_type_key)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13)`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13)
+           ON CONFLICT (node_id, block_key) DO UPDATE SET
+             block_type = EXCLUDED.block_type, ordinal = EXCLUDED.ordinal,
+             required = EXCLUDED.required, readonly = EXCLUDED.readonly,
+             locked = EXCLUDED.locked, label = EXCLUDED.label,
+             instructions = EXCLUDED.instructions, placement = EXCLUDED.placement,
+             section_type_key = EXCLUDED.section_type_key`,
           [
             input.documentId, node.id, block.blockId, block.blockKey, block.blockType,
             block.ordinal, block.required, block.readonly, block.locked,
@@ -398,6 +455,32 @@ export async function applyTreeTemplate(input: AuthoringInput & {
           ],
         );
       }
+    }
+    for (const change of reviewed.sectionChanges) {
+      if (!finalIds.has(change.nodeId)) continue;
+      if (
+        change.blocksAdded.length > 0 ||
+        change.blocksRemoved.length > 0 ||
+        change.blocksUpdated.length > 0 ||
+        change.blocksLockedChanged.length > 0 ||
+        change.checksChanged ||
+        change.reviewChanged ||
+        change.workflowChanged
+      ) {
+        await invalidateSectionAcceptance(client, {
+          documentId: input.documentId,
+          nodeId: change.nodeId,
+          actor: input.actor,
+          reason: 'Template upgraded',
+        });
+      }
+    }
+    if (reviewed.sectionChanges.length > 0 || removedIds.length > 0) {
+      await invalidateTreeAcceptance(client, {
+        documentId: input.documentId,
+        actor: input.actor,
+        reason: 'Template upgraded',
+      });
     }
     await client.query(
       `UPDATE document_trees SET template_id = $2, template_version = $3, template_manifest_hash = $4
