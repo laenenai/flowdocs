@@ -804,24 +804,41 @@ describe('PdfViewer', () => {
     });
   });
 
-  it('deletes only the active annotation and removes it after refresh', async () => {
-    const annotations = fakeAnnotations([seedAnnotation()]);
+  it('deletes only the active annotation and retains every other mark', async () => {
+    const annotations = fakeAnnotations([
+      seedAnnotation(),
+      seedAnnotation({id: 'annotation-2'}),
+      seedAnnotation({id: 'annotation-other-page', page: 1}),
+    ]);
     renderViewer({annotations, canAnnotate: true});
 
-    const pin = await waitFor(() => {
-      const element = document.querySelector('[data-pdf-annotation-pin]');
+    const secondPin = await waitFor(() => {
+      const element = document.querySelector('[data-annotation-id="annotation-2"]');
       expect(element).not.toBeNull();
       return element!;
     });
-    expect(screen.queryByRole('button', {name: 'Delete annotation'})).toBeNull();
-    fireEvent.click(pin);
+    fireEvent.click(secondPin);
     fireEvent.click(screen.getByRole('button', {name: 'Delete annotation'}));
 
-    await waitFor(() => expect(annotations.delete).toHaveBeenCalledWith('annotation-1'));
     await waitFor(() => {
-      expect(document.querySelector('[data-pdf-annotation-pin]')).toBeNull();
+      expect(document.querySelector('[data-annotation-id="annotation-2"]')).toBeNull();
     });
     expect(annotations.delete).toHaveBeenCalledTimes(1);
+    expect(annotations.delete).toHaveBeenCalledWith('annotation-2');
+    expect(document.querySelector('[data-annotation-id="annotation-1"]')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', {name: 'Next page'}));
+    expect(await screen.findByText('2 / 3')).toBeTruthy();
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-annotation-id="annotation-other-page"]'),
+      ).not.toBeNull();
+    });
+    expect(document.querySelector('[data-annotation-id="annotation-1"]')).toBeNull();
+    expect((await annotations.store.list(source.assetId)).map(({id}) => id).sort()).toEqual([
+      'annotation-1',
+      'annotation-other-page',
+    ]);
   });
 
   it('refreshes annotations when the adapter subscription emits', async () => {
@@ -864,6 +881,122 @@ describe('PdfViewer', () => {
     expect(error.cause).toBeInstanceOf(Error);
     expect(document.querySelectorAll('[data-pdf-annotation]')).toHaveLength(0);
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('retains a mark and reports a typed error when deletion fails', async () => {
+    const annotations = fakeAnnotations([seedAnnotation()]);
+    vi.mocked(annotations.delete).mockRejectedValueOnce(new Error('delete denied'));
+    const onError = vi.fn();
+    renderViewer({annotations, canAnnotate: true, onError});
+
+    const pin = await waitFor(() => {
+      const element = document.querySelector('[data-annotation-id="annotation-1"]');
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    fireEvent.click(pin);
+    fireEvent.click(screen.getByRole('button', {name: 'Delete annotation'}));
+
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    const error = onError.mock.calls[0]?.[0] as Error & {operation?: string};
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('PdfAnnotationViewerError');
+    expect(error.operation).toBe('delete');
+    expect(error.cause).toBeInstanceOf(Error);
+    expect(annotations.delete).toHaveBeenCalledWith('annotation-1');
+    expect(document.querySelector('[data-annotation-id="annotation-1"]')).toBe(pin);
+    expect(screen.getByRole('button', {name: 'Delete annotation'})).toBeTruthy();
+  });
+
+  it('tears down the previous asset subscription and discards stale marks on asset change', async () => {
+    const initialSource = {...source, pageCount: 1};
+    const nextSource = {...initialSource, assetId: 'asset-2', title: 'Other Doc'};
+    const annotations = fakeAnnotations([
+      seedAnnotation(),
+      seedAnnotation({id: 'annotation-next-asset', assetId: nextSource.assetId}),
+    ]);
+    const unsubscribe = vi.fn();
+    vi.mocked(annotations.subscribe).mockImplementation(
+      (assetId, listener, signal) => {
+        const dispose = annotations.store.subscribe!(assetId, listener, signal);
+        return () => {
+          if (assetId === initialSource.assetId) unsubscribe();
+          dispose();
+        };
+      },
+    );
+    const renderer = fakeRenderer({pageCount: 1});
+    const view = renderViewer({annotations, renderer, viewerSource: initialSource});
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-annotation-id="annotation-1"]')).not.toBeNull();
+    });
+    await waitFor(() => expect(annotations.subscribe).toHaveBeenCalledTimes(1));
+    const previousListSignal = annotations.list.mock.calls[0]?.[1];
+    const previousSubscribeSignal = annotations.subscribe.mock.calls[0]?.[2];
+    expect(previousListSignal?.aborted).toBe(false);
+    expect(previousSubscribeSignal?.aborted).toBe(false);
+    expect(unsubscribe).not.toHaveBeenCalled();
+
+    view.rerender(
+      <PdfViewer
+        annotations={annotations}
+        loadBytes={emptyBytes}
+        onClose={vi.fn()}
+        renderer={renderer}
+        source={nextSource}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(previousListSignal?.aborted).toBe(true);
+      expect(previousSubscribeSignal?.aborted).toBe(true);
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      expect(annotations.list).toHaveBeenCalledWith(
+        nextSource.assetId,
+        expect.any(AbortSignal),
+      );
+    });
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-annotation-id="annotation-next-asset"]'),
+      ).not.toBeNull();
+    });
+    expect(document.querySelector('[data-annotation-id="annotation-1"]')).toBeNull();
+  });
+
+  it('keeps marks in the shared world through a zoom settle', async () => {
+    const annotations = fakeAnnotations([seedAnnotation()]);
+    const renderer = fakeRenderer({pageCount: 2});
+    renderViewer({
+      annotations,
+      renderer,
+      viewerSource: {...source, pageCount: 2},
+    });
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-annotation-id="annotation-1"]')).not.toBeNull();
+      expect(document.querySelectorAll('canvas[data-pdf-tile]')).toHaveLength(4);
+    });
+    const world = document.querySelector<HTMLElement>('.lce-pdf-transform')!;
+    const pin = document.querySelector<HTMLElement>(
+      '[data-annotation-id="annotation-1"]',
+    )!;
+    const initialCanvas = document.querySelector('canvas[data-pdf-tile]')!;
+    expect(pin.closest('.lce-pdf-transform')).toBe(world);
+
+    fireEvent.wheel(document.querySelector('.lce-pdf-stage')!, {
+      ctrlKey: true,
+      deltaY: -100,
+      clientX: 40,
+      clientY: 30,
+    });
+    await waitFor(() => {
+      expect(world.style.transform).toContain('scale(');
+      expect(document.querySelector('canvas[data-pdf-tile]')).not.toBe(initialCanvas);
+    });
+    expect(document.querySelector('[data-annotation-id="annotation-1"]')).toBe(pin);
+    expect(world.contains(pin)).toBe(true);
   });
 
   it('aborts annotation listing and subscription on unmount', async () => {
