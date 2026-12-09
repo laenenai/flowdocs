@@ -18,6 +18,12 @@ export type TreeRoomInvalidator = {
   }): void;
   assertUpdateAllowed(connectionId: string, documentId: string, now?: number): void;
   /**
+   * True while any admission belonging to this connection id is still open and
+   * unexpired. The admission currently expiring has already been marked closed,
+   * so it does not count itself.
+   */
+  hasOpenAdmission(connectionId: string): boolean;
+  /**
    * Store authorization is server-side durability, not a client write: it
    * must not require a live admission (the last client has usually already
    * disconnected) or an unexpired token. It still refuses a paused or stale
@@ -149,6 +155,10 @@ export function createTreeRoomInvalidator(deps: {
           // extends or cancels another token's deadline and never refreshes on
           // activity.
           closeAdmissionConnection(input.connectionId, input.documentId);
+          // Production must supply `closeConnection` so this expiry closes only
+          // the socket's document, never the whole room. The room-wide fallback
+          // remains only for legacy/test doubles that cannot address one
+          // connection.
           if (deps.closeConnection === undefined) deps.closeConnections(input.documentId);
         }, Math.max(0, deadline - now)),
       };
@@ -167,6 +177,14 @@ export function createTreeRoomInvalidator(deps: {
         admission.open = false;
         throw generationError();
       }
+    },
+
+    hasOpenAdmission(connectionId, now = deps.now()) {
+      for (const admission of admissions.values()) {
+        if (admission.connectionId !== connectionId) continue;
+        if (admission.open && now < admission.deadline) return true;
+      }
+      return false;
     },
 
     assertStoreAllowed(treeId, eventSeq) {

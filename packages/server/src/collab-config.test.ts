@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   trackAdmission: vi.fn(),
   releaseConnection: vi.fn(),
   assertUpdateAllowed: vi.fn(),
+  hasOpenAdmission: vi.fn(),
   assertStoreAllowed: vi.fn(),
 }));
 
@@ -66,6 +67,7 @@ vi.mock('./markdown.js', () => ({
 import {mintTestToken} from './test-auth.test-helpers.js';
 import {
   buildCollaborationServerConfiguration,
+  connectionKey,
   internalOperationContext,
   recordCollaborationHistory,
   storeCollaborationHistoryRevision,
@@ -91,6 +93,7 @@ function treeRooms(): TreeRoomInvalidator {
     trackAdmission: mocks.trackAdmission,
     releaseConnection: mocks.releaseConnection,
     assertUpdateAllowed: mocks.assertUpdateAllowed,
+    hasOpenAdmission: mocks.hasOpenAdmission,
     assertStoreAllowed: mocks.assertStoreAllowed,
     invalidateTree: vi.fn(),
     reconcileNow: vi.fn(),
@@ -135,6 +138,8 @@ beforeEach(() => {
   mocks.trackAdmission.mockReset();
   mocks.releaseConnection.mockReset();
   mocks.assertUpdateAllowed.mockReset();
+  mocks.hasOpenAdmission.mockReset();
+  mocks.hasOpenAdmission.mockReturnValue(true);
 });
 
 describe('collaboration server configuration', () => {
@@ -497,6 +502,51 @@ describe('collaboration server configuration', () => {
     expect(closeConnections).toHaveBeenCalledWith('doc-1');
     expect(documents.has('doc-1')).toBe(false);
     expect(history.record).not.toHaveBeenCalled();
+  });
+
+  it('closes only the expired document until the last admission on the shared socket', async () => {
+    const invalidator = treeRooms();
+    const connectionClosers = new Map<string, () => void>();
+    const configuration = buildCollaborationServerConfiguration(stubHistory(), {
+      treeRooms: invalidator,
+      connectionClosers,
+    });
+    const webSocket = {close: vi.fn()};
+    const context = {connectionId: 'socket-1', treeId: '', treeEventSeq: 0};
+    const documentA = {close: vi.fn(), webSocket};
+    const documentB = {close: vi.fn(), webSocket};
+
+    await configuration.connected!({
+      documentName: 'doc-a', connection: documentA, context,
+    } as never);
+    await configuration.connected!({
+      documentName: 'doc-b', connection: documentB, context,
+    } as never);
+
+    // The production wiring looks closers up by the composite key; assert the
+    // same key resolves each document's closer.
+    const keyA = connectionKey('socket-1', 'doc-a');
+    const keyB = connectionKey('socket-1', 'doc-b');
+    const closerA = connectionClosers.get(keyA);
+    const closerB = connectionClosers.get(keyB);
+    expect(closerA).toBeDefined();
+    expect(closerB).toBeDefined();
+
+    // doc-a expires while doc-b still holds an open admission on the socket.
+    mocks.hasOpenAdmission.mockReturnValue(true);
+    closerA!();
+    expect(mocks.hasOpenAdmission).toHaveBeenCalledWith('socket-1');
+    expect(documentA.close).toHaveBeenCalledWith({code: 1013, reason: 'Collaboration admission expired'});
+    expect(webSocket.close).not.toHaveBeenCalled();
+    expect(connectionClosers.has(keyA)).toBe(false);
+    expect(connectionClosers.has(keyB)).toBe(true);
+
+    // The last admission expires: now the shared raw socket may close.
+    mocks.hasOpenAdmission.mockReturnValue(false);
+    closerB!();
+    expect(documentB.close).toHaveBeenCalledWith({code: 1013, reason: 'Collaboration admission expired'});
+    expect(webSocket.close).toHaveBeenCalledWith(1013, 'Collaboration admission expired');
+    expect(connectionClosers.has(keyB)).toBe(false);
   });
 
   it('fences a queued history flush at the update admission generation', async () => {

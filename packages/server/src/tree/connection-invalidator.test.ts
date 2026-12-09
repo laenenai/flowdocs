@@ -238,6 +238,21 @@ describe('tree room connection invalidator', () => {
     expect(harness.closedConnections).toEqual(['socket-1:content-b']);
     expect(() => harness.invalidator.assertUpdateAllowed('socket-1', 'content-a', harness.now())).not.toThrow();
   });
+
+  it('reports an open sibling admission while one document expires', async () => {
+    const harness = makeHarness();
+    admit(harness, {connectionId: 'socket-1', documentId: 'content-a', expiresAt: harness.now() + SECOND});
+    admit(harness, {connectionId: 'socket-1', documentId: 'content-b', expiresAt: harness.now() + 2 * SECOND});
+
+    expect(harness.invalidator.hasOpenAdmission('socket-1')).toBe(true);
+    await harness.advance(SECOND);
+    expect(harness.closedConnections).toEqual(['socket-1:content-a']);
+    expect(harness.invalidator.hasOpenAdmission('socket-1')).toBe(true);
+
+    await harness.advance(SECOND);
+    expect(harness.closedConnections).toEqual(['socket-1:content-a', 'socket-1:content-b']);
+    expect(harness.invalidator.hasOpenAdmission('socket-1')).toBe(false);
+  });
 });
 
 function harnessesClose(harness: Harness, connectionIds: string[]): void {

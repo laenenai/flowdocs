@@ -62,7 +62,12 @@ const historyAdmissionFences = new Map<string, {
   treeRooms?: TreeRoomInvalidator;
 }>();
 
-function connectionKey(connectionId: string, documentId: string): string {
+/**
+ * Composite map key for `(connectionId, documentId)`. Must stay in sync with
+ * `admissionKey` in `tree/connection-invalidator.ts`; both sides use the same
+ * NUL-separated shape so a closer lookup always matches its admission.
+ */
+export function connectionKey(connectionId: string, documentId: string): string {
   return `${connectionId}\u0000${documentId}`;
 }
 
@@ -100,7 +105,7 @@ export type CollaborationContext = {
   role: DocumentRole;
   /** Verified claims retained for load/update/store/disconnect revalidation. */
   access: AccessClaims;
-  /** Fresh per-provider identity and immutable per-admission hard deadline. */
+  /** Shared raw socket id; one socket may host several document admissions. */
   connectionId: string;
   admittedAt: number;
   connectionDeadline: number;
@@ -644,9 +649,16 @@ export function buildCollaborationServerConfiguration(
       options.treeRooms?.assertUpdateAllowed(connectionId, payload.documentName);
       const key = connectionKey(connectionId, payload.documentName);
       connectionClosers.set(key, () => {
-        payload.connection.close({code: 1013, reason: 'Collaboration admission expired'});
-        payload.connection.webSocket.close(1013, 'Collaboration admission expired');
-        connectionClosers.delete(key);
+        try {
+          payload.connection.close({code: 1013, reason: 'Collaboration admission expired'});
+          // The shared raw socket stays open while a sibling document on it
+          // still holds an open admission; only the last one closes it.
+          if (options.treeRooms?.hasOpenAdmission(connectionId) === false) {
+            payload.connection.webSocket.close(1013, 'Collaboration admission expired');
+          }
+        } finally {
+          connectionClosers.delete(key);
+        }
       });
     },
     onTokenSync: brandTreeHook(
