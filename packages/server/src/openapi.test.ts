@@ -25,9 +25,13 @@ describe('OpenAPI document', () => {
     expect(document.openapi).toBe('3.1.0');
 
     const sources = await Promise.all(
-      ['./api.ts', './flowdoc-routes.ts', './templates/routes.ts', './tree/authoring-routes.ts'].map((file) =>
-        readFile(new URL(file, import.meta.url), 'utf8'),
-      ),
+      [
+        './api.ts',
+        './templates/routes.ts',
+        './tree/routes.ts',
+        './tree/authoring-routes.ts',
+        './tree/review-routes.ts',
+      ].map((file) => readFile(new URL(file, import.meta.url), 'utf8')),
     );
     const routes = sources.flatMap((source) =>
       [...source.matchAll(
@@ -47,54 +51,162 @@ describe('OpenAPI document', () => {
     }
   });
 
-  it('documents FlowDoc binary export, multipart import, and response schemas', async () => {
+  it('documents tree requirements, section review, locks, tree review, and metadata', async () => {
     const document = await readDocument();
-    expect(document.tags.some((tag) => tag.name === 'FlowDoc')).toBe(true);
+    for (const [method, path] of [
+      ['get', '/api/documents/{id}/tree/metadata'],
+      ['get', '/api/documents/{id}/tree/requirements'],
+      ['post', '/api/documents/{id}/tree/sections/{nodeId}/submit'],
+      ['post', '/api/documents/{id}/tree/sections/{nodeId}/accept'],
+      ['post', '/api/documents/{id}/tree/sections/{nodeId}/return'],
+      ['post', '/api/documents/{id}/tree/sections/{nodeId}/reopen'],
+      ['post', '/api/documents/{id}/tree/sections/{nodeId}/blocks/{blockId}/lock'],
+      ['post', '/api/documents/{id}/tree/accept'],
+      ['post', '/api/documents/{id}/tree/return'],
+      ['post', '/api/documents/{id}/tree/reopen'],
+    ] as const) {
+      expect(document.paths[path]?.[method], `${method} ${path}`).toBeDefined();
+    }
+
     for (const schema of [
-      'FlowdocManifestSummary',
-      'FlowdocImportResponse',
-      'FlowdocTransferError',
+      'TreeRequirements',
+      'TreeSectionRequirement',
+      'TreeRequirementBlock',
+      'TreeSignoff',
+      'TreeReviewEvent',
+      'TreeTemplateManifest',
+      'TreeSectionType',
     ]) {
       expect(document.components.schemas[schema], schema).toBeDefined();
     }
 
-    const exportOperation = document.paths['/api/documents/{id}/export']?.get as {
+    type Operation = {
       parameters?: Array<{name?: string}>;
-      responses?: Record<string, {content?: Record<string, {schema?: {format?: string}}>}>;
+      requestBody?: {
+        content?: Record<string, {schema?: {required?: string[]; additionalProperties?: boolean; properties?: Record<string, unknown>}}>;
+      };
+      responses?: Record<string, unknown>;
     };
-    expect(exportOperation.parameters?.map((parameter) => parameter.name)).toEqual(
-      expect.arrayContaining(['profile', 'includeHistory']),
-    );
-    expect(
-      exportOperation.responses?.['200']?.content?.['application/zip']?.schema?.format,
-    ).toBe('binary');
+    const operation = (path: string, method: string) =>
+      document.paths[path]?.[method] as Operation | undefined;
 
-    const importOperation = document.paths[
-      '/api/buckets/{bucket}/documents/import'
-    ]?.post as {
-      parameters?: Array<{name?: string}>;
-      requestBody?: {content?: Record<string, {schema?: {properties?: Record<string, unknown>}}>};
-      responses?: Record<string, {content?: Record<string, {schema?: {$ref?: string}}>}>;
-    };
-    expect(importOperation.parameters?.map((parameter) => parameter.name)).toEqual(
-      expect.arrayContaining(['Idempotency-Key', 'X-Request-Id']),
-    );
-    const multipart =
-      importOperation.requestBody?.content?.['multipart/form-data']?.schema?.properties;
-    expect(multipart).toMatchObject({
-      file: {format: 'binary', type: 'string'},
-    });
-    expect(multipart).toEqual(
-      expect.objectContaining({
-        includeHistory: expect.anything(),
-        key: expect.anything(),
-        mode: expect.anything(),
-        title: expect.anything(),
-      }),
-    );
     expect(
-      importOperation.responses?.['201']?.content?.['application/json']?.schema?.$ref,
-    ).toBe('#/components/schemas/FlowdocImportResponse');
+      operation('/api/documents/{id}/tree/requirements', 'get')?.responses?.['200'],
+    ).toBeDefined();
+    expect(operation('/api/documents/{id}/tree/metadata', 'get')?.responses?.['200']).toBeDefined();
+
+    for (const action of ['submit', 'accept', 'return']) {
+      const body = operation(
+        `/api/documents/{id}/tree/sections/{nodeId}/${action}`,
+        'post',
+      )?.requestBody?.content?.['application/json']?.schema;
+      expect(body?.required, action).toContain('expectedDigest');
+      if (action === 'return') expect(body?.required, action).toContain('reason');
+    }
+    expect(
+      operation('/api/documents/{id}/tree/sections/{nodeId}/reopen', 'post')
+        ?.requestBody?.content?.['application/json']?.schema?.required,
+    ).toEqual(['reason']);
+    expect(
+      operation(
+        '/api/documents/{id}/tree/sections/{nodeId}/blocks/{blockId}/lock',
+        'post',
+      )?.requestBody?.content?.['application/json']?.schema?.required,
+    ).toEqual(['locked']);
+    expect(
+      operation('/api/documents/{id}/tree/return', 'post')
+        ?.requestBody?.content?.['application/json']?.schema?.required,
+    ).toEqual(['nodeIds', 'reason']);
+
+    for (const [path, method] of [
+      ['/api/documents/{id}/tree/sections/{nodeId}/accept', 'post'],
+      ['/api/documents/{id}/tree/return', 'post'],
+    ] as const) {
+      const responses = operation(path, method)?.responses;
+      expect(responses?.['403'], path).toBeDefined();
+      expect(responses?.['409'], path).toBeDefined();
+      expect(responses?.['422'], path).toBeDefined();
+    }
+  });
+
+  it('removes the document review and public archive surface', async () => {
+    const document = await readDocument();
+    for (const path of [
+      '/api/documents/{id}/requirements',
+      '/api/documents/{id}/blocks/{blockId}/lock',
+      '/api/documents/{id}/blocks/{blockId}/approval',
+      '/api/documents/{id}/blocks/{blockId}/restore',
+      '/api/documents/{id}/submit',
+      '/api/documents/{id}/accept',
+      '/api/documents/{id}/return',
+      '/api/documents/{id}/reopen',
+      '/api/documents/{id}/comments/{threadId}/blocking',
+      '/api/documents/{id}/export',
+      '/api/buckets/{bucket}/documents/import',
+    ]) {
+      expect(document.paths[path], path).toBeUndefined();
+    }
+    for (const schema of [
+      'FlowdocManifestSummary',
+      'FlowdocImportResponse',
+      'FlowdocTransferError',
+      'RequirementsProjection',
+      'RequirementBlock',
+      'RequirementSection',
+      'ApproveBlockRequest',
+      'SubmitDocumentRequest',
+      'AcceptDocumentRequest',
+      'ReturnDocumentRequest',
+      'ReopenDocumentRequest',
+      'SetCommentBlockingRequest',
+      'SetBlockLockRequest',
+      'BlockLockResult',
+    ]) {
+      expect(document.components.schemas[schema], schema).toBeUndefined();
+    }
+  });
+
+  it('documents schema-1 tree template manifests without legacy shapes', async () => {
+    const document = await readDocument();
+    const manifest = document.components.schemas.TreeTemplateManifest as {
+      properties?: Record<string, unknown>;
+      required?: string[];
+    };
+    expect(manifest.properties).toMatchObject({
+      schema: {const: 1},
+      kind: {const: 'tree'},
+    });
+    expect(manifest.required).toEqual(expect.arrayContaining([
+      'schema',
+      'kind',
+      'acl',
+      'authoring',
+      'sectionTypes',
+      'tree',
+    ]));
+    expect(manifest.properties).not.toHaveProperty('legacyMigration');
+    expect(manifest.properties).not.toHaveProperty('blocks');
+    expect(manifest.properties).not.toHaveProperty('sections');
+
+    const sectionType = document.components.schemas.TreeSectionType as {
+      properties?: Record<string, unknown>;
+      required?: string[];
+    };
+    expect(sectionType.required).toEqual(expect.arrayContaining([
+      'blocks',
+      'checks',
+      'review',
+    ]));
+    expect(sectionType.properties).not.toHaveProperty('section');
+
+    for (const schema of [
+      'TemplateManifestSchema1',
+      'TemplateManifestSchema2',
+      'TemplateApproval',
+      'TemplateSection',
+    ]) {
+      expect(document.components.schemas[schema], schema).toBeUndefined();
+    }
   });
 
   it('documents owner-only transactional authoring without authority-bearing body fields', async () => {
@@ -183,25 +295,21 @@ describe('OpenAPI document', () => {
     }
   });
 
-  it('documents the template registry, requirements, and review lifecycle', async () => {
+  it('documents the tree template registry', async () => {
     const document = await readDocument();
-    for (const tag of ['Templates', 'Review']) {
-      expect(
-        document.tags.some((entry) => entry.name === tag),
-        `missing tag ${tag}`,
-      ).toBe(true);
-    }
+    expect(
+      document.tags.some((entry) => entry.name === 'Templates'),
+      'missing tag Templates',
+    ).toBe(true);
+    expect(
+      document.tags.some((entry) => entry.name === 'Trees'),
+      'missing tag Trees',
+    ).toBe(true);
+    expect(document.tags.some((entry) => entry.name === 'FlowDoc')).toBe(false);
 
     for (const [method, path] of [
       ['get', '/api/templates'],
       ['get', '/api/templates/{id}/versions/{version}'],
-      ['get', '/api/documents/{id}/requirements'],
-      ['post', '/api/documents/{id}/blocks/{blockId}/approval'],
-      ['post', '/api/documents/{id}/submit'],
-      ['post', '/api/documents/{id}/accept'],
-      ['post', '/api/documents/{id}/return'],
-      ['post', '/api/documents/{id}/reopen'],
-      ['post', '/api/documents/{id}/comments/{threadId}/blocking'],
     ] as const) {
       expect(
         document.paths[path]?.[method],
@@ -209,72 +317,13 @@ describe('OpenAPI document', () => {
       ).toBeDefined();
     }
 
-    for (const schema of [
-      'LocalizedText',
-      'TemplateSummary',
-      'TemplateManifest',
-      'TemplateDetail',
-      'RequirementsProjection',
-      'Signoff',
-      'StatusEvent',
-    ]) {
-      expect(document.components.schemas[schema], schema).toBeDefined();
-    }
-
-    type Operation = {
-      requestBody?: {
-        content?: Record<
-          string,
-          {schema?: {$ref?: string; properties?: Record<string, unknown>}}
-        >;
-      };
+    const summary = document.components.schemas.TemplateSummary as {
+      properties?: Record<string, unknown>;
     };
-    const bodyOf = (path: string, method: string) =>
-      (document.paths[path]?.[method] as Operation | undefined)?.requestBody
-        ?.content?.['application/json']?.schema;
-
-    expect(bodyOf('/api/documents/{id}/blocks/{blockId}/approval', 'post')).toMatchObject({
-      $ref: '#/components/schemas/ApproveBlockRequest',
-    });
-    expect(bodyOf('/api/documents/{id}/submit', 'post')).toMatchObject({
-      $ref: '#/components/schemas/SubmitDocumentRequest',
-    });
-    expect(bodyOf('/api/documents/{id}/return', 'post')).toMatchObject({
-      $ref: '#/components/schemas/ReturnDocumentRequest',
-    });
-    expect(bodyOf('/api/documents/{id}/reopen', 'post')).toMatchObject({
-      $ref: '#/components/schemas/ReopenDocumentRequest',
-    });
-    expect(
-      bodyOf('/api/documents/{id}/comments/{threadId}/blocking', 'post'),
-    ).toMatchObject({
-      $ref: '#/components/schemas/SetCommentBlockingRequest',
-    });
-
-    expect(
-      document.components.schemas.ApproveBlockRequest,
-    ).toMatchObject({
-      required: ['decision', 'expectedDigest'],
-      properties: {
-        decision: {enum: ['approved', 'changes_requested']},
-      },
-    });
-    expect(document.components.schemas.ReturnDocumentRequest).toMatchObject({
-      required: ['expectedManifestDigest', 'reason'],
-    });
-    expect(document.components.schemas.ReopenDocumentRequest).toMatchObject({
-      required: ['reason'],
-    });
-    expect(
-      (
-        document.components.schemas.CreateBucketDocumentRequest as {
-          properties?: Record<string, unknown>;
-        }
-      ).properties,
-    ).toMatchObject({
-      templateId: expect.anything(),
-      templateVersion: expect.anything(),
-      locale: expect.anything(),
+    expect(summary.properties).toMatchObject({
+      kind: {const: 'tree'},
+      requiredCount: expect.anything(),
+      optionalCount: expect.anything(),
     });
   });
 });
