@@ -1955,7 +1955,9 @@ git commit -m "feat(app): add section review and tree SSE; remove Phase 1 templa
 - Modify: `package-lock.json` (`npm install --package-lock-only`)
 - Modify: `scripts/e2e-run.mjs`, `scripts/e2e.mjs`, `scripts/ci.mjs` where they name `apps/web`
 - Modify: `docs/getting-started.md`, `docs/concepts.md`, `docs/editor.md`, `docs/adr/0002-modular-workspace.md`, `docs/DECISION_LOG.md` (remove `apps/web` as a live client; leave historical plans unchanged)
-- Test: workspace assertion (shell check)
+- Modify: `docs/API.md`, `docs/http-api.md` (reconcile the tree review/lock/event surface; remove document-review, public archive import/export, `templateRoles`, and schema-2 role material)
+- Regenerate: `docs/guide.html` from the reconciled Markdown
+- Test: workspace assertion (shell check); dead-content assertions for the reconciled docs
 
 **Interfaces:**
 - Consumes: the Go app browser proof from Task 19.
@@ -1979,6 +1981,8 @@ Run the Step 1 commands. Expected: FAIL while `apps/web` exists and `dev:web` is
 
 Delete `apps/web`. Remove `dev:web`; make `dev` launch only the server (`"dev": "npm run dev:server"`). Remove web-specific steps from `scripts/e2e-run.mjs`, `scripts/e2e.mjs`, and `scripts/ci.mjs`. Update docs that describe `apps/web` as the current client; leave historical superpowers plans untouched. Do not remove `apps/flowdoc-app/web` — that is the Go app SPA and remains in the workspace.
 
+Reconcile `docs/API.md` and `docs/http-api.md` with the tree surface: replace the document-review `submit`/`accept`/`return`/`reopen`, block-approval/lock/restore, public FlowDoc export/import, and `templateRoles`/schema-2 material with the tree metadata, requirements, section review, lock, tree review, and `/api/events` contracts already documented in `docs/openapi.json`. Add dead-content assertions that those docs no longer mention the removed document-review/archive tools or `templateRoles`/schema-2 roles, then regenerate `docs/guide.html` with `npm run docs:html` and verify with `npm run docs:html:check`.
+
 - [ ] **Step 4: Run install, build, and workspace check**
 
 ```bash
@@ -1986,9 +1990,11 @@ npm install --package-lock-only
 npm run typecheck
 npm run build
 npm run docs:html
+npm run docs:html:check
 test ! -d apps/web
+! rg -n "templateRoles|document-review|documents/.*/export" docs/API.md docs/http-api.md
 ```
-Expected: PASS; no workspace resolves `@lexical-collab/web` and `docs/guide.html` is regenerated.
+Expected: PASS; no workspace resolves `@lexical-collab/web`, `docs/guide.html` is regenerated from the reconciled Markdown, and the API docs contain no dead document-review/archive/role material.
 
 - [ ] **Step 5: Commit**
 
