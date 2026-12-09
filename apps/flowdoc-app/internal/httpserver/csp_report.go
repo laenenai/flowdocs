@@ -40,14 +40,21 @@ func (l *cspReportLimiter) allow(clientIP string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	// Bound memory under an IP spray. Resetting may grant a fresh burst but
-	// never lets the map grow without limit; the ingress remains the primary
-	// distributed limiter.
-	if len(l.buckets) >= 10_000 {
-		l.buckets = make(map[string]cspReportBucket)
-	}
-	bucket, ok := l.buckets[clientIP]
-	if !ok {
+	bucket, existing := l.buckets[clientIP]
+	if !existing {
+		if len(l.buckets) >= 10_000 {
+			// Evict only entries whose tokens have had time to refill completely:
+			// removing those cannot change a future allow/deny decision. Never
+			// reset live buckets, and fail closed when no entry is expired.
+			for ip, candidate := range l.buckets {
+				if now.Sub(candidate.updated).Seconds()*cspReportRefill >= cspReportCapacity {
+					delete(l.buckets, ip)
+				}
+			}
+			if len(l.buckets) >= 10_000 {
+				return false
+			}
+		}
 		bucket = cspReportBucket{tokens: cspReportCapacity, updated: now}
 	}
 	elapsed := now.Sub(bucket.updated).Seconds()
@@ -84,7 +91,13 @@ func sanitizedCSPLog() {
 
 func newCSPReportHandler(apiUpstream string) http.Handler {
 	limiter := newCSPReportLimiter()
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		// A redirected report must never be replayed to another origin.
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	upstreamURL := strings.TrimRight(apiUpstream, "/") + "/api/csp-report"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

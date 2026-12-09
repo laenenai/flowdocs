@@ -2,12 +2,14 @@ package httpserver
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/config"
 )
@@ -99,6 +101,55 @@ func TestCSPReportRejectsOversizedBody(t *testing.T) {
 	}
 	if got := upstream.last(); got.method != "" {
 		t.Fatalf("oversized body reached upstream: %+v", got)
+	}
+}
+
+func TestCSPReportDoesNotReplayRedirects(t *testing.T) {
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			target := &cspUpstream{status: http.StatusNoContent}
+			targetServer := httptest.NewServer(target)
+			t.Cleanup(targetServer.Close)
+			redirectServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Location", targetServer.URL+"/stolen-report")
+				w.WriteHeader(status)
+			}))
+			t.Cleanup(redirectServer.Close)
+			handler := New(config.Config{APIUpstream: redirectServer.URL}, Deps{})
+			rec := httptest.NewRecorder()
+
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/csp-report", strings.NewReader(`{"secret":"report"}`)))
+
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, want 204", rec.Code)
+			}
+			if got := target.last(); got.method != "" {
+				t.Fatalf("redirect replayed report cross-origin: %+v", got)
+			}
+		})
+	}
+}
+
+func TestCSPReportLimiterFailsClosedAtCapacity(t *testing.T) {
+	limiter := newCSPReportLimiter()
+	now := time.Now()
+	limiter.now = func() time.Time { return now }
+	for i := 0; i < 10_000; i++ {
+		limiter.buckets[fmt.Sprintf("203.0.113.%d", i)] = cspReportBucket{tokens: 0, updated: now}
+	}
+
+	if limiter.allow("203.0.113.0") {
+		t.Fatal("capacity reset refilled an existing depleted bucket")
+	}
+	if limiter.allow("198.51.100.1") {
+		t.Fatal("capacity reset admitted a new IP")
+	}
+
+	// Expired, fully-refillable entries can be evicted without reviving any
+	// live allowance. Only that eviction should make room for a new client.
+	limiter.buckets["203.0.113.9999"] = cspReportBucket{tokens: 0, updated: now.Add(-31 * time.Second)}
+	if !limiter.allow("198.51.100.1") {
+		t.Fatal("new IP was refused after an expired bucket became evictable")
 	}
 }
 

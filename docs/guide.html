@@ -5942,9 +5942,14 @@ object URLs are revoked. Existing PDF bytes remain downloadable.</p>
 annotation quotes or geometry, comment bodies, document/blocked/source URIs, and
 script samples are never audit columns, log fields, or metric labels.</strong> Upload
 and annotation mutations await their audit insert and propagate a database
-failure. View/download audit is best-effort so an audit outage cannot make a
+failure. Annotation mutation and its success audit commit in one transaction;
+if that audit fails, the mutation rolls back. Upload storage compensates with
+<code>deleteAsset</code> if its success audit fails, so an unaudited PDF never remains
+publicly readable. Download audit is best-effort so an audit outage cannot make a
 readable PDF unavailable; those failures emit a sanitized <code>PdfAuditFailed</code>
-event and increment <code>flowdoc_pdf_audit_failures_total</code>.</p>
+event and increment <code>flowdoc_pdf_audit_failures_total</code>. Every browser read of
+PDF bytes—including a viewer fetch and a user download—is a <code>download</code> event;
+there is no separate <code>view</code> operation.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -5957,8 +5962,8 @@ event and increment <code>flowdoc_pdf_audit_failures_total</code>.</p>
 <td><code>success</code>, <code>failure</code></td>
 </tr>
 <tr>
-<td><code>view</code> / <code>download</code></td>
-<td><code>success</code> (selected from the response disposition)</td>
+<td><code>download</code></td>
+<td><code>success</code> for every PDF asset read, whether by the viewer or a user download</td>
 </tr>
 <tr>
 <td><code>annotation.create</code> / <code>annotation.update</code> / <code>annotation.delete</code></td>
@@ -5984,11 +5989,11 @@ actor, document, asset, request, URI, or error values.</p>
 </thead>
 <tbody><tr>
 <td><code>flowdoc_pdf_parse_failures_total</code></td>
-<td>`reason=malformed</td>
+<td><code>reason=malformed, too_many_pages, timeout, worker, busy</code></td>
 </tr>
 <tr>
 <td><code>flowdoc_pdf_worker_crashes_total</code></td>
-<td>`kind=error</td>
+<td><code>kind=error, exit, messageerror, fatal</code></td>
 </tr>
 <tr>
 <td><code>flowdoc_pdf_oom_total</code></td>
@@ -5996,7 +6001,7 @@ actor, document, asset, request, URI, or error values.</p>
 </tr>
 <tr>
 <td><code>flowdoc_pdf_csp_reports_total</code></td>
-<td>`directive=script-src</td>
+<td><code>directive=script-src, worker-src, connect-src, img-src, style-src, default-src, unknown</code>; <code>disposition=enforce, report</code></td>
 </tr>
 <tr>
 <td><code>flowdoc_pdf_audit_failures_total</code></td>

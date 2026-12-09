@@ -86,6 +86,19 @@ async function flushWorkers(): Promise<void> {
   for (let index = 0; index < 6; index += 1) await Promise.resolve();
 }
 
+async function counterValue(
+  registry: {metrics(): Promise<string>},
+  name: string,
+  labels: Record<string, string> = {},
+): Promise<number> {
+  const scrape = await registry.metrics();
+  const line = scrape.split('\n').find((candidate) =>
+    candidate.startsWith(`${name}{`) &&
+    Object.entries(labels).every(([key, value]) => candidate.includes(`${key}="${value}"`)),
+  );
+  return line === undefined ? 0 : Number(line.slice(line.lastIndexOf(' ') + 1));
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
@@ -241,6 +254,61 @@ const terminalCases = [
     fire: () => undefined,
   },
 ] as const;
+
+describe('PDF typed-error metrics wiring', () => {
+  test('worker heap exhaustion increments worker, crash, and OOM counters once', async () => {
+    const {parser, errors, workers} = await loadControlledParser();
+    const {metrics} = await import('./metrics.js');
+    metrics.pdfParseFailures.reset();
+    metrics.pdfWorkerCrashes.reset();
+    metrics.pdfOom.reset();
+    const before = {
+      parse: await counterValue(metrics.registry, 'flowdoc_pdf_parse_failures_total', {reason: 'worker'}),
+      crash: await counterValue(metrics.registry, 'flowdoc_pdf_worker_crashes_total', {kind: 'error'}),
+      oom: await counterValue(metrics.registry, 'flowdoc_pdf_oom_total'),
+    };
+
+    const pending = parser.parsePdfIsolated(bytes, limits);
+    await flushWorkers();
+    workers[0]!.emit('error', new Error('JavaScript heap out of memory'));
+    await expect(pending).rejects.toBeInstanceOf(errors.PdfParseWorkerError);
+
+    expect(await counterValue(metrics.registry, 'flowdoc_pdf_parse_failures_total', {reason: 'worker'})).toBe(before.parse + 1);
+    expect(await counterValue(metrics.registry, 'flowdoc_pdf_worker_crashes_total', {kind: 'error'})).toBe(before.crash + 1);
+    expect(await counterValue(metrics.registry, 'flowdoc_pdf_oom_total')).toBe(before.oom + 1);
+  });
+
+  test('busy rejection calls the counter from the typed-error branch', async () => {
+    const {parser, errors, workers} = await loadControlledParser({PDF_PARSE_QUEUE_LIMIT: '1'});
+    const metricModule = await import('./metrics.js');
+    const increment = vi.spyOn(metricModule, 'recordPdfParseFailure');
+    const active = parser.parsePdfIsolated(bytes, limits);
+    const queued = parser.parsePdfIsolated(bytes, limits);
+    const overflow = parser.parsePdfIsolated(bytes, limits);
+
+    await expect(overflow).rejects.toBeInstanceOf(errors.PdfParseBusyError);
+    expect(increment).toHaveBeenCalledWith('busy');
+    workers[0]!.succeed();
+    await expect(active).resolves.toMatchObject({pageCount: 1});
+    await flushWorkers();
+    workers[1]!.succeed();
+    await expect(queued).resolves.toMatchObject({pageCount: 1});
+  });
+
+  test('hard deadline calls the counter from the timeout branch', async () => {
+    const {parser, errors} = await loadControlledParser({PDF_PARSE_QUEUE_TIMEOUT_MS: '5000'});
+    const metricModule = await import('./metrics.js');
+    const increment = vi.spyOn(metricModule, 'recordPdfParseFailure');
+    vi.useFakeTimers();
+
+    const pending = parser.parsePdfIsolated(bytes, limits);
+    const rejection = expect(pending).rejects.toBeInstanceOf(errors.PdfParseTimeoutError);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    await rejection;
+    expect(increment).toHaveBeenCalledWith('timeout');
+  });
+});
 
 describe('PDF worker terminal cleanup', () => {
   for (const terminal of terminalCases) {

@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS pdf_audit_events (
   asset_id      text,
   annotation_id text,
   action        text NOT NULL CHECK (action IN (
-    'upload', 'view', 'download', 'annotation.create', 'annotation.update',
+    'upload', 'download', 'annotation.create', 'annotation.update',
     'annotation.delete', 'worker.failure', 'feature.denied'
   )),
   result        text NOT NULL CHECK (result IN ('success', 'failure', 'denied')),

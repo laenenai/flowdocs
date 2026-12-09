@@ -12,7 +12,6 @@ import {
 
 const ACTIONS: PdfAuditAction[] = [
   'upload',
-  'view',
   'download',
   'annotation.create',
   'annotation.update',
@@ -52,21 +51,18 @@ describe('recordPdfAuditEvent failure semantics', () => {
     },
   );
 
-  it.each(['view', 'download'] as const)(
-    'does not fail a readable %s when the audit insert fails',
-    async (action) => {
-      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-      vi.spyOn(pool, 'query').mockRejectedValueOnce(new Error('audit unavailable'));
+  it('does not fail a readable download when the audit insert fails', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(pool, 'query').mockRejectedValueOnce(new Error('audit unavailable'));
 
-      await expect(recordPdfAuditEvent(input({action}))).resolves.toBeUndefined();
+    await expect(recordPdfAuditEvent(input({action: 'download'}))).resolves.toBeUndefined();
 
-      const output = log.mock.calls.map((call) => String(call[0])).join('\n');
-      expect(output).toContain('PdfAuditFailed');
-      expect(output).not.toContain('audit unavailable');
-      const scrape = await metrics.registry.metrics();
-      expect(scrape).toMatch(/flowdoc_pdf_audit_failures_total\{[^}]*\} 1(?:\.\d+)?/);
-    },
-  );
+    const output = log.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(output).toContain('PdfAuditFailed');
+    expect(output).not.toContain('audit unavailable');
+    const scrape = await metrics.registry.metrics();
+    expect(scrape).toMatch(/flowdoc_pdf_audit_failures_total\{[^}]*\} 1(?:\.\d+)?/);
+  });
 });
 
 describe.skipIf(!TEST_DATABASE_URL)('PDF audit Postgres schema and rows', () => {

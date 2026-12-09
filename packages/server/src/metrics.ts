@@ -162,7 +162,7 @@ const pdfCspReports = new Counter({
 });
 const pdfAuditFailures = new Counter({
   name: 'flowdoc_pdf_audit_failures_total',
-  help: 'Best-effort PDF view/download audit inserts that failed.',
+  help: 'Best-effort PDF download audit inserts that failed.',
   registers: [registry],
 });
 

@@ -361,15 +361,20 @@ The reference Node adapter writes `pdf_audit_events` rows with an actor id,
 optional document/asset/annotation ids, action, result, and the existing
 `X-Request-Id`. These are **identifiers only**: never PDF or annotation bodies,
 quotes, geometry, document bytes, blocked/document/source URIs, or script
-samples. Upload and annotation audit inserts are part of their mutations and a
-database error reaches the caller. Read audit is best-effort so a failed insert
-cannot block an otherwise readable download; it emits a sanitized operational
-event and increments `flowdoc_pdf_audit_failures_total` instead.
+samples. Each annotation mutation and its success audit commit in one database
+transaction, so an audit failure rolls the annotation change back. Upload audit
+failure triggers `deleteAsset` compensation before the route returns an error;
+a failed compensation is logged only through the sanitized operational sink, and
+the route still fails rather than returning 201. Download audit is best-effort
+so a failed insert cannot block an otherwise readable download; it emits a
+sanitized operational event and increments `flowdoc_pdf_audit_failures_total`.
+Every browser read of PDF bytes is a `download`: user downloads and viewer byte
+fetches are the same attachment operation, with no separate `view` action.
 
 | Action | Result | Emitted for |
 | --- | --- | --- |
 | `upload` | `success`, `failure` | Successful PDF storage and bad/failed upload attempts |
-| `view` / `download` | `success` | Asset GET, selected by response `Content-Disposition` |
+| `download` | `success` | Every PDF asset GET, including viewer fetches and user downloads |
 | `annotation.create` | `success`, `failure` | Annotation creation attempts after document authorization |
 | `annotation.update` | `success`, `failure` | Annotation patch attempts after document authorization |
 | `annotation.delete` | `success`, `failure` | Annotation deletion attempts after document authorization |

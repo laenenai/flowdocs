@@ -566,14 +566,19 @@ Migration `0014_pdf_audit_events.sql` appends identifier-only rows to
 annotation quotes or geometry, comment bodies, document/blocked/source URIs, and
 script samples are never audit columns, log fields, or metric labels.** Upload
 and annotation mutations await their audit insert and propagate a database
-failure. View/download audit is best-effort so an audit outage cannot make a
+failure. Annotation mutation and its success audit commit in one transaction;
+if that audit fails, the mutation rolls back. Upload storage compensates with
+`deleteAsset` if its success audit fails, so an unaudited PDF never remains
+publicly readable. Download audit is best-effort so an audit outage cannot make a
 readable PDF unavailable; those failures emit a sanitized `PdfAuditFailed`
-event and increment `flowdoc_pdf_audit_failures_total`.
+event and increment `flowdoc_pdf_audit_failures_total`. Every browser read of
+PDF bytes—including a viewer fetch and a user download—is a `download` event;
+there is no separate `view` operation.
 
 | Action | Results emitted by the routes |
 | --- | --- |
 | `upload` | `success`, `failure` |
-| `view` / `download` | `success` (selected from the response disposition) |
+| `download` | `success` for every PDF asset read, whether by the viewer or a user download |
 | `annotation.create` / `annotation.update` / `annotation.delete` | `success`, `failure` |
 | `worker.failure` | `failure` for the upload-time server parse worker |
 | `feature.denied` | `denied` when `PDF_FEATURE_ENABLED=false` caused the rejection |
@@ -583,10 +588,10 @@ actor, document, asset, request, URI, or error values.
 
 | Counter | Labels |
 | --- | --- |
-| `flowdoc_pdf_parse_failures_total` | `reason=malformed|too_many_pages|timeout|worker|busy` |
-| `flowdoc_pdf_worker_crashes_total` | `kind=error|exit|messageerror|fatal` |
+| `flowdoc_pdf_parse_failures_total` | `reason=malformed, too_many_pages, timeout, worker, busy` |
+| `flowdoc_pdf_worker_crashes_total` | `kind=error, exit, messageerror, fatal` |
 | `flowdoc_pdf_oom_total` | none beyond the registry-wide instance label |
-| `flowdoc_pdf_csp_reports_total` | `directive=script-src|worker-src|connect-src|img-src|style-src|default-src|unknown`, `disposition=enforce|report` |
+| `flowdoc_pdf_csp_reports_total` | `directive=script-src, worker-src, connect-src, img-src, style-src, default-src, unknown`; `disposition=enforce, report` |
 | `flowdoc_pdf_audit_failures_total` | none beyond the registry-wide instance label |
 
 The browser's PDF.js/PDFium render worker is a separate trust boundary: its

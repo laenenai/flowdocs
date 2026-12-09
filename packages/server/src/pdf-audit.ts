@@ -1,10 +1,11 @@
+import type {PoolClient} from 'pg';
+
 import {pool} from './db-pool.js';
 import {metrics} from './metrics.js';
 import {operationalError} from './observability.js';
 
 export type PdfAuditAction =
   | 'upload'
-  | 'view'
   | 'download'
   | 'annotation.create'
   | 'annotation.update'
@@ -29,11 +30,14 @@ export type PdfAuditInput = {
  * Append one identifier-only PDF audit row. Mutation audit is part of the
  * operation, so insert failures propagate. Read audit is best-effort: a
  * readable PDF must remain downloadable during an audit-database outage, so
- * view/download failures instead produce a sanitized event and a counter.
+ * download-audit failures instead produce a sanitized event and a counter.
  */
-export async function recordPdfAuditEvent(input: PdfAuditInput): Promise<void> {
+export async function recordPdfAuditEvent(
+  input: PdfAuditInput,
+  client?: PoolClient,
+): Promise<void> {
   try {
-    await pool.query(
+    await (client ?? pool).query(
       `INSERT INTO pdf_audit_events
          (actor_id, document_id, asset_id, annotation_id, action, result, request_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7)`,
@@ -48,7 +52,7 @@ export async function recordPdfAuditEvent(input: PdfAuditInput): Promise<void> {
       ],
     );
   } catch (error) {
-    if (input.action !== 'view' && input.action !== 'download') throw error;
+    if (input.action !== 'download') throw error;
     metrics.pdfAuditFailures.inc();
     operationalError('PdfAuditFailed');
   }

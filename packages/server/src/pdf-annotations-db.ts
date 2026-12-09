@@ -128,9 +128,10 @@ export async function createPdfAnnotation(
   assetId: string,
   authorId: string,
   input: PdfAnnotationInput,
+  client?: PoolClient,
 ): Promise<PdfAnnotation> {
   const id = randomUUID();
-  const result = await pool.query<PdfAnnotationRow>(
+  const result = await (client ?? pool).query<PdfAnnotationRow>(
     `INSERT INTO pdf_annotations
        (id, document_id, asset_id, page, kind, geometry, quote, style, author_id)
      VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::jsonb, $9)
@@ -157,8 +158,9 @@ export async function updatePdfAnnotation(
   assetId: string,
   annotationId: string,
   input: PdfAnnotationInput,
+  client?: PoolClient,
 ): Promise<PdfAnnotation | null> {
-  const result = await pool.query<PdfAnnotationRow>(
+  const result = await (client ?? pool).query<PdfAnnotationRow>(
     `UPDATE pdf_annotations
         SET page = $4, kind = $5, geometry = $6::jsonb,
             quote = $7, style = $8::jsonb, updated_at = now()
@@ -184,8 +186,9 @@ export async function deletePdfAnnotation(
   documentId: string,
   assetId: string,
   annotationId: string,
+  client?: PoolClient,
 ): Promise<boolean> {
-  const result = await pool.query(
+  const result = await (client ?? pool).query(
     `UPDATE pdf_annotations
         SET deleted_at = now(), updated_at = now()
       WHERE document_id = $1 AND asset_id = $2 AND id = $3

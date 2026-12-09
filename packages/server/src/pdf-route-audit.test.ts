@@ -18,6 +18,7 @@ const actor = {id: `pdf-route-audit-${randomUUID()}`, name: 'PDF Audit Tester'};
 let server: Server;
 let baseUrl: string;
 const documentIds: string[] = [];
+const testClientListeners: Array<() => void> = [];
 
 beforeAll(async () => {
   if (!TEST_DATABASE_URL) return;
@@ -34,9 +35,13 @@ beforeAll(async () => {
 
 beforeEach(() => {
   env.PDF_FEATURE_ENABLED = true;
+  metrics.pdfParseFailures.reset();
+  metrics.pdfWorkerCrashes.reset();
+  metrics.pdfOom.reset();
 });
 
 afterEach(async () => {
+  for (const remove of testClientListeners.splice(0)) remove();
   vi.restoreAllMocks();
   env.PDF_FEATURE_ENABLED = true;
   if (!TEST_DATABASE_URL) return;
@@ -115,6 +120,43 @@ async function events(requestIds: string[]) {
   return rows.rows;
 }
 
+async function counterValue(name: string, labels: Record<string, string> = {}): Promise<number> {
+  const scrape = await metrics.registry.metrics();
+  const line = scrape.split('\n').find((candidate) =>
+    candidate.startsWith(`${name}{`) &&
+    Object.entries(labels).every(([key, value]) => candidate.includes(`${key}="${value}"`)),
+  );
+  return line === undefined ? 0 : Number(line.slice(line.lastIndexOf(' ') + 1));
+}
+
+/** Fail one audit insert through either the pool or a transaction client. */
+function failNextPdfAuditInsert(): void {
+  let failed = false;
+  const fail = (text: unknown): boolean => {
+    if (!failed && typeof text === 'string' && text.includes('INSERT INTO pdf_audit_events')) {
+      failed = true;
+      return true;
+    }
+    return false;
+  };
+  const originalPoolQuery = pool.query.bind(pool);
+  vi.spyOn(pool, 'query').mockImplementation(((text: unknown, ...values: unknown[]) => {
+    if (fail(text)) return Promise.reject(new Error('injected audit insert failure'));
+    return originalPoolQuery(text as string, values[0] as any[] | undefined);
+  }) as typeof pool.query);
+  const onAcquire = (client: import('pg').PoolClient): void => {
+    const originalClientQuery = client.query.bind(client);
+    client.query = ((text: unknown, ...values: unknown[]) => {
+      if (fail(text)) return Promise.reject(new Error('injected audit insert failure'));
+      // Pool.query uses the client's callback overload internally. Preserve
+      // all arguments or its callback never runs and the client never releases.
+      return (originalClientQuery as unknown as (...args: unknown[]) => unknown)(text, ...values);
+    }) as typeof client.query;
+  };
+  pool.on('acquire', onAcquire);
+  testClientListeners.push(() => pool.off('acquire', onAcquire));
+}
+
 function annotationBody(page = 0): Record<string, unknown> {
   return {
     page,
@@ -158,6 +200,7 @@ describe.skipIf(!TEST_DATABASE_URL)('PDF route audit hooks', () => {
     const assetId = await upload(documentId);
     const malformed = await request('POST', documentId, '/assets', 'editor', 'route-upload-failure', new TextEncoder().encode('%PDF-1.7\nnot a pdf'));
     expect(malformed.status).toBe(415);
+    expect(await counterValue('flowdoc_pdf_parse_failures_total', {reason: 'malformed'})).toBe(1);
 
     env.PDF_FEATURE_ENABLED = false;
     const deniedUpload = await request('POST', documentId, '/assets', 'editor', 'route-upload-denied', await pdfBytes());
@@ -199,9 +242,93 @@ describe.skipIf(!TEST_DATABASE_URL)('PDF route audit hooks', () => {
     const response = await request('POST', documentId, '/assets', 'editor', 'route-worker-failure', await pdfBytes());
 
     expect(response.status).toBe(500);
+    expect(await counterValue('flowdoc_pdf_parse_failures_total', {reason: 'worker'})).toBe(1);
+    expect(await counterValue('flowdoc_pdf_worker_crashes_total', {kind: 'exit'})).toBe(1);
     expect(await events(['route-worker-failure'])).toEqual([
       expect.objectContaining({document_id: documentId, asset_id: null, action: 'worker.failure', result: 'failure', request_id: 'route-worker-failure'}),
     ]);
+  });
+
+  it('compensates an uploaded PDF when its success audit insert fails', async () => {
+    const documentId = await makeDocument();
+    failNextPdfAuditInsert();
+
+    const response = await request(
+      'POST', documentId, '/assets', 'editor', 'route-upload-audit-failure', await pdfBytes(),
+    );
+
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    expect(response.status).not.toBe(201);
+    const stored = await pool.query<{count: number}>(
+      `SELECT count(*)::int AS count FROM document_assets
+        WHERE document_id = $1 AND deleted_at IS NULL`,
+      [documentId],
+    );
+    expect(stored.rows[0]?.count).toBe(0);
+  });
+
+  it('rolls back an annotation create when its success audit insert fails', async () => {
+    const documentId = await makeDocument();
+    const assetId = await upload(documentId);
+    failNextPdfAuditInsert();
+
+    const response = await request(
+      'POST', documentId, `/assets/${assetId}/annotations`, 'editor',
+      'route-create-audit-failure', annotationBody(),
+    );
+
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    const stored = await pool.query<{count: number}>(
+      'SELECT count(*)::int AS count FROM pdf_annotations WHERE document_id = $1',
+      [documentId],
+    );
+    expect(stored.rows[0]?.count).toBe(0);
+  });
+
+  it('rolls back an annotation update when its success audit insert fails', async () => {
+    const documentId = await makeDocument();
+    const assetId = await upload(documentId);
+    const created = await request(
+      'POST', documentId, `/assets/${assetId}/annotations`, 'editor',
+      'route-update-audit-seed', annotationBody(),
+    );
+    const annotation = (await created.json()) as {id: string};
+    failNextPdfAuditInsert();
+
+    const response = await request(
+      'PATCH', documentId, `/assets/${assetId}/annotations/${annotation.id}`, 'editor',
+      'route-update-audit-failure', {quote: 'must not persist'},
+    );
+
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    const stored = await pool.query<{quote: string}>(
+      'SELECT quote FROM pdf_annotations WHERE id = $1',
+      [annotation.id],
+    );
+    expect(stored.rows[0]?.quote).toBe('private selected quote');
+  });
+
+  it('rolls back an annotation delete when its success audit insert fails', async () => {
+    const documentId = await makeDocument();
+    const assetId = await upload(documentId);
+    const created = await request(
+      'POST', documentId, `/assets/${assetId}/annotations`, 'editor',
+      'route-delete-audit-seed', annotationBody(),
+    );
+    const annotation = (await created.json()) as {id: string};
+    failNextPdfAuditInsert();
+
+    const response = await request(
+      'DELETE', documentId, `/assets/${assetId}/annotations/${annotation.id}`,
+      'editor', 'route-delete-audit-failure',
+    );
+
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    const stored = await pool.query<{deleted_at: Date | null}>(
+      'SELECT deleted_at FROM pdf_annotations WHERE id = $1',
+      [annotation.id],
+    );
+    expect(stored.rows[0]?.deleted_at).toBeNull();
   });
 
   it('keeps a PDF download readable when its best-effort audit insert fails', async () => {
