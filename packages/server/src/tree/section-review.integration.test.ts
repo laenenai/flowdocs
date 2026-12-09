@@ -264,34 +264,6 @@ async function setSummary(tree: ReviewTree, text: string): Promise<void> {
   }
 }
 
-/**
- * Task 8 predates the content-invalidation hook (Task 9). This helper records
- * the same `changed` evidence the hook will append so the derivation can be
- * exercised independently; Task 9 replaces it with the production hook.
- */
-async function simulateContentInvalidation(
-  tree: ReviewTree,
-  actor: Actor,
-): Promise<void> {
-  const latest = await pool.query<{transition: string}>(
-    `SELECT transition
-       FROM tree_review_events
-      WHERE tree_document_id = $1 AND node_ids @> ARRAY[$2]::text[]
-      ORDER BY seq DESC
-      LIMIT 1`,
-    [tree.documentId, tree.overviewNodeId],
-  );
-  if (latest.rows[0]?.transition !== 'accept') return;
-  await pool.query(
-    `INSERT INTO tree_review_events
-       (tree_document_id, node_ids, transition, from_state, to_state,
-        guard_results, decision_context, actor_id, actor_name, reason)
-     VALUES ($1, ARRAY[$2]::text[], 'changed', 'accepted', 'changed',
-             '{"invalidated":true}'::jsonb, NULL, $3, $4, 'content changed')`,
-    [tree.documentId, tree.overviewNodeId, actor.id, actor.name],
-  );
-}
-
 async function submitForTest(tree: ReviewTree): Promise<void> {
   await submitSection({
     documentId: tree.documentId,
@@ -402,11 +374,9 @@ describe.skipIf(!TEST_DATABASE_URL)('tree section review lifecycle', () => {
     await acceptSectionForTest(tree);
 
     await setSummary(tree, 'changed');
-    await simulateContentInvalidation(tree, author);
     expect((await requirement(tree)).state).toBe('changed');
 
     await setSummary(tree, 'original');
-    await simulateContentInvalidation(tree, author);
     expect((await requirement(tree)).state).toBe('changed');
     await tree.bus.stop();
   });

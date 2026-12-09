@@ -34,6 +34,10 @@ import type {TreeEventBus} from './event-bus.js';
 import {invalidateTreeAfterCommit, type TreeRoomInvalidator} from './connection-invalidator.js';
 import {loadTreeRows} from './tree-db.js';
 import {buildSectionContent, type SectionSeedBlock} from './section-content.js';
+import {
+  invalidateSectionAcceptance,
+  invalidateTreeAcceptance,
+} from './review-invalidation.js';
 import type {TreeClaims, TreeEvent, TreeNodeRow, VisibleTreeNode} from './types.js';
 import {
   buildCurrentTreeSnapshot,
@@ -528,6 +532,18 @@ export async function renameTreeNode(
         WHERE document_id = $1 AND id = $2`,
       [input.documentId, input.nodeId, input.label],
     );
+    await invalidateSectionAcceptance(client, {
+      documentId: input.documentId,
+      nodeId: input.nodeId,
+      actor: input.actor,
+      reason: 'Section renamed',
+    });
+    await invalidateTreeAcceptance(client, {
+      documentId: input.documentId,
+      actor: input.actor,
+      reason: 'Section renamed',
+      nodeIds: [input.nodeId],
+    });
     return {
       value: {node: visible({...row, label: input.label, content: row.content!, placementKey: row.placementKey ?? null, sectionTypeKey: row.sectionTypeKey!})},
       event: {
@@ -580,6 +596,12 @@ export async function removeTreeNode(
       [input.documentId, plan.removedNodeIds],
     );
     await applyParentPositions(client, input.documentId, original.parentId, plan.nodes);
+    await invalidateTreeAcceptance(client, {
+      documentId: input.documentId,
+      actor: input.actor,
+      reason: 'Tree structure changed',
+      nodeIds: plan.removedNodeIds,
+    });
     return {
       value: {
         removal: plan.removal!, removedNodeIds: plan.removedNodeIds!,
@@ -638,6 +660,12 @@ export async function transactTreeMove(
       ? [input.parentId]
       : [original.parentId!, input.parentId!];
     for (const parentId of parents) await applyParentPositions(client, input.documentId, parentId, plan.nodes);
+    await invalidateTreeAcceptance(client, {
+      documentId: input.documentId,
+      actor: input.actor,
+      reason: 'Tree structure changed',
+      nodeIds: [input.nodeId],
+    });
     return {
       value: {node: toVisibleTreeNode(finalNode), from, to},
       event: {

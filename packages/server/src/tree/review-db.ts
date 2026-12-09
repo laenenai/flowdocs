@@ -132,6 +132,45 @@ function treeUnavailable(): HttpError {
   );
 }
 
+export type ReviewEventInput = {
+  documentId: string;
+  nodeIds: string[];
+  transition: TreeReviewEvent['transition'];
+  fromState: string | null;
+  toState: string | null;
+  guardResults: Record<string, boolean>;
+  decisionContext: Record<string, unknown> | null;
+  actor: Actor;
+  reason: string | null;
+};
+
+/** Appends one immutable lifecycle event on the caller's transaction. */
+export async function appendReviewEvent(
+  client: Queryable,
+  input: ReviewEventInput,
+): Promise<void> {
+  await client.query(
+    `INSERT INTO tree_review_events
+       (tree_document_id, node_ids, transition, from_state, to_state,
+        guard_results, decision_context, actor_id, actor_name, reason)
+     VALUES ($1, $2::text[], $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10)`,
+    [
+      input.documentId,
+      input.nodeIds,
+      input.transition,
+      input.fromState,
+      input.toState,
+      JSON.stringify(input.guardResults),
+      input.decisionContext === null
+        ? null
+        : JSON.stringify(input.decisionContext),
+      input.actor.id,
+      input.actor.name,
+      input.reason,
+    ],
+  );
+}
+
 /** Locks the tree row that serializes every review and structural write. */
 export async function lockTree(
   client: Queryable,

@@ -3,6 +3,7 @@ import type {PoolClient} from 'pg';
 import type {Actor} from '../auth-types.js';
 import {HttpError} from '../types.js';
 import {
+  appendReviewEvent,
   loadReviewTree,
   loadSectionRequirement,
   resolveNodeCapabilities,
@@ -11,10 +12,8 @@ import {
   type ReviewTree,
   type SectionAccess,
 } from './review-db.js';
-import type {
-  TreeReviewEvent,
-  TreeSectionRequirement,
-} from './review-types.js';
+import {invalidateTreeAcceptance} from './review-invalidation.js';
+import type {TreeSectionRequirement} from './review-types.js';
 import type {TreeClaims} from './claims.js';
 
 export {
@@ -130,42 +129,6 @@ async function reloadRequirement(
   return loadSectionRequirement(fresh, nodeId, access);
 }
 
-async function insertReviewEvent(
-  client: PoolClient,
-  input: {
-    documentId: string;
-    nodeIds: string[];
-    transition: TreeReviewEvent['transition'];
-    fromState: string | null;
-    toState: string | null;
-    guardResults: Record<string, boolean>;
-    decisionContext: Record<string, unknown> | null;
-    actor: Actor;
-    reason: string | null;
-  },
-): Promise<void> {
-  await client.query(
-    `INSERT INTO tree_review_events
-       (tree_document_id, node_ids, transition, from_state, to_state,
-        guard_results, decision_context, actor_id, actor_name, reason)
-     VALUES ($1, $2::text[], $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10)`,
-    [
-      input.documentId,
-      input.nodeIds,
-      input.transition,
-      input.fromState,
-      input.toState,
-      JSON.stringify(input.guardResults),
-      input.decisionContext === null
-        ? null
-        : JSON.stringify(input.decisionContext),
-      input.actor.id,
-      input.actor.name,
-      input.reason,
-    ],
-  );
-}
-
 async function insertSignoff(
   client: PoolClient,
   input: {
@@ -245,7 +208,7 @@ export async function submitSection(input: {
         },
       );
     }
-    await insertReviewEvent(client, {
+    await appendReviewEvent(client, {
       documentId: input.documentId,
       nodeIds: [input.nodeId],
       transition: 'submit',
@@ -259,6 +222,12 @@ export async function submitSection(input: {
       decisionContext: decisionContext(tree, requirement.digest, node.workflow),
       actor: input.actor,
       reason: null,
+    });
+    await invalidateTreeAcceptance(client, {
+      documentId: input.documentId,
+      actor: input.actor,
+      reason: 'Section resubmitted',
+      nodeIds: [input.nodeId],
     });
     return reloadRequirement(client, input.documentId, input.nodeId, access);
   });
@@ -317,7 +286,7 @@ export async function acceptSection(input: {
       actor: input.actor,
       reason: normalizedReason(input.reason),
     });
-    await insertReviewEvent(client, {
+    await appendReviewEvent(client, {
       documentId: input.documentId,
       nodeIds: [input.nodeId],
       transition: 'accept',
@@ -371,7 +340,7 @@ export async function returnSection(input: {
       actor: input.actor,
       reason,
     });
-    await insertReviewEvent(client, {
+    await appendReviewEvent(client, {
       documentId: input.documentId,
       nodeIds: [input.nodeId],
       transition: 'return',
@@ -381,6 +350,12 @@ export async function returnSection(input: {
       decisionContext: decisionContext(tree, requirement.digest, node.workflow),
       actor: input.actor,
       reason,
+    });
+    await invalidateTreeAcceptance(client, {
+      documentId: input.documentId,
+      actor: input.actor,
+      reason: 'Section returned',
+      nodeIds: [input.nodeId],
     });
     return reloadRequirement(client, input.documentId, input.nodeId, access);
   });
@@ -417,7 +392,7 @@ export async function reopenSection(input: {
       actor: input.actor,
       reason,
     });
-    await insertReviewEvent(client, {
+    await appendReviewEvent(client, {
       documentId: input.documentId,
       nodeIds: [input.nodeId],
       transition: 'reopen',
@@ -427,6 +402,12 @@ export async function reopenSection(input: {
       decisionContext: decisionContext(tree, requirement.digest, node.workflow),
       actor: input.actor,
       reason,
+    });
+    await invalidateTreeAcceptance(client, {
+      documentId: input.documentId,
+      actor: input.actor,
+      reason: 'Section reopened',
+      nodeIds: [input.nodeId],
     });
     return reloadRequirement(client, input.documentId, input.nodeId, access);
   });

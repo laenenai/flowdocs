@@ -201,6 +201,19 @@ export function createDocumentPersistence(
             };
           },
         );
+        // Review invalidation runs after the revision transaction commits:
+        // the new content is durable, and the tree/node lock it takes must
+        // never nest inside the document revision lock. Only a newly appended
+        // history row proves the stored bytes changed.
+        if (history !== undefined && stored.historyVersionId !== null) {
+          const {recordContentInvalidation} = await import(
+            './tree/review-invalidation.js'
+          );
+          await recordContentInvalidation({
+            contentDocumentId: documentId,
+            actor: history.actor,
+          });
+        }
         observeDone({outcome: stored.changed ? 'written' : 'skipped'});
         return stored;
       } catch (error) {
