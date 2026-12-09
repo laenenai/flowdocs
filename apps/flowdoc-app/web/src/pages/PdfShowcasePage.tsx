@@ -54,7 +54,10 @@ export function PdfShowcasePage() {
   const { id: documentId } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const renderer = useMemo(() => createPdfiumRenderer(), []);
+  const renderer = useMemo(
+    () => createPdfiumRenderer({ loadModule: () => import('pdfium-wasm') }),
+    [],
+  );
   const comments = useMemo(() => createHttpCommentsAdapter({ baseUrl: '' }), []);
   const annotations = useMemo(
     () =>

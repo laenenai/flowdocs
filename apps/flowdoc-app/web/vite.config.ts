@@ -13,6 +13,9 @@ const bffProxy = { target: bffOrigin, changeOrigin: true };
 
 export default defineConfig({
   plugins: [react()],
+  optimizeDeps: {
+    exclude: ['pdfium-wasm'],
+  },
   server: {
     port: webPort,
     strictPort: true,

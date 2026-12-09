@@ -7,6 +7,7 @@ import type { AssetSummary, PdfCommentThread, PdfViewerProps } from 'flowdoc';
 import {
   createHttpCommentsAdapter,
   createHttpPdfAnnotationsAdapter,
+  createPdfiumRenderer,
 } from 'flowdoc';
 import { useAuth } from '../auth/AuthProvider';
 import {
@@ -112,6 +113,7 @@ vi.mock('flowdoc', async (importOriginal) => {
     PdfViewer: MockPdfViewer,
     createHttpCommentsAdapter: vi.fn(),
     createHttpPdfAnnotationsAdapter: vi.fn(),
+    createPdfiumRenderer: vi.fn(actual.createPdfiumRenderer),
   };
 });
 
@@ -123,6 +125,7 @@ const uploadDocumentAssetMock = vi.mocked(uploadDocumentAsset);
 const fetchDocumentAssetMock = vi.mocked(fetchDocumentAsset);
 const createCommentsMock = vi.mocked(createHttpCommentsAdapter);
 const createAnnotationsMock = vi.mocked(createHttpPdfAnnotationsAdapter);
+const createRendererMock = vi.mocked(createPdfiumRenderer);
 
 const documentSummary = {
   id: DOCUMENT_ID,
@@ -226,6 +229,7 @@ beforeEach(() => {
   listDocumentAssetsMock.mockReset().mockResolvedValue([]);
   uploadDocumentAssetMock.mockReset().mockResolvedValue(uploadedAsset);
   fetchDocumentAssetMock.mockReset().mockResolvedValue(new Blob(['%PDF-1.7']));
+  createRendererMock.mockClear();
   createAnnotationsMock.mockReset().mockReturnValue({
     list: vi.fn(),
     create: vi.fn(),
@@ -301,6 +305,15 @@ describe('PdfShowcasePage', () => {
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith(`/pdf/${DOCUMENT_ID}`));
     expect(createPdfDocumentMock).toHaveBeenCalledWith('Launch review');
     expect(engineImportMock).not.toHaveBeenCalled();
+  });
+
+  it('injects a static PDFium module loader for the host bundler', () => {
+    renderShowcase();
+
+    expect(createRendererMock).toHaveBeenCalledTimes(1);
+    expect(createRendererMock).toHaveBeenCalledWith({
+      loadModule: expect.any(Function),
+    });
   });
 
   it('uploads, renders and releases a 320px thumbnail, then opens the viewer with one byte load', async () => {
