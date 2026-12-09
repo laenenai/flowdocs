@@ -1,0 +1,4406 @@
+{
+  "configuration": {
+    "dpi": 144,
+    "tileDevicePixels": [
+      256,
+      384,
+      512
+    ],
+    "runsPerSize": 2,
+    "tileRendersPerFixture": 20,
+    "selection": "each size summary and its per-fixture metrics come from that size's minimum overall tileP95Ms run",
+    "scaleRatio256To512": "minimum-p95-run fixture p95 at 512 divided by minimum-p95-run fixture p95 at 256",
+    "node": "v22.23.5",
+    "platform": "darwin",
+    "arch": "arm64",
+    "noise": "two complete runs per size on a shared macOS arm64 host; both runs and the minimum p95 are retained"
+  },
+  "sizes": [
+    {
+      "tileDevicePixels": 256,
+      "minimumP95Run": 1,
+      "tileP50Ms": 0.165,
+      "tileP95Ms": 10.456,
+      "sampleCount": 720,
+      "runs": [
+        {
+          "run": 1,
+          "tileP50Ms": 0.165,
+          "tileP95Ms": 10.456,
+          "sampleCount": 720
+        },
+        {
+          "run": 2,
+          "tileP50Ms": 0.135,
+          "tileP95Ms": 29.472,
+          "sampleCount": 720
+        }
+      ],
+      "fixtures": [
+        {
+          "id": "text-report-en",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-report-en.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.407,
+          "tileP95Ms": 0.926,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.124,
+          "classification": {
+            "hypothesis": "H2",
+            "classification": "decode/overhead-bound (ratio <= 1.5)"
+          }
+        },
+        {
+          "id": "text-table",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-table.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.151,
+          "tileP95Ms": 0.199,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.854,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-hyperlinks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hyperlinks.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.136,
+          "tileP95Ms": 0.167,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.623,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-cjk",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-cjk.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.314,
+          "tileP95Ms": 0.369,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.306,
+          "classification": {
+            "hypothesis": "H2",
+            "classification": "decode/overhead-bound (ratio <= 1.5)"
+          }
+        },
+        {
+          "id": "text-arabic",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-arabic.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.121,
+          "tileP95Ms": 0.149,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.275,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-hebrew",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hebrew.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.106,
+          "tileP95Ms": 0.131,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.519,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-mixed-scripts",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-mixed-scripts.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.12,
+          "tileP95Ms": 0.169,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.592,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-emoji-symbols",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-emoji-symbols.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.103,
+          "tileP95Ms": 0.129,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.798,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "spreadsheet-csv",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-csv.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.105,
+          "tileP95Ms": 0.15,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.56,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "spreadsheet-formulas",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-formulas.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.114,
+          "tileP95Ms": 0.148,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.466,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "text-pagebreaks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-pagebreaks.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.058,
+          "tileP95Ms": 0.065,
+          "tileCount": 20,
+          "scaleRatio256To512": 4.246,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-500-pages",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-500-pages.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.064,
+          "tileP95Ms": 0.067,
+          "tileCount": 20,
+          "scaleRatio256To512": 5.164,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "deck-slides",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/deck-slides.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.174,
+          "tileP95Ms": 0.272,
+          "tileCount": 20,
+          "scaleRatio256To512": 4.452,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "image-jpeg-landscape",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-landscape.pdf",
+          "status": "ok",
+          "tileP50Ms": 1.762,
+          "tileP95Ms": 1.932,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.758,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "image-jpeg-portrait",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-portrait.pdf",
+          "status": "ok",
+          "tileP50Ms": 7.486,
+          "tileP95Ms": 7.663,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.133,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "image-png-alpha",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-alpha.pdf",
+          "status": "ok",
+          "tileP50Ms": 2.159,
+          "tileP95Ms": 2.254,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.265,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "image-gradient",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-gradient.pdf",
+          "status": "ok",
+          "tileP50Ms": 1.977,
+          "tileP95Ms": 2.027,
+          "tileCount": 20,
+          "scaleRatio256To512": 4.371,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "image-png-large",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-large.pdf",
+          "status": "ok",
+          "tileP50Ms": 29.833,
+          "tileP95Ms": 30.043,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.172,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "image-multi-page",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-multi-page.pdf",
+          "status": "ok",
+          "tileP50Ms": 1.684,
+          "tileP95Ms": 1.784,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.169,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "image-tiled",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-tiled.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.433,
+          "tileP95Ms": 0.721,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.843,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "rotated-cropbox",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-cropbox.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.068,
+          "tileP95Ms": 0.105,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.79,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "rotated-180",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-180.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.06,
+          "tileP95Ms": 0.11,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.036,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "rotated-270",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-270.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.057,
+          "tileP95Ms": 0.114,
+          "tileCount": 20,
+          "scaleRatio256To512": 7.746,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "cropbox-offset",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/cropbox-offset.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.065,
+          "tileP95Ms": 0.123,
+          "tileCount": 20,
+          "scaleRatio256To512": 14.496,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "mediabox-nonzero-origin",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/mediabox-nonzero-origin.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.059,
+          "tileP95Ms": 0.067,
+          "tileCount": 20,
+          "scaleRatio256To512": 6.373,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "transparency-native",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/transparency-native.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.108,
+          "tileP95Ms": 0.434,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.067,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "shading-axial",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/shading-axial.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.321,
+          "tileP95Ms": 0.347,
+          "tileCount": 20,
+          "scaleRatio256To512": 5.403,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "tiny-one-word",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/tiny-one-word.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.062,
+          "tileP95Ms": 0.074,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.743,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "malformed-broken-xref",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/malformed-broken-xref.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.056,
+          "tileP95Ms": 0.062,
+          "tileCount": 20,
+          "scaleRatio256To512": 4.758,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "truncated-stream",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/truncated-stream.pdf",
+          "status": "failed",
+          "tileP50Ms": null,
+          "tileP95Ms": null,
+          "tileCount": 0,
+          "scaleRatio256To512": null,
+          "classification": {
+            "hypothesis": "unclassified",
+            "classification": "missing measurements"
+          }
+        },
+        {
+          "id": "fake-scan-grayscale",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-grayscale.pdf",
+          "status": "ok",
+          "tileP50Ms": 10.104,
+          "tileP95Ms": 10.264,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.622,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "fake-scan-color",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-color.pdf",
+          "status": "ok",
+          "tileP50Ms": 3.233,
+          "tileP95Ms": 3.31,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.999,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "govinfo-cfr-title1",
+          "path": "packages/pdfium-wasm/test-fixtures/public/govinfo-cfr-2023-title1-vol1.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.071,
+          "tileP95Ms": 3.068,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.457,
+          "classification": {
+            "hypothesis": "H2",
+            "classification": "decode/overhead-bound (ratio <= 1.5)"
+          }
+        },
+        {
+          "id": "sec-edgar-annual-report",
+          "path": "packages/pdfium-wasm/test-fixtures/public/sec-edgar-twindisc-ars-2025.pdf",
+          "status": "ok",
+          "tileP50Ms": 2.758,
+          "tileP95Ms": 7.725,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.972,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "irs-form-1040-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/irs-form-1040-2024.pdf",
+          "status": "ok",
+          "tileP50Ms": 1.585,
+          "tileP95Ms": 2.038,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.545,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "worldbank-gep-2025-ch3",
+          "path": "packages/pdfium-wasm/test-fixtures/public/worldbank-gep-2025-chapter3.pdf",
+          "status": "ok",
+          "tileP50Ms": 1.841,
+          "tileP95Ms": 2.6,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.478,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "un-wpp-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/un-wpp-2024-advance-unedited.pdf",
+          "status": "ok",
+          "tileP50Ms": 34.964,
+          "tileP95Ms": 35.703,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.161,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        }
+      ]
+    },
+    {
+      "tileDevicePixels": 384,
+      "minimumP95Run": 1,
+      "tileP50Ms": 0.292,
+      "tileP95Ms": 11.885,
+      "sampleCount": 720,
+      "runs": [
+        {
+          "run": 1,
+          "tileP50Ms": 0.292,
+          "tileP95Ms": 11.885,
+          "sampleCount": 720
+        },
+        {
+          "run": 2,
+          "tileP50Ms": 0.261,
+          "tileP95Ms": 18.183,
+          "sampleCount": 720
+        }
+      ],
+      "fixtures": [
+        {
+          "id": "text-report-en",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-report-en.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.445,
+          "tileP95Ms": 0.638,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.124,
+          "classification": {
+            "hypothesis": "H2",
+            "classification": "decode/overhead-bound (ratio <= 1.5)"
+          }
+        },
+        {
+          "id": "text-table",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-table.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.173,
+          "tileP95Ms": 0.333,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.854,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-hyperlinks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hyperlinks.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.231,
+          "tileP95Ms": 0.386,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.623,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-cjk",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-cjk.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.308,
+          "tileP95Ms": 0.342,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.306,
+          "classification": {
+            "hypothesis": "H2",
+            "classification": "decode/overhead-bound (ratio <= 1.5)"
+          }
+        },
+        {
+          "id": "text-arabic",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-arabic.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.14,
+          "tileP95Ms": 0.377,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.275,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-hebrew",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hebrew.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.188,
+          "tileP95Ms": 0.328,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.519,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-mixed-scripts",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-mixed-scripts.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.166,
+          "tileP95Ms": 0.261,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.592,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-emoji-symbols",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-emoji-symbols.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.141,
+          "tileP95Ms": 0.336,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.798,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "spreadsheet-csv",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-csv.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.17,
+          "tileP95Ms": 0.245,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.56,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "spreadsheet-formulas",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-formulas.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.149,
+          "tileP95Ms": 0.265,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.466,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "text-pagebreaks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-pagebreaks.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.089,
+          "tileP95Ms": 0.164,
+          "tileCount": 20,
+          "scaleRatio256To512": 4.246,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-500-pages",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-500-pages.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.118,
+          "tileP95Ms": 0.196,
+          "tileCount": 20,
+          "scaleRatio256To512": 5.164,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "deck-slides",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/deck-slides.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.251,
+          "tileP95Ms": 0.383,
+          "tileCount": 20,
+          "scaleRatio256To512": 4.452,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "image-jpeg-landscape",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-landscape.pdf",
+          "status": "ok",
+          "tileP50Ms": 3.572,
+          "tileP95Ms": 3.783,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.758,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "image-jpeg-portrait",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-portrait.pdf",
+          "status": "ok",
+          "tileP50Ms": 8.024,
+          "tileP95Ms": 8.578,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.133,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "image-png-alpha",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-alpha.pdf",
+          "status": "ok",
+          "tileP50Ms": 2.622,
+          "tileP95Ms": 2.748,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.265,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "image-gradient",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-gradient.pdf",
+          "status": "ok",
+          "tileP50Ms": 2.235,
+          "tileP95Ms": 2.319,
+          "tileCount": 20,
+          "scaleRatio256To512": 4.371,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "image-png-large",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-large.pdf",
+          "status": "ok",
+          "tileP50Ms": 30.242,
+          "tileP95Ms": 32.489,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.172,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "image-multi-page",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-multi-page.pdf",
+          "status": "ok",
+          "tileP50Ms": 3.604,
+          "tileP95Ms": 4.186,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.169,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "image-tiled",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-tiled.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.709,
+          "tileP95Ms": 1.315,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.843,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "rotated-cropbox",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-cropbox.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.157,
+          "tileP95Ms": 0.353,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.79,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "rotated-180",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-180.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.106,
+          "tileP95Ms": 0.308,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.036,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "rotated-270",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-270.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.142,
+          "tileP95Ms": 0.235,
+          "tileCount": 20,
+          "scaleRatio256To512": 7.746,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "cropbox-offset",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/cropbox-offset.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.146,
+          "tileP95Ms": 0.22,
+          "tileCount": 20,
+          "scaleRatio256To512": 14.496,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "mediabox-nonzero-origin",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/mediabox-nonzero-origin.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.127,
+          "tileP95Ms": 0.261,
+          "tileCount": 20,
+          "scaleRatio256To512": 6.373,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "transparency-native",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/transparency-native.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.194,
+          "tileP95Ms": 1.09,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.067,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "shading-axial",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/shading-axial.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.718,
+          "tileP95Ms": 0.906,
+          "tileCount": 20,
+          "scaleRatio256To512": 5.403,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "tiny-one-word",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/tiny-one-word.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.101,
+          "tileP95Ms": 0.175,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.743,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "malformed-broken-xref",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/malformed-broken-xref.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.087,
+          "tileP95Ms": 0.144,
+          "tileCount": 20,
+          "scaleRatio256To512": 4.758,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "truncated-stream",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/truncated-stream.pdf",
+          "status": "failed",
+          "tileP50Ms": null,
+          "tileP95Ms": null,
+          "tileCount": 0,
+          "scaleRatio256To512": null,
+          "classification": {
+            "hypothesis": "unclassified",
+            "classification": "missing measurements"
+          }
+        },
+        {
+          "id": "fake-scan-grayscale",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-grayscale.pdf",
+          "status": "ok",
+          "tileP50Ms": 11.346,
+          "tileP95Ms": 12.926,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.622,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "fake-scan-color",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-color.pdf",
+          "status": "ok",
+          "tileP50Ms": 3.941,
+          "tileP95Ms": 4.296,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.999,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "govinfo-cfr-title1",
+          "path": "packages/pdfium-wasm/test-fixtures/public/govinfo-cfr-2023-title1-vol1.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.135,
+          "tileP95Ms": 3.017,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.457,
+          "classification": {
+            "hypothesis": "H2",
+            "classification": "decode/overhead-bound (ratio <= 1.5)"
+          }
+        },
+        {
+          "id": "sec-edgar-annual-report",
+          "path": "packages/pdfium-wasm/test-fixtures/public/sec-edgar-twindisc-ars-2025.pdf",
+          "status": "ok",
+          "tileP50Ms": 4.207,
+          "tileP95Ms": 10.314,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.972,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "irs-form-1040-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/irs-form-1040-2024.pdf",
+          "status": "ok",
+          "tileP50Ms": 1.623,
+          "tileP95Ms": 1.934,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.545,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "worldbank-gep-2025-ch3",
+          "path": "packages/pdfium-wasm/test-fixtures/public/worldbank-gep-2025-chapter3.pdf",
+          "status": "ok",
+          "tileP50Ms": 2.934,
+          "tileP95Ms": 4.201,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.478,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "un-wpp-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/un-wpp-2024-advance-unedited.pdf",
+          "status": "ok",
+          "tileP50Ms": 37.623,
+          "tileP95Ms": 40.053,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.161,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        }
+      ]
+    },
+    {
+      "tileDevicePixels": 512,
+      "minimumP95Run": 2,
+      "tileP50Ms": 0.447,
+      "tileP95Ms": 16.649,
+      "sampleCount": 720,
+      "runs": [
+        {
+          "run": 1,
+          "tileP50Ms": 0.509,
+          "tileP95Ms": 17.094,
+          "sampleCount": 720
+        },
+        {
+          "run": 2,
+          "tileP50Ms": 0.447,
+          "tileP95Ms": 16.649,
+          "sampleCount": 720
+        }
+      ],
+      "fixtures": [
+        {
+          "id": "text-report-en",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-report-en.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.775,
+          "tileP95Ms": 1.041,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.124,
+          "classification": {
+            "hypothesis": "H2",
+            "classification": "decode/overhead-bound (ratio <= 1.5)"
+          }
+        },
+        {
+          "id": "text-table",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-table.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.233,
+          "tileP95Ms": 0.568,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.854,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-hyperlinks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hyperlinks.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.427,
+          "tileP95Ms": 0.605,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.623,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-cjk",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-cjk.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.423,
+          "tileP95Ms": 0.482,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.306,
+          "classification": {
+            "hypothesis": "H2",
+            "classification": "decode/overhead-bound (ratio <= 1.5)"
+          }
+        },
+        {
+          "id": "text-arabic",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-arabic.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.346,
+          "tileP95Ms": 0.488,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.275,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-hebrew",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hebrew.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.296,
+          "tileP95Ms": 0.461,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.519,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-mixed-scripts",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-mixed-scripts.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.336,
+          "tileP95Ms": 0.438,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.592,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-emoji-symbols",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-emoji-symbols.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.296,
+          "tileP95Ms": 0.49,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.798,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "spreadsheet-csv",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-csv.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.208,
+          "tileP95Ms": 0.384,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.56,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "spreadsheet-formulas",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-formulas.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.243,
+          "tileP95Ms": 0.365,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.466,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "text-pagebreaks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-pagebreaks.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.171,
+          "tileP95Ms": 0.276,
+          "tileCount": 20,
+          "scaleRatio256To512": 4.246,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "text-500-pages",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-500-pages.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.224,
+          "tileP95Ms": 0.346,
+          "tileCount": 20,
+          "scaleRatio256To512": 5.164,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "deck-slides",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/deck-slides.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.513,
+          "tileP95Ms": 1.211,
+          "tileCount": 20,
+          "scaleRatio256To512": 4.452,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "image-jpeg-landscape",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-landscape.pdf",
+          "status": "ok",
+          "tileP50Ms": 5.332,
+          "tileP95Ms": 7.26,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.758,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "image-jpeg-portrait",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-portrait.pdf",
+          "status": "ok",
+          "tileP50Ms": 11.202,
+          "tileP95Ms": 24.011,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.133,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "image-png-alpha",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-alpha.pdf",
+          "status": "ok",
+          "tileP50Ms": 4.544,
+          "tileP95Ms": 5.106,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.265,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "image-gradient",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-gradient.pdf",
+          "status": "ok",
+          "tileP50Ms": 3.482,
+          "tileP95Ms": 8.861,
+          "tileCount": 20,
+          "scaleRatio256To512": 4.371,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "image-png-large",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-large.pdf",
+          "status": "ok",
+          "tileP50Ms": 36.712,
+          "tileP95Ms": 65.24,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.172,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "image-multi-page",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-multi-page.pdf",
+          "status": "ok",
+          "tileP50Ms": 5.226,
+          "tileP95Ms": 5.654,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.169,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "image-tiled",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-tiled.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.963,
+          "tileP95Ms": 2.05,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.843,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "rotated-cropbox",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-cropbox.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.231,
+          "tileP95Ms": 0.398,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.79,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "rotated-180",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-180.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.175,
+          "tileP95Ms": 0.334,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.036,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "rotated-270",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-270.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.208,
+          "tileP95Ms": 0.883,
+          "tileCount": 20,
+          "scaleRatio256To512": 7.746,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "cropbox-offset",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/cropbox-offset.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.205,
+          "tileP95Ms": 1.783,
+          "tileCount": 20,
+          "scaleRatio256To512": 14.496,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "mediabox-nonzero-origin",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/mediabox-nonzero-origin.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.208,
+          "tileP95Ms": 0.427,
+          "tileCount": 20,
+          "scaleRatio256To512": 6.373,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "transparency-native",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/transparency-native.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.261,
+          "tileP95Ms": 0.897,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.067,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "shading-axial",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/shading-axial.pdf",
+          "status": "ok",
+          "tileP50Ms": 1.642,
+          "tileP95Ms": 1.875,
+          "tileCount": 20,
+          "scaleRatio256To512": 5.403,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "tiny-one-word",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/tiny-one-word.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.118,
+          "tileP95Ms": 0.129,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.743,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "malformed-broken-xref",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/malformed-broken-xref.pdf",
+          "status": "ok",
+          "tileP50Ms": 0.143,
+          "tileP95Ms": 0.295,
+          "tileCount": 20,
+          "scaleRatio256To512": 4.758,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "truncated-stream",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/truncated-stream.pdf",
+          "status": "failed",
+          "tileP50Ms": null,
+          "tileP95Ms": null,
+          "tileCount": 0,
+          "scaleRatio256To512": null,
+          "classification": {
+            "hypothesis": "unclassified",
+            "classification": "missing measurements"
+          }
+        },
+        {
+          "id": "fake-scan-grayscale",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-grayscale.pdf",
+          "status": "ok",
+          "tileP50Ms": 16.174,
+          "tileP95Ms": 16.649,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.622,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "fake-scan-color",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-color.pdf",
+          "status": "ok",
+          "tileP50Ms": 5.767,
+          "tileP95Ms": 6.617,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.999,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        },
+        {
+          "id": "govinfo-cfr-title1",
+          "path": "packages/pdfium-wasm/test-fixtures/public/govinfo-cfr-2023-title1-vol1.pdf",
+          "status": "ok",
+          "tileP50Ms": 3.122,
+          "tileP95Ms": 4.469,
+          "tileCount": 20,
+          "scaleRatio256To512": 1.457,
+          "classification": {
+            "hypothesis": "H2",
+            "classification": "decode/overhead-bound (ratio <= 1.5)"
+          }
+        },
+        {
+          "id": "sec-edgar-annual-report",
+          "path": "packages/pdfium-wasm/test-fixtures/public/sec-edgar-twindisc-ars-2025.pdf",
+          "status": "ok",
+          "tileP50Ms": 8.349,
+          "tileP95Ms": 22.956,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.972,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "irs-form-1040-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/irs-form-1040-2024.pdf",
+          "status": "ok",
+          "tileP50Ms": 2.654,
+          "tileP95Ms": 7.225,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.545,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "worldbank-gep-2025-ch3",
+          "path": "packages/pdfium-wasm/test-fixtures/public/worldbank-gep-2025-chapter3.pdf",
+          "status": "ok",
+          "tileP50Ms": 6.925,
+          "tileP95Ms": 9.044,
+          "tileCount": 20,
+          "scaleRatio256To512": 3.478,
+          "classification": {
+            "hypothesis": "H1",
+            "classification": "fill-bound (ratio >= 2.5)"
+          }
+        },
+        {
+          "id": "un-wpp-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/un-wpp-2024-advance-unedited.pdf",
+          "status": "ok",
+          "tileP50Ms": 2.657,
+          "tileP95Ms": 77.162,
+          "tileCount": 20,
+          "scaleRatio256To512": 2.161,
+          "classification": {
+            "hypothesis": "inconclusive",
+            "classification": "between the H1 and H2 criteria"
+          }
+        }
+      ]
+    }
+  ],
+  "runs": [
+    {
+      "run": 1,
+      "tileDevicePixels": 256,
+      "coldStartMs": 30.096,
+      "firstPageMs": 9.642,
+      "tileP50Ms": 0.165,
+      "tileP95Ms": 10.456,
+      "wasmHeapBytes": 197001216,
+      "fixtures": [
+        {
+          "id": "text-report-en",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-report-en.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 9.642,
+          "tileP50Ms": 0.407,
+          "tileP95Ms": 0.926,
+          "tileCount": 20,
+          "wasmHeapBytes": 28049408,
+          "error": null
+        },
+        {
+          "id": "text-table",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-table.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.832,
+          "tileP50Ms": 0.151,
+          "tileP95Ms": 0.199,
+          "tileCount": 20,
+          "wasmHeapBytes": 28049408,
+          "error": null
+        },
+        {
+          "id": "text-hyperlinks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hyperlinks.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 3.216,
+          "tileP50Ms": 0.136,
+          "tileP95Ms": 0.167,
+          "tileCount": 20,
+          "wasmHeapBytes": 28049408,
+          "error": null
+        },
+        {
+          "id": "text-cjk",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-cjk.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.553,
+          "tileP50Ms": 0.314,
+          "tileP95Ms": 0.369,
+          "tileCount": 20,
+          "wasmHeapBytes": 28049408,
+          "error": null
+        },
+        {
+          "id": "text-arabic",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-arabic.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.849,
+          "tileP50Ms": 0.121,
+          "tileP95Ms": 0.149,
+          "tileCount": 20,
+          "wasmHeapBytes": 28049408,
+          "error": null
+        },
+        {
+          "id": "text-hebrew",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hebrew.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.729,
+          "tileP50Ms": 0.106,
+          "tileP95Ms": 0.131,
+          "tileCount": 20,
+          "wasmHeapBytes": 28049408,
+          "error": null
+        },
+        {
+          "id": "text-mixed-scripts",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-mixed-scripts.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.845,
+          "tileP50Ms": 0.12,
+          "tileP95Ms": 0.169,
+          "tileCount": 20,
+          "wasmHeapBytes": 28049408,
+          "error": null
+        },
+        {
+          "id": "text-emoji-symbols",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-emoji-symbols.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.448,
+          "tileP50Ms": 0.103,
+          "tileP95Ms": 0.129,
+          "tileCount": 20,
+          "wasmHeapBytes": 28049408,
+          "error": null
+        },
+        {
+          "id": "spreadsheet-csv",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-csv.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.273,
+          "tileP50Ms": 0.105,
+          "tileP95Ms": 0.15,
+          "tileCount": 20,
+          "wasmHeapBytes": 28049408,
+          "error": null
+        },
+        {
+          "id": "spreadsheet-formulas",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-formulas.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.219,
+          "tileP50Ms": 0.114,
+          "tileP95Ms": 0.148,
+          "tileCount": 20,
+          "wasmHeapBytes": 28049408,
+          "error": null
+        },
+        {
+          "id": "text-pagebreaks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-pagebreaks.pdf",
+          "status": "ok",
+          "pageCount": 8,
+          "firstPageMs": 1.145,
+          "tileP50Ms": 0.058,
+          "tileP95Ms": 0.065,
+          "tileCount": 20,
+          "wasmHeapBytes": 28049408,
+          "error": null
+        },
+        {
+          "id": "text-500-pages",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-500-pages.pdf",
+          "status": "ok",
+          "pageCount": 500,
+          "firstPageMs": 1.084,
+          "tileP50Ms": 0.064,
+          "tileP95Ms": 0.067,
+          "tileCount": 20,
+          "wasmHeapBytes": 28049408,
+          "error": null
+        },
+        {
+          "id": "deck-slides",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/deck-slides.pdf",
+          "status": "ok",
+          "pageCount": 6,
+          "firstPageMs": 3.068,
+          "tileP50Ms": 0.174,
+          "tileP95Ms": 0.272,
+          "tileCount": 20,
+          "wasmHeapBytes": 28049408,
+          "error": null
+        },
+        {
+          "id": "image-jpeg-landscape",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-landscape.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 28.16,
+          "tileP50Ms": 1.762,
+          "tileP95Ms": 1.932,
+          "tileCount": 20,
+          "wasmHeapBytes": 51970048,
+          "error": null
+        },
+        {
+          "id": "image-jpeg-portrait",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-portrait.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 15.148,
+          "tileP50Ms": 7.486,
+          "tileP95Ms": 7.663,
+          "tileCount": 20,
+          "wasmHeapBytes": 51970048,
+          "error": null
+        },
+        {
+          "id": "image-png-alpha",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-alpha.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 6.851,
+          "tileP50Ms": 2.159,
+          "tileP95Ms": 2.254,
+          "tileCount": 20,
+          "wasmHeapBytes": 51970048,
+          "error": null
+        },
+        {
+          "id": "image-gradient",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-gradient.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 4.843,
+          "tileP50Ms": 1.977,
+          "tileP95Ms": 2.027,
+          "tileCount": 20,
+          "wasmHeapBytes": 51970048,
+          "error": null
+        },
+        {
+          "id": "image-png-large",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-large.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 83.212,
+          "tileP50Ms": 29.833,
+          "tileP95Ms": 30.043,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "image-multi-page",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-multi-page.pdf",
+          "status": "ok",
+          "pageCount": 3,
+          "firstPageMs": 15.302,
+          "tileP50Ms": 1.684,
+          "tileP95Ms": 1.784,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "image-tiled",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-tiled.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 5.8,
+          "tileP50Ms": 0.433,
+          "tileP95Ms": 0.721,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-cropbox",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-cropbox.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.255,
+          "tileP50Ms": 0.068,
+          "tileP95Ms": 0.105,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-180",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-180.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.244,
+          "tileP50Ms": 0.06,
+          "tileP95Ms": 0.11,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-270",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-270.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.359,
+          "tileP50Ms": 0.057,
+          "tileP95Ms": 0.114,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "cropbox-offset",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/cropbox-offset.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 0.856,
+          "tileP50Ms": 0.065,
+          "tileP95Ms": 0.123,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "mediabox-nonzero-origin",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/mediabox-nonzero-origin.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.269,
+          "tileP50Ms": 0.059,
+          "tileP95Ms": 0.067,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "transparency-native",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/transparency-native.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.755,
+          "tileP50Ms": 0.108,
+          "tileP95Ms": 0.434,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "shading-axial",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/shading-axial.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 11.969,
+          "tileP50Ms": 0.321,
+          "tileP95Ms": 0.347,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "tiny-one-word",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/tiny-one-word.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 0.166,
+          "tileP50Ms": 0.062,
+          "tileP95Ms": 0.074,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "malformed-broken-xref",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/malformed-broken-xref.pdf",
+          "status": "ok",
+          "pageCount": 8,
+          "firstPageMs": 1.186,
+          "tileP50Ms": 0.056,
+          "tileP95Ms": 0.062,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "truncated-stream",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/truncated-stream.pdf",
+          "status": "failed",
+          "pageCount": null,
+          "firstPageMs": null,
+          "tileP50Ms": null,
+          "tileP95Ms": null,
+          "tileCount": 0,
+          "wasmHeapBytes": 197001216,
+          "error": "OpenFailed: File not in PDF format or corrupted"
+        },
+        {
+          "id": "fake-scan-grayscale",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-grayscale.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 18.583,
+          "tileP50Ms": 10.104,
+          "tileP95Ms": 10.264,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "fake-scan-color",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-color.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 8.151,
+          "tileP50Ms": 3.233,
+          "tileP95Ms": 3.31,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "govinfo-cfr-title1",
+          "path": "packages/pdfium-wasm/test-fixtures/public/govinfo-cfr-2023-title1-vol1.pdf",
+          "status": "ok",
+          "pageCount": 175,
+          "firstPageMs": 5.184,
+          "tileP50Ms": 0.071,
+          "tileP95Ms": 3.068,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "sec-edgar-annual-report",
+          "path": "packages/pdfium-wasm/test-fixtures/public/sec-edgar-twindisc-ars-2025.pdf",
+          "status": "ok",
+          "pageCount": 49,
+          "firstPageMs": 22.386,
+          "tileP50Ms": 2.758,
+          "tileP95Ms": 7.725,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "irs-form-1040-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/irs-form-1040-2024.pdf",
+          "status": "ok",
+          "pageCount": 2,
+          "firstPageMs": 9.843,
+          "tileP50Ms": 1.585,
+          "tileP95Ms": 2.038,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "worldbank-gep-2025-ch3",
+          "path": "packages/pdfium-wasm/test-fixtures/public/worldbank-gep-2025-chapter3.pdf",
+          "status": "ok",
+          "pageCount": 64,
+          "firstPageMs": 37.031,
+          "tileP50Ms": 1.841,
+          "tileP95Ms": 2.6,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "un-wpp-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/un-wpp-2024-advance-unedited.pdf",
+          "status": "ok",
+          "pageCount": 69,
+          "firstPageMs": 50.516,
+          "tileP50Ms": 34.964,
+          "tileP95Ms": 35.703,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        }
+      ],
+      "configuration": {
+        "dpi": 144,
+        "tileDevicePixels": 256,
+        "tileRendersPerFixture": 20,
+        "node": "v22.23.5",
+        "platform": "darwin",
+        "arch": "arm64"
+      },
+      "metricDefinitions": {
+        "coldStartMs": "artifact reads plus PDFium and facade instantiation, before any document is opened",
+        "firstPageMs": "first successful fixture full-page render; every fixture also has its own firstPageMs",
+        "tileP50Ms": "nearest-rank p50 across all successful 144-DPI tile renders",
+        "tileP95Ms": "nearest-rank p95 across all successful 144-DPI tile renders",
+        "wasmHeapBytes": "maximum combined PDFium engine and Rust facade WebAssembly memory observed during the run"
+      },
+      "sampleCount": 720
+    },
+    {
+      "run": 2,
+      "tileDevicePixels": 256,
+      "coldStartMs": 10.324,
+      "firstPageMs": 3.781,
+      "tileP50Ms": 0.135,
+      "tileP95Ms": 29.472,
+      "wasmHeapBytes": 197001216,
+      "fixtures": [
+        {
+          "id": "text-report-en",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-report-en.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 3.781,
+          "tileP50Ms": 0.292,
+          "tileP95Ms": 0.439,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-table",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-table.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.716,
+          "tileP50Ms": 0.131,
+          "tileP95Ms": 0.19,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-hyperlinks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hyperlinks.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.773,
+          "tileP50Ms": 0.122,
+          "tileP95Ms": 0.13,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-cjk",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-cjk.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.09,
+          "tileP50Ms": 0.284,
+          "tileP95Ms": 0.346,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-arabic",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-arabic.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.58,
+          "tileP50Ms": 0.109,
+          "tileP95Ms": 0.117,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-hebrew",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hebrew.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.483,
+          "tileP50Ms": 0.103,
+          "tileP95Ms": 0.108,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-mixed-scripts",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-mixed-scripts.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.703,
+          "tileP50Ms": 0.108,
+          "tileP95Ms": 0.171,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-emoji-symbols",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-emoji-symbols.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.566,
+          "tileP50Ms": 0.101,
+          "tileP95Ms": 0.106,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "spreadsheet-csv",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-csv.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.204,
+          "tileP50Ms": 0.105,
+          "tileP95Ms": 0.12,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "spreadsheet-formulas",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-formulas.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.207,
+          "tileP50Ms": 0.11,
+          "tileP95Ms": 0.145,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-pagebreaks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-pagebreaks.pdf",
+          "status": "ok",
+          "pageCount": 8,
+          "firstPageMs": 1.124,
+          "tileP50Ms": 0.057,
+          "tileP95Ms": 0.062,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-500-pages",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-500-pages.pdf",
+          "status": "ok",
+          "pageCount": 500,
+          "firstPageMs": 1.055,
+          "tileP50Ms": 0.063,
+          "tileP95Ms": 0.074,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "deck-slides",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/deck-slides.pdf",
+          "status": "ok",
+          "pageCount": 6,
+          "firstPageMs": 2.186,
+          "tileP50Ms": 0.13,
+          "tileP95Ms": 0.221,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "image-jpeg-landscape",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-landscape.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 16.817,
+          "tileP50Ms": 1.719,
+          "tileP95Ms": 1.837,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-jpeg-portrait",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-portrait.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 14.265,
+          "tileP50Ms": 7.484,
+          "tileP95Ms": 7.588,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-png-alpha",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-alpha.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 4.917,
+          "tileP50Ms": 2.116,
+          "tileP95Ms": 2.186,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-gradient",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-gradient.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 4.98,
+          "tileP50Ms": 1.993,
+          "tileP95Ms": 2.022,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-png-large",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-large.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 79.255,
+          "tileP50Ms": 29.559,
+          "tileP95Ms": 29.963,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "image-multi-page",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-multi-page.pdf",
+          "status": "ok",
+          "pageCount": 3,
+          "firstPageMs": 15.531,
+          "tileP50Ms": 1.712,
+          "tileP95Ms": 1.888,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "image-tiled",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-tiled.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 6.01,
+          "tileP50Ms": 0.414,
+          "tileP95Ms": 0.72,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-cropbox",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-cropbox.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.259,
+          "tileP50Ms": 0.064,
+          "tileP95Ms": 0.132,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-180",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-180.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.209,
+          "tileP50Ms": 0.061,
+          "tileP95Ms": 0.107,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-270",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-270.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.45,
+          "tileP50Ms": 0.057,
+          "tileP95Ms": 0.144,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "cropbox-offset",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/cropbox-offset.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 0.85,
+          "tileP50Ms": 0.064,
+          "tileP95Ms": 0.105,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "mediabox-nonzero-origin",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/mediabox-nonzero-origin.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.27,
+          "tileP50Ms": 0.058,
+          "tileP95Ms": 0.065,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "transparency-native",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/transparency-native.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.795,
+          "tileP50Ms": 0.104,
+          "tileP95Ms": 0.394,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "shading-axial",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/shading-axial.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 9.615,
+          "tileP50Ms": 0.458,
+          "tileP95Ms": 1.578,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "tiny-one-word",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/tiny-one-word.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 0.265,
+          "tileP50Ms": 0.078,
+          "tileP95Ms": 0.094,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "malformed-broken-xref",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/malformed-broken-xref.pdf",
+          "status": "ok",
+          "pageCount": 8,
+          "firstPageMs": 1.315,
+          "tileP50Ms": 0.073,
+          "tileP95Ms": 0.114,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "truncated-stream",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/truncated-stream.pdf",
+          "status": "failed",
+          "pageCount": null,
+          "firstPageMs": null,
+          "tileP50Ms": null,
+          "tileP95Ms": null,
+          "tileCount": 0,
+          "wasmHeapBytes": 197001216,
+          "error": "OpenFailed: File not in PDF format or corrupted"
+        },
+        {
+          "id": "fake-scan-grayscale",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-grayscale.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 39.018,
+          "tileP50Ms": 19.307,
+          "tileP95Ms": 41.883,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "fake-scan-color",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-color.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 8.109,
+          "tileP50Ms": 3.211,
+          "tileP95Ms": 3.323,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "govinfo-cfr-title1",
+          "path": "packages/pdfium-wasm/test-fixtures/public/govinfo-cfr-2023-title1-vol1.pdf",
+          "status": "ok",
+          "pageCount": 175,
+          "firstPageMs": 5.074,
+          "tileP50Ms": 0.069,
+          "tileP95Ms": 2.966,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "sec-edgar-annual-report",
+          "path": "packages/pdfium-wasm/test-fixtures/public/sec-edgar-twindisc-ars-2025.pdf",
+          "status": "ok",
+          "pageCount": 49,
+          "firstPageMs": 23.006,
+          "tileP50Ms": 2.968,
+          "tileP95Ms": 8.004,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "irs-form-1040-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/irs-form-1040-2024.pdf",
+          "status": "ok",
+          "pageCount": 2,
+          "firstPageMs": 9.84,
+          "tileP50Ms": 1.516,
+          "tileP95Ms": 1.852,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "worldbank-gep-2025-ch3",
+          "path": "packages/pdfium-wasm/test-fixtures/public/worldbank-gep-2025-chapter3.pdf",
+          "status": "ok",
+          "pageCount": 64,
+          "firstPageMs": 36.987,
+          "tileP50Ms": 2.525,
+          "tileP95Ms": 3.694,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "un-wpp-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/un-wpp-2024-advance-unedited.pdf",
+          "status": "ok",
+          "pageCount": 69,
+          "firstPageMs": 55.506,
+          "tileP50Ms": 35.878,
+          "tileP95Ms": 39.349,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        }
+      ],
+      "configuration": {
+        "dpi": 144,
+        "tileDevicePixels": 256,
+        "tileRendersPerFixture": 20,
+        "node": "v22.23.5",
+        "platform": "darwin",
+        "arch": "arm64"
+      },
+      "metricDefinitions": {
+        "coldStartMs": "artifact reads plus PDFium and facade instantiation, before any document is opened",
+        "firstPageMs": "first successful fixture full-page render; every fixture also has its own firstPageMs",
+        "tileP50Ms": "nearest-rank p50 across all successful 144-DPI tile renders",
+        "tileP95Ms": "nearest-rank p95 across all successful 144-DPI tile renders",
+        "wasmHeapBytes": "maximum combined PDFium engine and Rust facade WebAssembly memory observed during the run"
+      },
+      "sampleCount": 720
+    },
+    {
+      "run": 1,
+      "tileDevicePixels": 384,
+      "coldStartMs": 9.441,
+      "firstPageMs": 4.039,
+      "tileP50Ms": 0.292,
+      "tileP95Ms": 11.885,
+      "wasmHeapBytes": 197001216,
+      "fixtures": [
+        {
+          "id": "text-report-en",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-report-en.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 4.039,
+          "tileP50Ms": 0.445,
+          "tileP95Ms": 0.638,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-table",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-table.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.773,
+          "tileP50Ms": 0.173,
+          "tileP95Ms": 0.333,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-hyperlinks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hyperlinks.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.34,
+          "tileP50Ms": 0.231,
+          "tileP95Ms": 0.386,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-cjk",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-cjk.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.233,
+          "tileP50Ms": 0.308,
+          "tileP95Ms": 0.342,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-arabic",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-arabic.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.661,
+          "tileP50Ms": 0.14,
+          "tileP95Ms": 0.377,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-hebrew",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hebrew.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.717,
+          "tileP50Ms": 0.188,
+          "tileP95Ms": 0.328,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-mixed-scripts",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-mixed-scripts.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.827,
+          "tileP50Ms": 0.166,
+          "tileP95Ms": 0.261,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-emoji-symbols",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-emoji-symbols.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.924,
+          "tileP50Ms": 0.141,
+          "tileP95Ms": 0.336,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "spreadsheet-csv",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-csv.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.265,
+          "tileP50Ms": 0.17,
+          "tileP95Ms": 0.245,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "spreadsheet-formulas",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-formulas.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.306,
+          "tileP50Ms": 0.149,
+          "tileP95Ms": 0.265,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-pagebreaks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-pagebreaks.pdf",
+          "status": "ok",
+          "pageCount": 8,
+          "firstPageMs": 1.287,
+          "tileP50Ms": 0.089,
+          "tileP95Ms": 0.164,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-500-pages",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-500-pages.pdf",
+          "status": "ok",
+          "pageCount": 500,
+          "firstPageMs": 1.115,
+          "tileP50Ms": 0.118,
+          "tileP95Ms": 0.196,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "deck-slides",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/deck-slides.pdf",
+          "status": "ok",
+          "pageCount": 6,
+          "firstPageMs": 2.848,
+          "tileP50Ms": 0.251,
+          "tileP95Ms": 0.383,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "image-jpeg-landscape",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-landscape.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 17.912,
+          "tileP50Ms": 3.572,
+          "tileP95Ms": 3.783,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-jpeg-portrait",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-portrait.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 14.845,
+          "tileP50Ms": 8.024,
+          "tileP95Ms": 8.578,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-png-alpha",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-alpha.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 4.923,
+          "tileP50Ms": 2.622,
+          "tileP95Ms": 2.748,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-gradient",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-gradient.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 4.842,
+          "tileP50Ms": 2.235,
+          "tileP95Ms": 2.319,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-png-large",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-large.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 79.087,
+          "tileP50Ms": 30.242,
+          "tileP95Ms": 32.489,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "image-multi-page",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-multi-page.pdf",
+          "status": "ok",
+          "pageCount": 3,
+          "firstPageMs": 17.634,
+          "tileP50Ms": 3.604,
+          "tileP95Ms": 4.186,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "image-tiled",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-tiled.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 7.348,
+          "tileP50Ms": 0.709,
+          "tileP95Ms": 1.315,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-cropbox",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-cropbox.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.575,
+          "tileP50Ms": 0.157,
+          "tileP95Ms": 0.353,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-180",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-180.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.221,
+          "tileP50Ms": 0.106,
+          "tileP95Ms": 0.308,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-270",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-270.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.802,
+          "tileP50Ms": 0.142,
+          "tileP95Ms": 0.235,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "cropbox-offset",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/cropbox-offset.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 0.979,
+          "tileP50Ms": 0.146,
+          "tileP95Ms": 0.22,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "mediabox-nonzero-origin",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/mediabox-nonzero-origin.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.406,
+          "tileP50Ms": 0.127,
+          "tileP95Ms": 0.261,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "transparency-native",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/transparency-native.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 4.588,
+          "tileP50Ms": 0.194,
+          "tileP95Ms": 1.09,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "shading-axial",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/shading-axial.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 9.702,
+          "tileP50Ms": 0.718,
+          "tileP95Ms": 0.906,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "tiny-one-word",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/tiny-one-word.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 0.194,
+          "tileP50Ms": 0.101,
+          "tileP95Ms": 0.175,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "malformed-broken-xref",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/malformed-broken-xref.pdf",
+          "status": "ok",
+          "pageCount": 8,
+          "firstPageMs": 1.171,
+          "tileP50Ms": 0.087,
+          "tileP95Ms": 0.144,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "truncated-stream",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/truncated-stream.pdf",
+          "status": "failed",
+          "pageCount": null,
+          "firstPageMs": null,
+          "tileP50Ms": null,
+          "tileP95Ms": null,
+          "tileCount": 0,
+          "wasmHeapBytes": 197001216,
+          "error": "OpenFailed: File not in PDF format or corrupted"
+        },
+        {
+          "id": "fake-scan-grayscale",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-grayscale.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 20.817,
+          "tileP50Ms": 11.346,
+          "tileP95Ms": 12.926,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "fake-scan-color",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-color.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 8.076,
+          "tileP50Ms": 3.941,
+          "tileP95Ms": 4.296,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "govinfo-cfr-title1",
+          "path": "packages/pdfium-wasm/test-fixtures/public/govinfo-cfr-2023-title1-vol1.pdf",
+          "status": "ok",
+          "pageCount": 175,
+          "firstPageMs": 5.216,
+          "tileP50Ms": 0.135,
+          "tileP95Ms": 3.017,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "sec-edgar-annual-report",
+          "path": "packages/pdfium-wasm/test-fixtures/public/sec-edgar-twindisc-ars-2025.pdf",
+          "status": "ok",
+          "pageCount": 49,
+          "firstPageMs": 22.682,
+          "tileP50Ms": 4.207,
+          "tileP95Ms": 10.314,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "irs-form-1040-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/irs-form-1040-2024.pdf",
+          "status": "ok",
+          "pageCount": 2,
+          "firstPageMs": 10.248,
+          "tileP50Ms": 1.623,
+          "tileP95Ms": 1.934,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "worldbank-gep-2025-ch3",
+          "path": "packages/pdfium-wasm/test-fixtures/public/worldbank-gep-2025-chapter3.pdf",
+          "status": "ok",
+          "pageCount": 64,
+          "firstPageMs": 32.88,
+          "tileP50Ms": 2.934,
+          "tileP95Ms": 4.201,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "un-wpp-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/un-wpp-2024-advance-unedited.pdf",
+          "status": "ok",
+          "pageCount": 69,
+          "firstPageMs": 57.643,
+          "tileP50Ms": 37.623,
+          "tileP95Ms": 40.053,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        }
+      ],
+      "configuration": {
+        "dpi": 144,
+        "tileDevicePixels": 384,
+        "tileRendersPerFixture": 20,
+        "node": "v22.23.5",
+        "platform": "darwin",
+        "arch": "arm64"
+      },
+      "metricDefinitions": {
+        "coldStartMs": "artifact reads plus PDFium and facade instantiation, before any document is opened",
+        "firstPageMs": "first successful fixture full-page render; every fixture also has its own firstPageMs",
+        "tileP50Ms": "nearest-rank p50 across all successful 144-DPI tile renders",
+        "tileP95Ms": "nearest-rank p95 across all successful 144-DPI tile renders",
+        "wasmHeapBytes": "maximum combined PDFium engine and Rust facade WebAssembly memory observed during the run"
+      },
+      "sampleCount": 720
+    },
+    {
+      "run": 2,
+      "tileDevicePixels": 384,
+      "coldStartMs": 8.881,
+      "firstPageMs": 3.795,
+      "tileP50Ms": 0.261,
+      "tileP95Ms": 18.183,
+      "wasmHeapBytes": 197001216,
+      "fixtures": [
+        {
+          "id": "text-report-en",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-report-en.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 3.795,
+          "tileP50Ms": 0.478,
+          "tileP95Ms": 0.655,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-table",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-table.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.706,
+          "tileP50Ms": 0.167,
+          "tileP95Ms": 0.321,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-hyperlinks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hyperlinks.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.395,
+          "tileP50Ms": 0.16,
+          "tileP95Ms": 0.349,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-cjk",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-cjk.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.135,
+          "tileP50Ms": 0.299,
+          "tileP95Ms": 0.326,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-arabic",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-arabic.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.652,
+          "tileP50Ms": 0.154,
+          "tileP95Ms": 0.316,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-hebrew",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hebrew.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.6,
+          "tileP50Ms": 0.135,
+          "tileP95Ms": 0.267,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-mixed-scripts",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-mixed-scripts.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.751,
+          "tileP50Ms": 0.145,
+          "tileP95Ms": 0.26,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-emoji-symbols",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-emoji-symbols.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.91,
+          "tileP50Ms": 0.133,
+          "tileP95Ms": 0.333,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "spreadsheet-csv",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-csv.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.219,
+          "tileP50Ms": 0.133,
+          "tileP95Ms": 0.231,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "spreadsheet-formulas",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-formulas.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.221,
+          "tileP50Ms": 0.139,
+          "tileP95Ms": 0.255,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-pagebreaks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-pagebreaks.pdf",
+          "status": "ok",
+          "pageCount": 8,
+          "firstPageMs": 1.175,
+          "tileP50Ms": 0.086,
+          "tileP95Ms": 0.172,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-500-pages",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-500-pages.pdf",
+          "status": "ok",
+          "pageCount": 500,
+          "firstPageMs": 1.159,
+          "tileP50Ms": 0.096,
+          "tileP95Ms": 0.161,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "deck-slides",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/deck-slides.pdf",
+          "status": "ok",
+          "pageCount": 6,
+          "firstPageMs": 2.126,
+          "tileP50Ms": 0.25,
+          "tileP95Ms": 0.449,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "image-jpeg-landscape",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-landscape.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 18.679,
+          "tileP50Ms": 3.603,
+          "tileP95Ms": 4.444,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-jpeg-portrait",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-portrait.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 15.143,
+          "tileP50Ms": 8.445,
+          "tileP95Ms": 12.308,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-png-alpha",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-alpha.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 5.031,
+          "tileP50Ms": 2.719,
+          "tileP95Ms": 2.807,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-gradient",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-gradient.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 4.809,
+          "tileP50Ms": 2.245,
+          "tileP95Ms": 2.334,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-png-large",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-large.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 89.38,
+          "tileP50Ms": 31.099,
+          "tileP95Ms": 31.727,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "image-multi-page",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-multi-page.pdf",
+          "status": "ok",
+          "pageCount": 3,
+          "firstPageMs": 15.012,
+          "tileP50Ms": 3.372,
+          "tileP95Ms": 3.45,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "image-tiled",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-tiled.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 5.673,
+          "tileP50Ms": 0.532,
+          "tileP95Ms": 1.128,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-cropbox",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-cropbox.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.196,
+          "tileP50Ms": 0.101,
+          "tileP95Ms": 0.188,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-180",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-180.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.163,
+          "tileP50Ms": 0.089,
+          "tileP95Ms": 0.207,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-270",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-270.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.252,
+          "tileP50Ms": 0.093,
+          "tileP95Ms": 0.165,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "cropbox-offset",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/cropbox-offset.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 0.811,
+          "tileP50Ms": 0.089,
+          "tileP95Ms": 0.139,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "mediabox-nonzero-origin",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/mediabox-nonzero-origin.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.19,
+          "tileP50Ms": 0.091,
+          "tileP95Ms": 0.178,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "transparency-native",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/transparency-native.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.694,
+          "tileP50Ms": 0.135,
+          "tileP95Ms": 0.598,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "shading-axial",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/shading-axial.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 8.654,
+          "tileP50Ms": 0.687,
+          "tileP95Ms": 0.713,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "tiny-one-word",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/tiny-one-word.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 0.171,
+          "tileP50Ms": 0.086,
+          "tileP95Ms": 0.123,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "malformed-broken-xref",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/malformed-broken-xref.pdf",
+          "status": "ok",
+          "pageCount": 8,
+          "firstPageMs": 1.128,
+          "tileP50Ms": 0.082,
+          "tileP95Ms": 0.14,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "truncated-stream",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/truncated-stream.pdf",
+          "status": "failed",
+          "pageCount": null,
+          "firstPageMs": null,
+          "tileP50Ms": null,
+          "tileP95Ms": null,
+          "tileCount": 0,
+          "wasmHeapBytes": 197001216,
+          "error": "OpenFailed: File not in PDF format or corrupted"
+        },
+        {
+          "id": "fake-scan-grayscale",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-grayscale.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 18.699,
+          "tileP50Ms": 15.237,
+          "tileP95Ms": 30.567,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "fake-scan-color",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-color.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 13.195,
+          "tileP50Ms": 4.974,
+          "tileP95Ms": 7.043,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "govinfo-cfr-title1",
+          "path": "packages/pdfium-wasm/test-fixtures/public/govinfo-cfr-2023-title1-vol1.pdf",
+          "status": "ok",
+          "pageCount": 175,
+          "firstPageMs": 5.902,
+          "tileP50Ms": 0.229,
+          "tileP95Ms": 3.447,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "sec-edgar-annual-report",
+          "path": "packages/pdfium-wasm/test-fixtures/public/sec-edgar-twindisc-ars-2025.pdf",
+          "status": "ok",
+          "pageCount": 49,
+          "firstPageMs": 31.54,
+          "tileP50Ms": 5.481,
+          "tileP95Ms": 13.21,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "irs-form-1040-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/irs-form-1040-2024.pdf",
+          "status": "ok",
+          "pageCount": 2,
+          "firstPageMs": 12.314,
+          "tileP50Ms": 2.115,
+          "tileP95Ms": 2.371,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "worldbank-gep-2025-ch3",
+          "path": "packages/pdfium-wasm/test-fixtures/public/worldbank-gep-2025-chapter3.pdf",
+          "status": "ok",
+          "pageCount": 64,
+          "firstPageMs": 71.059,
+          "tileP50Ms": 4.056,
+          "tileP95Ms": 11.572,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "un-wpp-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/un-wpp-2024-advance-unedited.pdf",
+          "status": "ok",
+          "pageCount": 69,
+          "firstPageMs": 83.004,
+          "tileP50Ms": 46.79,
+          "tileP95Ms": 66.548,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        }
+      ],
+      "configuration": {
+        "dpi": 144,
+        "tileDevicePixels": 384,
+        "tileRendersPerFixture": 20,
+        "node": "v22.23.5",
+        "platform": "darwin",
+        "arch": "arm64"
+      },
+      "metricDefinitions": {
+        "coldStartMs": "artifact reads plus PDFium and facade instantiation, before any document is opened",
+        "firstPageMs": "first successful fixture full-page render; every fixture also has its own firstPageMs",
+        "tileP50Ms": "nearest-rank p50 across all successful 144-DPI tile renders",
+        "tileP95Ms": "nearest-rank p95 across all successful 144-DPI tile renders",
+        "wasmHeapBytes": "maximum combined PDFium engine and Rust facade WebAssembly memory observed during the run"
+      },
+      "sampleCount": 720
+    },
+    {
+      "run": 1,
+      "tileDevicePixels": 512,
+      "coldStartMs": 35.823,
+      "firstPageMs": 4.544,
+      "tileP50Ms": 0.509,
+      "tileP95Ms": 17.094,
+      "wasmHeapBytes": 197001216,
+      "fixtures": [
+        {
+          "id": "text-report-en",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-report-en.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 4.544,
+          "tileP50Ms": 0.845,
+          "tileP95Ms": 1.239,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-table",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-table.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.223,
+          "tileP50Ms": 0.27,
+          "tileP95Ms": 0.643,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-hyperlinks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hyperlinks.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.094,
+          "tileP50Ms": 0.407,
+          "tileP95Ms": 0.635,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-cjk",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-cjk.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.185,
+          "tileP50Ms": 0.412,
+          "tileP95Ms": 2.351,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-arabic",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-arabic.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.841,
+          "tileP50Ms": 0.313,
+          "tileP95Ms": 0.488,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-hebrew",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hebrew.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.909,
+          "tileP50Ms": 0.267,
+          "tileP95Ms": 0.396,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-mixed-scripts",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-mixed-scripts.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.128,
+          "tileP50Ms": 0.347,
+          "tileP95Ms": 0.386,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-emoji-symbols",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-emoji-symbols.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 3.436,
+          "tileP50Ms": 0.38,
+          "tileP95Ms": 0.963,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "spreadsheet-csv",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-csv.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.358,
+          "tileP50Ms": 0.248,
+          "tileP95Ms": 0.567,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "spreadsheet-formulas",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-formulas.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.41,
+          "tileP50Ms": 0.247,
+          "tileP95Ms": 0.48,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-pagebreaks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-pagebreaks.pdf",
+          "status": "ok",
+          "pageCount": 8,
+          "firstPageMs": 1.538,
+          "tileP50Ms": 0.149,
+          "tileP95Ms": 0.31,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-500-pages",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-500-pages.pdf",
+          "status": "ok",
+          "pageCount": 500,
+          "firstPageMs": 1.342,
+          "tileP50Ms": 0.166,
+          "tileP95Ms": 0.268,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "deck-slides",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/deck-slides.pdf",
+          "status": "ok",
+          "pageCount": 6,
+          "firstPageMs": 2.896,
+          "tileP50Ms": 0.521,
+          "tileP95Ms": 1.608,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "image-jpeg-landscape",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-landscape.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 58.103,
+          "tileP50Ms": 5.245,
+          "tileP95Ms": 7.924,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-jpeg-portrait",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-portrait.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 29.433,
+          "tileP50Ms": 11.901,
+          "tileP95Ms": 19.398,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-png-alpha",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-alpha.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 6.652,
+          "tileP50Ms": 4.496,
+          "tileP95Ms": 12.905,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-gradient",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-gradient.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 6.753,
+          "tileP50Ms": 3.518,
+          "tileP95Ms": 4.737,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-png-large",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-large.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 100.384,
+          "tileP50Ms": 39.591,
+          "tileP95Ms": 96.509,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "image-multi-page",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-multi-page.pdf",
+          "status": "ok",
+          "pageCount": 3,
+          "firstPageMs": 31.671,
+          "tileP50Ms": 5.357,
+          "tileP95Ms": 8.817,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "image-tiled",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-tiled.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 16.392,
+          "tileP50Ms": 0.792,
+          "tileP95Ms": 2.618,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-cropbox",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-cropbox.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.605,
+          "tileP50Ms": 0.218,
+          "tileP95Ms": 0.41,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-180",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-180.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.477,
+          "tileP50Ms": 0.18,
+          "tileP95Ms": 0.332,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-270",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-270.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.927,
+          "tileP50Ms": 0.16,
+          "tileP95Ms": 0.248,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "cropbox-offset",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/cropbox-offset.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 0.901,
+          "tileP50Ms": 0.184,
+          "tileP95Ms": 0.383,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "mediabox-nonzero-origin",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/mediabox-nonzero-origin.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 6.438,
+          "tileP50Ms": 0.211,
+          "tileP95Ms": 0.658,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "transparency-native",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/transparency-native.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 3.317,
+          "tileP50Ms": 0.237,
+          "tileP95Ms": 4.837,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "shading-axial",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/shading-axial.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 12.931,
+          "tileP50Ms": 1.788,
+          "tileP95Ms": 2.873,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "tiny-one-word",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/tiny-one-word.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 0.23,
+          "tileP50Ms": 0.108,
+          "tileP95Ms": 0.259,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "malformed-broken-xref",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/malformed-broken-xref.pdf",
+          "status": "ok",
+          "pageCount": 8,
+          "firstPageMs": 1.287,
+          "tileP50Ms": 0.148,
+          "tileP95Ms": 0.366,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "truncated-stream",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/truncated-stream.pdf",
+          "status": "failed",
+          "pageCount": null,
+          "firstPageMs": null,
+          "tileP50Ms": null,
+          "tileP95Ms": null,
+          "tileCount": 0,
+          "wasmHeapBytes": 197001216,
+          "error": "OpenFailed: File not in PDF format or corrupted"
+        },
+        {
+          "id": "fake-scan-grayscale",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-grayscale.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 27.973,
+          "tileP50Ms": 15.87,
+          "tileP95Ms": 17.592,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "fake-scan-color",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-color.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 9.013,
+          "tileP50Ms": 4.728,
+          "tileP95Ms": 6.802,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "govinfo-cfr-title1",
+          "path": "packages/pdfium-wasm/test-fixtures/public/govinfo-cfr-2023-title1-vol1.pdf",
+          "status": "ok",
+          "pageCount": 175,
+          "firstPageMs": 8.138,
+          "tileP50Ms": 3.315,
+          "tileP95Ms": 4.122,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "sec-edgar-annual-report",
+          "path": "packages/pdfium-wasm/test-fixtures/public/sec-edgar-twindisc-ars-2025.pdf",
+          "status": "ok",
+          "pageCount": 49,
+          "firstPageMs": 28.049,
+          "tileP50Ms": 6.467,
+          "tileP95Ms": 23.495,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "irs-form-1040-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/irs-form-1040-2024.pdf",
+          "status": "ok",
+          "pageCount": 2,
+          "firstPageMs": 13.574,
+          "tileP50Ms": 2.568,
+          "tileP95Ms": 5.498,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "worldbank-gep-2025-ch3",
+          "path": "packages/pdfium-wasm/test-fixtures/public/worldbank-gep-2025-chapter3.pdf",
+          "status": "ok",
+          "pageCount": 64,
+          "firstPageMs": 49.338,
+          "tileP50Ms": 6.839,
+          "tileP95Ms": 9.105,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "un-wpp-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/un-wpp-2024-advance-unedited.pdf",
+          "status": "ok",
+          "pageCount": 69,
+          "firstPageMs": 66.414,
+          "tileP50Ms": 1.972,
+          "tileP95Ms": 53.731,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        }
+      ],
+      "configuration": {
+        "dpi": 144,
+        "tileDevicePixels": 512,
+        "tileRendersPerFixture": 20,
+        "node": "v22.23.5",
+        "platform": "darwin",
+        "arch": "arm64"
+      },
+      "metricDefinitions": {
+        "coldStartMs": "artifact reads plus PDFium and facade instantiation, before any document is opened",
+        "firstPageMs": "first successful fixture full-page render; every fixture also has its own firstPageMs",
+        "tileP50Ms": "nearest-rank p50 across all successful 144-DPI tile renders",
+        "tileP95Ms": "nearest-rank p95 across all successful 144-DPI tile renders",
+        "wasmHeapBytes": "maximum combined PDFium engine and Rust facade WebAssembly memory observed during the run"
+      },
+      "sampleCount": 720
+    },
+    {
+      "run": 2,
+      "tileDevicePixels": 512,
+      "coldStartMs": 11.382,
+      "firstPageMs": 4.659,
+      "tileP50Ms": 0.447,
+      "tileP95Ms": 16.649,
+      "wasmHeapBytes": 197001216,
+      "fixtures": [
+        {
+          "id": "text-report-en",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-report-en.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 4.659,
+          "tileP50Ms": 0.775,
+          "tileP95Ms": 1.041,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-table",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-table.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.007,
+          "tileP50Ms": 0.233,
+          "tileP95Ms": 0.568,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-hyperlinks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hyperlinks.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.238,
+          "tileP50Ms": 0.427,
+          "tileP95Ms": 0.605,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-cjk",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-cjk.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.266,
+          "tileP50Ms": 0.423,
+          "tileP95Ms": 0.482,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-arabic",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-arabic.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.907,
+          "tileP50Ms": 0.346,
+          "tileP95Ms": 0.488,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-hebrew",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-hebrew.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.763,
+          "tileP50Ms": 0.296,
+          "tileP95Ms": 0.461,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-mixed-scripts",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-mixed-scripts.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.982,
+          "tileP50Ms": 0.336,
+          "tileP95Ms": 0.438,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-emoji-symbols",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-emoji-symbols.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.667,
+          "tileP50Ms": 0.296,
+          "tileP95Ms": 0.49,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "spreadsheet-csv",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-csv.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.629,
+          "tileP50Ms": 0.208,
+          "tileP95Ms": 0.384,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "spreadsheet-formulas",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/spreadsheet-formulas.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.431,
+          "tileP50Ms": 0.243,
+          "tileP95Ms": 0.365,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-pagebreaks",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-pagebreaks.pdf",
+          "status": "ok",
+          "pageCount": 8,
+          "firstPageMs": 1.319,
+          "tileP50Ms": 0.171,
+          "tileP95Ms": 0.276,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "text-500-pages",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/text-500-pages.pdf",
+          "status": "ok",
+          "pageCount": 500,
+          "firstPageMs": 1.352,
+          "tileP50Ms": 0.224,
+          "tileP95Ms": 0.346,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "deck-slides",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/deck-slides.pdf",
+          "status": "ok",
+          "pageCount": 6,
+          "firstPageMs": 2.699,
+          "tileP50Ms": 0.513,
+          "tileP95Ms": 1.211,
+          "tileCount": 20,
+          "wasmHeapBytes": 85327872,
+          "error": null
+        },
+        {
+          "id": "image-jpeg-landscape",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-landscape.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 26.898,
+          "tileP50Ms": 5.332,
+          "tileP95Ms": 7.26,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-jpeg-portrait",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-jpeg-portrait.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 21.729,
+          "tileP50Ms": 11.202,
+          "tileP95Ms": 24.011,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-png-alpha",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-alpha.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 6.68,
+          "tileP50Ms": 4.544,
+          "tileP95Ms": 5.106,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-gradient",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-gradient.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 6.881,
+          "tileP50Ms": 3.482,
+          "tileP95Ms": 8.861,
+          "tileCount": 20,
+          "wasmHeapBytes": 100007936,
+          "error": null
+        },
+        {
+          "id": "image-png-large",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-large.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 176.688,
+          "tileP50Ms": 36.712,
+          "tileP95Ms": 65.24,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "image-multi-page",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-multi-page.pdf",
+          "status": "ok",
+          "pageCount": 3,
+          "firstPageMs": 21.322,
+          "tileP50Ms": 5.226,
+          "tileP95Ms": 5.654,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "image-tiled",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/image-tiled.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 7.224,
+          "tileP50Ms": 0.963,
+          "tileP95Ms": 2.05,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-cropbox",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-cropbox.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 2.261,
+          "tileP50Ms": 0.231,
+          "tileP95Ms": 0.398,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-180",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-180.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.497,
+          "tileP50Ms": 0.175,
+          "tileP95Ms": 0.334,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "rotated-270",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/rotated-270.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.749,
+          "tileP50Ms": 0.208,
+          "tileP95Ms": 0.883,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "cropbox-offset",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/cropbox-offset.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.001,
+          "tileP50Ms": 0.205,
+          "tileP95Ms": 1.783,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "mediabox-nonzero-origin",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/mediabox-nonzero-origin.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 1.982,
+          "tileP50Ms": 0.208,
+          "tileP95Ms": 0.427,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "transparency-native",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/transparency-native.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 3.31,
+          "tileP50Ms": 0.261,
+          "tileP95Ms": 0.897,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "shading-axial",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/shading-axial.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 11.212,
+          "tileP50Ms": 1.642,
+          "tileP95Ms": 1.875,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "tiny-one-word",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/tiny-one-word.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 0.228,
+          "tileP50Ms": 0.118,
+          "tileP95Ms": 0.129,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "malformed-broken-xref",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/malformed-broken-xref.pdf",
+          "status": "ok",
+          "pageCount": 8,
+          "firstPageMs": 1.432,
+          "tileP50Ms": 0.143,
+          "tileP95Ms": 0.295,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "truncated-stream",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/truncated-stream.pdf",
+          "status": "failed",
+          "pageCount": null,
+          "firstPageMs": null,
+          "tileP50Ms": null,
+          "tileP95Ms": null,
+          "tileCount": 0,
+          "wasmHeapBytes": 197001216,
+          "error": "OpenFailed: File not in PDF format or corrupted"
+        },
+        {
+          "id": "fake-scan-grayscale",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-grayscale.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 26.125,
+          "tileP50Ms": 16.174,
+          "tileP95Ms": 16.649,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "fake-scan-color",
+          "path": "packages/pdfium-wasm/test-fixtures/generated/fake-scan-color.pdf",
+          "status": "ok",
+          "pageCount": 1,
+          "firstPageMs": 12.371,
+          "tileP50Ms": 5.767,
+          "tileP95Ms": 6.617,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "govinfo-cfr-title1",
+          "path": "packages/pdfium-wasm/test-fixtures/public/govinfo-cfr-2023-title1-vol1.pdf",
+          "status": "ok",
+          "pageCount": 175,
+          "firstPageMs": 6.573,
+          "tileP50Ms": 3.122,
+          "tileP95Ms": 4.469,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "sec-edgar-annual-report",
+          "path": "packages/pdfium-wasm/test-fixtures/public/sec-edgar-twindisc-ars-2025.pdf",
+          "status": "ok",
+          "pageCount": 49,
+          "firstPageMs": 33.976,
+          "tileP50Ms": 8.349,
+          "tileP95Ms": 22.956,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "irs-form-1040-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/irs-form-1040-2024.pdf",
+          "status": "ok",
+          "pageCount": 2,
+          "firstPageMs": 12.725,
+          "tileP50Ms": 2.654,
+          "tileP95Ms": 7.225,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "worldbank-gep-2025-ch3",
+          "path": "packages/pdfium-wasm/test-fixtures/public/worldbank-gep-2025-chapter3.pdf",
+          "status": "ok",
+          "pageCount": 64,
+          "firstPageMs": 81.318,
+          "tileP50Ms": 6.925,
+          "tileP95Ms": 9.044,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        },
+        {
+          "id": "un-wpp-2024",
+          "path": "packages/pdfium-wasm/test-fixtures/public/un-wpp-2024-advance-unedited.pdf",
+          "status": "ok",
+          "pageCount": 69,
+          "firstPageMs": 131.341,
+          "tileP50Ms": 2.657,
+          "tileP95Ms": 77.162,
+          "tileCount": 20,
+          "wasmHeapBytes": 197001216,
+          "error": null
+        }
+      ],
+      "configuration": {
+        "dpi": 144,
+        "tileDevicePixels": 512,
+        "tileRendersPerFixture": 20,
+        "node": "v22.23.5",
+        "platform": "darwin",
+        "arch": "arm64"
+      },
+      "metricDefinitions": {
+        "coldStartMs": "artifact reads plus PDFium and facade instantiation, before any document is opened",
+        "firstPageMs": "first successful fixture full-page render; every fixture also has its own firstPageMs",
+        "tileP50Ms": "nearest-rank p50 across all successful 144-DPI tile renders",
+        "tileP95Ms": "nearest-rank p95 across all successful 144-DPI tile renders",
+        "wasmHeapBytes": "maximum combined PDFium engine and Rust facade WebAssembly memory observed during the run"
+      },
+      "sampleCount": 720
+    }
+  ],
+  "renderTopology": [
+    {
+      "id": "image-png-large",
+      "path": "packages/pdfium-wasm/test-fixtures/generated/image-png-large.pdf",
+      "dpi": 144,
+      "pageDevicePixels": {
+        "width": 4000,
+        "height": 3000
+      },
+      "fullPageRenderMs": 126.499,
+      "clientSideSliceMs": 4.789,
+      "estimatedFullPagePlusSliceMs": 131.287,
+      "tileGrid": {
+        "tileDevicePixels": 512,
+        "tileCount": 20,
+        "perTileRerenderMs": 814.432,
+        "tileP50Ms": 39.388,
+        "tileP95Ms": 45.211
+      },
+      "perTileRerenderToFullPagePlusSliceRatio": 6.203,
+      "slicedBytes": 20971520,
+      "measurement": "one document open; one full-page render, one client-side copy of the same 20 requested tiles, then 20 per-tile renders"
+    },
+    {
+      "id": "un-wpp-2024",
+      "path": "packages/pdfium-wasm/test-fixtures/public/un-wpp-2024-advance-unedited.pdf",
+      "dpi": 144,
+      "pageDevicePixels": {
+        "width": 1224,
+        "height": 1584
+      },
+      "fullPageRenderMs": 77.578,
+      "clientSideSliceMs": 1.971,
+      "estimatedFullPagePlusSliceMs": 79.549,
+      "tileGrid": {
+        "tileDevicePixels": 512,
+        "tileCount": 20,
+        "perTileRerenderMs": 551.394,
+        "tileP50Ms": 2.077,
+        "tileP95Ms": 72.63
+      },
+      "perTileRerenderToFullPagePlusSliceRatio": 6.931,
+      "slicedBytes": 20971520,
+      "measurement": "one document open; one full-page render, one client-side copy of the same 20 requested tiles, then 20 per-tile renders"
+    }
+  ]
+}
