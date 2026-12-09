@@ -124,15 +124,68 @@ describe('TemplateAuthoring', () => {
     expect(screen.queryByText('abc123')).toBeNull();
   });
 
-  it('loads an existing template as JSON', async () => {
+  it('loads an existing template as YAML by default', async () => {
     client.listTemplates.mockResolvedValueOnce([summary()]);
-    client.getTemplate.mockResolvedValueOnce({templateId: 't', version: '1.0.0', scope: 'bucket', label: 'T', manifest: {schema: 2}});
+    client.getTemplate.mockResolvedValueOnce({
+      templateId: 't',
+      version: '1.0.0',
+      scope: 'bucket',
+      label: 'T',
+      manifest: {schema: 2, id: 't', version: '1.0.0'},
+    });
     render(<TemplateAuthoring client={client} />);
     const option = await screen.findByRole('option', {name: /1\.0\.0/});
     fireEvent.change(screen.getByLabelText('Load an existing template'), {
       target: {value: option.getAttribute('value')},
     });
-    await waitFor(() => expect((screen.getByLabelText('Manifest source') as HTMLTextAreaElement).value).toContain('"schema": 2'));
+    await waitFor(() =>
+      expect((screen.getByLabelText('Manifest source') as HTMLTextAreaElement).value).toContain('schema: 2'),
+    );
+    const source = screen.getByLabelText('Manifest source') as HTMLTextAreaElement;
+    expect(source.value).toContain('id: t');
+    expect(source.value).not.toContain('"schema"');
+    expect((screen.getByLabelText('Format') as HTMLSelectElement).value).toBe('yaml');
+  });
+
+  it('loads an existing template as pretty JSON when JSON is selected', async () => {
+    client.listTemplates.mockResolvedValueOnce([summary()]);
+    client.getTemplate.mockResolvedValueOnce({
+      templateId: 't',
+      version: '1.0.0',
+      scope: 'bucket',
+      label: 'T',
+      manifest: {schema: 2, id: 't', version: '1.0.0'},
+    });
+    render(<TemplateAuthoring client={client} />);
+    fireEvent.change(screen.getByLabelText('Format'), {target: {value: 'json'}});
+    const option = await screen.findByRole('option', {name: /1\.0\.0/});
+    fireEvent.change(screen.getByLabelText('Load an existing template'), {
+      target: {value: option.getAttribute('value')},
+    });
+    await waitFor(() =>
+      expect((screen.getByLabelText('Manifest source') as HTMLTextAreaElement).value).toContain('"schema": 2'),
+    );
+    expect((screen.getByLabelText('Format') as HTMLSelectElement).value).toBe('json');
+  });
+
+  it('discards a load whose format changed while it was pending', async () => {
+    let resolveTemplate: ((detail: TemplateDetail) => void) | undefined;
+    client.listTemplates.mockResolvedValueOnce([summary()]);
+    client.getTemplate.mockImplementationOnce(
+      () => new Promise<TemplateDetail>((resolve) => {
+        resolveTemplate = resolve;
+      }),
+    );
+    render(<TemplateAuthoring client={client} />);
+    const option = await screen.findByRole('option', {name: /1\.0\.0/});
+    const load = screen.getByLabelText('Load an existing template');
+    fireEvent.change(load, {target: {value: option.getAttribute('value')}});
+    fireEvent.change(screen.getByLabelText('Format'), {target: {value: 'json'}});
+    resolveTemplate?.({
+      templateId: 't', version: '1.0.0', scope: 'bucket', label: 'T', manifest: {schema: 2},
+    });
+    await waitFor(() => expect(load).not.toBeDisabled());
+    expect((screen.getByLabelText('Manifest source') as HTMLTextAreaElement).value).toBe('');
     expect((screen.getByLabelText('Format') as HTMLSelectElement).value).toBe('json');
   });
 
@@ -346,5 +399,88 @@ describe('TemplateAuthoring', () => {
     expect(screen.getByText(/256 KiB/)).toBeTruthy();
     fireEvent.change(source, {target: {value: SOURCE}});
     expect(screen.getByText(new RegExp(`^${SOURCE.length} characters`))).toBeTruthy();
+  });
+
+  it('disables conversion until the source validates', async () => {
+    render(<TemplateAuthoring client={client} />);
+    const convert = screen.getByRole('button', {name: 'Convert to JSON'});
+    expect(convert).toBeDisabled();
+  });
+
+  it('converts a validated manifest to JSON and back, re-validating each time', async () => {
+    render(<TemplateAuthoring client={client} />);
+    fireEvent.change(screen.getByLabelText('Manifest source'), {target: {value: SOURCE}});
+    fireEvent.click(screen.getByRole('button', {name: 'Validate'}));
+    await screen.findByText('test-policy');
+
+    fireEvent.click(screen.getByRole('button', {name: 'Convert to JSON'}));
+    await waitFor(() =>
+      expect((screen.getByLabelText('Format') as HTMLSelectElement).value).toBe('json'),
+    );
+    const source = screen.getByLabelText('Manifest source') as HTMLTextAreaElement;
+    expect(source.value).toContain('"schema": 1');
+    expect(client.validateTemplateSource).toHaveBeenLastCalledWith({
+      source: expect.stringContaining('"schema": 1'),
+      format: 'json',
+    });
+    await waitFor(() =>
+      expect(screen.getByRole('button', {name: 'Publish'})).not.toBeDisabled(),
+    );
+
+    fireEvent.click(screen.getByRole('button', {name: 'Convert to YAML'}));
+    await waitFor(() =>
+      expect((screen.getByLabelText('Format') as HTMLSelectElement).value).toBe('yaml'),
+    );
+    expect(source.value).toContain('schema: 1');
+    expect(client.validateTemplateSource).toHaveBeenLastCalledWith({
+      source: expect.stringContaining('schema: 1'),
+      format: 'yaml',
+    });
+  });
+
+  it('keeps Publish disabled when a conversion\'s re-validation fails', async () => {
+    render(<TemplateAuthoring client={client} />);
+    fireEvent.change(screen.getByLabelText('Manifest source'), {target: {value: SOURCE}});
+    fireEvent.click(screen.getByRole('button', {name: 'Validate'}));
+    await screen.findByText('test-policy');
+
+    // Queue the failure for the conversion's re-validation, after the initial
+    // validation has consumed the default successful mock.
+    client.validateTemplateSource.mockResolvedValueOnce({
+      valid: false,
+      errors: [{path: '$.id', message: 'id is required'}],
+    });
+    fireEvent.click(screen.getByRole('button', {name: 'Convert to JSON'}));
+    expect(await screen.findByText(/not valid yet/i)).toBeTruthy();
+    expect(screen.getByText('$.id')).toBeTruthy();
+    expect(screen.getByRole('button', {name: 'Publish'})).toBeDisabled();
+  });
+
+  it('drops a conversion re-validation that resolves after the source changes', async () => {
+    let resolveValidation: ((result: TemplateValidationResult) => void) | undefined;
+    render(<TemplateAuthoring client={client} />);
+    fireEvent.change(screen.getByLabelText('Manifest source'), {target: {value: SOURCE}});
+    fireEvent.click(screen.getByRole('button', {name: 'Validate'}));
+    await screen.findByText('test-policy');
+
+    client.validateTemplateSource.mockImplementationOnce(
+      () => new Promise<TemplateValidationResult>((resolve) => {
+        resolveValidation = resolve;
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', {name: 'Convert to JSON'}));
+    const source = screen.getByLabelText('Manifest source') as HTMLTextAreaElement;
+    fireEvent.change(source, {target: {value: 'newer author edits'}});
+    resolveValidation?.({
+      valid: true,
+      manifest: {schema: 1, id: 'stale', version: '1.0.0', label: 'Stale'},
+      manifestHash: 'stale-hash',
+    });
+    await waitFor(() =>
+      expect(screen.getByRole('button', {name: 'Validate'})).not.toBeDisabled(),
+    );
+    expect(source.value).toBe('newer author edits');
+    expect(screen.getByRole('button', {name: 'Publish'})).toBeDisabled();
+    expect(screen.queryByText('stale')).toBeNull();
   });
 });

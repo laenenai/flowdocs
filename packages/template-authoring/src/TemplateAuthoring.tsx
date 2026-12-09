@@ -12,6 +12,7 @@ import type {
   TemplateSourceFormat,
   TemplateSummary,
 } from './types.js';
+import {manifestToYaml} from './yaml.js';
 
 type ValidationPhase = 'idle' | 'validating' | 'valid' | 'invalid';
 type PublishPhase = 'idle' | 'confirming' | 'publishing' | 'published';
@@ -34,6 +35,10 @@ function splitLoadValue(value: string): {id: string; version: string} | null {
 function loadOptionLabel(entry: TemplateSummary): string {
   const label = localizedText(entry.label);
   return label === '' ? `${entry.id} (${entry.version})` : `${label} — ${entry.id} (${entry.version})`;
+}
+
+function renderManifest(manifest: unknown, format: TemplateSourceFormat): string {
+  return format === 'yaml' ? manifestToYaml(manifest) : JSON.stringify(manifest, null, 2);
 }
 
 /**
@@ -142,13 +147,18 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
     invalidate();
   };
 
-  const handleValidate = async (): Promise<void> => {
+  const runValidation = async (
+    sourceText: string,
+    sourceFormat: TemplateSourceFormat,
+  ): Promise<void> => {
     const generation = validateGeneration.current;
     setValidating(true);
     setValidation('validating');
     setError(null);
     try {
-      const result = await client.validateTemplateSource(validateBody({source, format}));
+      const result = await client.validateTemplateSource(
+        validateBody({source: sourceText, format: sourceFormat}),
+      );
       // The request describes the source/format it was sent with; if either
       // changed while it was in flight, the result is stale and must not
       // re-enable Publish for content that was never validated.
@@ -169,6 +179,28 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
     } finally {
       setValidating(false);
     }
+  };
+
+  const handleValidate = (): void => {
+    void runValidation(source, format);
+  };
+
+  const handleConvert = (): void => {
+    if (
+      validated === null ||
+      validation !== 'valid' ||
+      validating ||
+      loading ||
+      publish === 'publishing'
+    ) {
+      return;
+    }
+    const target: TemplateSourceFormat = format === 'yaml' ? 'json' : 'yaml';
+    const text = renderManifest(validated.manifest, target);
+    setSource(text);
+    setFormat(target);
+    invalidate();
+    void runValidation(text, target);
   };
 
   const handlePublishOpen = (): void => {
@@ -213,8 +245,7 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
       // Loading is another source replacement, so it follows the same
       // generation discipline as validation: newer author edits always win.
       if (generation !== validateGeneration.current) return;
-      setSource(JSON.stringify(detail.manifest, null, 2));
-      setFormat('json');
+      setSource(renderManifest(detail.manifest, format));
       invalidate();
       setLoadKey((key) => key + 1);
     } catch (caught) {
@@ -381,6 +412,15 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
           disabled={validating || loading || publishing || validation !== 'valid' || missingBucket}
         >
           Publish
+        </button>
+        <button
+          type="button"
+          className="fta-button"
+          onClick={handleConvert}
+          disabled={validating || loading || publishing || validation !== 'valid'}
+          title={validation === 'valid' ? undefined : 'Validate the source before converting.'}
+        >
+          {format === 'yaml' ? 'Convert to JSON' : 'Convert to YAML'}
         </button>
         {onBack !== undefined ? (
           <button type="button" className="fta-button fta-button-ghost" onClick={onBack}>
