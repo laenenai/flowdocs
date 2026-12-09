@@ -301,6 +301,9 @@ export function TemplatesPage() {
               {templates.length === 1 ? 'template' : 'templates'}
             </span>
           ) : null}
+          <Link className="button button-small" to="/templates/new">
+            New template
+          </Link>
         </div>
 
         {loadError ? (
