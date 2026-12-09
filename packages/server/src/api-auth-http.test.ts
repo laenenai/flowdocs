@@ -26,9 +26,16 @@ const mocks = vi.hoisted(() => {
       quote: input.quote,
       body: input.body,
       author: input.author,
-      anchor: input.assetId
-        ? {kind: 'image', assetId: input.assetId, x: input.x, y: input.y}
-        : {kind: 'text'},
+      anchor: input.annotationId !== undefined || input.page !== undefined
+        ? {
+          kind: 'pdf',
+          assetId: input.assetId,
+          annotationId: input.annotationId,
+          page: input.page,
+        }
+        : input.assetId
+          ? {kind: 'image', assetId: input.assetId, x: input.x, y: input.y}
+          : {kind: 'text'},
       createdAt: '2026-01-01T00:00:00.000Z',
       replies: [],
       resolved: false,
@@ -259,6 +266,8 @@ beforeAll(async () => {
   const app = api.createApi(
     {} as never,
     {} as never,
+    // Route authorization is under test, not the separately covered 30/min budget.
+    {rateLimiter: {take: async () => true}},
   );
   httpServer = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve, reject) => {
@@ -507,6 +516,123 @@ describe('real HTTP auth boundaries', () => {
         y: 0.75,
       }),
     );
+  });
+
+  it('creates a PDF-anchored thread and passes its anchor to persistence', async () => {
+    mocks.createCommentThread.mockClear();
+    mocks.createCommentThread.mockResolvedValueOnce({
+      id: 'pdf-thread',
+      documentId: DOCUMENT_ID,
+      quote: '',
+      body: 'PDF comment',
+      author: {id: 'user_123', name: 'Ada Lovelace', color: '#2563eb'},
+      anchor: {
+        kind: 'pdf',
+        assetId: ASSET_ID,
+        annotationId: 'annotation-1',
+        page: 3,
+      },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      replies: [],
+      resolved: false,
+    });
+
+    const response = await postComment('commenter', {
+      assetId: ASSET_ID,
+      annotationId: 'annotation-1',
+      page: 3,
+      body: 'PDF comment',
+      id: 'pdf-thread',
+    });
+
+    expect(response.status).toBe(201);
+    expect((await response.json()).thread.anchor).toEqual({
+      kind: 'pdf',
+      assetId: ASSET_ID,
+      annotationId: 'annotation-1',
+      page: 3,
+    });
+    expect(mocks.createCommentThread).toHaveBeenCalledWith(
+      DOCUMENT_ID,
+      expect.objectContaining({
+        assetId: ASSET_ID,
+        annotationId: 'annotation-1',
+        page: 3,
+        quote: '',
+      }),
+    );
+  });
+
+  it.each([
+    [
+      'annotation without page',
+      {assetId: ASSET_ID, annotationId: 'annotation-1'},
+      'assetId, annotationId, and page must be supplied together',
+    ],
+    [
+      'negative page',
+      {assetId: ASSET_ID, annotationId: 'annotation-1', page: -1},
+      'page must be a non-negative integer',
+    ],
+    [
+      'fractional page',
+      {assetId: ASSET_ID, annotationId: 'annotation-1', page: 1.5},
+      'page must be a non-negative integer',
+    ],
+    [
+      'non-string annotation id',
+      {assetId: ASSET_ID, annotationId: 123, page: 3},
+      'Invalid annotation id',
+    ],
+  ] as const)('rejects an invalid PDF anchor: %s', async (_name, anchor, message) => {
+    mocks.createCommentThread.mockClear();
+
+    const response = await postComment('commenter', {
+      body: 'bad PDF anchor',
+      id: 'bad-pdf-anchor',
+      ...anchor,
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({error: message});
+    expect(mocks.createCommentThread).not.toHaveBeenCalled();
+  });
+
+  it('rejects image coordinates mixed with a PDF anchor', async () => {
+    mocks.createCommentThread.mockClear();
+
+    const response = await postComment('commenter', {
+      assetId: ASSET_ID,
+      annotationId: 'annotation-1',
+      page: 3,
+      x: 0.5,
+      body: 'mixed anchors',
+      id: 'mixed-anchor',
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'Image and PDF anchor fields are mutually exclusive',
+    });
+    expect(mocks.createCommentThread).not.toHaveBeenCalled();
+  });
+
+  it('rejects a PDF anchor whose asset belongs to another document', async () => {
+    mocks.createCommentThread.mockClear();
+    mocks.getAsset.mockClear();
+
+    const response = await postComment('commenter', {
+      assetId: OTHER_ASSET_ID,
+      annotationId: 'annotation-1',
+      page: 3,
+      body: 'cross-document PDF',
+      id: 'cross-doc-pdf',
+    });
+
+    expect(response.status).toBe(404);
+    expect(mocks.getAsset).toHaveBeenCalledWith(DOCUMENT_ID, OTHER_ASSET_ID);
+    expect(mocks.createCommentThread).not.toHaveBeenCalled();
   });
 
   it('returns image anchors when listing threads', async () => {

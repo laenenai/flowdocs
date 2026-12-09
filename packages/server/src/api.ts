@@ -400,6 +400,20 @@ type ImageAnchorInput = {
   y: number;
 };
 
+type PdfAnchorInput = {
+  assetId: string;
+  annotationId: string;
+  page: number;
+};
+
+type CommentAnchorBody = {
+  assetId?: unknown;
+  x?: unknown;
+  y?: unknown;
+  annotationId?: unknown;
+  page?: unknown;
+} | undefined;
+
 function readCoordinate(value: unknown, field: 'x' | 'y'): number {
   if (
     typeof value !== 'number' ||
@@ -419,11 +433,7 @@ function readCoordinate(value: unknown, field: 'x' | 'y'): number {
  * All three fields must appear together. Returns `undefined` for a legacy
  * text thread.
  */
-function readImageAnchor(body: {
-  assetId?: unknown;
-  x?: unknown;
-  y?: unknown;
-} | undefined): ImageAnchorInput | undefined {
+function readImageAnchor(body: CommentAnchorBody): ImageAnchorInput | undefined {
   const hasAssetId = body?.assetId !== undefined;
   const hasX = body?.x !== undefined;
   const hasY = body?.y !== undefined;
@@ -441,6 +451,46 @@ function readImageAnchor(body: {
     x: readCoordinate(body.x, 'x'),
     y: readCoordinate(body.y, 'y'),
   };
+}
+
+function readPdfAnchor(body: CommentAnchorBody): PdfAnchorInput | undefined {
+  const hasAssetId = body?.assetId !== undefined;
+  const hasAnnotationId = body?.annotationId !== undefined;
+  const hasPage = body?.page !== undefined;
+  if (!hasAnnotationId && !hasPage) {
+    return undefined;
+  }
+  if (!body || !hasAssetId || !hasAnnotationId || !hasPage) {
+    throw new HttpError(400, 'assetId, annotationId, and page must be supplied together');
+  }
+  if (typeof body.assetId !== 'string') {
+    throw new HttpError(400, 'Invalid asset id');
+  }
+  if (
+    typeof body.annotationId !== 'string' ||
+    !/^[A-Za-z0-9_-]{1,64}$/.test(body.annotationId)
+  ) {
+    throw new HttpError(400, 'Invalid annotation id');
+  }
+  if (!Number.isInteger(body.page) || (body.page as number) < 0) {
+    throw new HttpError(400, 'page must be a non-negative integer');
+  }
+  return {
+    assetId: requireAssetId(body.assetId),
+    annotationId: body.annotationId,
+    page: body.page as number,
+  };
+}
+
+function readCommentAnchor(
+  body: CommentAnchorBody,
+): ImageAnchorInput | PdfAnchorInput | undefined {
+  const hasImageFields = body?.x !== undefined || body?.y !== undefined;
+  const hasPdfFields = body?.annotationId !== undefined || body?.page !== undefined;
+  if (hasImageFields && hasPdfFields) {
+    throw new HttpError(400, 'Image and PDF anchor fields are mutually exclusive');
+  }
+  return hasPdfFields ? readPdfAnchor(body) : readImageAnchor(body);
 }
 
 function readCommentId(value: unknown): string {
@@ -1420,8 +1470,8 @@ export function createApi(
           );
         }
       }
-      const anchor = readImageAnchor(req.body);
-      // Image threads may omit the quote; text threads still require one.
+      const anchor = readCommentAnchor(req.body);
+      // Image and PDF threads may omit the quote; text threads still require one.
       const quote = anchor
         ? readOptionalCommentText(req.body?.quote, 'quote', 2000)
         : readCommentText(req.body?.quote, 'quote', 2000);
