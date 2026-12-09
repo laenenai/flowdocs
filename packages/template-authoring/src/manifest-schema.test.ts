@@ -11,54 +11,27 @@ function errorsFor(value: unknown): ErrorObject[] {
   return validate.errors ?? [];
 }
 
-const schemaOne = {
+const treeManifest = {
   schema: 1,
-  id: 'vendor-policy',
-  version: '1.0.0',
-  label: {en: 'Vendor policy'},
-  approval: {mode: 'single', role: 'reviewer'},
-  blocks: [
-    {key: 'summary', type: 'paragraph', label: {en: 'Summary'}, required: true},
-    {key: 'risks', type: 'bulleted-list', label: 'Risks', required: false, initialItems: ['One']},
-    {key: 'matrix', type: 'table', label: {en: 'Matrix'}, required: false, table: {columns: ['A', 'B']}},
-  ],
-  checks: [
-    {id: 'summary-present', kind: 'block_present', block: 'summary', message: 'Summary required'},
-    {id: 'summary-words', kind: 'block_min_words', block: 'summary', min: 20, message: 'Too short', severity: 'advisory'},
-  ],
-};
-
-const schemaTwo = {
-  schema: 2,
-  id: 'vendor-policy-v2',
-  version: '2.0.0',
-  label: 'Vendor policy v2',
-  workflow: {id: 'flowdoc/single-review', version: 1},
-  sections: [{key: 'intro', label: {en: 'Introduction'}, lockOverrideRoles: ['owner']}],
-  acl: {
-    editor: {
-      label: {en: 'Editor'},
-      sections: {intro: ['read', 'comment', 'edit']},
-    },
-  },
-  blocks: [
-    {key: 'intro', type: 'paragraph', label: {en: 'Intro'}, required: true, section: 'intro', readonly: false},
-  ],
-  checks: [],
-};
-
-const schemaThree = {
-  schema: 3,
   kind: 'tree',
   id: 'tree-policy',
   version: '1.0.0',
   defaultLocale: 'en',
   label: {en: 'Tree policy'},
+  instructions: {en: 'Author a policy tree.'},
+  workflow: {id: 'flowdoc/single-review', version: 1},
   acl: {
-    owner: {label: {en: 'Owner'}, capabilities: ['read', 'comment', 'edit', 'review', 'manage_tree']},
+    owner: {
+      label: {en: 'Owner'},
+      capabilities: ['read', 'comment', 'edit', 'review', 'manage_tree'],
+    },
+    editor: {
+      label: {en: 'Editor'},
+      capabilities: ['read', 'comment', 'edit'],
+    },
   },
   authoring: {
-    presence: 'required',
+    presence: 'optional',
     removal: 'subtree',
     addChildren: 'any',
     minChildren: 0,
@@ -67,23 +40,60 @@ const schemaThree = {
     movable: {reorder: true, reparent: true},
   },
   sectionTypes: {
-    summary: {
-      label: {en: 'Summary'},
-      content: {kind: 'document', template: {id: 'vendor-policy', version: '1.0.0'}},
-      authoring: {presence: 'required'},
+    overview: {
+      label: {en: 'Overview'},
+      content: {kind: 'document'},
+      review: 'required',
+      blocks: [
+        {
+          key: 'summary',
+          type: 'paragraph',
+          label: {en: 'Summary'},
+          required: true,
+          instructions: {en: 'Summarize the work.'},
+        },
+        {
+          key: 'items',
+          type: 'table',
+          label: {en: 'Items'},
+          required: false,
+          readonly: true,
+          table: {columns: ['Item', 'Owner']},
+        },
+      ],
+      checks: [
+        {
+          id: 'summary-filled',
+          kind: 'block_filled',
+          block: 'summary',
+          message: 'Fill in the summary.',
+          severity: 'blocking',
+        },
+      ],
     },
     detail: {
       label: {en: 'Detail'},
       content: {kind: 'host', hostType: 'wiki', hostConfig: {page: 'x'}},
       hostTypes: ['wiki'],
+      authoring: {presence: 'optional'},
       acl: {owner: ['read', 'edit']},
+      review: 'none',
     },
   },
   tree: {
     root: {
       key: 'root',
-      type: 'summary',
+      type: 'overview',
       label: {en: 'Root'},
+      authoring: {
+        presence: 'required',
+        removal: 'forbid',
+        addChildren: ['detail'],
+        minChildren: 0,
+        maxChildren: null,
+        renamable: true,
+        movable: {reorder: false, reparent: false},
+      },
       children: [
         {
           key: 'detail',
@@ -98,64 +108,78 @@ const schemaThree = {
 };
 
 describe('manifestSchema', () => {
-  it('accepts schema-1 authoring input without defaultLocale', () => {
-    expect(errorsFor(schemaOne)).toEqual([]);
+  it('accepts a schema-1 tree with policies, placements, blocks, and host content', () => {
+    expect(errorsFor(treeManifest)).toEqual([]);
   });
 
-  it('accepts schema-2 input with the edit capability', () => {
-    expect(errorsFor(schemaTwo)).toEqual([]);
+  it('rejects schema 2 and schema 3 inputs', () => {
+    expect(errorsFor({...treeManifest, schema: 2}).length).toBeGreaterThan(0);
+    expect(errorsFor({...treeManifest, schema: 3}).length).toBeGreaterThan(0);
   });
 
-  it('accepts schema-3 input with tree policies, placements, and host content', () => {
-    expect(errorsFor(schemaThree)).toEqual([]);
-  });
-
-  it('accepts a normalized schema-2 manifest using write', () => {
-    const normalized = structuredClone(schemaTwo);
-    normalized.acl.editor.sections.intro = ['read', 'comment', 'write'];
-    expect(errorsFor(normalized)).toEqual([]);
-  });
-
-  it('accepts a schema-2 section capability as a single string', () => {
-    const scalar = structuredClone(schemaTwo);
-    (scalar.acl.editor.sections as Record<string, unknown>).intro = 'read';
-    expect(errorsFor(scalar)).toEqual([]);
+  it('rejects the retired document-template fields', () => {
+    const withApproval = {...treeManifest, approval: {mode: 'single', role: 'reviewer'}};
+    expect(
+      errorsFor(withApproval).some((error) => error.keyword === 'additionalProperties'),
+    ).toBe(true);
+    const withLegacyMigration = {
+      ...treeManifest,
+      legacyMigration: {rootPlacement: 'root', sectionType: 'overview'},
+    };
+    expect(
+      errorsFor(withLegacyMigration).some(
+        (error) => error.keyword === 'additionalProperties',
+      ),
+    ).toBe(true);
   });
 
   it('rejects unknown root fields', () => {
-    const errors = errorsFor({...schemaOne, nope: true});
+    const errors = errorsFor({...treeManifest, nope: true});
     expect(errors.some((error) => error.keyword === 'additionalProperties')).toBe(true);
   });
 
-  it('rejects an unsupported schema value', () => {
-    const errors = errorsFor({...schemaOne, schema: 4});
-    expect(errors.length).toBeGreaterThan(0);
+  it('requires kind tree', () => {
+    expect(errorsFor({...treeManifest, kind: 'document'}).length).toBeGreaterThan(0);
   });
 
-  it('rejects a missing approval on schema 1', () => {
-    const missing = structuredClone(schemaOne) as {approval?: unknown};
-    delete missing.approval;
+  it('requires the complete baseline authoring policy', () => {
+    const missing = structuredClone(treeManifest) as {
+      authoring: Record<string, unknown>;
+    };
+    delete missing.authoring.movable;
+    expect(errorsFor(missing).some((error) => error.keyword === 'required')).toBe(true);
+  });
+
+  it('requires an explicit owner role', () => {
+    const missing = structuredClone(treeManifest) as {acl: Record<string, unknown>};
+    delete missing.acl.owner;
     expect(errorsFor(missing).some((error) => error.keyword === 'required')).toBe(true);
   });
 
   it('rejects an unknown block type', () => {
-    const bad = structuredClone(schemaOne);
-    bad.blocks[0].type = 'video';
+    const bad = structuredClone(treeManifest);
+    bad.sectionTypes.overview.blocks[0]!.type = 'video';
     expect(errorsFor(bad).length).toBeGreaterThan(0);
   });
 
   it('rejects a numeric version', () => {
-    const bad = {...schemaOne, version: 1.0};
+    const bad = {...treeManifest, version: 1.0};
     expect(errorsFor(bad).length).toBeGreaterThan(0);
   });
 
-  it('rejects a schema-3 defaultLocale outside en/ar', () => {
-    expect(errorsFor({...schemaThree, defaultLocale: 'fr'}).length).toBeGreaterThan(0);
+  it('rejects a defaultLocale outside en/ar', () => {
+    expect(errorsFor({...treeManifest, defaultLocale: 'fr'}).length).toBeGreaterThan(0);
   });
 
-  it('rejects a schema-3 placement missing children', () => {
-    const bad = structuredClone(schemaThree);
+  it('rejects a placement missing children', () => {
+    const bad = structuredClone(treeManifest);
     delete (bad.tree.root.children[0] as {children?: unknown}).children;
     expect(errorsFor(bad).some((error) => error.keyword === 'required')).toBe(true);
+  });
+
+  it('rejects a section capability that is not an array', () => {
+    const bad = structuredClone(treeManifest);
+    (bad.acl.editor as {capabilities: unknown}).capabilities = 'read';
+    expect(errorsFor(bad).length).toBeGreaterThan(0);
   });
 });

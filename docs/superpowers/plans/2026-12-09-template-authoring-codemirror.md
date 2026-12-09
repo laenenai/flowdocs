@@ -27,7 +27,7 @@
 
 1. **Controlled-value integrity:** external source replacements (load, convert, reset) update the editor document exactly once without echo loops or re-invalidating an in-flight conversion, and user edits propagate once and keep the generation/invalidate behavior. (Pinned by Task 2's `externalValueChange` unit test, Task 3's test double, and Task 4's real-editor autocomplete/convert/typing path.)
 2. **Accessibility and keyboard:** the editor is a labelled multiline textbox, Tab leaves it, completion is reachable by keyboard, and the focus ring is visible. (Pinned by Task 2's content attributes and Task 4's keyboard e2e.)
-3. **Schema fidelity:** valid authoring input is not falsely flagged — omitted `defaultLocale` on schemas 1/2, `edit` capability, schema-3 `en`/`ar`, tree policy/placements — while unknown fields, bad enums, and missing required fields are flagged. (Pinned by Task 1's AJV valid/invalid fixtures.)
+3. **Schema fidelity:** valid schema-1 tree authoring input is not falsely flagged — tree policy/placements, section-owned blocks/checks, host content, and `en`/`ar` defaultLocale — while unknown fields, bad enums, retired schema-2/3 fields, and missing required fields are flagged. (Pinned by Task 1's AJV valid/invalid fixtures.)
 4. **Format switching:** YAML ↔ JSON reconfigures the language/schema without losing the document, and conversion/load still work. (Pinned by Task 2's compartment behavior and Task 4's e2e format switch.)
 5. **Bundle isolation:** CodeMirror is absent from the main app chunk, present in the lazy authoring chunk, and the embedded Go build serves that chunk through the real BFF. (Pinned by Task 4's chunk inspection and e2e.)
 
@@ -73,54 +73,27 @@ function errorsFor(value: unknown): ErrorObject[] {
   return validate.errors ?? [];
 }
 
-const schemaOne = {
+const treeManifest = {
   schema: 1,
-  id: 'vendor-policy',
-  version: '1.0.0',
-  label: {en: 'Vendor policy'},
-  approval: {mode: 'single', role: 'reviewer'},
-  blocks: [
-    {key: 'summary', type: 'paragraph', label: {en: 'Summary'}, required: true},
-    {key: 'risks', type: 'bulleted-list', label: 'Risks', required: false, initialItems: ['One']},
-    {key: 'matrix', type: 'table', label: {en: 'Matrix'}, required: false, table: {columns: ['A', 'B']}},
-  ],
-  checks: [
-    {id: 'summary-present', kind: 'block_present', block: 'summary', message: 'Summary required'},
-    {id: 'summary-words', kind: 'block_min_words', block: 'summary', min: 20, message: 'Too short', severity: 'advisory'},
-  ],
-};
-
-const schemaTwo = {
-  schema: 2,
-  id: 'vendor-policy-v2',
-  version: '2.0.0',
-  label: 'Vendor policy v2',
-  workflow: {id: 'flowdoc/single-review', version: 1},
-  sections: [{key: 'intro', label: {en: 'Introduction'}, lockOverrideRoles: ['owner']}],
-  acl: {
-    editor: {
-      label: {en: 'Editor'},
-      sections: {intro: ['read', 'comment', 'edit']},
-    },
-  },
-  blocks: [
-    {key: 'intro', type: 'paragraph', label: {en: 'Intro'}, required: true, section: 'intro', readonly: false},
-  ],
-  checks: [],
-};
-
-const schemaThree = {
-  schema: 3,
   kind: 'tree',
   id: 'tree-policy',
   version: '1.0.0',
   defaultLocale: 'en',
   label: {en: 'Tree policy'},
+  instructions: {en: 'Author a policy tree.'},
+  workflow: {id: 'flowdoc/single-review', version: 1},
   acl: {
-    owner: {label: {en: 'Owner'}, capabilities: ['read', 'comment', 'edit', 'review', 'manage_tree']},
+    owner: {
+      label: {en: 'Owner'},
+      capabilities: ['read', 'comment', 'edit', 'review', 'manage_tree'],
+    },
+    editor: {
+      label: {en: 'Editor'},
+      capabilities: ['read', 'comment', 'edit'],
+    },
   },
   authoring: {
-    presence: 'required',
+    presence: 'optional',
     removal: 'subtree',
     addChildren: 'any',
     minChildren: 0,
@@ -129,23 +102,60 @@ const schemaThree = {
     movable: {reorder: true, reparent: true},
   },
   sectionTypes: {
-    summary: {
-      label: {en: 'Summary'},
-      content: {kind: 'document', template: {id: 'vendor-policy', version: '1.0.0'}},
-      authoring: {presence: 'required'},
+    overview: {
+      label: {en: 'Overview'},
+      content: {kind: 'document'},
+      review: 'required',
+      blocks: [
+        {
+          key: 'summary',
+          type: 'paragraph',
+          label: {en: 'Summary'},
+          required: true,
+          instructions: {en: 'Summarize the work.'},
+        },
+        {
+          key: 'items',
+          type: 'table',
+          label: {en: 'Items'},
+          required: false,
+          readonly: true,
+          table: {columns: ['Item', 'Owner']},
+        },
+      ],
+      checks: [
+        {
+          id: 'summary-filled',
+          kind: 'block_filled',
+          block: 'summary',
+          message: 'Fill in the summary.',
+          severity: 'blocking',
+        },
+      ],
     },
     detail: {
       label: {en: 'Detail'},
       content: {kind: 'host', hostType: 'wiki', hostConfig: {page: 'x'}},
       hostTypes: ['wiki'],
+      authoring: {presence: 'optional'},
       acl: {owner: ['read', 'edit']},
+      review: 'none',
     },
   },
   tree: {
     root: {
       key: 'root',
-      type: 'summary',
+      type: 'overview',
       label: {en: 'Root'},
+      authoring: {
+        presence: 'required',
+        removal: 'forbid',
+        addChildren: ['detail'],
+        minChildren: 0,
+        maxChildren: null,
+        renamable: true,
+        movable: {reorder: false, reparent: false},
+      },
       children: [
         {
           key: 'detail',
@@ -160,59 +170,79 @@ const schemaThree = {
 };
 
 describe('manifestSchema', () => {
-  it('accepts schema-1 authoring input without defaultLocale', () => {
-    expect(errorsFor(schemaOne)).toEqual([]);
+  it('accepts a schema-1 tree with policies, placements, blocks, and host content', () => {
+    expect(errorsFor(treeManifest)).toEqual([]);
   });
 
-  it('accepts schema-2 input with the edit capability', () => {
-    expect(errorsFor(schemaTwo)).toEqual([]);
+  it('rejects schema 2 and schema 3 inputs', () => {
+    expect(errorsFor({...treeManifest, schema: 2}).length).toBeGreaterThan(0);
+    expect(errorsFor({...treeManifest, schema: 3}).length).toBeGreaterThan(0);
   });
 
-  it('accepts schema-3 input with tree policies, placements, and host content', () => {
-    expect(errorsFor(schemaThree)).toEqual([]);
-  });
-
-  it('accepts a normalized schema-2 manifest using write', () => {
-    const normalized = structuredClone(schemaTwo);
-    normalized.acl.editor.sections.intro = ['read', 'comment', 'write'];
-    expect(errorsFor(normalized)).toEqual([]);
+  it('rejects the retired document-template fields', () => {
+    const withApproval = {...treeManifest, approval: {mode: 'single', role: 'reviewer'}};
+    expect(
+      errorsFor(withApproval).some((error) => error.keyword === 'additionalProperties'),
+    ).toBe(true);
+    const withLegacyMigration = {
+      ...treeManifest,
+      legacyMigration: {rootPlacement: 'root', sectionType: 'overview'},
+    };
+    expect(
+      errorsFor(withLegacyMigration).some(
+        (error) => error.keyword === 'additionalProperties',
+      ),
+    ).toBe(true);
   });
 
   it('rejects unknown root fields', () => {
-    const errors = errorsFor({...schemaOne, nope: true});
+    const errors = errorsFor({...treeManifest, nope: true});
     expect(errors.some((error) => error.keyword === 'additionalProperties')).toBe(true);
   });
 
-  it('rejects an unsupported schema value', () => {
-    const errors = errorsFor({...schemaOne, schema: 4});
-    expect(errors.length).toBeGreaterThan(0);
+  it('requires kind tree', () => {
+    expect(errorsFor({...treeManifest, kind: 'document'}).length).toBeGreaterThan(0);
   });
 
-  it('rejects a missing approval on schema 1', () => {
-    const missing = structuredClone(schemaOne) as {approval?: unknown};
-    delete missing.approval;
+  it('requires the complete baseline authoring policy', () => {
+    const missing = structuredClone(treeManifest) as {
+      authoring: Record<string, unknown>;
+    };
+    delete missing.authoring.movable;
+    expect(errorsFor(missing).some((error) => error.keyword === 'required')).toBe(true);
+  });
+
+  it('requires an explicit owner role', () => {
+    const missing = structuredClone(treeManifest) as {acl: Record<string, unknown>};
+    delete missing.acl.owner;
     expect(errorsFor(missing).some((error) => error.keyword === 'required')).toBe(true);
   });
 
   it('rejects an unknown block type', () => {
-    const bad = structuredClone(schemaOne);
-    bad.blocks[0].type = 'video';
+    const bad = structuredClone(treeManifest);
+    bad.sectionTypes.overview.blocks[0]!.type = 'video';
     expect(errorsFor(bad).length).toBeGreaterThan(0);
   });
 
   it('rejects a numeric version', () => {
-    const bad = {...schemaOne, version: 1.0};
+    const bad = {...treeManifest, version: 1.0};
     expect(errorsFor(bad).length).toBeGreaterThan(0);
   });
 
-  it('rejects a schema-3 defaultLocale outside en/ar', () => {
-    expect(errorsFor({...schemaThree, defaultLocale: 'fr'}).length).toBeGreaterThan(0);
+  it('rejects a defaultLocale outside en/ar', () => {
+    expect(errorsFor({...treeManifest, defaultLocale: 'fr'}).length).toBeGreaterThan(0);
   });
 
-  it('rejects a schema-3 placement missing children', () => {
-    const bad = structuredClone(schemaThree);
+  it('rejects a placement missing children', () => {
+    const bad = structuredClone(treeManifest);
     delete (bad.tree.root.children[0] as {children?: unknown}).children;
     expect(errorsFor(bad).some((error) => error.keyword === 'required')).toBe(true);
+  });
+
+  it('rejects a section capability that is not an array', () => {
+    const bad = structuredClone(treeManifest);
+    (bad.acl.editor as {capabilities: unknown}).capabilities = 'read';
+    expect(errorsFor(bad).length).toBeGreaterThan(0);
   });
 });
 ```
@@ -225,32 +255,20 @@ Expected: FAIL because `./manifest-schema.js` does not exist.
 
 - [ ] **Step 4: Implement `manifest-schema.ts`**
 
-Export `manifestSchema: Record<string, unknown>` (or a local structural alias) using draft-07 (`$schema: 'http://json-schema.org/draft-07/schema#'`), `definitions`, and a top-level `oneOf` of the three source schemas.
+Export `manifestSchema: Record<string, unknown>` (or a local structural alias) using draft-07 (`$schema: 'http://json-schema.org/draft-07/schema#'`), `definitions`, and a single schema-1 tree branch.
 
 Required shape and rules:
 
 - **Localized text:** `oneOf` a non-empty string or an object with optional `en`/`ar` strings, `additionalProperties: false`, `minProperties: 1`.
 - **Common fields:** `id` non-empty string; `version` string with pattern `^\d+\.\d+\.\d+$`; `label` localized text; `instructions` localized text (optional).
-- **Schema 1** (`schema: const 1`): required `id`, `version`, `label`, `approval`, `blocks`, `checks`; optional `defaultLocale` (non-empty string) and `instructions`; `additionalProperties: false`.
-  - `approval`: `{mode: const 'single', role: const 'reviewer'}`, closed.
-  - `blocks`: array of schema-1 blocks.
-  - `checks`: array of checks.
-- **Schema 2** (`schema: const 2`): required `id`, `version`, `label`, `workflow`, `sections`, `blocks`, `checks`; optional `defaultLocale`, `instructions`, `acl`; `additionalProperties: false`.
-  - `workflow`: `{id: non-empty string, version: integer}`, closed.
-  - `sections`: array, `minItems: 1`, each `{key, label, instructions?, lockOverrideRoles?: string[]}`, closed.
-  - `acl`: object whose values are `{label, sections: object of capability arrays}`, closed; input capabilities are `read|comment|edit|write|review`.
-  - `blocks`: array of schema-2 blocks (schema-1 block plus optional `section` string and `readonly` boolean).
-- **Schema 3** (`schema: const 3`): required `kind: const 'tree'`, `id`, `version`, `defaultLocale` (enum `en`/`ar`), `label`, `acl`, `authoring`, `sectionTypes`, `tree`; optional `instructions`, `legacyMigration`; `additionalProperties: false`.
-  - `acl`: object of `{label, capabilities: array of read|comment|edit|review|manage_tree}`, closed objects.
-  - `authoring`: complete policy: required `presence` (required|optional), `removal` (subtree|promote|forbid), `addChildren` (`any` | `none` | string[]), `minChildren` integer `>= 0`, `maxChildren` integer `>= 0` or null, `renamable` boolean, `movable` `{reorder: boolean, reparent: boolean}`, closed.
-  - `sectionTypes`: object of `{label, instructions?, content, hostTypes?: string[], authoring?: partial policy, acl?: object of tree capabilities}`, closed; `minProperties: 1`; keys are arbitrary strings.
-  - `placement`: required `key`, `type`, `label`, `children`; optional `instructions`, `content`, `authoring` (partial policy plus `initial: included|omitted`), `acl` (object of tree capabilities), closed; `children` is an array of placements (recursive `$ref`).
-  - `content`: `oneOf` `{kind: const 'document', template?: {id, version}}` or `{kind: const 'host', hostType: string, hostConfig: open object, hostRoleExpectations?: {read?: string[], edit?: string[]}}`, closed.
-  - `tree`: `{root: placement}`, closed.
-  - `legacyMigration`: `{rootPlacement: string, sectionType: string}`, closed.
-- **Blocks (shared):** required `key`, `type`, `label`, `required`; `type` enum `heading|paragraph|bulleted-list|numbered-list|table`; optional `level` integer 1–6, `instructions`, `initialText`, `initialItems: string[]`, `table: {columns: string[], initialRows?: string[][]}`; closed.
+- **Root** (`schema: const 1`, `kind: const 'tree'`): required `id`, `version`, `defaultLocale` (enum `en`/`ar`), `label`, `acl`, `authoring`, `sectionTypes`, `tree`; optional `instructions`, `workflow`; `additionalProperties: false`. Schema 2/3 branches and `legacyMigration` are intentionally absent.
+- **ACL:** `acl` is a closed role map with an explicit `owner`; each role is `{label, capabilities}` with capabilities as a non-empty array of `read|comment|edit|review|manage_tree`. Overrides reuse the same capability arrays.
+- **Authoring:** complete baseline policy requires `presence` (required|optional), `removal` (subtree|promote|forbid), `addChildren` (`any` | `none` | string[]), `minChildren` integer `>= 0`, `maxChildren` integer `>= 0` or null, `renamable` boolean, `movable` `{reorder: boolean, reparent: boolean}`, closed. Section types may use a partial policy; placements may add `initial: included|omitted`.
+- **Section types:** object with `minProperties: 1`; each entry is `{label, instructions?, content, hostTypes?, authoring?, acl?, blocks?, checks?, lockOverrideRoles?, review?}`, closed. `content` is `oneOf` `{kind: const 'document'}` or `{kind: const 'host', hostType, hostConfig, hostRoleExpectations?}`; `hostConfig` is an open object.
+- **Placement:** required `key`, `type`, `label`, `children`; optional `instructions`, `authoring` (partial policy plus `initial`), `acl`, closed; `children` is an array of placements (recursive `$ref`). The root placement requires the complete baseline policy.
+- **Blocks:** required `key`, `type`, `label`, `required`; `type` enum `heading|paragraph|bulleted-list|numbered-list|table`; optional `level` integer 1–6, `instructions`, `initialText`, `initialItems: string[]`, `table: {columns: string[], initialRows?: string[][]}`, `readonly`; closed.
 - **Checks:** required `id`, `kind`, `block`, `message`; `kind` enum `block_present|block_filled|block_min_words|table_min_rows|table_required_cells`; optional `min` integer, `columns: string[]`, `severity` enum `blocking|advisory`; closed.
-- Add a comment at the top: this is the **authoring input** schema, advisory only; the server (`packages/server/src/templates/validate.ts` and `tree-manifest.ts`) is authoritative. Note the input/normalized differences (`defaultLocale` optional on 1/2; `edit` accepted and normalized to `write`).
+- Add a comment at the top: this is the **authoring input** schema, advisory only; the server (`packages/server/src/templates/validate.ts` and `tree-manifest.ts`) is authoritative.
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
