@@ -797,7 +797,7 @@ with the corpus; see the spec's "Corpus and provenance".
 
 ### Task 5 active-content and cap evidence (2026-12-10)
 
-Generate the 23 committed synthetic fixtures and their hash/provenance record:
+Generate the 22 committed synthetic fixtures and their hash/provenance record:
 
 ```bash
 node packages/pdfium-wasm/test-fixtures/security/generate.mjs
@@ -826,7 +826,7 @@ license, byte counts, and SHA-256 values are in
 | `non-number-length-reference.pdf` | Indirect `/Length` resolves to a literal string and fails closed. |
 | `missing-length-reference.pdf` | Indirect `/Length` targets an absent object and fails closed. |
 | `deep-nesting.pdf` | Four thousand arrays trigger the depth-64 guard before PDFium. |
-| `quadratic-headers.pdf` | Exactly 15 MiB of unterminated headers reject under one second without an engine open call. |
+| In-memory quadratic-header input | Exactly 15 MiB of unterminated headers are synthesized at test time; optional generator output is gitignored and excluded from committed provenance. Rejection stays under one second without an engine open call. |
 | `object-stream.pdf` | Valid Flate `/ObjStm` and xref stream both pass bounded preflight and render. |
 | `xref-stream.pdf` | Valid Flate `/XRef` stream passes and renders. |
 | `corrupt-length.pdf`, `missing-length.pdf` | Exact stream bounds are inconclusive; both fail closed with `OpenFailed`. |
@@ -841,8 +841,11 @@ filesystem effects. The embedded payload is checked against all facade outputs.
 JavaScript/XFA globals observe only the Node host realm and are supplementary;
 the build/artifact checks above are the primary no-script evidence. XFA/action
 spies require every listed export to exist and be wrapped. URI activation remains
-a browser case. A separate determinism test regenerates all 23 PDFs plus
+a browser case. A separate determinism test regenerates all 22 committed PDFs plus
 provenance under the recorded Node/zlib runtime and byte-compares every file.
+The 15 MiB worst case is synthesized in memory by the active-content test; the
+separate `--include-worst-case` generator option can materialize identical bytes
+on demand but is gitignored and deliberately excluded from the provenance list.
 
 The pinned build is `@hyzyla/pdfium` 3.0.1 / pdfium-lib `8046d`, PDFium
 `chromium/8046`, Emscripten 6.0.0. The actual reviewed upstream build recipe is

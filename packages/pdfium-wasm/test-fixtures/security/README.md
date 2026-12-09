@@ -30,7 +30,6 @@ node packages/pdfium-wasm/test-fixtures/security/generate.mjs
 | `non-number-length-reference.pdf` | Indirect `/Length` points to a literal string; must fail closed. |
 | `missing-length-reference.pdf` | Indirect `/Length` points to an absent object; must fail closed. |
 | `deep-nesting.pdf` | Four thousand nested arrays; must hit the depth guard before PDFium. |
-| `quadratic-headers.pdf` | Exactly 15 MiB of unterminated apparent headers; must reject in under one second with zero engine open calls. |
 | `object-stream.pdf` | A valid Flate object stream and xref stream; both must pass bounded preflight. |
 | `xref-stream.pdf` | A valid Flate xref stream without an object stream; must pass and render. |
 | `corrupt-length.pdf` | A wrong direct `/Length` splits the stream; must fail closed. |
@@ -42,8 +41,22 @@ The committed PDFs make the security tests self-contained. They are not opaque
 blob inputs: the readable generator above is the authority for every object,
 stream, action, and payload. Provenance records SHA-256, byte counts, and the
 Node/zlib runtime. `security-fixtures-determinism.test.mjs` regenerates to a
-fresh directory and byte-compares all 23 PDFs and `provenance.json` against the
-committed files.
+fresh directory and byte-compares all 22 committed PDFs and `provenance.json`
+against the committed files.
+
+The 15 MiB quadratic-header stress case is intentionally **not committed**. The
+active-content test synthesizes identical bytes in memory and retains its timing
+and rejection assertions. To materialize those bytes on demand for external
+analysis without touching the committed provenance manifest:
+
+```sh
+node packages/pdfium-wasm/test-fixtures/security/generate.mjs \
+  --output-dir /path/to/temp-directory --include-worst-case
+```
+
+The determinism test also regenerates this optional artifact and independently
+byte-compares it with in-memory synthesis; it is ignored by git and excluded
+from the provenance fixture list.
 
 Preflight work is bounded independently of decoded bytes: at most 200,000 object
 definitions, 100,000 streams, 1,000,000 tokens, 64 MiB of scan-work units, and

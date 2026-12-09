@@ -154,15 +154,6 @@
       "notes": "Four thousand nested arrays; the nesting guard must reject before JavaScript stack exhaustion."
     },
     {
-      "id": "quadratic-headers-work-budget",
-      "path": "packages/pdfium-wasm/test-fixtures/security/quadratic-headers.pdf",
-      "bytes": 15728640,
-      "sha256": "2e27c881ebcff83e5a9aaa4a78ddac5ed3dd3a9d55ca53b3713dc3db73cc63e3",
-      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
-      "license": "MIT (synthetic, first-party fixture; no customer data)",
-      "notes": "Fifteen MiB of unterminated apparent object headers; single-pass preflight must reject quickly without PDFium."
-    },
-    {
       "id": "flate-object-stream",
       "path": "packages/pdfium-wasm/test-fixtures/security/object-stream.pdf",
       "bytes": 610,

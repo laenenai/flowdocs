@@ -22,6 +22,9 @@ coverage/
 packages/pdfium-wasm/target/
 packages/pdfium-wasm/pkg/
 
+# Optional 15 MiB preflight stress artifact; tests synthesize these bytes in memory.
+packages/pdfium-wasm/test-fixtures/security/quadratic-headers.pdf
+
 # Generated PDF gate-corpus fixtures (rebuild with node scripts/pdf-corpus/generate.mjs).
 packages/pdfium-wasm/test-fixtures/generated/
 

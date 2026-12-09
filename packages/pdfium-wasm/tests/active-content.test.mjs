@@ -168,7 +168,7 @@ describe('generated security fixture provenance', () => {
     expect(provenance.synthetic).toBe(true);
     expect(provenance.customerData).toBe(false);
     expect(provenance.generator).toBe('packages/pdfium-wasm/test-fixtures/security/generate.mjs');
-    expect(provenance.fixtures).toHaveLength(23);
+    expect(provenance.fixtures).toHaveLength(22);
     for (const record of provenance.fixtures) {
       const bytes = readFileSync(new URL(`../../../${record.path}`, import.meta.url));
       expect(record.bytes).toBe(bytes.length);
@@ -307,8 +307,15 @@ describe('resource limits fail closed with a typed error', () => {
   });
 
   test('rejects quadratic apparent object headers within the preflight work budget', () => {
+    // Identical to generate.mjs optional quadraticHeaders() output, constructed
+    // in memory so a 15 MiB denial-of-service artifact never enters git.
+    const fragment = Buffer.from('1 0 obj (', 'latin1');
+    const bytes = Buffer.alloc(15 * 1024 * 1024);
+    for (let offset = 0; offset < bytes.length; offset += fragment.length) {
+      fragment.copy(bytes, offset, 0, Math.min(fragment.length, bytes.length - offset));
+    }
     const started = performance.now();
-    expect(() => facade.open_document(fixture('quadratic-headers.pdf')))
+    expect(() => facade.open_document(bytes))
       .toThrow(/^OpenFailed: /);
     const elapsedMs = performance.now() - started;
     expect(elapsedMs, `preflight took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(1000);

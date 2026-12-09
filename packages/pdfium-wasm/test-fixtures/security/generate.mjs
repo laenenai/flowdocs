@@ -17,6 +17,7 @@ const OUTPUT_DIR = outputArgument === -1
 if (outputArgument !== -1 && process.argv[outputArgument + 1] === undefined) {
   throw new Error('--output-dir requires a directory');
 }
+const INCLUDE_WORST_CASE = process.argv.includes('--include-worst-case');
 const DECODED_STREAM_LIMIT = 64 * 1024 * 1024;
 const LICENSE = 'MIT (synthetic, first-party fixture; no customer data)';
 const SOURCE = 'packages/pdfium-wasm/test-fixtures/security/generate.mjs';
@@ -514,12 +515,9 @@ const FIXTURES = [
     bytes: deepNesting(),
     notes: 'Four thousand nested arrays; the nesting guard must reject before JavaScript stack exhaustion.',
   },
-  {
-    id: 'quadratic-headers-work-budget',
-    file: 'quadratic-headers.pdf',
-    bytes: quadraticHeaders(),
-    notes: 'Fifteen MiB of unterminated apparent object headers; single-pass preflight must reject quickly without PDFium.',
-  },
+  // `quadratic-headers.pdf` is intentionally excluded from the committed and
+  // provenance-tracked set. `--include-worst-case` materializes identical bytes
+  // on demand; active-content.test.mjs constructs them in memory instead.
   {
     id: 'flate-object-stream',
     file: 'object-stream.pdf',
@@ -580,6 +578,11 @@ for (const fixture of FIXTURES) {
     notes: fixture.notes,
   });
   console.log(`${fixture.file}: ${fixture.bytes.length} bytes`);
+}
+if (INCLUDE_WORST_CASE) {
+  const bytes = quadraticHeaders();
+  writeFileSync(resolve(OUTPUT_DIR, 'quadratic-headers.pdf'), bytes);
+  console.log(`quadratic-headers.pdf: ${bytes.length} bytes (optional, not tracked in provenance)`);
 }
 writeFileSync(resolve(OUTPUT_DIR, 'provenance.json'), `${JSON.stringify(provenance, null, 2)}\n`);
 console.log(`wrote ${FIXTURES.length} fixtures and provenance.json`);
