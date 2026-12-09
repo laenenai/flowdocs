@@ -1,5 +1,6 @@
 import {describe, expect, it, vi} from 'vitest';
 import {
+  fullPageClip,
   selectPageTopology,
   TileScheduler,
   type PdfTile,
@@ -84,6 +85,137 @@ describe('TileScheduler', () => {
     );
     expect(prioritized[0]).toMatchObject({row: 0, col: 1});
   });
+
+  it('uses nominal tile strides for partial bottom and right edges', () => {
+    const s = new TileScheduler({tileSize: 512, maxTiles: 4});
+    const tiles = s.visibleTiles(
+      page(600, 600),
+      {x: 0, y: 0, w: 600, h: 600},
+      1,
+    );
+    expect(tiles.at(-1)?.clip).toEqual({x: 512, y: 0, w: 88, h: 88});
+
+    const prioritized = s.prioritize(
+      tiles,
+      {x: 556, y: 500, w: 0, h: 0},
+      1,
+    );
+    expect(prioritized[0]).toMatchObject({row: 1, col: 1});
+  });
+
+  it('keeps a visible working set above the cap and evicts only non-visible tiles', () => {
+    const s = new TileScheduler({tileSize: 512, maxTiles: 2});
+    const info = page(1536, 512);
+    const visible = s.visibleTiles(
+      info,
+      {x: 0, y: 0, w: 1536, h: 512},
+      1,
+    );
+    expect(visible).toHaveLength(3);
+    expect(s.size).toBe(3);
+    const buffers = visible.map(() => bitmap());
+    visible.forEach((entry, index) => s.set(entry, buffers[index]!));
+    for (const buffer of buffers) expect(buffer.close).not.toHaveBeenCalled();
+
+    s.visibleTiles(info, {x: 0, y: 0, w: 512, h: 512}, 1);
+    expect(s.size).toBe(2);
+    expect(s.get(visible[0]!)).toBe(buffers[0]);
+    expect(
+      buffers
+        .slice(1)
+        .filter((buffer) => buffer.close.mock.calls.length === 1),
+    ).toHaveLength(1);
+  });
+
+  it('protects retained tiles before an overlapping visible set expands', () => {
+    const s = new TileScheduler({tileSize: 512, maxTiles: 1});
+    const info = page(1024, 512);
+    const [right] = s.visibleTiles(
+      info,
+      {x: 512, y: 0, w: 512, h: 512},
+      1,
+    );
+    const rightBuffer = bitmap();
+    s.set(right!, rightBuffer);
+
+    const expanded = s.visibleTiles(
+      info,
+      {x: 0, y: 0, w: 1024, h: 512},
+      1,
+    );
+
+    expect(expanded).toHaveLength(2);
+    expect(s.size).toBe(2);
+    expect(s.get(right!)).toBe(rightBuffer);
+    expect(rightBuffer.close).not.toHaveBeenCalled();
+  });
+
+  it('protects and deduplicates an in-flight tile during LRU pressure', async () => {
+    const s = new TileScheduler({maxTiles: 1});
+    const pending = deferred<ImageBitmap>();
+    const render = vi.fn(() => pending.promise);
+    const request = s.getOrLoad(tile(0, 0, 0), render);
+    expect(s.getOrLoad(tile(0, 0, 0), render)).toBe(request);
+    expect(render).toHaveBeenCalledTimes(1);
+
+    const evicted = bitmap();
+    s.set(tile(0, 0, 1), evicted);
+    expect(evicted.close).toHaveBeenCalledTimes(1);
+    expect(s.size).toBe(1);
+
+    const loaded = bitmap();
+    pending.resolve(loaded);
+    expect(await request).toBe(loaded);
+    expect(s.get(tile(0, 0, 0))).toBe(loaded);
+  });
+
+  it('keeps CropBox-local clips when the crop origin is non-zero', () => {
+    const info = {
+      ...page(468, 648),
+      cropBox: {x: 72, y: 72, w: 468, h: 648},
+    };
+    const s = new TileScheduler({tileSize: 512});
+    const tiles = s.visibleTiles(
+      info,
+      {x: 0, y: 0, w: 468, h: 648},
+      1,
+    );
+
+    expect(tiles[0]?.clip).toEqual({x: 0, y: 136, w: 468, h: 512});
+    expect(fullPageClip(info)).toEqual({x: 0, y: 0, w: 468, h: 648});
+  });
+
+  it.each([90, 180, 270])(
+    'keeps %i-degree post-rotation partial tiles inside the page',
+    (rotation) => {
+      const info = {
+        ...page(468, 648),
+        rotation,
+        cropBox: {x: 72, y: 72, w: 468, h: 648},
+      };
+      const s = new TileScheduler({tileSize: 512});
+      const tiles = s.visibleTiles(
+        info,
+        {x: 0, y: 0, w: 468, h: 648},
+        1,
+      );
+
+      expect(tiles).toHaveLength(2);
+      expect(tiles.at(-1)?.clip).toEqual({x: 0, y: 0, w: 468, h: 136});
+      for (const entry of tiles) {
+        expect(entry.clip.x).toBeGreaterThanOrEqual(0);
+        expect(entry.clip.y).toBeGreaterThanOrEqual(0);
+        expect(entry.clip.x + entry.clip.w).toBeLessThanOrEqual(info.widthPt);
+        expect(entry.clip.y + entry.clip.h).toBeLessThanOrEqual(info.heightPt);
+        expect(fullPageClip(info)).toEqual({
+          x: 0,
+          y: 0,
+          w: info.widthPt,
+          h: info.heightPt,
+        });
+      }
+    },
+  );
 
   it('gets buffers, evicts the least recently used buffer, and closes it', () => {
     const s = new TileScheduler({maxTiles: 2});
@@ -186,6 +318,14 @@ function tile(page: number, row: number, col: number): PdfTile {
     scale: 1,
     clip: {x: col * 512, y: row * 512, w: 512, h: 512},
   };
+}
+
+function deferred<T>(): {promise: Promise<T>; resolve: (value: T) => void} {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((accept) => {
+    resolve = accept;
+  });
+  return {promise, resolve};
 }
 
 function bitmap(): ImageBitmap & {close: ReturnType<typeof vi.fn>} {

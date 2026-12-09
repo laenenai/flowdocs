@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 // Viewer contract tests with an injected fake engine: no PDF engine is imported
 // by the shell, while tiling and page topology stay independently testable.
-import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {PdfViewer} from './PdfViewer';
 import type {PdfDocumentHandle, PdfRenderer} from './renderer';
@@ -61,6 +68,7 @@ function renderViewer({
   onClose = vi.fn(),
   onPageChange,
   onError,
+  viewerSource = source,
 }: {
   renderer?: PdfRenderer;
   loadBytes?: (signal: AbortSignal) => Promise<ArrayBuffer | Blob>;
@@ -68,6 +76,7 @@ function renderViewer({
   onClose?: () => void;
   onPageChange?: (page: number) => void;
   onError?: (error: Error) => void;
+  viewerSource?: PdfViewerSource;
 }): ReturnType<typeof render> {
   return render(
     <PdfViewer
@@ -77,7 +86,7 @@ function renderViewer({
       onError={onError}
       onPageChange={onPageChange}
       renderer={renderer}
-      source={source}
+      source={viewerSource}
     />,
   );
 }
@@ -383,6 +392,90 @@ describe('PdfViewer', () => {
     for (const buffer of firstPageBuffers) {
       expect(buffer.close).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it('deduplicates an in-flight tile when settle repeats', async () => {
+    const renderer = fakeRenderer({pageCount: 1});
+    let resolveTile!: (buffer: ImageBitmap) => void;
+    const pending = new Promise<ImageBitmap>((resolve) => {
+      resolveTile = resolve;
+    });
+    vi.mocked(renderer.handle.renderTile).mockImplementationOnce(() => pending);
+    const fixedTopologySource = {
+      ...source,
+      pageCount: 1,
+      metadata: {
+        pageCount: 1,
+        mediaBox: {x: 0, y: 0, w: 612, h: 792},
+        cropBox: {x: 0, y: 0, w: 612, h: 792},
+        rotation: 0,
+        userUnit: 1,
+        topology: {kind: 'tiles', tileSize: 512},
+      },
+    } as PdfViewerSource;
+    const view = renderViewer({renderer, viewerSource: fixedTopologySource});
+    await waitFor(() => expect(renderer.handle.renderTile).toHaveBeenCalledTimes(1));
+    const stage = document.querySelector('.lce-pdf-stage') as HTMLDivElement;
+    stage.setPointerCapture = vi.fn();
+
+    fireEvent.pointerDown(stage, {
+      button: 0,
+      pointerId: 1,
+      clientX: 0,
+      clientY: 0,
+    });
+    fireEvent.pointerUp(stage, {pointerId: 1, clientX: 0, clientY: 0});
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(renderer.handle.renderTile).toHaveBeenCalledTimes(1);
+
+    const buffer = {
+      width: 512,
+      height: 512,
+      close: vi.fn(),
+    } as unknown as ImageBitmap;
+    resolveTile(buffer);
+    await waitFor(() => {
+      expect(document.querySelectorAll('canvas[data-pdf-tile]')).toHaveLength(4);
+    });
+    expect(buffer.close).not.toHaveBeenCalled();
+    view.unmount();
+    expect(buffer.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches a measured slow 512px tile to 256px without interaction', async () => {
+    const renderer = fakeRenderer({pageCount: 1});
+    vi.mocked(renderer.handle.renderTile).mockImplementationOnce(
+      async (_pageIndex, clip, scale) => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 30));
+        return {
+          width: Math.round(clip.w * scale),
+          height: Math.round(clip.h * scale),
+          close: vi.fn(),
+        } as unknown as ImageBitmap;
+      },
+    );
+    renderViewer({renderer});
+
+    await waitFor(() => {
+      expect(
+        vi.mocked(renderer.handle.renderTile).mock.calls.some(
+          ([, clip]) => clip.w === 256,
+        ),
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      expect(document.querySelectorAll('canvas[data-pdf-tile]')).toHaveLength(9);
+    });
+    expect(renderer.handle.renderTile).toHaveBeenCalledTimes(10);
+    expect(renderer.handle.renderTile).toHaveBeenNthCalledWith(
+      2,
+      0,
+      {x: 256, y: 280, w: 256, h: 256},
+      1,
+      0,
+    );
   });
 
   it('honors a topology hint with one full-page render and client slicing', async () => {

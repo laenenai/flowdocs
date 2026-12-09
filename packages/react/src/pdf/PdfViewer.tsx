@@ -12,6 +12,7 @@ import {createPortal} from 'react-dom';
 import type {PdfDocumentHandle} from './renderer';
 import {Camera, type CameraState} from './viewer/camera';
 import {
+  fullPageClip,
   selectPageTopology,
   TileScheduler,
   type PageTopology,
@@ -403,7 +404,7 @@ export function PdfViewer({
         ) {
           buffer = await handle.renderTile(
             pageIndex,
-            {x: 0, y: 0, w: info.widthPt, h: info.heightPt},
+            fullPageClip(info),
             renderScale,
             info.rotation,
           );
@@ -465,25 +466,43 @@ export function PdfViewer({
       for (const tile of prioritized) {
         let buffer = scheduler.get(tile);
         if (buffer === undefined) {
-          const started = performance.now();
-          buffer = await handle.renderTile(
-            pageIndex,
-            tile.clip,
-            tile.scale,
-            info.rotation,
-          );
-          const elapsed = performance.now() - started;
-          const samples = measurementsRef.current.get(pageIndex) ?? {
-            512: [],
-            256: [],
-          };
-          samples[tileSize].push(elapsed);
-          measurementsRef.current.set(pageIndex, samples);
-          if (!current()) {
-            closeBuffer(buffer);
+          buffer = await scheduler.getOrLoad(tile, async () => {
+            const started = performance.now();
+            const rendered = await handle.renderTile(
+              pageIndex,
+              tile.clip,
+              tile.scale,
+              info.rotation,
+            );
+            const elapsed = performance.now() - started;
+            const samples = measurementsRef.current.get(pageIndex) ?? {
+              512: [],
+              256: [],
+            };
+            samples[tileSize].push(elapsed);
+            measurementsRef.current.set(pageIndex, samples);
+            return rendered;
+          });
+          if (!current()) return;
+
+          // Apply a measurement now, rather than waiting for an unrelated pan
+          // or zoom. The generation change invalidates peers; the next request
+          // selects the stable 256 or full-page topology without looping.
+          const measured = measurementsRef.current.get(pageIndex);
+          const nextTopology = selectPageTopology({
+            tile512P95Ms: p95(measured?.[512]),
+            tile256P95Ms: p95(measured?.[256]),
+            hint,
+          });
+          if (topologyKey(nextTopology) !== key) {
+            const nextGeneration = ++generationRef.current;
+            setRenderRequest({
+              generation: nextGeneration,
+              pages: renderRequest.pages,
+              camera,
+            });
             return;
           }
-          scheduler.set(tile, buffer);
         }
         const tilePoints = tileSize / 2 ** tile.level;
         const canvas = makeCanvas(layer, buffer, {
