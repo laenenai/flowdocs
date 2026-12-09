@@ -96,6 +96,10 @@ function sectionFor(page, label) {
 async function typeIntoSection(page, section, text) {
   const editor = section.locator('.section-editor [contenteditable="true"]').first();
   await editor.waitFor({state: 'visible', timeout: 30_000});
+  await section
+    .locator('.lce-connection--connected')
+    .first()
+    .waitFor({state: 'visible', timeout: 30_000});
   // The collaboration room syncs after the editor mounts; give the initial
   // Yjs state a moment before typing so the local edit is not replaced.
   await page.waitForTimeout(1_000);
@@ -262,7 +266,13 @@ export async function runTreeProof({
     await typeIntoSection(page1, sectionFor(page1, 'Nested section'), marker);
     console.log('tree proof: nested section edited');
 
-    await step('reloading the blank tree', () => page1.reload({waitUntil: 'domcontentloaded'}));
+    await step('reloading the blank tree', async () => {
+      await page1.reload({waitUntil: 'domcontentloaded'});
+      // A reload destroys the old document without emitting a WebSocket close
+      // event to Playwright, so drop its sockets rather than counting them as
+      // still open; only the new document's connection is relevant.
+      collabSockets.length = 0;
+    });
     await step('waiting for the nested section after reload', () =>
       page1.getByRole('button', {name: 'Select Nested section'}).waitFor({state: 'visible', timeout: 30_000}),
     );
@@ -275,15 +285,16 @@ export async function runTreeProof({
         .waitFor({state: 'visible', timeout: 30_000}),
     );
     await step('asserting both near editable sections are live', async () => {
-      await page1.waitForFunction(
-        () => document.querySelectorAll('.flowdoc-section .section-editor').length === 2,
-        undefined,
-        {timeout: 30_000},
-      );
-      await waitForOpenSockets(collabSockets, 1);
-      assert.equal(
-        await page1.locator('.section-editor').count(),
-        2,
+      // The blank tree has a root container section plus the two named
+      // sections. Assert the named pair is live and that at least two near
+      // sections hold editors, without pinning the total section count.
+      for (const label of ['Root section', 'Nested section']) {
+        await sectionFor(page1, label)
+          .locator('.section-editor')
+          .waitFor({state: 'visible', timeout: 30_000});
+      }
+      assert.ok(
+        (await page1.locator('.flowdoc-section .section-editor').count()) >= 2,
         'Both near editable sections should be live',
       );
       assert.equal(
@@ -305,11 +316,17 @@ export async function runTreeProof({
     await step('opening the blank tree as a second viewer', () =>
       viewerPage.goto(blankTreeUrl, {waitUntil: 'domcontentloaded'}),
     );
-    await step('waiting for the second viewer live editor', () =>
-      sectionFor(viewerPage, 'Nested section')
-        .locator('.section-editor')
-        .waitFor({state: 'visible', timeout: 30_000}),
+    await step('selecting the nested section as the second viewer', () =>
+      viewerPage.getByRole('button', {name: 'Select Nested section'}).click(),
     );
+    await step('waiting for the second viewer live editor', async () => {
+      const section = sectionFor(viewerPage, 'Nested section');
+      await section.locator('.section-editor').waitFor({state: 'visible', timeout: 30_000});
+      await section
+        .locator('.lce-connection--connected')
+        .first()
+        .waitFor({state: 'visible', timeout: 30_000});
+    });
     await step('asserting the second viewer has one collaboration WebSocket', async () => {
       await waitForOpenSockets(viewerCollabSockets, 1);
       assert.equal(
@@ -373,7 +390,11 @@ export async function runTreeProof({
     await step('asserting the nested comment does not leak into the root section', async () => {
       const dialog = page1.getByRole('dialog', {name: 'New comment'});
       await dialog.waitFor({state: 'visible', timeout: 10_000});
-      const rootComments = page1.getByRole('complementary', {name: 'Comments'});
+      // Several sections can hold live editors and their own comments panels;
+      // scope the isolation check to the root section's panel.
+      const rootComments = sectionFor(page1, 'Root section').getByRole('complementary', {
+        name: 'Comments',
+      });
       assert.equal(
         await rootComments.getByText(commentBody, {exact: false}).count(),
         0,
@@ -387,8 +408,10 @@ export async function runTreeProof({
       await dialog.getByRole('button', {name: 'Cancel'}).click();
     });
     await step('closing the root-section comments panel', async () => {
-      const close = page1.getByRole('button', {name: 'Close comments'});
-      if ((await close.count()) > 0) await close.click();
+      const close = sectionFor(page1, 'Root section').getByRole('button', {
+        name: 'Close comments',
+      });
+      if ((await close.count()) > 0) await close.first().click();
     });
     console.log('tree proof: comments do not leak across sections');
 
@@ -398,26 +421,36 @@ export async function runTreeProof({
     );
     let sectionHistory;
     let versionButtons;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      sectionHistory = await sectionHistoryRegion(page1);
-      versionButtons = sectionHistory.locator('.history-list button');
-      try {
-        await versionButtons.first().waitFor({state: 'visible', timeout: 15_000});
-        break;
-      } catch (error) {
-        if (attempt === 2) {
-          throw new Error(
-            `No section history versions were recorded: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
-        }
+    let versionCount = 0;
+    for (let attempt = 0; attempt < 3 && versionCount === 0; attempt += 1) {
+      if (attempt > 0) {
         await page1.reload({waitUntil: 'domcontentloaded'});
         await page1.getByRole('button', {name: 'Select Nested section'}).waitFor({state: 'visible', timeout: 30_000});
         await page1.getByRole('button', {name: 'Select Nested section'}).click();
       }
+      sectionHistory = await sectionHistoryRegion(page1);
+      versionButtons = sectionHistory.locator('.history-list button');
+      // Moving focus to another section clears and refetches this panel. Wait
+      // for the list to settle so the proof does not latch onto the previous
+      // section's versions during the hand-off.
+      await page1.waitForTimeout(300);
+      const deadline = Date.now() + 20_000;
+      let stableChecks = 0;
+      while (Date.now() < deadline) {
+        const current = await versionButtons.count();
+        if (current > 0 && current === versionCount) {
+          stableChecks += 1;
+          if (stableChecks >= 5) break;
+        } else {
+          stableChecks = 0;
+        }
+        versionCount = current;
+        await page1.waitForTimeout(100);
+      }
     }
-    const versionCount = await versionButtons.count();
+    if (versionCount === 0) {
+      throw new Error('No section history versions were recorded');
+    }
     let restoredPreview = '';
     let restoreVersionLabel = '';
     for (let index = versionCount - 1; index >= 0; index -= 1) {
