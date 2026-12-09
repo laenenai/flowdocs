@@ -474,6 +474,51 @@ describe('$canMutateSelection', () => {
       },
     );
   });
+
+  it('enforces block locks in a flat document with no section policy', () => {
+    editor.update(
+      () => {
+        const root = $getRoot();
+        root.clear();
+        root.append(
+          $createParagraphNode().append($createTextNode('Locked block')),
+          $createParagraphNode().append($createTextNode('Open block')),
+        );
+      },
+      {discrete: true},
+    );
+
+    editor.update(() => {
+      const root = $getRoot();
+      const locked = root.getChildAtIndex(0) as ElementNode;
+      const open = root.getChildAtIndex(1) as ElementNode;
+      const lockedId = $getBlockId(locked);
+      const openId = $getBlockId(open);
+      if (lockedId === null || openId === null) {
+        throw new Error('Expected block ids');
+      }
+      const blocks = {
+        [lockedId]: blockPolicy(lockedId, true),
+        [openId]: blockPolicy(openId, false),
+      };
+
+      const selectBlock = (block: ElementNode) => {
+        const text = block.getFirstChildOrThrow();
+        const selection = $createRangeSelection();
+        selection.anchor.set(text.getKey(), 0, 'text');
+        selection.focus.set(text.getKey(), text.getTextContentSize(), 'text');
+        $setSelection(selection);
+      };
+
+      // A flat document has no section entry, so only the block lock stands
+      // between the caret and a mutation.
+      selectBlock(locked);
+      expect($canMutateSelection({}, blocks, 'backspace')).toBe(false);
+
+      selectBlock(open);
+      expect($canMutateSelection({}, blocks, 'backspace')).toBe(true);
+    });
+  });
 });
 
 describe('block status and moves', () => {
