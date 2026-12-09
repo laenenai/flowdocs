@@ -61,6 +61,13 @@ describe('pdfWorker', () => {
   it.each([
     ['RuntimeError', Object.assign(new Error('unreachable'), {name: 'RuntimeError'})],
     ['RangeError', new RangeError('allocation failed')],
+    [
+      'ResourceLimitError',
+      Object.assign(new RangeError('ResourceLimitExceeded: decoded stream exceeds 67108864 bytes'), {
+        name: 'ResourceLimitError',
+        code: 'ResourceLimitExceeded',
+      }),
+    ],
     ['unreachable message', new Error('PDFium hit unreachable code')],
     ['out-of-memory message', new Error('PDFium out of memory')],
     ['memory-access message', new Error('memory access out of bounds')],

@@ -1,0 +1,229 @@
+// Security proof against the real, pinned PDFium WASM engine. Only host
+// side-effect sinks are instrumented; neither the documents nor PDFium is mocked.
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {afterAll, beforeAll, beforeEach, describe, expect, test, vi} from 'vitest';
+import {loadPdfium} from '../js/pdfium-glue.mjs';
+import {PDFiumLibrary} from '../vendor/pdfium/pdfium.mjs';
+
+const fixtureUrl = (name) => new URL(`../test-fixtures/security/${name}`, import.meta.url);
+const fixture = (name) => readFileSync(fixtureUrl(name));
+const XFA_ENTRY_POINTS = [
+  '_FPDF_LoadXFA',
+  '_FPDF_GetXFAPacketCount',
+  '_FPDF_GetXFAPacketName',
+  '_FPDF_GetXFAPacketContent',
+  '_FPDFDOC_InitFormFillEnvironment',
+  '_FORM_DoDocumentJSAction',
+  '_FORM_DoDocumentOpenAction',
+  '_FORM_DoDocumentAAction',
+  '_FORM_DoPageAAction',
+];
+
+let facade;
+const xfaEntryPointCalls = [];
+const sideEffects = {
+  network: [],
+  navigation: [],
+  downloads: [],
+};
+
+function resetObject(object) {
+  for (const key of Object.keys(object)) object[key] = [];
+}
+
+async function createInstrumentedFacade() {
+  const wasmFacade = await import('../pkg/pdfium_wasm.js');
+  await wasmFacade.default({
+    module_or_path: readFileSync(new URL('../pkg/pdfium_wasm_bg.wasm', import.meta.url)),
+  });
+  const wasmBinary = readFileSync(new URL('../vendor/pdfium/pdfium.wasm', import.meta.url));
+  const {module} = await PDFiumLibrary.init({wasmBinary});
+  for (const name of XFA_ENTRY_POINTS) {
+    if (typeof module[name] !== 'function') continue;
+    const original = module[name];
+    module[name] = function (...args) {
+      xfaEntryPointCalls.push({name, args});
+      return original.apply(this, args);
+    };
+  }
+  const engine = await loadPdfium({
+    wasmBinary,
+    moduleLoader: async () => ({
+      PDFiumLibrary: {init: async () => ({module})},
+    }),
+  });
+  wasmFacade.init_engine(engine);
+  return wasmFacade;
+}
+
+beforeAll(async () => {
+  vi.stubGlobal('__pdfActiveContentExecuted', 0);
+  vi.stubGlobal('__pdfXfaScriptExecuted', 0);
+  vi.stubGlobal('fetch', vi.fn(async (...args) => {
+    sideEffects.network.push(['fetch', ...args]);
+    return new Response(null, {status: 204});
+  }));
+  vi.stubGlobal('XMLHttpRequest', class {
+    constructor() { sideEffects.network.push(['XMLHttpRequest.constructor']); }
+    open(...args) { sideEffects.network.push(['XMLHttpRequest.open', ...args]); }
+    send(...args) { sideEffects.network.push(['XMLHttpRequest.send', ...args]); }
+  });
+  vi.stubGlobal('WebSocket', class {
+    constructor(...args) { sideEffects.network.push(['WebSocket', ...args]); }
+  });
+  vi.stubGlobal('EventSource', class {
+    constructor(...args) { sideEffects.network.push(['EventSource', ...args]); }
+  });
+  vi.stubGlobal('importScripts', vi.fn((...args) => {
+    sideEffects.network.push(['importScripts', ...args]);
+  }));
+  vi.stubGlobal('navigator', {
+    sendBeacon: vi.fn((...args) => {
+      sideEffects.network.push(['sendBeacon', ...args]);
+      return true;
+    }),
+  });
+
+  let href = 'https://host.invalid/viewer';
+  const location = {
+    assign: vi.fn((...args) => sideEffects.navigation.push(['location.assign', ...args])),
+    replace: vi.fn((...args) => sideEffects.navigation.push(['location.replace', ...args])),
+    get href() { return href; },
+    set href(value) { sideEffects.navigation.push(['location.href', value]); },
+  };
+  const open = vi.fn((...args) => {
+    sideEffects.navigation.push(['window.open', ...args]);
+    return null;
+  });
+  vi.stubGlobal('location', location);
+  vi.stubGlobal('open', open);
+  vi.stubGlobal('window', {open, location});
+  vi.stubGlobal('document', {
+    createElement(tag) {
+      return {
+        tag,
+        click: vi.fn(() => sideEffects.downloads.push(['anchor.click', tag])),
+      };
+    },
+  });
+  vi.spyOn(URL, 'createObjectURL').mockImplementation((...args) => {
+    sideEffects.downloads.push(['URL.createObjectURL', ...args]);
+    return 'blob:https://host.invalid/inactive';
+  });
+
+  facade = await createInstrumentedFacade();
+});
+
+beforeEach(() => {
+  resetObject(sideEffects);
+  xfaEntryPointCalls.length = 0;
+  globalThis.__pdfActiveContentExecuted = 0;
+  globalThis.__pdfXfaScriptExecuted = 0;
+});
+
+afterAll(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('generated security fixture provenance', () => {
+  test('contains every required active-content and cap class with matching hashes', () => {
+    const provenance = JSON.parse(readFileSync(fixtureUrl('provenance.json'), 'utf8'));
+    expect(provenance.synthetic).toBe(true);
+    expect(provenance.customerData).toBe(false);
+    expect(provenance.generator).toBe('packages/pdfium-wasm/test-fixtures/security/generate.mjs');
+    expect(provenance.fixtures).toHaveLength(7);
+    for (const record of provenance.fixtures) {
+      const bytes = readFileSync(new URL(`../../../${record.path}`, import.meta.url));
+      expect(record.bytes).toBe(bytes.length);
+      expect(createHash('sha256').update(bytes).digest('hex')).toBe(record.sha256);
+      expect(record.license).toContain('MIT');
+      expect(record.source).toBe(provenance.generator);
+      expect(record.notes).toBeTruthy();
+    }
+  });
+});
+
+const ACTIVE_FIXTURES = [
+  ['javascript.pdf', ['/OpenAction', '/JavaScript', '/AA', '__pdfActiveContentExecuted']],
+  ['launch.pdf', ['/OpenAction', '/Launch', 'security-launch-target.txt']],
+  ['uri.pdf', ['/URI', 'https://example.invalid/exfiltrate?pdf=secret']],
+  ['embedded-file.pdf', ['/EmbeddedFiles', '/EmbeddedFile', 'not-a-download.txt']],
+  ['xfa.pdf', ['/XFA', '__pdfXfaScriptExecuted', 'https://example.invalid/xfa']],
+];
+
+describe('active content is inert in real PDFium', () => {
+  test.each(ACTIVE_FIXTURES)(
+    '%s opens and renders without script, network, navigation, download, or XFA side effects',
+    (name, requiredConstructs) => {
+      const bytes = fixture(name);
+      const source = bytes.toString('latin1');
+      for (const construct of requiredConstructs) expect(source).toContain(construct);
+
+      const doc = facade.open_document(bytes);
+      try {
+        expect(doc.page_count()).toBe(1);
+        const info = doc.page_info(0);
+        expect(info.width_pt).toBe(612);
+        const rgba = doc.render_tile(0, info.crop_box, 0.25, 0);
+        expect(rgba.length).toBe(153 * 198 * 4);
+        expect(rgba.some((byte, index) => index % 4 !== 3 && byte !== 255)).toBe(true);
+      } finally {
+        doc.free();
+      }
+
+      expect(globalThis.__pdfActiveContentExecuted).toBe(0);
+      expect(globalThis.__pdfXfaScriptExecuted).toBe(0);
+      expect(sideEffects.network).toEqual([]);
+      expect(sideEffects.navigation).toEqual([]);
+      expect(sideEffects.downloads).toEqual([]);
+      expect(xfaEntryPointCalls).toEqual([]);
+    },
+  );
+});
+
+function expectResourceLimit(operation) {
+  let violation;
+  try {
+    operation();
+  } catch (error) {
+    violation = error;
+  }
+  expect(violation, 'operation must reject before allocation/decompression').toBeDefined();
+  expect(violation).toBeInstanceOf(RangeError);
+  expect(violation).toMatchObject({
+    name: 'ResourceLimitError',
+    code: 'ResourceLimitExceeded',
+  });
+  expect(violation.message).toMatch(/^ResourceLimitExceeded: /);
+  return violation;
+}
+
+describe('resource limits fail closed with a typed error', () => {
+  test('rejects a 200000 x 200000 pt page before rendering', () => {
+    const doc = facade.open_document(fixture('huge-page.pdf'));
+    try {
+      expectResourceLimit(() => doc.page_info(0));
+      expectResourceLimit(() => doc.render_tile(0, {x: 0, y: 0, w: 1, h: 1}, 1, 0));
+    } finally {
+      doc.free();
+    }
+    expect(sideEffects.network).toEqual([]);
+  });
+
+  test('rejects a 64 MiB + 1 byte Flate stream before PDFium opens it', () => {
+    const error = expectResourceLimit(() => facade.open_document(fixture('stream-bomb.pdf')));
+    expect(error.message).toContain('67108864');
+    expect(globalThis.__pdfActiveContentExecuted).toBe(0);
+    expect(sideEffects.network).toEqual([]);
+  });
+
+  test('fails closed when preflight cannot fully decode a Flate stream', () => {
+    const bytes = fixture('stream-bomb.pdf');
+    const dataStart = bytes.indexOf(Buffer.from('stream\n')) + 'stream\n'.length;
+    bytes[dataStart] ^= 0xff;
+    expect(() => facade.open_document(bytes)).toThrow(/^OpenFailed: /);
+    expect(sideEffects.network).toEqual([]);
+  });
+});

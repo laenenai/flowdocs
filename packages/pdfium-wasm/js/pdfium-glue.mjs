@@ -12,6 +12,8 @@
 // and map FPDF_GetLastError to a message. It is synchronous because the
 // facade's open_document is synchronous.
 
+import {checkDecodedStreamLimits, ResourceLimitError} from './resource-limits.mjs';
+
 // PDFium FPDF_LASTERR values, from @hyzyla/pdfium's FPDFErrorCode constants.
 const FPDF_ERROR_MESSAGES = {
   1: 'Unknown error',
@@ -148,6 +150,7 @@ function createEngine(module) {
       let ptr = 0;
       let succeeded = false;
       try {
+        checkDecodedStreamLimits(bytes);
         // Allocation deliberately lives inside the guarded section: a failed
         // malloc is an OpenFailed document attempt, never an escaping error.
         ptr = module.wasmExports.malloc(bytes.length);
@@ -164,7 +167,11 @@ function createEngine(module) {
         succeeded = true;
         return handle;
       } catch (error) {
-        rememberException(error);
+        if (error instanceof ResourceLimitError || error?.code === 'ResourceLimitExceeded') {
+          lastError = error.message;
+        } else {
+          rememberException(error);
+        }
         return 0;
       } finally {
         if (ptr !== 0 && !succeeded) {

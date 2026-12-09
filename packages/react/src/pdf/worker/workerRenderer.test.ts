@@ -358,7 +358,10 @@ describe('createWorkerPdfRenderer', () => {
     document.close();
   });
 
-  it('rejects every pending request and terminates on a fatal response', async () => {
+  it.each([
+    'RuntimeError: unreachable',
+    'ResourceLimitExceeded: decoded stream exceeds 67108864 bytes',
+  ])('rejects every pending request and terminates on fatal response %s', async (fatalError) => {
     const renderer = createWorkerPdfRenderer({
       workerFactory: () => asWorker(new FakeWorker()),
     });
@@ -381,14 +384,14 @@ describe('createWorkerPdfRenderer', () => {
         id: pageRequest.message.id,
         ok: false,
         fatal: true,
-        error: 'RuntimeError: unreachable',
+        error: fatalError,
       },
     } as MessageEvent<ProtocolResponse>);
 
-    await expect(pageInfo).rejects.toThrow('RuntimeError: unreachable');
+    await expect(pageInfo).rejects.toThrow(fatalError);
     await Promise.resolve();
     expect(textRejection).toBeInstanceOf(Error);
-    expect((textRejection as Error).message).toBe('RuntimeError: unreachable');
+    expect((textRejection as Error).message).toBe(fatalError);
     expect(worker.terminationCount).toBe(1);
 
     const replacementPromise = openDocument(renderer);

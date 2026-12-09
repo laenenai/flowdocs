@@ -12,8 +12,8 @@
     },
     {
       "file": "package-lock.json",
-      "sha256": "a7fda048ef33ff14492ed6f86eb50bdd27406f7e9559df66ef9d788cc9d39e25",
-      "reason": "Lockfile regenerated on the integrated branch: adds the pdfium-wasm workspace link, pdf-lib@1.17.1 plus @pdf-lib/standard-fonts, @pdf-lib/upng, pako@1.0.11 (MIT AND Zlib, Zlib allowlisted), and nested tslib; no unrelated upgrades. Reviewed for the integration merge."
+      "sha256": "2299364fa3098d598c171a769f29941a09c0707167d842177683f50af226b04f",
+      "reason": "Lockfile regenerated on the integrated branch: adds the pdfium-wasm workspace link, pdf-lib@1.17.1 plus its existing transitive pako@1.0.11, and nested tslib. Task 5 declares the already-reviewed pako@1.0.11 as a direct, exact dependency for chunked bounded PDF Flate preflight. No new package version or unrelated upgrade is introduced; MIT AND Zlib remain allowlisted."
     },
     {
       "file": "packages/react/package.json",
@@ -27,8 +27,8 @@
     },
     {
       "file": "packages/pdfium-wasm/package.json",
-      "sha256": "b3bb48ec80fd82d0ab0c5c6a76d1f65f23260adc5352671b49d87ee494709473",
-      "reason": "New first-party workspace package: the pinned PDFium-WASM facade, its package entry, build/fetch scripts, and license metadata. No third-party dependency is added beyond the already-reviewed Rust crate and vendored engine."
+      "sha256": "dcafcbc88dc86cb0dcc043c6ca396bd4ff72c57dbb1595fc80b006807f6f56f5",
+      "reason": "First-party pinned PDFium-WASM facade. Plan 5 Task 5 declares exact pako@1.0.11 (MIT AND Zlib) solely for synchronous chunked Flate decoding that stops at the resource cap without materializing bomb output; it is shared with the existing pdf-lib transitive dependency. No other third-party runtime dependency or new version is added beyond the reviewed Rust crate and vendored engine."
     }
   ]
 }

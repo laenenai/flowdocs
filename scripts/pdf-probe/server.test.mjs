@@ -39,6 +39,7 @@ test('serves only the probe allowlist', async () => {
     '/packages/pdfium-wasm/pkg/pdfium_wasm_bg.wasm',
     '/packages/pdfium-wasm/vendor/pdfium/pdfium.wasm',
     '/packages/pdfium-wasm/test-fixtures/generated/text-report-en.pdf',
+    '/node_modules/pako/dist/pako_inflate.js',
   ];
   const forbidden = [
     '/',
@@ -49,6 +50,7 @@ test('serves only the probe allowlist', async () => {
     '/scripts/pdf-probe/server.mjs',
     '/scripts/pdf-probe/playwright.config.ts',
     '/packages/pdfium-wasm/package.json',
+    '/packages/pdfium-wasm/node_modules/pako/package.json',
   ];
 
   for (const path of allowed) {
@@ -59,6 +61,20 @@ test('serves only the probe allowlist', async () => {
     const response = await httpGet(path);
     assert.equal(response.status, 404, `${path} should not be served`);
   }
+});
+
+test('rewrites only the pako module specifier for unbundled workers', async () => {
+  const resource = await httpGet('/packages/pdfium-wasm/js/resource-limits.mjs');
+  assert.equal(resource.status, 200);
+  assert.doesNotMatch(resource.body, /from 'pako'/);
+  assert.match(
+    resource.body,
+    /from '\/node_modules\/pako\/dist\/pako_inflate\.js'/,
+  );
+  const pako = await httpGet('/node_modules/pako/dist/pako_inflate.js');
+  assert.equal(pako.status, 200);
+  assert.match(pako.body, /^const module = \{exports: \{\}\};/);
+  assert.match(pako.body, /export default module\.exports;/);
 });
 
 test('rejects dot-segment escapes', async () => {

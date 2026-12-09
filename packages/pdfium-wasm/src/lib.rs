@@ -31,6 +31,13 @@ pub const RENDER_FAILED: &str = "RenderFailed";
 pub const TEXT_FAILED: &str = "TextFailed";
 /// Error code for a page that could not be loaded or queried.
 pub const PAGE_FAILED: &str = "PageFailed";
+/// Error code for an input that exceeds an explicit availability budget.
+pub const RESOURCE_LIMIT_EXCEEDED: &str = "ResourceLimitExceeded";
+
+/// Maximum page side in PDF points (200 inches), from the security threat model.
+pub const MAX_PAGE_SIDE_PT: f64 = 14_400.0;
+/// Maximum page area in square PDF points.
+pub const MAX_PAGE_AREA_PT2: f64 = 25_000_000.0;
 
 /// Typed error surfaced by the facade: a stable machine-readable `code`
 /// plus a human-readable `message`.
@@ -70,6 +77,11 @@ impl PdfError {
         Self::new(PAGE_FAILED, message)
     }
 
+    /// An input exceeds a declared page, stream, or document resource budget.
+    fn resource_limit(message: impl Into<String>) -> Self {
+        Self::new(RESOURCE_LIMIT_EXCEEDED, message)
+    }
+
     /// The host never registered an engine with `init_engine`.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     fn engine_unavailable() -> Self {
@@ -87,6 +99,35 @@ impl std::fmt::Display for PdfError {
 }
 
 impl std::error::Error for PdfError {}
+
+fn enforce_page_limits(info: &PageInfo) -> Result<(), PdfError> {
+    let displayed = (info.width_pt, info.height_pt);
+    let media = (info.media_box.w, info.media_box.h);
+    let crop = (info.crop_box.w, info.crop_box.h);
+    for (name, (width, height)) in [
+        ("displayed page", displayed),
+        ("MediaBox", media),
+        ("CropBox", crop),
+    ] {
+        let width = f64::from(width).abs();
+        let height = f64::from(height).abs();
+        if !width.is_finite()
+            || !height.is_finite()
+            || width > MAX_PAGE_SIDE_PT
+            || height > MAX_PAGE_SIDE_PT
+        {
+            return Err(PdfError::resource_limit(format!(
+                "{name} side exceeds the {MAX_PAGE_SIDE_PT} pt limit"
+            )));
+        }
+        if width * height > MAX_PAGE_AREA_PT2 {
+            return Err(PdfError::resource_limit(format!(
+                "{name} area exceeds the {MAX_PAGE_AREA_PT2} pt^2 limit"
+            )));
+        }
+    }
+    Ok(())
+}
 
 /// An open PDF document behind the facade.
 ///
@@ -130,7 +171,9 @@ impl PdfDocument {
         if self.handle == 0 {
             return Err(PdfError::page_failed("unknown document handle 0"));
         }
-        engine::page_info(self.handle, page)
+        let info = engine::page_info(self.handle, page)?;
+        enforce_page_limits(&info)?;
+        Ok(info)
     }
 
     /// Renders a clipped page tile into top-to-bottom RGBA pixels.
@@ -165,6 +208,12 @@ impl PdfDocument {
                 "rotation must be a multiple of 90 degrees",
             ));
         }
+        if let Err(error) = PdfDocument::page_info(self, page) {
+            if error.code == RESOURCE_LIMIT_EXCEEDED {
+                return Err(error);
+            }
+            return Err(PdfError::render_failed(error.message));
+        }
         engine::render(self.handle, page, clip, scale, rotation.rem_euclid(360))
     }
 
@@ -191,6 +240,29 @@ impl Drop for PdfDocument {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn js_pdf_error(error: PdfError) -> JsValue {
+    if error.code == RESOURCE_LIMIT_EXCEEDED {
+        // RangeError is already fatal to the render worker. Add the stable,
+        // public name/code so callers can distinguish a budget rejection from
+        // an engine trap or an actual allocation failure.
+        let value = js_sys::RangeError::new(&error.to_string());
+        let _ = js_sys::Reflect::set(
+            value.as_ref(),
+            &JsValue::from_str("name"),
+            &JsValue::from_str("ResourceLimitError"),
+        );
+        let _ = js_sys::Reflect::set(
+            value.as_ref(),
+            &JsValue::from_str("code"),
+            &JsValue::from_str(RESOURCE_LIMIT_EXCEEDED),
+        );
+        value.into()
+    } else {
+        JsError::new(&error.to_string()).into()
+    }
+}
+
 /// JavaScript surface of the document, exported as the `PdfDocument` class.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
@@ -204,10 +276,9 @@ impl PdfDocument {
     /// Reports a JavaScript `{width_pt, height_pt, rotation, media_box,
     /// crop_box, user_unit}` record for a page.
     #[wasm_bindgen(js_name = page_info)]
-    pub fn page_info_js(&self, page: u32) -> Result<JsValue, JsError> {
-        let info =
-            PdfDocument::page_info(self, page).map_err(|error| JsError::new(&error.to_string()))?;
-        page_info_to_js(&info)
+    pub fn page_info_js(&self, page: u32) -> Result<JsValue, JsValue> {
+        let info = PdfDocument::page_info(self, page).map_err(js_pdf_error)?;
+        page_info_to_js(&info).map_err(JsValue::from)
     }
 
     /// Renders a JavaScript `{x, y, w, h}` clip into an RGBA `Uint8Array`.
@@ -218,18 +289,16 @@ impl PdfDocument {
         clip: JsValue,
         scale: f32,
         rotation: i32,
-    ) -> Result<Vec<u8>, JsError> {
-        let clip = rect_from_js(&clip)?;
-        PdfDocument::render_tile(self, page, clip, scale, rotation)
-            .map_err(|error| JsError::new(&error.to_string()))
+    ) -> Result<Vec<u8>, JsValue> {
+        let clip = rect_from_js(&clip).map_err(JsValue::from)?;
+        PdfDocument::render_tile(self, page, clip, scale, rotation).map_err(js_pdf_error)
     }
 
     /// Extracts an array of page-space character records in reading order.
     #[wasm_bindgen(js_name = text_page)]
-    pub fn text_page_js(&self, page: u32) -> Result<JsValue, JsError> {
-        let chars =
-            PdfDocument::text_page(self, page).map_err(|error| JsError::new(&error.to_string()))?;
-        text_chars_to_js(&chars)
+    pub fn text_page_js(&self, page: u32) -> Result<JsValue, JsValue> {
+        let chars = PdfDocument::text_page(self, page).map_err(js_pdf_error)?;
+        text_chars_to_js(&chars).map_err(JsValue::from)
     }
 }
 
@@ -341,8 +410,8 @@ pub fn wasm_init_engine(engine: JsValue) {
 /// error code, e.g. `OpenFailed: File not in PDF format or corrupted`.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen(js_name = open_document)]
-pub fn wasm_open_document(bytes: &[u8]) -> Result<PdfDocument, JsError> {
-    PdfDocument::open(bytes).map_err(|error| JsError::new(&error.to_string()))
+pub fn wasm_open_document(bytes: &[u8]) -> Result<PdfDocument, JsValue> {
+    PdfDocument::open(bytes).map_err(js_pdf_error)
 }
 
 /// Binding to the registered PDFium engine.
@@ -442,6 +511,9 @@ mod engine {
             let message = engine.last_error().unwrap_or_else(|_| {
                 "the PDFium engine failed without reporting a reason".to_string()
             });
+            if let Some(detail) = message.strip_prefix("ResourceLimitExceeded: ") {
+                return Err(PdfError::resource_limit(detail));
+            }
             return Err(PdfError::open_failed(message));
         }
         Ok(handle)

@@ -7,8 +7,10 @@
 //   * Binds to 127.0.0.1 by default. Set PDF_PROBE_HOST explicitly to expose
 //     it on another interface (for example, on a LAN for a manual iPad run).
 //   * Serves only scripts/pdf-probe/index.html, scripts/pdf-probe/probe.mjs,
-//     and packages/pdfium-wasm/{js,pkg,vendor,test-fixtures}/**. Nothing else
-//     in the repository is reachable.
+//     and packages/pdfium-wasm/{js,pkg,vendor,test-fixtures}/**, plus the one
+//     pako inflate artifact, served through an ESM adapter. Nothing else in the
+//     repository is reachable. The resource-limits module's bare pako specifier
+//     is mapped to that artifact, as the production bundler resolves it.
 //   * Rejects dot-segment escapes before resolving, and rechecks the realpath
 //     against the same allowlist so a symlink cannot escape.
 //   * Accepts GET and HEAD only.
@@ -19,7 +21,7 @@
 // run needs separate HTTPS hosting (a tunnel or a self-signed certificate)
 // because Web Crypto requires a secure context.
 import {createReadStream} from 'node:fs';
-import {stat, realpath} from 'node:fs/promises';
+import {readFile, stat, realpath} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {extname, join, relative, resolve, sep} from 'node:path';
 import {pipeline} from 'node:stream/promises';
@@ -37,7 +39,10 @@ const ALLOWED_PREFIXES = [
   '/packages/pdfium-wasm/pkg/',
   '/packages/pdfium-wasm/vendor/',
   '/packages/pdfium-wasm/test-fixtures/',
+  '/node_modules/pako/dist/pako_inflate.js',
 ];
+const RESOURCE_LIMITS_URL = '/packages/pdfium-wasm/js/resource-limits.mjs';
+const PAKO_ESM_URL = '/node_modules/pako/dist/pako_inflate.js';
 
 const CONTENT_TYPES = {
   '.css': 'text/css; charset=utf-8',
@@ -91,6 +96,31 @@ createServer(async (request, response) => {
     const stats = await stat(realFile);
     if (!stats.isFile()) {
       notFound(response);
+      return;
+    }
+
+    if (decodedPath === PAKO_ESM_URL) {
+      const commonJs = await readFile(realFile, 'utf8');
+      const esm = 'const module = {exports: {}};\n' +
+        'const exports = module.exports;\n' +
+        `${commonJs}\nexport default module.exports;\n`;
+      response.writeHead(200, {
+        'content-type': CONTENT_TYPES['.js'],
+        'content-length': Buffer.byteLength(esm),
+      });
+      response.end(request.method === 'HEAD' ? undefined : esm);
+      return;
+    }
+
+    if (decodedPath === RESOURCE_LIMITS_URL) {
+      const original = await readFile(realFile, 'utf8');
+      const rewritten = original.replace("from 'pako';", `from '${PAKO_ESM_URL}';`);
+      if (rewritten === original) throw new Error('pako module specifier not found');
+      response.writeHead(200, {
+        'content-type': CONTENT_TYPES['.mjs'],
+        'content-length': Buffer.byteLength(rewritten),
+      });
+      response.end(request.method === 'HEAD' ? undefined : rewritten);
       return;
     }
 

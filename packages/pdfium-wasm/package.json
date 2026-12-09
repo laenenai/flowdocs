@@ -23,5 +23,8 @@
     "fetch:pdfium": "node ../../scripts/pdfium/fetch-pdfium.mjs",
     "test": "cargo test && vitest run"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "pako": "1.0.11"
+  }
 }

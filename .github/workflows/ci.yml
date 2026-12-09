@@ -57,6 +57,10 @@ jobs:
         working-directory: packages/pdfium-wasm
       - run: test -f pkg/pdfium_wasm_bg.wasm
         working-directory: packages/pdfium-wasm
+      - name: Assert PDFium security build flags and memory-only facade
+        run: |
+          node scripts/pdfium/fetch-pdfium.mjs
+          node scripts/pdfium/assert-security-build.mjs
 
   pdf-e2e:
     name: PDF showcase E2E (Chromium + WebKit)
