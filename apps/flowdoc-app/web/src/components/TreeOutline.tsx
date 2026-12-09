@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { TreeSectionReviewState } from '../api/review';
 import type { TreeNode } from '../api/trees';
+import { orderTreeNodes } from './treeOrder';
 
 export type TreeOutlineStatus = {
   state: TreeSectionReviewState;
@@ -25,49 +26,6 @@ export type TreeOutlineProps = {
   onMove(nodeId: string, parentId: string, position: number): void;
   onRemove(nodeId: string): void;
 };
-
-type OrderedNode = {
-  node: TreeNode;
-  depth: number;
-  childCount: number;
-};
-
-function orderNodes(nodes: TreeNode[], rootId: string): OrderedNode[] {
-  const byId = new Map(nodes.map((node) => [node.id, node]));
-  const children = new Map<string, TreeNode[]>();
-  const flat: TreeNode[] = [];
-  for (const node of nodes) {
-    if (node.parentId === null || node.parentId === undefined || !byId.has(node.parentId)) {
-      flat.push(node);
-      continue;
-    }
-    const list = children.get(node.parentId) ?? [];
-    list.push(node);
-    children.set(node.parentId, list);
-  }
-  for (const list of children.values()) {
-    list.sort((left, right) => (left.position ?? 0) - (right.position ?? 0));
-  }
-
-  const ordered: OrderedNode[] = [];
-  const seen = new Set<string>();
-  const visit = (node: TreeNode, depth: number): void => {
-    if (seen.has(node.id)) return;
-    seen.add(node.id);
-    ordered.push({
-      node,
-      depth,
-      childCount: (children.get(node.id) ?? []).length,
-    });
-    for (const child of children.get(node.id) ?? []) visit(child, depth + 1);
-  };
-
-  const root = byId.get(rootId);
-  if (root !== undefined) visit(root, 0);
-  for (const node of flat) visit(node, 0);
-  for (const node of nodes) visit(node, 0);
-  return ordered;
-}
 
 function statusLabel(status: TreeOutlineStatus): string {
   const state = status.state.charAt(0).toUpperCase() + status.state.slice(1);
@@ -94,7 +52,7 @@ export function TreeOutline({
   onMove,
   onRemove,
 }: TreeOutlineProps) {
-  const ordered = useMemo(() => orderNodes(nodes, rootId), [nodes, rootId]);
+  const ordered = useMemo(() => orderTreeNodes(nodes, rootId), [nodes, rootId]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
