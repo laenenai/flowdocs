@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { markdownToHtml } from 'flowdoc';
 
 import { loadSectionPreview, rewriteAssetUrls } from '../api/preview';
@@ -34,14 +34,23 @@ export function SectionPreview({
 }: SectionPreviewProps) {
   const [state, setState] = useState<SectionPreviewState>({ status: 'loading' });
   const [retry, setRetry] = useState(0);
+  const renderedDocumentId = useRef<string | null>(null);
+  const hasRendered = useRef(false);
 
   useEffect(() => {
     if (active) return;
+    // A pause refresh (revision bump) must not blank the section the reader is
+    // already looking at. Only a new content document or the first load shows
+    // the loading placeholder.
+    const keepContent =
+      renderedDocumentId.current === contentDocumentId && hasRendered.current;
     const controller = new AbortController();
-    setState({ status: 'loading' });
+    if (!keepContent) setState({ status: 'loading' });
     loadSectionPreview(contentDocumentId, controller.signal)
       .then((markdown) => {
         if (controller.signal.aborted) return;
+        renderedDocumentId.current = contentDocumentId;
+        hasRendered.current = true;
         setState({
           status: 'ready',
           html:
@@ -52,6 +61,9 @@ export function SectionPreview({
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
+        // Keep the last good content on a failed pause refresh; the next
+        // content event or the Retry action will try again.
+        if (keepContent) return;
         setState({ status: 'error', message: previewError(error) });
       });
     return () => controller.abort();
