@@ -19,6 +19,7 @@ import {
 } from './assets.js';
 import {getAsset} from './assets-db.js';
 import type {AssetVariantName} from './assets-types.js';
+import {mountCommentEventStream} from './comment-event-stream.js';
 import {
   addCommentReply,
   createCommentThread,
@@ -70,6 +71,7 @@ import {brandTreeRouteHandler} from './tree/route-coverage.js';
 import {instantiateTree} from './tree/instantiate.js';
 import {mountContentEventStream, mountTreeEventStream} from './tree/event-stream.js';
 import {NO_CONTENT_EVENTS, type ContentEventSource} from './content-events.js';
+import {NO_COMMENT_EVENTS, type CommentEventSource} from './comment-events.js';
 import type {TreeEventHub} from './tree/event-hub.js';
 import {mountTreeRoutes} from './tree/routes.js';
 import {mountTreeReviewRoutes} from './tree/review-routes.js';
@@ -561,6 +563,8 @@ export type ApiOptions = {
   treeHub?: TreeEventHub;
   /** Transient content wake-ups for preview readers; never fires by default. */
   contentEvents?: ContentEventSource;
+  /** Comment change wake-ups for live comment UIs; never fires by default. */
+  commentEvents?: CommentEventSource;
 };
 
 function sharedRouteLimit(
@@ -1581,6 +1585,9 @@ export function createApi(
   }
   mountContentEventStream(app, {
     source: options.contentEvents ?? NO_CONTENT_EVENTS,
+  });
+  mountCommentEventStream(app, {
+    source: options.commentEvents ?? NO_COMMENT_EVENTS,
   });
 
   app.use(
