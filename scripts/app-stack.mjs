@@ -209,8 +209,16 @@ function tcpProbe(host, port) {
   });
 }
 
-function endpoint(raw, fallbackPort) {
-  const url = new URL(raw);
+function parseDependencyUrl(label, raw) {
+  try {
+    return new URL(raw);
+  } catch (error) {
+    throw dependencyError(label, raw, new Error(`invalid URL: ${error.message}`));
+  }
+}
+
+function endpoint(label, raw, fallbackPort) {
+  const url = parseDependencyUrl(label, raw);
   return {
     host: url.hostname === 'localhost' ? '127.0.0.1' : url.hostname,
     port: Number(url.port || fallbackPort),
@@ -234,14 +242,14 @@ function requiredEnv(env, name) {
   return value;
 }
 
-function localhostUrl(raw) {
-  const url = new URL(raw);
+function localhostUrl(label, raw) {
+  const url = parseDependencyUrl(label, raw);
   if (url.hostname === 'localhost') url.hostname = '127.0.0.1';
   return url;
 }
 
 async function probeTcpDependency(label, raw, fallbackPort) {
-  const {host, port} = endpoint(raw, fallbackPort);
+  const {host, port} = endpoint(label, raw, fallbackPort);
   try {
     await tcpProbe(host, port);
   } catch (error) {
@@ -268,11 +276,14 @@ export async function checkDependencies(env) {
   await probeTcpDependency('Redis', requiredEnv(env, 'REDIS_URL'), 6379);
 
   const issuer = requiredEnv(env, 'OIDC_ISSUER').replace(/\/+$/, '');
-  const discovery = localhostUrl(`${issuer}/.well-known/openid-configuration`);
+  const discovery = localhostUrl(
+    'Dex discovery',
+    `${issuer}/.well-known/openid-configuration`,
+  );
   await probeHttpDependency('Dex discovery', discovery.toString());
 
   const openbao = requiredEnv(env, 'OPENBAO_ADDR').replace(/\/+$/, '');
-  const openbaoHealth = localhostUrl(`${openbao}/v1/sys/health`);
+  const openbaoHealth = localhostUrl('OpenBao', `${openbao}/v1/sys/health`);
   await probeHttpDependency('OpenBao', openbaoHealth.toString());
 
   await probeTcpDependency('S3', requiredEnv(env, 'S3_ENDPOINT'), 8333);
@@ -353,40 +364,114 @@ async function waitForHttp(url, label, {timeoutMs = 30_000, child} = {}) {
   throw new Error(`Timed out waiting for ${label} at ${url} after ${timeoutMs}ms: ${lastError}`);
 }
 
+export async function waitForBffReadiness({
+  bffOrigin,
+  waitForHttp: wait = waitForHttp,
+  child,
+}) {
+  await wait(`${bffOrigin}/healthz`, 'Go BFF', {child});
+  await wait(`${bffOrigin}/.well-known/jwks.json`, 'Go BFF JWKS', {child});
+}
+
 export async function waitForAppReadiness({
   apiPort,
   wsHealthPort,
   bffOrigin,
   waitForHttp: wait = waitForHttp,
   child,
+  children = {},
 }) {
+  const apiChild = children.api ?? child;
+  const bffChild = children.bff ?? child;
   await wait(`http://localhost:${apiPort}/api/health`, 'Node API', {
     timeoutMs: 60_000,
-    child,
+    child: apiChild,
   });
-  await wait(`${bffOrigin}/healthz`, 'Go BFF', {child});
-  await wait(`${bffOrigin}/.well-known/jwks.json`, 'Go BFF JWKS', {child});
-  await wait(`http://localhost:${wsHealthPort}/ws/ready`, 'Collaboration readiness', {child});
+  await waitForBffReadiness({bffOrigin, waitForHttp: wait, child: bffChild});
+  await wait(`http://localhost:${wsHealthPort}/ws/ready`, 'Collaboration readiness', {
+    child: apiChild,
+  });
+}
+
+/**
+ * Spawn and gate the host-side app processes. Exported with injectable
+ * `start`/`waitForHttp` seams so the production startup order is the code
+ * under test.
+ */
+export async function startAppChildren({
+  env,
+  ports,
+  bffOrigin,
+  appUrl,
+  onExit,
+  start: startChild = start,
+  waitForHttp: wait = waitForHttp,
+}) {
+  const running = new Map();
+  const spawnChild = (label, command, args, options = {}) => {
+    const child = startChild(label, command, args, {...options, onExit});
+    running.set(label, child);
+    return child;
+  };
+
+  const server = spawnChild('server', 'npm', ['run', 'dev:server'], {env});
+  const spawnBff = () =>
+    spawnChild('bff', 'go', ['run', './cmd/flowdoc'], {cwd: APP_DIR, env});
+  const bff = spawnBff();
+  await waitForAppReadiness({
+    apiPort: ports.APP_API_PORT,
+    wsHealthPort: ports.APP_WS_HEALTH_PORT,
+    bffOrigin,
+    waitForHttp: wait,
+    children: {api: server, bff},
+  });
+
+  const startBff = async () => {
+    const restarted = spawnBff();
+    await waitForBffReadiness({bffOrigin, waitForHttp: wait, child: restarted});
+    return restarted;
+  };
+
+  const vite = spawnChild('web', 'npm', ['run', 'dev', '-w', '@flowdoc/app-web'], {env});
+  await wait(appUrl, 'Vite app', {child: vite});
+
+  const stopBff = async () => {
+    const current = running.get('bff');
+    if (!current || !children.has(current)) throw new Error('The Go BFF is not running');
+    // Suppress the unexpected-exit hook for this deliberate test restart.
+    current.removeAllListeners('exit');
+    track(current);
+    await stopProcess(current);
+  };
+
+  return {running, startBff, stopBff};
 }
 
 export async function startAppStack(overrides = {}, {onUnexpectedExit} = {}) {
-  installProcessCleanup();
-  const {
-    env,
-    ports,
-    collabPort,
-    bffOrigin,
-    appUrl,
-  } = deriveAppEnvironment(overrides);
-  const running = new Map();
+  return startAppStackFrom(deriveAppEnvironment(overrides), {onUnexpectedExit});
+}
+
+export async function startAppStackFrom(
+  {env, ports, collabPort, bffOrigin, appUrl},
+  {
+    onUnexpectedExit,
+    assertPortsFree = assertAppPortsFree,
+    checkDependencies: check = checkDependencies,
+    runCommand = run,
+    startChildren = startAppChildren,
+    installCleanup = installProcessCleanup,
+    cleanup = stopAll,
+  } = {},
+) {
+  installCleanup();
   let ready = false;
   const fail = (error) => {
     if (ready) onUnexpectedExit?.(error);
   };
 
   try {
-    await assertAppPortsFree(Object.values(ports));
-    await checkDependencies(env);
+    await assertPortsFree(Object.values(ports));
+    await check(env);
     // Reuse an already-running Dex when its discovery endpoint answers. The
     // Dex issuer and its registered redirect URIs are bound to port 5556, so
     // a second isolated instance cannot share them; recreating the container
@@ -411,52 +496,20 @@ export async function startAppStack(overrides = {}, {onUnexpectedExit} = {}) {
         'Dex discovery',
       );
     }
-    await run('npm', ['run', 'db:migrate'], {env});
+    await runCommand('npm', ['run', 'db:migrate'], {env});
 
-    const server = start('server', 'npm', ['run', 'dev:server'], {env, onExit: fail});
-    running.set('server', server);
-    await waitForHttp(`http://localhost:${ports.APP_API_PORT}/api/health`, 'Node API', {
-      timeoutMs: 60_000,
-      child: server,
-    });
-
-    const startBff = async () => {
-      const bff = start('bff', 'go', ['run', './cmd/flowdoc'], {
-        cwd: APP_DIR,
-        env,
-        onExit: fail,
-      });
-      running.set('bff', bff);
-      await waitForHttp(`${bffOrigin}/healthz`, 'Go BFF', {child: bff});
-      await waitForHttp(`${bffOrigin}/.well-known/jwks.json`, 'Go BFF JWKS', {child: bff});
-      return bff;
-    };
-    await startBff();
-
-    await waitForHttp(`http://localhost:${ports.APP_WS_HEALTH_PORT}/ws/ready`, 'Collaboration readiness', {
-      child: server,
-    });
-
-    const vite = start('web', 'npm', ['run', 'dev', '-w', '@flowdoc/app-web'], {
+    const {running, startBff, stopBff} = await startChildren({
       env,
+      ports,
+      bffOrigin,
+      appUrl,
       onExit: fail,
     });
-    running.set('web', vite);
-    await waitForHttp(appUrl, 'Vite app', {child: vite});
-
-    const stopBff = async () => {
-      const bff = running.get('bff');
-      if (!bff || !children.has(bff)) throw new Error('The Go BFF is not running');
-      // Suppress the unexpected-exit hook for this deliberate test restart.
-      bff.removeAllListeners('exit');
-      track(bff);
-      await stopProcess(bff);
-    };
 
     ready = true;
     return {appUrl, collabPort, bffOrigin, env, startBff, stopBff, running, stopAll};
   } catch (error) {
-    await stopAll();
+    await cleanup();
     throw error;
   }
 }
