@@ -274,7 +274,7 @@ async function exactClaims(input: {
 export async function loadFilteredTree(input: {
   documentId: string;
   claims: TreeClaims;
-  /** Verified token grants used only when a current schema-3 pin requires them. */
+  /** Verified token grants used only when a current schema-1 pin requires them. */
   accessClaims?: AccessClaims;
   db?: Queryable;
 }): Promise<TreeSnapshot | null> {

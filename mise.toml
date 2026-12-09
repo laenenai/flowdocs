@@ -63,10 +63,10 @@ run = "npm publish -w flowdoc"
 
 [tasks.ci]
 description = "Full CI gate: install, docs drift, typecheck, tests, build, package tarball, and an empty-database migration check"
-run = "npm ci && npm run docs:mcp:check && npm run docs:html:check && npm run templates:validate -- templates/vendor-policy/1.0.0.yaml && npm run typecheck && npm run build && npm run pack:react && node scripts/ci.mjs"
+run = "npm ci && npm run docs:mcp:check && npm run docs:html:check && npm run templates:validate -- templates/tree-starter/1.0.0.yaml && npm run typecheck && npm run build && npm run pack:react && node scripts/ci.mjs"
 
 [tasks.e2e]
-description = "Docker-backed end-to-end suite (local or a Docker-enabled runner)"
+description = "Tree browser proof through Dex, the Go BFF, the API, and Vite"
 run = "npm run e2e"
 
 [tasks."app:dex-up"]
@@ -86,5 +86,5 @@ description = "Run the Go BFF tests and the embedded app tests"
 run = "cd apps/flowdoc-app && go test ./... && cd ../.. && npm test -w @flowdoc/app-web"
 
 [tasks."app:e2e"]
-description = "Run the Dex login + two-tab collaboration proof"
-run = "node scripts/app-e2e.mjs"
+description = "Run the Dex login + tree authoring/review proof"
+run = "node scripts/app-tree-e2e.mjs"

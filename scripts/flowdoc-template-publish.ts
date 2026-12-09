@@ -5,7 +5,7 @@
  * Usage:
  *   npm run templates:publish -- templates/policy.yaml --scope bucket --bucket acme
  *   npm run templates:publish -- templates/policy.json --scope deployment
- *   npm run templates:validate -- templates/vendor-policy/1.0.0.yaml
+ *   npm run templates:validate -- templates/tree-starter/1.0.0.yaml
  *   npm run templates:publish -- templates/policy.yaml --dry-run
  *
  * `--validate` and `--dry-run` load, validate, and print the canonical manifest

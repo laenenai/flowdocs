@@ -354,17 +354,6 @@ export async function startAppStack(overrides = {}, {onUnexpectedExit} = {}) {
     }
     await run('npm', ['run', 'db:migrate'], {env});
 
-    try {
-      await run(
-        'npm',
-        ['run', 'templates:publish', '--', 'templates/vendor-policy/1.0.0.yaml', '--scope', 'deployment'],
-        {env},
-      );
-    } catch (error) {
-      if (stopping) throw error;
-      console.warn(`[stack] template publish failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-
     const server = start('server', 'npm', ['run', 'dev:server'], {env, onExit: fail});
     running.set('server', server);
     await waitForHttp(`http://localhost:${ports.APP_API_PORT}/api/health`, 'Node API', {

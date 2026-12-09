@@ -188,7 +188,7 @@ function includedStaticChildren(placement: TreePlacement): TreePlacement[] {
   return placement.children.filter((child) => {
     if (child.authoring?.initial !== undefined) return child.authoring.initial === 'included';
     // Required placements cannot declare initial. Optional static placements
-    // always declare it explicitly in a validated schema-3 manifest.
+    // always declare it explicitly in a validated schema-1 manifest.
     return true;
   });
 }

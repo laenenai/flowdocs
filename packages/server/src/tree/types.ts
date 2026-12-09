@@ -34,7 +34,7 @@ export type TreeGrantBinding = {
 
 /**
  * Projection claims. Pre-cutover calls provide only `role`/`nodeRoles`; exact
- * schema-3 calls also carry the canonical scope and resolved current binding.
+ * schema-1 calls also carry the canonical scope and resolved current binding.
  */
 export type TreeClaims = {
   role: DocumentRole;

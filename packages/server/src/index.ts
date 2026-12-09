@@ -118,7 +118,7 @@ export async function main(): Promise<void> {
     logger: (message) => console.log(message),
   });
 
-  // Publish the built-in schema-3 tree templates (the configured-default
+  // Publish the built-in schema-1 tree templates (the configured-default
   // fallback and the owner-only legacy-migration target) deployment-scoped,
   // idempotently, after migrations and before any creation or migration
   // traffic can name them. An existing row whose hash differs from the

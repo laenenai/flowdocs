@@ -43,7 +43,7 @@ export type AccessClaims = {
   role: DocumentRole;
   /** Optional document narrowing from the `doc` claim. */
   documentId?: string;
-  /** Canonical schema-3 tree grants; no role is inherited from `role`. */
+  /** Canonical schema-1 tree grants; no role is inherited from `role`. */
   treeGrants?: TreeGrant[];
   /** Pre-cutover named node roles. Schema-3 tree resolution never reads these. */
   nodeRoles?: Record<string, string[]>;

@@ -281,7 +281,7 @@ function filterExactScoped(input: {
 
 /**
  * Projects rows under an explicitly selected ACL mode. Legacy implication and
- * exact schema-3 behavior are never inferred from a request or snapshot schema.
+ * exact schema-1 behavior are never inferred from a request or snapshot schema.
  */
 export function filterTree(input: {
   documentId: string;

@@ -1,0 +1,116 @@
+# Tree starter fixture, schema 1.
+#
+# Validates the tree-only publish/validate CLI. It mirrors the built-in
+# structured starter: a required overview with a blocking summary check and an
+# optional details section with a table check.
+schema: 1
+kind: tree
+id: flowdoc/tree-starter
+version: "1.0.0"
+defaultLocale: en
+label:
+  en: Tree starter
+authoring:
+  presence: optional
+  removal: subtree
+  addChildren: any
+  minChildren: 0
+  maxChildren: null
+  renamable: true
+  movable:
+    reorder: true
+    reparent: true
+acl:
+  owner:
+    label:
+      en: Owner
+    capabilities: [read, comment, edit, review, manage_tree]
+  editor:
+    label:
+      en: Editor
+    capabilities: [read, comment, edit]
+  reviewer:
+    label:
+      en: Reviewer
+    capabilities: [read, comment, review]
+  viewer:
+    label:
+      en: Viewer
+    capabilities: [read]
+workflow:
+  id: flowdoc/single-review
+  version: 1
+sectionTypes:
+  overview:
+    label:
+      en: Overview
+    content:
+      kind: document
+    review: required
+    blocks:
+      - key: summary
+        type: paragraph
+        label:
+          en: Summary
+        required: true
+        instructions:
+          en: Summarize the work in a short paragraph.
+    checks:
+      - id: summary_filled
+        kind: block_filled
+        block: summary
+        message: The summary must be filled in before submission.
+  details:
+    label:
+      en: Details
+    content:
+      kind: document
+    review: optional
+    blocks:
+      - key: items
+        type: table
+        label:
+          en: Items
+        required: true
+        instructions:
+          en: List at least one item and its owner.
+        table:
+          columns: [Item, Owner]
+    checks:
+      - id: items_min_rows
+        kind: table_min_rows
+        block: items
+        min: 1
+        message: Add at least one item.
+tree:
+  root:
+    key: root
+    type: overview
+    label:
+      en: Tree
+    authoring:
+      presence: required
+      removal: forbid
+      addChildren: [details]
+      minChildren: 0
+      maxChildren: null
+      renamable: true
+      movable:
+        reorder: false
+        reparent: false
+    children:
+      - key: overview
+        type: overview
+        label:
+          en: Overview
+        authoring:
+          presence: required
+        children: []
+      - key: details
+        type: details
+        label:
+          en: Details
+        authoring:
+          presence: optional
+          initial: omitted
+        children: []

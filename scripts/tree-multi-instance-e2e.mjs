@@ -142,14 +142,14 @@ function multiTreeManifest() {
   const ownerAcl = {owner: OWNER_CAPABILITIES, editor: ['read', 'comment', 'edit'], viewer: ['read']};
   const hiddenAcl = {owner: OWNER_CAPABILITIES};
   return {
-    schema: 3, kind: 'tree', id: TREE_TEMPLATE_ID, version: '1.0.0',
+    schema: 1, kind: 'tree', id: TREE_TEMPLATE_ID, version: '1.0.0',
     defaultLocale: 'en', label: {en: 'Current-pin multi-instance tree'},
     acl: {owner: exact(OWNER_CAPABILITIES), editor: exact(['read', 'comment', 'edit']), viewer: exact(['read'])},
     authoring: {
       presence: 'optional', removal: 'subtree', addChildren: 'any', minChildren: 0,
       maxChildren: null, renamable: true, movable: {reorder: true, reparent: true},
     },
-    sectionTypes: {document: {label: {en: 'Section'}, content: {kind: 'document'}}},
+    sectionTypes: {document: {label: {en: 'Section'}, content: {kind: 'document'}, blocks: [], checks: []}},
     tree: {root: {
       key: 'root', type: 'document', label: {en: 'Root'},
       authoring: {
@@ -518,14 +518,15 @@ async function expectNoDocumentEvent(stream, documentId, label, timeoutMs = 400)
 // ---------------------------------------------------------------------------
 
 async function createDocument(title) {
-  const document = await api(SERVER_1, '/api/documents', {
-    method: 'POST',
-    headers: {'content-type': 'application/json'},
-    body: JSON.stringify({title}),
-  });
-  if (typeof document?.id !== 'string') {
-    throw new Error(`Create returned no id: ${JSON.stringify(document)}`);
-  }
+  const document = {
+    id: randomUUID(),
+    bucket: 'default',
+    key: `trees/${runId}/${randomUUID()}`,
+    title,
+  };
+  await sql(`INSERT INTO documents (id, bucket, key, title)
+    VALUES (${literal(document.id)}, ${literal(document.bucket)},
+      ${literal(document.key)}, ${literal(document.title)})`);
   return document;
 }
 
@@ -552,18 +553,18 @@ async function seedTree(label, suffix) {
   const secondVisibleId = randomUUID();
   const manifest = multiTreeManifest();
   const hash = manifestHash(manifest);
-  const bond = JSON.stringify({kind: 'document', template: null});
+  const bond = JSON.stringify({kind: 'document'});
 
   await sql(`
     INSERT INTO templates
       (template_id, version, scope, bucket, status, label, manifest,
-       manifest_hash, schema_version, published_at)
+       manifest_hash, published_at)
     VALUES (${literal(TREE_TEMPLATE_ID)}, '1.0.0', 'deployment', NULL, 'published',
       ${literal(JSON.stringify(manifest.label))}::jsonb, ${literal(JSON.stringify(manifest))}::jsonb,
-      ${literal(hash)}, 3, now()) ON CONFLICT (template_id, version) DO NOTHING;
+      ${literal(hash)}, now()) ON CONFLICT (template_id, version) DO NOTHING;
     INSERT INTO document_trees
-      (document_id, tree_version, template_id, template_version, template_manifest_hash, migration_state)
-    VALUES (${literal(container.id)}, 1, ${literal(TREE_TEMPLATE_ID)}, '1.0.0', ${literal(hash)}, 'complete');
+      (document_id, tree_version, template_id, template_version, template_manifest_hash)
+    VALUES (${literal(container.id)}, 1, ${literal(TREE_TEMPLATE_ID)}, '1.0.0', ${literal(hash)});
     INSERT INTO document_tree_content (content_document_id, tree_document_id) VALUES
       (${literal(rootContent.id)}, ${literal(container.id)}),
       (${literal(visibleContent.id)}, ${literal(container.id)}),
@@ -1082,7 +1083,7 @@ async function main() {
         (version) => version.treeVersion === moveVersion,
       );
       if (
-        baseline?.source !== 'backfill' ||
+        baseline?.source !== 'mutation' ||
         move?.eventType !== 'tree.node.moved' ||
         versions.indexOf(moveVersion) >= versions.indexOf(baselineVersion)
       ) {
