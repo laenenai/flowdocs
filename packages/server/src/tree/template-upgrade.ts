@@ -91,8 +91,7 @@ function descriptor(manifest: TreeTemplateManifest, placementKey: string | null,
   const type = manifest.sectionTypes[sectionTypeKey];
   if (type === undefined) return null;
   if (placementKey === null) return type.content;
-  const placement = placementIndex(manifest).get(placementKey)?.placement;
-  return placement === undefined ? null : placement.content ?? type.content;
+  return type.content;
 }
 
 function syntheticNode(manifest: TreeTemplateManifest, placementKey: string | null, sectionTypeKey: string, id = '__policy') {
@@ -100,7 +99,7 @@ function syntheticNode(manifest: TreeTemplateManifest, placementKey: string | nu
     id, parentId: placementKey === null ? 'parent' : null, position: 0,
     placementKey, sectionTypeKey,
     // Policy resolution intentionally does not inspect bond contents.
-    content: {kind: 'document', template: null} as TreeContentBond,
+    content: {kind: 'document'} as TreeContentBond,
   };
 }
 
@@ -328,9 +327,7 @@ export function buildTreeTemplateUpgradePlan(input: {
 
 function descriptorMatchesStoredBond(descriptor: TreeContentDescriptor, bond: TreeContentBond): boolean {
   if (descriptor.kind === 'host') return isDeepStrictEqual(descriptor, bond);
-  if (bond.kind !== 'document') return false;
-  if (descriptor.template === undefined) return bond.template === null;
-  return bond.template?.id === descriptor.template.id && bond.template.version === descriptor.template.version && typeof bond.template.manifestHash === 'string' && bond.template.manifestHash !== '';
+  return bond.kind === 'document';
 }
 
 export function treeTemplateUpgradePlanHasChanges(plan: TreeTemplateUpgradePlan): boolean {

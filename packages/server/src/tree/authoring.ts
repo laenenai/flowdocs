@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import type {PoolClient} from 'pg';
 
 import type {Actor} from '../auth-types.js';
-import {createDocumentFromTemplate, createDocumentRecord} from '../db.js';
+import {createDocumentRecord} from '../db.js';
 import {pool} from '../db-pool.js';
 import {operationalError} from '../observability.js';
 import {insertVersionAt} from '../history-db.js';
@@ -11,7 +11,6 @@ import {treeAuthoringMutations} from '../metrics.js';
 import {createInitialState} from '../seed.js';
 import {getExactTemplate} from '../templates/db.js';
 import {selectExactNodeAcl} from '../templates/exact-acl.js';
-import {buildTemplateState} from '../templates/instantiate.js';
 import type {CompiledTreeNode, TreeContentBond} from '../templates/tree-compile.js';
 import type {TreeTemplatePin} from '../templates/default-tree.js';
 import {
@@ -27,19 +26,14 @@ import {
   type TreeMutationCommand,
   type TreePolicyNode,
 } from '../templates/tree-policy.js';
-import {
-  assertDocumentTemplateManifest,
-  type DocumentTemplateManifest,
-  type LocalizedText,
-  type TemplateRecord,
-} from '../templates/types.js';
-import {parseTemplateManifest, templateManifestHash} from '../templates/validate.js';
+import type {LocalizedText, TemplateRecord} from '../templates/types.js';
+import {templateManifestHash} from '../templates/validate.js';
 import {HttpError} from '../types.js';
 import {isReservedTreeOwner} from './claims.js';
 import type {TreeEventBus} from './event-bus.js';
 import {invalidateTreeAfterCommit, type TreeRoomInvalidator} from './connection-invalidator.js';
-import {assertTreeMigrationReady} from './migration-gate.js';
 import {loadTreeRows} from './tree-db.js';
+import {buildSectionContent, type SectionSeedBlock} from './section-content.js';
 import type {TreeClaims, TreeEvent, TreeNodeRow, VisibleTreeNode} from './types.js';
 import {
   buildCurrentTreeSnapshot,
@@ -121,7 +115,6 @@ async function lockedState(client: PoolClient, documentId: string, baseVersion: 
   if (currentVersion !== baseVersion) {
     throw new HttpError(409, 'The document tree changed since it was read', 'TreeVersionConflict', {currentVersion});
   }
-  await assertTreeMigrationReady(documentId, client);
   if (row.template_id === null || row.template_version === null || row.template_manifest_hash === null) {
     return {
       currentVersion, bucket: row.bucket, pin: null,
@@ -152,10 +145,10 @@ async function loadCurrentManifest(
   } catch {
     pinUnavailable();
   }
-  if (record === null || record.schemaVersion !== 3 || !validExactRecord(record, pin)) pinUnavailable();
+  if (record === null || !validExactRecord(record, pin)) pinUnavailable();
   try {
     const manifest = parseTreeTemplateManifest(record.manifest, hostRegistry);
-    if (manifest.id !== pin.id || manifest.version !== pin.version || record.manifest.schema !== 3 || record.manifest.kind !== 'tree') {
+    if (manifest.id !== pin.id || manifest.version !== pin.version) {
       pinUnavailable();
     }
     return manifest;
@@ -203,6 +196,11 @@ function policyNodes(rows: readonly TreeNodeRow[]): TreePolicyNode[] {
   });
 }
 
+function resolveText(value: LocalizedText, defaultLocale: string): string {
+  if (typeof value === 'string') return value;
+  return value[defaultLocale as 'en' | 'ar'] ?? value.en ?? value.ar ?? '';
+}
+
 function visible(row: {
   id: string;
   parentId: string | null;
@@ -230,33 +228,6 @@ export function toVisibleTreeNode(row: TreeNodeRow): VisibleTreeNode {
   });
 }
 
-async function verifyExistingNestedPins(
-  client: PoolClient,
-  locked: LockedTree,
-): Promise<void> {
-  const checked = new Map<string, Promise<void>>();
-  for (const row of locked.rows) {
-    if (row.content?.kind !== 'document' || row.content.template === null) continue;
-    const pin = row.content.template;
-    // Deduplicate lookups per exact immutable pin, never merely id/version:
-    // every distinct stored manifestHash must independently match the registry.
-    const key = `${pin.id}@${pin.version}@${pin.manifestHash}`;
-    if (checked.has(key)) continue;
-    checked.set(key, (async () => {
-      let record: TemplateRecord | null;
-      try {
-        record = await getExactTemplate(pin.id, pin.version, {
-          bucket: locked.bucket, statuses: ['published', 'deprecated'], db: client,
-        });
-      } catch {
-        pinUnavailable();
-      }
-      if (record === null || record.schemaVersion === 3 || !validExactRecord(record, pin)) pinUnavailable();
-    })());
-  }
-  await Promise.all(checked.values());
-}
-
 async function transact<CommandResult>(
   input: AuthoringInput,
   operation: 'add' | 'rename' | 'remove' | 'move',
@@ -271,7 +242,6 @@ async function transact<CommandResult>(
   try {
     await client.query('BEGIN');
     const locked = await loadLockedTree(client, input);
-    await verifyExistingNestedPins(client, locked);
     const reserveHistory = async (): Promise<void> => {
       await ensureTreeSnapshot(client, {
         documentId: input.documentId, treeVersion: locked.currentVersion,
@@ -322,105 +292,26 @@ async function publishAfterCommit(
   }
 }
 
-function templateKey(id: string, version: string): string {
-  return `${id}@${version}`;
-}
-
-function resolveText(value: LocalizedText, defaultLocale: string): string {
-  if (typeof value === 'string') return value;
-  return value[defaultLocale as 'en' | 'ar'] ?? value.en ?? value.ar ?? '';
-}
-
-type Nested = {record: TemplateRecord; manifest: DocumentTemplateManifest};
-
-async function loadNestedForAdd(
-  client: PoolClient,
-  bucket: string,
-  ref: {id: string; version: string},
-  cache: Map<string, Nested>,
-): Promise<Nested> {
-  const key = templateKey(ref.id, ref.version);
-  const existing = cache.get(key);
-  if (existing !== undefined) return existing;
-  let record: TemplateRecord | null;
-  try {
-    record = await getExactTemplate(ref.id, ref.version, {
-      bucket, statuses: ['published'], db: client,
-    });
-    if (record === null || record.schemaVersion === 3 || !validExactRecord(record, ref)) pinUnavailable();
-    const manifest = assertDocumentTemplateManifest(parseTemplateManifest(record.manifest));
-    if (manifest.id !== ref.id || manifest.version !== ref.version) pinUnavailable();
-    const loaded = {record, manifest};
-    cache.set(key, loaded);
-    return loaded;
-  } catch {
-    pinUnavailable();
-  }
-}
-
-function descriptor(
-  manifest: TreeTemplateManifest,
-  placement: TreePlacement | null,
-  sectionTypeKey: string,
-) {
-  const type = manifest.sectionTypes[sectionTypeKey]!;
-  return placement?.content ?? type.content;
-}
-
-async function bondForAdd(
-  client: PoolClient,
-  locked: LockedTree,
-  content: ReturnType<typeof descriptor>,
-  nested: Map<string, Nested>,
-): Promise<TreeContentBond> {
-  if (content.kind === 'host') {
-    return structuredClone({
-      kind: 'host', hostType: content.hostType, hostConfig: content.hostConfig,
-      ...(content.hostRoleExpectations === undefined
-        ? {}
-        : {hostRoleExpectations: content.hostRoleExpectations}),
-    });
-  }
-  if (content.template === undefined) return {kind: 'document', template: null};
-  const selected = await loadNestedForAdd(client, locked.bucket, content.template, nested);
-  return {
-    kind: 'document',
-    template: {
-      id: selected.record.templateId, version: selected.record.version,
-      manifestHash: selected.record.manifestHash,
-    },
-  };
-}
-
 async function createContentDocument(
   client: PoolClient,
   input: AuthoringInput,
   locked: LockedTree,
   node: CompiledTreeNode,
-  nested: Map<string, Nested>,
-): Promise<void> {
-  if (node.content.kind !== 'document' || node.contentDocumentId === null) return;
+): Promise<SectionSeedBlock[]> {
+  if (node.content.kind !== 'document' || node.contentDocumentId === null) return [];
   const key = `.flowdoc-tree/${input.documentId}/${node.id}`;
-  const pin = node.content.template;
-  let state: Uint8Array;
-  if (pin === null) {
-    state = createInitialState();
-    await createDocumentRecord(
-      node.contentDocumentId, locked.bucket, key, node.label, state,
-      {client, createdBy: locked.owner.id, createdByName: locked.owner.name},
-    );
-  } else {
-    const selected = await loadNestedForAdd(client, locked.bucket, pin, nested);
-    const built = buildTemplateState(selected.manifest, locked.manifest.defaultLocale);
-    state = built.state;
-    await createDocumentFromTemplate({
-      id: node.contentDocumentId, bucket: locked.bucket, key, title: node.label,
-      state, template: selected.record, sections: built.sections, blocks: built.blocks,
-      createdBy: locked.owner.id, createdByName: locked.owner.name, client,
-    });
-  }
+  const sectionType = locked.manifest.sectionTypes[node.sectionTypeKey]!;
+  const built = buildSectionContent({
+    sectionType,
+    locale: locked.manifest.defaultLocale,
+    createBlockId: () => randomUUID(),
+  });
+  await createDocumentRecord(
+    node.contentDocumentId, locked.bucket, key, node.label, built.state,
+    {client, createdBy: locked.owner.id, createdByName: locked.owner.name},
+  );
   const inserted = await insertVersionAt(
-    node.contentDocumentId, input.actor, [input.actor], 'Document created', state,
+    node.contentDocumentId, input.actor, [input.actor], 'Document created', built.state,
     new Date(), undefined, client,
   );
   if (inserted === null) throw new Error(`Could not record creation history for ${node.contentDocumentId}`);
@@ -429,6 +320,7 @@ async function createContentDocument(
      VALUES ($1, $2)`,
     [node.contentDocumentId, input.documentId],
   );
+  return built.blocks;
 }
 
 async function insertCompiledNode(
@@ -436,6 +328,7 @@ async function insertCompiledNode(
   input: AuthoringInput,
   locked: LockedTree,
   node: CompiledTreeNode,
+  blocks: readonly SectionSeedBlock[],
 ): Promise<void> {
   const acl = selectExactNodeAcl(locked.manifest, {
     sectionTypeKey: node.sectionTypeKey, placementKey: node.placementKey,
@@ -451,6 +344,22 @@ async function insertCompiledNode(
       node.sectionTypeKey, JSON.stringify(acl),
     ],
   );
+  for (const block of blocks) {
+    await client.query(
+      `INSERT INTO tree_section_blocks
+         (tree_document_id, node_id, block_id, block_key, block_type, ordinal,
+          required, readonly, locked, label, instructions, placement,
+          section_type_key)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13)`,
+      [
+        input.documentId, node.id, block.blockId, block.blockKey, block.blockType,
+        block.ordinal, block.required, block.readonly, block.locked,
+        JSON.stringify(block.label),
+        block.instructions === null ? null : JSON.stringify(block.instructions),
+        node.placementKey, node.sectionTypeKey,
+      ],
+    );
+  }
 }
 
 async function applyParentPositions(
@@ -494,38 +403,47 @@ function findPlacement(manifest: TreeTemplateManifest, placementKey: string): Tr
 }
 
 async function compileAdditions(
-  client: PoolClient,
   input: AuthoringInput & {parentId: string; sectionTypeKey: string; placementKey: string | null; position: number; label?: string},
   locked: LockedTree,
   normalizedPosition: number,
 ): Promise<CompiledTreeNode[]> {
   const rootPlacement = input.placementKey === null ? null : findPlacement(locked.manifest, input.placementKey);
-  const nested = new Map<string, Nested>();
   const result: CompiledTreeNode[] = [];
-  const visit = async (
+  const visit = (
     placement: TreePlacement | null,
     sectionTypeKey: string,
     parentId: string,
     position: number,
     customLabel?: string,
-  ): Promise<void> => {
-    const id = randomUUID();
-    const content = await bondForAdd(client, locked, descriptor(locked.manifest, placement, sectionTypeKey), nested);
+  ): void => {
     const type = locked.manifest.sectionTypes[sectionTypeKey]!;
+    const id = randomUUID();
+    const content = type.content.kind === 'host'
+      ? structuredClone({
+          kind: 'host' as const,
+          hostType: type.content.hostType,
+          hostConfig: type.content.hostConfig,
+          ...(type.content.hostRoleExpectations === undefined
+            ? {}
+            : {hostRoleExpectations: type.content.hostRoleExpectations}),
+        })
+      : {kind: 'document' as const};
     const defaultLabel = resolveText(placement?.label ?? type.label, locked.manifest.defaultLocale);
-    const node: CompiledTreeNode = {
+    result.push({
       id, parentId, position, kind: 'section', label: customLabel ?? defaultLabel,
       contentDocumentId: content.kind === 'document' ? randomUUID() : null,
       content, placementKey: placement?.key ?? null, sectionTypeKey,
-    };
-    result.push(node);
+      blocks: structuredClone(type.blocks ?? []),
+      checks: structuredClone(type.checks ?? []),
+      review: type.review ?? 'none',
+    });
     const children = placement?.children.filter((child) => child.authoring?.initial === undefined || child.authoring.initial === 'included') ?? [];
     for (let index = 0; index < children.length; index += 1) {
       const child = children[index]!;
-      await visit(child, child.type, id, index);
+      visit(child, child.type, id, index);
     }
   };
-  await visit(rootPlacement, input.sectionTypeKey, input.parentId, normalizedPosition, input.label);
+  visit(rootPlacement, input.sectionTypeKey, input.parentId, normalizedPosition, input.label);
   return result;
 }
 
@@ -546,7 +464,7 @@ export async function addTreeNode(
   const completion = await transact(input, 'add', async (client, locked, reserveHistory) => {
     const current = policyNodes(locked.rows);
     const plan = planTreeMutation(locked.manifest, current, command);
-    const additions = await compileAdditions(client, input, locked, plan.normalizedPosition!);
+    const additions = await compileAdditions(input, locked, plan.normalizedPosition!);
     const high = await client.query<{max: string | null}>(
       `SELECT max(position)::text AS max FROM document_nodes
         WHERE document_id = $1 AND parent_id = $2`,
@@ -563,15 +481,20 @@ export async function addTreeNode(
         position: node.id === additions[0]!.id ? plan.normalizedPosition! : node.position,
         kind: 'section' as const, label: node.label, contentDocumentId: node.contentDocumentId,
         content: node.content, placementKey: node.placementKey, sectionTypeKey: node.sectionTypeKey,
-        acl: {},
+        blocks: [], acl: {},
       })),
     ];
     const preShiftSiblings = actualRows.filter((node) => node.parentId === input.parentId && !additions.some((added) => added.id === node.id) && node.position >= plan.normalizedPosition!);
     for (const sibling of preShiftSiblings) sibling.position += 1;
     assertValidTreeGraph(locked.manifest, policyNodes(actualRows));
     await reserveHistory();
-    for (const node of additions) await createContentDocument(client, input, locked, node, new Map());
-    for (const node of insertionRows) await insertCompiledNode(client, input, locked, node);
+    const seeded = new Map<string, SectionSeedBlock[]>();
+    for (const node of additions) {
+      seeded.set(node.id, await createContentDocument(client, input, locked, node));
+    }
+    for (const node of insertionRows) {
+      await insertCompiledNode(client, input, locked, node, seeded.get(node.id) ?? []);
+    }
     await applyParentPositions(client, input.documentId, input.parentId, policyNodes(actualRows));
     const nodes = additions.map(visible);
     return {

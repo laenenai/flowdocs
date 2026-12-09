@@ -3,14 +3,14 @@ import {isDeepStrictEqual} from 'node:util';
 
 import type {PoolClient} from 'pg';
 
-import {createDocumentFromTemplate, createDocumentRecord} from '../db.js';
+import {createDocumentRecord} from '../db.js';
 import {pool} from '../db-pool.js';
 import {operationalError} from '../observability.js';
 import {insertVersionAt} from '../history-db.js';
 import {createInitialState} from '../seed.js';
+import {buildSectionContent} from './section-content.js';
 import {getExactTemplate, type Queryable} from '../templates/db.js';
 import type {TreeTemplatePin} from '../templates/default-tree.js';
-import {buildTemplateState} from '../templates/instantiate.js';
 import type {TreeContentBond} from '../templates/tree-compile.js';
 import {
   DENY_ALL_TREE_HOSTS,
@@ -21,16 +21,11 @@ import {
 } from '../templates/tree-manifest.js';
 import {assertValidTreeGraph} from '../templates/tree-policy.js';
 import {selectExactNodeAcl} from '../templates/exact-acl.js';
-import {
-  assertDocumentTemplateManifest,
-  type DocumentTemplateManifest,
-  type TemplateRecord,
-} from '../templates/types.js';
-import {parseTemplateManifest, templateManifestHash} from '../templates/validate.js';
+import type {TemplateRecord} from '../templates/types.js';
+import {templateManifestHash} from '../templates/validate.js';
 import {HttpError} from '../types.js';
 import {assertTreeAuthoringOwner, type AuthoringInput} from './authoring.js';
 import {invalidateTreeAfterCommit} from './connection-invalidator.js';
-import {assertTreeMigrationReady} from './migration-gate.js';
 import {buildTreeSnapshot} from './snapshot.js';
 import {
   buildTreeTemplateUpgradePlan,
@@ -60,7 +55,6 @@ type State = {
 };
 
 type Loaded = {pin: TreeTemplatePin; manifest: TreeTemplateManifest; record: TemplateRecord};
-type Nested = {record: TemplateRecord; manifest: DocumentTemplateManifest};
 
 function unavailable(): never {
   throw new HttpError(409, 'The exact tree or nested template pin is unavailable', 'TreeTemplateUnavailable');
@@ -109,8 +103,7 @@ async function loadManifest(input: {
       db: input.db,
     });
     if (
-      record === null || record.schemaVersion !== 3 || record.manifest.schema !== 3 ||
-      record.manifest.kind !== 'tree' || record.templateId !== input.pin.id || record.version !== input.pin.version ||
+      record === null || record.templateId !== input.pin.id || record.version !== input.pin.version ||
       record.manifestHash !== input.pin.manifestHash || templateManifestHash(record.manifest) !== record.manifestHash
     ) unavailable();
     const manifest = parseTreeTemplateManifest(record.manifest, input.hostRegistry);
@@ -143,7 +136,6 @@ async function selectTarget(input: UpgradeInput, state: State, db: Queryable): P
 async function prepare(input: UpgradeInput, lock: boolean, provided?: {client?: PoolClient}) {
   assertTreeAuthoringOwner(input.claims);
   const db = provided?.client ?? input.db ?? pool;
-  await assertTreeMigrationReady(input.documentId, db);
   const state = await currentState(input.documentId, db, lock);
   const current = await loadManifest({
     db, bucket: state.bucket, pin: state.pin, selection: 'existing-pin',
@@ -203,45 +195,21 @@ function placementIndex(manifest: TreeTemplateManifest): Map<string, {placement:
   return result;
 }
 
-async function nestedFor(clientOrDb: Queryable, bucket: string, ref: {id: string; version: string}, cache: Map<string, Nested>): Promise<Nested> {
-  const key = `${ref.id}@${ref.version}`;
-  const existing = cache.get(key);
-  if (existing !== undefined) return existing;
-  try {
-    const record = await getExactTemplate(ref.id, ref.version, {
-      bucket, statuses: ['published', 'deprecated'], db: clientOrDb,
-    });
-    if (
-      record === null || record.schemaVersion === 3 ||
-      templateManifestHash(record.manifest) !== record.manifestHash
-    ) unavailable();
-    const manifest = assertDocumentTemplateManifest(parseTemplateManifest(record.manifest));
-    if (manifest.id !== ref.id || manifest.version !== ref.version) unavailable();
-    const nested = {record, manifest};
-    cache.set(key, nested);
-    return nested;
-  } catch (error) {
-    if (error instanceof HttpError && error.code === 'TreeTemplateUnavailable') throw error;
-    unavailable();
-  }
-}
-
 async function targetBond(
   prepared: Awaited<ReturnType<typeof prepare>>,
   placement: TreePlacement,
-  cache: Map<string, Nested>,
+  _cache: Map<string, never>,
 ): Promise<TreeContentBond> {
   const type = prepared.target.manifest.sectionTypes[placement.type]!;
-  const descriptor = placement.content ?? type.content;
-  if (descriptor.kind === 'host') {
+  if (type.content.kind === 'host') {
     return structuredClone({
-      kind: 'host', hostType: descriptor.hostType, hostConfig: descriptor.hostConfig,
-      ...(descriptor.hostRoleExpectations === undefined ? {} : {hostRoleExpectations: descriptor.hostRoleExpectations}),
+      kind: 'host', hostType: type.content.hostType, hostConfig: type.content.hostConfig,
+      ...(type.content.hostRoleExpectations === undefined
+        ? {}
+        : {hostRoleExpectations: type.content.hostRoleExpectations}),
     });
   }
-  if (descriptor.template === undefined) return {kind: 'document', template: null};
-  const nested = await nestedFor(prepared.db, prepared.state.bucket, descriptor.template, cache);
-  return {kind: 'document', template: recordPin(nested.record)};
+  return {kind: 'document'};
 }
 
 async function plannedRows(prepared: Awaited<ReturnType<typeof prepare>>, freshIds: boolean): Promise<TreeNodeRow[]> {
@@ -250,7 +218,7 @@ async function plannedRows(prepared: Awaited<ReturnType<typeof prepare>>, freshI
   const addedKeys = new Set(prepared.plan.operations.filter((entry) => entry.kind === 'add').map((entry) => entry.placementKey!));
   const result: TreeNodeRow[] = [];
   const idsByPlacement = new Map<string, string>();
-  const cache = new Map<string, Nested>();
+  const cache = new Map<string, never>();
   const byId = new Map(prepared.rows.map((row) => [row.id, row]));
 
   const additions: Array<{key: string; parentId: string | null}> = [];
@@ -291,7 +259,7 @@ async function plannedRows(prepared: Awaited<ReturnType<typeof prepare>>, freshI
       label: typeof entry.placement.label === 'string' ? entry.placement.label : entry.placement.label.en ?? entry.placement.label.ar ?? '',
       contentDocumentId: content.kind === 'document' ? (freshIds ? randomUUID() : `__content-${addition.key}`) : null,
       content, placementKey: addition.key, sectionTypeKey: entry.placement.type,
-      acl: selectExactNodeAcl(prepared.target.manifest, {placementKey: addition.key, sectionTypeKey: entry.placement.type}),
+      blocks: [], acl: selectExactNodeAcl(prepared.target.manifest, {placementKey: addition.key, sectionTypeKey: entry.placement.type}),
     });
   }
 
@@ -337,32 +305,20 @@ async function createAdditionDocuments(
   finalRows: readonly TreeNodeRow[],
 ): Promise<void> {
   const currentIds = new Set(prepared.rows.map((row) => row.id));
-  const cache = new Map<string, Nested>();
   for (const node of finalRows) {
-    const content = node.content;
-    if (currentIds.has(node.id) || content?.kind !== 'document' || node.contentDocumentId === null) continue;
-    let state: Uint8Array;
-    const pin = content.template;
-    if (pin === null) {
-      state = createInitialState();
-      await createDocumentRecord(
-        node.contentDocumentId, prepared.state.bucket, `.flowdoc-tree/${input.documentId}/${node.id}`,
-        node.label, state, {client, createdBy: prepared.state.owner.id || input.actor.id, createdByName: prepared.state.owner.name || input.actor.name},
-      );
-    } else {
-      const nested = await nestedFor(client, prepared.state.bucket, pin, cache);
-      const built = buildTemplateState(nested.manifest, prepared.target.manifest.defaultLocale);
-      state = built.state;
-      await createDocumentFromTemplate({
-        id: node.contentDocumentId, bucket: prepared.state.bucket,
-        key: `.flowdoc-tree/${input.documentId}/${node.id}`, title: node.label,
-        state, template: nested.record, sections: built.sections, blocks: built.blocks,
-        createdBy: prepared.state.owner.id || input.actor.id,
-        createdByName: prepared.state.owner.name || input.actor.name, client,
-      });
-    }
+    if (currentIds.has(node.id) || node.content?.kind !== 'document' || node.contentDocumentId === null) continue;
+    const sectionType = prepared.target.manifest.sectionTypes[node.sectionTypeKey!]!;
+    const built = buildSectionContent({
+      sectionType,
+      locale: prepared.target.manifest.defaultLocale,
+      createBlockId: () => randomUUID(),
+    });
+    await createDocumentRecord(
+      node.contentDocumentId, prepared.state.bucket, `.flowdoc-tree/${input.documentId}/${node.id}`,
+      node.label, built.state, {client, createdBy: prepared.state.owner.id || input.actor.id, createdByName: prepared.state.owner.name || input.actor.name},
+    );
     const history = await insertVersionAt(
-      node.contentDocumentId, input.actor, [input.actor], 'Document created', state, new Date(), undefined, client,
+      node.contentDocumentId, input.actor, [input.actor], 'Document created', built.state, new Date(), undefined, client,
     );
     if (history === null) throw new Error('Could not create upgrade content history');
     await client.query(

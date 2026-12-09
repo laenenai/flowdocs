@@ -22,13 +22,11 @@ import {templateManifestHash} from '../templates/validate.js';
 import {HttpError} from '../types.js';
 import type {TreeEventBus} from './event-bus.js';
 import {invalidateTreeAfterCommit, type TreeRoomInvalidator} from './connection-invalidator.js';
-import {assertTreeMigrationReady} from './migration-gate.js';
 import {
   buildTreeSnapshot,
   orderSnapshotNodes,
   parseTreeSnapshot,
   validateTreeSnapshot,
-  type TemplatedTreeSnapshotV2,
   type TreeSnapshotState,
 } from './snapshot.js';
 import {loadTreeRows} from './tree-db.js';
@@ -129,10 +127,7 @@ async function loadCurrentManifest(
     const record = await getExactTemplate(state.pin.id, state.pin.version, {
       bucket: state.bucket, statuses: ['published', 'deprecated'], db: client,
     });
-    if (
-      record === null || record.schemaVersion !== 3 || record.manifest.schema !== 3 ||
-      record.manifest.kind !== 'tree' || !validExactRecord(record, state.pin)
-    ) pinUnavailable();
+    if (record === null || !validExactRecord(record, state.pin)) pinUnavailable();
     const manifest = parseTreeTemplateManifest(record.manifest, hostRegistry);
     if (manifest.id !== state.pin.id || manifest.version !== state.pin.version) pinUnavailable();
     return manifest;
@@ -154,48 +149,26 @@ function placements(manifest: TreeTemplateManifest): Map<string, TreePlacement> 
 }
 
 async function expectedBond(
-  client: PoolClient,
-  state: CurrentState,
+  _client: PoolClient,
+  _state: CurrentState,
   manifest: TreeTemplateManifest,
-  index: ReadonlyMap<string, TreePlacement>,
+  _index: ReadonlyMap<string, TreePlacement>,
   node: Pick<TreePolicyNode, 'placementKey' | 'sectionTypeKey'>,
-  cache: Map<string, TreeTemplatePin>,
+  _cache: Map<string, TreeTemplatePin>,
 ): Promise<TreeContentBond> {
-  const placement = node.placementKey === null ? undefined : index.get(node.placementKey);
   const type = manifest.sectionTypes[node.sectionTypeKey];
-  if (type === undefined || (node.placementKey !== null && placement === undefined)) {
-    policyConflict('unknown-placement-or-type', {
-      ...(node.placementKey === null ? {sectionTypeKey: node.sectionTypeKey} : {placementKey: node.placementKey}),
-    });
+  if (type === undefined) {
+    policyConflict('unknown-placement-or-type', {sectionTypeKey: node.sectionTypeKey});
   }
-  const descriptor = placement?.content ?? type.content;
-  if (descriptor.kind === 'host') {
+  if (type.content.kind === 'host') {
     return structuredClone({
-      kind: 'host', hostType: descriptor.hostType, hostConfig: descriptor.hostConfig,
-      ...(descriptor.hostRoleExpectations === undefined ? {} : {hostRoleExpectations: descriptor.hostRoleExpectations}),
+      kind: 'host', hostType: type.content.hostType, hostConfig: type.content.hostConfig,
+      ...(type.content.hostRoleExpectations === undefined
+        ? {}
+        : {hostRoleExpectations: type.content.hostRoleExpectations}),
     });
   }
-  if (descriptor.template === undefined) return {kind: 'document', template: null};
-  const ref = descriptor.template;
-  const key = `${ref.id}@${ref.version}`;
-  const cached = cache.get(key);
-  if (cached !== undefined) return {kind: 'document', template: cached};
-  try {
-    const record = await getExactTemplate(ref.id, ref.version, {
-      bucket: state.bucket, statuses: ['published', 'deprecated'], db: client,
-    });
-    if (
-      record === null || record.schemaVersion === 3 ||
-      record.templateId !== ref.id || record.version !== ref.version ||
-      templateManifestHash(record.manifest) !== record.manifestHash
-    ) pinUnavailable();
-    const pin = {id: record.templateId, version: record.version, manifestHash: record.manifestHash};
-    cache.set(key, pin);
-    return {kind: 'document', template: pin};
-  } catch (error) {
-    if (error instanceof HttpError && error.code === 'TreeRestoreTemplateUnavailable') throw error;
-    pinUnavailable();
-  }
+  return {kind: 'document'};
 }
 
 function policyNode(node: {
@@ -215,7 +188,6 @@ export async function restoreTreeVersion(input: RestoreTreeInput): Promise<Resto
   try {
     await client.query('BEGIN');
     const state = await lockedCurrentState(client, input.documentId);
-    await assertTreeMigrationReady(input.documentId, client);
     if (state.currentVersion !== input.baseVersion) {
       throw new HttpError(409, 'The document tree changed since it was read', 'TreeVersionConflict', {
         currentVersion: state.currentVersion,
@@ -233,11 +205,7 @@ export async function restoreTreeVersion(input: RestoreTreeInput): Promise<Resto
     if (new Date(recorded.rows[0].created_at).getTime() + activityDays * 86_400_000 <= Date.now()) {
       throw new HttpError(409,'The recorded tree activity has expired','TreeHistoryExpired');
     }
-    const parsed = parseTreeSnapshot(recorded.rows[0].snapshot);
-    if (parsed.schema !== 2) {
-      throw new HttpError(409, 'Schema-1 history has no current template provenance', 'TreeRestoreProvenanceRequired');
-    }
-    const target: TemplatedTreeSnapshotV2 = parsed;
+    const target = parseTreeSnapshot(recorded.rows[0].snapshot);
     validateTreeSnapshot(target);
     const manifest = await loadCurrentManifest(client, state, input.hostRegistry ?? DENY_ALL_TREE_HOSTS);
     if (input.version === state.currentVersion) {
@@ -317,9 +285,9 @@ export async function restoreTreeVersion(input: RestoreTreeInput): Promise<Resto
     if (crossTreeRows.rows.length > 0) throw invalidSnapshot();
 
     const documents = contentDocumentIds.length === 0 ? {rows: []} : await client.query<{
-      id: string; bucket: string; template_id: string | null; template_version: string | null;
+      id: string; bucket: string;
     }>(
-      `SELECT id, bucket, template_id, template_version FROM documents
+      `SELECT id, bucket FROM documents
         WHERE id = ANY($1::text[]) FOR SHARE`,
       [contentDocumentIds],
     );
@@ -351,32 +319,13 @@ export async function restoreTreeVersion(input: RestoreTreeInput): Promise<Resto
       }
     }
 
-    for (const node of target.nodes) {
-      if (currentById.has(node.id) || node.contentDocumentId === null || node.content.kind !== 'document') continue;
-      const document = documentById.get(node.contentDocumentId)!;
-      const historicalPin = node.content.template;
-      if (
-        (historicalPin === null && (document.template_id !== null || document.template_version !== null)) ||
-        (historicalPin !== null && (
-          document.template_id !== historicalPin.id || document.template_version !== historicalPin.version
-        ))
-      ) bondConflict(node.id);
-      if (historicalPin !== null) {
-        const resolved = nested.get(`${historicalPin.id}@${historicalPin.version}`);
-        if (resolved === undefined || resolved.manifestHash !== historicalPin.manifestHash) bondConflict(node.id);
-      }
-    }
-
-    const appliedRows: TreeNodeRow[] = orderSnapshotNodes(target).map((stored) => {
-      const node = stored as TemplatedTreeSnapshotV2['nodes'][number];
-      return {
-        id: node.id, documentId: input.documentId, parentId: node.parentId, position: node.position,
-        kind: 'section', label: node.label, contentDocumentId: node.contentDocumentId,
-        content: structuredClone(node.content), placementKey: node.placementKey,
-        sectionTypeKey: node.sectionTypeKey,
-        acl: selectExactNodeAcl(manifest, node),
-      };
-    });
+    const appliedRows: TreeNodeRow[] = orderSnapshotNodes(target).map((node) => ({
+      id: node.id, documentId: input.documentId, parentId: node.parentId, position: node.position,
+      kind: 'section', label: node.label, contentDocumentId: node.contentDocumentId,
+      content: structuredClone(node.content), placementKey: node.placementKey,
+      sectionTypeKey: node.sectionTypeKey, blocks: structuredClone(node.blocks),
+      acl: selectExactNodeAcl(manifest, node),
+    }));
 
     // All validation is complete. Only node rows are replaced; document bodies,
     // nested history, retained markers, and the current pin are left untouched.
@@ -391,6 +340,22 @@ export async function restoreTreeVersion(input: RestoreTreeInput): Promise<Resto
           node.contentDocumentId, JSON.stringify(node.content), node.placementKey,
           node.sectionTypeKey, JSON.stringify(node.acl)],
       );
+      for (const block of node.blocks) {
+        await client.query(
+          `INSERT INTO tree_section_blocks
+             (tree_document_id, node_id, block_id, block_key, block_type, ordinal,
+              required, readonly, locked, label, instructions, placement,
+              section_type_key)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13)`,
+          [
+            input.documentId, node.id, block.blockId, block.blockKey, block.blockType,
+            block.ordinal, block.required, block.readonly, block.locked,
+            JSON.stringify(block.label),
+            block.instructions === null ? null : JSON.stringify(block.instructions),
+            node.placementKey, node.sectionTypeKey,
+          ],
+        );
+      }
     }
 
     const snapshot = buildTreeSnapshot(appliedRows, {

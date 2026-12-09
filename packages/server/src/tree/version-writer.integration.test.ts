@@ -17,6 +17,7 @@ import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
 import type {Actor} from '../auth-types.js';
 import {pool} from '../db.js';
+import {ensureBuiltInTreeTemplates} from '../templates/default-tree.js';
 import type {TreeSnapshotState} from './snapshot.js';
 import {deleteTreeFixtures} from './test-fixtures.js';
 import {createTree, insertNode, type Queryable} from './tree-db.js';
@@ -122,6 +123,30 @@ describe.skipIf(!TEST_DATABASE_URL)('tree version writer', () => {
         acl: {owner: ['read', 'edit']},
       });
 
+      const {defaultTree} = await ensureBuiltInTreeTemplates();
+      await pool.query(
+        `UPDATE document_nodes
+            SET content = '{"kind":"document"}'::jsonb,
+                section_type_key = 'overview',
+                placement_key = CASE WHEN id = $2 THEN 'root' ELSE NULL END
+          WHERE document_id = $1`,
+        [documentId, rootId],
+      );
+      await pool.query(
+        `UPDATE document_trees
+            SET template_id = $2, template_version = $3, template_manifest_hash = $4
+          WHERE document_id = $1`,
+        [documentId, defaultTree.templateId, defaultTree.version, defaultTree.manifestHash],
+      );
+      await pool.query(
+        `INSERT INTO document_tree_content (content_document_id, tree_document_id)
+         SELECT content_document_id, document_id
+           FROM document_nodes
+          WHERE document_id = $1 AND content_document_id IS NOT NULL
+         ON CONFLICT DO NOTHING`,
+        [documentId],
+      );
+
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
@@ -130,7 +155,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree version writer', () => {
           documentId,
           treeVersion: 1,
         });
-        expect(baseline).toMatchObject({schema: 1, rootId});
+        expect(baseline).toMatchObject({kind: 'tree-snapshot', version: 1, rootId});
         expect(baseline.nodes.map((node) => node.id)).toEqual([
           rootId,
           aId,
@@ -141,7 +166,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree version writer', () => {
         expect(snapshots).toHaveLength(1);
         expect(snapshots[0]).toMatchObject({
           tree_version: '1',
-          source: 'backfill',
+          source: 'mutation',
           actor_id: null,
         });
         const baselineCreatedAt = snapshots[0]!.created_at;
@@ -244,7 +269,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree version writer', () => {
         // History is durable only after the caller's commit.
         const durable = await loadSnapshotRows(pool, documentId);
         expect(durable.map((row) => [row.tree_version, row.source])).toEqual([
-          ['1', 'backfill'],
+          ['1', 'mutation'],
           ['2', 'mutation'],
         ]);
       } catch (error) {

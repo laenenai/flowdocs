@@ -12,7 +12,6 @@ import {getDocumentLocation} from '../db.js';
 import type {TreeHostRegistry} from '../templates/tree-manifest.js';
 import {brandTreeRouteHandler} from './route-coverage.js';
 import {toTreeClaims as selectCurrentTreeClaims, isReservedTreeOwner} from './claims.js';
-import {approveMigrationGrantChange, previewMigrationGrantChange} from './migration-grants.js';
 import type {TreeEventBus} from './event-bus.js';
 import {listTreeHistory, loadTreeVersionDetail} from './history.js';
 import {mountTreeAuthoringRoutes} from './authoring-routes.js';
@@ -98,25 +97,6 @@ function bodyFields(body: unknown, allowed: readonly string[]): Record<string, u
   return value;
 }
 
-async function migrationReviewClaims(
-  documentId: string,
-  claims: AccessClaims,
-) {
-  const location = await getDocumentLocation(documentId);
-  if (location === null) throw new HttpError(404, 'Document tree not found', 'TreeNotFound');
-  const selected = selectCurrentTreeClaims(claims, {
-    treeId: documentId,
-    bucket: location.bucket,
-    key: location.key,
-  });
-  // Inventory classification is not authorization. Only the reserved unbound
-  // owner has manage_tree in the owner-only migration map.
-  if (selected === null || !isReservedTreeOwner(selected)) {
-    throw new HttpError(403, 'Only the unbound tree-wide owner may review migration grants', 'TreeForbidden');
-  }
-  return selected;
-}
-
 async function upgradeClaims(documentId: string, claims: AccessClaims) {
   const location = await getDocumentLocation(documentId);
   if (location === null) throw new HttpError(404, 'Document tree not found', 'TreeNotFound');
@@ -129,64 +109,31 @@ async function upgradeClaims(documentId: string, claims: AccessClaims) {
   return selected;
 }
 
-function readTarget(value: unknown): {id: string; version: string} {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new HttpError(422, 'target must contain exact id and version', 'TreeTemplateReferenceInvalid');
-  }
-  const target = bodyFields(value, ['id', 'version']);
-  return {id: readString(target.id, 'target.id'), version: readString(target.version, 'target.version')};
-}
-
-/**
- * Accepts only a decimal integer string: `1.5`, `0x10`, `1e3`, repeated
- * query parameters (arrays), and empty input are all rejected instead of
- * relying on `Number`'s coercions.
- */
 function parsePositiveInteger(raw: unknown, field: string): number {
   const parsed =
     typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
   if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    throw new HttpError(
-      400,
-      `${field} must be a positive integer`,
-      'InvalidRequest',
-    );
+    throw new HttpError(400, `${field} must be a positive integer`, 'InvalidRequest');
   }
   return parsed;
 }
 
 function parseHistoryLimit(raw: unknown): number {
-  if (raw === undefined) {
-    return DEFAULT_HISTORY_LIMIT;
-  }
+  if (raw === undefined) return DEFAULT_HISTORY_LIMIT;
   const limit = parsePositiveInteger(raw, 'limit');
   if (limit > MAX_HISTORY_LIMIT) {
-    throw new HttpError(
-      400,
-      `limit must be an integer between 1 and ${MAX_HISTORY_LIMIT}`,
-      'InvalidRequest',
-    );
+    throw new HttpError(400, `limit must be an integer between 1 and ${MAX_HISTORY_LIMIT}`, 'InvalidRequest');
   }
   return limit;
 }
 
 function parseBeforeVersion(raw: unknown): number | undefined {
-  return raw === undefined
-    ? undefined
-    : parsePositiveInteger(raw, 'beforeVersion');
+  return raw === undefined ? undefined : parsePositiveInteger(raw, 'beforeVersion');
 }
 
 function readRestoreVersion(value: unknown): number {
-  if (
-    typeof value !== 'number' ||
-    !Number.isSafeInteger(value) ||
-    value <= 0
-  ) {
-    throw new HttpError(
-      422,
-      'version must be a positive integer',
-      'InvalidRequest',
-    );
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new HttpError(422, 'version must be a positive integer', 'InvalidRequest');
   }
   return value;
 }
@@ -249,48 +196,6 @@ export function mountTreeRoutes(
         return;
       }
       res.json(projected);
-    }),
-  );
-
-  app.post(
-    '/api/documents/:id/tree/migration/grants/preview',
-    asyncRoute(async (req, res) => {
-      const documentId = requireUuid(pathParam(req, 'id'));
-      const access = await requireDocumentAccess(req, documentId, 'owner');
-      const claims = await migrationReviewClaims(documentId, access);
-      const body = bodyFields(req.body, ['target']);
-      res.json(await previewMigrationGrantChange({
-        documentId,
-        target: readTarget(body.target),
-        claims,
-      }));
-    }),
-  );
-
-  app.post(
-    '/api/documents/:id/tree/migration/grants/approve',
-    asyncRoute(async (req, res) => {
-      const documentId = requireUuid(pathParam(req, 'id'));
-      const access = await requireDocumentAccess(req, documentId, 'owner');
-      const claims = await migrationReviewClaims(documentId, access);
-      const baseVersion = parseTreeVersion(req.headers['if-match']);
-      if (baseVersion === null) {
-        throw new HttpError(428, 'If-Match: "tree-<version>" is required', 'TreeVersionRequired');
-      }
-      const body = bodyFields(req.body, ['target', 'diffHash', 'approve']);
-      if (body.approve !== true) {
-        throw new HttpError(422, 'Affirmative migration grant approval is required', 'TreeMigrationApprovalRequired');
-      }
-      res.json(await approveMigrationGrantChange({
-        documentId,
-        baseVersion,
-        actor: access.actor,
-        claims,
-        bus: deps.bus,
-        target: readTarget(body.target),
-        diffHash: readString(body.diffHash, 'diffHash'),
-        approve: true,
-      }));
     }),
   );
 

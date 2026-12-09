@@ -31,11 +31,6 @@ vi.mock('./upgrade.js', () => ({
   applyTreeTemplate: vi.fn(),
 }));
 
-vi.mock('./migration-grants.js', () => ({
-  previewMigrationGrantChange: vi.fn(),
-  approveMigrationGrantChange: vi.fn(),
-}));
-
 import {requireDocumentAccess} from '../auth.js';
 import {getDocumentLocation} from '../db.js';
 import {HttpError} from '../types.js';
@@ -49,10 +44,6 @@ import {
 import {moveNode} from './move.js';
 import {restoreTreeVersion} from './restore.js';
 import {applyTreeTemplate, previewTreeTemplate} from './upgrade.js';
-import {
-  approveMigrationGrantChange,
-  previewMigrationGrantChange,
-} from './migration-grants.js';
 import {mountTreeRoutes} from './routes.js';
 import {loadFilteredTree} from './tree-db.js';
 import type {ScopedTreeSnapshot, TreeSnapshot} from './types.js';
@@ -135,8 +126,6 @@ beforeEach(() => {
   vi.mocked(restoreTreeVersion).mockReset();
   vi.mocked(previewTreeTemplate).mockReset();
   vi.mocked(applyTreeTemplate).mockReset();
-  vi.mocked(previewMigrationGrantChange).mockReset();
-  vi.mocked(approveMigrationGrantChange).mockReset();
   vi.mocked(getDocumentLocation).mockReset();
   vi.mocked(getDocumentLocation).mockResolvedValue({
     id: DOCUMENT_ID, bucket: 'default', key: 'agreement',
@@ -224,7 +213,7 @@ describe('tree routes', () => {
         kind: 'section',
         label: 'Appendix',
         contentDocumentId: 'content-child',
-        content: {kind: 'document', template: null},
+        content: {kind: 'document'},
         placementKey: 'appendix',
         sectionTypeKey: 'document',
         capabilities: {
@@ -405,55 +394,6 @@ describe('tree template upgrade routes', () => {
   });
 });
 
-describe('closed upgrade and migration request bodies', () => {
-  const target = {id: 'acme/tree', version: '1.1.0'};
-  const diffHash = 'a'.repeat(64);
-
-  it('rejects unknown fields on template preview', async () => {
-    const response = await request(`/api/documents/${DOCUMENT_ID}/tree/template/preview`, {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({templateVersion: '1.1.0', authority: 'owner'}),
-    });
-    expect(response.status).toBe(422);
-    expect(await response.json()).toMatchObject({code: 'InvalidRequest'});
-    expect(vi.mocked(previewTreeTemplate)).not.toHaveBeenCalled();
-  });
-
-  it('rejects unknown fields on template apply', async () => {
-    const response = await request(`/api/documents/${DOCUMENT_ID}/tree/template/apply`, {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json', 'If-Match': '"tree-3"'},
-      body: JSON.stringify({templateVersion: '1.1.0', planHash: 'sha256:plan', policy: {}}),
-    });
-    expect(response.status).toBe(422);
-    expect(await response.json()).toMatchObject({code: 'InvalidRequest'});
-    expect(vi.mocked(applyTreeTemplate)).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['preview', {target, extra: true}, undefined],
-    ['preview', {target: {...target, extra: true}}, undefined],
-    ['approve', {target, diffHash, approve: true, extra: true}, '"tree-3"'],
-    ['approve', {target: {...target, extra: true}, diffHash, approve: true}, '"tree-3"'],
-  ] as const)('rejects unknown fields on migration grants %s body %#', async (action, body, ifMatch) => {
-    const response = await request(
-      `/api/documents/${DOCUMENT_ID}/tree/migration/grants/${action}`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(ifMatch === undefined ? {} : {'If-Match': ifMatch}),
-        },
-        body: JSON.stringify(body),
-      },
-    );
-    expect(response.status).toBe(422);
-    expect(await response.json()).toMatchObject({code: 'InvalidRequest'});
-    expect(vi.mocked(previewMigrationGrantChange)).not.toHaveBeenCalled();
-    expect(vi.mocked(approveMigrationGrantChange)).not.toHaveBeenCalled();
-  });
-});
-
 describe('tree history routes', () => {
   it('lists history for the owner and forwards paging parameters', async () => {
     const page: TreeHistoryPage = {
@@ -547,8 +487,10 @@ describe('tree history routes', () => {
       actor: {id: 'actor-1', name: 'Owner'},
       createdAt: '2026-12-08T00:00:00.000Z',
       snapshot: {
-        schema: 1,
+        kind: 'tree-snapshot',
+        version: 1,
         rootId: ROOT_ID,
+        template: {id: 'acme/tree', version: '1.1.0', manifestHash: 'hash'},
         nodes: [
           {
             id: ROOT_ID,
@@ -557,6 +499,15 @@ describe('tree history routes', () => {
             kind: 'section',
             label: 'Agreement',
             contentDocumentId: 'content-root',
+            content: {kind: 'document'},
+            placementKey: null,
+            sectionTypeKey: 'document',
+            blocks: [],
+            authoring: {
+              presence: 'optional', removal: 'subtree', addChildren: 'any',
+              minChildren: 0, maxChildren: null, renamable: true,
+              movable: {reorder: true, reparent: true},
+            },
             acl: {},
           },
         ],

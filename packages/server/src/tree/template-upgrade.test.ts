@@ -13,8 +13,8 @@ function rootRow(overrides: Partial<TreeNodeRow> = {}): TreeNodeRow {
   return {
     id: 'root-id', documentId: 'tree-id', parentId: null, position: 0,
     kind: 'section', label: 'Tree', contentDocumentId: 'root-content',
-    content: {kind: 'document', template: null}, placementKey: 'root',
-    sectionTypeKey: 'document', acl: {owner: ['read', 'manage_tree']},
+    content: {kind: 'document'}, placementKey: 'root',
+    sectionTypeKey: 'overview', blocks: [], acl: {owner: ['read', 'manage_tree']},
     ...overrides,
   };
 }
@@ -23,7 +23,7 @@ describe('buildTreeTemplateUpgradePlan', () => {
   it('is deterministic and keeps the surviving root and content bond', () => {
     const target = manifest('1.1.0');
     target.tree.root.children.push({
-      key: 'appendix', type: 'document', label: 'Appendix', children: [],
+      key: 'appendix', type: 'details', label: 'Appendix', children: [],
       authoring: {presence: 'required'},
     });
     const input = {currentManifest: manifest(), targetManifest: target, currentRows: [rootRow()]};
@@ -62,11 +62,11 @@ describe('buildTreeTemplateUpgradePlan', () => {
   ])('reports %s retirement honestly', (_name, policy, conflict) => {
     const current = manifest();
     current.tree.root.children.push({
-      key: 'retiring', type: 'document', label: 'Retiring', children: [], authoring: policy,
+      key: 'retiring', type: 'details', label: 'Retiring', children: [], authoring: policy,
     });
     const rows = [rootRow(), rootRow({
       id: 'retiring-id', parentId: 'root-id', contentDocumentId: 'retiring-content',
-      placementKey: 'retiring', position: 0,
+      placementKey: 'retiring', sectionTypeKey: 'details', position: 0,
     })];
     const plan = buildTreeTemplateUpgradePlan({
       currentManifest: current, targetManifest: manifest('1.1.0'), currentRows: rows,
@@ -106,7 +106,7 @@ describe('buildTreeTemplateUpgradePlan', () => {
 
   it('includes whole-map policy and capability changes for stable nodes', () => {
     const target = manifest('1.2.0');
-    target.sectionTypes.document!.authoring = {renamable: false};
+    target.sectionTypes.overview!.authoring = {renamable: false};
     target.tree.root.authoring = {...target.tree.root.authoring, renamable: false};
     target.acl = {owner: {label: 'Owner', capabilities: ['read', 'manage_tree']}};
     const plan = buildTreeTemplateUpgradePlan({

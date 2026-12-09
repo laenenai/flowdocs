@@ -207,7 +207,7 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
     };
     manifest.tree.root.children = [{
       key: 'bound',
-      type: 'document',
+      type: 'overview',
       label: 'Bound section',
       authoring: {presence: 'required', removal: 'forbid', renamable: false},
       acl: {owner: [...OWNER], viewer: ['read', 'edit']},
@@ -240,21 +240,21 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
       await pool.query(
         `UPDATE document_trees
             SET template_id = $2, template_version = $3,
-                template_manifest_hash = $4, migration_state = 'complete'
+                template_manifest_hash = $4
           WHERE document_id = $1`,
         [documentId, pin.templateId, pin.version, pin.manifestHash],
       );
       await pool.query(
         `UPDATE document_nodes
-            SET content = '{"kind":"document","template":null}'::jsonb,
-                placement_key = $3, section_type_key = 'document'
+            SET content = '{"kind":"document"}'::jsonb,
+                placement_key = $3, section_type_key = 'overview'
           WHERE document_id = $1 AND id = $2`,
         [documentId, rootId, 'root'],
       );
       await pool.query(
         `UPDATE document_nodes
-            SET content = '{"kind":"document","template":null}'::jsonb,
-                placement_key = 'bound', section_type_key = 'document'
+            SET content = '{"kind":"document"}'::jsonb,
+                placement_key = 'bound', section_type_key = 'overview'
           WHERE document_id = $1 AND id = $2`,
         [documentId, childId],
       );
@@ -266,8 +266,8 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
       expect(treeWide?.nodes.map((node) => node.id)).toEqual([rootId, childId]);
       expect(treeWide?.nodes[1]).toMatchObject({
         placementKey: 'bound',
-        sectionTypeKey: 'document',
-        content: {kind: 'document', template: null},
+        sectionTypeKey: 'overview',
+        content: {kind: 'document'},
         capabilities: {
           read: true,
           comment: false,
@@ -289,8 +289,8 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
         presence: 'required',
         removal: 'forbid',
         renamable: true,
-        addChildren: {mode: 'any', sectionTypeKeys: ['document']},
-        addOptions: [{sectionTypeKey: 'document', placementKey: null}],
+        addChildren: {mode: 'types', sectionTypeKeys: ['details']},
+        addOptions: [{sectionTypeKey: 'details', placementKey: null}],
         actions: {
           addChild: true,
           rename: true,
@@ -331,9 +331,9 @@ describe.skipIf(!TEST_DATABASE_URL)('document tree rows', () => {
           kind: 'section',
           label: 'Bound section',
           contentDocumentId: contentChild,
-          content: {kind: 'document', template: null},
+          content: {kind: 'document'},
           placementKey: 'bound',
-          sectionTypeKey: 'document',
+          sectionTypeKey: 'overview',
           capabilities: {
             read: true,
             comment: false,

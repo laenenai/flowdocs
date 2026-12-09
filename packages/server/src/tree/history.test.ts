@@ -4,31 +4,52 @@ import type {TreeSnapshotState, SnapshotNode} from './snapshot.js';
 import {summarizeTreeVersion} from './history.js';
 import type {TreeEvent} from './types.js';
 
+const AUTHORING = {
+  presence: 'optional' as const,
+  removal: 'subtree' as const,
+  addChildren: 'any' as const,
+  minChildren: 0,
+  maxChildren: null,
+  renamable: true,
+  movable: {reorder: true, reparent: true},
+};
+
+function node(
+  overrides: Partial<SnapshotNode> & Pick<SnapshotNode, 'id'>,
+): SnapshotNode {
+  return {
+    parentId: 'root',
+    position: 0,
+    kind: 'section',
+    label: overrides.id,
+    contentDocumentId: `content-${overrides.id}`,
+    content: {kind: 'document'},
+    placementKey: null,
+    sectionTypeKey: 'document',
+    blocks: [],
+    authoring: AUTHORING,
+    acl: {},
+    ...overrides,
+  };
+}
+
 function snapshotWith(
   nodes: Array<Partial<SnapshotNode> & Pick<SnapshotNode, 'id'>>,
 ): TreeSnapshotState {
   return {
-    schema: 1,
+    kind: 'tree-snapshot',
+    version: 1,
     rootId: 'root',
+    template: {id: 'test/tree', version: '1.0.0', manifestHash: 'hash'},
     nodes: [
-      {
+      node({
         id: 'root',
         parentId: null,
         position: 0,
-        kind: 'section',
         label: 'Agreement',
         contentDocumentId: 'content-root',
-        acl: {},
-      },
-      ...nodes.map((node, index) => ({
-        parentId: 'root',
-        position: index,
-        kind: 'section' as const,
-        label: node.id,
-        contentDocumentId: `content-${node.id}`,
-        acl: {},
-        ...node,
-      })),
+      }),
+      ...nodes.map((entry, index) => node({...entry, position: index})),
     ],
   };
 }
@@ -41,7 +62,7 @@ function event(overrides: Partial<TreeEvent> & Pick<TreeEvent, 'type'>): TreeEve
 }
 
 function summarize(input: {
-  source?: 'mutation' | 'backfill' | 'restore';
+  source?: 'mutation' | 'restore';
   eventType?: TreeEvent['type'] | null;
   payload?: TreeEvent | null;
   snapshot?: TreeSnapshotState;
@@ -55,12 +76,6 @@ function summarize(input: {
 }
 
 describe('summarizeTreeVersion', () => {
-  it('describes the backfilled baseline', () => {
-    expect(
-      summarize({source: 'backfill', eventType: null, payload: null}),
-    ).toBe('Baseline snapshot');
-  });
-
   it('describes a restore by its source version', () => {
     expect(
       summarize({

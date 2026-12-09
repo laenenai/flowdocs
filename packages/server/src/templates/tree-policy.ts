@@ -195,11 +195,10 @@ function includedStaticChildren(placement: TreePlacement): TreePlacement[] {
 
 function syntheticContent(
   manifest: TreeTemplateManifest,
-  placementKey: string | null,
+  _placementKey: string | null,
   sectionTypeKey: string,
 ): TreeContentBond {
-  const placement = placementKey === null ? undefined : placementIndex(manifest).get(placementKey)?.placement;
-  const descriptor = placement?.content ?? manifest.sectionTypes[sectionTypeKey]?.content;
+  const descriptor = manifest.sectionTypes[sectionTypeKey]?.content;
   if (descriptor === undefined) reference(`Unknown section type ${sectionTypeKey}`);
   if (descriptor.kind === 'host') {
     return structuredClone({
@@ -209,14 +208,7 @@ function syntheticContent(
         : {hostRoleExpectations: descriptor.hostRoleExpectations}),
     });
   }
-  return {
-    kind: 'document',
-    template: descriptor.template === undefined ? null : {
-      id: descriptor.template.id,
-      version: descriptor.template.version,
-      manifestHash: 'resolved-by-transactional-writer',
-    },
-  };
+  return {kind: 'document'};
 }
 
 function assertInitialContent(
@@ -231,7 +223,7 @@ function assertInitialContent(
   if (node.placementKey !== null && placement === undefined) {
     reference(`Unknown placement ${node.placementKey}`);
   }
-  const descriptor: TreeContentDescriptor = placement?.content ?? type.content;
+  const descriptor: TreeContentDescriptor = type.content;
   if (descriptor.kind === 'host') {
     const expected: TreeContentBond = {
       kind: 'host', hostType: descriptor.hostType, hostConfig: descriptor.hostConfig,
@@ -246,20 +238,6 @@ function assertInitialContent(
   }
   if (node.content.kind !== 'document') {
     reference(`Node ${node.id} must contain a document bond`);
-  }
-  if (descriptor.template === undefined) {
-    if (node.content.template !== null) {
-      reference(`Node ${node.id} has an unexpected nested template pin`);
-    }
-    return;
-  }
-  const pin = node.content.template;
-  if (
-    pin === null || pin.id !== descriptor.template.id ||
-    pin.version !== descriptor.template.version ||
-    typeof pin.manifestHash !== 'string' || pin.manifestHash === ''
-  ) {
-    reference(`Node ${node.id} does not match its exact nested template pin`);
   }
 }
 
