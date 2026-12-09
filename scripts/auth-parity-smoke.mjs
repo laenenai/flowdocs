@@ -9,12 +9,11 @@
  *
  * Run with: mise run ci:parity
  */
-import {spawn} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -284,6 +283,8 @@ function composeOverride({dbPort, openbaoPort, redisPort, tokenDir, s3Port}) {
   openbao:
     ports: !override
       - "127.0.0.1:${openbaoPort}:8200"
+    volumes: !override
+      - "${tokenDir}:/token:ro"
   seaweedfs:
     ports: !override
       - "127.0.0.1:${s3Port}:8333"
@@ -394,9 +395,22 @@ async function main() {
       'seaweedfs',
     ]);
     await run('docker', [...compose, 'run', '--rm', 'openbao-init']);
-    if (!readFileSync(tokenFile, {encoding: 'utf8'}).trim()) {
-      throw new Error(`OpenBao token was not written to ${tokenFile}`);
+    // The init container writes the token 0600 as its own user. On CI the
+    // runner uid differs from the container uid, so read it through the
+    // OpenBao container (which mounts the same directory) and materialize a
+    // host-side 0600 copy for the server.
+    const tokenRead = spawnSync(
+      'docker',
+      [...compose, 'exec', '-T', 'openbao', 'cat', '/token/openbao-token'],
+      {cwd: ROOT, encoding: 'utf8'},
+    );
+    const openBaoToken = (tokenRead.stdout ?? '').trim();
+    if (tokenRead.status !== 0 || openBaoToken === '') {
+      throw new Error(
+        `OpenBao token could not be read: ${(tokenRead.stderr ?? '').trim()}`,
+      );
     }
+    writeFileSync(tokenFile, `${openBaoToken}\n`, {mode: 0o600});
 
     server = spawn(process.execPath, [SERVER_ENTRY], {
       cwd: ROOT,
