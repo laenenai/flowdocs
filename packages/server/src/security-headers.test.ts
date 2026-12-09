@@ -112,6 +112,14 @@ test('does not enable COOP or COEP yet', async () => {
   expect(res.headers['cross-origin-embedder-policy']).toBeUndefined();
 });
 
+test('pins the exact Permissions-Policy deny-list', async () => {
+  const res = await request('/api/health');
+  expect(res.headers['permissions-policy']).toBe(
+    'accelerometer=(), camera=(), geolocation=(), gyroscope=(), ' +
+      'magnetometer=(), microphone=(), payment=(), usb=()',
+  );
+});
+
 test('carries the headers on unrouted paths too', async () => {
   const res = await request('/api/no-such-route');
   expect(res.status).toBe(404);
@@ -218,6 +226,14 @@ describe('securityHeaders middleware', () => {
   it('fails fast when a configured connect-src could split the header', () => {
     expect(() =>
       securityHeadersModule.securityHeaders({connectSrc: "'self'\nX-Evil: 1"}),
+    ).toThrow(/connectSrc/);
+  });
+
+  it('rejects a directive-injection attempt at construction', () => {
+    expect(() =>
+      securityHeadersModule.securityHeaders({
+        connectSrc: "'self'; report-uri https://example.test",
+      }),
     ).toThrow(/connectSrc/);
   });
 });

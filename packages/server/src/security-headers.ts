@@ -60,8 +60,12 @@ const PERMISSIONS_POLICY =
   'accelerometer=(), camera=(), geolocation=(), gyroscope=(), ' +
   'magnetometer=(), microphone=(), payment=(), usb=()';
 
-/** A single CSP source: scheme, host, port, path, or quoted keyword. */
-const CSP_SOURCE_RE = /^[!-~]{1,256}$/;
+/**
+ * A single CSP source: scheme, host, port, path, or quoted keyword. `;`
+ * is the directive separator and is refused so operator-supplied
+ * `CSP_CONNECT_SRC` cannot append directives such as `report-uri`.
+ */
+const CSP_SOURCE_RE = /^[!-:<-~]{1,256}$/;
 const MAX_CONNECT_SRC_SOURCES = 32;
 
 /**
