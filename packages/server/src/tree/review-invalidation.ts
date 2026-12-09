@@ -20,7 +20,7 @@ export async function invalidateSectionAcceptance(
     actor: Actor;
     reason: string;
   },
-): Promise<void> {
+): Promise<boolean> {
   const latest = await client.query<{transition: string}>(
     `SELECT transition
        FROM tree_review_events
@@ -31,7 +31,7 @@ export async function invalidateSectionAcceptance(
       LIMIT 1`,
     [input.documentId, input.nodeId],
   );
-  if (latest.rows[0]?.transition !== 'accept') return;
+  if (latest.rows[0]?.transition !== 'accept') return false;
 
   const {appendReviewEvent} = await import('./review-db.js');
   await appendReviewEvent(client, {
@@ -45,6 +45,7 @@ export async function invalidateSectionAcceptance(
     actor: input.actor,
     reason: input.reason,
   });
+  return true;
 }
 
 /**

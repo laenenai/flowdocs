@@ -467,6 +467,24 @@ describe('tree history routes', () => {
     expect(vi.mocked(listTreeHistory)).not.toHaveBeenCalled();
   });
 
+  it('rejects unknown restore body fields with 422', async () => {
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/tree/restore`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': '"tree-43"',
+        },
+        body: JSON.stringify({version: 7, unexpected: true}),
+      },
+    );
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({code: 'InvalidRequest'});
+    expect(vi.mocked(restoreTreeVersion)).not.toHaveBeenCalled();
+  });
+
   it('surfaces an authorization rejection as 403', async () => {
     vi.mocked(requireDocumentAccess).mockRejectedValueOnce(
       new HttpError(403, 'Insufficient permissions'),

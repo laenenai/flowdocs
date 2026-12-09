@@ -2,11 +2,15 @@ import type {Actor} from '../auth-types.js';
 import {HttpError} from '../types.js';
 import type {TreeClaims} from './claims.js';
 import {
+  assertNoPendingContentInvalidations,
+  drainContentInvalidationsForTree,
   hasLockOverrideRole,
   loadReviewTree,
   loadSectionRequirement,
+  recordReviewStreamEvent,
   resolveNodeCapabilities,
   withTreeLock,
+  type ReviewCommitDeps,
   type SectionAccess,
 } from './review-db.js';
 import {
@@ -71,8 +75,11 @@ export async function setSectionBlockLock(input: {
   actor: Actor;
   claims: TreeClaims;
   reason?: string;
+  deps?: ReviewCommitDeps;
 }): Promise<TreeSectionRequirement> {
-  return withTreeLock(input.documentId, async (client, tree) => {
+  await drainContentInvalidationsForTree(input.documentId, input.deps);
+  return withTreeLock(input.documentId, async (client, tree, afterCommit) => {
+    await assertNoPendingContentInvalidations(client, input.documentId);
     const node = tree.rows.find((row) => row.id === input.nodeId);
     if (node === undefined) throw sectionNotFound(input.nodeId);
     if (node.sectionTypeKey === null || node.sectionTypeKey === undefined) {
@@ -153,6 +160,13 @@ export async function setSectionBlockLock(input: {
       });
     }
 
+    await recordReviewStreamEvent(
+      client,
+      tree,
+      input.actor,
+      afterCommit,
+      input.deps,
+    );
     const fresh = await loadReviewTree(client, input.documentId);
     return loadSectionRequirement(fresh, input.nodeId, access);
   });

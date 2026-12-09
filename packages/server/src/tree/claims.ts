@@ -374,6 +374,37 @@ export function toTreeClaims(
   };
 }
 
+/**
+ * Admission-only check: does this token carry exactly one usable canonical
+ * grant for the tree address? Unlike `toTreeClaims` it does not need a node
+ * binding, so a section grant recognizes a pinned tree without granting
+ * tree-wide authority. Ambiguous tree-wide duplicates still fail closed.
+ */
+export function hasCanonicalTreeGrant(
+  claims: AccessClaims,
+  resource: Pick<TreeResource, 'treeId' | 'bucket' | 'key'>,
+): boolean {
+  if (claims.wildcard === true) return true;
+  let grants: TreeGrant[] | undefined;
+  try {
+    grants = parseTreeGrants(claims.treeGrants);
+  } catch {
+    return false;
+  }
+  if (grants === undefined) return false;
+  const candidates = grants.filter((grant) =>
+    resourceContains(grant, resource as TreeResource),
+  );
+  const treeWide = candidates.filter(
+    (grant) => grant.nodeId === undefined && grant.documentId === undefined,
+  );
+  if (treeWide.length === 1) return true;
+  if (treeWide.length > 1) return false;
+  return candidates.some(
+    (grant) => grant.nodeId !== undefined || grant.documentId !== undefined,
+  );
+}
+
 export function isReservedTreeOwner(claims: TreeClaims): boolean {
   return (
     claims.role === 'owner' &&

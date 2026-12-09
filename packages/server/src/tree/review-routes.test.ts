@@ -101,6 +101,20 @@ async function tokenFor(
   })}`;
 }
 
+async function tokenPair(
+  treeId: string,
+  topRole: 'owner' | 'editor' | 'reviewer' | 'viewer',
+  grantRole: 'owner' | 'editor' | 'reviewer' | 'viewer',
+  name: string,
+): Promise<string> {
+  return `Bearer ${await signDevToken({
+    bucket: 'default',
+    role: topRole,
+    name,
+    treeGrants: [{treeId, bucket: 'default', prefix: '', role: grantRole}],
+  })}`;
+}
+
 async function plainDocument(): Promise<string> {
   const id = randomUUID();
   await pool.query(
@@ -245,6 +259,45 @@ describe.skipIf(!TEST_DATABASE_URL)('tree review routes', () => {
     expect(stale.body.code).toBe('SectionChanged');
   });
 
+  it('uses the canonical grant, not the top-level role, for submit', async () => {
+    const tree = await harness.newTree();
+    await harness.setSummary(tree, 'Ready for review');
+    const server = app();
+    const digest = await harness.digest(tree);
+
+    const reviewerGrant = await tokenPair(
+      tree.documentId,
+      'owner',
+      'reviewer',
+      'Owner With Reviewer Grant',
+    );
+    const denied = await call(
+      server,
+      'POST',
+      `/api/documents/${tree.documentId}/tree/sections/${tree.overviewNodeId}/submit`,
+      reviewerGrant,
+      {expectedDigest: digest},
+    );
+    expect(denied.status).toBe(403);
+    expect(denied.body.code).toBe('EditDenied');
+
+    const editorGrant = await tokenPair(
+      tree.documentId,
+      'viewer',
+      'editor',
+      'Viewer With Editor Grant',
+    );
+    const submitted = await call(
+      server,
+      'POST',
+      `/api/documents/${tree.documentId}/tree/sections/${tree.overviewNodeId}/submit`,
+      editorGrant,
+      {expectedDigest: digest},
+    );
+    expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
+    expect(submitted.body.state).toBe('submitted');
+  });
+
   it('returns 403 when the submitter accepts their own section', async () => {
     const tree = await harness.newTree();
     await harness.setSummary(tree, 'Ready for review');
@@ -268,6 +321,72 @@ describe.skipIf(!TEST_DATABASE_URL)('tree review routes', () => {
     );
     expect(accepted.status).toBe(403);
     expect(accepted.body.code).toBe('SelfApproval');
+  });
+
+  it('uses the canonical grant, not the top-level role, to accept', async () => {
+    const server = app();
+
+    const positive = await harness.newTree();
+    await harness.setSummary(positive, 'Canonical reviewer accepts');
+    const positiveEditor = await tokenPair(
+      positive.documentId,
+      'editor',
+      'editor',
+      'Positive Editor',
+    );
+    await call(
+      server,
+      'POST',
+      `/api/documents/${positive.documentId}/tree/sections/${positive.overviewNodeId}/submit`,
+      positiveEditor,
+      {expectedDigest: await harness.digest(positive)},
+    );
+    const canonicalReviewer = await tokenPair(
+      positive.documentId,
+      'owner',
+      'reviewer',
+      'Owner With Reviewer Grant',
+    );
+    const accepted = await call(
+      server,
+      'POST',
+      `/api/documents/${positive.documentId}/tree/sections/${positive.overviewNodeId}/accept`,
+      canonicalReviewer,
+      {expectedDigest: await harness.digest(positive)},
+    );
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+    expect(accepted.body.state).toBe('accepted');
+
+    const negative = await harness.newTree();
+    await harness.setSummary(negative, 'Canonical viewer cannot accept');
+    const negativeEditor = await tokenPair(
+      negative.documentId,
+      'editor',
+      'editor',
+      'Negative Editor',
+    );
+    await call(
+      server,
+      'POST',
+      `/api/documents/${negative.documentId}/tree/sections/${negative.overviewNodeId}/submit`,
+      negativeEditor,
+      {expectedDigest: await harness.digest(negative)},
+    );
+    const canonicalViewer = await tokenPair(
+      negative.documentId,
+      'owner',
+      'viewer',
+      'Owner With Viewer Grant',
+    );
+    const denied = await call(
+      server,
+      'POST',
+      `/api/documents/${negative.documentId}/tree/sections/${negative.overviewNodeId}/accept`,
+      canonicalViewer,
+      {expectedDigest: await harness.digest(negative)},
+    );
+    expect(denied.status).toBe(403);
+    expect(denied.body.code).toBe('ReviewDenied');
   });
 
   it('accepts a section submitted by another actor and exposes a reviewer token', async () => {

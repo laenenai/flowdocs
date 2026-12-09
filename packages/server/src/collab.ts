@@ -52,7 +52,7 @@ import {
   registerTreeRoomInvalidator,
   type TreeRoomInvalidator,
 } from './tree/connection-invalidator.js';
-import {listTreeContentDocumentIds, loadTreeEventHead} from './tree/tree-db.js';
+import {listTreeContentDocumentIds, loadTreeRoomEventHead} from './tree/tree-db.js';
 import type {Capability} from './auth-types.js';
 import {HttpError, type DocumentLocation} from './types.js';
 
@@ -892,7 +892,7 @@ export async function startCollaborationServer(
     },
     closeConnection: (connectionId) => connectionClosers.get(connectionId)?.(),
     listTreeContentDocumentIds,
-    loadTreeEventHead: (treeId) => loadTreeEventHead([treeId]),
+    loadTreeEventHead: (treeId) => loadTreeRoomEventHead([treeId]),
     now: Date.now,
     reconciliationMs: 30_000,
   });

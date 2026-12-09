@@ -546,6 +546,8 @@ export async function projectSectionBlocks(input: {
   contentDocumentId: string;
   blocks: readonly SectionSeedBlock[];
   hocuspocus?: Hocuspocus;
+  /** A caller-owned state snapshot; skips the per-document lock and read. */
+  state?: Uint8Array;
 }): Promise<Map<string, BlockProjection>> {
   if (input.blocks.length === 0) return new Map();
   const emptyAssets = new Map<string, string>();
@@ -557,25 +559,29 @@ export async function projectSectionBlocks(input: {
     );
     return new Map(projected.map((block) => [block.blockId, block]));
   }
-  return withDocumentLock(input.contentDocumentId, async () => {
-    const state = await readStoredState(input.contentDocumentId, pool);
-    if (state === null) return new Map();
-    const document = new Y.Doc();
-    Y.applyUpdate(document, state);
-    const editor = createHeadlessEditor();
-    const bound = bindHeadlessDocument(editor, document, input.contentDocumentId);
-    try {
-      return editor.read('latest', () => {
-        const projected: BlockProjection[] = [];
-        for (const node of $getRoot().getChildren()) {
-          const block = $projectBlock(node, emptyAssets);
-          if (block !== null) projected.push(block);
-        }
-        return new Map(projected.map((block) => [block.blockId, block]));
-      });
-    } finally {
-      bound.dispose();
-      document.destroy();
-    }
-  });
+  const read = async (): Promise<Uint8Array | null> => {
+    if (input.state !== undefined) return input.state;
+    return withDocumentLock(input.contentDocumentId, async () =>
+      readStoredState(input.contentDocumentId, pool),
+    );
+  };
+  const state = await read();
+  if (state === null) return new Map();
+  const document = new Y.Doc();
+  Y.applyUpdate(document, state);
+  const editor = createHeadlessEditor();
+  const bound = bindHeadlessDocument(editor, document, input.contentDocumentId);
+  try {
+    return editor.read('latest', () => {
+      const projected: BlockProjection[] = [];
+      for (const node of $getRoot().getChildren()) {
+        const block = $projectBlock(node, emptyAssets);
+        if (block !== null) projected.push(block);
+      }
+      return new Map(projected.map((block) => [block.blockId, block]));
+    });
+  } finally {
+    bound.dispose();
+    document.destroy();
+  }
 }

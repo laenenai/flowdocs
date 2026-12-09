@@ -32,6 +32,8 @@ export type TreeEventHubDeps = {
   loadEvents(input: {documentIds: string[]; afterEventSeq: number; limit: number}): Promise<TreeEventRow[]>;
   loadSnapshot(input: {documentId: string; claims: TreeClaims; accessClaims?: AccessClaims}): Promise<TreeSnapshot | null>;
   loadHeadEventSeq(documentIds: string[]): Promise<number>;
+  /** True for a schema-1 pinned tree; null snapshots must then fail closed. */
+  isPinnedTree?(documentId: string): Promise<boolean>;
   loadRetentionFloor?(documentIds: string[]): Promise<number>;
   authorizeDocument?(input: {documentId: string; access: AccessClaims}): Promise<boolean>;
   pageSize?: number;
@@ -197,7 +199,14 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       const snapshot = await deps.loadSnapshot({
         documentId, claims: claimsFor(subscriber, documentId), accessClaims: accessFor(subscriber, documentId),
       });
-      if (snapshot === null || snapshot.scope === 'section') continue;
+      if (snapshot === null) {
+        if ((await deps.isPinnedTree?.(documentId)) === true) {
+          closeSubscriber(subscriber);
+          return;
+        }
+        continue;
+      }
+      if (snapshot.scope === 'section') continue;
       const accepted = subscriber.send({
         type: 'reset', eventSeq, documentId, treeVersion: snapshot.treeVersion, snapshot,
       });
@@ -336,6 +345,10 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       const snapshot = await deps.loadSnapshot({
         documentId: row.documentId, claims: claimsFor(subscriber, row.documentId), accessClaims: accessFor(subscriber, row.documentId),
       });
+      if (snapshot === null && (await deps.isPinnedTree?.(row.documentId)) === true) {
+        closeSubscriber(subscriber);
+        return;
+      }
       let projected = projectTreeEvent(row.event, snapshot);
       if (projected.type === 'tree.restored' && subscriber.claims.role !== 'owner') {
         projected = treeChanged(row.treeVersion, row.event.at);

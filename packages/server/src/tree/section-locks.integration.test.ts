@@ -129,6 +129,38 @@ describe.skipIf(!TEST_DATABASE_URL)('tree section block locks', () => {
     ]);
   });
 
+  it('appends a durable review stream event and publishes a lock transition', async () => {
+    const tree = await harness.newTree();
+    await harness.setSummary(tree, 'Ready for review');
+    await harness.accept(tree);
+    const blockId = await blockIdByKey(
+      tree.documentId,
+      tree.overviewNodeId,
+      'policy',
+    );
+    const notifications: Array<{invalidateRooms?: boolean}> = [];
+    tree.bus.subscribe((notification) => notifications.push(notification));
+
+    await setSectionBlockLock({
+      ...lockInput(tree, blockId, ownerClaims, reviewOwner),
+      locked: true,
+      deps: {bus: tree.bus},
+    });
+
+    const rows = await pool.query<{review_only: boolean; type: string}>(
+      `SELECT review_only, type FROM document_tree_events
+        WHERE document_id = $1 ORDER BY event_seq DESC LIMIT 1`,
+      [tree.documentId],
+    );
+    expect(rows.rows[0]).toMatchObject({
+      review_only: true,
+      type: 'tree.changed',
+    });
+    expect(notifications).toEqual([
+      expect.objectContaining({invalidateRooms: false}),
+    ]);
+  });
+
   it('denies unlock to a role outside lockOverrideRoles', async () => {
     const tree = await harness.newTree();
     await harness.setSummary(tree, 'Ready for review');

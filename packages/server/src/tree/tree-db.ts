@@ -372,6 +372,34 @@ export async function loadTreeEventHead(
   return Number(result.rows[0]?.head ?? 0);
 }
 
+/** The newest cursor from events that may fence editing rooms. */
+export async function loadTreeRoomEventHead(
+  documentIds: string[],
+  db: Db = pool,
+): Promise<number> {
+  const result = await db.query<{head: string | number}>(
+    `SELECT COALESCE(MAX(event_seq), 0)::text AS head
+       FROM document_tree_events
+      WHERE document_id = ANY($1::text[]) AND review_only = false`,
+    [documentIds],
+  );
+  return Number(result.rows[0]?.head ?? 0);
+}
+
+/** Whether the document has a pinned tree template (schema-1 tree). */
+export async function isPinnedTree(
+  documentId: string,
+  db: Db = pool,
+): Promise<boolean> {
+  const result = await db.query<{pinned: boolean}>(
+    `SELECT template_id IS NOT NULL AS pinned
+       FROM document_trees
+      WHERE document_id = $1`,
+    [documentId],
+  );
+  return result.rows[0]?.pinned === true;
+}
+
 /**
  * The oldest event still retained for the requested documents, or 0 when the
  * set has no events. A subscriber whose cursor is older than this floor may

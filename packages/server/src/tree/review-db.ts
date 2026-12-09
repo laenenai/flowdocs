@@ -1,7 +1,10 @@
+import {randomUUID} from 'node:crypto';
+
 import type {PoolClient} from 'pg';
 
 import type {Actor} from '../auth-types.js';
 import {pool} from '../db-pool.js';
+import {operationalError} from '../observability.js';
 import {resolveExactTemplateNodeCapabilities} from '../templates/exact-acl.js';
 import type {TreeTemplatePin} from '../templates/default-tree.js';
 import type {
@@ -25,7 +28,10 @@ import type {
   TreeSectionReviewState,
   TreeSignoff,
 } from './review-types.js';
+import type {TreeEventBus} from './event-bus.js';
+import {treeChanged} from './events.js';
 import {loadTreeRows, type Queryable} from './tree-db.js';
+import {writeTreeStreamEvent} from './version-writer.js';
 import {
   TREE_CAPABILITIES,
   type TreeCapability,
@@ -76,6 +82,62 @@ type EventRow = {
 export type ReviewEventRecord = TreeReviewEvent & {
   decisionContext: Record<string, unknown> | null;
 };
+
+/** Post-commit review/lock stream publisher. Rooms are not fenced. */
+export type ReviewCommitDeps = {
+  bus?: Pick<TreeEventBus, 'publish'>;
+};
+
+export type AfterCommit = (callback: () => void | Promise<void>) => void;
+
+/** Publishes one review-only stream row after commit; failure is recoverable by catch-up. */
+export async function publishReviewNotification(
+  input: {
+    documentId: string;
+    treeVersion: number;
+    eventSeq: number;
+  },
+  deps: ReviewCommitDeps | undefined,
+): Promise<void> {
+  if (deps?.bus === undefined) return;
+  try {
+    await deps.bus.publish({
+      documentId: input.documentId,
+      eventSeq: input.eventSeq,
+      treeVersion: input.treeVersion,
+      invalidateRooms: false,
+    });
+  } catch {
+    operationalError('TreePublishFailed', '/api/documents/:id/tree');
+  }
+}
+
+/** Appends one review-only stream row in the caller transaction. */
+export async function recordReviewStreamEvent(
+  client: PoolClient,
+  tree: ReviewTree,
+  actor: Actor,
+  afterCommit: AfterCommit,
+  deps: ReviewCommitDeps | undefined,
+): Promise<void> {
+  const written = await writeTreeStreamEvent(client, {
+    documentId: tree.documentId,
+    treeVersion: tree.treeVersion,
+    event: treeChanged(tree.treeVersion),
+    actor,
+    reviewOnly: true,
+  });
+  afterCommit(async () => {
+    await publishReviewNotification(
+      {
+        documentId: tree.documentId,
+        treeVersion: tree.treeVersion,
+        eventSeq: written.eventSeq,
+      },
+      deps,
+    );
+  });
+}
 
 export type ReviewTree = {
   documentId: string;
@@ -464,6 +526,7 @@ export async function loadSectionRequirement(
   tree: ReviewTree,
   nodeId: string,
   access?: SectionAccess,
+  options?: {contentState?: Uint8Array},
 ): Promise<TreeSectionRequirement> {
   const node = tree.rows.find((row) => row.id === nodeId);
   if (node === undefined) {
@@ -476,6 +539,9 @@ export async function loadSectionRequirement(
       : await projectSectionBlocks({
           contentDocumentId: node.contentDocumentId,
           blocks: node.blocks,
+          ...(options?.contentState === undefined
+            ? {}
+            : {state: options.contentState}),
         });
 
   const content = [...projections.values()];
@@ -662,20 +728,259 @@ export {sectionAuthorWith};
 /** Runs `work` inside one transaction holding the tree row lock. */
 export async function withTreeLock<T>(
   documentId: string,
-  work: (client: PoolClient, tree: ReviewTree) => Promise<T>,
+  work: (
+    client: PoolClient,
+    tree: ReviewTree,
+    afterCommit: AfterCommit,
+  ) => Promise<T>,
 ): Promise<T> {
   const client = await pool.connect();
+  const callbacks: Array<() => void | Promise<void>> = [];
   try {
     await client.query('BEGIN');
     await lockTree(client, documentId);
     const tree = await loadReviewTree(client, documentId);
-    const result = await work(client, tree);
+    const result = await work(client, tree, (callback) => {
+      callbacks.push(callback);
+    });
     await client.query('COMMIT');
+    for (const callback of callbacks) {
+      try {
+        await callback();
+      } catch {
+        // The durable row is already committed; SSE catch-up will deliver it.
+        operationalError('TreePublishFailed', '/api/documents/:id/tree');
+      }
+    }
     return result;
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
     throw error;
   } finally {
     client.release();
+  }
+}
+
+type PendingInvalidationRow = {
+  id: string;
+  tree_document_id: string;
+  node_id: string;
+  actor_id: string;
+  actor_name: string;
+  section_digest: string;
+};
+
+/**
+ * Mandatory transactional outbox write for a changed section content
+ * document. Called inside the content store transaction, before COMMIT, so the
+ * evidence can never lag the bytes. It deliberately takes no tree row lock;
+ * the drain path serializes under the tree lock later.
+ */
+export async function enqueueContentInvalidation(
+  client: PoolClient,
+  input: {
+    contentDocumentId: string;
+    state: Uint8Array;
+    actor: Actor;
+  },
+): Promise<{treeId: string; nodeId: string; digest: string} | null> {
+  const resolved = await client.query<{
+    tree_document_id: string;
+    node_id: string;
+  }>(
+    `SELECT c.tree_document_id, n.id AS node_id
+       FROM document_tree_content c
+       JOIN document_nodes n
+         ON n.content_document_id = c.content_document_id
+        AND n.document_id = c.tree_document_id
+      WHERE c.content_document_id = $1
+      LIMIT 1`,
+    [input.contentDocumentId],
+  );
+  const target = resolved.rows[0];
+  if (target === undefined) return null;
+  const tree = await loadReviewTree(client, target.tree_document_id);
+  const requirement = await loadSectionRequirement(tree, target.node_id, undefined, {
+    contentState: input.state,
+  });
+  await client.query(
+    `INSERT INTO tree_content_invalidations
+       (id, content_document_id, tree_document_id, node_id, actor_id,
+        actor_name, section_digest)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (content_document_id, section_digest)
+       WHERE processed_at IS NULL
+       DO NOTHING`,
+    [
+      randomUUID(),
+      input.contentDocumentId,
+      target.tree_document_id,
+      target.node_id,
+      input.actor.id,
+      input.actor.name,
+      requirement.digest,
+    ],
+  );
+  return {
+    treeId: target.tree_document_id,
+    nodeId: target.node_id,
+    digest: requirement.digest,
+  };
+}
+
+/**
+ * Applies pending content invalidation evidence while the tree row lock is
+ * held. A row is compared to the latest accept digest captured at edit time,
+ * so edit-then-undo cannot resurrect acceptance. Processing is idempotent and
+ * marks each row processed only after its `changed` evidence/invalidation has
+ * been written in this same transaction.
+ */
+export async function drainPendingContentInvalidations(
+  client: PoolClient,
+  tree: ReviewTree,
+  afterCommit: AfterCommit,
+  deps?: ReviewCommitDeps,
+): Promise<boolean> {
+  const pending = await client.query<PendingInvalidationRow>(
+    `SELECT id, tree_document_id, node_id, actor_id, actor_name, section_digest
+       FROM tree_content_invalidations
+      WHERE tree_document_id = $1 AND processed_at IS NULL
+      ORDER BY created_at ASC, id ASC
+      FOR UPDATE`,
+    [tree.documentId],
+  );
+  if (pending.rows.length === 0) return false;
+  const {invalidateSectionAcceptance, invalidateTreeAcceptance} = await import(
+    './review-invalidation.js'
+  );
+  let changedBy: Actor | null = null;
+  for (const row of pending.rows) {
+    const latestAccept = tree.signoffs
+      .filter(
+        (signoff) =>
+          signoff.nodeId === row.node_id && signoff.decision === 'accept',
+      )
+      .at(-1);
+    if (
+      latestAccept !== undefined &&
+      latestAccept.digest !== row.section_digest
+    ) {
+      const actor: Actor = {
+        id: row.actor_id,
+        name: row.actor_name,
+      };
+      const appended = await invalidateSectionAcceptance(client, {
+        documentId: tree.documentId,
+        nodeId: row.node_id,
+        actor,
+        reason: 'Section content changed',
+      });
+      await invalidateTreeAcceptance(client, {
+        documentId: tree.documentId,
+        actor,
+        reason: 'Section content changed',
+        nodeIds: [row.node_id],
+      });
+      if (appended) changedBy = actor;
+    }
+    await client.query(
+      `UPDATE tree_content_invalidations
+          SET processed_at = now(), attempts = attempts + 1, last_error = NULL
+        WHERE id = $1`,
+      [row.id],
+    );
+  }
+  if (changedBy === null) return true;
+  const written = await writeTreeStreamEvent(client, {
+    documentId: tree.documentId,
+    treeVersion: tree.treeVersion,
+    event: treeChanged(tree.treeVersion),
+    actor: changedBy,
+    reviewOnly: true,
+  });
+  afterCommit(async () => {
+    await publishReviewNotification(
+      {
+        documentId: tree.documentId,
+        treeVersion: tree.treeVersion,
+        eventSeq: written.eventSeq,
+      },
+      deps,
+    );
+  });
+  return true;
+}
+
+/** Fails closed when an invalidation was committed after a pre-drain. */
+export async function assertNoPendingContentInvalidations(
+  client: PoolClient,
+  documentId: string,
+): Promise<void> {
+  const pending = await client.query(
+    `SELECT 1 FROM tree_content_invalidations
+      WHERE tree_document_id = $1 AND processed_at IS NULL LIMIT 1`,
+    [documentId],
+  );
+  if ((pending.rowCount ?? 0) > 0) {
+    throw new HttpError(
+      409,
+      'Section content changed; retry after invalidation is processed',
+      'ContentInvalidationPending',
+    );
+  }
+}
+
+/** Drains one tree's pending content evidence under its row lock. */
+export async function drainContentInvalidationsForTree(
+  documentId: string,
+  deps?: ReviewCommitDeps,
+): Promise<void> {
+  const pending = await pool.query(
+    `SELECT 1 FROM tree_content_invalidations
+      WHERE tree_document_id = $1 AND processed_at IS NULL LIMIT 1`,
+    [documentId],
+  );
+  if ((pending.rowCount ?? 0) === 0) return;
+  await withTreeLock(documentId, async (client, tree, afterCommit) => {
+    await drainPendingContentInvalidations(client, tree, afterCommit, deps);
+  });
+}
+
+/** Immediate post-commit drain for one changed section content document. */
+export async function drainContentInvalidationsForContentDocument(
+  contentDocumentId: string,
+  deps?: ReviewCommitDeps,
+): Promise<void> {
+  const pending = await pool.query<{tree_document_id: string}>(
+    `SELECT DISTINCT tree_document_id
+       FROM tree_content_invalidations
+      WHERE content_document_id = $1 AND processed_at IS NULL`,
+    [contentDocumentId],
+  );
+  for (const row of pending.rows) {
+    await drainContentInvalidationsForTree(row.tree_document_id, deps);
+  }
+}
+
+/**
+ * Retry/monitoring sweep for rows whose immediate drain failed. The durable
+ * content commit is never rolled back; the worker closes the evidence gap.
+ */
+export async function sweepContentInvalidations(
+  deps?: ReviewCommitDeps,
+): Promise<void> {
+  const pending = await pool.query<{tree_document_id: string}>(
+    `SELECT DISTINCT tree_document_id
+       FROM tree_content_invalidations
+      WHERE processed_at IS NULL
+      ORDER BY tree_document_id
+      LIMIT 100`,
+  );
+  for (const row of pending.rows) {
+    try {
+      await drainContentInvalidationsForTree(row.tree_document_id, deps);
+    } catch {
+      operationalError('TreePublishFailed', '/api/documents/:id/tree');
+    }
   }
 }

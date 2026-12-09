@@ -12,7 +12,7 @@ import {HttpError, NoSuchKeyError} from '../types.js';
 import {TREE_CONTENT_KEY_PREFIX} from '../bucket-listing.js';
 import {toTreeClaims, type TreeClaims as SelectedTreeClaims} from './claims.js';
 import {assertRequestTreeAuthorization} from './route-coverage.js';
-import {loadTreeEventHead, loadTreeRows} from './tree-db.js';
+import {loadTreeRoomEventHead, loadTreeRows} from './tree-db.js';
 import {filterTree, resolveNodeCapabilities} from './visibility.js';
 import {isTreeContentErased} from './activity-store.js';
 import {
@@ -269,7 +269,7 @@ async function authorizeAttachedContent(input: {
     treeId: current.treeId,
     treeClaims: selected,
     capabilities,
-    eventSeq: await loadTreeEventHead([current.treeId]),
+    eventSeq: await loadTreeRoomEventHead([current.treeId]),
   };
 }
 

@@ -308,7 +308,7 @@ export function mountTreeRoutes(
         );
       }
 
-      const body = (req.body ?? {}) as Record<string, unknown>;
+      const body = bodyFields(req.body, ['version']);
       res.json(
         await restoreTreeVersion({
           documentId,

@@ -5,9 +5,13 @@ import {HttpError} from '../types.js';
 import type {TreeClaims} from './claims.js';
 import {
   appendReviewEvent,
+  assertNoPendingContentInvalidations,
+  drainContentInvalidationsForTree,
   loadSectionRequirement,
+  recordReviewStreamEvent,
   resolveTreeCapabilities,
   withTreeLock,
+  type ReviewCommitDeps,
   type ReviewTree,
 } from './review-db.js';
 import type {
@@ -140,8 +144,11 @@ export async function acceptTree(input: {
   actor: Actor;
   claims: TreeClaims;
   reason?: string;
+  deps?: ReviewCommitDeps;
 }): Promise<{state: 'accepted'}> {
-  return withTreeLock(input.documentId, async (client, tree) => {
+  await drainContentInvalidationsForTree(input.documentId, input.deps);
+  return withTreeLock(input.documentId, async (client, tree, afterCommit) => {
+    await assertNoPendingContentInvalidations(client, input.documentId);
     const workflow = requireReviewWorkflow(tree);
     requireManageTree(tree, input.claims);
     const sections = await allSections(tree, input.claims, input.actor);
@@ -209,6 +216,13 @@ export async function acceptTree(input: {
         WHERE document_id = $1`,
       [input.documentId],
     );
+    await recordReviewStreamEvent(
+      client,
+      tree,
+      input.actor,
+      afterCommit,
+      input.deps,
+    );
     return {state: 'accepted'};
   });
 }
@@ -219,9 +233,12 @@ export async function returnTree(input: {
   actor: Actor;
   claims: TreeClaims;
   reason: string;
+  deps?: ReviewCommitDeps;
 }): Promise<{state: 'returned'}> {
   const reason = requireReason(input.reason);
-  return withTreeLock(input.documentId, async (client, tree) => {
+  await drainContentInvalidationsForTree(input.documentId, input.deps);
+  return withTreeLock(input.documentId, async (client, tree, afterCommit) => {
+    await assertNoPendingContentInvalidations(client, input.documentId);
     const workflow = requireReviewWorkflow(tree);
     requireManageTree(tree, input.claims);
     const sections = await allSections(tree, input.claims, input.actor);
@@ -261,6 +278,13 @@ export async function returnTree(input: {
         WHERE document_id = $1`,
       [input.documentId],
     );
+    await recordReviewStreamEvent(
+      client,
+      tree,
+      input.actor,
+      afterCommit,
+      input.deps,
+    );
     return {state: 'returned'};
   });
 }
@@ -270,9 +294,12 @@ export async function reopenTree(input: {
   actor: Actor;
   claims: TreeClaims;
   reason: string;
+  deps?: ReviewCommitDeps;
 }): Promise<{state: 'changed'}> {
   const reason = requireReason(input.reason);
-  return withTreeLock(input.documentId, async (client, tree) => {
+  await drainContentInvalidationsForTree(input.documentId, input.deps);
+  return withTreeLock(input.documentId, async (client, tree, afterCommit) => {
+    await assertNoPendingContentInvalidations(client, input.documentId);
     const workflow = requireReviewWorkflow(tree);
     requireManageTree(tree, input.claims);
     if (
@@ -304,6 +331,13 @@ export async function reopenTree(input: {
           SET acceptance_invalidated_at = now(), updated_at = now()
         WHERE document_id = $1`,
       [input.documentId],
+    );
+    await recordReviewStreamEvent(
+      client,
+      tree,
+      input.actor,
+      afterCommit,
+      input.deps,
     );
     return {state: 'changed'};
   });

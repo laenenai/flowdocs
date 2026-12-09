@@ -174,6 +174,7 @@ export async function setReviewSummary(
   fixture: Pick<ReviewFixture, 'contentDocumentId' | 'summaryBlockId'>,
   text: string,
   actor: Actor = reviewAuthor,
+  options: {history?: boolean} = {},
 ): Promise<void> {
   const state = await readStoredState(fixture.contentDocumentId, pool);
   if (state === null) throw new Error('Section content state missing');
@@ -200,11 +201,15 @@ export async function setReviewSummary(
       documentId: fixture.contentDocumentId,
       state: Y.encodeStateAsUpdate(doc),
       instanceId: 'section-review-test',
-      history: {
-        actor,
-        actors: [actor],
-        summary: 'Edit the section summary',
-      },
+      ...(options.history === false
+        ? {}
+        : {
+            history: {
+              actor,
+              actors: [actor],
+              summary: 'Edit the section summary',
+            },
+          }),
     });
   } finally {
     bound.dispose();
@@ -288,8 +293,9 @@ export function createReviewHarness(prefix: string) {
   async function setSummary(
     fixture: ReviewFixture,
     text: string,
+    options: {history?: boolean} = {},
   ): Promise<void> {
-    await setReviewSummary(fixture, text);
+    await setReviewSummary(fixture, text, reviewAuthor, options);
   }
 
   async function requirement(

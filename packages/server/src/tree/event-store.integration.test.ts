@@ -18,6 +18,7 @@ import {
   loadTreeEventFloor,
   loadTreeEventHead,
   loadTreeEvents,
+  loadTreeRoomEventHead,
 } from './tree-db.js';
 import {createTree} from './tree-db.js';
 import {deleteTreeFixtures} from './test-fixtures.js';
@@ -84,6 +85,36 @@ describe.skipIf(!TEST_DATABASE_URL)('tree event store', () => {
 
   afterAll(async () => {
     await pool.end();
+  });
+
+  it('keeps review-only rows out of the editing-room cursor', async () => {
+    const documentId = randomUUID();
+    const contentId = randomUUID();
+    try {
+      await insertDocument(documentId, 'Review stream cursor');
+      await insertDocument(contentId, 'Review stream content');
+      await createTree({
+        documentId,
+        root: {
+          id: randomUUID(),
+          label: 'Root',
+          contentDocumentId: contentId,
+          acl: {owner: ['read', 'edit', 'manage_tree']},
+        },
+      });
+      const structural = await insertEvent(documentId, 2, 'node-1', 0);
+      const review = await insertEvent(documentId, 2, 'node-1', 0);
+      await pool.query(
+        `UPDATE document_tree_events SET review_only = true WHERE event_seq = $1`,
+        [review],
+      );
+
+      expect(await loadTreeEventHead([documentId])).toBe(review);
+      expect(await loadTreeRoomEventHead([documentId])).toBe(structural);
+      expect(await loadTreeRoomEventHead([])).toBe(0);
+    } finally {
+      await deleteTreeFixtures([documentId, contentId]);
+    }
   });
 
   it('pages events for the requested documents in global sequence order', async () => {

@@ -177,6 +177,7 @@ type ReviewTree = {
   overviewNodeId: string;
   contentDocumentId: string;
   summaryBlockId: string;
+  treeVersion: number;
   bus: MemoryTreeEventBus;
 };
 
@@ -213,6 +214,7 @@ async function newTree(): Promise<ReviewTree> {
     overviewNodeId,
     contentDocumentId: row.content_document_id,
     summaryBlockId: row.block_id,
+    treeVersion: created.treeVersion,
     bus,
   };
 }
@@ -326,6 +328,68 @@ describe.skipIf(!TEST_DATABASE_URL)('tree section review lifecycle', () => {
     );
     expect(signoffs.rows).toHaveLength(1);
     expect(signoffs.rows[0]).toMatchObject({decision: 'accept', digest: expectedDigest});
+    await tree.bus.stop();
+  });
+
+  it('requires canonical edit authority to submit', async () => {
+    const tree = await newTree();
+    await setSummary(tree, 'Reviewer cannot submit');
+    const expectedDigest = await currentDigest(tree);
+    await expect(
+      submitSection({
+        documentId: tree.documentId,
+        nodeId: tree.overviewNodeId,
+        expectedDigest,
+        actor: reviewer,
+        claims: reviewerClaims,
+      }),
+    ).rejects.toMatchObject({status: 403, code: 'EditDenied'});
+    await tree.bus.stop();
+  });
+
+  it('appends a durable review stream event and publishes after commit', async () => {
+    const tree = await newTree();
+    await setSummary(tree, 'Ready for review');
+    const notifications: Array<{
+      documentId: string;
+      eventSeq: number;
+      treeVersion: number;
+      invalidateRooms?: boolean;
+    }> = [];
+    tree.bus.subscribe((notification) => notifications.push(notification));
+
+    await submitSection({
+      documentId: tree.documentId,
+      nodeId: tree.overviewNodeId,
+      expectedDigest: await currentDigest(tree),
+      actor: author,
+      claims: authorClaims,
+      deps: {bus: tree.bus},
+    });
+
+    const rows = await pool.query<{
+      type: string;
+      tree_version: string;
+      review_only: boolean;
+    }>(
+      `SELECT type, tree_version, review_only
+         FROM document_tree_events
+        WHERE document_id = $1 AND type = 'tree.changed'
+        ORDER BY event_seq`,
+      [tree.documentId],
+    );
+    expect(rows.rows).toHaveLength(1);
+    expect(rows.rows[0]).toMatchObject({
+      type: 'tree.changed',
+      tree_version: String(tree.treeVersion),
+      review_only: true,
+    });
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]).toMatchObject({
+      documentId: tree.documentId,
+      treeVersion: tree.treeVersion,
+      invalidateRooms: false,
+    });
     await tree.bus.stop();
   });
 
@@ -483,7 +547,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree section review lifecycle', () => {
       nodeId: tree.overviewNodeId,
       expectedDigest: await currentDigest(tree),
       actor: reviewer,
-      claims: reviewerClaims,
+      claims: authorClaims,
     });
     await expect(
       acceptSection({
@@ -657,7 +721,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree section review lifecycle', () => {
         nodeId,
         expectedDigest: digest,
         actor: reviewer,
-        claims: reviewerClaims,
+        claims: authorClaims,
       });
       await expect(
         acceptSection({

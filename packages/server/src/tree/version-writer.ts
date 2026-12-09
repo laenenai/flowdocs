@@ -202,6 +202,51 @@ export async function writeNextTreeVersion(
   };
 }
 
+/**
+ * Appends one stream-only event without advancing tree_version. Review and
+ * lock transitions use this so SSE subscribers receive durable evidence and a
+ * replay cursor while editing rooms and optimistic concurrency stay stable.
+ */
+export async function writeTreeStreamEvent(
+  client: PoolClient,
+  input: {
+    documentId: string;
+    treeVersion: number;
+    event: TreeEvent;
+    actor: Actor;
+    reviewOnly?: boolean;
+  },
+): Promise<{eventSeq: number; createdAt: string}> {
+  const inserted = await client.query<{
+    event_seq: string | number;
+    created_at: Date | string;
+  }>(
+    `INSERT INTO document_tree_events
+        (id, document_id, tree_version, type, node_id, parent_id, position,
+         payload, actor_id, actor_name, review_only)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11)
+     RETURNING event_seq, created_at`,
+    [
+      randomUUID(),
+      input.documentId,
+      input.treeVersion,
+      input.event.type,
+      input.event.nodeId ?? null,
+      input.event.parentId ?? null,
+      input.event.position ?? null,
+      JSON.stringify(input.event),
+      input.actor.id,
+      input.actor.name,
+      input.reviewOnly === true,
+    ],
+  );
+  const row = inserted.rows[0]!;
+  return {
+    eventSeq: Number(row.event_seq),
+    createdAt: new Date(row.created_at).toISOString(),
+  };
+}
+
 export async function writeTreeVersion(
   client: PoolClient,
   input: {

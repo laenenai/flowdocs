@@ -4,12 +4,16 @@ import type {Actor} from '../auth-types.js';
 import {HttpError} from '../types.js';
 import {
   appendReviewEvent,
+  assertNoPendingContentInvalidations,
+  drainContentInvalidationsForTree,
   latestSubmission,
   loadReviewTree,
   loadSectionRequirement,
+  recordReviewStreamEvent,
   resolveNodeCapabilities,
   sectionAuthorWith,
   withTreeLock,
+  type ReviewCommitDeps,
   type ReviewTree,
   type SectionAccess,
 } from './review-db.js';
@@ -164,6 +168,24 @@ function requireReviewCapability(
   }
 }
 
+function editDenied(): HttpError {
+  return new HttpError(
+    403,
+    'You cannot submit this section.',
+    'EditDenied',
+  );
+}
+
+function requireEditCapability(
+  tree: ReviewTree,
+  nodeId: string,
+  claims: TreeClaims,
+): void {
+  if (!resolveNodeCapabilities(tree, nodeId, claims).has('edit')) {
+    throw editDenied();
+  }
+}
+
 async function reloadRequirement(
   client: PoolClient,
   documentId: string,
@@ -227,9 +249,13 @@ export async function submitSection(input: {
   expectedDigest: string;
   actor: Actor;
   claims: TreeClaims;
+  deps?: ReviewCommitDeps;
 }): Promise<TreeSectionRequirement> {
-  return withTreeLock(input.documentId, async (client, tree) => {
+  await drainContentInvalidationsForTree(input.documentId, input.deps);
+  return withTreeLock(input.documentId, async (client, tree, afterCommit) => {
+    await assertNoPendingContentInvalidations(client, input.documentId);
     const node = reviewNode(tree, input.nodeId);
+    requireEditCapability(tree, input.nodeId, input.claims);
     const access: SectionAccess = {claims: input.claims, actor: input.actor};
     const requirement = await loadSectionRequirement(
       tree,
@@ -273,6 +299,13 @@ export async function submitSection(input: {
       reason: 'Section resubmitted',
       nodeIds: [input.nodeId],
     });
+    await recordReviewStreamEvent(
+      client,
+      tree,
+      input.actor,
+      afterCommit,
+      input.deps,
+    );
     return reloadRequirement(client, input.documentId, input.nodeId, access);
   });
 }
@@ -284,8 +317,11 @@ export async function acceptSection(input: {
   actor: Actor;
   claims: TreeClaims;
   reason?: string;
+  deps?: ReviewCommitDeps;
 }): Promise<TreeSectionRequirement> {
-  return withTreeLock(input.documentId, async (client, tree) => {
+  await drainContentInvalidationsForTree(input.documentId, input.deps);
+  return withTreeLock(input.documentId, async (client, tree, afterCommit) => {
+    await assertNoPendingContentInvalidations(client, input.documentId);
     const node = reviewNode(tree, input.nodeId);
     const access: SectionAccess = {claims: input.claims, actor: input.actor};
     const requirement = await loadSectionRequirement(
@@ -359,6 +395,13 @@ export async function acceptSection(input: {
       actor: input.actor,
       reason: normalizedReason(input.reason),
     });
+    await recordReviewStreamEvent(
+      client,
+      tree,
+      input.actor,
+      afterCommit,
+      input.deps,
+    );
     return reloadRequirement(client, input.documentId, input.nodeId, access);
   });
 }
@@ -370,9 +413,12 @@ export async function returnSection(input: {
   actor: Actor;
   claims: TreeClaims;
   reason: string;
+  deps?: ReviewCommitDeps;
 }): Promise<TreeSectionRequirement> {
   const reason = requireReason(input.reason);
-  return withTreeLock(input.documentId, async (client, tree) => {
+  await drainContentInvalidationsForTree(input.documentId, input.deps);
+  return withTreeLock(input.documentId, async (client, tree, afterCommit) => {
+    await assertNoPendingContentInvalidations(client, input.documentId);
     const node = reviewNode(tree, input.nodeId);
     const access: SectionAccess = {claims: input.claims, actor: input.actor};
     const requirement = await loadSectionRequirement(
@@ -415,6 +461,13 @@ export async function returnSection(input: {
       reason: 'Section returned',
       nodeIds: [input.nodeId],
     });
+    await recordReviewStreamEvent(
+      client,
+      tree,
+      input.actor,
+      afterCommit,
+      input.deps,
+    );
     return reloadRequirement(client, input.documentId, input.nodeId, access);
   });
 }
@@ -425,9 +478,12 @@ export async function reopenSection(input: {
   actor: Actor;
   claims: TreeClaims;
   reason: string;
+  deps?: ReviewCommitDeps;
 }): Promise<TreeSectionRequirement> {
   const reason = requireReason(input.reason);
-  return withTreeLock(input.documentId, async (client, tree) => {
+  await drainContentInvalidationsForTree(input.documentId, input.deps);
+  return withTreeLock(input.documentId, async (client, tree, afterCommit) => {
+    await assertNoPendingContentInvalidations(client, input.documentId);
     const node = reviewNode(tree, input.nodeId);
     const access: SectionAccess = {claims: input.claims, actor: input.actor};
     const requirement = await loadSectionRequirement(
@@ -467,6 +523,13 @@ export async function reopenSection(input: {
       reason: 'Section reopened',
       nodeIds: [input.nodeId],
     });
+    await recordReviewStreamEvent(
+      client,
+      tree,
+      input.actor,
+      afterCommit,
+      input.deps,
+    );
     return reloadRequirement(client, input.documentId, input.nodeId, access);
   });
 }

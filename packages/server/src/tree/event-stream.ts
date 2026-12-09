@@ -1,9 +1,11 @@
 import type {Request, RequestHandler, Response} from 'express';
 import type express from 'express';
 
+import type {AccessClaims} from '../auth-types.js';
 import {
   requireDocumentAccess,
 } from '../auth.js';
+import {hasCanonicalTreeGrant, toTreeClaims} from './claims.js';
 import {HttpError} from '../types.js';
 import {brandTreeRouteHandler} from './route-coverage.js';
 import type {
@@ -143,6 +145,15 @@ export function allowTreeEventForRecipient(
 export type TreeEventStreamDeps = {
   hub: TreeEventHub;
   heartbeatMs?: number;
+  /**
+   * Resolve the document's address and pinned-tree status for canonical grant
+   * admission. When absent, streams keep the legacy unpinned behavior used by
+   * unit tests.
+   */
+  loadTreeAccess?: (input: {
+    documentId: string;
+    access: AccessClaims;
+  }) => Promise<{bucket: string; key: string; pinned: boolean} | null>;
 };
 
 /**
@@ -172,12 +183,48 @@ export function mountTreeEventStream(
       const accessByDocument = new Map(
         documents.map((documentId, index) => [documentId, access[index]!]),
       );
+      const accessStates = await Promise.all(
+        documents.map(async (documentId, index) => {
+          if (deps.loadTreeAccess === undefined) {
+            return {pinned: false, canonical: null};
+          }
+          const resource = await deps.loadTreeAccess({
+            documentId,
+            access: access[index]!,
+          });
+          if (resource === null) {
+            throw new HttpError(404, 'Document tree not found', 'TreeNotFound');
+          }
+          const canonical = toTreeClaims(access[index]!, {
+            treeId: documentId,
+            bucket: resource.bucket,
+            key: resource.key,
+          });
+          if (resource.pinned && canonical === null) {
+            // A pinned tree requires a matching canonical grant. A top-level
+            // owner, wildcard, or grantless token is not authority over an
+            // arbitrary tree; a section grant is enough to stay admitted.
+            if (
+              !hasCanonicalTreeGrant(access[index]!, {
+                treeId: documentId,
+                bucket: resource.bucket,
+                key: resource.key,
+              })
+            ) {
+              throw new HttpError(403, 'Tree access denied', 'TreeForbidden');
+            }
+          }
+          return {pinned: resource.pinned, canonical};
+        }),
+      );
       const legacyOwner = access.every((recipient, index) => {
         if (recipient.role !== 'owner') return false;
-        if (recipient.wildcard === true || recipient.treeGrants === undefined) return true;
-        return recipient.treeGrants.some((grant) =>
-          grant.treeId === documents[index] && grant.role === 'owner' &&
-          grant.nodeId === undefined && grant.documentId === undefined
+        const state = accessStates[index]!;
+        if (!state.pinned) return true;
+        return (
+          state.canonical !== null &&
+          state.canonical.scope === 'tree-wide' &&
+          state.canonical.role === 'owner'
         );
       });
 

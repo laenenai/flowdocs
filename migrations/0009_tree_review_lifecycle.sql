@@ -825,7 +825,7 @@ DECLARE table_name text;
 BEGIN
   FOR table_name IN
     SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-    WHERE n.nspname='public' AND c.relkind='r' AND c.relname NOT IN
+    WHERE n.nspname=current_schema() AND c.relkind='r' AND c.relname NOT IN
       ('schema_migrations','tree_security_ledger','tree_security_ledger_state','tree_tombstones',
        'tree_activity_corrections','tree_retention_receipts','tree_legal_holds','tree_erasure_requests',
        'tree_artifact_copies','tree_retention_controls')

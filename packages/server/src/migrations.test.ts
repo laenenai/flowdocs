@@ -33,6 +33,7 @@ const BASELINE_MIGRATIONS = [
   '0007_templates_v1.sql',
   '0008_tree_v1.sql',
   '0009_tree_review_lifecycle.sql',
+  '0010_tree_review_stream.sql',
 ];
 
 type SchemaHarness = {
@@ -171,6 +172,7 @@ describeDb('migration runner', () => {
       await runMigrations(options(harness));
       const result = await rollbackMigration(2, options(harness));
       expect(result.reverted).toEqual([
+        '0010_tree_review_stream.sql',
         '0009_tree_review_lifecycle.sql',
         '0008_tree_v1.sql',
         '0007_templates_v1.sql',
@@ -190,6 +192,7 @@ describeDb('migration runner', () => {
         '0007_templates_v1.sql',
         '0008_tree_v1.sql',
         '0009_tree_review_lifecycle.sql',
+        '0010_tree_review_stream.sql',
       ]);
     } finally {
       await dropSchema(harness);

@@ -7,10 +7,9 @@ import {getDocumentLocation} from '../db.js';
 import {pool} from '../db-pool.js';
 import {HttpError} from '../types.js';
 import {toTreeClaims, type TreeClaims} from './claims.js';
-import type {TreeRoomInvalidator} from './connection-invalidator.js';
-import {invalidateTreeAfterCommit} from './connection-invalidator.js';
 import type {TreeEventBus} from './event-bus.js';
 import {
+  drainContentInvalidationsForTree,
   loadReviewTree,
   type ReviewTree,
 } from './review-db.js';
@@ -23,7 +22,6 @@ import {
   submitSection,
 } from './section-review.js';
 import {setSectionBlockLock} from './section-locks.js';
-import {loadTreeEventHead} from './tree-db.js';
 import {acceptTree, reopenTree, returnTree} from './tree-review.js';
 
 const UUID_RE =
@@ -186,20 +184,9 @@ async function treeForRequest(req: Request, documentId: string, capability: Capa
   return {access, tree, location};
 }
 
-async function publishInvalidation(
-  documentId: string,
-  deps: {invalidator?: Pick<TreeRoomInvalidator, 'invalidateTree'>},
-): Promise<void> {
-  const eventSeq = await loadTreeEventHead([documentId]);
-  await invalidateTreeAfterCommit(documentId, eventSeq, deps.invalidator);
-}
-
 export function mountTreeReviewRoutes(
   app: express.Express,
-  deps: {
-    bus: TreeEventBus;
-    invalidator?: Pick<TreeRoomInvalidator, 'invalidateTree'>;
-  },
+  deps: {bus: TreeEventBus},
 ): void {
   app.get(
     '/api/documents/:id/tree/requirements',
@@ -210,6 +197,7 @@ export function mountTreeReviewRoutes(
         documentId,
         'read',
       );
+      await drainContentInvalidationsForTree(documentId, {bus: deps.bus});
       res.json(
         await getTreeRequirements({
           documentId,
@@ -229,7 +217,7 @@ export function mountTreeReviewRoutes(
       const {access, tree, location} = await treeForRequest(
         req,
         documentId,
-        'write',
+        'read',
       );
       const claims = selectNodeClaims(access, tree, location, nodeId);
       const body = bodyFields(req.body, ['expectedDigest']);
@@ -239,8 +227,8 @@ export function mountTreeReviewRoutes(
         expectedDigest: readString(body.expectedDigest, 'expectedDigest'),
         actor: access.actor,
         claims,
+        deps: {bus: deps.bus},
       });
-      await publishInvalidation(documentId, deps);
       res.json(requirement);
     }),
   );
@@ -253,7 +241,7 @@ export function mountTreeReviewRoutes(
       const {access, tree, location} = await treeForRequest(
         req,
         documentId,
-        'review',
+        'read',
       );
       const claims = selectNodeClaims(access, tree, location, nodeId);
       const body = bodyFields(req.body, ['expectedDigest', 'reason']);
@@ -264,8 +252,8 @@ export function mountTreeReviewRoutes(
         actor: access.actor,
         claims,
         reason: optionalReason(body.reason),
+        deps: {bus: deps.bus},
       });
-      await publishInvalidation(documentId, deps);
       res.json(requirement);
     }),
   );
@@ -278,7 +266,7 @@ export function mountTreeReviewRoutes(
       const {access, tree, location} = await treeForRequest(
         req,
         documentId,
-        'review',
+        'read',
       );
       const claims = selectNodeClaims(access, tree, location, nodeId);
       const body = bodyFields(req.body, ['expectedDigest', 'reason']);
@@ -289,8 +277,8 @@ export function mountTreeReviewRoutes(
         actor: access.actor,
         claims,
         reason: readString(body.reason, 'reason'),
+        deps: {bus: deps.bus},
       });
-      await publishInvalidation(documentId, deps);
       res.json(requirement);
     }),
   );
@@ -303,7 +291,7 @@ export function mountTreeReviewRoutes(
       const {access, tree, location} = await treeForRequest(
         req,
         documentId,
-        'review',
+        'read',
       );
       const claims = selectNodeClaims(access, tree, location, nodeId);
       const body = bodyFields(req.body, ['reason']);
@@ -313,8 +301,8 @@ export function mountTreeReviewRoutes(
         actor: access.actor,
         claims,
         reason: readString(body.reason, 'reason'),
+        deps: {bus: deps.bus},
       });
-      await publishInvalidation(documentId, deps);
       res.json(requirement);
     }),
   );
@@ -328,7 +316,7 @@ export function mountTreeReviewRoutes(
       const {access, tree, location} = await treeForRequest(
         req,
         documentId,
-        'write',
+        'read',
       );
       const claims = selectNodeClaims(access, tree, location, nodeId);
       const body = bodyFields(req.body, ['locked', 'reason']);
@@ -340,8 +328,8 @@ export function mountTreeReviewRoutes(
         actor: access.actor,
         claims,
         reason: optionalReason(body.reason),
+        deps: {bus: deps.bus},
       });
-      await publishInvalidation(documentId, deps);
       res.json(requirement);
     }),
   );
@@ -353,7 +341,7 @@ export function mountTreeReviewRoutes(
       const {access, tree, location} = await treeForRequest(
         req,
         documentId,
-        'review',
+        'read',
       );
       const claims = selectTreeClaims(access, tree, location);
       const body = bodyFields(req.body, ['reason']);
@@ -362,8 +350,8 @@ export function mountTreeReviewRoutes(
         actor: access.actor,
         claims,
         reason: optionalReason(body.reason),
+        deps: {bus: deps.bus},
       });
-      await publishInvalidation(documentId, deps);
       res.json(
         await getTreeRequirements({
           documentId,
@@ -382,7 +370,7 @@ export function mountTreeReviewRoutes(
       const {access, tree, location} = await treeForRequest(
         req,
         documentId,
-        'review',
+        'read',
       );
       const claims = selectTreeClaims(access, tree, location);
       const body = bodyFields(req.body, ['nodeIds', 'reason']);
@@ -392,8 +380,8 @@ export function mountTreeReviewRoutes(
         actor: access.actor,
         claims,
         reason: readString(body.reason, 'reason'),
+        deps: {bus: deps.bus},
       });
-      await publishInvalidation(documentId, deps);
       res.json(
         await getTreeRequirements({
           documentId,
@@ -412,7 +400,7 @@ export function mountTreeReviewRoutes(
       const {access, tree, location} = await treeForRequest(
         req,
         documentId,
-        'review',
+        'read',
       );
       const claims = selectTreeClaims(access, tree, location);
       const body = bodyFields(req.body, ['reason']);
@@ -421,8 +409,8 @@ export function mountTreeReviewRoutes(
         actor: access.actor,
         claims,
         reason: readString(body.reason, 'reason'),
+        deps: {bus: deps.bus},
       });
-      await publishInvalidation(documentId, deps);
       res.json(
         await getTreeRequirements({
           documentId,

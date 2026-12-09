@@ -90,7 +90,12 @@ import {sharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limi
 import {boundedDocumentSearch, boundedSearchQuery} from './search.js';
 import {operationalLog} from './observability.js';
 import {assertSafeMetricLabels} from './metrics.js';
-import {isTreeContainer, isTreeContentDocument, loadFilteredTree} from './tree/tree-db.js';
+import {
+  isPinnedTree,
+  isTreeContainer,
+  isTreeContentDocument,
+  loadFilteredTree,
+} from './tree/tree-db.js';
 import {getVersion, listVersions} from './history-db.js';
 import type {HistoryRecorder} from './history.js';
 import type {InstanceState} from './instance.js';
@@ -1671,7 +1676,18 @@ export function createApi(
   mountTreeReviewRoutes(app, {bus: treeBus});
   mountPrivacyRoutes(app);
   if (options.treeHub !== undefined) {
-    mountTreeEventStream(app, {hub: options.treeHub});
+    mountTreeEventStream(app, {
+      hub: options.treeHub,
+      loadTreeAccess: async ({documentId}) => {
+        const location = await getDocumentLocation(documentId);
+        if (location === null) return null;
+        return {
+          bucket: location.bucket,
+          key: location.key,
+          pinned: await isPinnedTree(documentId),
+        };
+      },
+    });
   }
 
   app.use(
