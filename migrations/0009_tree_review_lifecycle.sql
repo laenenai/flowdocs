@@ -1,6 +1,11 @@
--- Finite lifecycle controls and a hybrid tamper-evident security ledger.
--- Ordinary authoring remains in document_tree_events/snapshots. Only
--- ID/hash-bearing security events enter tree_security_ledger.
+-- Tree v1 review lifecycle, finite lifecycle controls, and a hybrid
+-- tamper-evident security ledger.
+--
+-- Section sign-offs and review events are append-only evidence keyed by node
+-- id, never by a foreign key to document_nodes: removing a node must not erase
+-- the review history. Ordinary authoring remains in
+-- document_tree_events/snapshots. Only ID/hash-bearing security events enter
+-- tree_security_ledger.
 
 DO $roles$
 BEGIN
@@ -13,8 +18,63 @@ BEGIN
 END
 $roles$;
 
-ALTER TABLE document_tree_content ADD COLUMN IF NOT EXISTS detached_at timestamptz;
-ALTER TABLE document_trees ADD COLUMN IF NOT EXISTS closed_at timestamptz;
+-- Section review evidence. `node_id` deliberately has no foreign key to
+-- document_nodes so the evidence survives node removal. All rows are
+-- insert-only for the runtime role.
+CREATE TABLE IF NOT EXISTS tree_section_signoffs (
+  seq              bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  tree_document_id text NOT NULL REFERENCES document_trees(document_id) ON DELETE RESTRICT,
+  node_id          text NOT NULL,
+  decision         text NOT NULL CHECK (decision IN ('accept', 'return', 'reopen')),
+  digest           text NOT NULL,
+  workflow_id      text NOT NULL,
+  workflow_version integer NOT NULL,
+  actor_id         text NOT NULL,
+  actor_name       text NOT NULL,
+  reason           text,
+  created_at       timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS tree_section_signoffs_node_idx
+  ON tree_section_signoffs (tree_document_id, node_id, seq DESC);
+CREATE INDEX IF NOT EXISTS tree_section_signoffs_tree_idx
+  ON tree_section_signoffs (tree_document_id, seq DESC);
+
+CREATE TABLE IF NOT EXISTS tree_review_events (
+  seq              bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  tree_document_id text NOT NULL REFERENCES document_trees(document_id) ON DELETE RESTRICT,
+  node_ids         text[] NOT NULL DEFAULT '{}'::text[],
+  transition       text NOT NULL CHECK (transition IN
+    ('submit', 'accept', 'return', 'reopen', 'changed',
+     'tree_accept', 'tree_return', 'tree_reopen')),
+  from_state       text,
+  to_state         text,
+  guard_results    jsonb,
+  decision_context jsonb,
+  actor_id         text NOT NULL,
+  actor_name       text NOT NULL,
+  reason           text,
+  created_at       timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS tree_review_events_tree_idx
+  ON tree_review_events (tree_document_id, seq DESC);
+
+CREATE TABLE IF NOT EXISTS tree_section_block_lock_events (
+  seq              bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  tree_document_id text NOT NULL REFERENCES document_trees(document_id) ON DELETE RESTRICT,
+  node_id          text NOT NULL,
+  block_id         text NOT NULL,
+  action           text NOT NULL CHECK (action IN ('lock', 'unlock')),
+  actor_id         text NOT NULL,
+  actor_name       text NOT NULL,
+  reason           text,
+  created_at       timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS tree_section_block_lock_events_block_idx
+  ON tree_section_block_lock_events (tree_document_id, node_id, block_id, seq DESC);
+
 -- Template blueprints used to forbid shared section content. Finite lifecycle
 -- needs the actual reference count, not a uniqueness side channel.
 DROP INDEX IF EXISTS document_nodes_content_document_unique_idx;
@@ -319,6 +379,7 @@ DO $triggers$
 DECLARE table_name text;
 BEGIN
   FOREACH table_name IN ARRAY ARRAY['document_tree_events','document_tree_snapshots',
+    'tree_section_signoffs','tree_review_events',
     'tree_tombstones','tree_activity_corrections','tree_retention_receipts','tree_security_ledger'] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS %I_insert_only ON %I',table_name,table_name);
     EXECUTE format('CREATE TRIGGER %I_insert_only BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION tree_activity_insert_only()',table_name,table_name);
@@ -466,7 +527,12 @@ BEGIN
   DELETE FROM document_assets WHERE document_id=p_document_id;
   DELETE FROM document_translations WHERE document_id=p_document_id;
   DELETE FROM document_versions WHERE document_id=p_document_id;
-  DELETE FROM document_tree_migration_evidence WHERE document_id=p_document_id;
+  -- Review evidence survives erasure: keep decision, digest, actor, and node
+  -- id, but redact reason text and decision-context locators.
+  UPDATE tree_section_signoffs SET reason = NULL
+   WHERE tree_document_id = (SELECT tree_document_id FROM document_tree_content WHERE content_document_id = p_document_id);
+  UPDATE tree_review_events SET reason = NULL, decision_context = NULL
+   WHERE tree_document_id = (SELECT tree_document_id FROM document_tree_content WHERE content_document_id = p_document_id);
   DELETE FROM document_keys WHERE document_id=p_document_id;
   UPDATE tree_artifact_copies SET available=false,removed_at=now() WHERE target_document_id=p_document_id;
   -- An attached pointer stays structurally valid but loses all body/key bytes.
@@ -622,7 +688,6 @@ BEGIN
   -- deterministic; a committed hold is therefore visible before shredding.
   PERFORM 1 FROM documents WHERE id IN (p_content_document_id,v_tree) ORDER BY id FOR UPDATE;
   IF EXISTS(SELECT 1 FROM document_nodes WHERE content_document_id=p_content_document_id)
-     OR EXISTS(SELECT 1 FROM document_trees WHERE document_id=v_tree AND migration_state IN ('pending','running'))
      OR EXISTS(SELECT 1 FROM tree_artifact_copies WHERE target_document_id=p_content_document_id
        AND available AND blocks_content AND copy_kind IN ('export','support','backup'))
      OR EXISTS(SELECT 1 FROM tree_legal_holds WHERE released_at IS NULL AND true AND
@@ -745,6 +810,14 @@ REVOKE ALL ON tree_security_ledger,tree_security_ledger_state,tree_tombstones,
 REVOKE UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES ON document_tree_events,document_tree_snapshots
   FROM flowdoc_tree_runtime,flowdoc_tree_retention;
 GRANT SELECT,INSERT ON document_tree_events,document_tree_snapshots TO flowdoc_tree_runtime;
+REVOKE UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES ON tree_section_signoffs,tree_review_events
+  FROM flowdoc_tree_runtime,flowdoc_tree_retention;
+GRANT SELECT,INSERT ON tree_section_signoffs,tree_review_events TO flowdoc_tree_runtime;
+GRANT SELECT ON tree_section_signoffs,tree_review_events TO flowdoc_tree_retention;
+REVOKE UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES ON tree_section_block_lock_events
+  FROM flowdoc_tree_runtime,flowdoc_tree_retention;
+GRANT SELECT,INSERT ON tree_section_block_lock_events TO flowdoc_tree_runtime;
+GRANT SELECT ON tree_section_block_lock_events TO flowdoc_tree_retention;
 GRANT SELECT ON tree_security_ledger,tree_security_ledger_state,tree_tombstones,
   tree_activity_corrections,tree_retention_receipts TO flowdoc_tree_runtime,flowdoc_tree_retention;
 GRANT INSERT ON tree_activity_corrections,tree_retention_receipts TO flowdoc_tree_runtime;

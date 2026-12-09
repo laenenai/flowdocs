@@ -1,8 +1,13 @@
+-- Reverse of 0009_tree_review_lifecycle. Drops review evidence, lifecycle
+-- ledger objects, functions, and triggers. The tree structure columns owned by
+-- 0008 are left to 0008_tree_v1.down.sql.
+
 DROP TRIGGER IF EXISTS document_nodes_lifecycle ON document_nodes;
 DO $triggers$
 DECLARE table_name text;
 BEGIN
   FOREACH table_name IN ARRAY ARRAY['document_tree_events','document_tree_snapshots',
+    'tree_section_signoffs','tree_review_events',
     'tree_tombstones','tree_activity_corrections','tree_retention_receipts','tree_security_ledger'] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS %I_insert_only ON %I',table_name,table_name);
   END LOOP;
@@ -37,6 +42,9 @@ DROP FUNCTION IF EXISTS tree_retention_set_controls(boolean,text,timestamptz);
 DROP FUNCTION IF EXISTS tree_shred_document(text);
 DROP FUNCTION IF EXISTS tree_security_ledger_touch_activity(text,text,text,text,jsonb);
 DROP FUNCTION IF EXISTS tree_security_ledger_append(text,text,text,text,timestamptz,jsonb);
+DROP TABLE IF EXISTS tree_section_block_lock_events;
+DROP TABLE IF EXISTS tree_review_events;
+DROP TABLE IF EXISTS tree_section_signoffs;
 DROP TABLE IF EXISTS tree_retention_controls;
 DROP TABLE IF EXISTS tree_security_ledger_state;
 DROP TABLE IF EXISTS tree_security_ledger;
@@ -46,6 +54,3 @@ DROP TABLE IF EXISTS tree_activity_corrections;
 DROP TABLE IF EXISTS tree_tombstones;
 DROP TABLE IF EXISTS tree_erasure_requests;
 DROP TABLE IF EXISTS tree_legal_holds;
-ALTER TABLE document_tree_content DROP COLUMN IF EXISTS detached_at;
-ALTER TABLE document_trees DROP COLUMN IF EXISTS closed_at;
-CREATE UNIQUE INDEX IF NOT EXISTS document_nodes_content_document_unique_idx ON document_nodes(content_document_id);
