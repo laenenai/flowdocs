@@ -289,6 +289,84 @@ function createEngine(module) {
       }
     },
 
+    // Extracts characters in PDFium's native order. Each row contains Unicode,
+    // a bottom-left-origin bounding box, font size, and direction in degrees.
+    // The caller filters non-scalar Unicode and copies the rows into Rust.
+    textPage(handle, page) {
+      const doc = documents.get(handle);
+      if (doc === undefined) {
+        lastError = `unknown document handle ${handle}`;
+        return null;
+      }
+
+      let pageIdx = 0;
+      let textIdx = 0;
+      let boundsPtr = 0;
+      try {
+        pageIdx = module._FPDF_LoadPage(doc.idx, page);
+        if (pageIdx === 0) throw new Error(`unable to load page ${page}`);
+        textIdx = module._FPDFText_LoadPage(pageIdx);
+        if (textIdx === 0) throw new Error(`unable to load text for page ${page}`);
+        const count = module._FPDFText_CountChars(textIdx);
+        if (count < 0) throw new Error(`unable to count text characters on page ${page}`);
+
+        // FPDFText_GetCharBox writes left, right, bottom, and top doubles.
+        boundsPtr = module.wasmExports.malloc(4 * Float64Array.BYTES_PER_ELEMENT);
+        if (boundsPtr === 0) throw new Error('out of memory');
+        const chars = [];
+        for (let index = 0; index < count; index++) {
+          const unicode = module._FPDFText_GetUnicode(textIdx, index);
+          if (!module._FPDFText_GetCharBox(
+            textIdx,
+            index,
+            boundsPtr,
+            boundsPtr + 8,
+            boundsPtr + 16,
+            boundsPtr + 24,
+          )) {
+            throw new Error(`unable to read character box ${index} on page ${page}`);
+          }
+          const bounds = module.HEAPF64.subarray(boundsPtr / 8, boundsPtr / 8 + 4);
+          const [left, right, bottom, top] = bounds;
+          chars.push([
+            unicode,
+            left,
+            bottom,
+            right - left,
+            top - bottom,
+            module._FPDFText_GetFontSize(textIdx, index),
+            module._FPDFText_GetCharAngle(textIdx, index) * 180 / Math.PI,
+          ]);
+        }
+        return chars;
+      } catch (error) {
+        rememberException(error);
+        return null;
+      } finally {
+        if (boundsPtr !== 0) {
+          try {
+            module.wasmExports.free(boundsPtr);
+          } catch (error) {
+            rememberException(error);
+          }
+        }
+        if (textIdx !== 0) {
+          try {
+            module._FPDFText_ClosePage(textIdx);
+          } catch (error) {
+            rememberException(error);
+          }
+        }
+        if (pageIdx !== 0) {
+          try {
+            module._FPDF_ClosePage(pageIdx);
+          } catch (error) {
+            rememberException(error);
+          }
+        }
+      }
+    },
+
     // Releases the engine-owned bitmap after Rust has copied its RGBA view.
     releaseBitmap(bitmap) {
       if (bitmap === 0) return;

@@ -27,6 +27,8 @@ pub const OPEN_FAILED: &str = "OpenFailed";
 pub const ENGINE_UNAVAILABLE: &str = "EngineUnavailable";
 /// Error code for an invalid tile request or a PDFium rendering failure.
 pub const RENDER_FAILED: &str = "RenderFailed";
+/// Error code for a PDFium text-extraction failure.
+pub const TEXT_FAILED: &str = "TextFailed";
 
 /// Typed error surfaced by the facade: a stable machine-readable `code`
 /// plus a human-readable `message`.
@@ -54,6 +56,11 @@ impl PdfError {
     /// A tile could not be rendered, or its dimensions are invalid.
     fn render_failed(message: impl Into<String>) -> Self {
         Self::new(RENDER_FAILED, message)
+    }
+
+    /// A page's text could not be extracted.
+    fn text_failed(message: impl Into<String>) -> Self {
+        Self::new(TEXT_FAILED, message)
     }
 
     /// The host never registered an engine with `init_engine`.
@@ -141,6 +148,16 @@ impl PdfDocument {
         }
         engine::render(self.handle, page, clip, scale, rotation.rem_euclid(360))
     }
+
+    /// Extracts Unicode scalars and page-space character boxes in PDFium's
+    /// native reading order. Empty mappings and surrogate-only entries are
+    /// omitted rather than reordered or replaced.
+    pub fn text_page(&self, page: u32) -> Result<Vec<TextChar>, PdfError> {
+        if self.handle == 0 {
+            return Err(PdfError::text_failed("unknown document handle 0"));
+        }
+        engine::text(self.handle, page)
+    }
 }
 
 /// Closing a facade document releases the underlying PDFium document and its
@@ -178,6 +195,43 @@ impl PdfDocument {
         PdfDocument::render_tile(self, page, clip, scale, rotation)
             .map_err(|error| JsError::new(&error.to_string()))
     }
+
+    /// Extracts an array of page-space character records in reading order.
+    #[wasm_bindgen(js_name = text_page)]
+    pub fn text_page_js(&self, page: u32) -> Result<JsValue, JsError> {
+        let chars =
+            PdfDocument::text_page(self, page).map_err(|error| JsError::new(&error.to_string()))?;
+        text_chars_to_js(&chars)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn text_chars_to_js(chars: &[TextChar]) -> Result<JsValue, JsError> {
+    let result = js_sys::Array::new();
+    for character in chars {
+        let object = js_sys::Object::new();
+        for (key, value) in [
+            ("unicode", character.unicode as f64),
+            ("x", character.x as f64),
+            ("y", character.y as f64),
+            ("w", character.w as f64),
+            ("h", character.h as f64),
+            ("size", character.size as f64),
+            ("dir", character.dir as f64),
+        ] {
+            if !js_sys::Reflect::set(
+                object.as_ref(),
+                &JsValue::from_str(key),
+                &JsValue::from_f64(value),
+            )
+            .map_err(|_| JsError::new("TextFailed: unable to expose extracted text"))?
+            {
+                return Err(JsError::new("TextFailed: unable to expose extracted text"));
+            }
+        }
+        result.push(&object);
+    }
+    Ok(result.into())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -227,7 +281,7 @@ pub fn wasm_open_document(bytes: &[u8]) -> Result<PdfDocument, JsError> {
 /// engine run against the WASM build under Node.
 #[cfg(target_arch = "wasm32")]
 mod engine {
-    use super::{PdfError, Rect};
+    use super::{PdfError, Rect, TextChar};
     use std::cell::RefCell;
     use wasm_bindgen::{prelude::*, JsCast, JsValue};
 
@@ -267,6 +321,10 @@ mod engine {
             scale: f32,
             rotation: i32,
         ) -> Result<JsValue, JsValue>;
+
+        /// Extracts numeric character rows from a page, or null on failure.
+        #[wasm_bindgen(method, catch, js_name = "textPage")]
+        fn text_page(this: &PdfiumEngine, handle: u32, page: u32) -> Result<JsValue, JsValue>;
 
         /// Releases a bitmap whose engine-owned RGBA view has been copied.
         #[wasm_bindgen(method, catch, js_name = "releaseBitmap")]
@@ -376,6 +434,67 @@ mod engine {
         Ok(rgba)
     }
 
+    /// Copies PDFium's numeric character rows into Rust, preserving their order.
+    pub fn text(handle: u32, page: u32) -> Result<Vec<TextChar>, PdfError> {
+        let engine = registered_engine().map_err(|error| PdfError::text_failed(error.message))?;
+        let value = engine.text_page(handle, page).map_err(|error| {
+            PdfError::text_failed(format!(
+                "the PDFium engine threw at the JS boundary: {error:?}"
+            ))
+        })?;
+        if value.is_null() || value.is_undefined() {
+            let message = engine.last_error().unwrap_or_else(|_| {
+                "the PDFium engine failed without reporting a reason".to_string()
+            });
+            return Err(PdfError::text_failed(message));
+        }
+        if !js_sys::Array::is_array(&value) {
+            return Err(PdfError::text_failed(
+                "the PDFium engine returned an invalid text result",
+            ));
+        }
+
+        let rows = value.unchecked_into::<js_sys::Array>();
+        let mut chars = Vec::with_capacity(rows.length() as usize);
+        for (index, value) in rows.iter().enumerate() {
+            if !js_sys::Array::is_array(&value) {
+                return Err(PdfError::text_failed(format!(
+                    "the PDFium engine returned an invalid character row at index {index}"
+                )));
+            }
+            let row = value.unchecked_into::<js_sys::Array>();
+            if row.length() != 7 {
+                return Err(PdfError::text_failed(format!(
+                    "the PDFium engine returned an invalid character row at index {index}"
+                )));
+            }
+            let number = |column: u32| {
+                row.get(column)
+                    .as_f64()
+                    .map(|number| number as f32)
+                    .ok_or_else(|| {
+                        PdfError::text_failed(format!(
+                        "the PDFium engine returned a non-numeric character row at index {index}"
+                    ))
+                    })
+            };
+            let unicode = number(0)? as u32;
+            if unicode == 0 || char::from_u32(unicode).is_none() {
+                continue;
+            }
+            chars.push(TextChar {
+                unicode,
+                x: number(1)?,
+                y: number(2)?,
+                w: number(3)?,
+                h: number(4)?,
+                size: number(5)?,
+                dir: number(6)?,
+            });
+        }
+        Ok(chars)
+    }
+
     /// Closes the document behind `handle`; Drop must never throw.
     pub fn close(handle: u32) {
         if let Ok(engine) = registered_engine() {
@@ -386,7 +505,7 @@ mod engine {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod engine {
-    use super::{PdfError, Rect, ENGINE_UNAVAILABLE};
+    use super::{PdfError, Rect, TextChar, ENGINE_UNAVAILABLE};
 
     pub fn open(_bytes: &[u8]) -> Result<u32, PdfError> {
         Err(PdfError {
@@ -409,6 +528,12 @@ mod engine {
         _rotation: i32,
     ) -> Result<Vec<u8>, PdfError> {
         Err(PdfError::render_failed(
+            "the PDFium engine only runs inside the WebAssembly build",
+        ))
+    }
+
+    pub fn text(_handle: u32, _page: u32) -> Result<Vec<TextChar>, PdfError> {
+        Err(PdfError::text_failed(
             "the PDFium engine only runs inside the WebAssembly build",
         ))
     }
