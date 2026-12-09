@@ -34,11 +34,13 @@ import {dirname, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {PDFDict, PDFHexString, PDFName, PDFRawStream, PDFRef, PDFDocument, StandardFonts, degrees, rgb} from 'pdf-lib';
 import sharp from 'sharp';
+import {mergePublicProvenance, readManifest} from './fetch-public.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const SOURCES = join(ROOT, 'scripts/pdf-corpus/sources');
 const GENERATED = join(ROOT, 'packages/pdfium-wasm/test-fixtures/generated');
 const PROVENANCE = join(ROOT, 'scripts/pdf-corpus/provenance.json');
+const PUBLIC_SOURCES = join(ROOT, 'scripts/pdf-corpus/public-sources.json');
 const EPOCH = new Date(0);
 const LIMIT_BYTES = 15 * 1024 * 1024;
 const LICENSE = 'MIT';
@@ -1008,7 +1010,8 @@ async function main() {
 
   const provenance = {
     generator: 'scripts/pdf-corpus/generate.mjs',
-    policy: 'synthetic inputs only; no customer, personal, or third-party data',
+    policy:
+      'Tier 1 fixtures: synthetic inputs only; no customer, personal, or third-party data. Tier 2 public fixtures: permissively licensed public documents, pinned by URL and SHA-256; no court, land, medical, personnel, or other PII-bearing records.',
     toolchain: {
       soffice: `LibreOffice ${sofficeVersion}`,
       poppler: popplerVersion,
@@ -1017,6 +1020,12 @@ async function main() {
     },
     fixtures,
   };
+  // Tier 2 public sources are pinned in public-sources.json and downloaded by
+  // fetch-public.mjs. Their binaries are gitignored, so they are recorded under
+  // "publicFixtures" instead of "fixtures": a test that checks every fixture in
+  // "fixtures" exists on disk must not fail on a checkout that has not fetched
+  // the (large, third-party) public files.
+  mergePublicProvenance(provenance, readManifest(PUBLIC_SOURCES));
   writeFileSync(PROVENANCE, `${JSON.stringify(provenance, null, 2)}\n`);
 
   if (failures > 0) {

@@ -1,6 +1,6 @@
 {
   "generator": "scripts/pdf-corpus/generate.mjs",
-  "policy": "synthetic inputs only; no customer, personal, or third-party data",
+  "policy": "Tier 1 fixtures: synthetic inputs only; no customer, personal, or third-party data. Tier 2 public fixtures: permissively licensed public documents, pinned by URL and SHA-256; no court, land, medical, personnel, or other PII-bearing records.",
   "toolchain": {
     "soffice": "LibreOffice 26.8.3.1",
     "poppler": "26.12.0",
@@ -263,6 +263,53 @@
       "license": "MIT",
       "sha256": "f005990900b17f1be310f28fb2d43ccc41cdee5919c6129c56cd83656a2d3725",
       "notes": "color rasterized slide with seeded noise; landscape image-only scan"
+    }
+  ],
+  "publicFixtures": [
+    {
+      "id": "govinfo-cfr-title1",
+      "path": "packages/pdfium-wasm/test-fixtures/public/govinfo-cfr-2023-title1-vol1.pdf",
+      "source": "U.S. Government Publishing Office (GovInfo); https://www.govinfo.gov/content/pkg/CFR-2023-title1-vol1/pdf/CFR-2023-title1-vol1.pdf",
+      "license": "Public domain (U.S. Government work, 17 U.S.C. § 105)",
+      "sha256": "a65626bcb08e8b3cfb0e6b74382ee1ce80548bc218add003cc27e0a52165430a",
+      "notes": "Code of Federal Regulations, Title 1 (General Provisions), revised as of 2023-01-01; 175 pages of federal rules with headings, lists, and tables.",
+      "retrievedAt": "2026-12-09"
+    },
+    {
+      "id": "sec-edgar-annual-report",
+      "path": "packages/pdfium-wasm/test-fixtures/public/sec-edgar-twindisc-ars-2025.pdf",
+      "source": "SEC EDGAR (Twin Disc, Inc., form ARS); https://www.sec.gov/Archives/edgar/data/100378/000010037825000002/twindiscars.pdf",
+      "license": "Public SEC EDGAR filing; publicly available corporate disclosure",
+      "sha256": "3c953df5623317fe617f95df6eae213712793386f951a08e012a319903e108e9",
+      "notes": "Twin Disc, Inc. annual report to shareholders for fiscal 2025, filed on EDGAR as form ARS; 49 pages, image-rich glossy report with financial tables.",
+      "retrievedAt": "2026-12-09"
+    },
+    {
+      "id": "irs-form-1040-2024",
+      "path": "packages/pdfium-wasm/test-fixtures/public/irs-form-1040-2024.pdf",
+      "source": "U.S. Internal Revenue Service; https://www.irs.gov/pub/irs-prior/f1040--2024.pdf",
+      "license": "Public domain (U.S. Government work, 17 U.S.C. § 105)",
+      "sha256": "0a7a54354283044cb41373c6faabfa50955d44bdf91b4b76fa1ca2bf13f6d718",
+      "notes": "IRS Form 1040 (2024) blank individual income tax return; 2 pages, form layout with dense labels and fill-in boxes. Prior-year URL is stable (current-year f1040.pdf is overwritten annually).",
+      "retrievedAt": "2026-12-09"
+    },
+    {
+      "id": "worldbank-gep-2025-ch3",
+      "path": "packages/pdfium-wasm/test-fixtures/public/worldbank-gep-2025-chapter3.pdf",
+      "source": "World Bank Open Knowledge Repository; https://openknowledge.worldbank.org/server/api/core/bitstreams/7c3cf4fc-7fea-4e17-9d52-0aa7ed15fd15/content",
+      "license": "CC BY 3.0 IGO",
+      "sha256": "de72dce9709c8b2bfe67f52924637632bb9d86ee0982b31ceef887ed930fdf15",
+      "notes": "Global Economic Prospects, June 2025, Chapter 3: \"Foreign Direct Investment in Retreat\"; 64 pages with charts, footnotes, and two-column body text.",
+      "retrievedAt": "2026-12-09"
+    },
+    {
+      "id": "un-wpp-2024",
+      "path": "packages/pdfium-wasm/test-fixtures/public/un-wpp-2024-advance-unedited.pdf",
+      "source": "United Nations Department of Economic and Social Affairs, Population Division; https://www.un.org/development/desa/pd/sites/www.un.org.development.desa.pd/files/undesa_pd_2024_wpp_2024_advance_unedited.pdf",
+      "license": "CC BY 3.0 IGO",
+      "sha256": "9d7f27ebcd07a5ba828a3c15151b860bc04fda89a9cb17a50bc491a0e35d7ba8",
+      "notes": "World Population Prospects 2024 (advance unedited); 69 pages of dense statistical prose, tables, and figures.",
+      "retrievedAt": "2026-12-09"
     }
   ]
 }
