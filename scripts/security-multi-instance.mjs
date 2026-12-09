@@ -871,6 +871,15 @@ async function main() {
     {issuer: 'https://attacker.invalid'},
   );
 
+  // -- Removed dev routes --------------------------------------------------
+  await expectRestBoth(
+    'dev token minting route is absent',
+    '/api/dev/token',
+    jsonRequest('POST', null, {documentId: docA.id}),
+    {status: 404, record: false},
+  );
+  ok('the removed dev token route answers 404 on both instances');
+
   // -- Positive controls (so no denial can pass vacuously) ----------------
   const seederA = connect(SERVER_1, docA.id, ownerDocA);
   const seederB = connect(SERVER_2, docB.id, ownerDocB);

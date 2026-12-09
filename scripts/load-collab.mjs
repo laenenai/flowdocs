@@ -82,6 +82,7 @@ import {
 
 import {createTokenIssuer} from './lib/token-issuer.mjs';
 import {ownerToken, writeAuthOverride} from './lib/harness-auth.mjs';
+import {remoteAuthToken} from './lib/remote-auth.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const COMPOSE_PROJECT = 'flowdoc-load';
@@ -89,15 +90,22 @@ const COMPOSE_FILE = 'docker-compose.multi.yml';
 const AUTH_OVERRIDE = path.join(ROOT, '.superpowers', `load-collab-auth-${process.pid}.yml`);
 const SHARED_MAP = 'paragraphs';
 
-// Worker threads import this same module; only the main thread owns the
-// Compose override and the signing issuer handed to its workers.
+// Remote staging targets a cluster that never saw our generated public key,
+// so it must be given an externally minted token. Local self-contained runs
+// keep the per-run issuer. Worker threads import this module too; only the
+// main thread owns the Compose override and the issuer handed to its workers.
+const IS_STAGING = (process.env.LOAD_BASE_URLS ?? '').trim() !== '';
 let issuer;
 let setupToken;
 if (isMainThread) {
-  issuer = await createTokenIssuer({audience: 'flowdoc-load'});
-  setupToken = await ownerToken(issuer);
-  writeAuthOverride(AUTH_OVERRIDE, issuer);
-  process.once('exit', () => issuer.cleanup());
+  if (IS_STAGING) {
+    setupToken = remoteAuthToken(process.env, 'LOAD');
+  } else {
+    issuer = await createTokenIssuer({audience: 'flowdoc-load'});
+    setupToken = await ownerToken(issuer);
+    writeAuthOverride(AUTH_OVERRIDE, issuer);
+  }
+  process.once('exit', () => issuer?.cleanup());
 }
 
 const TARGET_CLIENTS = Number(process.env.LOAD_CLIENTS ?? 500);
@@ -178,7 +186,6 @@ function parseStagingInstances(raw) {
     });
 }
 
-const IS_STAGING = STAGING_URLS !== '';
 const INSTANCES = IS_STAGING
   ? parseStagingInstances(STAGING_URLS)
   : ALL_INSTANCES.filter((instance) => !SKIP_INSTANCES.includes(instance.name));
@@ -379,8 +386,10 @@ async function runWorker() {
 
   const {HocuspocusProvider} = await import('@hocuspocus/provider');
   const Y = await import('yjs');
-  const workerIssuer = await createTokenIssuer(auth);
-  process.once('exit', () => workerIssuer.cleanup());
+  const workerIssuer = auth === undefined ? undefined : await createTokenIssuer(auth);
+  if (workerIssuer !== undefined) {
+    process.once('exit', () => workerIssuer.cleanup());
+  }
 
   const port = parentPort;
   const clients = [];
@@ -544,12 +553,14 @@ async function runWorker() {
     const specInstance = spec.instance;
     let token;
     try {
-      token = await workerIssuer.mint({
-        actor: {id: `w${workerIndex}c${globalIndex}`, name: `Load ${globalIndex}`},
-        bucket: 'default',
-        documentId: spec.documentId,
-        role: 'owner',
-      });
+      token = auth === undefined
+        ? workerData.token
+        : await workerIssuer.mint({
+            actor: {id: `w${workerIndex}c${globalIndex}`, name: `Load ${globalIndex}`},
+            bucket: 'default',
+            documentId: spec.documentId,
+            role: 'owner',
+          });
     } catch {
       stats.connectFailures += 1;
       return;
@@ -817,11 +828,15 @@ async function orchestrate() {
         hotDocClients: TARGET_HOT_DOC_CLIENTS,
         totalClients: TARGET_CLIENTS,
         rampMs,
-        auth: {
-          issuer: issuer.issuer,
-          audience: issuer.audience,
-          privateKeyFile: issuer.privateKeyFile,
-        },
+        ...(IS_STAGING
+          ? {token: setupToken}
+          : {
+              auth: {
+                issuer: issuer.issuer,
+                audience: issuer.audience,
+                privateKeyFile: issuer.privateKeyFile,
+              },
+            }),
       },
     });
     worker.on('message', (message) => {

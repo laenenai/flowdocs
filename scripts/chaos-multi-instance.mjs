@@ -125,6 +125,7 @@ import * as Y from 'yjs';
 
 import {createTokenIssuer} from './lib/token-issuer.mjs';
 import {ownerToken, writeAuthOverride} from './lib/harness-auth.mjs';
+import {remoteAuthToken} from './lib/remote-auth.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -135,10 +136,19 @@ const MULTI_FILE = 'docker-compose.multi.yml';
 const HA_FILE = 'docker-compose.ha.yml';
 const AUTH_OVERRIDE = path.join(ROOT, '.superpowers', `chaos-auth-${process.pid}.yml`);
 
-const issuer = await createTokenIssuer({audience: 'flowdoc-chaos'});
-const setupToken = await ownerToken(issuer);
-writeAuthOverride(AUTH_OVERRIDE, issuer);
-process.once('exit', () => issuer.cleanup());
+// Staging modes point BASE_URLS at a remote cluster that never saw our
+// generated public key, so they must supply an externally minted token.
+const REMOTE_BASE_URLS = (process.env.BASE_URLS ?? '').trim() !== '';
+let issuer;
+let setupToken;
+if (REMOTE_BASE_URLS) {
+  setupToken = remoteAuthToken(process.env, 'CHAOS');
+} else {
+  issuer = await createTokenIssuer({audience: 'flowdoc-chaos'});
+  setupToken = await ownerToken(issuer);
+  writeAuthOverride(AUTH_OVERRIDE, issuer);
+}
+process.once('exit', () => issuer?.cleanup());
 // The multi stack fixes its network name in the compose file.
 const MULTI_NETWORK = 'flowdoc-multi';
 
@@ -289,7 +299,9 @@ function runInherit(command, args, options = {}) {
 }
 
 function composeArgs(files, args) {
-  const withAuth = files.includes(AUTH_OVERRIDE) ? files : [...files, AUTH_OVERRIDE];
+  const withAuth = issuer === undefined || files.includes(AUTH_OVERRIDE)
+    ? files
+    : [...files, AUTH_OVERRIDE];
   return ['compose', '-p', COMPOSE_PROJECT, ...withAuth.flatMap((f) => ['-f', f]), ...args];
 }
 
@@ -377,6 +389,9 @@ function auth(token) {
 // override mounts its public key into every instance. The instance argument is
 // kept so reconnects stay explicit about where the client will dial.
 async function documentToken(instance, documentId, role = 'owner', name = 'Chaos') {
+  if (REMOTE_BASE_URLS) {
+    return setupToken;
+  }
   return issuer.mint({
     actor: {id: name, name},
     bucket: 'default',

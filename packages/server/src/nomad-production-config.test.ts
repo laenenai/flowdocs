@@ -2,7 +2,8 @@
 // C3): HCL parsing alone cannot prove the job's environment passes the
 // application's own production validation.
 //
-// Interim auth state: AUTH_MODE is no longer a startup input and the static
+// Interim auth state: env.ts still reads AUTH_MODE (including its production
+// refusal) until the Task 12 JWT-only cutover, but the static
 // AUTH_SERVICE_TOKEN is no longer a startup requirement — service
 // administration is a short-lived JWT claim. The shipped manifest still
 // renders that static token until the Task 16 deployment-artifact cleanup,

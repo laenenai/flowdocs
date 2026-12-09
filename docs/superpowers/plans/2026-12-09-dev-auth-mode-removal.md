@@ -937,7 +937,7 @@ git commit -m "test(server): run the whole suite on the JWT test issuer"
 - Modify: `scripts/flowdoc-quota-smoke.mjs`
 - Modify: `scripts/multi-instance-e2e.mjs`
 - Modify: `scripts/tree-multi-instance-e2e.mjs`
-- Modify: `scripts/tree-authoring-e2e.mjs`
+- Deferred to tree-v1: `scripts/tree-authoring-e2e.mjs` (drives `apps/web`)
 - Modify: `scripts/tree-collaboration-security-e2e.mjs`
 - Modify: `scripts/tree-shared-socket-spike.mjs`
 - Modify: `scripts/chaos-multi-instance.mjs`
@@ -991,10 +991,18 @@ Expected: FAIL — multiple scripts still reference `/api/dev/token` or `AUTH_MO
 
 Do not touch `scripts/e2e.mjs` or `scripts/e2e-run.mjs`; they are owned by the tree-v1 deletion.
 
+> **Design correction (Stage 4b review):** `scripts/tree-authoring-e2e.mjs` is
+> deferred to tree-v1. It drives `apps/web`, whose browser client obtains
+> credentials from the retired dev `/api/auth/config` path. The spec forbids
+> an `E2E_ACCESS_TOKEN` compatibility path and gives `apps/web` plus its
+> Playwright suite to tree-v1, so this script stays at its pre-conversion
+> content and is excluded from the scan. Task 10 therefore covers **14**
+> in-scope scripts, not 15.
+
 - [ ] **Step 4: Run the scan and syntax checks**
 
 Run: `node --test scripts/dev-auth-scan.test.mjs`
-Expected: PASS, 15 scripts clean.
+Expected: PASS, 14 in-scope scripts clean (tree-authoring deferred).
 Run: `node --check scripts/chaos-multi-instance.mjs && node --check scripts/multi-instance-e2e.mjs && node --check scripts/ci.mjs`
 Expected: no syntax errors.
 
