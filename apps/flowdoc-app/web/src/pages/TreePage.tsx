@@ -108,6 +108,7 @@ export function TreePage() {
   // restored live state instead of keeping stale local Yjs content.
   const [contentRevision, setContentRevision] = useState(0);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [sectionsOpen, setSectionsOpen] = useState(false);
   // Programmatic jumps suppress the scroll-spy briefly so smooth scrolling
   // does not flicker the highlight through every section it passes.
   const suppressSpyUntil = useRef(0);
@@ -259,6 +260,7 @@ export function TreePage() {
       if (node === undefined) return;
       setVisibleId(nodeId);
       if (activationAllowed(node)) setActiveId(nodeId);
+      setSectionsOpen(false);
       if (scroll) {
         suppressSpyUntil.current = Date.now() + 800;
         scrollToSection(nodeId);
@@ -413,6 +415,15 @@ export function TreePage() {
         <div className="tree-heading-actions">
           <button
             type="button"
+            className="button tree-sections-toggle"
+            aria-controls="flowdoc-navigator"
+            aria-expanded={sectionsOpen}
+            onClick={() => setSectionsOpen((open) => !open)}
+          >
+            Sections
+          </button>
+          <button
+            type="button"
             className="button"
             onClick={() => setMembersOpen(true)}
             disabled={currentPersonId === ''}
@@ -429,7 +440,19 @@ export function TreePage() {
       ) : null}
 
       <div className="tree-workspace">
-        <aside className="tree-structure" aria-label="FlowDoc sections">
+        {sectionsOpen ? (
+          <button
+            type="button"
+            className="tree-drawer-backdrop"
+            aria-label="Close sections"
+            onClick={() => setSectionsOpen(false)}
+          />
+        ) : null}
+        <aside
+          id="flowdoc-navigator"
+          className={`tree-structure${sectionsOpen ? ' is-open' : ''}`}
+          aria-label="FlowDoc sections"
+        >
           {sectionOrdered.length > 0 && rootOption !== undefined ? (
             <div className="tree-add-root">
               {rootOptions.length > 1 ? (

@@ -187,7 +187,7 @@ export async function runTreeProof({
       page1.locator('#new-document-title').fill(blankTitle),
     );
     await step('creating the blank tree', () =>
-      page1.getByRole('button', {name: 'New document'}).click(),
+      page1.getByRole('button', {name: 'New FlowDoc'}).click(),
     );
     await step('waiting for the blank tree page', () =>
       page1.waitForURL(/\/doc\//, {timeout: 30_000}),
@@ -202,9 +202,10 @@ export async function runTreeProof({
       page1.getByRole('button', {name: 'Add section'}).click(),
     );
     await step('waiting for the new root section', () =>
-      page1.getByRole('button', {name: 'Rename Section'}).waitFor({state: 'visible', timeout: 30_000}),
+      page1.getByRole('button', {name: 'More actions for Section'}).waitFor({state: 'visible', timeout: 30_000}),
     );
     await step('renaming the root section', async () => {
+      await page1.getByRole('button', {name: 'More actions for Section'}).click();
       await page1.getByRole('button', {name: 'Rename Section'}).click();
       await page1.getByLabel('New name for Section').fill('Root section');
       await page1.getByRole('button', {name: 'Save name for Section'}).click();
@@ -213,13 +214,15 @@ export async function runTreeProof({
       page1.getByRole('button', {name: 'Select Root section'}).waitFor({state: 'visible', timeout: 30_000}),
     );
 
-    await step('adding a nested section', () =>
-      page1.getByRole('button', {name: 'Add child to Root section'}).click(),
-    );
+    await step('adding a nested section', async () => {
+      await page1.getByRole('button', {name: 'More actions for Root section'}).click();
+      await page1.getByRole('button', {name: 'Add child to Root section'}).click();
+    });
     await step('waiting for the nested section', () =>
-      page1.getByRole('button', {name: 'Rename Section'}).waitFor({state: 'visible', timeout: 30_000}),
+      page1.getByRole('button', {name: 'More actions for Section'}).waitFor({state: 'visible', timeout: 30_000}),
     );
     await step('renaming the nested section', async () => {
+      await page1.getByRole('button', {name: 'More actions for Section'}).click();
       await page1.getByRole('button', {name: 'Rename Section'}).click();
       await page1.getByLabel('New name for Section').fill('Nested section');
       await page1.getByRole('button', {name: 'Save name for Section'}).click();
@@ -375,7 +378,7 @@ export async function runTreeProof({
 
     // --- Structured tree: review lifecycle ----------------------------------
     await step('returning to the tree gallery', () =>
-      page1.getByRole('link', {name: 'Back to trees'}).click(),
+      page1.getByRole('link', {name: 'Back to FlowDocs'}).click(),
     );
     await step('waiting for the gallery after the blank tree', () =>
       page1.locator('#new-document-title').waitFor({state: 'visible', timeout: 30_000}),
@@ -403,7 +406,7 @@ export async function runTreeProof({
       page1.locator('#new-tree-template').selectOption({label: 'Default tree'}),
     );
     await step('creating the structured tree', () =>
-      page1.getByRole('button', {name: 'Create from template'}).click(),
+      page1.getByRole('button', {name: 'Create from FlowDoc Template'}).click(),
     );
     await step('waiting for the structured tree page', () =>
       page1.waitForURL(/\/doc\//, {timeout: 30_000}),
@@ -412,6 +415,51 @@ export async function runTreeProof({
     await step('waiting for the Overview section', () =>
       page1.getByRole('button', {name: 'Select Overview'}).waitFor({state: 'visible', timeout: 30_000}),
     );
+    await step('asserting every required section renders continuously', async () => {
+      for (const label of ['Overview', 'Tree']) {
+        await page1
+          .locator('.flowdoc-section .flowdoc-section-heading', {hasText: label})
+          .first()
+          .waitFor({state: 'visible', timeout: 30_000});
+      }
+    });
+    await step('asserting the navigator shows status and an active row', async () => {
+      await page1.locator('.tree-outline-status').first().waitFor({state: 'visible', timeout: 30_000});
+      await page1.getByRole('button', {name: 'Select Overview'}).click();
+      await page1
+        .locator('.flowdoc-section.is-active .section-editor')
+        .waitFor({state: 'visible', timeout: 30_000});
+      assert.equal(
+        await page1.locator('.flowdoc-section .section-editor').count(),
+        1,
+        'Exactly one section may hold the live editor',
+      );
+      assert.equal(
+        await page1.locator('.tree-outline-row.is-selected').count(),
+        1,
+        'The active row must be marked in the navigator',
+      );
+      assert.ok(
+        (await page1.locator('.flowdoc-section .section-preview').count()) >= 1,
+        'Inactive sections must stay previews',
+      );
+    });
+    await step('asserting scrolling does not switch the active editor', async () => {
+      const active = page1.locator('.flowdoc-section.is-active .flowdoc-section-heading');
+      const before = (await active.innerText()).trim();
+      await page1.locator('.flowdoc-section').last().scrollIntoViewIfNeeded();
+      await page1.waitForTimeout(600);
+      assert.equal(
+        (await page1.locator('.flowdoc-section.is-active .flowdoc-section-heading').innerText()).trim(),
+        before,
+        'Scroll-spy must not change the active section',
+      );
+      assert.equal(
+        await page1.locator('.flowdoc-section .section-editor').count(),
+        1,
+        'Scroll-spy must not unmount the active editor',
+      );
+    });
     const panel = reviewPanel(page1);
     await step('waiting for the review panel Overview row', () =>
       panel.getByRole('heading', {name: 'Overview'}).waitFor({state: 'visible', timeout: 30_000}),
@@ -421,9 +469,10 @@ export async function runTreeProof({
     // Add the optional Details section before review so the accepted tree has
     // a later structural version; restoring the earlier version after
     // acceptance must therefore invalidate that acceptance.
-    await step('adding the optional Details section', () =>
-      page1.getByRole('button', {name: 'Add child to Tree'}).click(),
-    );
+    await step('adding the optional Details section', async () => {
+      await page1.getByRole('button', {name: 'More actions for Tree'}).click();
+      await page1.getByRole('button', {name: 'Add child to Tree'}).click();
+    });
     await step('waiting for the Details section', () =>
       page1.getByRole('button', {name: 'Select Details'}).waitFor({state: 'visible', timeout: 30_000}),
     );
@@ -670,7 +719,7 @@ export async function runTreeProof({
     console.log('tree proof: tree restore refreshed the structure and invalidated acceptance');
 
     await step('returning to the gallery after review', () =>
-      page1.getByRole('link', {name: 'Back to trees'}).click(),
+      page1.getByRole('link', {name: 'Back to FlowDocs'}).click(),
     );
     await step('reloading the gallery after review', () =>
       page1.reload({waitUntil: 'domcontentloaded'}),
@@ -692,7 +741,7 @@ export async function runTreeProof({
     const membersTitle = `tree-members-${unique}`;
     await step('creating the members tree', async () => {
       await page1.locator('#new-document-title').fill(membersTitle);
-      await page1.getByRole('button', {name: 'New document'}).click();
+      await page1.getByRole('button', {name: 'New FlowDoc'}).click();
       await page1.waitForURL(/\/doc\//, {timeout: 30_000});
     });
     await step('adding the members tree section', async () => {
