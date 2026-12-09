@@ -380,13 +380,19 @@ export async function waitForAppReadiness({
   waitForHttp: wait = waitForHttp,
   child,
   children = {},
+  startBff,
 }) {
   const apiChild = children.api ?? child;
-  const bffChild = children.bff ?? child;
   await wait(`http://localhost:${apiPort}/api/health`, 'Node API', {
     timeoutMs: 60_000,
     child: apiChild,
   });
+  // The BFF is spawned only after the API is healthy. Callers that already
+  // spawned it pass `children.bff`; the app stack passes `startBff` so this
+  // single gate also owns the required start order.
+  const bffChild = startBff === undefined
+    ? children.bff ?? child
+    : await startBff();
   await waitForBffReadiness({bffOrigin, waitForHttp: wait, child: bffChild});
   await wait(`http://localhost:${wsHealthPort}/ws/ready`, 'Collaboration readiness', {
     child: apiChild,
@@ -417,13 +423,13 @@ export async function startAppChildren({
   const server = spawnChild('server', 'npm', ['run', 'dev:server'], {env});
   const spawnBff = () =>
     spawnChild('bff', 'go', ['run', './cmd/flowdoc'], {cwd: APP_DIR, env});
-  const bff = spawnBff();
   await waitForAppReadiness({
     apiPort: ports.APP_API_PORT,
     wsHealthPort: ports.APP_WS_HEALTH_PORT,
     bffOrigin,
     waitForHttp: wait,
-    children: {api: server, bff},
+    children: {api: server},
+    startBff: spawnBff,
   });
 
   const startBff = async () => {

@@ -129,8 +129,8 @@ test('production orchestration uses the shared gate before Vite', async () => {
 
   assert.deepEqual(events, [
     'start:server',
-    'start:bff',
     'wait:/api/health',
+    'start:bff',
     'wait:/healthz',
     'wait:/.well-known/jwks.json',
     'wait:/ws/ready',
@@ -138,6 +138,7 @@ test('production orchestration uses the shared gate before Vite', async () => {
     'wait:/',
   ]);
   const jwks = events.indexOf('wait:/.well-known/jwks.json');
+  assert.ok(jwks > events.indexOf('start:bff'), 'BFF starts after API health');
   assert.ok(jwks > events.indexOf('wait:/healthz'), 'JWKS wait follows BFF health');
   assert.ok(jwks < events.indexOf('wait:/ws/ready'), 'JWKS wait precedes collab readiness');
   assert.ok(jwks < events.indexOf('start:web'), 'JWKS wait precedes Vite spawn');
