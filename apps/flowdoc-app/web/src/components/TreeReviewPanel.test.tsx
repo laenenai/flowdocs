@@ -273,34 +273,64 @@ describe('TreeReviewPanel', () => {
     );
   });
 
-  it('unlocks a protected block when the server allows it', async () => {
-    renderPanel({
-      projection: projection([
-        section({
-          blocks: [
-            {
-              blockId: BLOCK_ID,
-              blockKey: 'summary',
-              label: { en: 'Summary' },
-              blockType: 'paragraph',
-              required: true,
-              present: true,
-              readonly: true,
-              locked: true,
-              canUnlock: true,
-              digest: DIGEST,
-              checks: [],
-            },
-          ],
-        }),
-      ]),
+  function lockableSection(
+    locked: boolean,
+    allowedActions: TreeReviewAction[],
+    canUnlock = true,
+  ): TreeSectionRequirement {
+    return section({
+      allowedActions,
+      blocks: [
+        {
+          blockId: BLOCK_ID,
+          blockKey: 'summary',
+          label: { en: 'Summary' },
+          blockType: 'paragraph',
+          required: true,
+          present: true,
+          readonly: true,
+          locked,
+          canUnlock,
+          digest: DIGEST,
+          checks: [],
+        },
+      ],
     });
+  }
+
+  it('unlocks a protected block when the server projects unlock', async () => {
+    renderPanel({ projection: projection([lockableSection(true, ['unlock'])]) });
 
     fireEvent.click(screen.getByRole('button', { name: 'Unlock Summary' }));
 
     await waitFor(() =>
       expect(setTreeBlockLockMock).toHaveBeenCalledWith(TREE_ID, NODE_ID, BLOCK_ID, false),
     );
+  });
+
+  it('locks an unlocked protected block when the server projects lock', async () => {
+    renderPanel({ projection: projection([lockableSection(false, ['lock'])]) });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Lock Summary' }));
+
+    await waitFor(() =>
+      expect(setTreeBlockLockMock).toHaveBeenCalledWith(TREE_ID, NODE_ID, BLOCK_ID, true),
+    );
+  });
+
+  it('hides Unlock when the server does not project unlock', () => {
+    renderPanel({ projection: projection([lockableSection(true, ['return'])]) });
+    expect(screen.queryByRole('button', { name: 'Unlock Summary' })).toBeNull();
+  });
+
+  it('hides Unlock when the lock state no longer agrees with the action', () => {
+    renderPanel({ projection: projection([lockableSection(true, ['unlock'], false)]) });
+    expect(screen.queryByRole('button', { name: 'Unlock Summary' })).toBeNull();
+  });
+
+  it('hides Lock when the server does not project lock', () => {
+    renderPanel({ projection: projection([lockableSection(false, ['return'])]) });
+    expect(screen.queryByRole('button', { name: 'Lock Summary' })).toBeNull();
   });
 
   it('accepts the tree when the server allows the tree action', async () => {

@@ -87,7 +87,9 @@ function SectionRow({
               {block.present ? 'present' : 'missing'}
               {block.readonly ? ` · ${block.locked ? 'locked' : 'unlocked'}` : ''}
             </span>
-            {block.readonly && (!block.locked || block.canUnlock) ? (
+            {block.readonly &&
+            actions.has(block.locked ? 'unlock' : 'lock') &&
+            (!block.locked || block.canUnlock) ? (
               <button
                 type="button"
                 className="button button-small"

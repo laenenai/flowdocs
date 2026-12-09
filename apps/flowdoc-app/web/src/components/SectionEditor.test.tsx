@@ -91,7 +91,7 @@ afterEach(cleanup);
 
 describe('SectionEditor', () => {
   it('requests a collab token for the content document and mounts the editor', async () => {
-    render(<SectionEditor documentId={TREE_ID} contentDocumentId={CONTENT_ID} readOnly={false} />);
+    render(<SectionEditor documentId={TREE_ID} contentDocumentId={CONTENT_ID} readOnly={false} canComment />);
 
     await waitFor(() =>
       expect(screen.getByTestId('collaborative-editor')).toBeTruthy(),
@@ -107,7 +107,7 @@ describe('SectionEditor', () => {
   });
 
   it('does not request a token for the tree container id', async () => {
-    render(<SectionEditor documentId={TREE_ID} contentDocumentId={CONTENT_ID} readOnly={false} />);
+    render(<SectionEditor documentId={TREE_ID} contentDocumentId={CONTENT_ID} readOnly={false} canComment />);
 
     await waitFor(() => expect(fetchCollabTokenMock).toHaveBeenCalled());
     expect(fetchCollabTokenMock).not.toHaveBeenCalledWith(TREE_ID);
@@ -115,7 +115,7 @@ describe('SectionEditor', () => {
 
   it('unmounts the previous editor when the content document changes', async () => {
     const { rerender } = render(
-      <SectionEditor documentId={TREE_ID} contentDocumentId={CONTENT_ID} readOnly={false} />,
+      <SectionEditor documentId={TREE_ID} contentDocumentId={CONTENT_ID} readOnly={false} canComment />,
     );
     await waitFor(() =>
       expect(editorCapture.props?.documentId).toBe(CONTENT_ID),
@@ -126,6 +126,7 @@ describe('SectionEditor', () => {
         documentId={TREE_ID}
         contentDocumentId={OTHER_CONTENT_ID}
         readOnly={false}
+        canComment
       />,
     );
 
@@ -138,7 +139,7 @@ describe('SectionEditor', () => {
   });
 
   it('mounts a same-origin comments adapter bound to the section author', async () => {
-    render(<SectionEditor documentId={TREE_ID} contentDocumentId={CONTENT_ID} readOnly={false} />);
+    render(<SectionEditor documentId={TREE_ID} contentDocumentId={CONTENT_ID} readOnly={false} canComment />);
 
     await waitFor(() => expect(editorCapture.props).not.toBeNull());
     const comments = editorCapture.props?.comments as CommentsConfig;
@@ -150,15 +151,24 @@ describe('SectionEditor', () => {
     expect(fetchCollabTokenMock).toHaveBeenCalledWith(CONTENT_ID);
   });
 
-  it('disables commenting when the section is read-only', async () => {
-    render(<SectionEditor documentId={TREE_ID} contentDocumentId={CONTENT_ID} readOnly />);
+  it('keeps the editor read-only but allows comments when comment outlives edit', async () => {
+    render(<SectionEditor documentId={TREE_ID} contentDocumentId={CONTENT_ID} readOnly canComment />);
     await waitFor(() => expect(editorCapture.props).not.toBeNull());
     const comments = editorCapture.props?.comments as CommentsConfig;
+    expect(editorCapture.props?.readOnly).toBe(true);
+    expect(comments.canComment).toBe(true);
+  });
+
+  it('keeps the editor editable but hides comment UI when edit outlives comment', async () => {
+    render(<SectionEditor documentId={TREE_ID} contentDocumentId={CONTENT_ID} readOnly={false} canComment={false} />);
+    await waitFor(() => expect(editorCapture.props).not.toBeNull());
+    const comments = editorCapture.props?.comments as CommentsConfig;
+    expect(editorCapture.props?.readOnly).toBe(false);
     expect(comments.canComment).toBe(false);
   });
 
   it('passes the read-only flag through to the editor', async () => {
-    render(<SectionEditor documentId={TREE_ID} contentDocumentId={CONTENT_ID} readOnly />);
+    render(<SectionEditor documentId={TREE_ID} contentDocumentId={CONTENT_ID} readOnly canComment={false} />);
 
     await waitFor(() => expect(editorCapture.props).not.toBeNull());
     expect(editorCapture.props?.readOnly).toBe(true);

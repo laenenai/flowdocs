@@ -327,6 +327,7 @@ export function TreePage() {
                 documentId={snapshot.documentId}
                 contentDocumentId={selectedNode.contentDocumentId}
                 readOnly={selectedReadOnly}
+                canComment={selectedNode.capabilities?.comment === true}
               />
               {/*
                * Debug-agent extension point: this is the tree-level context

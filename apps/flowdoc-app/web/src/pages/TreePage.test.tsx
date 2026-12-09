@@ -20,7 +20,12 @@ import {
 const editorCapture = vi.hoisted(() => ({
   mounts: [] as string[],
   unmounts: [] as string[],
-  props: [] as Array<{ documentId: string; contentDocumentId: string; readOnly: boolean }>,
+  props: [] as Array<{
+    documentId: string;
+    contentDocumentId: string;
+    readOnly: boolean;
+    canComment: boolean;
+  }>,
 }));
 
 const eventsCapture = vi.hoisted(() => ({
@@ -33,6 +38,7 @@ vi.mock('../components/SectionEditor', () => ({
     documentId: string;
     contentDocumentId: string;
     readOnly: boolean;
+    canComment: boolean;
   }) => {
     editorCapture.props.push(props);
     useEffect(() => {
@@ -355,6 +361,35 @@ describe('TreePage', () => {
     await waitFor(() =>
       expect(removeTreeNodeMock).toHaveBeenCalledWith(TREE_ID, NODE_A, 7),
     );
+  });
+
+  it('passes comment and edit capabilities independently to the editor', async () => {
+    getTreeMock.mockResolvedValue({
+      ...snapshot,
+      nodes: snapshot.nodes.map((entry) =>
+        entry.id === NODE_A
+          ? { ...entry, capabilities: { ...entry.capabilities!, comment: true, edit: false } }
+          : entry.id === NODE_B
+            ? { ...entry, capabilities: { ...entry.capabilities!, comment: false, edit: true } }
+            : entry,
+      ),
+    });
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
+    await waitFor(() => expect(editorCapture.props.at(-1)).toMatchObject({
+      contentDocumentId: CONTENT_A,
+      readOnly: true,
+      canComment: true,
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Details' }));
+    await waitFor(() => expect(editorCapture.props.at(-1)).toMatchObject({
+      contentDocumentId: CONTENT_B,
+      readOnly: false,
+      canComment: false,
+    }));
   });
 
   it('mounts one section editor at a time for the selected content document', async () => {

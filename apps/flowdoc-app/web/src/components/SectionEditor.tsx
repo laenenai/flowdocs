@@ -23,7 +23,10 @@ export type SectionEditorProps = {
   documentId: string;
   /** The section's content document, which owns the collaboration room. */
   contentDocumentId: string;
+  /** Canonical edit capability: false renders a read-only editor. */
   readOnly: boolean;
+  /** Canonical comment capability, independent of the edit capability. */
+  canComment: boolean;
 };
 
 /**
@@ -31,7 +34,12 @@ export type SectionEditorProps = {
  * section content document, never the tree container; the tree id is retained
  * for the host's agent/extension slot.
  */
-export function SectionEditor({ documentId, contentDocumentId, readOnly }: SectionEditorProps) {
+export function SectionEditor({
+  documentId,
+  contentDocumentId,
+  readOnly,
+  canComment,
+}: SectionEditorProps) {
   const { user } = useAuth();
   const { token, error: tokenError, refresh } = useCollabToken(contentDocumentId);
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -75,9 +83,9 @@ export function SectionEditor({ documentId, contentDocumentId, readOnly }: Secti
     return {
       adapter: createHttpCommentsAdapter({ baseUrl: '' }),
       author: { id: user.id ?? user.name, name: user.name, color: user.color },
-      canComment: !readOnly,
+      canComment,
     };
-  }, [readOnly, user]);
+  }, [canComment, user]);
 
   if (user === null || user === undefined) {
     return null;
