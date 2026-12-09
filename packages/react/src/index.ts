@@ -243,6 +243,13 @@ export type {
   PdfViewerSource,
 } from './pdf/types';
 export type {
+  PdfAnnotation,
+  PdfAnnotationGeometry,
+  PdfAnnotationKind,
+  PdfAnnotationsAdapter,
+} from './pdf/annotations';
+export {memoryPdfAnnotations, validatePdfAnnotation} from './pdf/annotations';
+export type {
   PdfDocumentHandle,
   PdfRenderer,
   PdfRendererFactory,

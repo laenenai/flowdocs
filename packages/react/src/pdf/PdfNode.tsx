@@ -17,7 +17,6 @@ import {
 } from 'react';
 import {useAssets} from '../assets/AssetsContext';
 import type {AssetsConfig} from '../assets/types';
-import type {PdfAssetMetadata} from './types';
 
 /** The collaborative document's node type string for a PDF block. */
 export const PDF_NODE_TYPE = 'lce-pdf';
@@ -58,26 +57,15 @@ export type PdfNodePayload = {
 };
 
 /**
- * PDF-specific hooks a host may attach to its `AssetsConfig` as `pdf`. All
- * hooks are optional and mirror the optional `AssetsConfig.pdf` surface; the
- * block consumes only `loadThumbnail` in this milestone. `PdfAssetMetadata`
- * is imported from `pdf/types.ts` so it stays a single shared definition.
+ * PDF-specific hooks a host may attach to its `AssetsConfig` as `pdf`.
+ * A pure alias of the public `AssetsConfig.pdf` contract — there is exactly
+ * one definition of the shape, and `PdfAssetMetadata` stays single-sourced
+ * in `pdf/types.ts`. The block consumes only `loadThumbnail` in this
+ * milestone.
  */
-export type PdfAssetsHooks = {
-  metadata?: (
-    assetId: string,
-    signal?: AbortSignal,
-  ) => Promise<PdfAssetMetadata>;
-  loadBytes?: (
-    assetId: string,
-    signal?: AbortSignal,
-  ) => Promise<ArrayBuffer | Blob>;
-  loadThumbnail?: (assetId: string, signal?: AbortSignal) => Promise<Blob>;
-};
+export type PdfAssetsHooks = NonNullable<AssetsConfig['pdf']>;
 
 type PdfThumbnailLoader = NonNullable<PdfAssetsHooks['loadThumbnail']>;
-
-type AssetsWithPdfHooks = AssetsConfig & {pdf?: PdfAssetsHooks};
 
 function readString(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
@@ -102,16 +90,14 @@ function normalizeThumbnailVersion(value: unknown): number {
 }
 
 /**
- * Reads the host's optional `assets.pdf.loadThumbnail` hook without
- * requiring the richer asset contract: the read is structural on purpose, so
- * hosts that attach the hooks work and adapters that do not declare them yet
- * still typecheck. Returns `undefined` when no usable hook exists.
+ * Reads the host's optional `assets.pdf.loadThumbnail` hook from the public
+ * `AssetsConfig.pdf` contract. Returns `undefined` when no usable hook
+ * exists, so the block falls back to the file icon.
  */
 function readPdfThumbnailLoader(
   assets: AssetsConfig | null,
 ): PdfThumbnailLoader | undefined {
-  const pdf = (assets as AssetsWithPdfHooks | null)?.pdf;
-  const loadThumbnail = pdf?.loadThumbnail;
+  const loadThumbnail = assets?.pdf?.loadThumbnail;
   return typeof loadThumbnail === 'function' ? loadThumbnail : undefined;
 }
 

@@ -341,11 +341,10 @@ describe('PdfThumbnail', () => {
     const loadThumbnail = vi.fn(
       async (_assetId: string, _signal?: AbortSignal) => blob,
     );
-    const assets = {
-      fetch: vi.fn(),
-      upload: vi.fn(),
-      pdf: {loadThumbnail},
-    } as AssetsConfig & {pdf: PdfAssetsHooks};
+    // `PdfAssetsHooks` is a pure alias of the public `AssetsConfig.pdf`
+    // contract, so the hooks object assigns without a cast.
+    const pdf: PdfAssetsHooks = {loadThumbnail};
+    const assets: AssetsConfig = {fetch: vi.fn(), upload: vi.fn(), pdf};
 
     const {unmount} = render(<PdfBlockEditor assets={assets} />);
     const image = await screen.findByRole('img', {name: 'Spec'});
@@ -372,11 +371,11 @@ describe('PdfThumbnail', () => {
         throw new Error('network down');
       },
     );
-    const assets = {
+    const assets: AssetsConfig = {
       fetch: vi.fn(),
       upload: vi.fn(),
       pdf: {loadThumbnail},
-    } as AssetsConfig & {pdf: PdfAssetsHooks};
+    };
 
     render(<PdfBlockEditor assets={assets} />);
     const fallback = await screen.findByRole('img', {
@@ -391,11 +390,11 @@ describe('PdfThumbnail', () => {
     const loadThumbnail = vi.fn(
       async (_assetId: string, _signal?: AbortSignal) => blob,
     );
-    const assets = {
+    const assets: AssetsConfig = {
       fetch: vi.fn(),
       upload: vi.fn(),
       pdf: {loadThumbnail},
-    } as AssetsConfig & {pdf: PdfAssetsHooks};
+    };
 
     render(<PdfBlockEditor assets={assets} />);
     const image = await screen.findByRole('img', {name: 'Spec'});
