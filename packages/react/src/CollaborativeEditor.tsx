@@ -657,6 +657,7 @@ function EditorWorkspace({
                 blocks={blocks}
                 onHoverThread={setActiveCommentId}
                 onOpenThread={comments ? openCommentThread : undefined}
+                readOnly={readOnly}
                 sections={sections}
                 threads={commentState.threads}
               />

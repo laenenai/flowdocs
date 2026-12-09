@@ -27,16 +27,19 @@ type BlockMenuMode = 'turn-into' | 'insert';
 export type BlockMenuProps = {
   /** Viewport-relative point where the menu should open. */
   anchor: {left: number; top: number};
+  /** Include the image upload action in insert mode. */
+  includeImage?: boolean;
   /** `turn-into` converts the current selection, `insert` inserts after `anchor`. */
   mode: BlockMenuMode;
   onClose: () => void;
+  onInsertImage?: () => void;
   onSelect: (kind: BlockMenuKind) => void;
   /** Control that toggles the menu; its clicks are handled by the caller. */
   triggerRef?: RefObject<HTMLElement | null>;
 };
 
 type BlockMenuItem = {
-  kind: BlockMenuKind;
+  kind: BlockMenuKind | 'image';
   label: string;
   shortcut: string;
 };
@@ -54,6 +57,12 @@ const MENU_ITEMS: readonly BlockMenuItem[] = [
   {kind: 'table', label: 'Table', shortcut: '3×3'},
 ];
 
+const IMAGE_ITEM: BlockMenuItem = {
+  kind: 'image',
+  label: 'Image',
+  shortcut: 'Upload',
+};
+
 /** Smallest distance kept between the menu and the viewport edges. */
 const VIEWPORT_MARGIN = 8;
 
@@ -64,8 +73,10 @@ const VIEWPORT_MARGIN = 8;
  */
 export function BlockMenu({
   anchor,
+  includeImage = false,
   mode,
   onClose,
+  onInsertImage,
   onSelect,
   triggerRef,
 }: BlockMenuProps): JSX.Element {
@@ -73,6 +84,8 @@ export function BlockMenu({
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const [position, setPosition] = useState(anchor);
+  const items =
+    mode === 'insert' && includeImage ? [...MENU_ITEMS, IMAGE_ITEM] : MENU_ITEMS;
 
   // The menu size is only known once it is mounted, so clamp into the
   // viewport after the first layout commit, before paint.
@@ -151,7 +164,7 @@ export function BlockMenu({
   }, [onClose, triggerRef]);
 
   const focusItem = (index: number): void => {
-    const next = (index + MENU_ITEMS.length) % MENU_ITEMS.length;
+    const next = (index + items.length) % items.length;
     itemRefs.current[next]?.focus();
   };
 
@@ -164,13 +177,13 @@ export function BlockMenu({
       focusItem(currentIndex < 0 ? 0 : currentIndex + 1);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      focusItem(currentIndex < 0 ? MENU_ITEMS.length - 1 : currentIndex - 1);
+      focusItem(currentIndex < 0 ? items.length - 1 : currentIndex - 1);
     } else if (event.key === 'Home') {
       event.preventDefault();
       focusItem(0);
     } else if (event.key === 'End') {
       event.preventDefault();
-      focusItem(MENU_ITEMS.length - 1);
+      focusItem(items.length - 1);
     }
     // Enter and Space activate the focused <button> natively, which calls
     // onSelect through the item's onClick handler.
@@ -196,11 +209,17 @@ export function BlockMenu({
       <div aria-hidden="true" className="lce-block-menu-heading">
         {mode === 'turn-into' ? 'Turn into' : 'Insert block'}
       </div>
-      {MENU_ITEMS.map((item, index) => (
+      {items.map((item, index) => (
         <button
           className="lce-block-menu-item"
           key={item.kind}
-          onClick={() => onSelect(item.kind)}
+          onClick={() => {
+            if (item.kind === 'image') {
+              onInsertImage?.();
+            } else {
+              onSelect(item.kind);
+            }
+          }}
           onMouseDown={(event) => {
             // Keep the editor selection intact while picking a block type.
             event.preventDefault();
