@@ -614,6 +614,29 @@ describe('TreePage', () => {
     expect(revisions()).toEqual({ [CONTENT_A]: '2', [CONTENT_B]: '1' });
   });
 
+  it('does not remount a live section when a preview event arrives', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+
+    const mountsBefore = editorCapture.mounts.filter((id) => id === CONTENT_A).length;
+    const propsForA = () =>
+      editorCapture.props.filter((props) => props.contentDocumentId === CONTENT_A).at(-1);
+    const propsBefore = propsForA();
+    expect(propsBefore).toBeDefined();
+
+    // The section is live, so a late preview event for its content document
+    // must be ignored: remounting it would destroy the provider and publish
+    // another store event, feeding a remount loop.
+    await act(async () => {
+      contentEventsCapture.onChanged?.(CONTENT_A);
+    });
+
+    expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(mountsBefore);
+    expect(editorCapture.unmounts.filter((id) => id === CONTENT_A)).toHaveLength(0);
+    expect(propsForA()).toBe(propsBefore);
+  });
+
   it('drops a far preview from the content-event subscription', async () => {
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });

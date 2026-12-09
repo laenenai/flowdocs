@@ -249,12 +249,20 @@ export function TreePage() {
     () => sectionOrdered.map(({ node }) => node.id),
     [sectionOrdered],
   );
-  const bumpContentRevision = useCallback((documentId: string): void => {
-    setContentRevisions((current) => ({
-      ...current,
-      [documentId]: (current[documentId] ?? 0) + 1,
-    }));
-  }, []);
+  // Content ids that currently have a live editor. A live editor receives its
+  // content over Hocuspocus, so a stray preview event must not remount it (the
+  // remount's destroy publishes another event and can feed a remount loop).
+  const liveContentIdsRef = useRef<Set<string>>(new Set());
+  const bumpContentRevision = useCallback(
+    (documentId: string, force = false): void => {
+      if (!force && liveContentIdsRef.current.has(documentId)) return;
+      setContentRevisions((current) => ({
+        ...current,
+        [documentId]: (current[documentId] ?? 0) + 1,
+      }));
+    },
+    [],
+  );
   const focusedNode = useMemo(
     () => snapshot?.nodes.find((node) => node.id === focusedId) ?? null,
     [focusedId, snapshot],
@@ -344,6 +352,18 @@ export function TreePage() {
     if (focusedId !== null) live.add(focusedId);
     return live;
   }, [focusedId, near.nearIds]);
+  // Keep the guard current on every render; the preview stream can deliver an
+  // event for a section that just became live while the subscription is still
+  // debouncing its own update.
+  liveContentIdsRef.current = new Set(
+    sectionOrdered.flatMap(({ node }) =>
+      node.contentDocumentId !== null &&
+      liveNodeIds.has(node.id) &&
+      liveEligible(node)
+        ? [node.contentDocumentId]
+        : [],
+    ),
+  );
   // Preview events are bounded by the viewport, not the document: only the
   // non-live sections near the reader have a preview worth refreshing. Live
   // editors track changes through Hocuspocus and never need this stream.
@@ -733,7 +753,7 @@ export function TreePage() {
                   focusedNode !== null &&
                   focusedNode.contentDocumentId !== null
                 ) {
-                  bumpContentRevision(focusedNode.contentDocumentId);
+                  bumpContentRevision(focusedNode.contentDocumentId, true);
                 }
                 await refreshAll();
               }}
