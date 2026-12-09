@@ -9,7 +9,8 @@
   ],
   "scripts": {
     "build": "wasm-pack build --target web --release --out-dir pkg",
-    "test": "cargo test"
+    "fetch:pdfium": "node ../../scripts/pdfium/fetch-pdfium.mjs",
+    "test": "cargo test && vitest run"
   },
   "license": "MIT"
 }
