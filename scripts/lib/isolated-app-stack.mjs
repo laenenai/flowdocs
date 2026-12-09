@@ -12,7 +12,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 
-import {ROOT, startAppStack, stopAll} from '../app-stack.mjs';
+import {
+  ROOT,
+  deriveAppDatabaseURL,
+  startAppStack,
+  stopAll,
+} from '../app-stack.mjs';
 import {allocateFreePorts} from './free-ports.mjs';
 
 const COMPOSE_FILE = path.join(ROOT, 'docker-compose.yml');
@@ -189,7 +194,20 @@ export async function startIsolatedAppStack(overrides = {}, options = {}) {
       () => fs.existsSync(path.join(workDir, 'openbao-token')),
     );
 
-    stack = await startAppStack({...overrides, ...env}, options);
+    // The app database always lives on this run's disposable Postgres, so
+    // keep the requested database name but re-point it at the allocated
+    // server instead of the caller's default DATABASE_URL.
+    const appDatabaseName = overrides.APP_DATABASE_URL
+      ? new URL(overrides.APP_DATABASE_URL).pathname.slice(1)
+      : undefined;
+    const merged = {...overrides, ...env};
+    if (appDatabaseName !== undefined && appDatabaseName !== '') {
+      merged.APP_DATABASE_URL = deriveAppDatabaseURL(
+        env.DATABASE_URL,
+        appDatabaseName,
+      );
+    }
+    stack = await startAppStack(merged, options);
   } catch (error) {
     await stopAll();
     await stopCompose();
