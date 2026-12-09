@@ -5,6 +5,12 @@
 
 use wasm_bindgen::prelude::*;
 
+pub mod geometry;
+pub mod types;
+
+pub use geometry::tile_rects;
+pub use types::{PageInfo, Rect, TextChar};
+
 /// Version of the PDF facade surface, taken from the crate manifest.
 pub fn facade_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
