@@ -423,13 +423,9 @@ describe('toTreeClaims', () => {
     expect(() => parseTreeGrants([...grants, sectionGrant({nodeId: 'node-8'})])).toThrow();
   });
 
-  it('synthesizes only resource-local owner for the verified dev wildcard', () => {
-    expect(
-      toTreeClaims(
-        claimsWith(undefined, {wildcard: true}),
-        currentResource({nodeId: undefined, documentId: undefined}),
-      ),
-    ).toMatchObject({role: 'owner', scope: 'tree-wide', binding: {}});
+  it('grants no tree access without treeGrants', () => {
+    const claims = {actor: {id: 'u', name: 'U'}, bucket: 'acme', prefix: '', role: 'owner'} as const;
+    expect(toTreeClaims(claims as never, {treeId: 't', bucket: 'acme', key: 'k'})).toBeNull();
   });
 });
 

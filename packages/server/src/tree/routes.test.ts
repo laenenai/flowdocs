@@ -131,7 +131,8 @@ beforeEach(() => {
     id: DOCUMENT_ID, bucket: 'default', key: 'agreement',
   });
   vi.mocked(requireDocumentAccess).mockResolvedValue({
-    role: 'owner', wildcard: true,
+    role: 'owner',
+    treeGrants: [{treeId: DOCUMENT_ID, bucket: 'default', prefix: '', role: 'owner'}],
     actor: {id: 'actor-1', name: 'Owner'},
   } as never);
 });

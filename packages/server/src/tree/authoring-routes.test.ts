@@ -76,7 +76,9 @@ beforeEach(() => {
   vi.mocked(getDocumentLocation).mockReset();
   for (const service of [addTreeNode, renameTreeNode, removeTreeNode, moveNode]) vi.mocked(service).mockReset();
   vi.mocked(requireDocumentAccess).mockResolvedValue({
-    role: 'owner', wildcard: true, actor: {id: 'owner-1', name: 'Owner'},
+    role: 'owner',
+    treeGrants: [{treeId: DOCUMENT_ID, bucket: 'default', prefix: '', role: 'owner'}],
+    actor: {id: 'owner-1', name: 'Owner'},
   } as never);
   vi.mocked(getDocumentLocation).mockResolvedValue({
     id: DOCUMENT_ID, bucket: 'default', key: 'agreement',

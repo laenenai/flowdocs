@@ -1,3 +1,5 @@
+import './test-auth-setup.test-helpers.js';
+
 // Unit coverage for the Hocuspocus wiring: the server is named after the
 // instance, the Redis extension is registered before the Database
 // extension, onChange filters redis-origin updates out of history, and the
@@ -60,7 +62,7 @@ vi.mock('./markdown.js', () => ({
 }));
 
 
-import {signDevToken} from './auth-dev.js';
+import {mintTestToken} from './test-auth.test-helpers.js';
 import {
   buildCollaborationServerConfiguration,
   internalOperationContext,
@@ -774,13 +776,17 @@ describe('collaboration token sync', () => {
     const server = buildServer();
     const connection = {context: {}, readOnly: true};
     const connectionConfig = {readOnly: true};
+    const token = await mintTestToken({
+      bucket: 'default',
+      documentId: documentName,
+      role: 'owner',
+    });
 
     const context = await server.configuration.onTokenSync!({
       connection,
       connectionConfig,
       documentName,
-      // Dev mode accepts an empty token as the wildcard owner.
-      token: '',
+      token,
     } as never);
 
     expect(connectionConfig.readOnly).toBe(false);
@@ -791,7 +797,7 @@ describe('collaboration token sync', () => {
 
   it('applies a read-only refreshed token to the live connection', async () => {
     const server = buildServer();
-    const token = await signDevToken({
+    const token = await mintTestToken({
       bucket: 'default',
       documentId: documentName,
       role: 'viewer',
