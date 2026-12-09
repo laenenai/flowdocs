@@ -16,18 +16,49 @@ type HighlightConstructor = new (...ranges: Range[]) => unknown;
 export const PDF_FIND_HIGHLIGHT = 'flowdoc-pdf-find';
 export const PDF_FIND_CURRENT_HIGHLIGHT = 'flowdoc-pdf-find-current';
 
+type FoldedText = {
+  text: string;
+  startOffsets: number[];
+  endOffsets: number[];
+};
+
+/** Folds by code point and tracks the original owner of every folded unit. */
+function foldText(text: string): FoldedText {
+  let folded = '';
+  const startOffsets: number[] = [];
+  const endOffsets: number[] = [];
+  let originalOffset = 0;
+  for (const symbol of text) {
+    const originalEnd = originalOffset + symbol.length;
+    const foldedSymbol = symbol.toLowerCase();
+    for (let index = 0; index < foldedSymbol.length; index += 1) {
+      folded += foldedSymbol[index];
+      // Some folded symbols (İ -> i + combining dot) have multiple units.
+      startOffsets.push(originalOffset);
+      endOffsets.push(originalEnd);
+    }
+    originalOffset = originalEnd;
+  }
+  return {text: folded, startOffsets, endOffsets};
+}
+
 /** Case-insensitive, non-overlapping literal search in page reading order. */
 export function findMatches(pages: string[], query: string): FindMatch[] {
   if (query.length === 0) return [];
-  const needle = query.toLowerCase();
+  const needle = foldText(query).text;
+  if (needle.length === 0) return [];
   const matches: FindMatch[] = [];
   for (const [page, text] of pages.entries()) {
-    const haystack = text.toLowerCase();
-    let start = haystack.indexOf(needle);
+    const haystack = foldText(text);
+    let start = haystack.text.indexOf(needle);
     while (start !== -1) {
       const end = start + needle.length;
-      matches.push({page, start, end});
-      start = haystack.indexOf(needle, end);
+      matches.push({
+        page,
+        start: haystack.startOffsets[start] ?? text.length,
+        end: haystack.endOffsets[end - 1] ?? text.length,
+      });
+      start = haystack.text.indexOf(needle, end);
     }
   }
   return matches;

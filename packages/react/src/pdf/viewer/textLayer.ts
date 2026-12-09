@@ -1,4 +1,9 @@
-import type {PdfPageInfo, PdfRect, PdfTextChar} from '../types';
+import type {
+  PdfPageInfo,
+  PdfRect,
+  PdfTextChar,
+  PdfTextSelection,
+} from '../types';
 
 /** Page geometry plus the CSS-pixel scale used by the containing page. */
 export type TextLayerViewport = Pick<
@@ -205,4 +210,75 @@ export function renderTextSpans(
     return element;
   });
   layer.replaceChildren(...elements);
+}
+
+type SelectionBoundary = PdfTextSelection;
+
+function selectionBoundary(
+  root: HTMLElement,
+  node: Node,
+  offset: number,
+): SelectionBoundary | null {
+  if (!root.contains(node)) return null;
+  const element =
+    node.nodeType === 1 ? (node as HTMLElement) : node.parentElement;
+  const span = element?.closest<HTMLElement>(
+    '[data-char-index][data-char-end]',
+  );
+  if (span == null || !root.contains(span)) return null;
+  const pageElement = span.closest<HTMLElement>('[data-page]');
+  const page = Number(pageElement?.dataset.page) - 1;
+  const charIndex = Number(span.dataset.charIndex);
+  const charEnd = Number(span.dataset.charEnd);
+  if (
+    pageElement === null ||
+    !root.contains(pageElement) ||
+    !Number.isInteger(page) ||
+    page < 0 ||
+    !Number.isInteger(charIndex) ||
+    !Number.isInteger(charEnd)
+  ) {
+    return null;
+  }
+
+  let characterOffset: number;
+  if (node.nodeType === 3) {
+    const selectedPrefix = node.textContent?.slice(0, offset) ?? '';
+    characterOffset = charIndex + Array.from(selectedPrefix).length;
+  } else if (node === span) {
+    characterOffset = offset === 0 ? charIndex : charEnd;
+  } else {
+    return null;
+  }
+  return {
+    page,
+    start: characterOffset,
+    end: characterOffset,
+  };
+}
+
+/** Reads native DOM selection as PDFium character offsets without annotations. */
+export function readSelectionRange(
+  root: HTMLElement,
+): PdfTextSelection | null {
+  const selection = root.ownerDocument.getSelection();
+  if (
+    selection === null ||
+    selection.isCollapsed ||
+    selection.rangeCount === 0
+  ) {
+    return null;
+  }
+  const range = selection.getRangeAt(0);
+  const start = selectionBoundary(
+    root,
+    range.startContainer,
+    range.startOffset,
+  );
+  const end = selectionBoundary(root, range.endContainer, range.endOffset);
+  if (start === null || end === null || start.page !== end.page) return null;
+  const characterStart = start.start;
+  const characterEnd = end.end;
+  if (characterStart === characterEnd) return null;
+  return {page: start.page, start: characterStart, end: characterEnd};
 }

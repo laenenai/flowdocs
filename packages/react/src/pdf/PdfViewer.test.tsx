@@ -12,9 +12,11 @@ import {
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {PdfViewer} from './PdfViewer';
 import type {PdfDocumentHandle, PdfRenderer} from './renderer';
+import {readSelectionRange} from './viewer/textLayer';
 import {
   PdfViewerError,
   type PdfTextChar,
+  type PdfTextSelection,
   type PdfViewerSource,
 } from './types';
 import {
@@ -82,6 +84,7 @@ function renderViewer({
   onClose = vi.fn(),
   onPageChange,
   onError,
+  onSelectionChange,
   viewerSource = source,
 }: {
   renderer?: PdfRenderer;
@@ -90,6 +93,7 @@ function renderViewer({
   onClose?: () => void;
   onPageChange?: (page: number) => void;
   onError?: (error: Error) => void;
+  onSelectionChange?: (selection: PdfTextSelection | null) => void;
   viewerSource?: PdfViewerSource;
 }): ReturnType<typeof render> {
   return render(
@@ -99,6 +103,7 @@ function renderViewer({
       onClose={onClose}
       onError={onError}
       onPageChange={onPageChange}
+      onSelectionChange={onSelectionChange}
       renderer={renderer}
       source={viewerSource}
     />,
@@ -547,6 +552,17 @@ describe('PdfViewer', () => {
     );
     expect(firstSpan?.dataset.charIndex).toBe('0');
     expect(firstSpan?.style.color).toBe('transparent');
+    expect(firstSpan?.style.userSelect).toBe('text');
+    expect(firstSpan?.style.pointerEvents).toBe('auto');
+    const canvasLayer = document.querySelector<HTMLElement>(
+      '[data-page="1"] .lce-pdf-canvas-layer',
+    );
+    const textLayer = document.querySelector<HTMLElement>(
+      '[data-page="1"] .lce-pdf-text-layer',
+    );
+    expect(Number(textLayer?.style.zIndex)).toBeGreaterThan(
+      Number(canvasLayer?.style.zIndex || 0),
+    );
 
     fireEvent.change(screen.getByRole('textbox', {name: 'Find in PDF'}), {
       target: {value: 'hello'},
@@ -565,6 +581,79 @@ describe('PdfViewer', () => {
     fireEvent.click(screen.getByRole('button', {name: 'Previous match'}));
     expect(screen.getByLabelText('Find results').textContent).toBe('2 / 3');
     expect(await screen.findByText('1 / 2')).toBeTruthy();
+  });
+
+  it('reports deduped partial native selections through the callback', async () => {
+    const renderer = fakeRenderer({pageCount: 1});
+    vi.mocked(renderer.handle.textPage).mockResolvedValue(textChars('Hello'));
+    const onSelectionChange = vi.fn();
+    renderViewer({renderer, onSelectionChange});
+
+    const span = await screen.findByText('Hello');
+    const textNode = span.firstChild!;
+    const range = document.createRange();
+    range.setStart(textNode, 1);
+    range.setEnd(textNode, 4);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const stage = span.closest<HTMLElement>('.lce-pdf-stage')!;
+    expect(readSelectionRange(stage)).toEqual({page: 0, start: 1, end: 4});
+    fireEvent.mouseUp(span);
+
+    expect(onSelectionChange).toHaveBeenCalledTimes(1);
+    expect(onSelectionChange).toHaveBeenLastCalledWith({
+      page: 0,
+      start: 1,
+      end: 4,
+    });
+
+    fireEvent.keyUp(span, {key: 'Shift'});
+    expect(onSelectionChange).toHaveBeenCalledTimes(1);
+
+    selection.removeAllRanges();
+    fireEvent(document, new Event('selectionchange'));
+    expect(onSelectionChange).toHaveBeenCalledTimes(2);
+    expect(onSelectionChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it('bounds text extraction and publishes the current page before the rest', async () => {
+    const renderer = fakeRenderer({pageCount: 8});
+    let active = 0;
+    let maximumActive = 0;
+    const pending = new Map<number, () => void>();
+    vi.mocked(renderer.handle.textPage).mockImplementation(
+      (pageIndex) =>
+        new Promise<PdfTextChar[]>((resolve) => {
+          active += 1;
+          maximumActive = Math.max(maximumActive, active);
+          pending.set(pageIndex, () => {
+            active -= 1;
+            pending.delete(pageIndex);
+            resolve(textChars(`Page ${pageIndex + 1}`));
+          });
+        }),
+    );
+    renderViewer({renderer, initialPage: 2});
+
+    await waitFor(() => {
+      expect(renderer.handle.textPage).toHaveBeenCalledTimes(4);
+    });
+    expect(maximumActive).toBe(4);
+    expect(vi.mocked(renderer.handle.textPage).mock.calls[0]?.[0]).toBe(1);
+
+    await act(async () => {
+      pending.get(0)?.();
+      await Promise.resolve();
+    });
+    expect(screen.queryByText('Page 2')).toBeNull();
+
+    await act(async () => {
+      pending.get(1)?.();
+      await Promise.resolve();
+    });
+    expect(await screen.findByText('Page 2')).toBeTruthy();
+    expect(maximumActive).toBeLessThanOrEqual(4);
   });
 
   it('exports the viewer contract from the package entry', () => {

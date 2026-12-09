@@ -37,6 +37,13 @@ export type PdfTextChar = {
   dir: number;
 };
 
+/** Selected PDFium character range on a zero-based page; end is exclusive. */
+export type PdfTextSelection = {
+  page: number;
+  start: number;
+  end: number;
+};
+
 /**
  * Geometry parsed once when the PDF asset was uploaded. These are layout
  * hints only; an open document handle is always the source of truth.
@@ -141,4 +148,6 @@ export type PdfViewerProps = {
   onPageChange?: (page: number) => void;
   /** Called once per failure with a `PdfViewerError`; never for aborts. */
   onError?: (error: Error) => void;
+  /** Deduplicated native PDF character selection, or null when it is cleared. */
+  onSelectionChange?: (selection: PdfTextSelection | null) => void;
 };

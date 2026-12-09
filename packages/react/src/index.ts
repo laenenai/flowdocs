@@ -238,6 +238,7 @@ export type {
   PdfPageInfo,
   PdfRect,
   PdfTextChar,
+  PdfTextSelection,
   PdfViewerErrorCode,
   PdfViewerProps,
   PdfViewerSource,

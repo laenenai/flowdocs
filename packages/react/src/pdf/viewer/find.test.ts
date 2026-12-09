@@ -15,6 +15,23 @@ describe('findMatches', () => {
     ]);
   });
 
+  it('maps an expanding lowercase character back to the original range', () => {
+    expect(findMatches(['İ'], 'İ')).toEqual([{page: 0, start: 0, end: 1}]);
+  });
+
+  it('preserves match ranges when an expansion precedes normal text', () => {
+    expect(findMatches(['İ alpha'], 'alpha')).toEqual([
+      {page: 0, start: 2, end: 7},
+    ]);
+  });
+
+  it('preserves repeated match ranges after a lowercase expansion', () => {
+    expect(findMatches(['İabcabc'], 'abc')).toEqual([
+      {page: 0, start: 1, end: 4},
+      {page: 0, start: 4, end: 7},
+    ]);
+  });
+
   it('returns no matches for an empty query or absent text', () => {
     expect(findMatches(['something'], '')).toEqual([]);
     expect(findMatches(['something'], 'missing')).toEqual([]);

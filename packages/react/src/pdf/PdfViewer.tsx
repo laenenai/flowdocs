@@ -13,7 +13,11 @@ import {createPortal} from 'react-dom';
 import type {PdfDocumentHandle} from './renderer';
 import {Camera, type CameraState} from './viewer/camera';
 import {applyFindHighlights, findMatches} from './viewer/find';
-import {buildTextSpans, renderTextSpans} from './viewer/textLayer';
+import {
+  buildTextSpans,
+  readSelectionRange,
+  renderTextSpans,
+} from './viewer/textLayer';
 import {
   fullPageClip,
   selectPageTopology,
@@ -31,6 +35,7 @@ import {
 
 const PAGE_GAP = 16;
 const DEFAULT_VIEWPORT = {width: 800, height: 600};
+const TEXT_EXTRACTION_CONCURRENCY = 4;
 const LAYER_STYLE = {position: 'absolute', inset: 0} as const;
 const TEXT_FIND_STYLES = `
 .lce-pdf-text-layer span::selection { background: rgba(50, 120, 220, 0.35); }
@@ -202,6 +207,7 @@ export function PdfViewer({
   onClose,
   onPageChange,
   onError,
+  onSelectionChange,
 }: PdfViewerProps): JSX.Element {
   const [state, setState] = useState<PdfViewerState>({status: 'loading'});
   const [page, setPage] = useState(() => {
@@ -337,13 +343,39 @@ export function PdfViewer({
     const handle = handleRef.current;
     if (pages === null || handle === null) return;
     let cancelled = false;
-    void Promise.all(
-      pages.map((_, pageIndex) =>
-        handle.textPage(pageIndex).catch((): PdfTextChar[] => []),
-      ),
-    ).then((extracted) => {
-      if (!cancelled && handleRef.current === handle) setTextPages(extracted);
-    });
+    const currentPage = Math.max(
+      0,
+      Math.min(pageRef.current - 1, pages.length - 1),
+    );
+    const order = [
+      currentPage,
+      ...pages.map((_, pageIndex) => pageIndex).filter((i) => i !== currentPage),
+    ];
+    let cursor = 0;
+    const extractNext = async (): Promise<void> => {
+      while (!cancelled && cursor < order.length) {
+        const pageIndex = order[cursor];
+        cursor += 1;
+        if (pageIndex === undefined) return;
+        let extracted: PdfTextChar[];
+        try {
+          extracted = await handle.textPage(pageIndex);
+        } catch {
+          extracted = [];
+        }
+        if (cancelled || handleRef.current !== handle) return;
+        setTextPages((previous) => {
+          const next =
+            previous.length === pages.length
+              ? [...previous]
+              : pages.map((): PdfTextChar[] => []);
+          next[pageIndex] = extracted;
+          return next;
+        });
+      }
+    };
+    const workers = Math.min(TEXT_EXTRACTION_CONCURRENCY, pages.length);
+    for (let index = 0; index < workers; index += 1) void extractNext();
     return () => {
       cancelled = true;
     };
@@ -600,6 +632,32 @@ export function PdfViewer({
     },
     [],
   );
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (pages === null || stage === null || onSelectionChange === undefined) {
+      return;
+    }
+    let previousKey: string | undefined;
+    const publishSelection = () => {
+      const selection = readSelectionRange(stage);
+      const key =
+        selection === null
+          ? 'null'
+          : `${selection.page}:${selection.start}:${selection.end}`;
+      if (key === previousKey) return;
+      previousKey = key;
+      onSelectionChange(selection);
+    };
+    document.addEventListener('selectionchange', publishSelection);
+    stage.addEventListener('mouseup', publishSelection);
+    stage.addEventListener('keyup', publishSelection);
+    return () => {
+      document.removeEventListener('selectionchange', publishSelection);
+      stage.removeEventListener('mouseup', publishSelection);
+      stage.removeEventListener('keyup', publishSelection);
+    };
+  }, [onSelectionChange, pages]);
 
   useEffect(() => {
     closeRef.current?.focus();

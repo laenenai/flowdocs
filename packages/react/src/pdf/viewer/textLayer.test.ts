@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
-import {describe, expect, it} from 'vitest';
+import {afterEach, describe, expect, it} from 'vitest';
 import type {PdfTextChar} from '../types';
 import {
   buildTextSpans,
+  readSelectionRange,
   renderTextSpans,
   type TextLayerViewport,
 } from './textLayer';
+
+afterEach(() => {
+  document.getSelection()?.removeAllRanges();
+  document.body.replaceChildren();
+});
 
 const viewport: TextLayerViewport = {
   widthPt: 200,
@@ -122,5 +128,46 @@ describe('renderTextSpans', () => {
     expect(element?.dataset.charEnd).toBe('3');
     expect(element?.style.color).toBe('transparent');
     expect(element?.style.position).toBe('absolute');
+    expect(element?.style.userSelect).toBe('text');
+    expect(element?.style.pointerEvents).toBe('auto');
+  });
+});
+
+function selectionFixture(text: string): {root: HTMLElement; textNode: Text} {
+  const root = document.createElement('div');
+  root.dataset.page = '3';
+  const layer = document.createElement('div');
+  const chars = Array.from(text).map((symbol, index) =>
+    character(symbol.codePointAt(0)!, {x: 10 + index * 6}),
+  );
+  renderTextSpans(layer, buildTextSpans(chars, {...viewport, scale: 1}));
+  root.append(layer);
+  document.body.append(root);
+  const textNode = layer.querySelector('span')?.firstChild;
+  if (!(textNode instanceof Text)) throw new Error('text span was not mounted');
+  return {root, textNode};
+}
+
+describe('readSelectionRange', () => {
+  it('maps a partial native selection inside a grouped run to PDF characters', () => {
+    const {root, textNode} = selectionFixture('Hello');
+    expect(readSelectionRange(root)).toBeNull();
+    const range = document.createRange();
+    range.setStart(textNode, 1);
+    range.setEnd(textNode, 4);
+    const selection = document.getSelection()!;
+    selection.addRange(range);
+
+    expect(readSelectionRange(root)).toEqual({page: 2, start: 1, end: 4});
+  });
+
+  it('counts Unicode code points rather than UTF-16 units in selection offsets', () => {
+    const {root, textNode} = selectionFixture('A😀B');
+    const range = document.createRange();
+    range.setStart(textNode, 3);
+    range.setEnd(textNode, 4);
+    document.getSelection()!.addRange(range);
+
+    expect(readSelectionRange(root)).toEqual({page: 2, start: 2, end: 3});
   });
 });
