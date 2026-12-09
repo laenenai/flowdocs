@@ -108,7 +108,7 @@ npm run typecheck
 npm test
 npm run build
 npm run smoke:collab
-npm run smoke:flowdoc
+npm run templates:validate
 ```
 
 For `@lexical-collab/server` (and any image containing it), the gate

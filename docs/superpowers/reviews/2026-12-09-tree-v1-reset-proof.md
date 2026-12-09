@@ -2,7 +2,7 @@
 
 Date: 2026-12-09
 Branch: `feat/tree-v1-reset`
-Base: `949c859` (rebased onto `github/main`)
+Base: `9918ada` (rebased onto current `github/main`)
 Worktree: `/Users/plaenen/.local/share/opencode/worktree/e4d59a/tree-v1-reset`
 
 This record covers the final stage: retiring `apps/web`, moving every live tree
@@ -30,11 +30,12 @@ local storage, mock translation, `TEST_DATABASE_URL` and `DATABASE_URL` on
 
 | Gate | Result |
 | --- | --- |
-| Server suite | **140 files / 1677 tests passed**, 0 failed, 0 skipped |
+| Server suite | **143 files / 1,704 tests passed**, 0 failed, 0 skipped |
 | React package | **37 files / 269 tests passed** |
 | MCP package | **2 files / 13 tests passed** |
-| `@flowdoc/app-web` | **17 files / 125 tests passed** |
-| `flowdoc-template-authoring` | **4 files / 82 tests passed** |
+| `@flowdoc/app-web` | **19 files / 144 tests passed** |
+| `flowdoc-template-authoring` | **6 files / 101 tests passed** |
+| Whole-project total | **2,231 tests passed** (the requested pre-review baseline was 2,203; this round added 28 regressions, 3 server, 6 app-web, 19 template-authoring/CodeMirror) |
 | Root `npm run typecheck` | **PASS** |
 | Root `npm run build` | **PASS** |
 | Go suite (`go test -count=1 ./...`) | **PASS** for all `apps/flowdoc-app` packages |
@@ -181,12 +182,88 @@ branch; the BFF/SPA round has not started.
   accepted when the second identity accepts it, without a reload (BFF-proxied
   review SSE).
 
-### Remaining for the BFF/SPA round
+### BFF/SPA round and final product gaps — closed
 
-- Comments and history UI. The server/history reads and their pagination are
-  covered, but the SPA has no comments or version-history surfaces yet.
-- Expanded proofs beyond the single-tree author/reviewer flow: multi-instance
-  review replay, restore/erasure, and section-recipient SSE grants.
+The previously listed gaps are implemented and proved:
+
+- Section content comments are mounted in `SectionEditor` through the
+  same-origin BFF adapter, with author identity and canonical `canComment`.
+- Section content history and owner-only tree history list/preview/restore are
+  wired into `TreePage`; stale/conflict handling refreshes the tree and
+  remounts the restored editor.
+- `app-tree-e2e` covers comment create/reply/resolve and per-section isolation,
+  section history preview/restore, tree history preview/restore, explicit tree
+  acceptance, submitter self-accept suppression, and acceptance invalidation
+  after a structural restore.
+- The server proves section-scoped SSE isolation, and the multi-instance proof
+  covers cross-instance review replay plus section-recipient event scoping.
+
+### Final whole-branch review fixes (2026-12-09)
+
+| Gate | Result |
+| --- | --- |
+| Focused review regressions | **PASS** — `tree-review.integration`, `requirements.integration`, `review-invalidation`, `section-review`, `restore`, `authoring`; `SectionEditor`, `TreePage`, `TreeReviewPanel`, `HistoryPanel` |
+| Full server suite (fresh DB) | **PASS** — 143 files / 1,704 tests, 0 failed, 0 skipped |
+| Full Go suite | **PASS** — all `apps/flowdoc-app` packages |
+| `@flowdoc/app-web` tests / typecheck / build | **PASS** — 19 files / 144 tests |
+| `flowdoc-template-authoring` tests / build | **PASS** — 6 files / 101 tests |
+| Root typecheck / build | **PASS** |
+| Fresh migrate / status / idempotent rerun | **PASS** — `Applied: 10`, `Pending: 0` |
+| `node scripts/app-tree-e2e.mjs` | **PASS** — comments, history, restore, explicit tree accept, self-accept projection |
+| `node scripts/tree-multi-instance-e2e.mjs` | **PASS** — review replay and section-grant isolation |
+| `templates:validate -- templates/tree-starter/1.0.0.yaml` | **PASS** — schema 1, hash printed |
+| `docs:html:check` / `docs:mcp:check` | **PASS** — guide and 23 MCP tools current |
+| Release checks (`node --test scripts/tree-security-release-checks.test.mjs`) | **PASS** — 17 tests |
+| `git diff --check` | **PASS** |
+
+Findings closed:
+
+1. **Derived acceptance survives structural edits.** Every structural authoring
+   mutation (add, rename, remove, move) now calls `invalidateTreeAcceptance`
+   with `force: true`, matching restore/upgrade. A regression derives
+   acceptance from accepted required sections without `acceptTree`, renames an
+   optional sibling, and asserts the durable `acceptance_invalidated_at` stamp
+   and non-`accepted` derived state. Explicit `acceptTree` still clears the
+   invalidation and remains covered.
+2. **Requirements projection offered self-accept.** `loadSectionRequirement`
+   now takes the latest submitter and section last editor into account. A
+   submitted section shows `return` but not `accept` to an edit+review
+   principal who submitted it (or is its last editor); a different reviewer
+   still sees `accept`. The old vacuous editor-without-review test remains, and
+   new submitter/last-editor regressions replace the missing coverage.
+3. **Comment capability was inferred from edit.** `TreePage` passes the
+   canonical node `comment` capability separately from `readOnly`. Component
+   tests pin `comment:true,edit:false` (comments available on a read-only
+   editor) and `edit:true,comment:false` (editable editor with no comment UI).
+4. **Lock actions ignored projected authority.** `TreeReviewPanel` renders
+   Lock/Unlock only when the section projection contains the matching action
+   and the block lock state agrees. Tests cover projected lock, projected
+   unlock, missing action, and stale/disagreeing lock state.
+5. **Proof document stale.** Counts, rebase base, expanded browser/SSE proofs,
+   CodeMirror/schema-1 integration, and non-rerun historical proofs are
+   recorded here.
+
+### Not rerun this round
+
+- `tree-two-tab-sync`, `tree-collaboration-security-e2e`, and
+  `smoke:collab` were not rerun after the final rebase; their last recorded
+  results above stand, and the rebase did not touch their code paths.
+- The historical Stage 5 `tree-two-tab-sync` / collaboration-security rows are
+  retained as history, not as fresh evidence for this round.
+
+### CodeMirror rebase integration
+
+- `github/main`'s CodeMirror `SourceEditor`, `editor-utils`, lazy authoring
+  route, tsup, and styles are preserved.
+- The advisory `manifest-schema` and its AJV tests are ported to schema-1
+  tree-only: one root branch with tree policies/placements, section-owned
+  blocks/checks, host content, explicit owner ACL, `en`/`ar` locale, and no
+  `legacyMigration`, document-template `approval`, or schema-2/3 fixtures.
+- CodeMirror dependencies live in `packages/template-authoring`; the existing
+  `yaml` runtime dependency remains in `packages/server`, and the install graph
+  resolves both without duplicate or omitted packages.
+- Deletions from the tree reset win: `apps/web`, `scripts/app-showcase-e2e.mjs`,
+  the old document E2E scripts, and the vendor-policy fixture stay retired.
 
 ## Proof/fixture migration
 
