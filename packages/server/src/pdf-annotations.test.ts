@@ -87,6 +87,24 @@ async function insertAsset(documentId: string, id: string): Promise<void> {
   );
 }
 
+async function insertImageAsset(documentId: string, id: string): Promise<void> {
+  await pool.query(
+    `INSERT INTO document_assets
+       (id, document_id, storage_key, mime_type, byte_size, sha256, width,
+        height, key_version, provider, nonce, tag)
+     VALUES ($1, $2, $3, 'image/png', 3, $4, 1, 1,
+             1, 'local', $5, $6)`,
+    [
+      id,
+      documentId,
+      `pdf-annotations-image-test/${id}`,
+      randomUUID().replaceAll('-', '').padEnd(64, '0'),
+      Buffer.alloc(12),
+      Buffer.alloc(16),
+    ],
+  );
+}
+
 async function withFixture(
   run: (fixture: Fixture) => Promise<void>,
 ): Promise<void> {
@@ -300,6 +318,88 @@ describe.skipIf(!TEST_DATABASE_URL)('PDF annotation HTTP routes', () => {
         'SELECT count(*)::int AS count FROM pdf_annotations WHERE document_id = $1',
         [fixture.documentId],
       )).resolves.toMatchObject({rows: [{count: 0}]});
+    });
+  });
+
+  it('returns 404 for list/create on an image asset and stores nothing', async () => {
+    await withFixture(async (fixture) => {
+      const imageAssetId = randomUUID();
+      await insertImageAsset(fixture.documentId, imageAssetId);
+      const path = annotationsPath(fixture, imageAssetId);
+
+      const listed = await request('GET', path, 'viewer', fixture.documentId);
+      const created = await request(
+        'POST',
+        path,
+        'commenter',
+        fixture.documentId,
+        validBody(),
+      );
+
+      expect([listed.status, created.status]).toEqual([404, 404]);
+      await expect(pool.query(
+        'SELECT count(*)::int AS count FROM pdf_annotations WHERE document_id = $1',
+        [fixture.documentId],
+      )).resolves.toMatchObject({rows: [{count: 0}]});
+    });
+  });
+
+  it.each([
+    ['page beyond page_count', {page: 3}],
+    ['non-finite quad', {geometry: {quads: [{x: Number.NaN, y: 0, w: 1, h: 1}]}}],
+  ])('rejects a patch with %s without mutating the annotation', async (_name, patch) => {
+    await withFixture(async (fixture) => {
+      const created = await createAnnotation(fixture);
+      expect(created.status).toBe(201);
+      const annotation = (await created.json()) as Annotation;
+
+      const response = await request(
+        'PATCH',
+        annotationPath(fixture, annotation.id),
+        'commenter',
+        fixture.documentId,
+        patch,
+      );
+      expect(response.status).toBe(400);
+      expect(await listAnnotations(fixture)).toEqual([annotation]);
+    });
+  });
+
+  it('keeps documentId, assetId, and authorId immutable while applying mutable patch fields', async () => {
+    await withFixture(async (fixture) => {
+      const created = await createAnnotation(fixture);
+      expect(created.status).toBe(201);
+      const annotation = (await created.json()) as Annotation;
+
+      const response = await request(
+        'PATCH',
+        annotationPath(fixture, annotation.id),
+        'commenter',
+        fixture.documentId,
+        {
+          documentId: fixture.otherDocumentId,
+          assetId: fixture.otherAssetId,
+          authorId: 'mallory',
+          quote: 'only this quote changed',
+        },
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        id: annotation.id,
+        assetId: fixture.assetId,
+        authorId: 'author-1',
+        quote: 'only this quote changed',
+      });
+      await expect(pool.query(
+        `SELECT document_id, asset_id, author_id, quote
+           FROM pdf_annotations WHERE id = $1`,
+        [annotation.id],
+      )).resolves.toMatchObject({rows: [{
+        document_id: fixture.documentId,
+        asset_id: fixture.assetId,
+        author_id: 'author-1',
+        quote: 'only this quote changed',
+      }]});
     });
   });
 

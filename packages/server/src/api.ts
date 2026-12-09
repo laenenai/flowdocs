@@ -1295,7 +1295,9 @@ export function createApi(
       const assetId = requireAssetId(pathParam(req, 'assetId'));
       await requireDocumentAccess(req, id, 'read');
       const asset = await getAsset(id, assetId);
-      if (asset === null) throw new HttpError(404, 'Asset not found');
+      if (asset === null || asset.mimeType !== 'application/pdf') {
+        throw new HttpError(404, 'Asset not found');
+      }
       res.json({annotations: await listPdfAnnotations(id, assetId)});
     }),
   );
@@ -1307,7 +1309,9 @@ export function createApi(
       const assetId = requireAssetId(pathParam(req, 'assetId'));
       const claims = await requireDocumentAccess(req, id, 'comment');
       const asset = await getAsset(id, assetId);
-      if (asset === null) throw new HttpError(404, 'Asset not found');
+      if (asset === null || asset.mimeType !== 'application/pdf') {
+        throw new HttpError(404, 'Asset not found');
+      }
       const input = readPdfAnnotationCreate(req.body, asset.pageCount ?? null);
       const annotation = await createPdfAnnotation(
         id,
@@ -1327,7 +1331,9 @@ export function createApi(
       const annotationId = requireAnnotationId(pathParam(req, 'annotationId'));
       const claims = await requireDocumentAccess(req, id, 'comment');
       const asset = await getAsset(id, assetId);
-      if (asset === null) throw new HttpError(404, 'Asset not found');
+      if (asset === null || asset.mimeType !== 'application/pdf') {
+        throw new HttpError(404, 'Asset not found');
+      }
       const existing = await getPdfAnnotation(id, assetId, annotationId);
       if (existing === null) {
         throw new HttpError(404, 'PDF annotation not found');
@@ -1350,7 +1356,9 @@ export function createApi(
       const annotationId = requireAnnotationId(pathParam(req, 'annotationId'));
       const claims = await requireDocumentAccess(req, id, 'comment');
       const asset = await getAsset(id, assetId);
-      if (asset === null) throw new HttpError(404, 'Asset not found');
+      if (asset === null || asset.mimeType !== 'application/pdf') {
+        throw new HttpError(404, 'Asset not found');
+      }
       const existing = await getPdfAnnotation(id, assetId, annotationId);
       if (existing === null) {
         throw new HttpError(404, 'PDF annotation not found');
