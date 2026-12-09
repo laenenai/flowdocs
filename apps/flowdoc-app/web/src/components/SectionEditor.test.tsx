@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CollaborativeEditorProps, CommentsConfig } from 'flowdoc';
@@ -207,6 +207,40 @@ describe('SectionEditor', () => {
       blocks,
       sections,
     });
+  });
+
+  it('keeps the editor mounted and clears a non-fatal error when the provider reconnects', async () => {
+    render(
+      <SectionEditor
+        documentId={TREE_ID}
+        contentDocumentId={CONTENT_ID}
+        readOnly={false}
+        canComment
+        collabUrl="ws://shared.test"
+        collaborationSocket={{ id: 'shared-socket' } as never}
+        accessToken="tree-token"
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('collaborative-editor')).toBeTruthy());
+
+    act(() => {
+      editorCapture.props?.onError?.(
+        new Error('Collaboration connection closed (code 1005).'),
+      );
+    });
+
+    expect(screen.getByTestId('collaborative-editor')).toBeTruthy();
+    expect(screen.getByText(/Collaboration connection lost\. Reconnecting…/)).toBeTruthy();
+    expect(screen.getByText(/code 1005/)).toBeTruthy();
+    expect(editorCapture.unmounts).not.toContain(CONTENT_ID);
+
+    act(() => {
+      editorCapture.props?.onStatusChange?.('connected');
+    });
+
+    expect(screen.queryByText(/Collaboration connection lost\. Reconnecting…/)).toBeNull();
+    expect(screen.getByTestId('collaborative-editor')).toBeTruthy();
   });
 
   it('waits for a shared token and socket instead of opening a private socket', () => {

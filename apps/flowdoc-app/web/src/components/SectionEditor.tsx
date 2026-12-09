@@ -7,6 +7,7 @@ import {
   type CollaborationSocket,
   type CommandsConfig,
   type CommentsConfig,
+  type EditorStatus,
   type MentionsConfig,
   type SectionPolicyMap,
 } from 'flowdoc';
@@ -81,7 +82,11 @@ export function SectionEditor({
   const [config, setConfig] = useState<AppConfig | null>(
     shared ? { collabUrl, bucket: '' } : null,
   );
+  // The boot config fetch is fatal: without it there is no editor to show.
   const [configError, setConfigError] = useState<string | null>(null);
+  // Provider/editor errors are non-fatal: the editor stays mounted so the
+  // shared socket can reconnect and unsynced local edits survive.
+  const [editorError, setEditorError] = useState<string | null>(null);
 
   useEffect(() => {
     if (shared) return;
@@ -100,8 +105,18 @@ export function SectionEditor({
     };
   }, [shared]);
 
+  // A different section means a different room; a stale error banner from the
+  // previous provider must not follow the editor across documents.
+  useEffect(() => {
+    setEditorError(null);
+  }, [contentDocumentId]);
+
   const handleEditorError = useCallback((error: Error) => {
-    setConfigError(error.message);
+    setEditorError(error.message);
+  }, []);
+
+  const handleStatusChange = useCallback((status: EditorStatus) => {
+    if (status === 'connected') setEditorError(null);
   }, []);
 
   const assets = useMemo<AssetsConfig>(
@@ -169,6 +184,11 @@ export function SectionEditor({
       data-tree-document-id={documentId}
       data-content-document-id={contentDocumentId}
     >
+      {editorError !== null ? (
+        <div className="banner banner-error" role="status">
+          Collaboration connection lost. Reconnecting… {editorError}
+        </div>
+      ) : null}
       <CollaborativeEditor
         key={contentDocumentId}
         documentId={contentDocumentId}
@@ -178,6 +198,7 @@ export function SectionEditor({
         refreshAccessToken={editorRefresh}
         user={{ name: user.name, color: user.color }}
         onError={handleEditorError}
+        onStatusChange={handleStatusChange}
         placeholder="Start writing this section…"
         className="app-collaborative-editor"
         readOnly={readOnly}
