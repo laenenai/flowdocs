@@ -23,11 +23,13 @@ import {
   type LexicalNode,
 } from 'lexical';
 import {describe, expect, it} from 'vitest';
+import type {CanonicalBlock} from 'flowdoc-canonical';
 
 import {createHeadlessEditor} from '../editor.js';
 import {$createHostAnchorNode} from '../host-anchor-node.js';
 import {$blockFromCanonical, $blockToCanonical} from './blocks.js';
 import {CanonicalMissingBlockIdError, CanonicalUnsupportedNodeError} from './errors.js';
+import {CANONICAL_BLOCK_HANDLERS} from './registry.js';
 
 const ctx = {
   assets: () => undefined,
@@ -341,6 +343,65 @@ describe('$blockToCanonical', () => {
         ).toThrow(CanonicalUnsupportedNodeError);
       },
       {discrete: true},
+    );
+  });
+
+  it('hydrates every canonical block type the registry produces', () => {
+    const samples: CanonicalBlock[] = [
+      {id: 'b1', type: 'paragraph', attrs: {}},
+      {id: 'b2', type: 'heading', attrs: {level: 2}},
+      {id: 'b3', type: 'quote', attrs: {}, children: []},
+      {id: 'b4', type: 'code', attrs: {language: null}},
+      {id: 'b5', type: 'bulleted-list', attrs: {listType: 'bullet'}, children: []},
+      {
+        id: 'b6',
+        type: 'numbered-list',
+        attrs: {listType: 'number', start: 3},
+        children: [],
+      },
+      {id: 'b7', type: 'check-list', attrs: {listType: 'check'}, children: []},
+      {id: 'b8', type: 'list-item', attrs: {checked: null, value: 0}},
+      {id: 'b9', type: 'table', attrs: {}, children: []},
+      {id: 'b10', type: 'table-row', attrs: {}, children: []},
+      {
+        id: 'b11',
+        type: 'table-cell',
+        attrs: {colSpan: 1, rowSpan: 1, header: false},
+        children: [],
+      },
+      {id: 'b12', type: 'horizontalrule', attrs: {}},
+      {
+        id: 'b13',
+        type: 'host-anchor',
+        attrs: {
+          anchorType: 'claim',
+          ref: 'r',
+          label: 'L',
+          display: 'block',
+        },
+      },
+    ];
+
+    const editor = createHeadlessEditor();
+    editor.update(
+      () => {
+        for (const sample of samples) {
+          expect(
+            () => $blockFromCanonical(sample, ctx),
+            sample.type,
+          ).not.toThrow();
+        }
+      },
+      {discrete: true},
+    );
+
+    const produced = new Set(
+      [...CANONICAL_BLOCK_HANDLERS.values()].flatMap(
+        (handler) => handler.canonicalTypes,
+      ),
+    );
+    expect(samples.map((sample) => sample.type).sort()).toEqual(
+      [...produced].sort(),
     );
   });
 });

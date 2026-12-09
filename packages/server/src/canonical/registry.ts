@@ -46,6 +46,8 @@ import {
 } from './blocks.js';
 
 export type CanonicalBlockHandler = {
+  /** Canonical block types this handler produces and hydrates. */
+  readonly canonicalTypes: readonly string[];
   toCanonical(
     node: LexicalNode,
     ctx: CanonicalConversionContext,
@@ -139,6 +141,7 @@ function listTypeFromCanonical(block: CanonicalBlock): ListType {
 }
 
 const paragraphHandler: CanonicalBlockHandler = {
+  canonicalTypes: ['paragraph'],
   toCanonical: (node, ctx) => ({
     id: $requireBlockId(node),
     type: 'paragraph',
@@ -155,6 +158,7 @@ const paragraphHandler: CanonicalBlockHandler = {
 };
 
 const headingHandler: CanonicalBlockHandler = {
+  canonicalTypes: ['heading'],
   toCanonical: (node, ctx) => ({
     id: $requireBlockId(node),
     type: 'heading',
@@ -171,6 +175,7 @@ const headingHandler: CanonicalBlockHandler = {
 };
 
 const quoteHandler: CanonicalBlockHandler = {
+  canonicalTypes: ['quote'],
   toCanonical: (node, ctx) => ({
     id: $requireBlockId(node),
     type: 'quote',
@@ -187,6 +192,7 @@ const quoteHandler: CanonicalBlockHandler = {
 };
 
 const codeHandler: CanonicalBlockHandler = {
+  canonicalTypes: ['code'],
   toCanonical: (node, ctx) => ({
     id: $requireBlockId(node),
     type: 'code',
@@ -205,6 +211,7 @@ const codeHandler: CanonicalBlockHandler = {
 };
 
 const listHandler: CanonicalBlockHandler = {
+  canonicalTypes: ['bulleted-list', 'numbered-list', 'check-list'],
   toCanonical: (node, ctx) => {
     const list = node as ListNode;
     const listType = list.getListType();
@@ -234,6 +241,7 @@ const listHandler: CanonicalBlockHandler = {
 };
 
 const listItemHandler: CanonicalBlockHandler = {
+  canonicalTypes: ['list-item'],
   toCanonical: (node, ctx) => {
     const item = node as ListItemNode;
     const content: NonNullable<CanonicalBlock['content']> = [];
@@ -275,6 +283,7 @@ const listItemHandler: CanonicalBlockHandler = {
 };
 
 const tableHandler: CanonicalBlockHandler = {
+  canonicalTypes: ['table'],
   toCanonical: (node, ctx) => ({
     id: $requireBlockId(node),
     type: 'table',
@@ -291,6 +300,7 @@ const tableHandler: CanonicalBlockHandler = {
 };
 
 const tableRowHandler: CanonicalBlockHandler = {
+  canonicalTypes: ['table-row'],
   toCanonical: (node, ctx) => ({
     id: $requireBlockId(node),
     type: 'table-row',
@@ -307,6 +317,7 @@ const tableRowHandler: CanonicalBlockHandler = {
 };
 
 const tableCellHandler: CanonicalBlockHandler = {
+  canonicalTypes: ['table-cell'],
   toCanonical: (node, ctx) => {
     const cell = node as TableCellNode;
     return {
@@ -342,6 +353,7 @@ const tableCellHandler: CanonicalBlockHandler = {
 };
 
 const horizontalRuleHandler: CanonicalBlockHandler = {
+  canonicalTypes: ['horizontalrule'],
   toCanonical: (node) => ({
     id: $requireBlockId(node),
     type: 'horizontalrule',
@@ -351,6 +363,7 @@ const horizontalRuleHandler: CanonicalBlockHandler = {
 };
 
 const hostAnchorHandler: CanonicalBlockHandler = {
+  canonicalTypes: ['host-anchor'],
   toCanonical: (node) => {
     const anchor = node as HostAnchorNode;
     return {
@@ -389,6 +402,20 @@ export const CANONICAL_BLOCK_HANDLERS: ReadonlyMap<
   ['horizontalrule', horizontalRuleHandler],
   ['host-anchor', hostAnchorHandler],
 ]);
+
+/**
+ * Canonical block type to the handler that hydrates it. Derived from the
+ * handlers themselves so a handler cannot ship with a canonical type that the
+ * hydrator does not know about.
+ */
+export const CANONICAL_TYPE_HANDLERS: ReadonlyMap<
+  string,
+  CanonicalBlockHandler
+> = new Map(
+  [...CANONICAL_BLOCK_HANDLERS.values()].flatMap((handler) =>
+    handler.canonicalTypes.map((type) => [type, handler] as const),
+  ),
+);
 
 /**
  * Fail when a registered node type has no block handler, inline converter, or

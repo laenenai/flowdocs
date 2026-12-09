@@ -7,24 +7,10 @@ import {
   CanonicalUnsupportedNodeError,
 } from './errors.js';
 import {type CanonicalConversionContext} from './inline.js';
-import {CANONICAL_BLOCK_HANDLERS} from './registry.js';
-
-/** Canonical block type to the Lexical type whose handler builds it. */
-const CANONICAL_TYPE_TO_LEXICAL: Readonly<Record<string, string>> = {
-  'bulleted-list': 'list',
-  'check-list': 'list',
-  code: 'code',
-  heading: 'heading',
-  'host-anchor': 'host-anchor',
-  horizontalrule: 'horizontalrule',
-  'list-item': 'listitem',
-  'numbered-list': 'list',
-  paragraph: 'paragraph',
-  quote: 'quote',
-  table: 'table',
-  'table-cell': 'tablecell',
-  'table-row': 'tablerow',
-};
+import {
+  CANONICAL_BLOCK_HANDLERS,
+  CANONICAL_TYPE_HANDLERS,
+} from './registry.js';
 
 /**
  * Return a block's stable id, or throw when the node has none. Block ids are
@@ -68,11 +54,7 @@ export function $blockFromCanonical(
   block: CanonicalBlock,
   ctx: CanonicalConversionContext,
 ): LexicalNode {
-  const lexicalType = CANONICAL_TYPE_TO_LEXICAL[block.type];
-  const handler =
-    lexicalType === undefined
-      ? undefined
-      : CANONICAL_BLOCK_HANDLERS.get(lexicalType);
+  const handler = CANONICAL_TYPE_HANDLERS.get(block.type);
   if (handler === undefined) {
     throw new CanonicalUnsupportedNodeError(block.type);
   }
