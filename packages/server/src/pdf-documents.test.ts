@@ -95,6 +95,24 @@ async function rowsCreatedBy(actorId: string): Promise<number> {
   return result.rows[0]!.count;
 }
 
+async function insertAsset(documentId: string, id: string): Promise<void> {
+  await pool.query(
+    `INSERT INTO document_assets
+       (id, document_id, storage_key, mime_type, byte_size, sha256, width,
+        height, page_count, key_version, provider, nonce, tag)
+     VALUES ($1, $2, $3, 'application/pdf', 4, $4, 612, 792, 3,
+             1, 'local', $5, $6)`,
+    [
+      id,
+      documentId,
+      `pdf-documents-test/${id}`,
+      randomUUID().replaceAll('-', '').padEnd(64, '0'),
+      Buffer.alloc(12),
+      Buffer.alloc(16),
+    ],
+  );
+}
+
 describe('standalone PDF document route registration', () => {
   it('registers POST /api/pdf-documents with write capability and documents it', async () => {
     expect(TREE_ROUTE_COVERAGE).toContainEqual({
@@ -161,6 +179,66 @@ describe.skipIf(!TEST_DATABASE_URL)('standalone PDF document HTTP routes', () =>
       expect(await assets.json()).toEqual({assets: []});
     },
   );
+
+  it('does not expose document B assets to a viewer token scoped to document A', async () => {
+    const documentAResponse = await createPdfDocument('editor', {
+      title: `Asset list scope A ${randomUUID()}`,
+    });
+    const documentBResponse = await createPdfDocument('editor', {
+      title: `Asset list scope B ${randomUUID()}`,
+    });
+    expect(documentAResponse.status).toBe(201);
+    expect(documentBResponse.status).toBe(201);
+    const documentA = await documentAResponse.json() as {id: string; title: string};
+    const documentB = await documentBResponse.json() as {id: string; title: string};
+    createdDocumentIds.push(documentA.id, documentB.id);
+    const documentBAssetId = randomUUID();
+    await insertAsset(documentB.id, documentBAssetId);
+
+    const response = await fetch(
+      `${baseUrl}/api/documents/${documentB.id}/assets`,
+      {headers: {authorization: `Bearer ${await documentToken(documentA.id)}`}},
+    );
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({
+      code: 'NoSuchKey',
+      error: 'Document not found',
+    });
+  });
+
+  it('excludes soft-deleted assets while listing live assets for a document viewer', async () => {
+    const createdResponse = await createPdfDocument('editor', {
+      title: `Asset list soft deletion ${randomUUID()}`,
+    });
+    expect(createdResponse.status).toBe(201);
+    const created = await createdResponse.json() as {id: string; title: string};
+    createdDocumentIds.push(created.id);
+    const liveAssetId = randomUUID();
+    const deletedAssetId = randomUUID();
+    await insertAsset(created.id, liveAssetId);
+    await insertAsset(created.id, deletedAssetId);
+    await expect(pool.query(
+      `UPDATE document_assets
+          SET deleted_at = now()
+        WHERE id = $1 AND document_id = $2
+        RETURNING id`,
+      [deletedAssetId, created.id],
+    )).resolves.toMatchObject({rows: [{id: deletedAssetId}]});
+
+    const response = await fetch(
+      `${baseUrl}/api/documents/${created.id}/assets`,
+      {headers: {authorization: `Bearer ${await documentToken(created.id)}`}},
+    );
+
+    expect(response.status).toBe(200);
+    const body = await response.json() as {
+      assets: Array<{id: string; documentId: string}>;
+    };
+    expect(body.assets).toHaveLength(1);
+    expect(body.assets[0]).toMatchObject({id: liveAssetId, documentId: created.id});
+    expect(body.assets).not.toContainEqual(expect.objectContaining({id: deletedAssetId}));
+  });
 
   it('rejects a viewer with 403 and inserts nothing', async () => {
     const title = `Viewer must not create ${randomUUID()}`;
