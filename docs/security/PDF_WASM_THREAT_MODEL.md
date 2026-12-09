@@ -143,7 +143,7 @@ memory-safety or logic bug, hangs the parser, or corrupts the worker's
 bookkeeping.
 
 **Control:** PDFium is reached only through the coarse buffer-in/buffer-out Rust
-facade in `packages/pdfium-wasm` (spike plan); no `unwrap()` on untrusted bytes;
+facade in `packages/pdfium-wasm` (planned, M0); no `unwrap()` on untrusted bytes;
 every failure becomes a typed `PdfError` (`OpenFailed`, `RenderFailed`,
 `TextFailed`, `LimitExceeded`, `EncryptedUnsupported`). Parsing runs in the
 dedicated worker, never on the main thread. The worker is terminated and replaced
@@ -151,10 +151,11 @@ on panic, OOM, or a missed deadline; state is never reused. The engine revision 
 pinned (TH-15) and updated deliberately with a corpus re-run.
 
 **Verification:** `packages/pdfium-wasm/tests/open.test.mjs`,
-`render.test.mjs`, and `text.test.mjs`; the malformed/truncated corpus in
-`scripts/pdf-corpus` (qpdf and hex edits) returns typed errors, never a crash or
-an unhandled rejection; a forced panic in a test produces a fresh worker and a
-visible error card; `cargo test` and `wasm-pack build` are green.
+`render.test.mjs`, and `text.test.mjs` (planned, M0); the malformed/truncated
+corpus in `scripts/pdf-corpus` (qpdf and hex edits; planned, M0) returns typed
+errors, never a crash or an unhandled rejection; a forced panic in a test
+produces a fresh worker and a visible error card; `cargo test` and
+`wasm-pack build` are green once that package lands.
 
 ### TH-02 Embedded JavaScript, Launch, and URI actions
 
@@ -177,8 +178,8 @@ before the binary is accepted.
 `/AA`, `/Launch`, `/URI (https://example.invalid/)`, and `/SubmitForm`; the
 Playwright test asserts no navigation, no request to the URI host, no dialog, and
 no console script execution; `scripts/pdfium/fetch-pdfium.mjs` and
-`docs/decisions/2026-12-09-pdfium-wasm-build.md` record and assert
-`PDF_ENABLE_V8=OFF`.
+`docs/decisions/2026-12-09-pdfium-wasm-build.md` (both planned, M0) record and
+assert `PDF_ENABLE_V8=OFF`.
 
 ### TH-03 Embedded files and portfolios
 
@@ -324,8 +325,9 @@ inlines them), verifies the hash, and transfers the bytes to the worker; the
 worker re-verifies before `WebAssembly.instantiate` and has no fetch path of its
 own (TH-10). The same manifest is checked in CI, and the pinned PDFium revision
 and artifact SHA-256 are recorded by `scripts/pdfium/fetch-pdfium.mjs` and
-`docs/decisions/2026-12-09-pdfium-wasm-build.md`. The worker response CSP allows
-only `script-src 'self' 'wasm-unsafe-eval'` and no `connect-src`.
+`docs/decisions/2026-12-09-pdfium-wasm-build.md` (both planned, M0). The worker
+response CSP allows only `script-src 'self' 'wasm-unsafe-eval'` and no
+`connect-src`.
 
 **Verification:** a tamper test flips one byte in the served `.wasm` and asserts
 the worker refuses with an engine-integrity error and the viewer stays on the
@@ -427,7 +429,7 @@ logout, user switch, or asset deletion on a shared device.
 **Control:** PDF asset responses use
 `Content-Disposition: attachment`, `Cache-Control: no-store`, and
 `X-Content-Type-Options: nosniff` through
-`packages/server/src/pdf-serving.ts` (Plan 1d, Task 5); no presigned URLs. The
+`packages/server/src/pdf-serving.ts` (planned, Plan 1d); no presigned URLs. The
 thumbnail cache is encrypted AES-GCM with a per-device, non-extractable WebCrypto
 key, keyed by asset id + page + target size + renderer version; the plaintext
 never enters CacheStorage or a service worker. The cache is cleared on logout
@@ -435,8 +437,9 @@ never enters CacheStorage or a service worker. The cache is cleared on logout
 switch; tile/page caches are memory-only and dropped on viewer close; blob URLs
 are revoked on unmount.
 
-**Verification:** `packages/server/src/pdf-serving.test.ts` asserts the three
-headers for `application/pdf` and leaves image caching unchanged; an E2E inspects IndexedDB
+**Verification:** `packages/server/src/pdf-serving.test.ts` (planned, Plan 1d)
+asserts the three headers for `application/pdf` and leaves image caching
+unchanged; an E2E inspects IndexedDB
 after rendering and finds no `%PDF-`, no plaintext text, and no page image — only
 ciphertext, nonce, and version; logout and asset deletion clear the cache
 database; the HTTP cache for an asset fetch is empty.
@@ -472,23 +475,26 @@ project cannot distribute.
 **Control:** PDFium is fetched from a pinned revision with a verified SHA-256 by
 `scripts/pdfium/fetch-pdfium.mjs`, recorded in
 `docs/decisions/2026-12-09-pdfium-wasm-build.md` and
-`packages/pdfium-wasm/vendor/pdfium/README.md`; no floating download. The Rust
-workspace commits `Cargo.lock`; `cargo audit` and `cargo deny check` (`deny.toml`)
-run when the Rust project exists. `npm run security:check` runs
+`packages/pdfium-wasm/vendor/pdfium/README.md` (all three planned, M0); no
+floating download. The Rust workspace (planned, M0) commits `Cargo.lock`;
+`cargo audit` and `cargo deny check` against `deny.toml` (planned, Plan 1d) run
+when the Rust project exists. `npm run security:check` (planned, Plan 1d) runs
 `npm audit --audit-level=high` plus the existing
 `scripts/tree-security-release-checks.mjs` manifest/license checks against
 `scripts/security-license-allowlist.json` and
-`scripts/security-release-manifest.json`. `npm run security:sbom` writes
-`reports/sbom.cdx.json` via `scripts/sbom.mjs`. BSD-3-Clause is already allowed;
-if a Noto pack ships (OFL-1.1), that license must be added with a notice, not
-silently. PDFium and any shipped font notices go in `THIRD_PARTY_NOTICES.md`.
+`scripts/security-release-manifest.json`. `npm run security:sbom` (planned,
+Plan 1d) writes `reports/sbom.cdx.json` (planned, Plan 1d) via `scripts/sbom.mjs`
+(planned, Plan 1d). BSD-3-Clause is already allowed; if a Noto pack ships
+(OFL-1.1), that license must be added with a notice, not silently. PDFium and any
+shipped font notices go in `THIRD_PARTY_NOTICES.md`.
 
-**Verification:** `npm run security:check`, `npm run security:sbom`,
-`cargo audit`, and `cargo deny check` are green in the CI `security` job; the
-`pdfium-wasm` job stays separate so a Rust failure is attributable; changing the
-pinned SHA fails the fetch; the SBOM contains PDFium, its transitive native
-libraries, fonts, and the WASM hash; the license allowlist reports every font and
-engine license without an unexplained exception.
+**Verification:** `npm run security:check` and `npm run security:sbom` (planned,
+Plan 1d), `cargo audit`, and `cargo deny check` are green in the CI `security`
+job (planned, Plan 1d); the `pdfium-wasm` job (planned, M0) stays separate so a
+Rust failure is attributable; changing the pinned SHA fails the fetch; the SBOM
+contains PDFium, its transitive native libraries, fonts, and the WASM hash; the
+license allowlist reports every font and engine license without an unexplained
+exception.
 
 ## 4. Limits and policy values
 
@@ -630,34 +636,48 @@ platform precedent for an append-only audit record, not a table to reuse for PDF
 The gate is met only when every item below has passing evidence linked from the
 release PR. The same list is summarized in `docs/SECURITY.md` §8.
 
+**Status legend:** this is a target-state checklist, not a claim that every
+control is shipped. `(planned, Plan 1d)` marks artifacts delivered by
+`docs/superpowers/plans/2026-12-09-pdf-security-gate.md`; `(planned, M0)` marks
+artifacts delivered by the PDFium-WASM spike
+(`docs/superpowers/plans/2026-12-09-pdfium-wasm-spike.md`). Other planned
+artifacts name their plan. Unmarked paths exist at this revision.
+
 | # | Gate item | Required evidence |
 | --- | --- | --- |
-| 1 | **Headers and CSP** | `packages/server/src/security-headers.ts` test: `script-src 'self' 'wasm-unsafe-eval'`, `worker-src`, `object-src 'none'`, `frame-ancestors 'none'`, `base-uri 'none'`, `nosniff`, referrer, permissions policy; `apps/flowdoc-app/internal/httpserver/security_headers.go` test covers SPA, `/api`, `/bff`, and SSE flush. Node owns API CSP; Go owns SPA/proxy CSP; no duplicate conflicting headers (plan ruling R1). No COOP/COEP unless threads are proven (R2). |
+| 1 | **Headers and CSP** | `packages/server/src/security-headers.ts` test (planned, Plan 1d): `script-src 'self' 'wasm-unsafe-eval'`, `worker-src`, `object-src 'none'`, `frame-ancestors 'none'`, `base-uri 'none'`, `nosniff`, referrer, permissions policy; `apps/flowdoc-app/internal/httpserver/security_headers.go` test (planned, Plan 1d) covers SPA, `/api`, `/bff`, and SSE flush. Node owns API CSP; Go owns SPA/proxy CSP; no duplicate conflicting headers (plan ruling R1). No COOP/COEP unless threads are proven (R2). |
 | 2 | **Worker isolation** | Dedicated worker served from a same-origin URL (not a blob) with worker-response CSP `connect-src 'none'`, engine bytes transferred from the main thread after a hash check (no worker fetch), forbidden-global test, network trace with no non-static request, terminate-on-close/panic/OOM, no cross-document state (TH-10, TH-14). |
 | 3 | **Resource caps** | The §4 values are enforced; bomb/huge/truncated fixtures return typed errors; worker terminates and the UI recovers; 500-page memory test under 400 MB (TH-06/TH-07/TH-08). |
 | 4 | **Active-content policy** | §5 rows are denied; `PDF_ENABLE_V8=OFF` and `PDF_ENABLE_XFA=OFF` are asserted in the build (or the prebuilt package's configuration is recorded and verified); malicious fixtures execute nothing and make no request (TH-02/TH-03/TH-04). |
-| 5 | **Supply chain** | Pinned PDFium revision + SHA-256; `cargo audit`/`cargo deny check`; `npm run security:check`; `npm run security:sbom`; license allowlist includes the engine license and any bundled font license; notices updated; CI `security` job separate from `pdfium-wasm` (TH-15). |
+| 5 | **Supply chain** | Pinned PDFium revision + SHA-256; `cargo audit`/`cargo deny check` (planned, Plan 1d); `npm run security:check` and `npm run security:sbom` (planned, Plan 1d); license allowlist includes the engine license and any bundled font license; notices updated; CI `security` job (planned, Plan 1d) separate from `pdfium-wasm` (planned, M0) (TH-15). |
 | 6 | **Audit and observability** | Upload/view/download/annotation CRUD/worker failure emit the §6 contract with identifiers only and 365-day retention; metrics for parse failures, worker crashes, OOM, and CSP violations; a test asserts no content in the serialized record. |
-| 7 | **Kill switch** | `PDF_FEATURE_ENABLED` (Node) and `BFF_PDF_ENABLED` (Go, surfaced as `pdfEnabled` in the existing `GET /bff/config`) default to `false` until sign-off. The SPA refetches `/bff/config` on focus and before opening a PDF; a runtime false rejects PDF upload with a typed 503, closes any open viewer, renders the block as a file icon, and purges the encrypted thumbnail cache without a deploy. Downloads remain available as `attachment` + `no-store` for data recovery. |
-| 8 | **Serving and cache** | `packages/server/src/pdf-serving.ts` returns `Content-Disposition: attachment`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` for PDFs; image behavior unchanged; encrypted IndexedDB cache verified with no plaintext; logout/delete purge (TH-13). |
+| 7 | **Kill switch** | The `PDF_FEATURE_ENABLED` (Node) and `BFF_PDF_ENABLED` (Go) flags, surfaced as `pdfEnabled` in the existing `GET /bff/config`, are planned (Plan 2/4) and default to `false` until sign-off. The SPA refetches `/bff/config` on focus and before opening a PDF; a runtime false rejects PDF upload with a typed 503, closes any open viewer, renders the block as a file icon, and purges the encrypted thumbnail cache without a deploy. Downloads remain available as `attachment` + `no-store` for data recovery. |
+| 8 | **Serving and cache** | `packages/server/src/pdf-serving.ts` (planned, Plan 1d) returns `Content-Disposition: attachment`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` for PDFs; image behavior unchanged; encrypted IndexedDB cache verified with no plaintext; logout/delete purge (TH-13). |
 
 ### Gate commands
 
-Run from the repository root (the exact test filenames for Plan 2/3 arrive with
-those plans):
+Run from the repository root once the named plans land (the exact test filenames
+for Plan 2/3 arrive with those plans):
 
 ```bash
+# planned, Plan 1d
 npm test -w @lexical-collab/server -- src/security-headers.test.ts src/pdf-serving.test.ts
+# existing suite; the header tests are planned, Plan 1d
 (cd apps/flowdoc-app && go test ./...)
+# planned, Plan 2/3
 npm test -w flowdoc -- src/pdf
+# planned, M0
 npm test -w pdfium-wasm
+# planned, Plan 1d
 npm run security:check
 npm run security:sbom
+# planned, Plan 4
 node scripts/pdf-e2e.mjs
 ```
 
 The Playwright run uses Chromium and WebKit against the isolated app stack. A red
-`pdfium-wasm`, `security`, or PDF E2E job blocks the feature.
+`pdfium-wasm` (planned, M0), `security` (planned, Plan 1d), or PDF E2E (planned,
+Plan 4) job blocks the feature.
 
 ### Security corpus
 
