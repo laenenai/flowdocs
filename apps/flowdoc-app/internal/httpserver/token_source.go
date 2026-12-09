@@ -45,6 +45,11 @@ var documentAPIPath = regexp.MustCompile(`^/api/documents/([^/]+)(?:/|$)`)
 // tab from fanning out.
 const maxEventTreeDocuments = 8
 
+// maxContentEventDocuments matches the server's per-stream document cap for
+// preview wake-ups. Sections of one FlowDoc may exceed the grant cap; grants
+// dedupe by tree, so the signed token still carries one grant for the tree.
+const maxContentEventDocuments = 50
+
 // NewSessionTokenSource returns the API proxy's TokenSource. For each
 // request it reads the session cookie named cookieName (empty means
 // the flowdoc_sid default), then answers with a server-minted FlowDoc
@@ -61,10 +66,12 @@ const maxEventTreeDocuments = 8
 //     refused grant answers 403, and a metadata outage answers 502 — no
 //     token is minted in any of those cases. Document-addressed tokens
 //     are not cached, because their grant is per tree.
-//   - a tab stream (/api/events?documents=<uuid>,...) verifies every named
-//     document the same way and mints one token carrying an independent
-//     tree-wide grant per resolved tree, up to eight. Any bad document
-//     refuses the whole stream. These tokens are never cached.
+//   - a tab stream (/api/events?documents=<uuid>,...) or the preview
+//     wake-up stream (/api/content-events?documents=<uuid>,...) verifies
+//     every named document the same way and mints one token carrying an
+//     independent tree-wide grant per resolved tree, up to eight for the
+//     tab stream and fifty for preview wake-ups. Any bad document refuses
+//     the whole stream. These tokens are never cached.
 //   - every other request reuses the session's cached token while it
 //     outlives the reuse window; otherwise it signs a bucket-wide token
 //     — the configured demo bucket, no prefix boundary, the configured
@@ -97,9 +104,13 @@ func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, checker
 			return "", proxy.ErrUnauthenticated
 		}
 
-		if r.URL.Path == "/api/events" {
+		if r.URL.Path == "/api/events" || r.URL.Path == "/api/content-events" {
 			if documentIDs, requested := eventDocumentIDs(r); requested {
-				return mintEventToken(ctx, issuer, checker, authorizer, sess.Identity, bucket, role, documentIDs)
+				limit := maxEventTreeDocuments
+				if r.URL.Path == "/api/content-events" {
+					limit = maxContentEventDocuments
+				}
+				return mintEventToken(ctx, issuer, checker, authorizer, sess.Identity, bucket, role, documentIDs, limit)
 			}
 		}
 
@@ -185,11 +196,11 @@ func eventDocumentIDs(r *http.Request) (documentIDs []string, requested bool) {
 // returns no token: a tab stream is all-or-nothing so it cannot quietly miss
 // one document's events. Event tokens are never cached because their grants
 // are per requested tree set.
-func mintEventToken(ctx context.Context, issuer *token.Issuer, checker flowdoc.TreeMetadataChecker, authorizer auth.TreeAuthorizer, identity token.Identity, bucket, role string, documentIDs []string) (string, error) {
+func mintEventToken(ctx context.Context, issuer *token.Issuer, checker flowdoc.TreeMetadataChecker, authorizer auth.TreeAuthorizer, identity token.Identity, bucket, role string, documentIDs []string, limit int) (string, error) {
 	if len(documentIDs) == 0 {
 		return "", fmt.Errorf("events: no requested documents: %w", proxy.ErrForbidden)
 	}
-	if len(documentIDs) > maxEventTreeDocuments {
+	if len(documentIDs) > limit {
 		return "", fmt.Errorf("events: too many requested documents: %w", proxy.ErrForbidden)
 	}
 	grants := make([]token.TreeGrant, 0, len(documentIDs))

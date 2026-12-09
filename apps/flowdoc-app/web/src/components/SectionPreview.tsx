@@ -14,6 +14,8 @@ export type SectionPreviewProps = {
   active: boolean;
   canActivate: boolean;
   onActivate(): void;
+  /** Bumped when another user's content change should be refetched. */
+  revision?: number;
 };
 
 function previewError(error: unknown): string {
@@ -28,6 +30,7 @@ export function SectionPreview({
   active,
   canActivate,
   onActivate,
+  revision = 0,
 }: SectionPreviewProps) {
   const [state, setState] = useState<SectionPreviewState>({ status: 'loading' });
   const [retry, setRetry] = useState(0);
@@ -52,7 +55,7 @@ export function SectionPreview({
         setState({ status: 'error', message: previewError(error) });
       });
     return () => controller.abort();
-  }, [active, contentDocumentId, retry]);
+  }, [active, contentDocumentId, retry, revision]);
 
   function activate(): void {
     if (canActivate) onActivate();

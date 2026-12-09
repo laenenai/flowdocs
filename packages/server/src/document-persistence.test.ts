@@ -81,6 +81,8 @@ type FakeDeps = PersistenceDeps & {
   writes: WriteCapture[];
   /** Every appendHistory call, in order. */
   appends: AppendCapture[];
+  /** Every post-commit content change signal, in order. */
+  changes: string[];
 };
 
 /**
@@ -98,6 +100,7 @@ function fakeDeps(options: {
   } as unknown as PoolClient;
   const writes: WriteCapture[] = [];
   const appends: AppendCapture[] = [];
+  const changes: string[] = [];
   const innerAppend = options.appendHistory ?? vi.fn(async () => null);
   // vi.fn cannot infer a signature assignable to the generic lock methods,
   // so the mocks are cast to the DocumentLocks method types; expect() still
@@ -115,6 +118,7 @@ function fakeDeps(options: {
     client,
     writes,
     appends,
+    changes,
     locks: {
       withTransaction:
         withTransaction as unknown as DocumentLocks['withTransaction'],
@@ -149,6 +153,9 @@ function fakeDeps(options: {
     readLatestHistoryState: vi.fn(
       async () => options.latestHistoryState ?? null,
     ),
+    publishChange: (documentId: string) => {
+      changes.push(documentId);
+    },
   };
 }
 
@@ -173,15 +180,15 @@ describe('document revision store', () => {
     // A stale store must not rewrite the row or record history.
     expect(deps.writes).toEqual([]);
     expect(deps.appends).toEqual([]);
+    expect(deps.changes).toEqual([]);
   });
 
   it('merges concurrent states and writes one history row', async () => {
-    const persistence = createDocumentPersistence(
-      fakeDeps({
-        storedState: stateA,
-        appendHistory: vi.fn(async () => 7),
-      }),
-    );
+    const deps = fakeDeps({
+      storedState: stateA,
+      appendHistory: vi.fn(async () => 7),
+    });
+    const persistence = createDocumentPersistence(deps);
     const result = await persistence.storeRevision({
       documentId: 'doc-1',
       state: stateB,
@@ -191,6 +198,7 @@ describe('document revision store', () => {
     expect(result.changed).toBe(true);
     expect(result.historyVersionId).toBe(7);
     expect(result.stateSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(deps.changes).toEqual(['doc-1']);
     // The stored result is the merge: neither side's text is lost.
     const doc = new Y.Doc();
     Y.applyUpdate(doc, result.state);

@@ -625,6 +625,14 @@ func (f *tokenSourceFixture) eventsRequest(query string) *http.Request {
 	return r
 }
 
+// contentEventsRequest builds the preview wake-up stream request with a live
+// cookie.
+func (f *tokenSourceFixture) contentEventsRequest(query string) *http.Request {
+	r := httptest.NewRequest(http.MethodGet, "/api/content-events?"+query, nil)
+	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+	return r
+}
+
 // eventTreeMetadata is the verified tree projection for one requested id.
 func eventTreeMetadata(id string) flowdoc.TreeMetadata {
 	return flowdoc.TreeMetadata{ID: id, Bucket: "default", Key: "trees/" + id, Kind: "tree"}
@@ -709,6 +717,38 @@ func TestTokenSourceIgnoresClientSuppliedGrants(t *testing.T) {
 		if grant.TreeID == forgedTreeID {
 			t.Errorf("token carried the client-supplied grant %q", forgedTreeID)
 		}
+	}
+}
+
+// TestTokenSourceMintsContentStreamGrantsBeyondTheTabLimit proves that a
+// FlowDoc with more than eight sections can still subscribe every preview:
+// each section id verifies against the same tree, so the signed token still
+// carries one grant.
+func TestTokenSourceMintsContentStreamGrantsBeyondTheTabLimit(t *testing.T) {
+	const treeID = "123e4567-e89b-42d3-a456-426614174010"
+	f := newTokenSourceFixture(t)
+	checker := &mapMetadataChecker{metadata: map[string]flowdoc.TreeMetadata{}}
+	ids := make([]string, 0, 12)
+	for index := 0; index < 12; index += 1 {
+		id := fmt.Sprintf("123e4567-e89b-42d3-a456-%012d", index+1)
+		ids = append(ids, id)
+		checker.metadata[id] = flowdoc.TreeMetadata{
+			ID: treeID, Bucket: "default", Key: "trees/" + treeID, Kind: "tree",
+			ContentDocumentID: id,
+		}
+	}
+	source := NewSessionTokenSource(f.sessions, f.issuer, checker, f.authorizer, "", "default", token.RoleOwner, nil)
+
+	got, err := source(context.Background(), f.contentEventsRequest("documents="+strings.Join(ids, ",")))
+	if err != nil {
+		t.Fatalf("source error = %v, want nil", err)
+	}
+	claims := verifyToken(t, f, got)
+	if len(claims.TreeGrants) != 1 || claims.TreeGrants[0].TreeID != treeID {
+		t.Fatalf("treeGrants = %+v, want one grant for %s", claims.TreeGrants, treeID)
+	}
+	if len(checker.calls) != len(ids) {
+		t.Errorf("checker calls = %d, want %d", len(checker.calls), len(ids))
 	}
 }
 

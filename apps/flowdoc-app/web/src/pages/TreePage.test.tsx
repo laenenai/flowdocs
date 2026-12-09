@@ -92,6 +92,25 @@ const eventsCapture = vi.hoisted(() => ({
   onEvent: null as ((event: { type: string }) => void) | null,
 }));
 
+const contentEventsCapture = vi.hoisted(() => ({
+  ids: [] as string[],
+  onChanged: null as ((documentId: string) => void) | null,
+  onResync: null as (() => void) | null,
+}));
+
+vi.mock('../hooks/useContentEvents', () => ({
+  useContentEvents: (
+    ids: string[],
+    onChanged: (documentId: string) => void,
+    onResync?: () => void,
+  ) => {
+    contentEventsCapture.ids = ids;
+    contentEventsCapture.onChanged = onChanged;
+    contentEventsCapture.onResync = onResync ?? null;
+    return { status: 'open' as const };
+  },
+}));
+
 vi.mock('../components/SectionEditor', () => ({
   SectionEditor: (props: {
     documentId: string;
@@ -115,12 +134,14 @@ vi.mock('../components/SectionPreview', () => ({
     contentDocumentId: string;
     active: boolean;
     canActivate: boolean;
+    revision?: number;
     onActivate(): void;
   }) => (
     <div
       data-testid="section-preview"
       data-content={props.contentDocumentId}
       data-activatable={props.canActivate ? 'true' : 'false'}
+      data-revision={String(props.revision ?? 0)}
       onClick={() => {
         if (props.canActivate) props.onActivate();
       }}
@@ -394,6 +415,9 @@ beforeEach(() => {
   scrollCapture.scrollIntoView = vi.fn();
   Element.prototype.scrollIntoView =
     scrollCapture.scrollIntoView as unknown as typeof Element.prototype.scrollIntoView;
+  contentEventsCapture.ids = [];
+  contentEventsCapture.onChanged = null;
+  contentEventsCapture.onResync = null;
 });
 
 afterEach(() => {
@@ -420,6 +444,27 @@ describe('TreePage', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Launch plan' })).toBeTruthy();
     expect(screen.getAllByTestId('section-preview')).toHaveLength(2);
     expect(screen.queryByTestId('section-editor')).toBeNull();
+  });
+
+  it('refetches only the preview for a changed content document', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    expect(contentEventsCapture.ids.sort()).toEqual([CONTENT_A, CONTENT_B].sort());
+    const preview = (id: string) =>
+      screen
+        .getAllByTestId('section-preview')
+        .find((element) => element.getAttribute('data-content') === id)!;
+
+    expect(preview(CONTENT_A).getAttribute('data-revision')).toBe('0');
+    expect(preview(CONTENT_B).getAttribute('data-revision')).toBe('0');
+
+    await act(async () => {
+      contentEventsCapture.onChanged?.(CONTENT_A);
+    });
+
+    expect(preview(CONTENT_A).getAttribute('data-revision')).toBe('1');
+    expect(preview(CONTENT_B).getAttribute('data-revision')).toBe('0');
   });
 
   it('opens and closes the members dialog from the FlowDoc header', async () => {
