@@ -171,8 +171,9 @@ async function loadLockedTree(
   client: PoolClient,
   input: AuthoringInput,
 ): Promise<LockedTree> {
-  // The command's authority and optimistic version are rechecked only after
-  // the exclusive tree row lock; no reference or policy work precedes it.
+  // The optimistic version is rechecked under the exclusive tree row lock.
+  // Authority is rechecked once before the connection opens and again after
+  // this lock and row load.
   const state = await lockedState(client, input.documentId, input.baseVersion);
   const manifest = await loadCurrentManifest(
     client, state.bucket, state.pin, input.hostRegistry ?? DENY_ALL_TREE_HOSTS,
