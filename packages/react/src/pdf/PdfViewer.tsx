@@ -10,9 +10,20 @@ import {
   type WheelEvent as ReactWheelEvent,
 } from 'react';
 import {createPortal} from 'react-dom';
+import type {
+  PdfAnnotation,
+  PdfAnnotationKind,
+  PdfAnnotationsAdapter,
+} from './annotations';
 import type {PdfDocumentHandle} from './renderer';
+import {
+  PdfAnnotationLayer,
+  PdfAnnotationViewerError,
+  type PdfAnnotationOperation,
+} from './viewer/annotationLayer';
 import {Camera, type CameraState} from './viewer/camera';
 import {applyFindHighlights, findMatches} from './viewer/find';
+import {buildSelectionQuads} from './viewer/selection';
 import {
   buildTextSpans,
   readSelectionRange,
@@ -29,11 +40,13 @@ import {
   PdfViewerError,
   type PdfPageInfo,
   type PdfTextChar,
+  type PdfTextSelection,
   type PdfViewerErrorCode,
   type PdfViewerProps,
 } from './types';
 
 const PAGE_GAP = 16;
+const PDF_PIN_SIZE = 12;
 const DEFAULT_VIEWPORT = {width: 800, height: 600};
 const TEXT_EXTRACTION_CONCURRENCY = 4;
 const LAYER_STYLE = {position: 'absolute', inset: 0} as const;
@@ -56,6 +69,11 @@ type RenderRequest = {
 };
 
 type PageMeasurements = {512: number[]; 256: number[]};
+type TextAnnotationKind = Extract<
+  PdfAnnotationKind,
+  'highlight' | 'underline' | 'strikeout'
+>;
+type CreateAnnotationInput = Parameters<PdfAnnotationsAdapter['create']>[0];
 
 const FOCUSABLE_SELECTOR = [
   'button:not([disabled])',
@@ -133,6 +151,21 @@ function bufferSize(buffer: PdfTileBuffer): {width: number; height: number} {
   return {width: buffer.width, height: buffer.height};
 }
 
+function selectedText(
+  chars: PdfTextChar[],
+  selection: PdfTextSelection,
+): string {
+  const start = Math.max(0, Math.trunc(Math.min(selection.start, selection.end)));
+  const end = Math.min(
+    chars.length,
+    Math.trunc(Math.max(selection.start, selection.end)),
+  );
+  return chars
+    .slice(start, Math.max(start, end))
+    .map((char) => String.fromCodePoint(char.unicode))
+    .join('');
+}
+
 function closeBuffer(buffer: PdfTileBuffer): void {
   if ('close' in buffer) buffer.close();
 }
@@ -208,6 +241,8 @@ export function PdfViewer({
   onPageChange,
   onError,
   onSelectionChange,
+  annotations,
+  canAnnotate = false,
 }: PdfViewerProps): JSX.Element {
   const [state, setState] = useState<PdfViewerState>({status: 'loading'});
   const [page, setPage] = useState(() => {
@@ -218,6 +253,11 @@ export function PdfViewer({
     null,
   );
   const [textPages, setTextPages] = useState<PdfTextChar[][]>([]);
+  const [annotationItems, setAnnotationItems] = useState<PdfAnnotation[]>([]);
+  const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(
+    null,
+  );
+  const [selection, setSelection] = useState<PdfTextSelection | null>(null);
   const [findQuery, setFindQuery] = useState('');
   const [activeFindMatch, setActiveFindMatch] = useState(0);
   const handleRef = useRef<PdfDocumentHandle | null>(null);
@@ -238,11 +278,69 @@ export function PdfViewer({
   const topologiesRef = useRef(new Map<number, string>());
   const fullPageScalesRef = useRef(new Map<number, number>());
   const dragRef = useRef<{id: number; x: number; y: number} | null>(null);
+  const selectionRef = useRef<PdfTextSelection | null>(null);
+  const annotationRefreshRef = useRef<(() => Promise<void>) | null>(null);
   const onErrorRef = useRef(onError);
+  const canCreate = canAnnotate && annotations !== undefined;
 
   useEffect(() => {
     onErrorRef.current = onError;
   }, [onError]);
+
+  useEffect(() => {
+    setAnnotationItems([]);
+    setActiveAnnotationId(null);
+    if (annotations === undefined) {
+      annotationRefreshRef.current = null;
+      return;
+    }
+
+    const controller = new AbortController();
+    let cancelled = false;
+    let revision = 0;
+    const reportError = (error: unknown) => {
+      if (!cancelled && !controller.signal.aborted) {
+        onErrorRef.current?.(new PdfAnnotationViewerError('list', error));
+      }
+    };
+    const refresh = async (): Promise<void> => {
+      if (cancelled || controller.signal.aborted) return;
+      const currentRevision = ++revision;
+      try {
+        const items = await annotations.list(source.assetId, controller.signal);
+        if (
+          !cancelled &&
+          !controller.signal.aborted &&
+          currentRevision === revision
+        ) {
+          setAnnotationItems(items);
+        }
+      } catch (error) {
+        if (currentRevision === revision) reportError(error);
+      }
+    };
+    annotationRefreshRef.current = refresh;
+    void refresh();
+
+    let unsubscribe: (() => void) | undefined;
+    try {
+      unsubscribe = annotations.subscribe?.(
+        source.assetId,
+        () => void refresh(),
+        controller.signal,
+      );
+    } catch (error) {
+      reportError(error);
+    }
+    return () => {
+      cancelled = true;
+      controller.abort();
+      unsubscribe?.();
+      if (annotationRefreshRef.current === refresh) {
+        annotationRefreshRef.current = null;
+      }
+    };
+  }, [annotations, source.assetId]);
 
   useEffect(() => {
     if (renderer === undefined) {
@@ -261,6 +359,8 @@ export function PdfViewer({
     setState({status: 'loading'});
     setRenderRequest(null);
     setTextPages([]);
+    selectionRef.current = null;
+    setSelection(null);
     setFindQuery('');
     setActiveFindMatch(0);
 
@@ -635,19 +735,25 @@ export function PdfViewer({
 
   useEffect(() => {
     const stage = stageRef.current;
-    if (pages === null || stage === null || onSelectionChange === undefined) {
+    if (
+      pages === null ||
+      stage === null ||
+      (onSelectionChange === undefined && !canCreate)
+    ) {
       return;
     }
     let previousKey: string | undefined;
     const publishSelection = () => {
-      const selection = readSelectionRange(stage);
+      const nextSelection = readSelectionRange(stage);
       const key =
-        selection === null
+        nextSelection === null
           ? 'null'
-          : `${selection.page}:${selection.start}:${selection.end}`;
+          : `${nextSelection.page}:${nextSelection.start}:${nextSelection.end}`;
       if (key === previousKey) return;
       previousKey = key;
-      onSelectionChange(selection);
+      selectionRef.current = nextSelection;
+      setSelection(nextSelection);
+      onSelectionChange?.(nextSelection);
     };
     document.addEventListener('selectionchange', publishSelection);
     stage.addEventListener('mouseup', publishSelection);
@@ -657,7 +763,7 @@ export function PdfViewer({
       stage.removeEventListener('mouseup', publishSelection);
       stage.removeEventListener('keyup', publishSelection);
     };
-  }, [onSelectionChange, pages]);
+  }, [canCreate, onSelectionChange, pages]);
 
   useEffect(() => {
     closeRef.current?.focus();
@@ -694,6 +800,109 @@ export function PdfViewer({
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
+
+  const reportAnnotationError = (
+    operation: PdfAnnotationOperation,
+    error: unknown,
+  ) => {
+    onErrorRef.current?.(new PdfAnnotationViewerError(operation, error));
+  };
+
+  const persistAnnotation = async (input: CreateAnnotationInput) => {
+    if (!canCreate || annotations === undefined) return;
+    try {
+      const created = await annotations.create(input);
+      const refresh = annotationRefreshRef.current;
+      if (refresh === null) return;
+      setActiveAnnotationId(created.id);
+      await refresh();
+    } catch (error) {
+      reportAnnotationError('create', error);
+    }
+  };
+
+  const currentSelection = (): PdfTextSelection | null => {
+    const stage = stageRef.current;
+    return stage === null ? selectionRef.current : readSelectionRange(stage);
+  };
+
+  const createTextMark = (kind: TextAnnotationKind) => {
+    const current = currentSelection();
+    const info = current === null ? undefined : pages?.[current.page];
+    if (current === null || info === undefined) return;
+    const chars = textPages[current.page] ?? [];
+    const quads = buildSelectionQuads({
+      chars,
+      start: current.start,
+      end: current.end,
+      page: info,
+      viewport: {scale: 1, offsetX: 0, offsetY: 0, rotation: info.rotation},
+    });
+    if (quads.length === 0) return;
+    void persistAnnotation({
+      assetId: source.assetId,
+      page: current.page,
+      kind,
+      geometry: {quads},
+      quote: selectedText(chars, current),
+      style: {},
+      authorId: '',
+    });
+  };
+
+  const createPin = () => {
+    if (pages === null) return;
+    const current = currentSelection();
+    const pageIndex = current?.page ?? page - 1;
+    const info = pages[pageIndex];
+    if (info === undefined) return;
+    const chars = current === null ? [] : (textPages[pageIndex] ?? []);
+    let rect = {
+      x: info.cropBox.w / 2 - PDF_PIN_SIZE / 2,
+      y: info.cropBox.h / 2 - PDF_PIN_SIZE / 2,
+      w: PDF_PIN_SIZE,
+      h: PDF_PIN_SIZE,
+    };
+    if (current !== null) {
+      const start = Math.min(current.start, current.end);
+      const [anchor] = buildSelectionQuads({
+        chars,
+        start,
+        end: start + 1,
+        page: info,
+        viewport: {scale: 1, offsetX: 0, offsetY: 0, rotation: info.rotation},
+      });
+      if (anchor === undefined) return;
+      rect = {x: anchor.x, y: anchor.y, w: PDF_PIN_SIZE, h: PDF_PIN_SIZE};
+    }
+    void persistAnnotation({
+      assetId: source.assetId,
+      page: pageIndex,
+      kind: 'pin',
+      geometry: {rect},
+      quote: current === null ? '' : selectedText(chars, current),
+      style: {},
+      authorId: '',
+    });
+  };
+
+  const activeAnnotation = annotationItems.find(
+    (annotation) =>
+      annotation.id === activeAnnotationId && annotation.page === page - 1,
+  );
+  const deleteActiveAnnotation = async () => {
+    if (!canCreate || annotations === undefined || activeAnnotation === undefined) {
+      return;
+    }
+    try {
+      await annotations.delete(activeAnnotation.id);
+      if (annotationRefreshRef.current === null) return;
+      setActiveAnnotationId(null);
+      await annotationRefreshRef.current();
+    } catch (error) {
+      reportAnnotationError('delete', error);
+    }
+  };
 
   const goToPage = useCallback(
     (target: number) => {
@@ -734,7 +943,9 @@ export function PdfViewer({
     if (event.button !== 0) return;
     if (
       event.target instanceof Element &&
-      event.target.closest('.lce-pdf-text-layer') !== null
+      event.target.closest(
+        '.lce-pdf-text-layer, [data-pdf-annotation-pin]',
+      ) !== null
     ) {
       return;
     }
@@ -843,6 +1054,41 @@ export function PdfViewer({
             >
               Next page
             </button>
+            {canCreate ? (
+              <div aria-label="PDF annotation tools" className="lce-pdf-annotation-tools">
+                {(['highlight', 'underline', 'strikeout'] as const).map((kind) => (
+                  <button
+                    className="lce-pdf-button"
+                    disabled={pages === null || selection === null}
+                    key={kind}
+                    onClick={() => createTextMark(kind)}
+                    onMouseDown={(event) => event.preventDefault()}
+                    type="button"
+                  >
+                    {kind.charAt(0).toUpperCase() + kind.slice(1)}
+                  </button>
+                ))}
+                <button
+                  className="lce-pdf-button"
+                  disabled={pages === null}
+                  onClick={createPin}
+                  onMouseDown={(event) => event.preventDefault()}
+                  type="button"
+                >
+                  Pin
+                </button>
+                {activeAnnotation !== undefined ? (
+                  <button
+                    className="lce-pdf-button"
+                    onClick={() => void deleteActiveAnnotation()}
+                    onMouseDown={(event) => event.preventDefault()}
+                    type="button"
+                  >
+                    Delete annotation
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             <div className="lce-pdf-find" role="search">
               <input
                 aria-label="Find in PDF"
@@ -956,12 +1202,17 @@ export function PdfViewer({
                       }}
                       style={{...LAYER_STYLE, zIndex: 1}}
                     />
-                    <div
-                      className="lce-pdf-annotation-layer"
-                      style={{
-                        ...LAYER_STYLE,
-                        zIndex: 2,
-                        pointerEvents: 'none',
+                    <PdfAnnotationLayer
+                      activeId={activeAnnotationId}
+                      annotations={annotationItems}
+                      onSelect={setActiveAnnotationId}
+                      pageIndex={pageIndex}
+                      viewport={{
+                        ...info,
+                        scale: 1,
+                        offsetX: 0,
+                        offsetY: 0,
+                        rotation: info.rotation,
                       }}
                     />
                   </div>

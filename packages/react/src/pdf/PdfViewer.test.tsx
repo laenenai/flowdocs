@@ -11,6 +11,11 @@ import {
 } from '@testing-library/react';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {PdfViewer} from './PdfViewer';
+import {
+  memoryPdfAnnotations,
+  type PdfAnnotation,
+  type PdfAnnotationsAdapter,
+} from './annotations';
 import type {PdfDocumentHandle, PdfRenderer} from './renderer';
 import {readSelectionRange} from './viewer/textLayer';
 import {
@@ -65,6 +70,34 @@ function fakeRenderer(options: {
 const source = {assetId: 'asset-1', title: 'Doc', pageCount: 3};
 const emptyBytes = async () => new ArrayBuffer(0);
 
+function fakeAnnotations(initial: readonly PdfAnnotation[] = []) {
+  const store = memoryPdfAnnotations(initial);
+  return {
+    store,
+    list: vi.fn(store.list),
+    create: vi.fn(store.create),
+    update: vi.fn(store.update),
+    delete: vi.fn(store.delete),
+    subscribe: vi.fn(store.subscribe),
+  } satisfies PdfAnnotationsAdapter & {store: PdfAnnotationsAdapter};
+}
+
+function seedAnnotation(overrides: Partial<PdfAnnotation> = {}): PdfAnnotation {
+  return {
+    id: 'annotation-1',
+    assetId: source.assetId,
+    page: 0,
+    kind: 'pin',
+    geometry: {rect: {x: 100, y: 100, w: 12, h: 12}},
+    quote: '',
+    style: {},
+    authorId: 'author-1',
+    createdAt: '2026-12-09T00:00:00.000Z',
+    updatedAt: '2026-12-09T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
 function textChars(text: string): PdfTextChar[] {
   return Array.from(text).map((symbol, index) => ({
     unicode: symbol.codePointAt(0)!,
@@ -77,6 +110,16 @@ function textChars(text: string): PdfTextChar[] {
   }));
 }
 
+function selectTextRange(span: HTMLElement, start: number, end: number): void {
+  const textNode = span.firstChild!;
+  const range = document.createRange();
+  range.setStart(textNode, start);
+  range.setEnd(textNode, end);
+  const selection = window.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
 function renderViewer({
   renderer = fakeRenderer({pageCount: 3}),
   loadBytes = emptyBytes,
@@ -85,6 +128,8 @@ function renderViewer({
   onPageChange,
   onError,
   onSelectionChange,
+  annotations,
+  canAnnotate,
   viewerSource = source,
 }: {
   renderer?: PdfRenderer;
@@ -94,10 +139,14 @@ function renderViewer({
   onPageChange?: (page: number) => void;
   onError?: (error: Error) => void;
   onSelectionChange?: (selection: PdfTextSelection | null) => void;
+  annotations?: PdfAnnotationsAdapter;
+  canAnnotate?: boolean;
   viewerSource?: PdfViewerSource;
 }): ReturnType<typeof render> {
   return render(
     <PdfViewer
+      annotations={annotations}
+      canAnnotate={canAnnotate}
       initialPage={initialPage}
       loadBytes={loadBytes}
       onClose={onClose}
@@ -654,6 +703,180 @@ describe('PdfViewer', () => {
     });
     expect(await screen.findByText('Page 2')).toBeTruthy();
     expect(maximumActive).toBeLessThanOrEqual(4);
+  });
+
+  it('lists annotations read-only and hides every mutation tool without permission', async () => {
+    const annotations = fakeAnnotations([seedAnnotation()]);
+    renderViewer({annotations});
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-annotation-id="annotation-1"]')).not.toBeNull();
+    });
+    expect(annotations.list).toHaveBeenCalledWith(source.assetId, expect.any(AbortSignal));
+    for (const name of ['Highlight', 'Underline', 'Strikeout', 'Pin']) {
+      expect(screen.queryByRole('button', {name})).toBeNull();
+    }
+
+    fireEvent.click(document.querySelector('[data-pdf-annotation-pin]')!);
+    expect(screen.queryByRole('button', {name: 'Delete annotation'})).toBeNull();
+  });
+
+  it('hides mutation tools when no annotation adapter is supplied', async () => {
+    renderViewer({canAnnotate: true});
+    expect(await screen.findByText('1 / 3')).toBeTruthy();
+    for (const name of ['Highlight', 'Underline', 'Strikeout', 'Pin']) {
+      expect(screen.queryByRole('button', {name})).toBeNull();
+    }
+  });
+
+  it('creates a highlight from the current native selection and quoted text', async () => {
+    const annotations = fakeAnnotations();
+    const renderer = fakeRenderer({pageCount: 1});
+    vi.mocked(renderer.handle.textPage).mockResolvedValue(textChars('Hello'));
+    renderViewer({annotations, canAnnotate: true, renderer});
+
+    const span = await screen.findByText('Hello');
+    selectTextRange(span, 1, 4);
+    fireEvent.mouseUp(span);
+    fireEvent.click(screen.getByRole('button', {name: 'Highlight'}));
+
+    await waitFor(() => expect(annotations.create).toHaveBeenCalledTimes(1));
+    expect(annotations.create).toHaveBeenCalledWith({
+      assetId: source.assetId,
+      page: 0,
+      kind: 'highlight',
+      geometry: {quads: [{x: 16, y: 40, w: 18, h: 12}]},
+      quote: 'ell',
+      style: {},
+      authorId: '',
+    });
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-pdf-annotation-quad]')).toHaveLength(1);
+    });
+  });
+
+  it('creates a small centered pin without requiring a text selection', async () => {
+    const annotations = fakeAnnotations();
+    renderViewer({
+      annotations,
+      canAnnotate: true,
+      renderer: fakeRenderer({pageCount: 1}),
+    });
+
+    expect(await screen.findByText('1 / 1')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', {name: 'Pin'}));
+
+    await waitFor(() => expect(annotations.create).toHaveBeenCalledTimes(1));
+    expect(annotations.create).toHaveBeenCalledWith({
+      assetId: source.assetId,
+      page: 0,
+      kind: 'pin',
+      geometry: {rect: {x: 300, y: 390, w: 12, h: 12}},
+      quote: '',
+      style: {},
+      authorId: '',
+    });
+    await waitFor(() => {
+      expect(document.querySelector('[data-pdf-annotation-pin]')).not.toBeNull();
+    });
+  });
+
+  it('anchors a pin at the selection start when text is selected', async () => {
+    const annotations = fakeAnnotations();
+    const renderer = fakeRenderer({pageCount: 1});
+    vi.mocked(renderer.handle.textPage).mockResolvedValue(textChars('Hello'));
+    renderViewer({annotations, canAnnotate: true, renderer});
+
+    const span = await screen.findByText('Hello');
+    selectTextRange(span, 1, 4);
+    fireEvent.mouseUp(span);
+    fireEvent.click(screen.getByRole('button', {name: 'Pin'}));
+
+    await waitFor(() => expect(annotations.create).toHaveBeenCalledTimes(1));
+    expect(annotations.create).toHaveBeenCalledWith({
+      assetId: source.assetId,
+      page: 0,
+      kind: 'pin',
+      geometry: {rect: {x: 16, y: 40, w: 12, h: 12}},
+      quote: 'ell',
+      style: {},
+      authorId: '',
+    });
+  });
+
+  it('deletes only the active annotation and removes it after refresh', async () => {
+    const annotations = fakeAnnotations([seedAnnotation()]);
+    renderViewer({annotations, canAnnotate: true});
+
+    const pin = await waitFor(() => {
+      const element = document.querySelector('[data-pdf-annotation-pin]');
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    expect(screen.queryByRole('button', {name: 'Delete annotation'})).toBeNull();
+    fireEvent.click(pin);
+    fireEvent.click(screen.getByRole('button', {name: 'Delete annotation'}));
+
+    await waitFor(() => expect(annotations.delete).toHaveBeenCalledWith('annotation-1'));
+    await waitFor(() => {
+      expect(document.querySelector('[data-pdf-annotation-pin]')).toBeNull();
+    });
+    expect(annotations.delete).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes annotations when the adapter subscription emits', async () => {
+    const annotations = fakeAnnotations();
+    renderViewer({annotations});
+    await waitFor(() => expect(annotations.subscribe).toHaveBeenCalledTimes(1));
+    expect(annotations.list).toHaveBeenCalledTimes(1);
+
+    let remote: PdfAnnotation | undefined;
+    await act(async () => {
+      remote = await annotations.store.create(
+        seedAnnotation({id: 'remote-annotation'}),
+      );
+    });
+
+    await waitFor(() => {
+      expect(document.querySelector(`[data-annotation-id="${remote?.id}"]`)).not.toBeNull();
+    });
+    expect(annotations.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports a typed create failure without leaving a ghost mark', async () => {
+    const annotations = fakeAnnotations();
+    vi.mocked(annotations.create).mockRejectedValueOnce(new Error('write denied'));
+    const onError = vi.fn();
+    const renderer = fakeRenderer({pageCount: 1});
+    vi.mocked(renderer.handle.textPage).mockResolvedValue(textChars('Hello'));
+    renderViewer({annotations, canAnnotate: true, onError, renderer});
+
+    const span = await screen.findByText('Hello');
+    selectTextRange(span, 0, 5);
+    fireEvent.mouseUp(span);
+    fireEvent.click(screen.getByRole('button', {name: 'Highlight'}));
+
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    const error = onError.mock.calls[0]?.[0] as Error & {operation?: string};
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('PdfAnnotationViewerError');
+    expect(error.operation).toBe('create');
+    expect(error.cause).toBeInstanceOf(Error);
+    expect(document.querySelectorAll('[data-pdf-annotation]')).toHaveLength(0);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('aborts annotation listing and subscription on unmount', async () => {
+    const annotations = fakeAnnotations();
+    const view = renderViewer({annotations});
+    await waitFor(() => expect(annotations.subscribe).toHaveBeenCalledTimes(1));
+
+    const listSignal = annotations.list.mock.calls[0]?.[1];
+    const subscribeSignal = annotations.subscribe.mock.calls[0]?.[2];
+    view.unmount();
+
+    expect(listSignal?.aborted).toBe(true);
+    expect(subscribeSignal?.aborted).toBe(true);
   });
 
   it('exports the viewer contract from the package entry', () => {
