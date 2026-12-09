@@ -96,6 +96,17 @@ Use `createHttpTranslationAdapter` with the FlowDoc API, or implement the
 are exported for hosts that want the built-in panel; Arabic RTL is detected
 from the language tag.
 
+## PDF blocks and viewer
+
+`flowdoc` exports an optional PDF block (`PdfExtension`), a modal viewer shell
+(`PdfViewer`), and the adapter contracts a host implements (`AssetsConfig.pdf`,
+`PdfAnnotationsAdapter`, and the injected `PdfRenderer`). No PDF engine ships
+with the package: the renderer is injected, and a document without PDF blocks
+never loads any PDF code. See
+[`docs/pdf-integration.md`](../docs/pdf-integration.md) in this repository for
+the full guide — install, exports, props, adapters, comments, CSP/worker
+requirements, and a minimal host example.
+
 ## Theming
 
 The editor uses `--lce-*` CSS variables and a namespaced class on its root.
