@@ -19,6 +19,7 @@ import {
 } from './assets.js';
 import {getAsset} from './assets-db.js';
 import type {AssetVariantName} from './assets-types.js';
+import {pdfResponseHeaders} from './pdf-serving.js';
 import {
   addCommentReply,
   createCommentThread,
@@ -1163,8 +1164,11 @@ export function createApi(
       res.setHeader('Content-Type', asset.mimeType);
       res.setHeader('Content-Length', String(asset.bytes.length));
       res.setHeader('ETag', `"${asset.sha256}"`);
-      res.setHeader('Cache-Control', 'private, max-age=3600, immutable');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
+      for (const [name, value] of Object.entries(
+        pdfResponseHeaders(asset.mimeType),
+      )) {
+        res.setHeader(name, value);
+      }
       res.status(200).end(asset.bytes);
     }),
   );
