@@ -57,6 +57,38 @@ declare module 'vitest' {
   }
 }
 
+const TREE_MANIFEST = {
+  schema: 1,
+  kind: 'tree',
+  id: 'test-policy',
+  version: '1.0.0',
+  defaultLocale: 'en',
+  label: {en: 'Test policy'},
+  sectionTypes: {
+    overview: {
+      label: {en: 'Overview'},
+      review: 'required',
+      blocks: [
+        {key: 'summary', type: 'paragraph', label: {en: 'Summary'}, required: true},
+      ],
+      checks: [
+        {id: 'summary-filled', kind: 'block_filled', block: 'summary', message: 'Fill it'},
+      ],
+    },
+  },
+  acl: {
+    owner: {label: {en: 'Owner'}, capabilities: ['read', 'edit']},
+  },
+  tree: {
+    root: {
+      key: 'root',
+      type: 'overview',
+      label: {en: 'Test policy'},
+      children: [{key: 'summary', type: 'overview', label: {en: 'Summary'}, children: []}],
+    },
+  },
+};
+
 const SOURCE = '{"schema":1,"id":"test-policy","version":"1.0.0"}';
 
 const summary = (): TemplateSummary => ({
@@ -70,7 +102,7 @@ const client = {
   getTemplate: vi.fn(),
   validateTemplateSource: vi.fn().mockResolvedValue({
     valid: true,
-    manifest: {schema: 1, id: 'test-policy', version: '1.0.0', label: 'Test policy'},
+    manifest: TREE_MANIFEST,
     manifestHash: 'abc123',
   }),
   publishTemplateSource: vi.fn().mockResolvedValue({
@@ -83,7 +115,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   client.validateTemplateSource.mockResolvedValue({
     valid: true,
-    manifest: {schema: 1, id: 'test-policy', version: '1.0.0', label: 'Test policy'},
+    manifest: TREE_MANIFEST,
     manifestHash: 'abc123',
   });
 });
@@ -97,8 +129,24 @@ describe('TemplateAuthoring', () => {
     fireEvent.change(screen.getByLabelText('Manifest source'), {target: {value: SOURCE}});
     fireEvent.click(screen.getByRole('button', {name: 'Validate'}));
     expect(await screen.findByText('test-policy')).toBeTruthy();
-    expect(within(screen.getByLabelText('Manifest preview')).getByText('1.0.0')).toBeTruthy();
+    const preview = screen.getByLabelText('Manifest preview');
+    expect(within(preview).getByText('1.0.0')).toBeTruthy();
+    expect(within(preview).getByText('Overview')).toBeTruthy();
+    expect(within(preview).getAllByText('Summary').length).toBeGreaterThan(0);
+    expect(within(preview).getByText('summary-filled')).toBeTruthy();
+    expect(within(preview).getByText('block_filled')).toBeTruthy();
+    expect(within(preview).getByText('Owner')).toBeTruthy();
     expect(screen.getByText('abc123')).toBeTruthy();
+  });
+
+  it('opens on a schema-1 tree starter', () => {
+    render(<TemplateAuthoring client={client} />);
+    const source = screen.getByLabelText('Manifest source') as HTMLTextAreaElement;
+    expect(source.value).toContain('schema: 1');
+    expect(source.value).toContain('kind: tree');
+    expect(source.value).toContain('sectionTypes:');
+    expect(source.value).not.toContain('schema: 2');
+    expect(source.value).not.toContain('schema: 3');
   });
 
   it('shows a path-qualified error and disables Publish', async () => {
@@ -157,7 +205,7 @@ describe('TemplateAuthoring', () => {
       version: '1.0.0',
       scope: 'bucket',
       label: 'T',
-      manifest: {schema: 2, id: 't', version: '1.0.0'},
+      manifest: {schema: 1, kind: 'tree', id: 't', version: '1.0.0'},
     });
     render(<TemplateAuthoring client={client} />);
     const option = await screen.findByRole('option', {name: /1\.0\.0/});
@@ -165,7 +213,7 @@ describe('TemplateAuthoring', () => {
       target: {value: option.getAttribute('value')},
     });
     await waitFor(() =>
-      expect((screen.getByLabelText('Manifest source') as HTMLTextAreaElement).value).toContain('schema: 2'),
+      expect((screen.getByLabelText('Manifest source') as HTMLTextAreaElement).value).toContain('schema: 1'),
     );
     const source = screen.getByLabelText('Manifest source') as HTMLTextAreaElement;
     expect(source.value).toContain('id: t');
@@ -180,7 +228,7 @@ describe('TemplateAuthoring', () => {
       version: '1.0.0',
       scope: 'bucket',
       label: 'T',
-      manifest: {schema: 2, id: 't', version: '1.0.0'},
+      manifest: {schema: 1, kind: 'tree', id: 't', version: '1.0.0'},
     });
     render(<TemplateAuthoring client={client} />);
     fireEvent.change(screen.getByLabelText('Format'), {target: {value: 'json'}});
@@ -189,7 +237,7 @@ describe('TemplateAuthoring', () => {
       target: {value: option.getAttribute('value')},
     });
     await waitFor(() =>
-      expect((screen.getByLabelText('Manifest source') as HTMLTextAreaElement).value).toContain('"schema": 2'),
+      expect((screen.getByLabelText('Manifest source') as HTMLTextAreaElement).value).toContain('"schema": 1'),
     );
     expect((screen.getByLabelText('Format') as HTMLSelectElement).value).toBe('json');
   });
@@ -203,15 +251,16 @@ describe('TemplateAuthoring', () => {
       }),
     );
     render(<TemplateAuthoring client={client} />);
+    const originalSource = (screen.getByLabelText('Manifest source') as HTMLTextAreaElement).value;
     const option = await screen.findByRole('option', {name: /1\.0\.0/});
     const load = screen.getByLabelText('Load an existing template');
     fireEvent.change(load, {target: {value: option.getAttribute('value')}});
     fireEvent.change(screen.getByLabelText('Format'), {target: {value: 'json'}});
     resolveTemplate?.({
-      templateId: 't', version: '1.0.0', scope: 'bucket', label: 'T', manifest: {schema: 2},
+      templateId: 't', version: '1.0.0', scope: 'bucket', label: 'T', manifest: {schema: 1, kind: 'tree', id: 't', version: '1.0.0'},
     });
     await waitFor(() => expect(load).not.toBeDisabled());
-    expect((screen.getByLabelText('Manifest source') as HTMLTextAreaElement).value).toBe('');
+    expect((screen.getByLabelText('Manifest source') as HTMLTextAreaElement).value).toBe(originalSource);
     expect((screen.getByLabelText('Format') as HTMLSelectElement).value).toBe('json');
   });
 
@@ -307,7 +356,7 @@ describe('TemplateAuthoring', () => {
     const source = screen.getByLabelText('Manifest source') as HTMLTextAreaElement;
     fireEvent.change(source, {target: {value: 'newer author edits'}});
     resolveTemplate?.({
-      templateId: 't', version: '1.0.0', scope: 'bucket', label: 'T', manifest: {schema: 2},
+      templateId: 't', version: '1.0.0', scope: 'bucket', label: 'T', manifest: {schema: 1, kind: 'tree', id: 't', version: '1.0.0'},
     });
     await waitFor(() => expect(load).not.toBeDisabled());
     expect(source.value).toBe('newer author edits');
@@ -336,7 +385,7 @@ describe('TemplateAuthoring', () => {
     fireEvent.change(load, {target: {value: option.getAttribute('value')}});
     expect(client.getTemplate).toHaveBeenCalledWith('t', '1.0.0');
     resolveTemplate?.({
-      templateId: 't', version: '1.0.0', scope: 'bucket', label: 'T', manifest: {schema: 2},
+      templateId: 't', version: '1.0.0', scope: 'bucket', label: 'T', manifest: {schema: 1, kind: 'tree', id: 't', version: '1.0.0'},
     });
     await waitFor(() => expect(screen.getByLabelText('Load an existing template')).not.toBeDisabled());
     expect(screen.getByRole('button', {name: 'Validate'})).toBeDisabled();
@@ -421,7 +470,7 @@ describe('TemplateAuthoring', () => {
     expect(screen.getByText(/change its id and version before publishing/i)).toBeTruthy();
     const source = screen.getByLabelText('Manifest source');
     expect(source.getAttribute('autocapitalize')).toBe('off');
-    expect(screen.getByText(/^0 characters/)).toBeTruthy();
+    expect(screen.getByText(/^\d+ characters/)).toBeTruthy();
     expect(screen.getByText(/256 KiB/)).toBeTruthy();
     fireEvent.change(source, {target: {value: SOURCE}});
     expect(screen.getByText(new RegExp(`^${SOURCE.length} characters`))).toBeTruthy();

@@ -20,9 +20,9 @@ function requiredBadge(required: boolean): ReactElement {
 }
 
 /**
- * The digest of a validated manifest: identity, hash, counts, and the
- * schema-specific inventory (document sections/blocks, tree section types,
- * roles, and the placement outline). The normalized JSON the server returned
+ * The digest of a validated schema-1 tree manifest: identity, hash, counts,
+ * section types with their owned blocks/checks and review mode, the ACL role
+ * matrix, and the placement outline. The normalized JSON the server returned
  * is tucked into a collapsible `<details>`; its `<pre>` is only rendered once
  * the details is opened, which keeps the closed panel out of the way of
  * assistive-tech announcements and text queries until it is actually read.
@@ -30,6 +30,10 @@ function requiredBadge(required: boolean): ReactElement {
 export function ManifestPreview({manifest, manifestHash}: ManifestPreviewProps) {
   const summary = useMemo(() => summarizeManifest(manifest), [manifest]);
   const [showJson, setShowJson] = useState(false);
+  const totalChecks = summary.sectionTypes.reduce(
+    (count, sectionType) => count + sectionType.checks.length,
+    0,
+  );
 
   return (
     <section className="fta-preview" aria-label="Manifest preview">
@@ -73,47 +77,51 @@ export function ManifestPreview({manifest, manifestHash}: ManifestPreviewProps) 
         </div>
         <div className="fta-preview-fact">
           <dt>Checks</dt>
-          <dd>{summary.checks}</dd>
+          <dd>{totalChecks}</dd>
         </div>
       </dl>
-
-      {summary.sections.length > 0 ? (
-        <div className="fta-preview-group">
-          <h4 className="fta-preview-group-title">Sections</h4>
-          <ul className="fta-preview-list">
-            {summary.sections.map((section) => (
-              <li key={section.key} className="fta-preview-item">
-                <code className="fta-preview-key">{section.key}</code>
-                <span className="fta-preview-item-label">{section.label}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      {summary.blocks.length > 0 ? (
-        <div className="fta-preview-group">
-          <h4 className="fta-preview-group-title">Blocks</h4>
-          <ul className="fta-preview-list">
-            {summary.blocks.map((block) => (
-              <li key={`${block.key}\n${block.type}`} className="fta-preview-item">
-                <code className="fta-preview-key">{block.key}</code>
-                <span className="fta-preview-item-label">{block.label}</span>
-                {requiredBadge(block.required)}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
 
       {summary.sectionTypes.length > 0 ? (
         <div className="fta-preview-group">
           <h4 className="fta-preview-group-title">Section types</h4>
           <ul className="fta-preview-list">
             {summary.sectionTypes.map((sectionType) => (
-              <li key={sectionType.key} className="fta-preview-item">
-                <code className="fta-preview-key">{sectionType.key}</code>
-                <span className="fta-preview-item-label">{sectionType.label}</span>
+              <li key={sectionType.key} className="fta-preview-section-type">
+                <div className="fta-preview-item">
+                  <code className="fta-preview-key">{sectionType.key}</code>
+                  <span className="fta-preview-item-label">{sectionType.label}</span>
+                  {sectionType.review !== '' ? (
+                    <span className="fta-preview-caps">{sectionType.review}</span>
+                  ) : null}
+                  <span className="fta-preview-caps">
+                    {sectionType.blocks.length} block(s), {sectionType.checks.length} check(s)
+                  </span>
+                </div>
+                {sectionType.blocks.length > 0 ? (
+                  <ul className="fta-preview-list" aria-label={`Blocks in ${sectionType.key}`}>
+                    {sectionType.blocks.map((block) => (
+                      <li key={`${block.key}\n${block.type}`} className="fta-preview-item">
+                        <code className="fta-preview-key">{block.key}</code>
+                        <span className="fta-preview-item-label">{block.label}</span>
+                        <span className="fta-preview-caps">{block.type}</span>
+                        {requiredBadge(block.required)}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {sectionType.checks.length > 0 ? (
+                  <ul className="fta-preview-list" aria-label={`Checks in ${sectionType.key}`}>
+                    {sectionType.checks.map((check) => (
+                      <li key={check.id} className="fta-preview-item">
+                        <code className="fta-preview-key">{check.id}</code>
+                        <span className="fta-preview-item-label">{check.kind}</span>
+                        <span className="fta-preview-caps">
+                          {check.block} · {check.severity}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -168,4 +176,3 @@ export function ManifestPreview({manifest, manifestHash}: ManifestPreviewProps) 
     </section>
   );
 }
-

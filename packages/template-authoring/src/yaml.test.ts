@@ -3,52 +3,66 @@ import {describe, expect, it} from 'vitest';
 
 import {manifestToYaml} from './yaml.js';
 
-const schemaOne = {
+const minimalTree = {
   schema: 1,
+  kind: 'tree',
   id: 'policy',
   version: '1.0.0',
   label: {en: 'Policy'},
-  sections: [{key: 'summary', label: {en: 'Summary'}}],
-  blocks: [
-    {key: 'summary', type: 'paragraph', required: true, label: {en: 'Summary'}},
-  ],
-  checks: [],
+  sectionTypes: {
+    overview: {
+      label: {en: 'Overview'},
+      review: 'required',
+      blocks: [{key: 'summary', type: 'paragraph', required: true, label: {en: 'Summary'}}],
+      checks: [{id: 'summary-filled', kind: 'block_filled', block: 'summary', message: 'Fill it'}],
+    },
+  },
+  tree: {
+    root: {key: 'root', type: 'overview', label: {en: 'Policy'}, children: []},
+  },
 };
 
-const schemaTwo = {
-  schema: 2,
-  id: 'policy-two',
-  version: '2.0.0',
-  label: {en: 'Policy two', de: 'Richtlinie zwei'},
-  sections: [
-    {key: 'intro', label: {en: 'Introduction'}},
-    {key: 'rules', label: {en: 'Rules'}},
-  ],
-  blocks: [
-    {key: 'intro', type: 'paragraph', required: false, label: {en: 'Intro'}},
-    {key: 'rules', type: 'paragraph', required: true, label: {en: 'Rules'}},
-  ],
-  checks: [{key: 'rules-check', label: {en: 'Rules read'}}],
-};
-
-const schemaThree = {
-  schema: 3,
+const structuredTree = {
+  schema: 1,
   kind: 'tree',
   id: 'tree-policy',
   version: '1.0.0',
-  label: {en: 'Tree policy'},
+  label: {en: 'Tree policy', de: 'Richtlinie'},
+  authoring: {presence: 'optional'},
   sectionTypes: {
-    summary: {label: {en: 'Summary'}, authoring: {presence: 'required'}},
-    detail: {label: {en: 'Detail'}, authoring: {presence: 'optional'}},
+    overview: {
+      label: {en: 'Overview'},
+      review: 'required',
+      content: {kind: 'document'},
+      blocks: [
+        {key: 'summary', type: 'paragraph', required: true, label: {en: 'Summary'}},
+      ],
+      checks: [
+        {id: 'summary-filled', kind: 'block_filled', block: 'summary', message: 'Fill it', severity: 'blocking'},
+      ],
+    },
+    details: {
+      label: {en: 'Details'},
+      review: 'optional',
+      content: {kind: 'document'},
+      blocks: [
+        {key: 'items', type: 'table', required: true, label: {en: 'Items'}},
+      ],
+      checks: [],
+    },
   },
   acl: {
-    owner: {label: {en: 'Owner'}, capabilities: ['edit', 'review']},
+    owner: {label: {en: 'Owner'}, capabilities: ['edit', 'review', 'manage_tree']},
   },
   tree: {
     root: {
       key: 'root',
-      type: 'summary',
-      children: [{key: 'detail', type: 'detail', children: []}],
+      type: 'overview',
+      label: {en: 'Tree policy'},
+      children: [
+        {key: 'summary', type: 'overview', label: {en: 'Summary'}, children: []},
+        {key: 'detail', type: 'details', label: {en: 'Detail'}, children: []},
+      ],
     },
   },
 };
@@ -57,13 +71,13 @@ describe('manifestToYaml', () => {
   it('emits a readable mapping with one trailing newline', () => {
     expect(
       manifestToYaml({
-        schema: 2,
+        schema: 1,
         id: 'vendor-policy',
         version: '1.0.0',
         label: {en: 'Vendor policy'},
       }),
     ).toBe(
-      'schema: 2\nid: vendor-policy\nversion: 1.0.0\nlabel:\n  en: Vendor policy\n',
+      'schema: 1\nid: vendor-policy\nversion: 1.0.0\nlabel:\n  en: Vendor policy\n',
     );
   });
 
@@ -102,7 +116,8 @@ describe('manifestToYaml', () => {
 
   it('emits compact arrays of mappings', () => {
     const value = {
-      schema: 3,
+      schema: 1,
+      kind: 'tree',
       sectionTypes: {summary: {label: {en: 'Summary'}}},
       tree: {
         root: {
@@ -114,7 +129,8 @@ describe('manifestToYaml', () => {
     };
     expect(manifestToYaml(value)).toBe(
       [
-        'schema: 3',
+        'schema: 1',
+        'kind: tree',
         'sectionTypes:',
         '  summary:',
         '    label:',
@@ -161,7 +177,7 @@ describe('manifestToYaml', () => {
   });
 
   it('round-trips complete schema fixtures', () => {
-    for (const manifest of [schemaOne, schemaTwo, schemaThree]) {
+    for (const manifest of [minimalTree, structuredTree]) {
       expect(parse(manifestToYaml(manifest))).toEqual(manifest);
     }
   });
@@ -213,7 +229,7 @@ describe('manifestToYaml', () => {
     expect([...map.values()]).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
   });
 
-  it('emits schema-3-like section type keys as exact strings', () => {
+  it('emits schema-1 section type keys as exact strings', () => {
     const value = {
       sectionTypes: {
         true: {label: {en: 'True'}},
