@@ -2018,6 +2018,7 @@ git commit -m "chore: retire apps/web after Go app parity"
 - Modify: `scripts/tree-security-release-checks.mjs`
 - Modify: `scripts/tree-security-release-checks.test.mjs`
 - Modify: `scripts/ci.mjs`, `scripts/app-stack.mjs`, `scripts/e2e-run.mjs`, `scripts/e2e.mjs` (remove `vendor-policy` publish)
+- Modify: `scripts/flowdoc-template-publish.ts` and `packages/server/src/templates/flowdoc-template-publish.test.ts` (keep the CLI on the tree-only parser; retarget the live validation regression from `templates/vendor-policy/1.0.0.yaml` to `templates/tree-starter/1.0.0.yaml` once the vendor fixture is deleted)
 - Modify: `mise.toml` (`ci` validates `templates/tree-starter/1.0.0.yaml`)
 - Delete: `templates/vendor-policy/`
 - Create: `templates/tree-starter/1.0.0.yaml` (schema-1 fixture for `templates:validate`)
@@ -2056,6 +2057,7 @@ Expected: FAIL on `schema: 3` fixtures, the missing starter, and the vendor-poli
 - Replace every schema-3 manifest in the four tree proofs and the local seed with schema 1, moving blocks/checks into `sectionTypes` and adding `review`/`workflow`.
 - Update tree creation/authoring calls to the new routes and remove document-template/requirements calls.
 - Remove `vendor-policy` publish steps from `ci.mjs`, `app-stack.mjs`, `e2e-run.mjs`, `e2e.mjs`; change the `mise.toml` CI `templates:validate` argument to `templates/tree-starter/1.0.0.yaml`.
+- Keep `scripts/flowdoc-template-publish.ts` on the tree-only `loadTemplateSource` + `parseTreeTemplateManifest` path, and keep the live regression in `packages/server/src/templates/flowdoc-template-publish.test.ts` asserting the CLI validates the tree starter and rejects a schema-2 document. Task 21 must retarget that regression to `templates/tree-starter/1.0.0.yaml`; it is not dropped.
 - Add `templates/tree-starter/1.0.0.yaml`.
 
 - [ ] **Step 4: Run the fixture and release checks**
