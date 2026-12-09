@@ -25,6 +25,8 @@ pub use types::{PageInfo, Rect, TextChar};
 pub const OPEN_FAILED: &str = "OpenFailed";
 /// Error code for a missing PDFium engine, i.e. `init_engine` was not called.
 pub const ENGINE_UNAVAILABLE: &str = "EngineUnavailable";
+/// Error code for an invalid tile request or a PDFium rendering failure.
+pub const RENDER_FAILED: &str = "RenderFailed";
 
 /// Typed error surfaced by the facade: a stable machine-readable `code`
 /// plus a human-readable `message`.
@@ -47,6 +49,11 @@ impl PdfError {
     /// A document load rejected by PDFium, e.g. malformed bytes.
     fn open_failed(message: impl Into<String>) -> Self {
         Self::new(OPEN_FAILED, message)
+    }
+
+    /// A tile could not be rendered, or its dimensions are invalid.
+    fn render_failed(message: impl Into<String>) -> Self {
+        Self::new(RENDER_FAILED, message)
     }
 
     /// The host never registered an engine with `init_engine`.
@@ -99,6 +106,41 @@ impl PdfDocument {
         }
         engine::pages(self.handle)
     }
+
+    /// Renders a clipped page tile into top-to-bottom RGBA pixels.
+    ///
+    /// `clip` uses the PDF bottom-left origin. Rotation is clockwise and must
+    /// be a multiple of 90 degrees; 90/270 swap the tile's output dimensions.
+    pub fn render_tile(
+        &self,
+        page: u32,
+        clip: Rect,
+        scale: f32,
+        rotation: i32,
+    ) -> Result<Vec<u8>, PdfError> {
+        if self.handle == 0 {
+            return Err(PdfError::render_failed("unknown document handle 0"));
+        }
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(PdfError::render_failed("scale must be finite and positive"));
+        }
+        if ![clip.x, clip.y, clip.w, clip.h]
+            .iter()
+            .all(|value| value.is_finite())
+            || clip.w <= 0.0
+            || clip.h <= 0.0
+        {
+            return Err(PdfError::render_failed(
+                "clip must be finite with a positive width and height",
+            ));
+        }
+        if rotation % 90 != 0 {
+            return Err(PdfError::render_failed(
+                "rotation must be a multiple of 90 degrees",
+            ));
+        }
+        engine::render(self.handle, page, clip, scale, rotation.rem_euclid(360))
+    }
 }
 
 /// Closing a facade document releases the underlying PDFium document and its
@@ -122,6 +164,42 @@ impl PdfDocument {
     pub fn page_count_js(&self) -> u32 {
         PdfDocument::page_count(self)
     }
+
+    /// Renders a JavaScript `{x, y, w, h}` clip into an RGBA `Uint8Array`.
+    #[wasm_bindgen(js_name = render_tile)]
+    pub fn render_tile_js(
+        &self,
+        page: u32,
+        clip: JsValue,
+        scale: f32,
+        rotation: i32,
+    ) -> Result<Vec<u8>, JsError> {
+        let clip = rect_from_js(&clip)?;
+        PdfDocument::render_tile(self, page, clip, scale, rotation)
+            .map_err(|error| JsError::new(&error.to_string()))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn rect_from_js(value: &JsValue) -> Result<Rect, JsError> {
+    fn coordinate(value: &JsValue, key: &str) -> Result<f32, JsError> {
+        let property = js_sys::Reflect::get(value, &JsValue::from_str(key)).map_err(|_| {
+            JsError::new("RenderFailed: clip must be an object with numeric x, y, w, and h")
+        })?;
+        property
+            .as_f64()
+            .map(|number| number as f32)
+            .ok_or_else(|| {
+                JsError::new("RenderFailed: clip must be an object with numeric x, y, w, and h")
+            })
+    }
+
+    Ok(Rect {
+        x: coordinate(value, "x")?,
+        y: coordinate(value, "y")?,
+        w: coordinate(value, "w")?,
+        h: coordinate(value, "h")?,
+    })
 }
 
 /// Registers the PDFium engine object created by `js/pdfium-glue.mjs` with
@@ -149,7 +227,7 @@ pub fn wasm_open_document(bytes: &[u8]) -> Result<PdfDocument, JsError> {
 /// engine run against the WASM build under Node.
 #[cfg(target_arch = "wasm32")]
 mod engine {
-    use super::PdfError;
+    use super::{PdfError, Rect};
     use std::cell::RefCell;
     use wasm_bindgen::{prelude::*, JsCast, JsValue};
 
@@ -173,6 +251,21 @@ mod engine {
         /// Closes the document behind `handle` and frees its buffer.
         #[wasm_bindgen(method, catch, js_name = "closeDocument")]
         fn close_document(this: &PdfiumEngine, handle: u32) -> Result<(), JsValue>;
+
+        /// Renders a tile, returning RGBA bytes or JavaScript null on failure.
+        #[wasm_bindgen(method, catch, js_name = "renderTile")]
+        #[allow(clippy::too_many_arguments)]
+        fn render_tile(
+            this: &PdfiumEngine,
+            handle: u32,
+            page: u32,
+            x: f32,
+            y: f32,
+            w: f32,
+            h: f32,
+            scale: f32,
+            rotation: i32,
+        ) -> Result<JsValue, JsValue>;
     }
 
     thread_local! {
@@ -227,6 +320,36 @@ mod engine {
             .unwrap_or(0)
     }
 
+    /// Renders a clipped tile and copies the engine-owned bitmap into Rust.
+    pub fn render(
+        handle: u32,
+        page: u32,
+        clip: Rect,
+        scale: f32,
+        rotation: i32,
+    ) -> Result<Vec<u8>, PdfError> {
+        let engine = registered_engine().map_err(|error| PdfError::render_failed(error.message))?;
+        let pixels = engine
+            .render_tile(
+                handle, page, clip.x, clip.y, clip.w, clip.h, scale, rotation,
+            )
+            .map_err(|error| {
+                PdfError::render_failed(format!(
+                    "the PDFium engine threw at the JS boundary: {error:?}"
+                ))
+            })?;
+        if pixels.is_null()
+            || pixels.is_undefined()
+            || !pixels.is_instance_of::<js_sys::Uint8Array>()
+        {
+            let message = engine.last_error().unwrap_or_else(|_| {
+                "the PDFium engine failed without reporting a reason".to_string()
+            });
+            return Err(PdfError::render_failed(message));
+        }
+        Ok(js_sys::Uint8Array::new(&pixels).to_vec())
+    }
+
     /// Closes the document behind `handle`; Drop must never throw.
     pub fn close(handle: u32) {
         if let Ok(engine) = registered_engine() {
@@ -237,7 +360,7 @@ mod engine {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod engine {
-    use super::{PdfError, ENGINE_UNAVAILABLE};
+    use super::{PdfError, Rect, ENGINE_UNAVAILABLE};
 
     pub fn open(_bytes: &[u8]) -> Result<u32, PdfError> {
         Err(PdfError {
@@ -250,6 +373,18 @@ mod engine {
 
     pub fn pages(_handle: u32) -> u32 {
         0
+    }
+
+    pub fn render(
+        _handle: u32,
+        _page: u32,
+        _clip: Rect,
+        _scale: f32,
+        _rotation: i32,
+    ) -> Result<Vec<u8>, PdfError> {
+        Err(PdfError::render_failed(
+            "the PDFium engine only runs inside the WebAssembly build",
+        ))
     }
 
     /// Signature parity with the WASM engine: the only caller is

@@ -100,6 +100,23 @@ async function verifySha256(bytes, expectedSha256) {
   }
 }
 
+function tileDisplayRect(pageWidth, pageHeight, x, y, w, h, scale, rotation) {
+  const right = pageWidth - x - w;
+  const top = pageHeight - y - h;
+  switch (rotation) {
+    case 0:
+      return [-x * scale, -top * scale, pageWidth * scale, pageHeight * scale, 0];
+    case 90:
+      return [-y * scale, -x * scale, pageHeight * scale, pageWidth * scale, 1];
+    case 180:
+      return [-right * scale, -top * scale, pageWidth * scale, pageHeight * scale, 2];
+    case 270:
+      return [-top * scale, -right * scale, pageHeight * scale, pageWidth * scale, 3];
+    default:
+      throw new Error('rotation must be normalized to 0, 90, 180, or 270');
+  }
+}
+
 function createEngine(module) {
   const documents = new Map();
   let nextHandle = 1;
@@ -168,6 +185,98 @@ function createEngine(module) {
       } catch (error) {
         rememberException(error);
         return 0;
+      }
+    },
+
+    // Renders a PDF-point clip into a new bitmap. The display rect maps PDF's
+    // bottom-left coordinates into top-left bitmap coordinates and includes
+    // the requested clockwise rotation. Every PDFium handle is released
+    // before RGBA bytes or a failure are returned.
+    renderTile(handle, page, x, y, w, h, scale, rotation) {
+      const doc = documents.get(handle);
+      if (doc === undefined) {
+        lastError = `unknown document handle ${handle}`;
+        return null;
+      }
+      if (![x, y, w, h, scale].every(Number.isFinite) || w <= 0 || h <= 0 || scale <= 0) {
+        lastError = 'invalid clip or scale';
+        return null;
+      }
+      if (rotation % 90 !== 0) {
+        lastError = 'rotation must be a multiple of 90 degrees';
+        return null;
+      }
+      const swapDimensions = rotation === 90 || rotation === 270;
+      const width = Math.round((swapDimensions ? h : w) * scale);
+      const height = Math.round((swapDimensions ? w : h) * scale);
+      if (
+        width <= 0 ||
+        height <= 0 ||
+        width > 0x7fffffff ||
+        height > 0x7fffffff ||
+        width * height * 4 > 0x7fffffff
+      ) {
+        lastError = 'the rendered tile dimensions are invalid or too large';
+        return null;
+      }
+
+      let pageIdx = 0;
+      let bitmap = 0;
+      try {
+        pageIdx = module._FPDF_LoadPage(doc.idx, page);
+        if (pageIdx === 0) throw new Error(`unable to load page ${page}`);
+
+        // BGRA with an alpha channel, filled opaque white like pdftoppm.
+        bitmap = module._FPDFBitmap_Create(width, height, 1);
+        if (bitmap === 0) throw new Error('unable to allocate the PDFium bitmap');
+        module._FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xffffffff);
+        const display = tileDisplayRect(
+          module._FPDF_GetPageWidth(pageIdx),
+          module._FPDF_GetPageHeight(pageIdx),
+          x,
+          y,
+          w,
+          h,
+          scale,
+          rotation,
+        );
+        // FPDF_ANNOT = 1. PDFium clips the full-page display rect to our bitmap.
+        module._FPDF_RenderPageBitmap(bitmap, pageIdx, ...display, 1);
+
+        const buffer = module._FPDFBitmap_GetBuffer(bitmap);
+        const stride = module._FPDFBitmap_GetStride(bitmap);
+        if (buffer === 0 || stride < width * 4) throw new Error('invalid PDFium bitmap buffer');
+        const source = module.HEAPU8;
+        const rgba = new Uint8Array(width * height * 4);
+        for (let row = 0; row < height; row++) {
+          for (let column = 0; column < width; column++) {
+            const from = row * stride + column * 4;
+            const to = (row * width + column) * 4;
+            rgba[to] = source[buffer + from + 2];
+            rgba[to + 1] = source[buffer + from + 1];
+            rgba[to + 2] = source[buffer + from];
+            rgba[to + 3] = source[buffer + from + 3];
+          }
+        }
+        return rgba;
+      } catch (error) {
+        rememberException(error);
+        return null;
+      } finally {
+        if (bitmap !== 0) {
+          try {
+            module._FPDFBitmap_Destroy(bitmap);
+          } catch (error) {
+            rememberException(error);
+          }
+        }
+        if (pageIdx !== 0) {
+          try {
+            module._FPDF_ClosePage(pageIdx);
+          } catch (error) {
+            rememberException(error);
+          }
+        }
       }
     },
 
