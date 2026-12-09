@@ -741,15 +741,46 @@ export function createApi(
         bucket: document.bucket,
         key: document.key,
       });
-      if (selected === null) continue;
-      const snapshot = await loadFilteredTree({
-        documentId: document.id,
-        claims: selected,
-        accessClaims: scope.claims,
-      });
-      if (snapshot !== null && snapshot.rootId !== null) visible.push(document);
+      if (selected !== null) {
+        const snapshot = await loadFilteredTree({
+          documentId: document.id,
+          claims: selected,
+          accessClaims: scope.claims,
+        });
+        if (snapshot !== null && snapshot.rootId !== null) visible.push(document);
+        continue;
+      }
+      // A bucket/prefix-scoped read token may list the summary of a pinned
+      // tree without a per-tree grant. Section-scoped tokens and documents
+      // outside the token scope never reach this branch.
+      if (await listablePinnedTreeSummary(scope, document)) {
+        visible.push(document);
+      }
     }
     return visible;
+  }
+
+  async function listablePinnedTreeSummary(
+    scope: RequestScope,
+    document: DocumentSummary,
+  ): Promise<boolean> {
+    const claims = scope.claims;
+    if (claims === undefined) return false;
+    if (claims.documentId !== undefined) return false;
+    if (!hasCapability(scope.role, 'read')) return false;
+    if (!scopeContains(scope, {bucket: document.bucket, key: document.key})) {
+      return false;
+    }
+    const grants = claims.treeGrants;
+    if (
+      grants !== undefined &&
+      grants.some(
+        (grant) => grant.nodeId !== undefined || grant.documentId !== undefined,
+      )
+    ) {
+      return false;
+    }
+    return isPinnedTree(document.id);
   }
 
   function scopedKey(prefix: string, title: string): string {
