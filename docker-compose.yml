@@ -50,7 +50,7 @@ services:
 
   dex:
     image: ghcr.io/dexidp/dex:v2.42.0
-    profiles: ["app"]
+    profiles: ["app", "dev"]
     command: ["dex", "serve", "/etc/dex/config.yaml"]
     ports:
       - "5556:5556"
@@ -83,7 +83,7 @@ services:
 
   openbao:
     image: quay.io/openbao/openbao:2.2.1
-    profiles: ["e2e"]
+    profiles: ["e2e", "dev"]
     cap_add:
       - IPC_LOCK
     environment:
@@ -126,9 +126,34 @@ services:
         bao token create -id=lexical-e2e-token -policy=lexical-documents -ttl=24h -renewable=false -field=token > /token/openbao-token
         chmod 0600 /token/openbao-token
 
+  # Initializes OpenBao for host-run development and writes
+  # .data/openbao-token for the Node API (OPENBAO_TOKEN_FILE).
+  openbao-init-dev:
+    image: quay.io/openbao/openbao:2.2.1
+    profiles: ["dev"]
+    depends_on:
+      openbao:
+        condition: service_healthy
+    environment:
+      BAO_ADDR: http://openbao:8200
+      BAO_TOKEN: lexical-e2e-root
+    volumes:
+      - ./docker/openbao/policy.hcl:/etc/openbao/policy.hcl:ro
+      - ./.data:/token
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        bao secrets enable transit >/dev/null 2>&1 || true
+        bao write -f transit/keys/lexical-documents >/dev/null
+        bao policy write lexical-documents /etc/openbao/policy.hcl >/dev/null
+        rm -f /token/openbao-token
+        bao token create -policy=lexical-documents -ttl=24h -renewable=false -field=token > /token/openbao-token
+        chmod 0600 /token/openbao-token
+
   seaweedfs:
     image: chrislusf/seaweedfs:latest
-    profiles: ["e2e"]
+    profiles: ["e2e", "dev"]
     command:
       - server
       - -dir=/data

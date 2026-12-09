@@ -8,8 +8,9 @@
     "apps/flowdoc-app/web"
   ],
   "scripts": {
-    "dev": "npm run dev:server",
+    "dev": "node scripts/app-dev.mjs",
     "dev:server": "npm run dev -w @lexical-collab/server",
+    "dev:web": "npm run dev -w @flowdoc/app-web",
     "build": "npm run build -ws --if-present",
     "pretypecheck": "npm run build -w flowdoc && npm run build -w flowdoc-template-authoring",
     "typecheck": "npm run typecheck -ws --if-present",

@@ -6,8 +6,8 @@ description = "Install workspace dependencies from the lockfile"
 run = "npm ci"
 
 [tasks.up]
-description = "Start local dependencies (Postgres and Redis) and wait for health"
-run = "npm run up"
+description = "Start local dependencies (Postgres, Redis, Dex, OpenBao, SeaweedFS)"
+run = "docker compose --profile dev up -d --wait db redis dex openbao seaweedfs && docker compose --profile dev run --rm openbao-init-dev"
 
 [tasks.down]
 description = "Stop local dependency containers"
@@ -18,8 +18,8 @@ description = "Destroy local dependency data, then start fresh containers"
 run = "npm run db:reset"
 
 [tasks.dev]
-description = "Start dependencies, then run the API and sandbox"
-run = "npm run up && npm run dev"
+description = "Start dependencies, then the Node API, Go BFF, and SPA"
+run = "mise run up && node scripts/app-dev.mjs"
 
 [tasks.docs-mcp]
 description = "Regenerate docs/mcp-tools.json from the MCP tools/list response"
