@@ -33,6 +33,7 @@
     "smoke:history": "node scripts/history-smoke.mjs",
     "smoke:crypto": "node scripts/crypto-smoke.mjs",
     "smoke:translation": "node scripts/translation-smoke.mjs",
+    "smoke:comments-sse": "node scripts/comments-sse-smoke.mjs",
     "migrate:encryption": "tsx scripts/migrate-encryption.ts",
     "templates:publish": "tsx scripts/flowdoc-template-publish.ts",
     "templates:validate": "tsx scripts/flowdoc-template-publish.ts --validate",

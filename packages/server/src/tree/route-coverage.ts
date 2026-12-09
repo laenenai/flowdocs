@@ -177,6 +177,7 @@ const ALWAYS_DOCUMENT_ROUTES: TreeRouteCoverageEntry[] = [
   document('DELETE', '/api/documents/:id/translations/:language', 'write'),
   document('GET', '/api/documents/:id/search', 'read'),
   document('GET', '/api/documents/:id/comments', 'read'),
+  document('GET', '/api/documents/:id/comments/events', 'read'),
   document('POST', '/api/documents/:id/comments', 'comment'),
   document('GET', '/api/documents/:id/comments/:threadId/replies', 'read'),
   document('POST', '/api/documents/:id/comments/:threadId/replies', 'comment'),

@@ -3,6 +3,13 @@ import {randomUUID} from 'node:crypto';
 import type {PoolClient} from 'pg';
 
 import {pool} from './db.js';
+import {notifyCommentChanged} from './comment-events.js';
+import type {
+  CommentEvent,
+  CommentEventClient,
+} from './comment-events.js';
+import {commentEventPublishFailures} from './metrics.js';
+import {operationalError} from './observability.js';
 import type {
   CommentAnchor,
   CommentAuthor,
@@ -300,6 +307,27 @@ export async function getCommentThread(
   return result.rows[0] ? toThread(result.rows[0]) : null;
 }
 
+/**
+ * Best-effort publish of one comment change event. Every caller runs
+ * after its change is already durable, so a failed notify must not fail
+ * the committed mutation (the lifecycle-event doctrine): the caller
+ * would retry and duplicate a comment that exists. The failure is not
+ * silent — it counts against `flowdoc_comment_event_publish_failures`
+ * (an alert signal) and logs — and listeners recover through the next
+ * event, a reconnect, or the polling fallback.
+ */
+async function publishCommentEvent(
+  event: CommentEvent,
+  client?: CommentEventClient,
+): Promise<void> {
+  try {
+    await notifyCommentChanged(event, client);
+  } catch {
+    commentEventPublishFailures.inc();
+    operationalError('CommentEventPublishFailed');
+  }
+}
+
 export async function createCommentThread(
   documentId: string,
   input: CreateCommentThreadInput,
@@ -334,6 +362,17 @@ export async function createCommentThread(
   if (!thread) {
     throw new Error('Comment thread was not created');
   }
+  // The insert is durable; publish the identifier-only event through the
+  // same pool so a listener refetching on it already sees the thread.
+  await publishCommentEvent(
+    {
+      documentId,
+      threadId: input.id,
+      kind: 'created',
+      at: new Date().toISOString(),
+    },
+    pool,
+  );
   return thread;
 }
 
@@ -361,6 +400,23 @@ export async function addCommentReply(
       input.author.color ?? null,
     ],
   );
+  // A reply updates its thread: bump updated_at so clients can order
+  // threads by activity, then publish one identifier-only event.
+  await pool.query(
+    `UPDATE comment_threads
+        SET updated_at = now()
+      WHERE document_id = $1 AND id = $2`,
+    [documentId, threadId],
+  );
+  await publishCommentEvent(
+    {
+      documentId,
+      threadId,
+      kind: 'updated',
+      at: new Date().toISOString(),
+    },
+    pool,
+  );
   return getCommentThread(documentId, threadId);
 }
 
@@ -380,32 +436,46 @@ export async function setCommentResolved({
 }: SetCommentResolvedInput): Promise<CommentThread | null> {
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
-    await client.query(
-      'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
-      [documentId],
-    );
-    const existing = await client.query(
-      `SELECT id FROM comment_threads
-        WHERE document_id = $1 AND id = $2
-        FOR UPDATE`,
-      [documentId, threadId],
-    );
-    if (existing.rows[0] === undefined) {
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
+        [documentId],
+      );
+      const existing = await client.query(
+        `SELECT id FROM comment_threads
+          WHERE document_id = $1 AND id = $2
+          FOR UPDATE`,
+        [documentId, threadId],
+      );
+      if (existing.rows[0] === undefined) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+      await client.query(
+        `UPDATE comment_threads
+            SET resolved = $3, updated_at = now()
+          WHERE document_id = $1 AND id = $2`,
+        [documentId, threadId, resolved],
+      );
+      void actor;
+      await client.query('COMMIT');
+    } catch (error) {
       await client.query('ROLLBACK');
-      return null;
+      throw error;
     }
-    await client.query(
-      `UPDATE comment_threads
-          SET resolved = $3, updated_at = now()
-        WHERE document_id = $1 AND id = $2`,
-      [documentId, threadId, resolved],
+    // The resolution is durable. Publish on the same connection, after
+    // the COMMIT: a resolve that rolled back must never notify, or a
+    // listener would refetch an unchanged thread.
+    await publishCommentEvent(
+      {
+        documentId,
+        threadId,
+        kind: 'updated',
+        at: new Date().toISOString(),
+      },
+      client,
     );
-    void actor;
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
   } finally {
     client.release();
   }
@@ -424,30 +494,44 @@ export async function deleteCommentThread({
 }: DeleteCommentThreadInput): Promise<boolean> {
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
-    await client.query(
-      'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
-      [documentId],
-    );
-    const existing = await client.query(
-      `SELECT id FROM comment_threads
-        WHERE document_id = $1 AND id = $2
-        FOR UPDATE`,
-      [documentId, threadId],
-    );
-    if (existing.rows[0] === undefined) {
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
+        [documentId],
+      );
+      const existing = await client.query(
+        `SELECT id FROM comment_threads
+          WHERE document_id = $1 AND id = $2
+          FOR UPDATE`,
+        [documentId, threadId],
+      );
+      if (existing.rows[0] === undefined) {
+        await client.query('ROLLBACK');
+        return false;
+      }
+      await client.query(
+        'DELETE FROM comment_threads WHERE document_id = $1 AND id = $2',
+        [documentId, threadId],
+      );
+      await client.query('COMMIT');
+    } catch (error) {
       await client.query('ROLLBACK');
-      return false;
+      throw error;
     }
-    await client.query(
-      'DELETE FROM comment_threads WHERE document_id = $1 AND id = $2',
-      [documentId, threadId],
+    // The delete is durable. Publish on the same connection, after the
+    // COMMIT: a delete that rolled back must never notify, or a listener
+    // would refetch a thread that is still there.
+    await publishCommentEvent(
+      {
+        documentId,
+        threadId,
+        kind: 'deleted',
+        at: new Date().toISOString(),
+      },
+      client,
     );
-    await client.query('COMMIT');
     return true;
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
   } finally {
     client.release();
   }
