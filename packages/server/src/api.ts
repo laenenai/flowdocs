@@ -94,6 +94,7 @@ import {
   createTokenBucket,
   requestClientKey,
 } from './rate-limit.js';
+import {securityHeaders} from './security-headers.js';
 import {
   deleteBlock,
   exportDocumentMarkdown,
@@ -605,6 +606,10 @@ export function createApi(
   // Duration tracking runs before the body parser too, so parse time is
   // included and parse errors are recorded (as `unmatched` routes).
   app.use(httpRequestMetrics);
+  // Security headers ahead of the body parser and every route, so API
+  // JSON, docs pages, assets, SSE, and error responses all carry the
+  // PDF-safe CSP and hardening headers.
+  app.use(securityHeaders());
   app.use(express.json({limit: '1mb'}));
 
   // Operational metrics. Intentionally unauthenticated: the endpoint is
