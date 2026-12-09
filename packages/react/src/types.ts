@@ -1,3 +1,4 @@
+import type {AnyLexicalExtension} from 'lexical';
 import type {CommentsConfig} from './comments/types';
 import type {AssetsConfig} from './assets/types';
 import type {CommandsConfig} from './commands/types';
@@ -135,4 +136,13 @@ export type CollaborativeEditorProps = {
    * locked block and show block instructions in the gutter.
    */
   blocks?: BlockPolicyMap;
+  /**
+   * Host-supplied Lexical extensions registered alongside the editor's base
+   * bundle, so a host can add custom nodes or editor behaviour without
+   * forking the package. The base `collaborativeEditorExtension` (exported
+   * from the package entry) is always included; hosts never rebuild the
+   * editor's built-ins. Keep the array stable (module scope or `useMemo`):
+   * a new array identity recreates the Lexical editor and its state is lost.
+   */
+  extensions?: readonly AnyLexicalExtension[];
 };

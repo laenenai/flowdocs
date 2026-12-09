@@ -8,6 +8,7 @@ export type {
 export {CollaborativeEditor} from './CollaborativeEditor';
 export {useCollaborationSocket} from './collaborationSocket';
 export type {CollaborationSocket} from './collaborationSocket';
+export {collaborativeEditorExtension, editorTheme} from './extensions';
 export {AssetsProvider, useAssets} from './assets/AssetsContext';
 export type {AssetsProviderProps} from './assets/AssetsContext';
 export {
