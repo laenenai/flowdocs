@@ -58,7 +58,18 @@ which bucket the page opens on, and where **Back** and a successful publish
 navigate. The component never reads configuration beyond the injected
 `TemplateAuthoringClient`.
 
-### HTTP client options
+## Formats and conversion
+
+- Existing templates load in the currently selected format; YAML is the
+  default.
+- After a successful validation, **Convert to YAML** / **Convert to JSON**
+  rewrites the source from the server-normalized manifest and re-validates it.
+- Conversion is canonical: comments and hand-written formatting are not
+  preserved because the registry stores the normalized manifest.
+- The package still has zero runtime dependencies; the internal YAML emitter
+  only emits, and parsing/validation stay on the server.
+
+## HTTP client options
 
 Every option of `createHttpTemplateAuthoringClient` is optional; the defaults
 work for a same-origin app with cookie sessions:

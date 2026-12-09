@@ -52,8 +52,12 @@ the surface is a source editor, not a guided form builder.
 - Authoring host-backed section types. The generic parser uses the deny-all
   host registry, so host sections fail validation just as they do in the CLI.
 - Deployment-scoped publishing from a browser token, including the Go showcase.
-- A YAML parser/emitter or a code-editor package in the browser bundle. The
-  server validates and normalizes; the editor is a plain textarea.
+- A YAML parser or a code-editor package in the browser bundle. The server
+  validates and normalizes; the editor is a plain textarea. The emitter half of
+  the original parser/emitter ban is superseded by
+  [`2026-12-09-template-authoring-yaml-design.md`](2026-12-09-template-authoring-yaml-design.md):
+  the package ships a small internal YAML emitter for loading and conversion,
+  while parsing and validation stay server-side.
 - Reviving the sandbox app's production auth story. Its authoring page works in
   dev mode and shows a clear 401/403 when a collection token is missing.
 
@@ -486,13 +490,15 @@ Top to bottom:
    count and the 256 KiB hint.
 4. **Load an existing template** — options from
    `listTemplates(selectedBucket)`; selecting one fetches `getTemplate`, inserts
-   its manifest as pretty JSON, and switches the format to JSON. It also shows
-   a hint to change `id` and `version` before publishing. This is the
+   its manifest in the currently selected format (YAML by default). It also
+   shows a hint to change `id` and `version` before publishing. This is the
    clone-from-default workflow without server changes. Scope is left as the
    author chose.
 5. **Actions** — “Validate” and “Publish”. Publish is disabled until the
    current source has a successful validation; editing the source clears that
-   state. Publish also re-validates on the server.
+   state. Publish also re-validates on the server. A “Convert to YAML/JSON”
+   action rewrites the validated source in the other format and re-validates
+   it; it is enabled only after a successful validation.
 6. **Result** — an `aria-live` region. Invalid: an error row `path — message`
    (at most one in v1). Valid: the preview.
 7. **Preview** — schema/kind, id/version/defaultLocale, label, manifest hash,
