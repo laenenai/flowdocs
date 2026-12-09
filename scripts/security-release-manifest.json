@@ -2,18 +2,33 @@
   "intentionalChanges": [
     {
       "file": "package.json",
-      "sha256": "4275b1138afe769184316215c06392af930c4e9e907c5e140a14b726ace1abbc",
-      "reason": "JWT-only local onboarding plus the Task 4 supply-chain gate: the root manifest adds only the security:check and security:sbom script entries; dependencies are unchanged."
+      "sha256": "04693e853390e5dee875cfb3ab18b11ea4e171454f20175facec0ef2977aa881",
+      "reason": "Integration merge of the PDF workstreams: the root manifest adds the comments SSE smoke script and the PDF/security script entries (including pdf:build/pdf:test/pdf:bench via mise), with no dependency additions. Reviewed as part of the feat/pdf-integration merge."
     },
     {
       "file": "packages/server/package.json",
       "sha256": "9c6f53b0f68d4dedf3b91bf5d53671bc669a3403b0e3482e56ccf4dbbc074d60",
-      "reason": "Server PDF asset support (Task 1): adds pdf-lib as the only new dependency, for upload-time PDF metadata parsing (page count, page-1 MediaBox/CropBox) under the 15 MiB and 500-page limits; no other manifest or dependency change."
+      "reason": "Server PDF asset support (Plan 2 Task 1): pdf-lib is the only new dependency, for upload-time page count and page-1 MediaBox/CropBox parsing under the 15 MiB and 500-page limits. Reviewed."
     },
     {
       "file": "package-lock.json",
-      "sha256": "4e95890087a5176ceccbacde35fb3b8ac9a7f600b20d9a86a93d61104d2e2f65",
-      "reason": "Lockfile update for the pdf-lib addition (Task 1): pdf-lib@1.17.1 plus its transitive dependencies @pdf-lib/standard-fonts@1.0.0, @pdf-lib/upng@1.0.1, pako@1.0.11, and tslib@1.14.1 (nested; the hoisted root tslib@2.9.1 is unchanged). No other package changes. pako's (MIT AND Zlib) expression is accepted per the 2026-12-09 release security review; Zlib is now on the license allowlist."
+      "sha256": "a7fda048ef33ff14492ed6f86eb50bdd27406f7e9559df66ef9d788cc9d39e25",
+      "reason": "Lockfile regenerated on the integrated branch: adds the pdfium-wasm workspace link, pdf-lib@1.17.1 plus @pdf-lib/standard-fonts, @pdf-lib/upng, pako@1.0.11 (MIT AND Zlib, Zlib allowlisted), and nested tslib; no unrelated upgrades. Reviewed for the integration merge."
+    },
+    {
+      "file": "packages/react/package.json",
+      "sha256": "e0641c677ba7edda60906bdb0cb0697dcf46e5cd64c5f27e815b901076adfdb9",
+      "reason": "The flowdoc package depends on the workspace pdfium-wasm package. npm does not support the workspace: protocol, so the dependency is \"*\" (resolved by npm workspaces); this is the only dependency change."
+    },
+    {
+      "file": "apps/flowdoc-app/web/package.json",
+      "sha256": "004ffcb1119195bd548dd6bb5b5d20245a995b23467b1fa66e7fa30a7803d5e3",
+      "reason": "The Go showcase SPA depends on the workspace pdfium-wasm package (\"*\") so Vite can resolve the static loadModule import used by the PDF viewer. No other dependency change."
+    },
+    {
+      "file": "packages/pdfium-wasm/package.json",
+      "sha256": "b3bb48ec80fd82d0ab0c5c6a76d1f65f23260adc5352671b49d87ee494709473",
+      "reason": "New first-party workspace package: the pinned PDFium-WASM facade, its package entry, build/fetch scripts, and license metadata. No third-party dependency is added beyond the already-reviewed Rust crate and vendored engine."
     }
   ]
 }
