@@ -237,6 +237,14 @@ export const lifecycleNotifyFailures = new Counter({
   registers: [registry],
 });
 
+/** Post-commit pg_notify failures for comment change events. */
+export const commentEventPublishFailures = new Counter({
+  name: 'flowdoc_comment_event_publish_failures_total',
+  help:
+    'Post-commit flowdoc_comments pg_notify failures (a failed notify leaves SSE comment listeners stale until the next change, a reconnect, or the polling fallback).',
+  registers: [registry],
+});
+
 /**
  * Express handler that serves the registry in the Prometheus text format.
  *

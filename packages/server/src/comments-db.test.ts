@@ -1,7 +1,7 @@
 import {TEST_DATABASE_URL} from './flowdoc/postgres-integration-env.js';
 import {randomUUID} from 'node:crypto';
 
-import {afterAll, afterEach, describe, expect, it, vi} from 'vitest';
+import {afterAll, afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
 import {pool} from './db.js';
 import {
@@ -12,6 +12,7 @@ import {
   setCommentResolved,
 } from './comments-db.js';
 import * as commentEvents from './comment-events.js';
+import {commentEventPublishFailures} from './metrics.js';
 
 const actor = {color: '#2563eb', id: 'commenter-1', name: 'Ada'};
 
@@ -95,6 +96,10 @@ describe.skipIf(!TEST_DATABASE_URL)('comments without blocking', () => {
 });
 
 describe.skipIf(!TEST_DATABASE_URL)('comment change notifications', () => {
+  beforeEach(() => {
+    commentEventPublishFailures.reset();
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -103,6 +108,11 @@ describe.skipIf(!TEST_DATABASE_URL)('comment change notifications', () => {
     return vi
       .spyOn(commentEvents, 'notifyCommentChanged')
       .mockImplementation(() => Promise.resolve());
+  }
+
+  async function publishFailures(): Promise<number> {
+    const metric = await commentEventPublishFailures.get();
+    return metric.values.reduce((total, entry) => total + entry.value, 0);
   }
 
   it('publishes exactly one created event after a thread insert', async () => {
@@ -151,10 +161,11 @@ describe.skipIf(!TEST_DATABASE_URL)('comment change notifications', () => {
       expect(withReply?.replies).toHaveLength(1);
       expect(notify).toHaveBeenCalledTimes(1);
       const [event, client] = notify.mock.calls[0]!;
-      expect(event).toMatchObject({
+      expect(event).toEqual({
         documentId,
         threadId: thread.id,
         kind: 'updated',
+        at: expect.any(String),
       });
       expect(Number.isNaN(Date.parse(event.at))).toBe(false);
       expect(client).toBe(pool);
@@ -170,6 +181,7 @@ describe.skipIf(!TEST_DATABASE_URL)('comment change notifications', () => {
 
   it('publishes one updated event when a thread is resolved', async () => {
     const notify = spyOnNotify();
+    const connect = vi.spyOn(pool, 'connect');
     const documentId = await createDocument();
     try {
       const thread = await createCommentThread(documentId, {
@@ -179,22 +191,31 @@ describe.skipIf(!TEST_DATABASE_URL)('comment change notifications', () => {
         author: actor,
       });
       notify.mockClear();
-      await setCommentResolved({
+      const resolved = await setCommentResolved({
         documentId,
         threadId: thread.id,
         resolved: true,
         actor,
       });
+      expect(resolved?.resolved).toBe(true);
       expect(notify).toHaveBeenCalledTimes(1);
       const [event, client] = notify.mock.calls[0]!;
-      expect(event).toMatchObject({
+      expect(event).toEqual({
         documentId,
         threadId: thread.id,
         kind: 'updated',
+        at: expect.any(String),
       });
-      expect(Number.isNaN(Date.parse(event.at))).toBe(false);
-      // Resolving runs in a transaction: the event rides the same client.
-      expect(client).toBeDefined();
+      // Resolving checks out a transaction client: not the pool itself,
+      // and the very client pool.connect handed the mutation. pg's own
+      // pool.query path also calls connect(callback), so the mutation's
+      // checkout is the only zero-argument call.
+      expect(client).not.toBe(pool);
+      const checkoutIndex = connect.mock.calls.findIndex(
+        (call) => (call as unknown[]).length === 0,
+      );
+      expect(checkoutIndex).toBeGreaterThanOrEqual(0);
+      expect(client).toBe(await connect.mock.results[checkoutIndex]!.value);
     } finally {
       await pool.query('DELETE FROM documents WHERE id = $1', [documentId]);
     }
@@ -202,6 +223,7 @@ describe.skipIf(!TEST_DATABASE_URL)('comment change notifications', () => {
 
   it('publishes one deleted event when a thread is deleted', async () => {
     const notify = spyOnNotify();
+    const connect = vi.spyOn(pool, 'connect');
     const documentId = await createDocument();
     try {
       const thread = await createCommentThread(documentId, {
@@ -222,8 +244,15 @@ describe.skipIf(!TEST_DATABASE_URL)('comment change notifications', () => {
         kind: 'deleted',
         at: expect.any(String),
       });
-      // Deleting runs in a transaction: the event rides the same client.
-      expect(client).toBeDefined();
+      // Deleting checks out a transaction client: not the pool itself,
+      // and the very client pool.connect handed the mutation (the only
+      // zero-argument connect call; pool.query passes a callback).
+      expect(client).not.toBe(pool);
+      const checkoutIndex = connect.mock.calls.findIndex(
+        (call) => (call as unknown[]).length === 0,
+      );
+      expect(checkoutIndex).toBeGreaterThanOrEqual(0);
+      expect(client).toBe(await connect.mock.results[checkoutIndex]!.value);
     } finally {
       await pool.query('DELETE FROM documents WHERE id = $1', [documentId]);
     }
@@ -265,6 +294,107 @@ describe.skipIf(!TEST_DATABASE_URL)('comment change notifications', () => {
         }),
       ).rejects.toMatchObject({status: 413});
       expect(notify).not.toHaveBeenCalled();
+    } finally {
+      await pool.query('DELETE FROM documents WHERE id = $1', [documentId]);
+    }
+  });
+
+  // A publish failure happens after the mutation is durable, so it must
+  // never fail the caller: count it and stay quiet — the lifecycle-event
+  // doctrine. Each test rejects only the publish of the mutation under
+  // test; the setup create's publish resolves.
+  it('keeps a committed create when the publish fails, and counts the failure', async () => {
+    const notify = spyOnNotify();
+    notify.mockRejectedValue(new Error('notify refused'));
+    const documentId = await createDocument();
+    try {
+      const id = randomUUID();
+      const thread = await createCommentThread(documentId, {
+        id,
+        quote: 'Needs a citation',
+        body: 'Please cite this',
+        author: actor,
+      });
+      expect(thread).toMatchObject({documentId, id});
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(await publishFailures()).toBe(1);
+    } finally {
+      await pool.query('DELETE FROM documents WHERE id = $1', [documentId]);
+    }
+  });
+
+  it('keeps a committed reply when the publish fails, and counts the failure', async () => {
+    const notify = spyOnNotify();
+    notify
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValue(new Error('notify refused'));
+    const documentId = await createDocument();
+    try {
+      const thread = await createCommentThread(documentId, {
+        id: randomUUID(),
+        quote: 'Needs a citation',
+        body: 'Please cite this',
+        author: actor,
+      });
+      const withReply = await addCommentReply(documentId, thread.id, {
+        id: randomUUID(),
+        body: 'Agreed, cite it',
+        author: actor,
+      });
+      expect(withReply?.replies).toHaveLength(1);
+      expect(notify).toHaveBeenCalledTimes(2);
+      expect(await publishFailures()).toBe(1);
+    } finally {
+      await pool.query('DELETE FROM documents WHERE id = $1', [documentId]);
+    }
+  });
+
+  it('keeps a committed resolve when the publish fails, and counts the failure', async () => {
+    const notify = spyOnNotify();
+    notify
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValue(new Error('notify refused'));
+    const documentId = await createDocument();
+    try {
+      const thread = await createCommentThread(documentId, {
+        id: randomUUID(),
+        quote: 'Needs a citation',
+        body: 'Please cite this',
+        author: actor,
+      });
+      const resolved = await setCommentResolved({
+        documentId,
+        threadId: thread.id,
+        resolved: true,
+        actor,
+      });
+      expect(resolved?.resolved).toBe(true);
+      expect(notify).toHaveBeenCalledTimes(2);
+      expect(await publishFailures()).toBe(1);
+    } finally {
+      await pool.query('DELETE FROM documents WHERE id = $1', [documentId]);
+    }
+  });
+
+  it('returns true for a committed delete when the publish fails, and counts the failure', async () => {
+    const notify = spyOnNotify();
+    notify
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValue(new Error('notify refused'));
+    const documentId = await createDocument();
+    try {
+      const thread = await createCommentThread(documentId, {
+        id: randomUUID(),
+        quote: 'Needs a citation',
+        body: 'Please cite this',
+        author: actor,
+      });
+      await expect(
+        deleteCommentThread({documentId, threadId: thread.id, actor}),
+      ).resolves.toBe(true);
+      await expect(getCommentThread(documentId, thread.id)).resolves.toBeNull();
+      expect(notify).toHaveBeenCalledTimes(2);
+      expect(await publishFailures()).toBe(1);
     } finally {
       await pool.query('DELETE FROM documents WHERE id = $1', [documentId]);
     }

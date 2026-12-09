@@ -5,6 +5,12 @@ import type {PoolClient} from 'pg';
 import {pool} from './db.js';
 import {notifyCommentChanged} from './comment-events.js';
 import type {
+  CommentEvent,
+  CommentEventClient,
+} from './comment-events.js';
+import {commentEventPublishFailures} from './metrics.js';
+import {operationalError} from './observability.js';
+import type {
   CommentAnchor,
   CommentAuthor,
   CommentReply,
@@ -301,6 +307,27 @@ export async function getCommentThread(
   return result.rows[0] ? toThread(result.rows[0]) : null;
 }
 
+/**
+ * Best-effort publish of one comment change event. Every caller runs
+ * after its change is already durable, so a failed notify must not fail
+ * the committed mutation (the lifecycle-event doctrine): the caller
+ * would retry and duplicate a comment that exists. The failure is not
+ * silent — it counts against `flowdoc_comment_event_publish_failures`
+ * (an alert signal) and logs — and listeners recover through the next
+ * event, a reconnect, or the polling fallback.
+ */
+async function publishCommentEvent(
+  event: CommentEvent,
+  client?: CommentEventClient,
+): Promise<void> {
+  try {
+    await notifyCommentChanged(event, client);
+  } catch {
+    commentEventPublishFailures.inc();
+    operationalError('CommentEventPublishFailed');
+  }
+}
+
 export async function createCommentThread(
   documentId: string,
   input: CreateCommentThreadInput,
@@ -337,7 +364,7 @@ export async function createCommentThread(
   }
   // The insert is durable; publish the identifier-only event through the
   // same pool so a listener refetching on it already sees the thread.
-  await notifyCommentChanged(
+  await publishCommentEvent(
     {
       documentId,
       threadId: input.id,
@@ -381,7 +408,7 @@ export async function addCommentReply(
       WHERE document_id = $1 AND id = $2`,
     [documentId, threadId],
   );
-  await notifyCommentChanged(
+  await publishCommentEvent(
     {
       documentId,
       threadId,
@@ -440,7 +467,7 @@ export async function setCommentResolved({
     // The resolution is durable. Publish on the same connection, after
     // the COMMIT: a resolve that rolled back must never notify, or a
     // listener would refetch an unchanged thread.
-    await notifyCommentChanged(
+    await publishCommentEvent(
       {
         documentId,
         threadId,
@@ -495,7 +522,7 @@ export async function deleteCommentThread({
     // The delete is durable. Publish on the same connection, after the
     // COMMIT: a delete that rolled back must never notify, or a listener
     // would refetch a thread that is still there.
-    await notifyCommentChanged(
+    await publishCommentEvent(
       {
         documentId,
         threadId,
