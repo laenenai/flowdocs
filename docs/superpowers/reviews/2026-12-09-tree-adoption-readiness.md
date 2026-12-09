@@ -3,7 +3,7 @@
 **Date:** 2026-12-09
 **Base:** `ce91f7d` (docs-only plan commit on `feat/tree-adoption-b2`; `main` merge `aeab084`)
 **Verified tree baseline:** 0578e5c (release review `2026-12-08-template-tree-blueprints-security.md`)
-**Status:** in progress
+**Status:** **B2.0 PASS — B2.1 may start; one open post-merge load item**
 
 ## Baseline
 
@@ -48,3 +48,18 @@ and the docs commits `9567307` and `ce91f7d`; no `packages/server/src/tree`,
 - Seed: `url: http://localhost:5173/tree/04f08eba-67fb-482e-918a-4c95bef7177e`; `viewer: http://localhost:5173/tree/04f08eba-67fb-482e-918a-4c95bef7177e?scoped=viewer&bindings=9cb2b470-d20c-4752-97cc-316971d4f57e:5f8f00dc-1de7-4485-8e63-5b025b583c4b,42183ea6-dc03-4293-bf58-dc8cc9149ecb:2c0651ac-1dc9-496c-a284-66c10b10d77c,5a1334eb-3702-4ce9-b7dc-1c62057089c8:a3a62ed5-2c32-456d-a725-8f9e60fa2573`.
 - Command: `TREE_VIEWER_URL='http://localhost:5173/tree/04f08eba-67fb-482e-918a-4c95bef7177e?scoped=viewer&bindings=9cb2b470-d20c-4752-97cc-316971d4f57e:5f8f00dc-1de7-4485-8e63-5b025b583c4b,42183ea6-dc03-4293-bf58-dc8cc9149ecb:2c0651ac-1dc9-496c-a284-66c10b10d77c,5a1334eb-3702-4ce9-b7dc-1c62057089c8:a3a62ed5-2c32-456d-a725-8f9e60fa2573' node scripts/tree-viewer-readonly.mjs`.
 - Result: pass (exit 0); all three bound sections (`9cb2b470-d20c-4752-97cc-316971d4f57e`, `42183ea6-dc03-4293-bf58-dc8cc9149ecb`, `5a1334eb-3702-4ce9-b7dc-1c62057089c8`) rendered `contenteditable=false`, left their text unchanged after the typed marker, and reported `read-only and connected`; `viewer read-only: ok (3 connected sections, all non-editable)`.
+
+## Disposition
+
+- Automated, migration, find-bound, canonical CI, and security gates: pass.
+- Live proofs: all re-run and passed.
+- Tree code changed since 0578e5c: no.
+- B2.1 may start: yes.
+
+## Open release follow-up
+
+| Item | Owner | Trigger | Revert condition |
+| --- | --- | --- | --- |
+| Full-size Compose load/soak + container-memory growth | release owner | Post-merge, supported host with container-memory measurement | Revert the tree merge if the gate regresses |
+
+This item does not gate B2.1.
