@@ -3,7 +3,7 @@
   "info": {
     "title": "FlowDoc Collaboration API",
     "version": "0.1.0",
-    "description": "HTTP API for the FlowDoc collaborative document server. Document content routes require a bucket/prefix-scoped JWT in JWT mode; bucket administration and cross-bucket moves use the service token. Hocuspocus WebSocket synchronization is documented separately and is not part of this HTTP contract.",
+    "description": "HTTP API for the FlowDoc collaborative document server. Every request must carry a verified JWT. Document content routes require a bucket/prefix-scoped document token; bucket administration and cross-bucket moves require a short-lived service-admin JWT. Hocuspocus WebSocket synchronization is documented separately and is not part of this HTTP contract.",
     "license": {
       "name": "Proprietary"
     },
@@ -29,10 +29,6 @@
     {
       "name": "Assets",
       "description": "Encrypted image upload and authenticated proxy"
-    },
-    {
-      "name": "Auth",
-      "description": "Development token helper"
     },
     {
       "name": "Blocks",
@@ -433,7 +429,7 @@
             "$ref": "#/components/responses/Unauthorized"
           }
         },
-        "description": "Deprecated: use POST /api/buckets/{bucket}/documents. Uses the token bucket/prefix; the service token or dev wildcard may pass ?bucket=."
+        "description": "Deprecated: use POST /api/buckets/{bucket}/documents. Uses the token bucket/prefix; a service-admin JWT may pass ?bucket=."
       }
     },
     "/api/documents/{id}": {
@@ -4056,7 +4052,7 @@
       "serviceToken": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Host service token: bucket administration and cross-bucket moves only. It is not accepted by document content routes or Hocuspocus."
+        "description": "Short-lived service-admin JWT (service + admin claims, owner role): bucket administration and cross-bucket moves only. It is not accepted by document content routes or Hocuspocus."
       }
     },
     "parameters": {
@@ -4367,7 +4363,7 @@
           },
           "author": {
             "type": "object",
-            "description": "Required when a service token creates from a template; the recorded document author.",
+            "description": "Required when a service-admin JWT creates from a template; the recorded document author.",
             "required": [
               "id",
               "name"
@@ -5185,7 +5181,7 @@
           },
           "author": {
             "type": "object",
-            "description": "Required when a service token creates from a template; the recorded document author.",
+            "description": "Required when a service-admin JWT creates from a template; the recorded document author.",
             "required": [
               "id",
               "name"

@@ -1,5 +1,7 @@
+import {generateKeyPair, SignJWT} from 'jose';
 import {describe, expect, it} from 'vitest';
 
+import {createJwtVerifier} from '../auth-jwt.js';
 import type {AccessClaims} from '../auth-types.js';
 import {
   hasCanonicalTreeGrant,
@@ -428,8 +430,8 @@ describe('toTreeClaims', () => {
     const resource = {treeId: 't', bucket: 'acme', key: 'k'};
     expect(toTreeClaims(claims as never, resource)).toBeNull();
     // An empty grant list is equally non-authoritative; only explicit grants
-    // can select a tree role. The red proof that the dev wildcard branch is
-    // gone lands with its deletion in Task 13.
+    // can select a tree role. The verifier rejects a present wildcard claim
+    // below, so a legacy token can never reach this branch.
     expect(toTreeClaims({...claims, treeGrants: []} as never, resource)).toBeNull();
   });
 });
@@ -469,9 +471,32 @@ describe('canonical tree grant admission', () => {
     ).toBe(false);
   });
 
-  it('treats the verified dev wildcard as canonical for the addressed tree', () => {
-    expect(
-      hasCanonicalTreeGrant(claimsWith(undefined, {wildcard: true}), address),
-    ).toBe(true);
+  it('rejects a present wildcard claim at verification', async () => {
+    const {publicKey, privateKey} = await generateKeyPair('EdDSA', {
+      crv: 'Ed25519',
+      extractable: true,
+    });
+    const now = Math.floor(Date.now() / 1000);
+    const token = await new SignJWT({
+      bucket: 'acme',
+      name: 'Ada',
+      prefix: '',
+      role: 'owner',
+      wildcard: true,
+    })
+      .setProtectedHeader({alg: 'EdDSA', typ: 'JWT'})
+      .setSubject('raw')
+      .setIssuer('https://issuer.test')
+      .setAudience('flowdoc-test')
+      .setIssuedAt(now)
+      .setExpirationTime(now + 300)
+      .sign(privateKey);
+
+    const verify = createJwtVerifier({
+      audience: 'flowdoc-test',
+      issuer: 'https://issuer.test',
+      key: publicKey,
+    });
+    await expect(verify(token)).rejects.toThrow('Invalid or expired');
   });
 });

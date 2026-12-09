@@ -378,7 +378,6 @@ export function hasCanonicalTreeGrant(
   claims: AccessClaims,
   resource: Pick<TreeResource, 'treeId' | 'bucket' | 'key'>,
 ): boolean {
-  if (claims.wildcard === true) return true;
   let grants: TreeGrant[] | undefined;
   try {
     grants = parseTreeGrants(claims.treeGrants);

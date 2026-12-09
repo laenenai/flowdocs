@@ -23,7 +23,12 @@ grep -q '/ws/ready' deploy/haproxy/haproxy.cfg
 ! grep -qE 'AUTH_MODE|AUTH_SERVICE_TOKEN|ALLOW_UNSAFE_PUBLIC_DEV_AUTH' deploy/nomad/flowdoc-api.nomad.hcl
 grep -q 'AUTH_ISSUER' deploy/nomad/flowdoc-api.nomad.hcl
 grep -q 'AUTH_AUDIENCE' deploy/nomad/flowdoc-api.nomad.hcl
-grep -qE 'AUTH_JWKS_URL|AUTH_PUBLIC_KEY_FILE' deploy/nomad/flowdoc-api.nomad.hcl
+jwks_sources=$(grep -cE '^[[:space:]]*AUTH_JWKS_URL[[:space:]]*=[[:space:]]*"[^"]+"' deploy/nomad/flowdoc-api.nomad.hcl || true)
+public_key_sources=$(grep -cE '^[[:space:]]*AUTH_PUBLIC_KEY_FILE[[:space:]]*=[[:space:]]*"[^"]+"' deploy/nomad/flowdoc-api.nomad.hcl || true)
+if [ "$((jwks_sources + public_key_sources))" -ne 1 ]; then
+  echo "deploy/nomad/flowdoc-api.nomad.hcl must set exactly one of AUTH_JWKS_URL or AUTH_PUBLIC_KEY_FILE" >&2
+  exit 1
+fi
 grep -q 'API_BIND_HOST.*0.0.0.0' deploy/nomad/flowdoc-api.nomad.hcl
 grep -q 'COLLAB_BIND_HOST.*0.0.0.0' deploy/nomad/flowdoc-api.nomad.hcl
 grep -q 'sslmode=verify-full&sslrootcert=' deploy/nomad/flowdoc-api.nomad.hcl
