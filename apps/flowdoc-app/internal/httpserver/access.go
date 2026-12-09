@@ -49,10 +49,10 @@ func (s sessionReader) read(r *http.Request) (session.Session, error) {
 type documentAccess struct {
 	reader  sessionReader
 	tokens  proxy.TokenSource
-	checker flowdoc.DocumentChecker
+	checker flowdoc.TreeMetadataChecker
 }
 
-func newDocumentAccess(sessions session.Store, tokens proxy.TokenSource, checker flowdoc.DocumentChecker, cookieName string, now func() time.Time) documentAccess {
+func newDocumentAccess(sessions session.Store, tokens proxy.TokenSource, checker flowdoc.TreeMetadataChecker, cookieName string, now func() time.Time) documentAccess {
 	return documentAccess{
 		reader:  newSessionReader(sessions, cookieName, now),
 		tokens:  tokens,
@@ -72,11 +72,11 @@ func (a documentAccess) requireRead(ctx context.Context, r *http.Request, docume
 		}
 		return session.Session{}, errAccessUnavailable
 	}
-	if err := a.checker.Check(ctx, apiToken, documentID); err != nil {
+	if _, err := a.checker.Metadata(ctx, apiToken, documentID); err != nil {
 		switch {
 		case errors.Is(err, flowdoc.ErrNotFound):
 			return session.Session{}, errDocumentNotFound
-		case errors.Is(err, flowdoc.ErrForbidden):
+		case errors.Is(err, flowdoc.ErrForbidden), errors.Is(err, flowdoc.ErrNotTree):
 			return session.Session{}, errDocumentForbidden
 		default:
 			return session.Session{}, errAccessUnavailable

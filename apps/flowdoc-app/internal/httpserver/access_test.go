@@ -49,14 +49,17 @@ type accessChecker struct {
 	gotDoc   string
 }
 
-func (c *accessChecker) Check(_ context.Context, apiToken, documentID string) error {
+func (c *accessChecker) Metadata(_ context.Context, apiToken, documentID string) (flowdoc.TreeMetadata, error) {
 	c.calls++
 	c.gotToken = apiToken
 	c.gotDoc = documentID
-	return c.err
+	if c.err != nil {
+		return flowdoc.TreeMetadata{}, c.err
+	}
+	return flowdoc.TreeMetadata{ID: documentID, Kind: "tree"}, nil
 }
 
-var _ flowdoc.DocumentChecker = (*accessChecker)(nil)
+var _ flowdoc.TreeMetadataChecker = (*accessChecker)(nil)
 
 func TestSessionReader(t *testing.T) {
 	for _, tc := range []struct {
