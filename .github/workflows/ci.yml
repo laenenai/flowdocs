@@ -52,3 +52,45 @@ jobs:
       - run: npm ci
       - run: npm run build -w @lexical-collab/server
       - run: mise run ci:parity
+
+  security:
+    name: supply chain (audit, licenses, SBOM)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # The release checks inside security:check resolve a release base for
+      # the manifest gate. actions/checkout names the remote "origin", so the
+      # pushed/pr main revision is the base; full history is required for the
+      # merge-base diff.
+      RELEASE_BASE_REF: origin/main
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      - run: npm ci
+
+      # cargo audit / cargo deny only run when packages/pdfium-wasm/Cargo.lock
+      # exists (fail-closed in security:check). Install the auditors from the
+      # same lockfile-pinned crates cargo itself uses; skipped on trees
+      # without the Rust crate.
+      - name: Install Rust supply-chain auditors (when the pdfium crate exists)
+        run: |
+          if [ -f packages/pdfium-wasm/Cargo.lock ]; then
+            mise exec -- cargo install --locked cargo-audit cargo-deny
+          fi
+
+      - run: npm run security:check
+
+      - run: npm run security:sbom
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom-cdx-json
+          path: reports/sbom.cdx.json
+          if-no-files-found: error
+

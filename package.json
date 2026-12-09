@@ -44,6 +44,8 @@
     "test:load": "node scripts/load-collab.mjs",
     "test:ingress": "node scripts/ingress-rate-limit.mjs",
     "restore:s3": "node scripts/restore-s3-assets.mjs",
+    "security:check": "node scripts/security-check.mjs",
+    "security:sbom": "node scripts/sbom.mjs",
     "pack:react": "npm pack -w flowdoc --dry-run",
     "pack:template-authoring": "npm pack -w flowdoc-template-authoring --dry-run",
     "test:tree-multi": "node scripts/tree-multi-instance-e2e.mjs",
