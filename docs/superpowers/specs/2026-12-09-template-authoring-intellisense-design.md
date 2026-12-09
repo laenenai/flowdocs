@@ -21,10 +21,12 @@ Verified in the running app before this design:
 ## Goals
 
 - Key completion at any block-map depth, including sequence items: `label:`
-  → `en`/`ar`, `blocks: -` → `key`/`type`/`label`/…, `acl.owner:` →
-  `label`/`capabilities`, `tree.root:` → placement fields, and so on.
-- Value completion for `const`/`enum` properties: `schema:` → `1`/`2`/`3`,
-  `kind:` → `tree`, `type:` → block types, capability names, severities.
+  → `en`/`ar`, `sectionTypes.overview.blocks: -` →
+  `key`/`type`/`label`/…, `sectionTypes.overview.checks: -` → check fields,
+  `tree.root:` → placement fields, and so on.
+- Value completion for `const`/`enum` properties: `defaultLocale:` →
+  `en`/`ar`, `type:` → block types, `content.kind:` → `document`/`host`,
+  capability names, severities, and policy values.
 - Descriptions in the completion panel and on hover, by adding
   `description` text to the advisory manifest schema.
 - Error/warning markers in the gutter as well as squiggles.
@@ -66,18 +68,18 @@ CodeMirror completion options. The library keeps doing what it does well
 
 Pure helpers, no CodeMirror imports beyond the document text:
 
-- `readYamlPath(text: string, pos: number): {path: Array<string | '[]'>; mode: 'key' | 'value'; key?: string; indent: number; siblingKeys: string[]}`.
+- `readYamlPath(text: string, pos: number): {path: Array<string | '[]'>; mode: 'key' | 'value'; key: string | null; indent: number; siblingKeys: string[]; onSequenceItem: boolean}`.
   Scan the lines above the cursor, maintaining a stack of mapping entries
   and sequence items by indentation. A `- ` line pushes a sequence context;
   inline keys after the dash belong to the item object, not the path.
   Blank and comment lines are skipped. `mode` is `value` when the current
   line already has a `key:` before the cursor, otherwise `key`. `siblingKeys`
   are the keys already present in the current mapping (to filter options).
-- `resolveSchemaNode(schema, path, rootSchemaValue?): Record<string, unknown> | null`.
-  Resolve local `$ref` (`#/definitions/...`), `items` for `'[]'`, and pick
-  the top-level `oneOf` branch whose `properties.schema.const` matches the
-  document's `schema:` value; merge branches when no value is present.
-- `schemaOptions(node, mode, key?)` → `{label, type, detail, info}[]`:
+- `resolveSchemaNode(schema, context): Record<string, unknown> | null`.
+  Resolve local `$ref` (`#/definitions/...`), `items` for `'[]'`, append
+  `'[]'` for `onSequenceItem`, and merge `oneOf`/`anyOf` branches
+  (`localizedText` → `en`/`ar`; `content` → document and host fields).
+- `schemaOptions(node, context)` → `{label, type, detail, info}[]`:
   key mode lists `properties`; value mode lists `const`/`enum` (following
   `$ref`/`oneOf`); descriptions become `info`.
 
@@ -87,8 +89,8 @@ Pure helpers, no CodeMirror imports beyond the document text:
 - Compute `from` as the start of the current `[A-Za-z0-9_-]` token.
 - Return `null` when the path resolves to nothing; otherwise
   `{from, options, validFor: /^[\w-]*$/}`.
-- Root special case: with no `schema:` value yet, offer `schema` with
-  `1`/`2`/`3` as its value; once a value exists, only that branch's fields.
+- Free-form maps (`sectionTypes`, `acl` overrides, `hostConfig`) have no
+  named keys: return `null` there instead of inventing options.
 
 ### `SourceEditor.tsx`
 
@@ -109,11 +111,13 @@ Pure helpers, no CodeMirror imports beyond the document text:
 
 ### `manifest-schema.ts`
 
-Add a short `description` (one or two sentences) to every named property and
-to the branch roots: root/common fields, approval, workflow, sections, ACL
-roles/capabilities, blocks and their sub-objects, checks, tree authoring
-policy (`presence`, `removal`, `addChildren`, `minChildren`, `maxChildren`,
-`renamable`, `movable`), section types, placements, content, and
+Add a short `description` (one or two sentences) to every named property:
+root fields (`schema`, `kind`, `id`, `version`, `defaultLocale`, `label`,
+`instructions`, `acl`, `authoring`, `workflow`, `sectionTypes`, `tree`), ACL
+roles/capabilities, blocks and their sub-objects, checks, tree policy
+(`presence`, `removal`, `addChildren`, `minChildren`, `maxChildren`,
+`renamable`, `movable`), section types, placements, content
+(`kind`, `template`, `hostType`, `hostConfig`, `hostRoleExpectations`), and
 `legacyMigration`. Descriptions are advisory text only; no validation
 semantics change.
 
@@ -128,8 +132,7 @@ the editor pane.
 
 - `yaml-context.test.ts`: path/mode cases for root, nested map, sequence
   item, nested sequence item, comments/blank lines, partially typed keys,
-  flow arrays, and the `schema:` branch selection; `$ref` and `oneOf`
-  resolution.
+  and flow arrays; `$ref`, `items`, and nested `oneOf` resolution.
 - `yaml-completion.test.ts`: build an `EditorState` with `yaml()`, call the
   source through `CompletionContext` at several positions, assert labels,
   `info`, filtering of used keys, and value options; assert descriptions

@@ -22,7 +22,7 @@
 ## Review Focus
 
 1. **Wrong-path completions:** on a line inside a sequence item, the parent path must include `[]` and must not include a sibling key; nested sequences (`tree.root.children[]`) resolve through `items` at every level.
-2. **Branch leakage:** with `schema: 1` present, schema-3-only fields (`kind`, `tree`, `sectionTypes`) must not be offered; with `schema: 3`, schema-1-only fields (`approval`, `workflow`, `sections`) must not be offered.
+2. **Schema drift:** the advisory schema is schema-1 tree-only; completion must not reintroduce retired document-template fields (`approval`, root `blocks`/`sections`), must resolve section-type blocks/checks at depth, and must merge the `content` oneOf (`document` and `host` fields).
 3. **No duplicate/used keys:** keys already present in the current mapping are filtered, and the custom source does not coexist with the library's YAML completion (which would output duplicates).
 4. **Blank-line trigger:** Ctrl/Cmd+Space on an empty nested line returns keys (not `null`), while a position that resolves to no schema returns `null` rather than an empty result.
 5. **Editor invariants:** the composition keeps the linter and hover working, `lintGutter()` shows markers, and no controlled-value/keyboard behavior regresses.
@@ -54,8 +54,6 @@ export type YamlContext = {
   siblingKeys: string[];
   /** The cursor line is a `- ` item line (resolution appends `[]`). */
   onSequenceItem: boolean;
-  /** Top-level `schema:` value when the document has one. */
-  rootSchema: number | null;
 };
 
 export type SchemaOption = {
@@ -88,13 +86,13 @@ function at(marked: string): {text: string; pos: number} {
 }
 ```
 
-Add these cases (each asserts `path`, `mode`, `key`, `indent`, `onSequenceItem`, and `rootSchema` where relevant):
+Add these cases (each asserts `path`, `mode`, `key`, `indent`, and `onSequenceItem` where relevant):
 
 ```ts
-it('reads the root key position and schema version', () => {
+it('reads the root key position', () => {
   const {text, pos} = at('schema: 1\n|');
   expect(readYamlPath(text, pos)).toMatchObject({
-    path: [], mode: 'key', indent: 0, onSequenceItem: false, rootSchema: 1,
+    path: [], mode: 'key', indent: 0, onSequenceItem: false,
   });
 });
 
@@ -111,34 +109,48 @@ it('reads a nested value position', () => {
 });
 
 it('treats a blank item line as opening the item object', () => {
-  const {text, pos} = at('schema: 1\nblocks:\n  - |');
+  const {text, pos} = at('schema: 1\nsectionTypes:\n  overview:\n    blocks:\n      - |');
   expect(readYamlPath(text, pos)).toMatchObject({
-    path: ['blocks'], mode: 'key', indent: 4, onSequenceItem: true,
+    path: ['sectionTypes', 'overview', 'blocks'],
+    mode: 'key',
+    indent: 8,
+    onSequenceItem: true,
   });
 });
 
 it('reads an item field and its siblings', () => {
-  const {text, pos} = at('schema: 1\nblocks:\n  - key: a\n    |');
+  const {text, pos} = at(
+    'schema: 1\nsectionTypes:\n  overview:\n    blocks:\n      - key: a\n        |',
+  );
   const context = readYamlPath(text, pos);
-  expect(context).toMatchObject({path: ['blocks', '[]'], mode: 'key', indent: 4});
+  expect(context).toMatchObject({
+    path: ['sectionTypes', 'overview', 'blocks', '[]'],
+    mode: 'key',
+    indent: 8,
+  });
   expect(context.siblingKeys).toEqual(['key']);
 });
 
 it('reads an item value position', () => {
-  const {text, pos} = at('schema: 1\nblocks:\n  - key: a\n    type: |');
+  const {text, pos} = at(
+    'schema: 1\nsectionTypes:\n  overview:\n    blocks:\n      - key: a\n        type: |',
+  );
   expect(readYamlPath(text, pos)).toMatchObject({
-    path: ['blocks', '[]'], mode: 'value', key: 'type', indent: 4,
+    path: ['sectionTypes', 'overview', 'blocks', '[]'],
+    mode: 'value',
+    key: 'type',
+    indent: 8,
   });
 });
 
 it('reads a nested placement path', () => {
-  const {text, pos} = at('tree:\n  root:\n    key: root\n    |');
+  const {text, pos} = at('schema: 1\ntree:\n  root:\n    key: root\n    |');
   expect(readYamlPath(text, pos)).toMatchObject({path: ['tree', 'root'], mode: 'key', indent: 4});
 });
 
 it('reads a nested sequence item path', () => {
   const {text, pos} = at(
-    'tree:\n  root:\n    children:\n      - key: a\n        |',
+    'schema: 1\ntree:\n  root:\n    children:\n      - key: a\n        |',
   );
   expect(readYamlPath(text, pos)).toMatchObject({
     path: ['tree', 'root', 'children', '[]'], mode: 'key', indent: 8,
@@ -168,52 +180,67 @@ function contextFor(marked: string): YamlContext {
   return readYamlPath(text, pos);
 }
 
-it('offers only schema-1 root fields after schema: 1', () => {
-  const options = schemaOptions(
-    resolveSchemaNode(manifestSchema, contextFor('schema: 1\n|')),
-    contextFor('schema: 1\n|'),
-  );
+it('offers the schema-1 tree root fields', () => {
+  const context = contextFor('schema: 1\n|');
+  const options = schemaOptions(resolveSchemaNode(manifestSchema, context), context);
   const labels = options.map((option) => option.label);
-  expect(labels).toEqual(expect.arrayContaining(['id', 'version', 'approval']));
-  expect(labels).not.toContain('kind');
-  expect(labels).not.toContain('tree');
-});
-
-it('offers schema-3 root fields after schema: 3', () => {
-  const options = schemaOptions(
-    resolveSchemaNode(manifestSchema, contextFor('schema: 3\n|')),
-    contextFor('schema: 3\n|'),
+  expect(labels).toEqual(
+    expect.arrayContaining(['kind', 'id', 'version', 'acl', 'tree', 'sectionTypes']),
   );
-  const labels = options.map((option) => option.label);
-  expect(labels).toEqual(expect.arrayContaining(['kind', 'acl', 'tree']));
   expect(labels).not.toContain('approval');
+  expect(labels).not.toContain('sections');
 });
 
 it('resolves $ref keys for localized text', () => {
-  const options = schemaOptions(
-    resolveSchemaNode(manifestSchema, contextFor('schema: 1\nlabel:\n  |')),
-    contextFor('schema: 1\nlabel:\n  |'),
-  );
+  const context = contextFor('schema: 1\nlabel:\n  |');
+  const options = schemaOptions(resolveSchemaNode(manifestSchema, context), context);
   expect(options.map((option) => option.label)).toEqual(['en', 'ar']);
 });
 
 it('resolves array item keys', () => {
-  const options = schemaOptions(
-    resolveSchemaNode(manifestSchema, contextFor('schema: 1\nblocks:\n  - |')),
-    contextFor('schema: 1\nblocks:\n  - |'),
-  );
+  const context = contextFor('schema: 1\nsectionTypes:\n  overview:\n    blocks:\n      - |');
+  const options = schemaOptions(resolveSchemaNode(manifestSchema, context), context);
   expect(options.map((option) => option.label)).toEqual(
     expect.arrayContaining(['key', 'type', 'label']),
   );
 });
 
 it('offers enum values for a block type', () => {
-  const options = schemaOptions(
-    resolveSchemaNode(manifestSchema, contextFor('schema: 1\nblocks:\n  - key: a\n    type: |')),
-    contextFor('schema: 1\nblocks:\n  - key: a\n    type: |'),
+  const context = contextFor(
+    'schema: 1\nsectionTypes:\n  overview:\n    blocks:\n      - key: a\n        type: |',
   );
+  const options = schemaOptions(resolveSchemaNode(manifestSchema, context), context);
   expect(options.map((option) => option.label)).toEqual(
     expect.arrayContaining(['heading', 'paragraph', 'table']),
+  );
+});
+
+it('merges the content oneOf branches', () => {
+  const context = contextFor('schema: 1\nsectionTypes:\n  overview:\n    content:\n      |');
+  const options = schemaOptions(resolveSchemaNode(manifestSchema, context), context);
+  expect(options.map((option) => option.label)).toEqual(
+    expect.arrayContaining(['kind', 'hostType', 'hostConfig']),
+  );
+});
+
+it('resolves placement keys', () => {
+  const context = contextFor('schema: 1\ntree:\n  root:\n    |');
+  const options = schemaOptions(resolveSchemaNode(manifestSchema, context), context);
+  expect(options.map((option) => option.label)).toEqual(
+    expect.arrayContaining(['key', 'type', 'label', 'authoring', 'children']),
+  );
+});
+
+it('offers check fields and check kinds', () => {
+  const fields = contextFor('schema: 1\nsectionTypes:\n  overview:\n    checks:\n      - |');
+  expect(schemaOptions(resolveSchemaNode(manifestSchema, fields), fields).map((o) => o.label)).toEqual(
+    expect.arrayContaining(['id', 'kind', 'block', 'message']),
+  );
+  const kinds = contextFor(
+    'schema: 1\nsectionTypes:\n  overview:\n    checks:\n      - kind: |',
+  );
+  expect(schemaOptions(resolveSchemaNode(manifestSchema, kinds), kinds).map((o) => o.label)).toEqual(
+    expect.arrayContaining(['block_present', 'table_min_rows']),
   );
 });
 
@@ -244,8 +271,7 @@ Implement exactly these behaviors:
    - On a `- ` line at indent `i`, pop frames with `indent >= i`, push a sequence-item frame (`key: null`, `indent: i`); if the rest of the line has a `key:`, push a mapping frame at `i + 2`.
    - Frames are ordered outermost first.
 5. Pop a copy of the frames with `indent >= context indent`; the remaining frames are the ancestors. The path is each map frame's key (and `'[]'` for each sequence-item frame), in order.
-6. Scan all lines for `rootSchema`: the first top-level (indent 0) line matching `^schema:\s*(\d+)`.
-7. `siblingKeys`: keys on lines at exactly the effective indent within the same current mapping, scanning backwards until a non-blank line with smaller indent; exclude the cursor line. For a sequence-item line, the effective indent is `dash indent + 2`.
+6. `siblingKeys`: keys on lines at exactly the effective indent within the same current mapping, scanning backwards until a non-blank line with smaller indent; exclude the cursor line. For a sequence-item line, the effective indent is `dash indent + 2`.
 
 **`resolveSchemaNode`** — resolve `path` from the root, then append `'[]'` when `context.onSequenceItem`:
 
@@ -253,15 +279,13 @@ Implement exactly these behaviors:
 - `'[]'` → `items` (resolve).
 - A key → `properties[key]` (resolve).
 - When a node has `oneOf`/`anyOf` and no usable `properties`/`items` for the next step, merge the branches: union their `properties`, and take the first branch with `items`.
-- At the root, if `rootSchema` is `1|2|3`, choose the top-level `oneOf` branch whose `properties.schema.const` equals it before resolving further.
 - In value mode, return the property named `context.key` from the resolved node.
 
 **`schemaOptions`**:
 
 - Key mode: one option per `properties` entry not in `siblingKeys`; `label` = key, `type: 'property'`, `detail` = a short type summary (`string`, `integer`, `boolean`, `object`, `array`, `enum`, or the `$ref` target name), `info` = `description` when present.
 - Value mode: collect `const` and `enum` values from the node and its `oneOf`/`anyOf` branches (deduped, stringified); `type: 'enum'`, `info` = the node's `description`.
-- Special root case: path empty, key mode, `rootSchema === null` → return only `{label: 'schema', type: 'property', detail: '1 | 2 | 3'}`.
-- Boolean nodes → `true`/`false`. Nodes with no enumerable values → `[]`.
+- Boolean nodes → `true`/`false`. Nodes with no named properties or enumerable values → `[]`.
 
 - [ ] **Step 4: Run the context tests to verify they pass**
 
@@ -328,29 +352,31 @@ it('completes nested keys', () => {
 });
 
 it('completes sequence-item keys and hides used ones', () => {
-  const labels = optionsAt('schema: 1\nblocks:\n  - key: a\n    |');
+  const labels = optionsAt(
+    'schema: 1\nsectionTypes:\n  overview:\n    blocks:\n      - key: a\n        |',
+  );
   expect(labels).toEqual(expect.arrayContaining(['type', 'label']));
   expect(labels).not.toContain('key');
 });
 
 it('completes enum values', () => {
-  expect(optionsAt('schema: 1\nblocks:\n  - key: a\n    type: |')).toEqual(
-    expect.arrayContaining(['paragraph', 'table']),
-  );
+  expect(
+    optionsAt(
+      'schema: 1\nsectionTypes:\n  overview:\n    blocks:\n      - key: a\n        type: |',
+    ),
+  ).toEqual(expect.arrayContaining(['paragraph', 'table']));
 });
 
 it('completes on a blank nested line with Ctrl+Space', () => {
-  expect(optionsAt('schema: 1\nblocks:\n  - |', true)).toEqual(
-    expect.arrayContaining(['key', 'type']),
+  expect(
+    optionsAt('schema: 1\nsectionTypes:\n  overview:\n    blocks:\n      - |', true),
+  ).toEqual(expect.arrayContaining(['key', 'type']));
+});
+
+it('completes root fields', () => {
+  expect(optionsAt('schema: 1\n|')).toEqual(
+    expect.arrayContaining(['kind', 'acl', 'sectionTypes', 'tree']),
   );
-});
-
-it('does not complete on a blank line after an unknown key', () => {
-  expect(optionsAt('schema: 1\nnope:\n  |', true)).toBeNull();
-});
-
-it('offers only schema when no version is written yet', () => {
-  expect(optionsAt('|')).toEqual(['schema']);
 });
 
 it('returns null where no schema applies', () => {
@@ -477,8 +503,8 @@ it('documents the fields people author most', () => {
   expect(described(root.properties?.id)).toBe(true);
   expect(described(root.properties?.version)).toBe(true);
   expect(described(root.properties?.label)).toBe(true);
-  expect(described(root.properties?.blocks)).toBe(true);
-  expect(described(root.properties?.checks)).toBe(true);
+  expect(described(root.properties?.sectionTypes)).toBe(true);
+  expect(described(root.properties?.tree)).toBe(true);
   expect(described(root.definitions?.block?.properties?.type)).toBe(true);
   expect(described(root.definitions?.check?.properties?.kind)).toBe(true);
   expect(described(root.definitions?.placement?.properties?.children)).toBe(true);
@@ -495,7 +521,7 @@ Expected: FAIL — descriptions are absent.
 
 - [ ] **Step 3: Add descriptions**
 
-Add a concise `description` to every named property and branch root in the advisory schema, covering at least: `schema`, `kind`, `id`, `version`, `defaultLocale`, `label`, `instructions`, `approval`, `workflow`, `sections`, `acl` and its capability arrays, `blocks` and each block field (`key`, `type`, `level`, `required`, `initialText`, `initialItems`, `table` and its `columns`/`initialRows`, `section`, `readonly`), `checks` and each check field, `authoring` and each policy field, `sectionTypes`, `content` (`kind`, `template`, `hostType`, `hostConfig`, `hostRoleExpectations`), `tree`, placements, and `legacyMigration`.
+Add a concise `description` to every named property and definition in the advisory schema, covering at least: `schema`, `kind`, `id`, `version`, `defaultLocale`, `label`, `instructions`, `acl` and its capability arrays, `authoring`, `workflow`, `sectionTypes`, `tree`, block fields (`key`, `type`, `level`, `required`, `instructions`, `initialText`, `initialItems`, `table` and its `columns`/`initialRows`, `readonly`), check fields, policy fields (`presence`, `removal`, `addChildren`, `minChildren`, `maxChildren`, `renamable`, `movable`), section-type fields (`label`, `instructions`, `content`, `hostTypes`, `authoring`, `acl`, `blocks`, `checks`, `lockOverrideRoles`, `review`), placements, content (`kind`, `hostType`, `hostConfig`, `hostRoleExpectations`), and `legacyMigration`.
 
 Descriptions must explain what the field does, not restate its name. Example:
 
@@ -530,11 +556,11 @@ In the editor section, state that completion now covers nested keys and enum val
 The stack is running (`npm run app:dev`, http://localhost:5173, `demo@flowdoc.local` / `flowdoc-demo`). With a one-off Playwright script (do not commit), sign in via `scripts/app-browser.mjs`, open `/templates/new`, then verify at 1440×900:
 
 - Type `schema: 1\nlabel:\n  ` and `e` → the popup lists `en` and `ar`.
-- Type `schema: 1\nblocks:\n  - ` and `t` → the popup lists `type`; pick it and type `p` → block-type values appear.
+- Type `schema: 1\nsectionTypes:\n  overview:\n    blocks:\n      - ` and `t` → the popup lists `type`; pick it and type `p` → block-type values appear.
 - On a blank nested line, Ctrl+Space lists keys.
 - Type `nope: true` → `.cm-lint-marker-error` gutter markers and squiggles appear; hovering the squiggle shows the message.
 - Hover the `version` key → the tooltip includes its description.
-- Confirm `schema: 1` does not offer `kind`/`tree`, and `schema: 3` does not offer `approval`.
+- Confirm the root does not offer retired document-template fields (`approval`, `sections`, root `blocks`), and that `content:` offers both `kind` and the host fields.
 - Validate a small manifest → still valid; Publish button enables as before.
 
 Capture the observed labels/text in the report. If the stack is unavailable, report the blocker; do not claim the proof.
