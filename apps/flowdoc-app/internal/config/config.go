@@ -53,6 +53,9 @@ type Config struct {
 	DemoBucket        string
 	DemoRole          string
 	WebDir            string
+	CSPConnectSrc     string
+	CSPReportOnly     bool
+	HSTS              bool
 }
 
 // Load reads the BFF configuration from the environment, applies defaults,
@@ -136,6 +139,20 @@ func Load() (Config, error) {
 	cfg.DemoRole = optional("FLOWDOC_DEMO_ROLE", RoleOwner)
 	if !slices.Contains(validRoles, cfg.DemoRole) {
 		return Config{}, fmt.Errorf("invalid FLOWDOC_DEMO_ROLE %q: must be one of %s", cfg.DemoRole, strings.Join(validRoles, ", "))
+	}
+
+	// Security headers: the CSP the BFF stamps on its responses and
+	// the HSTS opt-in. connect-src is operator configuration the BFF
+	// interpolates into a response header, so it is validated here,
+	// at boot, the same way the Node API validates its CSP_CONNECT_SRC.
+	if cfg.CSPConnectSrc, err = connectSrc("BFF_CSP_CONNECT_SRC", "'self'"); err != nil {
+		return Config{}, err
+	}
+	if cfg.CSPReportOnly, err = boolean("BFF_CSP_REPORT_ONLY", false); err != nil {
+		return Config{}, err
+	}
+	if cfg.HSTS, err = boolean("BFF_HSTS", false); err != nil {
+		return Config{}, err
 	}
 
 	return cfg, nil
@@ -222,4 +239,49 @@ func scopeList(key, fallback string) []string {
 		}
 	}
 	return scopes
+}
+
+// maxCSPSources bounds the connect-src source list so the header cannot
+// grow without limit. The ceiling is the one the Node API enforces on
+// its CSP_CONNECT_SRC.
+const maxCSPSources = 32
+
+// connectSrc returns the CSP connect-src source list configured under
+// key, or fallback when the variable is unset or empty. The value is
+// operator configuration interpolated into a response header, so it is
+// validated before it can ever reach one, fail-fast at boot: control
+// characters are refused — they could split the header — and so is the
+// CSP directive separator ';', which could append directives such as
+// report-uri to the policy. Each source must be 1-256 printable ASCII
+// characters, at most maxCSPSources are allowed, and the result is
+// rejoined on single spaces so the header holds one normalized value.
+func connectSrc(key, fallback string) (string, error) {
+	value, ok := os.LookupEnv(key)
+	if !ok || value == "" {
+		return fallback, nil
+	}
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return fallback, nil
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("%s must not contain control characters; list space-separated CSP sources", key)
+		}
+	}
+	sources := strings.Fields(trimmed)
+	if len(sources) > maxCSPSources {
+		return "", fmt.Errorf("%s must list at most %d sources", key, maxCSPSources)
+	}
+	for _, source := range sources {
+		if len(source) > 256 {
+			return "", fmt.Errorf("%s contains a CSP source longer than 256 characters", key)
+		}
+		for _, r := range source {
+			if r < 0x21 || r > 0x7e || r == ';' {
+				return "", fmt.Errorf("%s contains an invalid CSP source %q", key, source)
+			}
+		}
+	}
+	return strings.Join(sources, " "), nil
 }
