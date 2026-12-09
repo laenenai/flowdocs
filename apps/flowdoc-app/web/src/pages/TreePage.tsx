@@ -13,6 +13,7 @@ import {
   type TreeNode,
 } from '../api/trees';
 import { getTreeRequirements, type TreeRequirements } from '../api/review';
+import { HistoryPanel } from '../components/HistoryPanel';
 import { SectionEditor } from '../components/SectionEditor';
 import { TreeOutline } from '../components/TreeOutline';
 import { TreeReviewPanel } from '../components/TreeReviewPanel';
@@ -46,6 +47,9 @@ export function TreePage() {
   const [rootChoice, setRootChoice] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Bumped after a section-content restore so the editor remounts against the
+  // restored live state instead of keeping stale local Yjs content.
+  const [contentRevision, setContentRevision] = useState(0);
 
   // Monotonic request ids per resource: a late response from an older
   // refresh is discarded instead of regressing the snapshot or projection.
@@ -233,6 +237,7 @@ export function TreePage() {
   }
 
   const selectedReadOnly = selectedNode?.capabilities?.edit !== true;
+  const isTreeOwner = rootNode?.authoring !== undefined;
 
   return (
     <main className="page tree-page">
@@ -318,7 +323,7 @@ export function TreePage() {
                 // minted for; any structural mutation closes the room. Key
                 // the editor by version so a mutation remounts it with a
                 // freshly minted token for the current generation.
-                key={`${selectedNode.contentDocumentId}:${snapshot.treeVersion}`}
+                key={`${selectedNode.contentDocumentId}:${snapshot.treeVersion}:${contentRevision}`}
                 documentId={snapshot.documentId}
                 contentDocumentId={selectedNode.contentDocumentId}
                 readOnly={selectedReadOnly}
@@ -339,6 +344,20 @@ export function TreePage() {
             loading={reviewLoading}
             error={reviewError}
             onRefresh={refreshAll}
+          />
+
+          <HistoryPanel
+            documentId={snapshot.documentId}
+            treeVersion={snapshot.treeVersion}
+            contentDocumentId={selectedNode?.contentDocumentId ?? null}
+            canRestoreContent={selectedNode?.capabilities?.edit === true}
+            isTreeOwner={isTreeOwner}
+            onContentRestored={async () => {
+              setContentRevision((revision) => revision + 1);
+              await refreshAll();
+            }}
+            onTreeRestored={refreshAll}
+            onRefreshRequired={refreshAll}
           />
         </section>
       </div>

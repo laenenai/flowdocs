@@ -65,6 +65,19 @@ vi.mock('../api/review', async (importOriginal) => {
   };
 });
 
+vi.mock('../api/history', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/history')>();
+  return {
+    ...actual,
+    listContentHistory: vi.fn(async () => []),
+    getContentVersion: vi.fn(),
+    restoreContentVersion: vi.fn(),
+    listTreeHistory: vi.fn(async () => ({ versions: [], nextBeforeVersion: null })),
+    getTreeVersion: vi.fn(),
+    restoreTreeVersion: vi.fn(),
+  };
+});
+
 vi.mock('../hooks/useTreeEvents', () => ({
   useTreeEvents: (documentId: string, onEvent: (event: { type: string }) => void) => {
     eventsCapture.documentId = documentId;

@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CollaborativeEditor, type AssetsConfig } from 'flowdoc';
+import {
+  CollaborativeEditor,
+  createHttpCommentsAdapter,
+  type AssetsConfig,
+  type CommentsConfig,
+} from 'flowdoc';
 
 import {
   fetchDocumentAsset,
@@ -62,6 +67,18 @@ export function SectionEditor({ documentId, contentDocumentId, readOnly }: Secti
     [contentDocumentId],
   );
 
+  // Comments are scoped to this section's content document and go through the
+  // same-origin BFF proxy, which attaches the bearer token. No token is put
+  // in a URL or exposed to the editor.
+  const comments = useMemo<CommentsConfig | undefined>(() => {
+    if (user === null || user === undefined) return undefined;
+    return {
+      adapter: createHttpCommentsAdapter({ baseUrl: '' }),
+      author: { id: user.id ?? user.name, name: user.name, color: user.color },
+      canComment: !readOnly,
+    };
+  }, [readOnly, user]);
+
   if (user === null || user === undefined) {
     return null;
   }
@@ -107,6 +124,7 @@ export function SectionEditor({ documentId, contentDocumentId, readOnly }: Secti
         className="app-collaborative-editor"
         readOnly={readOnly}
         assets={assets}
+        comments={comments}
       />
     </section>
   );

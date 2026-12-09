@@ -2,7 +2,7 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CollaborativeEditorProps } from 'flowdoc';
+import type { CollaborativeEditorProps, CommentsConfig } from 'flowdoc';
 
 import { SectionEditor } from './SectionEditor';
 import { fetchCollabToken } from '../api/collab';
@@ -15,6 +15,11 @@ const editorCapture = vi.hoisted(() => ({
   unmounts: [] as string[],
 }));
 
+const commentsCapture = vi.hoisted(() => ({
+  options: [] as Array<{ baseUrl: string }>,
+  adapter: { list: async () => [] },
+}));
+
 vi.mock('flowdoc', () => ({
   CollaborativeEditor: (props: CollaborativeEditorProps) => {
     editorCapture.props = props;
@@ -25,6 +30,10 @@ vi.mock('flowdoc', () => ({
       };
     }, [props.documentId]);
     return <div data-testid="collaborative-editor" data-document-id={props.documentId} />;
+  },
+  createHttpCommentsAdapter: (options: { baseUrl: string }) => {
+    commentsCapture.options.push(options);
+    return commentsCapture.adapter;
   },
 }));
 
@@ -60,6 +69,7 @@ beforeEach(() => {
   editorCapture.props = null;
   editorCapture.mounts = [];
   editorCapture.unmounts = [];
+  commentsCapture.options = [];
   fetchCollabTokenMock.mockReset();
   getAppConfigMock.mockReset();
   useAuthMock.mockReset();
@@ -125,6 +135,26 @@ describe('SectionEditor', () => {
     expect(fetchCollabTokenMock).toHaveBeenCalledWith(OTHER_CONTENT_ID);
     expect(editorCapture.unmounts).toContain(CONTENT_ID);
     expect(editorCapture.mounts).toContain(OTHER_CONTENT_ID);
+  });
+
+  it('mounts a same-origin comments adapter bound to the section author', async () => {
+    render(<SectionEditor documentId={TREE_ID} contentDocumentId={CONTENT_ID} readOnly={false} />);
+
+    await waitFor(() => expect(editorCapture.props).not.toBeNull());
+    const comments = editorCapture.props?.comments as CommentsConfig;
+    expect(commentsCapture.options).toContainEqual({ baseUrl: '' });
+    expect(comments.adapter).toBe(commentsCapture.adapter);
+    expect(comments.author).toEqual({ id: 'u1', name: 'Ada', color: '#2563eb' });
+    expect(comments.canComment).toBe(true);
+    // The adapter is bound to the content document, never the tree container.
+    expect(fetchCollabTokenMock).toHaveBeenCalledWith(CONTENT_ID);
+  });
+
+  it('disables commenting when the section is read-only', async () => {
+    render(<SectionEditor documentId={TREE_ID} contentDocumentId={CONTENT_ID} readOnly />);
+    await waitFor(() => expect(editorCapture.props).not.toBeNull());
+    const comments = editorCapture.props?.comments as CommentsConfig;
+    expect(comments.canComment).toBe(false);
   });
 
   it('passes the read-only flag through to the editor', async () => {
