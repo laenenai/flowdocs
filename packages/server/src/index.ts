@@ -8,6 +8,7 @@ import * as Y from 'yjs';
 import {createApi} from './api.js';
 import {assertStorageConfigured} from './assets.js';
 import {assertClaimsAccess} from './auth.js';
+import {assertAuthVerifierConfigured} from './auth-request.js';
 import {
   startCollaborationServer,
   storeCollaborationHistoryRevision,
@@ -109,6 +110,7 @@ export async function main(): Promise<void> {
   // Fail closed before accepting traffic if the configured key provider or
   // object storage is invalid (for example local providers in production).
   assertEncryptionConfigured();
+  await assertAuthVerifierConfigured();
   // Production requires a canonical, stable 32-byte base64url privacy key;
   // development derives only from the existing local development key.
   privacyHmac('tree-privacy-startup-check');

@@ -99,6 +99,19 @@ async function buildVerifier(): Promise<AccessTokenVerifier> {
   throw new Error('No JWT verification key configured');
 }
 
+/**
+ * Startup assertion for key-file mode: read and parse the configured key now
+ * so a missing, unreadable, or non-Ed25519 key fails before any listener
+ * opens. JWKS mode returns immediately; readiness probes reachability.
+ */
+export async function assertAuthVerifierConfigured(): Promise<void> {
+  if (env.AUTH_JWKS_URL !== '') {
+    return;
+  }
+  const pem = await readFile(env.AUTH_PUBLIC_KEY_FILE, 'utf8');
+  await importSPKI(pem, 'Ed25519');
+}
+
 let verifierPromise: Promise<AccessTokenVerifier> | null = null;
 
 function getVerifier(): Promise<AccessTokenVerifier> {
