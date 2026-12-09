@@ -198,6 +198,79 @@ function createEngine(module) {
       }
     },
 
+    // Reads a page's dimensions, rotation, and media/crop boxes. Returns
+    // null on failure with a message in lastError(). Rotation is reported
+    // in clockwise degrees; boxes are bottom-left-origin {x, y, w, h} in PDF
+    // points.
+    //
+    // The vendored PDFium build writes its box out-params as 32-bit floats
+    // (one value per pointer), and FPDFPage_GetCropBox returns false when
+    // the page omits the entry — the facade contract then reports the media
+    // box, matching the PageInfo type. FPDF_GetPageWidth/Height already
+    // return the post-rotation size.
+    pageInfo(handle, page) {
+      const doc = documents.get(handle);
+      if (doc === undefined) {
+        lastError = `unknown document handle ${handle}`;
+        return null;
+      }
+
+      let pageIdx = 0;
+      let boxPtr = 0;
+      try {
+        pageIdx = module._FPDF_LoadPage(doc.idx, page);
+        if (pageIdx === 0) throw new Error(`unable to load page ${page}`);
+
+        // FPDFPage_GetRotation reports clockwise quarter turns; the facade
+        // surface exposes degrees.
+        const rotation = module._FPDFPage_GetRotation(pageIdx) * 90;
+        boxPtr = module.wasmExports.malloc(4 * Float32Array.BYTES_PER_ELEMENT);
+        if (boxPtr === 0) throw new Error('out of memory');
+        const readBox = (getter, name) => {
+          if (!getter(pageIdx, boxPtr, boxPtr + 4, boxPtr + 8, boxPtr + 12)) return null;
+          const slots = module.HEAPF32;
+          const left = slots[boxPtr / 4];
+          const bottom = slots[boxPtr / 4 + 1];
+          const right = slots[boxPtr / 4 + 2];
+          const top = slots[boxPtr / 4 + 3];
+          if (![left, bottom, right, top].every(Number.isFinite)) {
+            throw new Error(`the ${name} of page ${page} is not finite`);
+          }
+          return {x: left, y: bottom, w: right - left, h: top - bottom};
+        };
+        const mediaBox = readBox(module._FPDFPage_GetMediaBox, 'media box');
+        if (mediaBox === null) throw new Error(`unable to read the media box of page ${page}`);
+        return {
+          widthPt: module._FPDF_GetPageWidth(pageIdx),
+          heightPt: module._FPDF_GetPageHeight(pageIdx),
+          rotation,
+          mediaBox,
+          cropBox: readBox(module._FPDFPage_GetCropBox, 'crop box') ?? mediaBox,
+          // PDFium's public API has no /UserUnit query; the facade reports
+          // the PDF default, which the contract documents as "usually 1.0".
+          userUnit: 1,
+        };
+      } catch (error) {
+        rememberException(error);
+        return null;
+      } finally {
+        if (boxPtr !== 0) {
+          try {
+            module.wasmExports.free(boxPtr);
+          } catch (error) {
+            rememberException(error);
+          }
+        }
+        if (pageIdx !== 0) {
+          try {
+            module._FPDF_ClosePage(pageIdx);
+          } catch (error) {
+            rememberException(error);
+          }
+        }
+      }
+    },
+
     // Renders a PDF-point clip into a new bitmap. The display rect maps PDF's
     // bottom-left coordinates into top-left bitmap coordinates and includes
     // the requested clockwise rotation. Returns [bitmap, RGBA view]; Rust

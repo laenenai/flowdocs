@@ -29,6 +29,8 @@ pub const ENGINE_UNAVAILABLE: &str = "EngineUnavailable";
 pub const RENDER_FAILED: &str = "RenderFailed";
 /// Error code for a PDFium text-extraction failure.
 pub const TEXT_FAILED: &str = "TextFailed";
+/// Error code for a page that could not be loaded or queried.
+pub const PAGE_FAILED: &str = "PageFailed";
 
 /// Typed error surfaced by the facade: a stable machine-readable `code`
 /// plus a human-readable `message`.
@@ -61,6 +63,11 @@ impl PdfError {
     /// A page's text could not be extracted.
     fn text_failed(message: impl Into<String>) -> Self {
         Self::new(TEXT_FAILED, message)
+    }
+
+    /// A page could not be loaded or its geometry queried.
+    fn page_failed(message: impl Into<String>) -> Self {
+        Self::new(PAGE_FAILED, message)
     }
 
     /// The host never registered an engine with `init_engine`.
@@ -112,6 +119,18 @@ impl PdfDocument {
             return 0;
         }
         engine::pages(self.handle)
+    }
+
+    /// Reports a page's dimensions, rotation, and media/crop boxes.
+    ///
+    /// Rotation is clockwise degrees, a multiple of 90. A page without an
+    /// explicit crop box reports the media box, matching the `PageInfo`
+    /// contract.
+    pub fn page_info(&self, page: u32) -> Result<PageInfo, PdfError> {
+        if self.handle == 0 {
+            return Err(PdfError::page_failed("unknown document handle 0"));
+        }
+        engine::page_info(self.handle, page)
     }
 
     /// Renders a clipped page tile into top-to-bottom RGBA pixels.
@@ -182,6 +201,15 @@ impl PdfDocument {
         PdfDocument::page_count(self)
     }
 
+    /// Reports a JavaScript `{width_pt, height_pt, rotation, media_box,
+    /// crop_box, user_unit}` record for a page.
+    #[wasm_bindgen(js_name = page_info)]
+    pub fn page_info_js(&self, page: u32) -> Result<JsValue, JsError> {
+        let info =
+            PdfDocument::page_info(self, page).map_err(|error| JsError::new(&error.to_string()))?;
+        page_info_to_js(&info)
+    }
+
     /// Renders a JavaScript `{x, y, w, h}` clip into an RGBA `Uint8Array`.
     #[wasm_bindgen(js_name = render_tile)]
     pub fn render_tile_js(
@@ -203,6 +231,50 @@ impl PdfDocument {
             PdfDocument::text_page(self, page).map_err(|error| JsError::new(&error.to_string()))?;
         text_chars_to_js(&chars)
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn set_number(object: &JsValue, key: &str, value: f64) -> Result<(), JsError> {
+    const MESSAGE: &str = "PageFailed: unable to expose page information";
+    let ok = js_sys::Reflect::set(object, &JsValue::from_str(key), &JsValue::from_f64(value))
+        .map_err(|_| JsError::new(MESSAGE))?;
+    if !ok {
+        return Err(JsError::new(MESSAGE));
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn rect_to_js(rect: Rect) -> Result<JsValue, JsError> {
+    let object = js_sys::Object::new();
+    set_number(object.as_ref(), "x", rect.x as f64)?;
+    set_number(object.as_ref(), "y", rect.y as f64)?;
+    set_number(object.as_ref(), "w", rect.w as f64)?;
+    set_number(object.as_ref(), "h", rect.h as f64)?;
+    Ok(object.into())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn page_info_to_js(info: &PageInfo) -> Result<JsValue, JsError> {
+    const MESSAGE: &str = "PageFailed: unable to expose page information";
+    let object = js_sys::Object::new();
+    set_number(object.as_ref(), "width_pt", info.width_pt as f64)?;
+    set_number(object.as_ref(), "height_pt", info.height_pt as f64)?;
+    set_number(object.as_ref(), "rotation", info.rotation as f64)?;
+    set_number(object.as_ref(), "user_unit", info.user_unit as f64)?;
+    let media_box = rect_to_js(info.media_box)?;
+    let crop_box = rect_to_js(info.crop_box)?;
+    let ok = js_sys::Reflect::set(object.as_ref(), &JsValue::from_str("media_box"), &media_box)
+        .map_err(|_| JsError::new(MESSAGE))?;
+    if !ok {
+        return Err(JsError::new(MESSAGE));
+    }
+    let ok = js_sys::Reflect::set(object.as_ref(), &JsValue::from_str("crop_box"), &crop_box)
+        .map_err(|_| JsError::new(MESSAGE))?;
+    if !ok {
+        return Err(JsError::new(MESSAGE));
+    }
+    Ok(object.into())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -281,7 +353,7 @@ pub fn wasm_open_document(bytes: &[u8]) -> Result<PdfDocument, JsError> {
 /// engine run against the WASM build under Node.
 #[cfg(target_arch = "wasm32")]
 mod engine {
-    use super::{PdfError, Rect, TextChar};
+    use super::{PageInfo, PdfError, Rect, TextChar};
     use std::cell::RefCell;
     use wasm_bindgen::{prelude::*, JsCast, JsValue};
 
@@ -301,6 +373,10 @@ mod engine {
         /// Page count of the document behind `handle`.
         #[wasm_bindgen(method, catch, js_name = "pageCount")]
         fn page_count(this: &PdfiumEngine, handle: u32) -> Result<u32, JsValue>;
+
+        /// Reads a page's numeric metadata record, or null on failure.
+        #[wasm_bindgen(method, catch, js_name = "pageInfo")]
+        fn page_info(this: &PdfiumEngine, handle: u32, page: u32) -> Result<JsValue, JsValue>;
 
         /// Closes the document behind `handle` and frees its buffer.
         #[wasm_bindgen(method, catch, js_name = "closeDocument")]
@@ -381,6 +457,65 @@ mod engine {
                     .map_err(|error| js_failure(&error))
             })
             .unwrap_or(0)
+    }
+
+    /// Copies the engine's page metadata record into the facade's `PageInfo`.
+    pub fn page_info(handle: u32, page: u32) -> Result<PageInfo, PdfError> {
+        const INVALID: &str = "the PDFium engine returned an invalid page info record";
+        let engine = registered_engine().map_err(|error| PdfError::page_failed(error.message))?;
+        let record = engine.page_info(handle, page).map_err(|error| {
+            PdfError::page_failed(format!(
+                "the PDFium engine threw at the JS boundary: {error:?}"
+            ))
+        })?;
+        if record.is_null() || record.is_undefined() {
+            let message = engine.last_error().unwrap_or_else(|_| {
+                "the PDFium engine failed without reporting a reason".to_string()
+            });
+            return Err(PdfError::page_failed(message));
+        }
+        let object = record.unchecked_into::<js_sys::Object>();
+        let number = |key: &str| -> Result<f64, PdfError> {
+            js_sys::Reflect::get(object.as_ref(), &JsValue::from_str(key))
+                .map_err(|_| PdfError::page_failed(INVALID))?
+                .as_f64()
+                .ok_or_else(|| {
+                    PdfError::page_failed(format!(
+                        "the PDFium engine returned a non-numeric {key} in the page info record"
+                    ))
+                })
+        };
+        let rect = |key: &str| -> Result<Rect, PdfError> {
+            let value = js_sys::Reflect::get(object.as_ref(), &JsValue::from_str(key))
+                .map_err(|_| PdfError::page_failed(INVALID))?;
+            let Some(box_object) = value.dyn_ref::<js_sys::Object>() else {
+                return Err(PdfError::page_failed(INVALID));
+            };
+            let number = |key: &str| -> Result<f64, PdfError> {
+                js_sys::Reflect::get(box_object.as_ref(), &JsValue::from_str(key))
+                    .map_err(|_| PdfError::page_failed(INVALID))?
+                    .as_f64()
+                    .ok_or_else(|| {
+                        PdfError::page_failed(format!(
+                            "the PDFium engine returned a non-numeric {key} in the page info box"
+                        ))
+                    })
+            };
+            Ok(Rect {
+                x: number("x")? as f32,
+                y: number("y")? as f32,
+                w: number("w")? as f32,
+                h: number("h")? as f32,
+            })
+        };
+        Ok(PageInfo {
+            width_pt: number("widthPt")? as f32,
+            height_pt: number("heightPt")? as f32,
+            rotation: number("rotation")? as i32,
+            media_box: rect("mediaBox")?,
+            crop_box: rect("cropBox")?,
+            user_unit: number("userUnit")? as f32,
+        })
     }
 
     /// Renders a clipped tile and copies the engine-owned bitmap into Rust.
@@ -505,7 +640,7 @@ mod engine {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod engine {
-    use super::{PdfError, Rect, TextChar, ENGINE_UNAVAILABLE};
+    use super::{PageInfo, PdfError, Rect, TextChar, ENGINE_UNAVAILABLE};
 
     pub fn open(_bytes: &[u8]) -> Result<u32, PdfError> {
         Err(PdfError {
@@ -518,6 +653,12 @@ mod engine {
 
     pub fn pages(_handle: u32) -> u32 {
         0
+    }
+
+    pub fn page_info(_handle: u32, _page: u32) -> Result<PageInfo, PdfError> {
+        Err(PdfError::page_failed(
+            "the PDFium engine only runs inside the WebAssembly build",
+        ))
     }
 
     pub fn render(
@@ -583,6 +724,14 @@ mod tests {
     fn page_count_of_the_sentinel_document_is_zero() {
         let sentinel = PdfDocument { handle: 0 };
         assert_eq!(sentinel.page_count(), 0);
+    }
+
+    #[test]
+    fn page_info_of_the_sentinel_document_is_page_failed() {
+        let sentinel = PdfDocument { handle: 0 };
+        let error = sentinel.page_info(0).unwrap_err();
+        assert_eq!(error.code, PAGE_FAILED);
+        assert_eq!(error.to_string(), "PageFailed: unknown document handle 0");
     }
 
     #[test]
