@@ -1,0 +1,118 @@
+import { useEffect, useState } from 'react';
+import { markdownToHtml } from 'flowdoc';
+
+import { loadSectionPreview, rewriteAssetUrls } from '../api/preview';
+
+export type SectionPreviewState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'ready'; html: string }
+  | { status: 'error'; message: string };
+
+export type SectionPreviewProps = {
+  contentDocumentId: string;
+  active: boolean;
+  canActivate: boolean;
+  onActivate(): void;
+};
+
+function previewError(error: unknown): string {
+  return error instanceof Error && error.message.trim() !== ''
+    ? `Could not load this section preview. ${error.message}`
+    : 'Could not load this section preview.';
+}
+
+/** A lazy, socket-free read-only rendering of one section. */
+export function SectionPreview({
+  contentDocumentId,
+  active,
+  canActivate,
+  onActivate,
+}: SectionPreviewProps) {
+  const [state, setState] = useState<SectionPreviewState>({ status: 'loading' });
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    if (active) return;
+    const controller = new AbortController();
+    setState({ status: 'loading' });
+    loadSectionPreview(contentDocumentId, controller.signal)
+      .then((markdown) => {
+        if (controller.signal.aborted) return;
+        setState({
+          status: 'ready',
+          html:
+            markdown.trim() === ''
+              ? ''
+              : markdownToHtml(rewriteAssetUrls(markdown, contentDocumentId)),
+        });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setState({ status: 'error', message: previewError(error) });
+      });
+    return () => controller.abort();
+  }, [active, contentDocumentId, retry]);
+
+  function activate(): void {
+    if (canActivate) onActivate();
+  }
+
+  if (state.status === 'loading' || state.status === 'idle') {
+    return (
+      <div className="section-preview section-preview-loading" aria-busy="true">
+        Loading section…
+      </div>
+    );
+  }
+
+  if (state.status === 'error') {
+    return (
+      <div className="section-preview section-preview-error" role="alert">
+        <p>{state.message}</p>
+        <button
+          type="button"
+          className="button button-small"
+          onClick={() => setRetry((value) => value + 1)}
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (state.html.trim() === '') {
+    return (
+      <div
+        className="section-preview section-preview-empty"
+        data-testid="section-preview"
+        onClick={activate}
+      >
+        This section is empty.
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`section-preview${canActivate ? ' is-activatable' : ''}`}
+      data-testid="section-preview"
+      onClick={(event) => {
+        if ((event.target as HTMLElement).closest('a') !== null) return;
+        activate();
+      }}
+      onKeyDown={(event) => {
+        if (!canActivate) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          activate();
+        }
+      }}
+      role={canActivate ? 'button' : undefined}
+      tabIndex={canActivate ? 0 : undefined}
+      // The HTML comes from the editor package's Markdown renderer, not raw
+      // user HTML; links/images are emitted by that renderer.
+      dangerouslySetInnerHTML={{ __html: state.html }}
+    />
+  );
+}
