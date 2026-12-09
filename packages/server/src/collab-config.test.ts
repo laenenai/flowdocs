@@ -59,22 +59,14 @@ vi.mock('./markdown.js', () => ({
   replacePlannedTextEdits: mocks.replacePlannedTextEdits,
 }));
 
-// Only the read-only section decision reaches the pool (through
-// loadPinnedTemplate). Returning no row keeps the document unpinned, so a
-// viewer stays read-only.
-vi.mock('./db-pool.js', () => ({
-  pool: {query: vi.fn(async () => ({rows: []}))},
-}));
 
 import {signDevToken} from './auth-dev.js';
 import {
   buildCollaborationServerConfiguration,
-  canEditAnySection,
   internalOperationContext,
   recordCollaborationHistory,
   storeCollaborationHistoryRevision,
   TOKEN_SYNC_UNAUTHORIZED_REASON,
-  type PinnedTemplate,
 } from './collab.js';
 import {isInternalOperationContext} from './auth-request.js';
 import {env} from './env.js';

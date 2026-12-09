@@ -94,6 +94,14 @@ describe.skipIf(!TEST_DATABASE_URL)('instantiateTree', () => {
         template_version: records.blankTree.version,
         template_manifest_hash: records.blankTree.manifestHash,
       });
+      const untemplated = await pool.query(
+        `SELECT 1 FROM documents d
+          WHERE d.id = $1 AND NOT EXISTS (
+            SELECT 1 FROM document_trees t WHERE t.document_id = d.id
+          )`,
+        [id],
+      );
+      expect(untemplated.rows).toHaveLength(0);
     } finally {
       await cleanup(id);
     }

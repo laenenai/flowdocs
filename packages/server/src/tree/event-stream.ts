@@ -3,7 +3,6 @@ import type express from 'express';
 
 import {
   requireDocumentAccess,
-  type AccessClaims,
 } from '../auth.js';
 import {HttpError} from '../types.js';
 import {brandTreeRouteHandler} from './route-coverage.js';
@@ -136,20 +135,9 @@ function formatMessage(message: TreeEventStreamMessage): string {
 }
 
 export function allowTreeEventForRecipient(
-  message: TreeEventStreamMessage,
-  access: AccessClaims,
-  documentId: string,
+  _message: TreeEventStreamMessage,
 ): boolean {
-  if (message.type !== 'event') return true;
-  const type = String(message.event.type);
-  if (type !== 'tree.migration.applied' && type !== 'tree.migration.grants.approved') {
-    return true;
-  }
-  if (access.wildcard === true) return true;
-  return access.treeGrants?.some((grant) =>
-    grant.treeId === documentId && grant.role === 'owner' &&
-    grant.nodeId === undefined && grant.documentId === undefined
-  ) === true;
+  return true;
 }
 
 export type TreeEventStreamDeps = {
@@ -240,7 +228,7 @@ export function mountTreeEventStream(
             return false;
           }
           const recipient = accessByDocument.get(message.documentId);
-          if (recipient === undefined || !allowTreeEventForRecipient(message, recipient, message.documentId)) {
+          if (recipient === undefined || !allowTreeEventForRecipient(message)) {
             // The event log cursor may advance, but owner-only audit payload and
             // its diff hash never cross the recipient boundary.
             return true;

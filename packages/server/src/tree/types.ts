@@ -113,8 +113,6 @@ export type TreeEventType =
   | 'tree.restored'
   | 'tree.instantiated'
   | 'tree.template.applied'
-  | 'tree.migration.applied'
-  | 'tree.migration.grants.approved'
   | 'tree.changed';
 
 export type TreeEvent = {
@@ -135,7 +133,6 @@ export type TreeEvent = {
   /** Snapshot sequence number a restore reconstructed the tree from. */
   restoredFrom?: number;
   target?: TreeTemplatePin;
-  diffHash?: string;
   planHash?: string;
   at: string;
 };

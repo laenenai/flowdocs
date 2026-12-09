@@ -58,7 +58,6 @@ import {
   parseListQuery,
 } from './buckets-db.js';
 import {
-  createDocumentRecord,
   deleteDocumentRecord,
   getDocument,
   getDocumentLocation,
@@ -113,7 +112,7 @@ import {
   restoreDocumentFromJSON,
 } from './markdown.js';
 import type {Readiness, ReadinessResult} from './readiness.js';
-import {createInitialState, readStateAsJSON} from './seed.js';
+import {readStateAsJSON} from './seed.js';
 import {getTemplate} from './templates/db.js';
 import {verifyDefaultTreeTemplate} from './templates/default-tree.js';
 import {mountTemplateRoutes} from './templates/routes.js';
@@ -805,14 +804,12 @@ export function createApi(
     let template = templateId === undefined
       ? null
       : await resolveTemplateForCreate(templateId, templateVersion!, bucket);
-    const treeRequested = kind === 'tree' || templateId !== undefined;
-    if (!treeRequested && (includePlacements !== undefined || excludePlacements !== undefined)) {
-      invalidTemplateReference('Placement selections are valid only for tree creation');
-    }
-    if (treeRequested && template === null) {
+    // Creation is tree-only: an unqualified request uses the deployment
+    // default blank tree, so no bare document row can be created here.
+    if (template === null) {
       template = await verifyDefaultTreeTemplate({ref: env.defaultTreeTemplate});
     }
-    const author = scope.service && (templateId !== undefined || treeRequested)
+    const author = scope.service
       ? readServiceAuthor(req.body?.author)
       : {id: scope.actor.id, name: scope.actor.name};
     const locale = readOptionalLocale(req.body?.locale);
@@ -844,33 +841,19 @@ export function createApi(
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const id = randomUUID();
       try {
-        let state: Uint8Array;
-        let document: DocumentSummary;
-        if (treeRequested && template !== null) {
-          return await instantiateTree({
-            id,
-            bucket,
-            key,
-            title,
-            owner: author,
-            actor: scope.actor,
-            template,
-            locale,
-            includePlacements,
-            excludePlacements,
-            bus: treeBus,
-          });
-        }
-        state = createInitialState();
-        document = await createDocumentRecord(
+        return await instantiateTree({
           id,
           bucket,
           key,
           title,
-          state,
-        );
-        await history.recordCreated(id, state, scope.actor);
-        return document;
+          owner: author,
+          actor: scope.actor,
+          template,
+          locale,
+          includePlacements,
+          excludePlacements,
+          bus: treeBus,
+        });
       } catch (error) {
         if (explicitKey !== undefined) {
           throw error;

@@ -89,7 +89,7 @@ function literalCapabilities(nodeAcl: NodeAcl, role: string): TreeCapability[] {
 }
 
 /**
- * Resolves literal schema-3 grants. There is deliberately no implication
+ * Resolves literal schema-1 grants. There is deliberately no implication
  * expansion and no owner role-map fallback for scoped or nested `owner` names.
  */
 export function resolveExactTemplateNodeCapabilities(input: {

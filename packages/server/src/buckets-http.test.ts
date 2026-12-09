@@ -108,6 +108,37 @@ const mocks = vi.hoisted(() => {
     ),
     otherId,
     recordCreated: vi.fn(async () => undefined),
+    instantiateTree: vi.fn(async ({id, bucket, key, title}: {
+      id: string; bucket: string; key: string; title: string;
+    }) => ({
+      document: {
+        address: `${bucket}/${key}`,
+        bucket,
+        createdAt: '2026-12-05T00:00:00.000Z',
+        id,
+        key,
+        kind: 'tree' as const,
+        title,
+        updatedAt: '2026-12-05T00:00:00.000Z',
+      },
+      placementMap: {},
+      rootId: 'root-node',
+      template: {id: 'flowdoc/blank-tree', manifestHash: 'hash', version: '1.0.0'},
+      treeVersion: 1,
+    })),
+    defaultTreeRecord: {
+      bucket: null,
+      createdAt: '2026-12-05T00:00:00.000Z',
+      createdBy: null,
+      label: {en: 'Blank tree'},
+      manifest: {kind: 'tree', schema: 1},
+      manifestHash: 'hash',
+      publishedAt: '2026-12-05T00:00:00.000Z',
+      scope: 'deployment' as const,
+      status: 'published' as const,
+      templateId: 'flowdoc/blank-tree',
+      version: '1.0.0',
+    },
     renameDocument: vi.fn(async (id: string, title: string) => ({
       address: 'acme/contracts/msa',
       bucket: 'acme',
@@ -131,6 +162,18 @@ vi.mock('./assets.js', () => ({
 }));
 
 vi.mock('./assets-db.js', () => ({getAsset: vi.fn()}));
+
+vi.mock('./tree/instantiate.js', () => ({
+  instantiateTree: mocks.instantiateTree,
+}));
+
+vi.mock('./templates/default-tree.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./templates/default-tree.js')>();
+  return {
+    ...actual,
+    verifyDefaultTreeTemplate: vi.fn(async () => mocks.defaultTreeRecord),
+  };
+});
 
 vi.mock('./db.js', () => ({
   createDocumentFromTemplate: vi.fn(),
@@ -399,34 +442,37 @@ describe('bucket document routes', () => {
     expect(broad.status).toBe(403);
   });
 
-  it('creates with an explicit key inside the scope', async () => {
+  it('creates a blank tree with an explicit key inside the scope', async () => {
+    mocks.instantiateTree.mockClear();
     mocks.createDocumentRecord.mockClear();
-    mocks.recordCreated.mockClear();
     const response = await request('/api/buckets/acme/documents', {
       body: JSON.stringify({key: 'contracts/new', title: 'New contract'}),
       headers: jsonHeaders(await token({role: 'editor'})),
       method: 'POST',
     });
     expect(response.status).toBe(201);
-    expect(mocks.createDocumentRecord).toHaveBeenCalledWith(
-      expect.any(String),
-      'acme',
-      'contracts/new',
-      'New contract',
-      expect.any(Uint8Array),
-    );
-    expect(mocks.recordCreated).toHaveBeenCalled();
+    expect(mocks.instantiateTree).toHaveBeenCalledWith(expect.objectContaining({
+      bucket: 'acme',
+      key: 'contracts/new',
+      template: mocks.defaultTreeRecord,
+      title: 'New contract',
+    }));
+    expect(mocks.createDocumentRecord).not.toHaveBeenCalled();
 
     const body = await response.json();
     expect(body).toMatchObject({
-      address: 'acme/contracts/new',
-      bucket: 'acme',
-      key: 'contracts/new',
+      document: {
+        address: 'acme/contracts/new',
+        bucket: 'acme',
+        key: 'contracts/new',
+        kind: 'tree',
+      },
+      treeVersion: 1,
     });
   });
 
-  it('generates a collision-free key from the title', async () => {
-    mocks.createDocumentRecord.mockClear();
+  it('generates a collision-free tree key from the title', async () => {
+    mocks.instantiateTree.mockClear();
     mocks.lookupDocument
       .mockResolvedValueOnce({id: 'existing'} as never)
       .mockResolvedValueOnce(null);
@@ -437,13 +483,11 @@ describe('bucket document routes', () => {
       method: 'POST',
     });
     expect(response.status).toBe(201);
-    expect(mocks.createDocumentRecord).toHaveBeenCalledWith(
-      expect.any(String),
-      'acme',
-      'contracts/my-title-2',
-      'My Title',
-      expect.any(Uint8Array),
-    );
+    expect(mocks.instantiateTree).toHaveBeenCalledWith(expect.objectContaining({
+      bucket: 'acme',
+      key: 'contracts/my-title-2',
+      title: 'My Title',
+    }));
   });
 
   it('rejects explicit out-of-scope keys and document tokens', async () => {
@@ -463,7 +507,7 @@ describe('bucket document routes', () => {
   });
 
   it('returns 409 when create collides with an existing key', async () => {
-    mocks.createDocumentRecord.mockRejectedValueOnce(
+    mocks.instantiateTree.mockRejectedValueOnce(
       new types.KeyAlreadyExistsError(),
     );
     const response = await request('/api/buckets/acme/documents', {

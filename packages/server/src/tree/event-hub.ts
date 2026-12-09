@@ -306,9 +306,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       if (subscriber.closed || row.eventSeq <= subscriber.recipientReadSeq || !subscriber.documents.has(row.documentId)) continue;
       subscriber.recipientReadSeq = row.eventSeq;
       seen.add(row.documentId);
-      const migration = row.event.type === 'tree.migration.applied' || row.event.type === 'tree.migration.grants.approved';
-      if (migration) purgeRecipientState(subscriber, row.documentId);
-      scheduleRecipient(subscriber, row.documentId, migration);
+      scheduleRecipient(subscriber, row.documentId);
     }
     for (const documentId of documents) {
       if (!seen.has(documentId) && !subscriber.recipientTimers.has(documentId)) subscriber.recipientReplay.delete(documentId);

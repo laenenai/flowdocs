@@ -624,7 +624,6 @@ describe('Hocuspocus authorization', () => {
       token,
       connectionConfig,
       async () => locationOf(),
-      async () => null,
     );
 
     expect(connectionConfig.readOnly).toBe(readOnly);
@@ -639,7 +638,6 @@ describe('Hocuspocus authorization', () => {
       token,
       {readOnly: false},
       async () => locationOf(),
-      async () => null,
     );
 
     expect(authRequest.isInternalOperationContext(context)).toBe(false);
@@ -652,7 +650,6 @@ describe('Hocuspocus authorization', () => {
       await signToken({role: 'editor'}),
       {readOnly: false},
       async () => locationOf(),
-      async () => null,
     );
     context.access = {...context.access, expiresAt: Date.now() - 1};
     const configuration = collab.buildCollaborationServerConfiguration({record: vi.fn()} as never);
@@ -680,7 +677,6 @@ describe('Hocuspocus authorization', () => {
       await signToken({role: 'editor'}),
       {readOnly: false},
       async () => locationOf(),
-      async () => null,
     );
     context.access = {...context.access, expiresAt: Date.now() - 1};
     const sender = new Y.Doc();
@@ -706,7 +702,6 @@ describe('Hocuspocus authorization', () => {
       await signToken({role: 'editor'}),
       {readOnly: false},
       async () => locationOf(),
-      async () => null,
     );
     const configuration = collab.buildCollaborationServerConfiguration({record: vi.fn()} as never);
 
@@ -729,10 +724,10 @@ describe('Hocuspocus authorization', () => {
     const configA = {readOnly: false};
     const configB = {readOnly: false};
     const first = await collab.authorizeCollaborationConnection(
-      DOCUMENT_ID, token, configA, async () => locationOf(), async () => null,
+      DOCUMENT_ID, token, configA, async () => locationOf(),
     );
     const second = await collab.authorizeCollaborationConnection(
-      DOCUMENT_ID, token, configB, async () => locationOf(), async () => null,
+      DOCUMENT_ID, token, configB, async () => locationOf(),
     );
     expect(first.connectionId).toEqual(expect.any(String));
     expect(second.connectionId).toEqual(expect.any(String));
@@ -745,7 +740,7 @@ describe('Hocuspocus authorization', () => {
     const admittedAt = Date.now() - 5 * 60 * 1_000;
     const first = await collab.authorizeCollaborationConnection(
       DOCUMENT_ID, await signToken({expiresAt: Math.floor(Date.now() / 1000) + 900}),
-      {readOnly: false}, async () => locationOf(), async () => null,
+      {readOnly: false}, async () => locationOf(),
       {now: () => admittedAt},
     );
     const configuration = collab.buildCollaborationServerConfiguration({record: vi.fn()} as never);
@@ -761,7 +756,7 @@ describe('Hocuspocus authorization', () => {
     expect(refreshed.connectionDeadline).toBeLessThan(Date.now() + 900_000);
   });
 
-  it('keeps base writers writable without resolving template grants', async () => {
+  it('keeps base writers writable without loading a template', async () => {
     const token = await signToken({role: 'editor'});
     const connectionConfig = {readOnly: false};
     await collab.authorizeCollaborationConnection(
@@ -769,9 +764,6 @@ describe('Hocuspocus authorization', () => {
       token,
       connectionConfig,
       async () => locationOf(),
-      async () => {
-        throw new Error('must not load the template for a base writer');
-      },
     );
 
     expect(connectionConfig.readOnly).toBe(false);
