@@ -36,6 +36,13 @@ import { MembersDialog } from '../members/MembersDialog';
 import { useDocumentMembers } from '../members/useDocumentMembers';
 import { useMentionCandidates } from '../mentions/useMentionCandidates';
 
+/**
+ * The BFF rejects a content-event subscription that names more than this many
+ * documents. The preview stream stays bounded by the viewport, but a tall
+ * document can still expose more near previews than the server accepts.
+ */
+const MAX_PREVIEW_DOCUMENTS = 50;
+
 function directChildren(nodes: readonly TreeNode[], parentId: string): TreeNode[] {
   return nodes
     .filter((node) => node.parentId === parentId)
@@ -129,9 +136,9 @@ export function TreePage() {
   const mentions = useMentionCandidates(appDocumentId, isMember);
   const commands = useHostCommands();
 
-  // The page owns one collaboration socket and one tree-scoped token for every
-  // section editor it hosts. The token is bound to the tree generation, so it
-  // is refreshed when a structural mutation remounts the active editor.
+  // The page owns one collaboration socket and one tree-scoped token that
+  // every live section editor shares. The token is page-scoped: it is
+  // refreshed on its own expiry schedule, not reminted per tree generation.
   const { config, error: configError } = useAppConfig();
   const socket = useCollaborationSocket(config?.collabUrl ?? '');
   const {
@@ -282,6 +289,8 @@ export function TreePage() {
   // flat, so the block map is the operative policy: a writable section with
   // some locked blocks stays editable in its unlocked blocks. The requirements
   // projection carries no block instructions, so `instructions` is always null.
+  // Until the first projection loads, the editor is kept read-only (below) so a
+  // locked block cannot fail open in the gap.
   const blockPoliciesByNode = useMemo(() => {
     const byNode = new Map<string, BlockPolicyMap>();
     for (const section of requirements?.sections ?? []) {
@@ -366,7 +375,8 @@ export function TreePage() {
   );
   // Preview events are bounded by the viewport, not the document: only the
   // non-live sections near the reader have a preview worth refreshing. Live
-  // editors track changes through Hocuspocus and never need this stream.
+  // editors track changes through Hocuspocus and never need this stream. Slice
+  // to the BFF's per-request cap so a tall document cannot overflow the stream.
   const previewDocumentIds = useMemo(() => {
     const ids = new Set<string>();
     for (const { node } of sectionOrdered) {
@@ -375,7 +385,7 @@ export function TreePage() {
       if (!near.nearIds.has(node.id)) continue;
       ids.add(node.contentDocumentId);
     }
-    return [...ids];
+    return [...ids].slice(0, MAX_PREVIEW_DOCUMENTS);
   }, [liveNodeIds, near.nearIds, sectionOrdered]);
   const resyncPreviewRevisions = useCallback((): void => {
     setContentRevisions((current) => {
@@ -480,9 +490,12 @@ export function TreePage() {
   }
 
   const isTreeOwner = rootNode?.authoring !== undefined;
-  // Both boot failures are rendered once at page level; the section bodies stay
-  // empty rather than repeating the alert or spinning forever.
-  const collaborationUnavailable = treeTokenError !== null || configError !== null;
+  // A token refresh failure does not invalidate the last good token, so the
+  // editor stays mounted while a retained token is usable. Only a genuinely
+  // absent token (or a boot configuration failure) leaves live sections with
+  // nothing to authenticate with.
+  const collaborationUnavailable =
+    configError !== null || (treeTokenError !== null && treeToken === null);
   const summary = requirements?.summary;
   const progress =
     summary !== undefined && (summary.requiredTotal > 0 || summary.blockingFailures > 0)
@@ -509,8 +522,8 @@ export function TreePage() {
         <div className="tree-heading-copy">
           <h1>{rootNode?.label ?? 'FlowDoc'}</h1>
           <p className="muted">
-            Select a section to edit it. Structure actions come from the server's
-            authoring policy.
+            Scroll to a section to edit it. Structure actions come from the
+            server's authoring policy.
           </p>
           {progress !== null ? (
             <p className="tree-progress" data-testid="tree-progress">
@@ -545,11 +558,21 @@ export function TreePage() {
         </div>
       ) : null}
 
-      {/* Collaboration boot failures are page-scoped: one banner instead of a
-          duplicate alert for every live section. */}
+      {/* A token refresh error is page-scoped: one banner instead of a
+          duplicate alert for every live section. The retained token is still
+          usable, so the banner only offers Retry when there is no token. */}
       {treeTokenError !== null ? (
         <div className="banner banner-error" role="alert">
           Could not authenticate this section editor. {treeTokenError.message}
+          {treeToken === null ? (
+            <button
+              type="button"
+              className="button"
+              onClick={() => void refreshTreeToken()}
+            >
+              Retry
+            </button>
+          ) : null}
         </div>
       ) : null}
       {configError !== null ? (
@@ -690,14 +713,13 @@ export function TreePage() {
                   </p>
                 ) : isLive && collaborationUnavailable ? null : isLive && config !== null ? (
                   <SectionEditor
-                    // A collab token is bound to the tree generation it was
-                    // minted for; any structural mutation closes the room. Key
-                    // the editor by version so a mutation remounts it with a
-                    // freshly minted token for the current generation.
+                    // A structural mutation closes the tree's content rooms, so
+                    // keying by version remounts the editor to rejoin the
+                    // current generation. The shared page token is unchanged.
                     key={`${node.contentDocumentId}:${snapshot.treeVersion}:${contentRevisions[node.contentDocumentId] ?? 0}`}
                     documentId={snapshot.documentId}
                     contentDocumentId={node.contentDocumentId}
-                    readOnly={!canEdit}
+                    readOnly={!canEdit || requirements === null}
                     canComment={canComment}
                     blocks={blocks}
                     mentions={mentions.config}

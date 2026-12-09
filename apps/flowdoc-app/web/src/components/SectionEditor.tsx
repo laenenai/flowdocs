@@ -50,9 +50,10 @@ export type SectionEditorProps = {
 };
 
 /**
- * One section's editor. The collaboration room and the minted token are the
- * section content document, never the tree container; the tree id is retained
- * for the host's agent/extension slot.
+ * One section's editor. In self-contained mode it mints a token scoped to the
+ * section content document (the collaboration room), never the tree container.
+ * In shared mode the host supplies the page's tree-scoped token and socket. The
+ * tree id is retained for the host's agent/extension slot.
  */
 export function SectionEditor({
   documentId,

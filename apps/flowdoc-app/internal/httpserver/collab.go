@@ -95,10 +95,11 @@ var _ http.Handler = collabHandler{}
 //     API spoke, but not in a verdict the BFF can translate.
 //
 // The browser only ever receives the final token, which is signed with
-// the verified tree grant and the requested document's id (tree or
-// section content document). Tokens never appear in error bodies or
-// logs: the endpoint writes static phrases and logs nothing, and the
-// flowdoc client echoes no header values.
+// the verified tree grant and, in the default document scope, the
+// requested document's id (tree or section content document). A
+// tree-scoped token intentionally has no document binding. Tokens never
+// appear in error bodies or logs: the endpoint writes static phrases and
+// logs nothing, and the flowdoc client echoes no header values.
 func (h collabHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)

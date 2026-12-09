@@ -73,7 +73,7 @@ const appConfigCapture = vi.hoisted(() => ({
 const treeTokenCapture = vi.hoisted(() => ({
   documentId: '',
   scope: '',
-  token: 'tree-token',
+  token: 'tree-token' as string | null,
   error: null as Error | null,
   refresh: vi.fn(async () => 'tree-token'),
 }));
@@ -470,7 +470,9 @@ beforeEach(() => {
   editorCapture.props = [];
   appConfigCapture.config = { collabUrl: 'ws://collab.test', bucket: 'demo' };
   appConfigCapture.error = null;
+  treeTokenCapture.token = 'tree-token';
   treeTokenCapture.error = null;
+  treeTokenCapture.refresh.mockClear();
   getTreeMock.mockReset();
   addTreeNodeMock.mockReset();
   renameTreeNodeMock.mockReset();
@@ -772,7 +774,7 @@ describe('TreePage', () => {
     await screen.findByRole('button', { name: 'Select Intro' });
     const introEditor = () =>
       editorCapture.props.find((props) => props.contentDocumentId === CONTENT_A);
-    await waitFor(() => expect(introEditor()).toBeDefined());
+    await waitFor(() => expect(introEditor()).toMatchObject({ readOnly: false }));
 
     expect(introEditor()).toMatchObject({
       readOnly: false,
@@ -811,7 +813,8 @@ describe('TreePage', () => {
     expect(screen.queryByTestId('section-editor')).toBeNull();
   });
 
-  it('shows one page-level tree token error instead of one per section', async () => {
+  it('shows one page-level tree token error and retries when no token is retained', async () => {
+    treeTokenCapture.token = null;
     treeTokenCapture.error = new Error('expired');
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
@@ -824,6 +827,87 @@ describe('TreePage', () => {
     expect(tokenAlerts).toHaveLength(1);
     expect(screen.queryByText('Preparing the section editor…')).toBeNull();
     expect(screen.queryByTestId('section-editor')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(treeTokenCapture.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps live editors mounted when a token refresh fails but a token is retained', async () => {
+    treeTokenCapture.error = new Error('refresh failed');
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+    expect(editorCapture.mounts).toContain(CONTENT_A);
+
+    const tokenAlerts = (await screen.findAllByRole('alert')).filter((alert) =>
+      alert.textContent?.includes(
+        'Could not authenticate this section editor. refresh failed',
+      ),
+    );
+    expect(tokenAlerts).toHaveLength(1);
+  });
+
+  it('keeps a writable section read-only until the requirements projection loads', async () => {
+    let resolveRequirements!: (value: TreeRequirements) => void;
+    const pending = new Promise<TreeRequirements>((resolve) => {
+      resolveRequirements = resolve;
+    });
+    getTreeRequirementsMock.mockImplementation(() => pending);
+
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    const introEditor = () =>
+      editorCapture.props
+        .filter((props) => props.contentDocumentId === CONTENT_A)
+        .at(-1);
+
+    await waitFor(() => expect(introEditor()).toBeDefined());
+    expect(introEditor()).toMatchObject({ readOnly: true });
+
+    const mountsBefore = editorCapture.mounts.filter((id) => id === CONTENT_A).length;
+    await act(async () => {
+      resolveRequirements(emptyRequirements);
+    });
+
+    await waitFor(() => expect(introEditor()).toMatchObject({ readOnly: false }));
+    expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(mountsBefore);
+  });
+
+  it('keeps a writable section read-only when the requirements projection fails', async () => {
+    getTreeRequirementsMock.mockRejectedValue(new Error('requirements offline'));
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    const introEditor = () =>
+      editorCapture.props
+        .filter((props) => props.contentDocumentId === CONTENT_A)
+        .at(-1);
+
+    await waitFor(() => expect(introEditor()).toBeDefined());
+    expect(introEditor()).toMatchObject({ readOnly: true });
+    // Authoring controls are independent of the editor's edit rights.
+    expect(screen.getByRole('button', { name: 'Add section' })).toBeTruthy();
+  });
+
+  it('caps the preview content-event subscription at the server limit', async () => {
+    const previews = Array.from({ length: 60 }, (_, index) =>
+      node({
+        id: `section-${index}`,
+        parentId: TREE_ID,
+        position: index,
+        label: `Section ${index}`,
+        contentDocumentId: `content-${index}`,
+        capabilities: { read: true, comment: false, edit: false, review: true, manage_tree: false },
+      }),
+    );
+    getTreeMock.mockResolvedValue({
+      ...snapshot,
+      nodes: [snapshot.nodes[0]!, ...previews],
+    });
+
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Section 0' });
+    await waitFor(() => expect(contentEventsCapture.ids).toHaveLength(50));
   });
 
   it('remounts only the focused section editor after a content restore', async () => {
@@ -1053,16 +1137,16 @@ describe('TreePage', () => {
     await screen.findByRole('button', { name: 'Select Intro' });
 
     await waitFor(() => expect(
-      editorCapture.props.find((props) => props.contentDocumentId === CONTENT_A),
-    ).toMatchObject({
-      readOnly: true,
-      canComment: true,
-    }));
-    expect(
       editorCapture.props.find((props) => props.contentDocumentId === CONTENT_B),
     ).toMatchObject({
       readOnly: false,
       canComment: false,
+    }));
+    expect(
+      editorCapture.props.find((props) => props.contentDocumentId === CONTENT_A),
+    ).toMatchObject({
+      readOnly: true,
+      canComment: true,
     });
   });
 
@@ -1186,7 +1270,7 @@ describe('TreePage', () => {
     // third editor or a section element for the container row.
     expect(screen.getAllByTestId('section-editor')).toHaveLength(2);
     expect(document.getElementById(`node-${TREE_ID}`)).toBeNull();
-    expect(screen.getByText(/select a section/i)).toBeTruthy();
+    expect(screen.getByText(/scroll to a section/i)).toBeTruthy();
   });
 
   it('remounts the section editor when a structural mutation bumps the tree version', async () => {
