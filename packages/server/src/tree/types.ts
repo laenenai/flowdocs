@@ -10,6 +10,7 @@ import type {DocumentRole} from '../auth-types.js';
 import type {TreeContentBond} from '../templates/tree-compile.js';
 import type {TreeTemplatePin} from '../templates/default-tree.js';
 import type {TreeAuthoringHint} from '../templates/tree-policy.js';
+import type {SectionSeedBlock} from './section-content.js';
 
 export type {TreeDiff, TreeSnapshotSource, TreeSnapshotState} from './snapshot.js';
 
@@ -54,6 +55,7 @@ export type TreeNodeRow = {
   content?: TreeContentBond | null;
   placementKey?: string | null;
   sectionTypeKey?: string | null;
+  blocks: SectionSeedBlock[];
   acl: NodeAcl;
 };
 

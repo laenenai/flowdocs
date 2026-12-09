@@ -1,16 +1,14 @@
-import type {TreeTemplatePin} from './default-tree.js';
-import type {
-  LocalizedText,
-} from './types.js';
+import type {LocalizedText, TemplateBlock, TemplateCheck} from './types.js';
 import type {
   TreeAuthoringPolicy,
   TreeContentDescriptor,
   TreePlacement,
+  TreeSectionReview,
   TreeTemplateManifest,
 } from './tree-manifest.js';
 
 export type TreeContentBond =
-  | {kind: 'document'; template: TreeTemplatePin | null}
+  | {kind: 'document'}
   | {
       kind: 'host';
       hostType: string;
@@ -28,6 +26,9 @@ export type CompiledTreeNode = {
   content: TreeContentBond;
   placementKey: string | null;
   sectionTypeKey: string;
+  blocks: TemplateBlock[];
+  checks: TemplateCheck[];
+  review: TreeSectionReview;
 };
 
 type Selection = {
@@ -38,19 +39,14 @@ type Selection = {
 type CompileInput = Selection & {
   manifest: TreeTemplateManifest;
   locale?: string;
-  nestedTemplates: ReadonlyMap<string, TreeTemplatePin>;
   createId(kind: 'node' | 'document'): string;
 };
 
 const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 const MANIFEST_FIELDS = new Set([
   'schema', 'kind', 'id', 'version', 'defaultLocale', 'label', 'instructions',
-  'acl', 'authoring', 'sectionTypes', 'legacyMigration', 'tree',
+  'acl', 'authoring', 'workflow', 'sectionTypes', 'tree',
 ]);
-
-function placementRef(id: string, version: string): string {
-  return `${id}@${version}`;
-}
 
 function resolveText(
   value: LocalizedText,
@@ -71,7 +67,7 @@ function selectedPlacements(
   selection: Selection,
 ): Map<TreePlacement, boolean> {
   if (
-    manifest.schema !== 3 ||
+    manifest.schema !== 1 ||
     manifest.kind !== 'tree' ||
     typeof manifest.version !== 'string' ||
     !SEMVER_RE.test(manifest.version) ||
@@ -147,38 +143,7 @@ function selectedPlacements(
   return selected;
 }
 
-function contentDescriptor(placement: TreePlacement, manifest: TreeTemplateManifest) {
-  return placement.content ?? manifest.sectionTypes[placement.type]!.content;
-}
-
-export function treeContentTemplateRefs(input: Selection & {
-  manifest: TreeTemplateManifest;
-}): Array<{id: string; version: string}> {
-  const selected = selectedPlacements(input.manifest, input);
-  const refs: Array<{id: string; version: string}> = [];
-  const seen = new Set<string>();
-  const visit = (placement: TreePlacement): void => {
-    if (selected.get(placement) !== true) return;
-    const descriptor = contentDescriptor(placement, input.manifest);
-    if (descriptor.kind === 'document' && descriptor.template !== undefined) {
-      const {id, version} = descriptor.template;
-      if (!SEMVER_RE.test(version)) throw new Error('Nested template version must be exact SemVer');
-      const key = placementRef(id, version);
-      if (!seen.has(key)) {
-        seen.add(key);
-        refs.push({id, version});
-      }
-    }
-    for (const child of placement.children) visit(child);
-  };
-  visit(input.manifest.tree.root);
-  return refs;
-}
-
-function resolveBond(
-  descriptor: TreeContentDescriptor,
-  nestedTemplates: ReadonlyMap<string, TreeTemplatePin>,
-): TreeContentBond {
+function resolveBond(descriptor: TreeContentDescriptor): TreeContentBond {
   if (descriptor.kind === 'host') {
     return structuredClone({
       kind: 'host',
@@ -189,24 +154,7 @@ function resolveBond(
         : {hostRoleExpectations: descriptor.hostRoleExpectations}),
     });
   }
-  if (descriptor.template === undefined) return {kind: 'document', template: null};
-  const {id, version} = descriptor.template;
-  if (!SEMVER_RE.test(version)) throw new Error('Nested pin version must be exact SemVer');
-  const pin = nestedTemplates.get(placementRef(id, version));
-  if (
-    pin === undefined ||
-    pin.id !== id ||
-    pin.version !== version ||
-    !SEMVER_RE.test(pin.version) ||
-    typeof pin.manifestHash !== 'string' ||
-    pin.manifestHash === ''
-  ) {
-    throw new Error(`Missing or invalid exact nested template pin ${placementRef(id, version)}`);
-  }
-  return {
-    kind: 'document',
-    template: {id: pin.id, version: pin.version, manifestHash: pin.manifestHash},
-  };
+  return {kind: 'document'};
 }
 
 export function compileTreeTemplate(input: CompileInput): {
@@ -215,15 +163,6 @@ export function compileTreeTemplate(input: CompileInput): {
   placementMap: Record<string, string>;
 } {
   const selected = selectedPlacements(input.manifest, input);
-  // Validate every selected nested pin before consuming any caller ID entropy.
-  treeContentTemplateRefs(input).forEach((_ref) => undefined);
-  const visitForPins = (placement: TreePlacement): void => {
-    if (selected.get(placement) !== true) return;
-    resolveBond(contentDescriptor(placement, input.manifest), input.nestedTemplates);
-    placement.children.forEach(visitForPins);
-  };
-  visitForPins(input.manifest.tree.root);
-
   const usedIds = new Set<string>();
   const createId = (kind: 'node' | 'document'): string => {
     for (let attempt = 0; attempt < 32; attempt += 1) {
@@ -243,8 +182,9 @@ export function compileTreeTemplate(input: CompileInput): {
     parentId: string | null,
     position: number,
   ): string => {
+    const type = input.manifest.sectionTypes[placement.type]!;
+    const content = resolveBond(type.content);
     const id = createId('node');
-    const content = resolveBond(contentDescriptor(placement, input.manifest), input.nestedTemplates);
     const contentDocumentId = content.kind === 'document' ? createId('document') : null;
     nodes.push({
       id,
@@ -256,6 +196,9 @@ export function compileTreeTemplate(input: CompileInput): {
       content,
       placementKey: placement.key,
       sectionTypeKey: placement.type,
+      blocks: structuredClone(type.blocks ?? []),
+      checks: structuredClone(type.checks ?? []),
+      review: type.review ?? 'none',
     });
     placementMap[placement.key] = id;
     let childPosition = 0;

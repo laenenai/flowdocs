@@ -1,11 +1,10 @@
 /**
- * Immutable tree-snapshot model.
+ * Immutable tree-snapshot model, version 1.
  *
- * Schema 1 remains readable audit data. Schema 2 adds current-pin provenance,
- * complete content bonds, and the policy/capability maps effective at write
- * time. Neither schema is consulted as a second authorization authority.
+ * One snapshot records the structural tree and every node's section-owned block
+ * rows at a tree version. It is audit data only and is never consulted as a
+ * second authorization authority.
  */
-
 import {isDeepStrictEqual} from 'node:util';
 
 import type {TreeContentBond} from '../templates/tree-compile.js';
@@ -17,7 +16,10 @@ import type {
   TreeTemplateManifest,
 } from '../templates/tree-manifest.js';
 import {HttpError} from '../types.js';
+import type {SectionSeedBlock} from './section-content.js';
 import {TREE_CAPABILITIES, type NodeAcl, type TreeNodeRow} from './types.js';
+
+export type SnapshotSectionBlock = SectionSeedBlock;
 
 export type SnapshotNode = {
   id: string;
@@ -26,44 +28,26 @@ export type SnapshotNode = {
   kind: 'section';
   label: string;
   contentDocumentId: string | null;
-  content?: TreeContentBond | null;
-  placementKey?: string | null;
-  sectionTypeKey?: string | null;
-  acl: NodeAcl;
-};
-
-export type LegacyTreeSnapshotV1 = {
-  schema: 1;
-  rootId: string;
-  nodes: SnapshotNode[];
-};
-
-export type TreeSnapshotSource =
-  | 'mutation'
-  | 'backfill'
-  | 'restore'
-  | 'instantiate'
-  | 'migration';
-
-export type TemplatedTreeSnapshotV2Node = Omit<SnapshotNode, 'contentDocumentId'> & {
-  contentDocumentId: string | null;
   content: TreeContentBond;
   placementKey: string | null;
   sectionTypeKey: string;
+  blocks: SnapshotSectionBlock[];
   authoring: TreeAuthoringPolicy;
   acl: NodeAcl;
 };
 
-export type TemplatedTreeSnapshotV2 = {
-  schema: 2;
-  source: TreeSnapshotSource;
-  template: TreeTemplatePin;
-  policySource: 'pinned-template';
+export type TreeSnapshot = {
+  kind: 'tree-snapshot';
+  version: 1;
   rootId: string;
-  nodes: TemplatedTreeSnapshotV2Node[];
+  template: TreeTemplatePin;
+  nodes: SnapshotNode[];
 };
 
-export type TreeSnapshotState = LegacyTreeSnapshotV1 | TemplatedTreeSnapshotV2;
+export type TreeSnapshotSource = 'mutation' | 'restore' | 'instantiate';
+
+/** Compatibility alias for callers that used the old union name. */
+export type TreeSnapshotState = TreeSnapshot;
 
 export type TreeDiff = {
   added: string[];
@@ -77,9 +61,6 @@ export type TreeDiff = {
 };
 
 const MAX_TREE_DEPTH = 16;
-const SNAPSHOT_SOURCES = new Set<TreeSnapshotSource>([
-  'mutation', 'backfill', 'restore', 'instantiate', 'migration',
-]);
 const CAPABILITIES = new Set<string>(TREE_CAPABILITIES);
 
 function invalidSnapshot(): HttpError {
@@ -98,34 +79,27 @@ function validPin(value: unknown): value is TreeTemplatePin {
     typeof value.manifestHash === 'string' && value.manifestHash !== '';
 }
 
-function validContentBondForPointer(
-  contentDocumentId: string | null,
-  content: TreeContentBond | null | undefined,
-  schema: 1 | 2,
-): boolean {
-  if (contentDocumentId === null) {
-    if (!isPlainObject(content) || content.kind !== 'host') return false;
-    if (!Object.keys(content).every((key) => ['kind', 'hostType', 'hostConfig', 'hostRoleExpectations'].includes(key))) return false;
-    if (typeof content.hostType !== 'string' || content.hostType.trim() === '') return false;
-    if (!isPlainObject(content.hostConfig)) return false;
-    const expectations = content.hostRoleExpectations;
-    if (expectations === undefined) return true;
-    if (!isPlainObject(expectations)) return false;
-    return Object.keys(expectations).every((key) => key === 'read' || key === 'edit') &&
-      (['read', 'edit'] as const).every((key) => {
-        const roles = expectations[key];
-        return roles === undefined || (
-          Array.isArray(roles) && roles.every((role) => typeof role === 'string' && role !== '')
-        );
-      });
+function validContentBond(value: unknown): value is TreeContentBond {
+  if (!isPlainObject(value)) return false;
+  if (value.kind === 'document') {
+    return Object.keys(value).length === 1;
   }
-  if (schema === 1 && (content === null || content === undefined)) return true;
-  if (!isPlainObject(content) || content.kind !== 'document' || !('template' in content)) {
-    return false;
-  }
-  if (!Object.keys(content).every((key) => key === 'kind' || key === 'template')) return false;
-  if (content.template === null) return true;
-  return validPin(content.template);
+  if (value.kind !== 'host') return false;
+  if (!Object.keys(value).every((key) =>
+    ['kind', 'hostType', 'hostConfig', 'hostRoleExpectations'].includes(key),
+  )) return false;
+  if (typeof value.hostType !== 'string' || value.hostType.trim() === '') return false;
+  if (!isPlainObject(value.hostConfig)) return false;
+  const expectations = value.hostRoleExpectations;
+  if (expectations === undefined) return true;
+  if (!isPlainObject(expectations)) return false;
+  return Object.keys(expectations).every((key) => key === 'read' || key === 'edit') &&
+    (['read', 'edit'] as const).every((key) => {
+      const roles = expectations[key];
+      return roles === undefined || (
+        Array.isArray(roles) && roles.every((role) => typeof role === 'string' && role !== '')
+      );
+    });
 }
 
 function validAuthoring(value: unknown): value is TreeAuthoringPolicy {
@@ -155,151 +129,152 @@ function validAcl(value: unknown): value is NodeAcl {
   );
 }
 
-/** Copies rows into legacy storage, or into a complete schema-2 audit record. */
+function validBlocks(value: unknown): value is SnapshotSectionBlock[] {
+  if (!Array.isArray(value)) return false;
+  let previous = -1;
+  const keys = new Set<string>();
+  const ids = new Set<string>();
+  for (const block of value) {
+    if (!isPlainObject(block)) return false;
+    if (!Object.keys(block).every((key) => [
+      'blockId', 'blockKey', 'blockType', 'ordinal', 'label', 'instructions',
+      'required', 'readonly', 'locked',
+    ].includes(key))) return false;
+    if (
+      typeof block.blockId !== 'string' || block.blockId === '' || ids.has(block.blockId) ||
+      typeof block.blockKey !== 'string' || block.blockKey === '' || keys.has(block.blockKey) ||
+      typeof block.blockType !== 'string' ||
+      !Number.isSafeInteger(block.ordinal) || (block.ordinal as number) <= previous ||
+      block.label === undefined ||
+      (block.instructions !== null && block.instructions === undefined) ||
+      typeof block.required !== 'boolean' ||
+      typeof block.readonly !== 'boolean' ||
+      typeof block.locked !== 'boolean'
+    ) return false;
+    ids.add(block.blockId);
+    keys.add(block.blockKey);
+    previous = block.ordinal as number;
+  }
+  return true;
+}
+
 export function buildTreeSnapshot(
   rows: readonly TreeNodeRow[],
-  current?: {
+  current: {
     source: TreeSnapshotSource;
     template: TreeTemplatePin;
     manifest: TreeTemplateManifest;
   },
-): TreeSnapshotState {
+): TreeSnapshot {
   const root = rows.find((row) => row.parentId === null);
   if (root === undefined) throw new Error('Tree has no root');
-
-  if (current !== undefined) {
-    return {
-      schema: 2,
-      source: current.source,
-      template: {...current.template},
-      policySource: 'pinned-template',
-      rootId: root.id,
-      nodes: rows.map((row) => {
-        if (
-          row.content === null || row.content === undefined ||
-          row.sectionTypeKey === null || row.sectionTypeKey === undefined
-        ) {
-          throw new Error(`Pinned tree node ${row.id} has incomplete provenance`);
-        }
-        const policyNode = {
-          id: row.id,
-          parentId: row.parentId,
-          position: row.position,
-          placementKey: row.placementKey ?? null,
-          sectionTypeKey: row.sectionTypeKey,
-          content: row.content,
-        };
-        return {
-          id: row.id,
-          parentId: row.parentId,
-          position: row.position,
-          kind: row.kind,
-          label: row.label,
-          contentDocumentId: row.contentDocumentId,
-          content: structuredClone(row.content),
-          placementKey: row.placementKey ?? null,
-          sectionTypeKey: row.sectionTypeKey,
-          authoring: resolveTreeAuthoring(current.manifest, policyNode),
-          acl: selectExactNodeAcl(current.manifest, policyNode),
-        };
-      }),
-    };
-  }
-
   return {
-    schema: 1,
+    kind: 'tree-snapshot',
+    version: 1,
+    template: {...current.template},
     rootId: root.id,
-    nodes: rows.map((row) => ({
-      id: row.id,
-      parentId: row.parentId,
-      position: row.position,
-      kind: row.kind,
-      label: row.label,
-      contentDocumentId: row.contentDocumentId,
-      ...(row.content === null || row.content === undefined
-        ? {}
-        : {
-            content: row.content,
-            placementKey: row.placementKey ?? null,
-            sectionTypeKey: row.sectionTypeKey ?? null,
-          }),
-      acl: row.acl,
-    })),
+    nodes: rows.map((row) => {
+      if (
+        row.content === null || row.content === undefined ||
+        row.sectionTypeKey === null || row.sectionTypeKey === undefined ||
+        row.blocks === undefined
+      ) {
+        throw new Error(`Pinned tree node ${row.id} has incomplete provenance`);
+      }
+      const policyNode = {
+        id: row.id,
+        parentId: row.parentId,
+        position: row.position,
+        placementKey: row.placementKey ?? null,
+        sectionTypeKey: row.sectionTypeKey,
+        content: row.content,
+      };
+      return {
+        id: row.id,
+        parentId: row.parentId,
+        position: row.position,
+        kind: row.kind,
+        label: row.label,
+        contentDocumentId: row.contentDocumentId,
+        content: structuredClone(row.content),
+        placementKey: row.placementKey ?? null,
+        sectionTypeKey: row.sectionTypeKey,
+        blocks: structuredClone(row.blocks),
+        authoring: resolveTreeAuthoring(current.manifest, policyNode),
+        acl: selectExactNodeAcl(current.manifest, policyNode),
+      };
+    }),
   };
 }
 
-/** Strictly parses one of the two supported persisted snapshot schemas. */
-export function parseTreeSnapshot(value: unknown): TreeSnapshotState {
-  if (!isPlainObject(value) || (value.schema !== 1 && value.schema !== 2)) {
+export function parseTreeSnapshot(value: unknown): TreeSnapshot {
+  if (
+    !isPlainObject(value) ||
+    value.kind !== 'tree-snapshot' ||
+    value.version !== 1 ||
+    typeof value.rootId !== 'string' ||
+    !validPin(value.template) ||
+    !Array.isArray(value.nodes)
+  ) {
     throw invalidSnapshot();
   }
-  if (typeof value.rootId !== 'string' || !Array.isArray(value.nodes)) {
+  if (!Object.keys(value).every((key) =>
+    ['kind', 'version', 'rootId', 'template', 'nodes'].includes(key),
+  )) {
     throw invalidSnapshot();
   }
-  if (value.schema === 2) {
-    if (
-      typeof value.source !== 'string' || !SNAPSHOT_SOURCES.has(value.source as TreeSnapshotSource) ||
-      !validPin(value.template) || value.policySource !== 'pinned-template'
-    ) {
-      throw invalidSnapshot();
-    }
-  }
-  const snapshot = value as unknown as TreeSnapshotState;
+  const snapshot = value as unknown as TreeSnapshot;
   validateTreeSnapshot(snapshot);
   return snapshot;
 }
 
-/** Enforces envelope, provenance, graph, and null-skipping uniqueness invariants. */
-export function validateTreeSnapshot(snapshot: TreeSnapshotState): void {
-  if ((snapshot.schema !== 1 && snapshot.schema !== 2) || typeof snapshot.rootId !== 'string') {
+/** Enforces envelope, graph, node, and section-block invariants. */
+export function validateTreeSnapshot(snapshot: TreeSnapshot): void {
+  if (
+    snapshot.kind !== 'tree-snapshot' ||
+    snapshot.version !== 1 ||
+    typeof snapshot.rootId !== 'string' ||
+    !validPin(snapshot.template) ||
+    !Array.isArray(snapshot.nodes) ||
+    snapshot.nodes.length === 0
+  ) {
     throw invalidSnapshot();
   }
-  if (!Array.isArray(snapshot.nodes)) throw invalidSnapshot();
-  if (snapshot.schema === 2 && (
-    !SNAPSHOT_SOURCES.has(snapshot.source) || !validPin(snapshot.template) ||
-    snapshot.policySource !== 'pinned-template' ||
-    !Object.keys(snapshot).every((key) => [
-      'schema', 'source', 'template', 'policySource', 'rootId', 'nodes',
-    ].includes(key))
-  )) throw invalidSnapshot();
-
-  const nodes = snapshot.nodes;
-  if (nodes.length === 0) throw invalidSnapshot();
 
   const byId = new Map<string, SnapshotNode>();
   const contentDocumentIds = new Set<string>();
   const roots: SnapshotNode[] = [];
-  for (const node of nodes) {
-    if (!isPlainObject(node) || typeof node.id !== 'string' || byId.has(node.id)) {
+  for (const node of snapshot.nodes) {
+    if (
+      !isPlainObject(node) ||
+      typeof node.id !== 'string' ||
+      byId.has(node.id) ||
+      !Object.keys(node).every((key) => [
+        'id', 'parentId', 'position', 'kind', 'label', 'contentDocumentId',
+        'content', 'placementKey', 'sectionTypeKey', 'blocks', 'authoring', 'acl',
+      ].includes(key))
+    ) {
       throw invalidSnapshot();
     }
     byId.set(node.id, node);
-    if (node.kind !== 'section' || typeof node.label !== 'string' || node.label.length === 0) {
-      throw invalidSnapshot();
-    }
-    if (node.contentDocumentId !== null && typeof node.contentDocumentId !== 'string') {
-      throw invalidSnapshot();
-    }
-    if (!validContentBondForPointer(node.contentDocumentId, node.content, snapshot.schema)) {
+    if (
+      node.kind !== 'section' ||
+      typeof node.label !== 'string' ||
+      node.label.length === 0 ||
+      (node.contentDocumentId !== null && typeof node.contentDocumentId !== 'string') ||
+      !validContentBond(node.content) ||
+      (node.content.kind === 'document') !== (node.contentDocumentId !== null) ||
+      (node.placementKey !== null && typeof node.placementKey !== 'string') ||
+      typeof node.sectionTypeKey !== 'string' || node.sectionTypeKey === '' ||
+      !validBlocks(node.blocks) ||
+      !validAuthoring(node.authoring) ||
+      !validAcl(node.acl)
+    ) {
       throw invalidSnapshot();
     }
     if (node.contentDocumentId !== null) {
       if (contentDocumentIds.has(node.contentDocumentId)) throw invalidSnapshot();
       contentDocumentIds.add(node.contentDocumentId);
-    }
-    if (!validAcl(node.acl)) throw invalidSnapshot();
-    if (snapshot.schema === 2) {
-      const current = node as TemplatedTreeSnapshotV2Node;
-      if (!Object.keys(current).every((key) => [
-        'id', 'parentId', 'position', 'kind', 'label', 'contentDocumentId',
-        'content', 'placementKey', 'sectionTypeKey', 'authoring', 'acl',
-      ].includes(key))) throw invalidSnapshot();
-      if (
-        current.content === null || current.content === undefined ||
-        (current.placementKey !== null && typeof current.placementKey !== 'string') ||
-        typeof current.sectionTypeKey !== 'string' || current.sectionTypeKey === '' ||
-        !validAuthoring(current.authoring)
-      ) throw invalidSnapshot();
     }
     if (!Number.isSafeInteger(node.position) || node.position < 0 || node.position > 2147483647) {
       throw invalidSnapshot();
@@ -309,17 +284,15 @@ export function validateTreeSnapshot(snapshot: TreeSnapshotState): void {
 
   if (roots.length !== 1 || roots[0]!.id !== snapshot.rootId) throw invalidSnapshot();
   const positionsByParent = new Map<string | null, Set<number>>();
-  for (const node of nodes) {
-    if (node.parentId !== null && (typeof node.parentId !== 'string' || !byId.has(node.parentId))) {
-      throw invalidSnapshot();
-    }
+  for (const node of snapshot.nodes) {
+    if (node.parentId !== null && !byId.has(node.parentId)) throw invalidSnapshot();
     const siblings = positionsByParent.get(node.parentId) ?? new Set<number>();
     if (siblings.has(node.position)) throw invalidSnapshot();
     siblings.add(node.position);
     positionsByParent.set(node.parentId, siblings);
   }
 
-  for (const node of nodes) {
+  for (const node of snapshot.nodes) {
     const seen = new Set<string>();
     let current: SnapshotNode | undefined = node;
     let depth = 1;
@@ -334,8 +307,8 @@ export function validateTreeSnapshot(snapshot: TreeSnapshotState): void {
   }
 }
 
-/** Structural, content-provenance, policy, and whole-map capability differences. */
-export function diffTreeSnapshots(from: TreeSnapshotState, to: TreeSnapshotState): TreeDiff {
+/** Structural, block-content, policy, and whole-map capability differences. */
+export function diffTreeSnapshots(from: TreeSnapshot, to: TreeSnapshot): TreeDiff {
   const fromById = new Map(from.nodes.map((node) => [node.id, node]));
   const toById = new Map(to.nodes.map((node) => [node.id, node]));
   const added: string[] = [];
@@ -355,14 +328,11 @@ export function diffTreeSnapshots(from: TreeSnapshotState, to: TreeSnapshotState
     if (previous.label !== node.label) renamed.push(node.id);
     if (
       previous.contentDocumentId !== node.contentDocumentId ||
-      !isDeepStrictEqual(previous.content, node.content)
+      !isDeepStrictEqual(previous.content, node.content) ||
+      !isDeepStrictEqual(previous.blocks, node.blocks)
     ) contentChanged.push(node.id);
-    if (from.schema === 2 && to.schema === 2) {
-      const before = previous as TemplatedTreeSnapshotV2Node;
-      const after = node as TemplatedTreeSnapshotV2Node;
-      if (!isDeepStrictEqual(before.authoring, after.authoring)) policyChanged.push(node.id);
-      if (!isDeepStrictEqual(before.acl, after.acl)) capabilitiesChanged.push(node.id);
-    }
+    if (!isDeepStrictEqual(previous.authoring, node.authoring)) policyChanged.push(node.id);
+    if (!isDeepStrictEqual(previous.acl, node.acl)) capabilitiesChanged.push(node.id);
   }
   const removed = from.nodes.filter((node) => !toById.has(node.id)).map((node) => node.id);
   return {
@@ -371,16 +341,14 @@ export function diffTreeSnapshots(from: TreeSnapshotState, to: TreeSnapshotState
     moved: moved.sort(),
     renamed: renamed.sort(),
     contentChanged: contentChanged.sort(),
-    templateChanged: from.schema !== to.schema || (
-      from.schema === 2 && to.schema === 2 && !isDeepStrictEqual(from.template, to.template)
-    ),
+    templateChanged: !isDeepStrictEqual(from.template, to.template),
     policyChanged: policyChanged.sort(),
     capabilitiesChanged: capabilitiesChanged.sort(),
   };
 }
 
 /** Root-first pre-order traversal, siblings sorted by position then id. */
-export function orderSnapshotNodes(snapshot: TreeSnapshotState): SnapshotNode[] {
+export function orderSnapshotNodes(snapshot: TreeSnapshot): SnapshotNode[] {
   const children = new Map<string | null, SnapshotNode[]>();
   for (const node of snapshot.nodes) {
     const siblings = children.get(node.parentId) ?? [];

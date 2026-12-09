@@ -32,14 +32,20 @@ import {$isSectionNode} from './section-node.js';
 import {$walkDocumentBlocks} from './section-walk.js';
 import {assertReplacementTextsWithinLimit} from './tree/collaboration-limits.js';
 import type {TranslationSegment} from './translation-types.js';
-import {blockDigest} from './templates/digest.js';
-import {$projectBlock} from './templates/projection.js';
-import {recordBlockSection} from './templates/registry.js';
+import {createHash} from 'node:crypto';
+import {$projectBlock} from './tree/section-projection.js';
+import {canonicalJson} from './templates/validate.js';
+import type {BlockProjection} from './templates/types.js';
 import {BlockNotFoundError, HttpError, type BlockSummary} from './types.js';
 
 // Re-exported for the markdown tests; the implementation lives with the
 // shared live-document helper so template callers get the same guard.
 export {assertDocumentBaseCurrent};
+
+/** SHA-256 over the canonical block projection. */
+function blockDigest(projection: BlockProjection): string {
+  return createHash('sha256').update(canonicalJson(projection), 'utf8').digest('hex');
+}
 
 function $blockById(blockId: string): ElementNode {
   const node = $getBlockById(blockId);
@@ -206,14 +212,6 @@ export async function importDocumentMarkdown(
   markdown: string,
   actor: Actor = getDevUser(),
 ): Promise<void> {
-  const versions = await pool.query<{digest_version: number}>(
-    `SELECT digest_version FROM documents WHERE id = $1`,
-    [documentId],
-  );
-  if (Number(versions.rows[0]?.digest_version ?? 1) === 2) {
-    throw sectionedImportError();
-  }
-
   await withDocumentLock(documentId, () =>
     withLiveDocument(
       hocuspocus,
@@ -422,14 +420,9 @@ export async function deleteBlock(
       hocuspocus,
       documentId,
       async ({editor, transact}) => {
-        let removedSectionKey: string | null | undefined;
         await transact(() => {
           editor.update(
             () => {
-              const entry = $walkDocumentBlocks().find(
-                ({node}) => $getBlockId(node) === blockId,
-              );
-              removedSectionKey = entry?.sectionKey;
               const block = $blockById(blockId);
               block.remove();
               if ($getRoot().getChildrenSize() === 0) {
@@ -439,12 +432,6 @@ export async function deleteBlock(
             {discrete: true},
           );
         });
-        // Persist the section the block left. A later restore reads the
-        // registry hint and must put the block back where it was deleted from,
-        // not the section it had when the template seeded it.
-        if (removedSectionKey !== undefined) {
-          await recordBlockSection(documentId, blockId, removedSectionKey);
-        }
       },
       actor,
     ),
@@ -452,7 +439,6 @@ export async function deleteBlock(
 }
 
 type RestoreGuard = {
-  digestVersion: number;
   lockedBlockIds: string[];
 };
 
@@ -460,21 +446,14 @@ async function loadRestoreGuard(
   documentId: string,
   client: Pick<PoolClient, 'query'>,
 ): Promise<RestoreGuard> {
-  const [versions, locks] = await Promise.all([
-    client.query<{digest_version: number}>(
-      `SELECT digest_version FROM documents WHERE id = $1`,
-      [documentId],
-    ),
-    client.query<{block_id: string}>(
-      `SELECT block_id FROM document_blocks
-        WHERE document_id = $1 AND locked = true`,
-      [documentId],
-    ),
-  ]);
-  return {
-    digestVersion: Number(versions.rows[0]?.digest_version ?? 1),
-    lockedBlockIds: locks.rows.map((row) => row.block_id),
-  };
+  const locks = await client.query<{block_id: string}>(
+    `SELECT b.block_id
+       FROM tree_section_blocks b
+       JOIN document_nodes n ON n.id = b.node_id
+      WHERE n.content_document_id = $1 AND b.locked = true`,
+    [documentId],
+  );
+  return {lockedBlockIds: locks.rows.map((row) => row.block_id)};
 }
 
 /** Serialized block ids live in the `$` NodeState object, when present. */
@@ -551,10 +530,7 @@ export async function restoreDocumentFromJSON(
                 if (projection !== null) {
                   currentDigestByBlockId.set(
                     blockId,
-                    blockDigest(
-                      projection,
-                      guard.digestVersion === 2 ? sectionKey : null,
-                    ),
+                    blockDigest(projection),
                   );
                 }
               }
@@ -576,10 +552,7 @@ export async function restoreDocumentFromJSON(
                     if (projection !== null) {
                       targetDigestByBlockId.set(
                         blockId,
-                        blockDigest(
-                          projection,
-                          guard.digestVersion === 2 ? sectionKey : null,
-                        ),
+                        blockDigest(projection),
                       );
                     }
                   }
@@ -593,7 +566,7 @@ export async function restoreDocumentFromJSON(
                   if (projection !== null) {
                     targetDigestByBlockId.set(
                       blockId,
-                      blockDigest(projection, null),
+                      blockDigest(projection),
                     );
                   }
                 }
