@@ -92,38 +92,41 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('TreeGalleryPage', () => {
-  it('lists tree templates and existing trees', async () => {
+  it('lists FlowDoc Templates and existing FlowDocs', async () => {
     renderGallery();
 
+    expect(screen.getByRole('heading', { name: 'FlowDocs' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'FlowDoc Templates' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Your FlowDocs' })).toBeTruthy();
     expect(await screen.findByRole('option', { name: /Default tree/ })).toBeTruthy();
     expect(screen.getByRole('link', { name: /Launch plan/ })).toBeTruthy();
     expect(screen.getByText(/1 required/)).toBeTruthy();
   });
 
-  it('creates a blank tree from "New document" and navigates to it', async () => {
+  it('creates a blank FlowDoc from "New FlowDoc" and navigates to it', async () => {
     renderGallery();
 
     fireEvent.change(screen.getByLabelText('Title'), {
       target: { value: '  Untitled plan  ' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'New document' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New FlowDoc' }));
 
     await waitFor(() => expect(navigateMock).toHaveBeenCalled());
     expect(createTreeMock).toHaveBeenCalledWith({ title: 'Untitled plan' });
     expect(navigateMock).toHaveBeenCalledWith(`/doc/${createdSummary('Untitled plan').id}`);
   });
 
-  it('creates a tree from the selected structured template pin', async () => {
+  it('creates a FlowDoc from the selected structured template pin', async () => {
     renderGallery();
 
     await screen.findByRole('option', { name: /Default tree/ });
     fireEvent.change(screen.getByLabelText('Title'), {
       target: { value: 'Structured plan' },
     });
-    fireEvent.change(screen.getByLabelText('Template'), {
+    fireEvent.change(screen.getByLabelText('FlowDoc Template'), {
       target: { value: 'flowdoc/default-tree@1.0.0' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Create from template' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create from FlowDoc Template' }));
 
     await waitFor(() => expect(navigateMock).toHaveBeenCalled());
     expect(createTreeMock).toHaveBeenCalledWith({
@@ -137,7 +140,7 @@ describe('TreeGalleryPage', () => {
     renderGallery();
 
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: '   ' } });
-    fireEvent.click(screen.getByRole('button', { name: 'New document' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New FlowDoc' }));
 
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(createTreeMock).not.toHaveBeenCalled();
@@ -145,6 +148,6 @@ describe('TreeGalleryPage', () => {
 
   it('keeps the template authoring page reachable', async () => {
     renderGallery();
-    expect(screen.getByRole('link', { name: 'New template' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'New FlowDoc Template' })).toBeTruthy();
   });
 });

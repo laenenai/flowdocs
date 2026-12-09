@@ -1,12 +1,21 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
+import type { TreeSectionReviewState } from '../api/review';
 import type { TreeNode } from '../api/trees';
+import { orderTreeNodes } from './treeOrder';
+
+export type TreeOutlineStatus = {
+  state: TreeSectionReviewState;
+  blockingFailures: number;
+};
 
 export type TreeOutlineProps = {
   nodes: TreeNode[];
   rootId: string;
-  selectedId: string | null;
-  onSelect(nodeId: string): void;
+  activeId: string | null;
+  visibleId: string | null;
+  statusByNode: ReadonlyMap<string, TreeOutlineStatus>;
+  onActivate(nodeId: string): void;
   onAdd(
     parentId: string,
     sectionTypeKey: string,
@@ -18,127 +27,215 @@ export type TreeOutlineProps = {
   onRemove(nodeId: string): void;
 };
 
-type OrderedNode = {
-  node: TreeNode;
-  depth: number;
-  childCount: number;
-};
-
-/**
- * Build the root-first pre-order the server's policy graph uses. A
- * section-scoped snapshot has no parent/position structure; those nodes keep
- * the server's array order at depth 0, so the outline never invents a parent.
- */
-function orderNodes(nodes: TreeNode[], rootId: string): OrderedNode[] {
-  const byId = new Map(nodes.map((node) => [node.id, node]));
-  const children = new Map<string, TreeNode[]>();
-  const flat: TreeNode[] = [];
-  for (const node of nodes) {
-    if (node.parentId === null || node.parentId === undefined || !byId.has(node.parentId)) {
-      flat.push(node);
-      continue;
-    }
-    const list = children.get(node.parentId) ?? [];
-    list.push(node);
-    children.set(node.parentId, list);
-  }
-  for (const list of children.values()) {
-    list.sort((left, right) => (left.position ?? 0) - (right.position ?? 0));
-  }
-
-  const ordered: OrderedNode[] = [];
-  const seen = new Set<string>();
-  const visit = (node: TreeNode, depth: number): void => {
-    if (seen.has(node.id)) return;
-    seen.add(node.id);
-    ordered.push({
-      node,
-      depth,
-      childCount: (children.get(node.id) ?? []).length,
-    });
-    for (const child of children.get(node.id) ?? []) visit(child, depth + 1);
-  };
-
-  const root = byId.get(rootId);
-  if (root !== undefined) visit(root, 0);
-  for (const node of flat) visit(node, 0);
-  for (const node of nodes) visit(node, 0);
-  return ordered;
+function statusLabel(status: TreeOutlineStatus): string {
+  const state = status.state.charAt(0).toUpperCase() + status.state.slice(1);
+  return status.blockingFailures > 0
+    ? `${state} · ${status.blockingFailures} blocking`
+    : state;
 }
 
 /**
- * The structural outline: root-first rows, one selection, and only the
- * authoring actions the server returned for that node. The component never
- * infers add/rename/move/remove policy from a role or capability.
+ * The compact structural navigator: root-first rows, scroll-spy highlighting,
+ * active-row authority, and only the actions the server returned for a node.
+ * Structural controls live in the row menu rather than turning the outline
+ * into a form.
  */
 export function TreeOutline({
   nodes,
   rootId,
-  selectedId,
-  onSelect,
+  activeId,
+  visibleId,
+  statusByNode,
+  onActivate,
   onAdd,
   onRename,
   onMove,
   onRemove,
 }: TreeOutlineProps) {
-  const ordered = useMemo(() => orderNodes(nodes, rootId), [nodes, rootId]);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const ordered = useMemo(() => orderTreeNodes(nodes, rootId), [nodes, rootId]);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [addChoice, setAddChoice] = useState<Record<string, number>>({});
   const [moveTargets, setMoveTargets] = useState<
     Record<string, { parentId: string; position: number }>
   >({});
+  const rowRefs = useRef(new Map<string, HTMLButtonElement>());
 
-  const startRename = (node: TreeNode): void => {
-    setEditingId(node.id);
+  useEffect(() => {
+    if (activeId === null) return;
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    setCollapsed((current) => {
+      const next = new Set(current);
+      let cursor = byId.get(activeId)?.parentId ?? null;
+      while (cursor !== null) {
+        next.delete(cursor);
+        cursor = byId.get(cursor)?.parentId ?? null;
+      }
+      return next;
+    });
+  }, [activeId, nodes]);
+
+  const rows = useMemo(() => {
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const hidden = (node: TreeNode): boolean => {
+      let cursor = node.parentId ?? null;
+      while (cursor !== null) {
+        if (collapsed.has(cursor)) return true;
+        cursor = byId.get(cursor)?.parentId ?? null;
+      }
+      return false;
+    };
+    return ordered.filter(({ node }) => !hidden(node));
+  }, [collapsed, nodes, ordered]);
+
+  function toggle(nodeId: string): void {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(nodeId)) next.delete(nodeId);
+      else next.add(nodeId);
+      return next;
+    });
+  }
+
+  function startRename(node: TreeNode): void {
+    setRenamingId(node.id);
     setDraft(node.label);
-  };
+  }
 
-  const saveRename = (node: TreeNode): void => {
+  function saveRename(node: TreeNode): void {
     const label = draft.trim();
     if (label === '') return;
     onRename(node.id, label);
-    setEditingId(null);
+    setRenamingId(null);
     setDraft('');
-  };
+    setOpenMenuId(null);
+  }
+
+  function handleRowKey(event: React.KeyboardEvent<HTMLButtonElement>, index: number, node: TreeNode): void {
+    const buttons = [...rowRefs.current.values()];
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      buttons[Math.min(buttons.length - 1, index + 1)]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      buttons[Math.max(0, index - 1)]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      buttons[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      buttons[buttons.length - 1]?.focus();
+    } else if (event.key === 'ArrowRight' && (ordered.find((entry) => entry.node.id === node.id)?.childCount ?? 0) > 0) {
+      event.preventDefault();
+      setCollapsed((current) => {
+        const next = new Set(current);
+        next.delete(node.id);
+        return next;
+      });
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      if (collapsed.has(node.id) || (ordered.find((entry) => entry.node.id === node.id)?.childCount ?? 0) > 0) {
+        setCollapsed((current) => new Set(current).add(node.id));
+      } else if (node.parentId !== null) {
+        rowRefs.current.get(node.parentId)?.focus();
+      }
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      onActivate(node.id);
+    }
+  }
 
   return (
-    <nav className="tree-outline" aria-label="Tree structure">
-      <ul className="tree-outline-list">
-        {ordered.map(({ node, depth, childCount }) => {
+    <nav className="tree-outline" aria-label="FlowDoc structure">
+      <ul className="tree-outline-list" role="tree">
+        {rows.map(({ node, depth, childCount }, index) => {
           const authoring = node.authoring;
           const actions = authoring?.actions;
           const options = authoring?.addOptions ?? [];
           const choice = addChoice[node.id] ?? 0;
           const option = options[choice] ?? options[0];
-          const selected = selectedId === node.id;
+          const selected = activeId === node.id;
+          const visible = visibleId === node.id;
+          const status = statusByNode.get(node.id);
+          const isCollapsed = collapsed.has(node.id);
           const moveTarget = moveTargets[node.id] ?? {
             parentId: node.parentId ?? rootId,
             position: node.position ?? 0,
           };
-          const parentOptions = ordered.filter(
-            (entry) => entry.node.id !== node.id,
-          );
+          const parentOptions = ordered.filter((entry) => entry.node.id !== node.id);
           return (
             <li
               key={node.id}
-              className={`tree-outline-row${selected ? ' is-selected' : ''}`}
+              className={`tree-outline-row${selected ? ' is-selected' : ''}${visible && !selected ? ' is-visible' : ''}`}
               style={{ paddingLeft: `${depth * 1.25}rem` }}
+              role="treeitem"
+              aria-level={depth + 1}
+              aria-current={selected ? 'true' : undefined}
             >
               <div className="tree-outline-main">
+                {childCount > 0 ? (
+                  <button
+                    type="button"
+                    className="tree-outline-disclosure"
+                    aria-label={`${isCollapsed ? 'Expand' : 'Collapse'} ${node.label}`}
+                    aria-expanded={!isCollapsed}
+                    onClick={() => toggle(node.id)}
+                  >
+                    {isCollapsed ? '▸' : '▾'}
+                  </button>
+                ) : (
+                  <span className="tree-outline-disclosure-spacer" aria-hidden="true" />
+                )}
                 <button
+                  ref={(element) => {
+                    if (element === null) rowRefs.current.delete(node.id);
+                    else rowRefs.current.set(node.id, element);
+                  }}
                   type="button"
                   className="tree-outline-select"
                   aria-label={`Select ${node.label}`}
                   aria-current={selected ? 'true' : undefined}
-                  onClick={() => onSelect(node.id)}
+                  onClick={() => onActivate(node.id)}
+                  onKeyDown={(event) => handleRowKey(event, index, node)}
                 >
                   <span className="tree-outline-label">{node.label}</span>
                   <span className="tree-outline-type">{node.sectionTypeKey ?? 'section'}</span>
                 </button>
-                <div className="tree-outline-actions">
+                {status !== undefined ? (
+                  <span
+                    className={`tree-outline-status is-${status.state}`}
+                    title={statusLabel(status)}
+                  >
+                    {statusLabel(status)}
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  className="tree-outline-menu-button"
+                  aria-label={`More actions for ${node.label}`}
+                  aria-haspopup="menu"
+                  aria-expanded={openMenuId === node.id}
+                  onClick={() => {
+                    setOpenMenuId((current) => (current === node.id ? null : node.id));
+                    setRenamingId(null);
+                  }}
+                >
+                  ⋯
+                </button>
+              </div>
+
+              {openMenuId === node.id ? (
+                <div className="tree-outline-menu" role="menu" onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    setOpenMenuId(null);
+                    rowRefs.current.get(node.id)?.focus();
+                  }
+                }}>
                   {actions?.addChild === true && option !== undefined ? (
-                    <>
+                    <div className="tree-outline-menu-row">
                       {options.length > 1 ? (
                         <select
                           aria-label={`Choose child type for ${node.label}`}
@@ -150,8 +247,8 @@ export function TreeOutline({
                             }))
                           }
                         >
-                          {options.map((entry, index) => (
-                            <option key={`${entry.sectionTypeKey}\n${entry.placementKey ?? ''}`} value={index}>
+                          {options.map((entry, optionIndex) => (
+                            <option key={`${entry.sectionTypeKey}\n${entry.placementKey ?? ''}`} value={optionIndex}>
                               {typeof entry.label === 'string' ? entry.label : entry.label.en ?? entry.sectionTypeKey}
                             </option>
                           ))}
@@ -161,18 +258,19 @@ export function TreeOutline({
                         type="button"
                         className="button button-small"
                         aria-label={`Add child to ${node.label}`}
-                        onClick={() =>
-                          onAdd(node.id, option.sectionTypeKey, option.placementKey, childCount)
-                        }
+                        onClick={() => {
+                          onAdd(node.id, option.sectionTypeKey, option.placementKey, childCount);
+                          setOpenMenuId(null);
+                        }}
                       >
                         Add child
                       </button>
-                    </>
+                    </div>
                   ) : null}
 
                   {actions?.rename === true ? (
-                    editingId === node.id ? (
-                      <>
+                    renamingId === node.id ? (
+                      <div className="tree-outline-menu-row">
                         <input
                           className="tree-outline-rename"
                           aria-label={`New name for ${node.label}`}
@@ -189,22 +287,11 @@ export function TreeOutline({
                         >
                           Save
                         </button>
-                        <button
-                          type="button"
-                          className="button button-small"
-                          aria-label={`Cancel rename for ${node.label}`}
-                          onClick={() => {
-                            setEditingId(null);
-                            setDraft('');
-                          }}
-                        >
-                          Cancel
-                        </button>
-                      </>
+                      </div>
                     ) : (
                       <button
                         type="button"
-                        className="button button-small"
+                        className="tree-outline-menu-item"
                         aria-label={`Rename ${node.label}`}
                         onClick={() => startRename(node)}
                       >
@@ -216,22 +303,19 @@ export function TreeOutline({
                   {actions?.reorder === true && (node.position ?? 0) > 0 ? (
                     <button
                       type="button"
-                      className="button button-small"
+                      className="tree-outline-menu-item"
                       aria-label={`Move ${node.label} up`}
-                      onClick={() =>
-                        onMove(
-                          node.id,
-                          node.parentId ?? rootId,
-                          (node.position ?? 0) - 1,
-                        )
-                      }
+                      onClick={() => {
+                        onMove(node.id, node.parentId ?? rootId, (node.position ?? 0) - 1);
+                        setOpenMenuId(null);
+                      }}
                     >
                       Move up
                     </button>
                   ) : null}
 
                   {actions?.reparent === true && parentOptions.length > 0 ? (
-                    <div className="tree-outline-reparent">
+                    <div className="tree-outline-menu-row tree-outline-reparent">
                       <select
                         aria-label={`New parent for ${node.label}`}
                         value={moveTarget.parentId}
@@ -255,10 +339,7 @@ export function TreeOutline({
                         min={0}
                         value={moveTarget.position}
                         onChange={(event) => {
-                          const position = Math.max(
-                            0,
-                            Number(event.currentTarget.value),
-                          );
+                          const position = Math.max(0, Number(event.currentTarget.value));
                           setMoveTargets((current) => ({
                             ...current,
                             [node.id]: { ...moveTarget, position },
@@ -269,13 +350,10 @@ export function TreeOutline({
                         type="button"
                         className="button button-small"
                         aria-label={`Move ${node.label} to parent`}
-                        onClick={() =>
-                          onMove(
-                            node.id,
-                            moveTarget.parentId,
-                            moveTarget.position,
-                          )
-                        }
+                        onClick={() => {
+                          onMove(node.id, moveTarget.parentId, moveTarget.position);
+                          setOpenMenuId(null);
+                        }}
                       >
                         Move
                       </button>
@@ -285,22 +363,22 @@ export function TreeOutline({
                   {actions?.remove === true ? (
                     <button
                       type="button"
-                      className="button button-small tree-outline-remove"
+                      className="tree-outline-menu-item tree-outline-remove"
                       aria-label={`Remove ${node.label}`}
-                      onClick={() => onRemove(node.id)}
+                      onClick={() => {
+                        onRemove(node.id);
+                        setOpenMenuId(null);
+                      }}
                     >
                       Remove
                     </button>
                   ) : null}
                 </div>
-              </div>
+              ) : null}
             </li>
           );
         })}
       </ul>
-      {ordered.length === 0 ? (
-        <p className="muted">This tree has no visible sections.</p>
-      ) : null}
     </nav>
   );
 }

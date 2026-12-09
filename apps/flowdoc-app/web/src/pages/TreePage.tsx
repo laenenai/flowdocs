@@ -12,13 +12,20 @@ import {
   type TreeSnapshot,
   type TreeNode,
 } from '../api/trees';
-import { getTreeRequirements, type TreeRequirements } from '../api/review';
+import {
+  getTreeRequirements,
+  type TreeRequirements,
+  type TreeSectionRequirement,
+} from '../api/review';
 import { useAuth } from '../auth/AuthProvider';
 import { useHostCommands } from '../commands/useHostCommands';
 import { HistoryPanel } from '../components/HistoryPanel';
 import { SectionEditor } from '../components/SectionEditor';
-import { TreeOutline } from '../components/TreeOutline';
+import { SectionPreview } from '../components/SectionPreview';
+import { TreeOutline, type TreeOutlineStatus } from '../components/TreeOutline';
 import { TreeReviewPanel } from '../components/TreeReviewPanel';
+import { orderTreeNodes } from '../components/treeOrder';
+import { useSectionSpy } from '../hooks/useSectionSpy';
 import { useTreeEvents } from '../hooks/useTreeEvents';
 import { MembersDialog } from '../members/MembersDialog';
 import { useDocumentMembers } from '../members/useDocumentMembers';
@@ -35,11 +42,55 @@ function optionLabel(label: string | { en?: string; ar?: string }, fallback: str
   return label.en ?? label.ar ?? fallback;
 }
 
+function blockingFailures(section: TreeSectionRequirement): number {
+  const sectionChecks = section.checks.filter(
+    (check) => check.status === 'fail' && check.severity === 'blocking',
+  ).length;
+  const blockChecks = section.blocks.reduce(
+    (total, block) =>
+      total +
+      block.checks.filter(
+        (check) => check.status === 'fail' && check.severity === 'blocking',
+      ).length,
+    0,
+  );
+  return sectionChecks + blockChecks;
+}
+
+function statusLabel(status: TreeOutlineStatus): string {
+  const state = status.state.charAt(0).toUpperCase() + status.state.slice(1);
+  return status.blockingFailures > 0
+    ? `${state} · ${status.blockingFailures} blocking`
+    : state;
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+function scrollToSection(nodeId: string): void {
+  const element = document.getElementById(`node-${nodeId}`);
+  if (element === null) return;
+  element.scrollIntoView?.({
+    behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+    block: 'start',
+  });
+}
+
+function activationAllowed(node: TreeNode): boolean {
+  if (node.contentDocumentId === null) return false;
+  return node.capabilities?.edit === true || node.capabilities?.comment === true;
+}
+
 /**
- * The tree workspace: structure outline, add-at-root/add-child, and exactly
- * one section editor bound to the selected node's content document. Every
- * authoring action available here is declared by the server's per-node
- * `authoring` hint; the page never infers policy from a role or capability.
+ * The FlowDoc workspace: a continuous column of every section the server
+ * returned, a sticky navigator, and exactly one inline live editor. Authoring
+ * actions come only from the server's per-node `authoring` hint; visibility is
+ * never inferred or widened on the client.
  */
 export function TreePage() {
   const { id } = useParams<{ id: string }>();
@@ -48,7 +99,8 @@ export function TreePage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [reviewLoading, setReviewLoading] = useState(true);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [visibleId, setVisibleId] = useState<string | null>(null);
   const [rootChoice, setRootChoice] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,8 +108,12 @@ export function TreePage() {
   // restored live state instead of keeping stale local Yjs content.
   const [contentRevision, setContentRevision] = useState(0);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [sectionsOpen, setSectionsOpen] = useState(false);
+  // Programmatic jumps suppress the scroll-spy briefly so smooth scrolling
+  // does not flicker the highlight through every section it passes.
+  const suppressSpyUntil = useRef(0);
 
-  // Membership is scoped to the tree container, not the selected section.
+  // Membership is scoped to the tree container, not the active section.
   // The BFF derives the person id from the session email, with the identity
   // id as the fallback, so the SPA uses the same derivation.
   const { user } = useAuth();
@@ -138,7 +194,8 @@ export function TreePage() {
     setLoadError(null);
     setReviewError(null);
     setReviewLoading(true);
-    setSelectedId(null);
+    setActiveId(null);
+    setVisibleId(null);
     setRootChoice(0);
     setMembersOpen(false);
     if (id === undefined) return;
@@ -155,20 +212,84 @@ export function TreePage() {
     void refreshAll();
   });
 
+  const ordered = useMemo(
+    () => (snapshot === null ? [] : orderTreeNodes(snapshot.nodes, snapshot.rootId ?? '')),
+    [snapshot],
+  );
   const rootNode = useMemo(
     () => snapshot?.nodes.find((node) => node.id === snapshot.rootId) ?? null,
     [snapshot],
   );
-  const selectedNode = useMemo(
-    () => snapshot?.nodes.find((node) => node.id === selectedId) ?? null,
-    [selectedId, snapshot],
+  // The root may be a bare container (hosted title) or, in a section-scoped
+  // snapshot, a real section. Only a content-less root is treated as a title.
+  const sectionOrdered = useMemo(
+    () =>
+      ordered.filter(
+        ({ node }) =>
+          !(node.id === snapshot?.rootId && node.contentDocumentId === null),
+      ),
+    [ordered, snapshot?.rootId],
   );
+  const sectionIds = useMemo(
+    () => sectionOrdered.map(({ node }) => node.id),
+    [sectionOrdered],
+  );
+  const activeNode = useMemo(
+    () => snapshot?.nodes.find((node) => node.id === activeId) ?? null,
+    [activeId, snapshot],
+  );
+  const statusByNode = useMemo(() => {
+    const map = new Map<string, TreeOutlineStatus>();
+    for (const section of requirements?.sections ?? []) {
+      if (section.review === 'none') continue;
+      map.set(section.nodeId, {
+        state: section.state,
+        blockingFailures: blockingFailures(section),
+      });
+    }
+    return map;
+  }, [requirements]);
+
   const rootOptions = rootNode?.authoring?.addOptions ?? [];
-  const rootChoiceIndex =
-    rootChoice < rootOptions.length ? rootChoice : 0;
+  const rootChoiceIndex = rootChoice < rootOptions.length ? rootChoice : 0;
   const rootOption = rootOptions[rootChoiceIndex];
 
-  async function runMutation(operation: () => Promise<unknown>, nextSelection?: string): Promise<void> {
+  const activateNode = useCallback(
+    (nodeId: string, scroll: boolean): void => {
+      const node = snapshot?.nodes.find((entry) => entry.id === nodeId);
+      if (node === undefined) return;
+      setVisibleId(nodeId);
+      if (activationAllowed(node)) setActiveId(nodeId);
+      setSectionsOpen(false);
+      if (scroll) {
+        suppressSpyUntil.current = Date.now() + 800;
+        scrollToSection(nodeId);
+      }
+    },
+    [snapshot],
+  );
+
+  const handleVisible = useCallback((nodeId: string): void => {
+    if (Date.now() < suppressSpyUntil.current) return;
+    setVisibleId(nodeId);
+  }, []);
+
+  const spy = useSectionSpy({
+    nodeIds: sectionIds,
+    enabled: sectionIds.length > 0,
+    onVisible: handleVisible,
+  });
+  const registrars = useRef(new Map<string, (element: HTMLElement | null) => void>());
+  function sectionRef(nodeId: string): (element: HTMLElement | null) => void {
+    let registrar = registrars.current.get(nodeId);
+    if (registrar === undefined) {
+      registrar = spy.register(nodeId);
+      registrars.current.set(nodeId, registrar);
+    }
+    return registrar;
+  }
+
+  async function runMutation(operation: () => Promise<unknown>, nextActive?: string): Promise<void> {
     if (busy) return;
     setBusy(true);
     setActionError(null);
@@ -176,10 +297,10 @@ export function TreePage() {
       const result = await operation();
       const loaded = await refresh();
       await refreshRequirements();
-      if (nextSelection !== undefined) {
-        setSelectedId(nextSelection);
-      } else if (selectedId !== null && loaded !== null && !loaded.nodes.some((node) => node.id === selectedId)) {
-        setSelectedId(null);
+      if (nextActive !== undefined) {
+        setActiveId(nextActive);
+      } else if (activeId !== null && loaded !== null && !loaded.nodes.some((node) => node.id === activeId)) {
+        setActiveId(null);
       }
       void result;
     } catch (error: unknown) {
@@ -205,7 +326,7 @@ export function TreePage() {
         { parentId, sectionTypeKey, placementKey, position },
         snapshot.treeVersion,
       );
-      setSelectedId(result.node.id);
+      setActiveId(result.node.id);
       return result;
     });
   }
@@ -235,10 +356,10 @@ export function TreePage() {
     return (
       <main className="page tree-page">
         <div className="banner banner-error" role="alert">
-          <h1>Could not open this tree</h1>
+          <h1>Could not open this FlowDoc</h1>
           <p>{loadError}</p>
           <Link className="button" to="/">
-            Back to trees
+            Back to FlowDocs
           </Link>
         </div>
       </main>
@@ -249,33 +370,58 @@ export function TreePage() {
     return (
       <main className="page tree-page">
         <div className="loading-panel" aria-busy="true">
-          Loading tree…
+          Loading FlowDoc…
         </div>
       </main>
     );
   }
 
-  const selectedReadOnly = selectedNode?.capabilities?.edit !== true;
   const isTreeOwner = rootNode?.authoring !== undefined;
+  const summary = requirements?.summary;
+  const progress =
+    summary !== undefined && (summary.requiredTotal > 0 || summary.blockingFailures > 0)
+      ? [
+          summary.requiredTotal > 0
+            ? `${summary.requiredAccepted} of ${summary.requiredTotal} accepted`
+            : null,
+          summary.blockingFailures > 0 ? `${summary.blockingFailures} blocking` : null,
+        ]
+          .filter((part): part is string => part !== null)
+          .join(' · ')
+      : null;
 
   return (
     <main className="page tree-page">
       <div className="document-toolbar">
         <Link className="document-back-link" to="/">
-          <span aria-hidden="true">←</span> Back to trees
+          <span aria-hidden="true">←</span> Back to FlowDocs
         </Link>
-        <span className="muted">Tree version {snapshot.treeVersion}</span>
+        <span className="muted">FlowDoc version {snapshot.treeVersion}</span>
       </div>
 
       <header className="tree-heading" data-tree-document-id={snapshot.documentId}>
         <div className="tree-heading-copy">
-          <h1>{rootNode?.label ?? 'Tree'}</h1>
+          <h1>{rootNode?.label ?? 'FlowDoc'}</h1>
           <p className="muted">
             Select a section to edit it. Structure actions come from the server's
             authoring policy.
           </p>
+          {progress !== null ? (
+            <p className="tree-progress" data-testid="tree-progress">
+              {progress}
+            </p>
+          ) : null}
         </div>
         <div className="tree-heading-actions">
+          <button
+            type="button"
+            className="button tree-sections-toggle"
+            aria-controls="flowdoc-navigator"
+            aria-expanded={sectionsOpen}
+            onClick={() => setSectionsOpen((open) => !open)}
+          >
+            Sections
+          </button>
           <button
             type="button"
             className="button"
@@ -294,8 +440,20 @@ export function TreePage() {
       ) : null}
 
       <div className="tree-workspace">
-        <section className="tree-structure" aria-label="Tree structure">
-          {rootOption !== undefined ? (
+        {sectionsOpen ? (
+          <button
+            type="button"
+            className="tree-drawer-backdrop"
+            aria-label="Close sections"
+            onClick={() => setSectionsOpen(false)}
+          />
+        ) : null}
+        <aside
+          id="flowdoc-navigator"
+          className={`tree-structure${sectionsOpen ? ' is-open' : ''}`}
+          aria-label="FlowDoc sections"
+        >
+          {sectionOrdered.length > 0 && rootOption !== undefined ? (
             <div className="tree-add-root">
               {rootOptions.length > 1 ? (
                 <select
@@ -326,69 +484,159 @@ export function TreePage() {
           <TreeOutline
             nodes={snapshot.nodes}
             rootId={snapshot.rootId ?? ''}
-            selectedId={selectedId}
-            onSelect={setSelectedId}
+            activeId={activeId}
+            visibleId={visibleId}
+            statusByNode={statusByNode}
+            onActivate={(nodeId) => activateNode(nodeId, true)}
             onAdd={handleAdd}
             onRename={handleRename}
             onMove={handleMove}
             onRemove={handleRemove}
           />
-        </section>
+        </aside>
 
-        <section className="tree-detail" aria-label="Selected section">
-          {selectedNode === null ? (
-            <p className="muted tree-detail-empty">Select a section to edit it.</p>
-          ) : selectedNode.contentDocumentId === null ? (
-            <p className="muted tree-detail-empty">
-              This section's content is hosted outside the document editor.
-            </p>
-          ) : (
-            <>
-              <SectionEditor
-                // A collab token is bound to the tree generation it was
-                // minted for; any structural mutation closes the room. Key
-                // the editor by version so a mutation remounts it with a
-                // freshly minted token for the current generation.
-                key={`${selectedNode.contentDocumentId}:${snapshot.treeVersion}:${contentRevision}`}
-                documentId={snapshot.documentId}
-                contentDocumentId={selectedNode.contentDocumentId}
-                readOnly={selectedReadOnly}
-                canComment={selectedNode.capabilities?.comment === true}
-                mentions={mentions.config}
-                commands={commands.config}
-              />
-              {/*
-               * Debug-agent extension point: this is the tree-level context
-               * (the tree documentId is `snapshot.documentId`); members,
-               * mentions, and commands can mount beside the editor without
-               * changing the section binding.
-               */}
-              <div className="tree-agent-slot" data-tree-document-id={snapshot.documentId} />
-            </>
-          )}
+        <div className="tree-document" aria-label="FlowDoc document">
+          {sectionOrdered.length === 0 ? (
+            <div className="flowdoc-empty">
+              {rootOption !== undefined && rootNode?.authoring?.actions.addChild === true ? (
+                <>
+                  <p>This FlowDoc is empty.</p>
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    disabled={busy}
+                    onClick={handleAddAtRoot}
+                  >
+                    Add the first section
+                  </button>
+                </>
+              ) : (
+                <p>This FlowDoc has no sections yet.</p>
+              )}
+            </div>
+          ) : null}
 
-          <TreeReviewPanel
-            documentId={snapshot.documentId}
-            projection={requirements}
-            loading={reviewLoading}
-            error={reviewError}
-            onRefresh={refreshAll}
-          />
+          {sectionOrdered.map(({ node, depth }) => {
+            const review = requirements?.sections.find(
+              (section) => section.nodeId === node.id,
+            );
+            const status = statusByNode.get(node.id);
+            const isActive = activeId === node.id;
+            const canEdit = node.capabilities?.edit === true;
+            const canComment = node.capabilities?.comment === true;
+            const activatable = activationAllowed(node);
+            const Heading = depth <= 1 ? 'h2' : 'h3';
+            return (
+              <section
+                key={node.id}
+                id={`node-${node.id}`}
+                ref={sectionRef(node.id)}
+                className={`flowdoc-section${isActive ? ' is-active' : ''}`}
+                data-section-node-id={node.id}
+                data-node-id={node.id}
+                aria-labelledby={`node-${node.id}-heading`}
+              >
+                <header className="flowdoc-section-heading-row">
+                  <div className="flowdoc-section-heading-copy">
+                    <Heading id={`node-${node.id}-heading`} className="flowdoc-section-heading">
+                      {node.label}
+                    </Heading>
+                    <span className="flowdoc-section-type">
+                      {node.sectionTypeKey ?? 'section'}
+                    </span>
+                  </div>
+                  <div className="flowdoc-section-actions">
+                    {status !== undefined ? (
+                      <span
+                        className={`tree-outline-status is-${status.state}`}
+                        title={statusLabel(status)}
+                      >
+                        {statusLabel(status)}
+                      </span>
+                    ) : null}
+                    {isActive ? (
+                      <button
+                        type="button"
+                        className="button button-small"
+                        onClick={() => setActiveId(null)}
+                      >
+                        Done
+                      </button>
+                    ) : activatable ? (
+                      <button
+                        type="button"
+                        className="button button-small"
+                        onClick={() => activateNode(node.id, false)}
+                      >
+                        Edit
+                      </button>
+                    ) : null}
+                  </div>
+                </header>
 
-          <HistoryPanel
-            documentId={snapshot.documentId}
-            treeVersion={snapshot.treeVersion}
-            contentDocumentId={selectedNode?.contentDocumentId ?? null}
-            canRestoreContent={selectedNode?.capabilities?.edit === true}
-            isTreeOwner={isTreeOwner}
-            onContentRestored={async () => {
-              setContentRevision((revision) => revision + 1);
-              await refreshAll();
-            }}
-            onTreeRestored={refreshAll}
-            onRefreshRequired={refreshAll}
-          />
-        </section>
+                {node.contentDocumentId === null ? (
+                  <p className="muted flowdoc-hosted">
+                    This section's content is hosted outside the document editor.
+                  </p>
+                ) : isActive && activatable ? (
+                  <SectionEditor
+                    // A collab token is bound to the tree generation it was
+                    // minted for; any structural mutation closes the room. Key
+                    // the editor by version so a mutation remounts it with a
+                    // freshly minted token for the current generation.
+                    key={`${node.contentDocumentId}:${snapshot.treeVersion}:${contentRevision}`}
+                    documentId={snapshot.documentId}
+                    contentDocumentId={node.contentDocumentId}
+                    readOnly={!canEdit}
+                    canComment={canComment}
+                    mentions={mentions.config}
+                    commands={commands.config}
+                  />
+                ) : (
+                  <SectionPreview
+                    key={`${node.contentDocumentId}:${snapshot.treeVersion}`}
+                    contentDocumentId={node.contentDocumentId}
+                    active={false}
+                    canActivate={activatable}
+                    onActivate={() => activateNode(node.id, false)}
+                  />
+                )}
+              </section>
+            );
+          })}
+
+          {/*
+           * Debug-agent extension point: this is the tree-level context (the
+           * tree documentId is `snapshot.documentId`); members, mentions, and
+           * commands can mount beside the editor without changing the
+           * section binding.
+           */}
+          <div className="tree-agent-slot" data-tree-document-id={snapshot.documentId} />
+
+          <aside className="flowdoc-rail" aria-label="FlowDoc review and history">
+            <TreeReviewPanel
+              documentId={snapshot.documentId}
+              projection={requirements}
+              loading={reviewLoading}
+              error={reviewError}
+              onRefresh={refreshAll}
+            />
+
+            <HistoryPanel
+              documentId={snapshot.documentId}
+              treeVersion={snapshot.treeVersion}
+              contentDocumentId={activeNode?.contentDocumentId ?? null}
+              canRestoreContent={activeNode?.capabilities?.edit === true}
+              isTreeOwner={isTreeOwner}
+              onContentRestored={async () => {
+                setContentRevision((revision) => revision + 1);
+                await refreshAll();
+              }}
+              onTreeRestored={refreshAll}
+              onRefreshRequired={refreshAll}
+            />
+          </aside>
+        </div>
       </div>
 
       {membersOpen ? (

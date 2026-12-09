@@ -63,12 +63,12 @@ export function TreeGalleryPage() {
     if (creating) return;
     const trimmed = title.trim();
     if (trimmed === '') {
-      setCreateError('Enter a title for the new tree.');
+      setCreateError('Enter a title for the new FlowDoc.');
       return;
     }
     const pin = useTemplate && templatePin !== '' ? splitPin(templatePin) : null;
     if (useTemplate && pin === null) {
-      setCreateError('Choose a template to create from.');
+      setCreateError('Choose a FlowDoc Template to create from.');
       return;
     }
 
@@ -90,7 +90,7 @@ export function TreeGalleryPage() {
     return (
       <main className="page tree-gallery-page">
         <div className="banner banner-error" role="alert">
-          <h1>Could not load trees</h1>
+          <h1>Could not load FlowDocs</h1>
           <p>{loadError}</p>
         </div>
       </main>
@@ -101,20 +101,20 @@ export function TreeGalleryPage() {
     <main className="page tree-gallery-page">
       <div className="page-heading">
         <div>
-          <h1>Trees</h1>
+          <h1>FlowDocs</h1>
           <p className="muted">
-            Open a tree, start blank, or begin from a structured tree
-            template.
+            Open a FlowDoc, start blank, or begin from a structured
+            FlowDoc Template.
           </p>
         </div>
         <div className="page-heading-actions">
           <Link className="button" to="/templates/new">
-            New template
+            New FlowDoc Template
           </Link>
         </div>
       </div>
 
-      <section className="tree-create-section" aria-label="Create a tree">
+      <section className="tree-create-section" aria-label="Create a FlowDoc">
         <div className="tree-create-fields">
           <label className="field" htmlFor="new-document-title">
             <span>Title</span>
@@ -128,13 +128,13 @@ export function TreeGalleryPage() {
             />
           </label>
           <label className="field" htmlFor="new-tree-template">
-            <span>Template</span>
+            <span>FlowDoc Template</span>
             <select
               id="new-tree-template"
               value={templatePin}
               onChange={(event) => setTemplatePin(event.currentTarget.value)}
             >
-              <option value="">Blank tree</option>
+              <option value="">Blank FlowDoc</option>
               {(loaded?.templates ?? []).map((template) => {
                 const value = `${template.id}@${template.version}`;
                 return (
@@ -153,7 +153,7 @@ export function TreeGalleryPage() {
             disabled={creating}
             onClick={() => void handleCreate(false)}
           >
-            {creating ? 'Creating…' : 'New document'}
+            {creating ? 'Creating…' : 'New FlowDoc'}
           </button>
           <button
             type="button"
@@ -161,7 +161,7 @@ export function TreeGalleryPage() {
             disabled={creating || selectedTemplate === null}
             onClick={() => void handleCreate(true)}
           >
-            Create from template
+            Create from FlowDoc Template
           </button>
         </div>
         {createError !== null ? (
@@ -171,14 +171,14 @@ export function TreeGalleryPage() {
         ) : null}
       </section>
 
-      <section className="tree-templates-section" aria-label="Tree templates">
-        <h2>Tree templates</h2>
+      <section className="tree-templates-section" aria-label="FlowDoc Templates">
+        <h2>FlowDoc Templates</h2>
         {loaded === null ? (
           <div className="loading-panel" aria-busy="true">
             Loading templates…
           </div>
         ) : loaded.templates.length === 0 ? (
-          <p className="muted">No published tree templates are visible yet.</p>
+          <p className="muted">No published FlowDoc Templates are visible yet.</p>
         ) : (
           <ul className="tree-template-list">
             {loaded.templates.map((template) => (
@@ -204,20 +204,20 @@ export function TreeGalleryPage() {
         )}
       </section>
 
-      <section className="tree-list-section" aria-label="Existing trees">
-        <h2>Existing trees</h2>
+      <section className="tree-list-section" aria-label="Your FlowDocs">
+        <h2>Your FlowDocs</h2>
         {loaded === null ? (
           <div className="loading-panel" aria-busy="true">
             Loading trees…
           </div>
         ) : loaded.trees.length === 0 ? (
-          <p className="muted">No trees yet. Create the first one above.</p>
+          <p className="muted">No FlowDocs yet. Create the first one above.</p>
         ) : (
           <ul className="tree-list">
             {loaded.trees.map((tree) => (
               <li key={tree.id} className="tree-list-item">
                 <Link className="tree-list-link" to={`/doc/${tree.id}`}>
-                  {tree.title || 'Untitled tree'}
+                  {tree.title || 'Untitled FlowDoc'}
                 </Link>
                 <span className="muted">
                   {tree.bucket}/{tree.key}

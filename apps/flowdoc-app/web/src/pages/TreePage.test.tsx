@@ -1,11 +1,23 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { useEffect } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TreePage } from './TreePage';
-import { getTreeRequirements, type TreeRequirements } from '../api/review';
+import {
+  getTreeRequirements,
+  type TreeRequirements,
+  type TreeSectionRequirement,
+} from '../api/review';
 import {
   addTreeNode,
   getTree,
@@ -38,6 +50,8 @@ const authCapture = vi.hoisted(() => ({
     color: '#123456',
   },
 }));
+
+const scrollCapture = vi.hoisted(() => ({ scrollIntoView: null as null | ReturnType<typeof vi.fn> }));
 
 vi.mock('../auth/AuthProvider', () => ({
   useAuth: () => ({
@@ -96,6 +110,24 @@ vi.mock('../components/SectionEditor', () => ({
   },
 }));
 
+vi.mock('../components/SectionPreview', () => ({
+  SectionPreview: (props: {
+    contentDocumentId: string;
+    active: boolean;
+    canActivate: boolean;
+    onActivate(): void;
+  }) => (
+    <div
+      data-testid="section-preview"
+      data-content={props.contentDocumentId}
+      data-activatable={props.canActivate ? 'true' : 'false'}
+      onClick={() => {
+        if (props.canActivate) props.onActivate();
+      }}
+    />
+  ),
+}));
+
 vi.mock('../api/trees', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/trees')>();
   return {
@@ -137,6 +169,57 @@ vi.mock('../hooks/useTreeEvents', () => ({
   },
 }));
 
+type FakeEntry = { target: Element; top: number; intersecting: boolean };
+
+class FakeIntersectionObserver {
+  static instances: FakeIntersectionObserver[] = [];
+  readonly elements = new Set<Element>();
+  private readonly callback: (
+    entries: IntersectionObserverEntry[],
+    observer: IntersectionObserver,
+  ) => void;
+
+  constructor(
+    callback: (
+      entries: IntersectionObserverEntry[],
+      observer: IntersectionObserver,
+    ) => void,
+  ) {
+    this.callback = callback;
+    FakeIntersectionObserver.instances.push(this);
+  }
+
+  observe(element: Element): void {
+    this.elements.add(element);
+  }
+
+  unobserve(element: Element): void {
+    this.elements.delete(element);
+  }
+
+  disconnect(): void {
+    this.elements.clear();
+  }
+
+  takeRecords(): IntersectionObserverEntry[] {
+    return [];
+  }
+
+  emit(entries: FakeEntry[]): void {
+    this.callback(
+      entries.map(
+        (entry) =>
+          ({
+            target: entry.target,
+            isIntersecting: entry.intersecting,
+            boundingClientRect: { top: entry.top } as DOMRectReadOnly,
+          }) as IntersectionObserverEntry,
+      ),
+      this as unknown as IntersectionObserver,
+    );
+  }
+}
+
 const getTreeMock = vi.mocked(getTree);
 const addTreeNodeMock = vi.mocked(addTreeNode);
 const renameTreeNodeMock = vi.mocked(renameTreeNode);
@@ -144,10 +227,10 @@ const moveTreeNodeMock = vi.mocked(moveTreeNode);
 const removeTreeNodeMock = vi.mocked(removeTreeNode);
 const getTreeRequirementsMock = vi.mocked(getTreeRequirements);
 
-const emptyRequirements = {
+const emptyRequirements: TreeRequirements = {
   documentId: '2db7472e-f902-41de-b547-ea52df68cb7d',
   treeVersion: 7,
-  state: 'draft' as const,
+  state: 'draft',
   template: null,
   sections: [],
   summary: {
@@ -200,6 +283,27 @@ function node(overrides: Partial<TreeNode> & Pick<TreeNode, 'id' | 'parentId' | 
   };
 }
 
+function sectionRequirement(
+  nodeId: string,
+  overrides: Partial<TreeSectionRequirement> = {},
+): TreeSectionRequirement {
+  return {
+    nodeId,
+    label: { en: 'Section' },
+    sectionTypeKey: 'section',
+    review: 'required',
+    state: 'draft',
+    digest: 'digest',
+    blocks: [],
+    checks: [],
+    latestSignoff: null,
+    allowedActions: [],
+    requiredMet: false,
+    blockingChecksPass: true,
+    ...overrides,
+  };
+}
+
 const snapshot: TreeSnapshot = {
   documentId: TREE_ID,
   treeVersion: 7,
@@ -209,7 +313,7 @@ const snapshot: TreeSnapshot = {
       id: TREE_ID,
       parentId: null,
       position: 0,
-      label: 'Tree',
+      label: 'Launch plan',
       contentDocumentId: null,
       authoring: authoring({
         addOptions: [{ sectionTypeKey: 'section', placementKey: null, label: 'Section' }],
@@ -262,6 +366,12 @@ function renderTree() {
   );
 }
 
+function sectionElement(nodeId: string): HTMLElement {
+  const element = document.getElementById(`node-${nodeId}`);
+  if (element === null) throw new Error(`missing section ${nodeId}`);
+  return element;
+}
+
 beforeEach(() => {
   editorCapture.mounts = [];
   editorCapture.unmounts = [];
@@ -278,19 +388,41 @@ beforeEach(() => {
   renameTreeNodeMock.mockResolvedValue({ treeVersion: 8, node: snapshot.nodes[1]! });
   moveTreeNodeMock.mockResolvedValue({ treeVersion: 8 });
   removeTreeNodeMock.mockResolvedValue({ treeVersion: 8, removedNodeIds: [NODE_A] });
+
+  FakeIntersectionObserver.instances = [];
+  vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver);
+  scrollCapture.scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView =
+    scrollCapture.scrollIntoView as unknown as typeof Element.prototype.scrollIntoView;
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe('TreePage', () => {
-  it('loads the tree and shows the outline', async () => {
+  it('loads the FlowDoc and shows the outline', async () => {
     renderTree();
     expect(await screen.findByRole('button', { name: 'Select Intro' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Select Details' })).toBeTruthy();
     expect(getTreeMock).toHaveBeenCalledWith(TREE_ID);
   });
 
-  it('opens and closes the members dialog from the tree header', async () => {
+  it('renders every visible section continuously in tree order', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    const headings = Array.from(
+      document.querySelectorAll('.flowdoc-section-heading'),
+    ).map((heading) => heading.textContent);
+    expect(headings).toEqual(['Intro', 'Details']);
+    expect(screen.getByRole('heading', { level: 1, name: 'Launch plan' })).toBeTruthy();
+    expect(screen.getAllByTestId('section-preview')).toHaveLength(2);
+    expect(screen.queryByTestId('section-editor')).toBeNull();
+  });
+
+  it('opens and closes the members dialog from the FlowDoc header', async () => {
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
 
@@ -315,6 +447,61 @@ describe('TreePage', () => {
         commands: expect.any(Object),
       }),
     );
+  });
+
+  it('swaps only the activated section into the editor', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('section-editor').getAttribute('data-content')).toBe(CONTENT_A),
+    );
+    expect(screen.getAllByTestId('section-preview')).toHaveLength(1);
+    expect(screen.getByTestId('section-preview').getAttribute('data-content')).toBe(CONTENT_B);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Details' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('section-editor').getAttribute('data-content')).toBe(CONTENT_B),
+    );
+    expect(screen.getAllByTestId('section-preview')).toHaveLength(1);
+    expect(screen.getAllByTestId('section-editor')).toHaveLength(1);
+    expect(editorCapture.unmounts).toContain(CONTENT_A);
+    expect(editorCapture.mounts).toContain(CONTENT_B);
+  });
+
+  it('scrolls a clicked outline row into view and activates it', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
+
+    expect(scrollCapture.scrollIntoView).toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getByTestId('section-editor').getAttribute('data-content')).toBe(CONTENT_A),
+    );
+  });
+
+  it('scroll-spy highlights the visible section without switching the editor', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    const intro = sectionElement(NODE_A);
+    const details = sectionElement(NODE_B);
+    fireEvent.click(within(intro).getByRole('button', { name: 'Edit' }));
+    await waitFor(() => expect(screen.getByTestId('section-editor')).toBeTruthy());
+
+    const observer = FakeIntersectionObserver.instances.at(-1)!;
+    await act(async () => {
+      observer.emit([
+        { target: intro, top: -320, intersecting: false },
+        { target: details, top: -4, intersecting: true },
+      ]);
+    });
+
+    expect(screen.getByTestId('section-editor').getAttribute('data-content')).toBe(CONTENT_A);
+    expect(screen.getByRole('button', { name: 'Select Intro' }).getAttribute('aria-current')).toBe('true');
+    expect(screen.getByRole('treeitem', { name: /Details/ }).className).toContain('is-visible');
   });
 
   it('adds a root section at the next root position', async () => {
@@ -378,10 +565,11 @@ describe('TreePage', () => {
     );
   });
 
-  it('adds a child under the selected node', async () => {
+  it('adds a child under a node from its row menu', async () => {
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
 
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Intro' }));
     fireEvent.click(screen.getByRole('button', { name: 'Add child to Intro' }));
 
     await waitFor(() =>
@@ -400,8 +588,9 @@ describe('TreePage', () => {
 
   it('renames a node with the current tree version', async () => {
     renderTree();
-    await screen.findByRole('button', { name: 'Rename Intro' });
+    await screen.findByRole('button', { name: 'More actions for Intro' });
 
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Intro' }));
     fireEvent.click(screen.getByRole('button', { name: 'Rename Intro' }));
     fireEvent.change(screen.getByLabelText('New name for Intro'), {
       target: { value: 'Overview' },
@@ -413,10 +602,11 @@ describe('TreePage', () => {
     );
   });
 
-  it('moves a node up', async () => {
+  it('moves a node up from its row menu', async () => {
     renderTree();
-    await screen.findByRole('button', { name: 'Move Details up' });
+    await screen.findByRole('button', { name: 'Select Intro' });
 
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Details' }));
     fireEvent.click(screen.getByRole('button', { name: 'Move Details up' }));
 
     await waitFor(() =>
@@ -424,10 +614,11 @@ describe('TreePage', () => {
     );
   });
 
-  it('removes a node', async () => {
+  it('removes a node from its row menu', async () => {
     renderTree();
-    await screen.findByRole('button', { name: 'Remove Intro' });
+    await screen.findByRole('button', { name: 'Select Intro' });
 
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Intro' }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove Intro' }));
 
     await waitFor(() =>
@@ -464,23 +655,122 @@ describe('TreePage', () => {
     }));
   });
 
-  it('mounts one section editor at a time for the selected content document', async () => {
+  it('keeps a section with neither edit nor comment as a static preview', async () => {
+    getTreeMock.mockResolvedValue({
+      ...snapshot,
+      nodes: snapshot.nodes.map((entry) =>
+        entry.id === NODE_A
+          ? { ...entry, capabilities: { ...entry.capabilities!, comment: false, edit: false } }
+          : entry,
+      ),
+    });
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
-    await waitFor(() =>
-      expect(screen.getByTestId('section-editor').getAttribute('data-content')).toBe(CONTENT_A),
-    );
+    const intro = sectionElement(NODE_A);
+    expect(within(intro).queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(within(intro).getByTestId('section-preview').getAttribute('data-activatable')).toBe('false');
+    fireEvent.click(within(intro).getByTestId('section-preview'));
+    expect(screen.queryByTestId('section-editor')).toBeNull();
+  });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Select Details' }));
-    await waitFor(() =>
-      expect(screen.getByTestId('section-editor').getAttribute('data-content')).toBe(CONTENT_B),
-    );
+  it('renders a section-scoped snapshot without inventing structure', async () => {
+    getTreeMock.mockResolvedValue({
+      scope: 'section',
+      documentId: TREE_ID,
+      treeVersion: 7,
+      rootId: NODE_A,
+      nodes: [
+        node({
+          id: NODE_A,
+          parentId: null,
+          position: 0,
+          label: 'Intro',
+          contentDocumentId: CONTENT_A,
+          authoring: undefined,
+        }),
+      ],
+    });
+    renderTree();
 
-    expect(screen.getAllByTestId('section-editor')).toHaveLength(1);
-    expect(editorCapture.unmounts).toContain(CONTENT_A);
-    expect(editorCapture.mounts).toContain(CONTENT_B);
+    expect(await screen.findByRole('heading', { level: 2, name: 'Intro' })).toBeTruthy();
+    expect(screen.getAllByRole('treeitem')).toHaveLength(1);
+    expect(screen.queryByText('Details')).toBeNull();
+  });
+
+  it('shows the add-first-section state for an empty FlowDoc', async () => {
+    getTreeMock.mockResolvedValue({
+      documentId: TREE_ID,
+      treeVersion: 7,
+      rootId: TREE_ID,
+      nodes: [
+        node({
+          id: TREE_ID,
+          parentId: null,
+          position: 0,
+          label: 'Launch plan',
+          contentDocumentId: null,
+          authoring: authoring({
+            addOptions: [{ sectionTypeKey: 'section', placementKey: null, label: 'Section' }],
+            actions: {
+              addChild: true,
+              rename: false,
+              reorder: false,
+              reparent: false,
+              remove: false,
+              removeReason: 'root',
+            },
+          }),
+        }),
+      ],
+    });
+    renderTree();
+    await screen.findByRole('button', { name: 'Add the first section' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add the first section' }));
+    await waitFor(() =>
+      expect(addTreeNodeMock).toHaveBeenCalledWith(
+        TREE_ID,
+        {
+          parentId: TREE_ID,
+          sectionTypeKey: 'section',
+          placementKey: null,
+          position: 0,
+        },
+        7,
+      ),
+    );
+  });
+
+  it('shows status only for sections with review, never a fabricated chip', async () => {
+    getTreeRequirementsMock.mockResolvedValue({
+      ...emptyRequirements,
+      sections: [
+        sectionRequirement(NODE_A, { state: 'accepted' }),
+        sectionRequirement(NODE_B, { review: 'none' }),
+      ],
+      summary: {
+        ...emptyRequirements.summary,
+        requiredTotal: 1,
+        requiredAccepted: 1,
+      },
+    });
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    expect(screen.getAllByText('Accepted').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByTestId('tree-progress').textContent).toContain('1 of 1 accepted');
+    expect(within(sectionElement(NODE_B)).queryByText('Draft')).toBeNull();
+  });
+
+  it('does not mount an editor for the FlowDoc container row', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Launch plan' }));
+
+    expect(screen.queryByTestId('section-editor')).toBeNull();
+    expect(screen.getByText(/select a section/i)).toBeTruthy();
   });
 
   it('remounts the section editor when a structural mutation bumps the tree version', async () => {
@@ -494,6 +784,7 @@ describe('TreePage', () => {
     expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(1);
 
     getTreeMock.mockResolvedValueOnce({ ...snapshot, treeVersion: 8 });
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Intro' }));
     fireEvent.click(screen.getByRole('button', { name: 'Rename Intro' }));
     fireEvent.change(screen.getByLabelText('New name for Intro'), {
       target: { value: 'Overview' },
@@ -503,16 +794,6 @@ describe('TreePage', () => {
     await waitFor(() =>
       expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(2),
     );
-  });
-
-  it('does not mount an editor for the tree container', async () => {
-    renderTree();
-    await screen.findByRole('button', { name: 'Select Intro' });
-
-    fireEvent.click(screen.getByRole('button', { name: 'Select Tree' }));
-
-    expect(screen.queryByTestId('section-editor')).toBeNull();
-    expect(screen.getByText(/select a section/i)).toBeTruthy();
   });
 
   it('loads the review projection into the review panel', async () => {
@@ -570,7 +851,7 @@ describe('TreePage', () => {
       trees[1]!.resolve({ ...snapshot, treeVersion: 9 });
       reviews[1]!.resolve({ ...emptyRequirements, treeVersion: 9, state: 'in_review' });
     });
-    await waitFor(() => expect(screen.getByText('Tree version 9')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('FlowDoc version 9')).toBeTruthy());
     expect(screen.getByText('in_review')).toBeTruthy();
 
     await act(async () => {
@@ -578,8 +859,8 @@ describe('TreePage', () => {
       reviews[0]!.resolve({ ...emptyRequirements, treeVersion: 7, state: 'draft' });
     });
 
-    expect(screen.getByText('Tree version 9')).toBeTruthy();
-    expect(screen.queryByText('Tree version 7')).toBeNull();
+    expect(screen.getByText('FlowDoc version 9')).toBeTruthy();
+    expect(screen.queryByText('FlowDoc version 7')).toBeNull();
     expect(screen.getByText('in_review')).toBeTruthy();
     expect(screen.queryByText('draft')).toBeNull();
   });
