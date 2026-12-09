@@ -21,7 +21,9 @@ function makeHarness(options: {
   const closedConnections: string[] = [];
   const invalidator = createTreeRoomInvalidator({
     closeConnections: (documentId) => closedDocuments.push(documentId),
-    closeConnection: (connectionId) => closedConnections.push(connectionId),
+    closeConnection: (connectionId, documentId) => {
+      closedConnections.push(`${connectionId}:${documentId}`);
+    },
     listTreeContentDocumentIds: async (treeId) => [...(rooms.get(treeId) ?? [])],
     loadTreeEventHead: async (treeId) => heads.get(treeId) ?? 0,
     now: () => now,
@@ -89,11 +91,11 @@ describe('tree room connection invalidator', () => {
     harness.invalidator.releaseConnection('earlier');
     await harness.advance(SECOND);
     expect(harness.closedConnections).toEqual([]);
-    expect(() => harness.invalidator.assertUpdateAllowed('later', harness.now())).not.toThrow();
+    expect(() => harness.invalidator.assertUpdateAllowed('later', 'later', harness.now())).not.toThrow();
 
     await harness.advance(SECOND);
     harnessesClose(harness, ['later']);
-    expect(() => harness.invalidator.assertUpdateAllowed('later', harness.now())).toThrow(/expired|closed/i);
+    expect(() => harness.invalidator.assertUpdateAllowed('later', 'later', harness.now())).toThrow(/expired|closed/i);
   });
 
   it('allows a post-disconnect store but still refuses a stale tree generation', async () => {
@@ -107,7 +109,7 @@ describe('tree room connection invalidator', () => {
     });
     harness.invalidator.releaseConnection('viewer');
 
-    expect(() => harness.invalidator.assertUpdateAllowed('viewer')).toThrow(/expired|closed/i);
+    expect(() => harness.invalidator.assertUpdateAllowed('viewer', 'content-a')).toThrow(/expired|closed/i);
     expect(() => harness.invalidator.assertStoreAllowed('tree-a', 7)).not.toThrow();
 
     harness.heads.set('tree-a', 8);
@@ -126,7 +128,7 @@ describe('tree room connection invalidator', () => {
     await harness.invalidator.invalidateTree('tree-a', 10);
 
     expect(harness.closedDocuments).toEqual(['current-content', 'retained-content']);
-    expect(() => harness.invalidator.assertUpdateAllowed('late')).toThrow(/generation|revoked|closed/i);
+    expect(() => harness.invalidator.assertUpdateAllowed('late', 'current-content')).toThrow(/generation|revoked|closed/i);
   });
 
   it('pauses admission and closes rooms when a bus hint is ahead of durable truth, then reconciles', async () => {
@@ -138,7 +140,7 @@ describe('tree room connection invalidator', () => {
 
     await expect(harness.invalidator.invalidateTree('tree-a', 5)).rejects.toThrow(/durable|head|generation/i);
     expect(harness.closedDocuments).toContain('content-a');
-    expect(() => harness.invalidator.assertUpdateAllowed('writer')).toThrow(/paused|closed|generation/i);
+    expect(() => harness.invalidator.assertUpdateAllowed('writer', 'content-a')).toThrow(/paused|closed|generation/i);
     expect(() => admit(harness, {connectionId: 'new', treeId: 'tree-a', eventSeq: 4})).toThrow(/paused/i);
 
     harness.heads.set('tree-a', 5);
@@ -192,12 +194,53 @@ describe('tree room connection invalidator', () => {
     now = 10;
     await vi.advanceTimersByTimeAsync(10);
     expect(closed).toContain('content');
-    expect(() => invalidator.assertUpdateAllowed('conn')).toThrow(/paused|closed|generation/i);
+    expect(() => invalidator.assertUpdateAllowed('conn', 'content')).toThrow(/paused|closed|generation/i);
     invalidator.close();
+  });
+
+  it('keeps two documents on one socket independent', async () => {
+    const harness = makeHarness();
+    admit(harness, {connectionId: 'socket-1', documentId: 'content-a', expiresAt: harness.now() + 2 * SECOND});
+    admit(harness, {connectionId: 'socket-1', documentId: 'content-b', expiresAt: harness.now() + 5 * SECOND});
+
+    expect(() => harness.invalidator.assertUpdateAllowed('socket-1', 'content-a', harness.now())).not.toThrow();
+    expect(() => harness.invalidator.assertUpdateAllowed('socket-1', 'content-b', harness.now())).not.toThrow();
+
+    await harness.advance(2 * SECOND);
+    expect(harness.closedConnections).toEqual(['socket-1:content-a']);
+    expect(() => harness.invalidator.assertUpdateAllowed('socket-1', 'content-b', harness.now())).not.toThrow();
+    expect(harness.closedDocuments).toEqual([]);
+
+    await harness.advance(3 * SECOND);
+    expect(harness.closedConnections).toEqual(['socket-1:content-a', 'socket-1:content-b']);
+  });
+
+  it('releases one document without dropping another document on the same socket', () => {
+    const harness = makeHarness();
+    admit(harness, {connectionId: 'socket-1', documentId: 'content-a'});
+    admit(harness, {connectionId: 'socket-1', documentId: 'content-b'});
+
+    harness.invalidator.releaseConnection('socket-1', 'content-a');
+    expect(() => harness.invalidator.assertUpdateAllowed('socket-1', 'content-a', harness.now())).toThrow(/expired|closed/i);
+    expect(() => harness.invalidator.assertUpdateAllowed('socket-1', 'content-b', harness.now())).not.toThrow();
+
+    harness.invalidator.releaseConnection('socket-1');
+    expect(() => harness.invalidator.assertUpdateAllowed('socket-1', 'content-b', harness.now())).toThrow(/expired|closed/i);
+  });
+
+  it('re-admitting one document refreshes only that document deadline', async () => {
+    const harness = makeHarness();
+    admit(harness, {connectionId: 'socket-1', documentId: 'content-a', expiresAt: harness.now() + 10 * SECOND});
+    admit(harness, {connectionId: 'socket-1', documentId: 'content-b', expiresAt: harness.now() + 2 * SECOND});
+    admit(harness, {connectionId: 'socket-1', documentId: 'content-a', expiresAt: harness.now() + 20 * SECOND});
+
+    await harness.advance(2 * SECOND);
+    expect(harness.closedConnections).toEqual(['socket-1:content-b']);
+    expect(() => harness.invalidator.assertUpdateAllowed('socket-1', 'content-a', harness.now())).not.toThrow();
   });
 });
 
 function harnessesClose(harness: Harness, connectionIds: string[]): void {
-  expect(harness.closedConnections).toEqual(connectionIds);
+  expect(harness.closedConnections).toEqual(connectionIds.map((id) => `${id}:${id}`));
   expect(harness.closedDocuments).toEqual([]);
 }

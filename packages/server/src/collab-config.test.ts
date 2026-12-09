@@ -455,7 +455,7 @@ describe('collaboration server configuration', () => {
     await expect(server.configuration.onDisconnect!({
       documentName: 'doc-1', context,
     } as never)).resolves.toBeUndefined();
-    expect(mocks.releaseConnection).toHaveBeenCalledWith('connection-old');
+    expect(mocks.releaseConnection).toHaveBeenCalledWith('connection-old', 'doc-1');
 
     context.treeEventSeq = 5;
     // The admission may be released, but the store is still allowed at the

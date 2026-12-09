@@ -4,6 +4,10 @@ import {operationalError} from '../observability.js';
 const CONNECTION_LIFETIME_MS = 15 * 60 * 1_000;
 const DEFAULT_RECONCILIATION_MS = 30_000;
 
+function admissionKey(connectionId: string, documentId: string): string {
+  return `${connectionId}\u0000${documentId}`;
+}
+
 export type TreeRoomInvalidator = {
   trackAdmission(input: {
     treeId: string;
@@ -12,7 +16,7 @@ export type TreeRoomInvalidator = {
     expiresAt: number;
     eventSeq: number;
   }): void;
-  assertUpdateAllowed(connectionId: string, now?: number): void;
+  assertUpdateAllowed(connectionId: string, documentId: string, now?: number): void;
   /**
    * Store authorization is server-side durability, not a client write: it
    * must not require a live admission (the last client has usually already
@@ -23,8 +27,11 @@ export type TreeRoomInvalidator = {
   invalidateTree(treeId: string, eventSeq: number): Promise<void>;
   reconcileNow(): Promise<void>;
   close(): void;
-  /** Removes only this connection's timer during ordinary disconnect. */
-  releaseConnection(connectionId: string): void;
+  /**
+   * Removes this connection/document admission during ordinary disconnect.
+   * With no document id it removes every admission belonging to the socket.
+   */
+  releaseConnection(connectionId: string, documentId?: string): void;
   /** A lost wake-up channel is uncertainty, not permission to keep writing. */
   setBusHealthy(healthy: boolean): void;
   /** Raw-upgrade admission remains paused until reconciliation succeeds. */
@@ -33,8 +40,8 @@ export type TreeRoomInvalidator = {
 
 export function createTreeRoomInvalidator(deps: {
   closeConnections(documentId: string): void;
-  /** Production closes exactly one socket; tests may use the room fallback. */
-  closeConnection?(connectionId: string): void;
+  /** Production closes exactly one socket document; tests may use the room fallback. */
+  closeConnection?(connectionId: string, documentId: string): void;
   listTreeContentDocumentIds(treeId: string): Promise<string[]>;
   loadTreeEventHead(treeId: string): Promise<number>;
   now(): number;
@@ -43,6 +50,7 @@ export function createTreeRoomInvalidator(deps: {
   type Admission = {
     treeId: string;
     documentId: string;
+    connectionId: string;
     eventSeq: number;
     deadline: number;
     open: boolean;
@@ -62,8 +70,8 @@ export function createTreeRoomInvalidator(deps: {
     }
   }
 
-  function closeAdmissionConnection(connectionId: string): void {
-    if (deps.closeConnection !== undefined) deps.closeConnection(connectionId);
+  function closeAdmissionConnection(connectionId: string, documentId: string): void {
+    if (deps.closeConnection !== undefined) deps.closeConnection(connectionId, documentId);
   }
 
   function generationError(): HttpError {
@@ -122,31 +130,35 @@ export function createTreeRoomInvalidator(deps: {
         knownTrees.add(input.treeId);
         if (knownHead === undefined) durableHeads.set(input.treeId, input.eventSeq);
       }
-      invalidator.releaseConnection(input.connectionId);
       const deadline = Math.min(input.expiresAt, now + CONNECTION_LIFETIME_MS);
+      const key = admissionKey(input.connectionId, input.documentId);
+      const previous = admissions.get(key);
+      if (previous !== undefined) clearTimeout(previous.timer);
       const admission = {
         treeId: input.treeId,
         documentId: input.documentId,
+        connectionId: input.connectionId,
         eventSeq: input.eventSeq,
         deadline,
         open: deadline > now,
         timer: setTimeout(() => {
-          const current = admissions.get(input.connectionId);
+          const current = admissions.get(key);
           if (current === undefined || !current.open) return;
           current.open = false;
-          // This timer belongs only to this connection. It never extends or
-          // cancels another token's deadline and never refreshes on activity.
-          closeAdmissionConnection(input.connectionId);
+          // This timer belongs only to this connection/document pair. It never
+          // extends or cancels another token's deadline and never refreshes on
+          // activity.
+          closeAdmissionConnection(input.connectionId, input.documentId);
           if (deps.closeConnection === undefined) deps.closeConnections(input.documentId);
         }, Math.max(0, deadline - now)),
       };
       admission.timer.unref();
-      admissions.set(input.connectionId, admission);
+      admissions.set(key, admission);
     },
 
-    assertUpdateAllowed(connectionId, now = deps.now()) {
+    assertUpdateAllowed(connectionId, documentId, now = deps.now()) {
       if (paused) throw pausedError();
-      const admission = admissions.get(connectionId);
+      const admission = admissions.get(admissionKey(connectionId, documentId));
       if (admission === undefined || !admission.open || now >= admission.deadline) {
         throw new HttpError(401, 'The collaboration connection is closed or expired', 'CollaborationConnectionExpired');
       }
@@ -236,11 +248,20 @@ export function createTreeRoomInvalidator(deps: {
       admissions.clear();
     },
 
-    releaseConnection(connectionId) {
-      const admission = admissions.get(connectionId);
-      if (admission === undefined) return;
-      clearTimeout(admission.timer);
-      admissions.delete(connectionId);
+    releaseConnection(connectionId, documentId) {
+      if (documentId !== undefined) {
+        const key = admissionKey(connectionId, documentId);
+        const admission = admissions.get(key);
+        if (admission === undefined) return;
+        clearTimeout(admission.timer);
+        admissions.delete(key);
+        return;
+      }
+      for (const [key, admission] of admissions) {
+        if (admission.connectionId !== connectionId) continue;
+        clearTimeout(admission.timer);
+        admissions.delete(key);
+      }
     },
 
     setBusHealthy(healthy) {

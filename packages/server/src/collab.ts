@@ -62,6 +62,10 @@ const historyAdmissionFences = new Map<string, {
   treeRooms?: TreeRoomInvalidator;
 }>();
 
+function connectionKey(connectionId: string, documentId: string): string {
+  return `${connectionId}\u0000${documentId}`;
+}
+
 function closeCollaborationRoom(server: Hocuspocus, documentId: string): void {
   const room = server.documents.get(documentId);
   if (room?.connections instanceof Map) {
@@ -130,7 +134,7 @@ export type CollaborationGate = {
 type CollaborationOptions = {
   gate?: CollaborationGate;
   treeRooms?: TreeRoomInvalidator;
-  /** Shared with the production invalidator for exact per-socket expiry. */
+  /** Shared with the production invalidator for exact per-socket/document expiry. */
   connectionClosers?: Map<string, () => void>;
   /** Production room lookup for stateless replacement mutations. */
   getInstance?: () => Hocuspocus;
@@ -279,7 +283,7 @@ async function revalidateCollaborationContext(
   if (access === undefined) throw new Error('Authentication required');
   if (treeRooms !== undefined) {
     if (details.connectionId === undefined) throw new Error('Collaboration connection admission required');
-    treeRooms.assertUpdateAllowed(details.connectionId);
+    treeRooms.assertUpdateAllowed(details.connectionId, documentName);
   }
   const location = await getDocumentLocation(documentName);
   if (location === null) throw new Error('Document not found');
@@ -637,11 +641,12 @@ export function buildCollaborationServerConfiguration(
       const details = payload.context as Partial<CollaborationContext>;
       if (details.connectionId === undefined) return;
       const connectionId = details.connectionId;
-      options.treeRooms?.assertUpdateAllowed(connectionId);
-      connectionClosers.set(connectionId, () => {
+      options.treeRooms?.assertUpdateAllowed(connectionId, payload.documentName);
+      const key = connectionKey(connectionId, payload.documentName);
+      connectionClosers.set(key, () => {
         payload.connection.close({code: 1013, reason: 'Collaboration admission expired'});
         payload.connection.webSocket.close(1013, 'Collaboration admission expired');
-        connectionClosers.delete(connectionId);
+        connectionClosers.delete(key);
       });
     },
     onTokenSync: brandTreeHook(
@@ -656,7 +661,7 @@ export function buildCollaborationServerConfiguration(
         // clear an earlier read-only verdict and let authorization re-derive it.
         connectionConfig.readOnly = false;
         try {
-          if (previous.connectionId !== undefined) options.treeRooms?.releaseConnection(previous.connectionId);
+          if (previous.connectionId !== undefined) options.treeRooms?.releaseConnection(previous.connectionId, documentName);
           const context = await authorizeCollaborationConnection(
             documentName,
             token,
@@ -746,7 +751,7 @@ export function buildCollaborationServerConfiguration(
           if (!isInternalOperationContext(payload.context)) {
             const details = payload.context as Partial<CollaborationContext>;
             if (details.connectionId === undefined) throw new Error('Collaboration connection admission required');
-            options.treeRooms?.assertUpdateAllowed(details.connectionId);
+            options.treeRooms?.assertUpdateAllowed(details.connectionId, payload.documentName);
           }
           releaseRooms.set(payload.update, release);
         } catch (error) {
@@ -796,8 +801,8 @@ export function buildCollaborationServerConfiguration(
         } finally {
           const details = context as Partial<CollaborationContext> | null;
           if (details?.connectionId !== undefined) {
-            connectionClosers.delete(details.connectionId);
-            options.treeRooms?.releaseConnection(details.connectionId);
+            connectionClosers.delete(connectionKey(details.connectionId, documentName));
+            options.treeRooms?.releaseConnection(details.connectionId, documentName);
           }
         }
       },
@@ -896,7 +901,8 @@ export async function startCollaborationServer(
     closeConnections: (documentId) => {
       if (hocuspocus !== null) closeCollaborationRoom(hocuspocus, documentId);
     },
-    closeConnection: (connectionId) => connectionClosers.get(connectionId)?.(),
+    closeConnection: (connectionId, documentId) =>
+      connectionClosers.get(connectionKey(connectionId, documentId))?.(),
     listTreeContentDocumentIds,
     loadTreeEventHead: (treeId) => loadTreeRoomEventHead([treeId]),
     now: Date.now,
