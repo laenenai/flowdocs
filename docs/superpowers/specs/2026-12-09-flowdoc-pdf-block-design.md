@@ -217,10 +217,12 @@ requirements, not follow-ups:
 - **Resource caps.** Enforce the 15 MiB file cap, 500 pages, maximum page area,
   decoded-stream and object-count/depth limits, CPU/time budget, and a 400 MB
   worker memory ceiling. Breach means a typed error and a fresh worker.
-- **Upload validation.** Check `%PDF-` magic, trailer/EOF sanity, version and
-  encryption flag; never trust `Content-Type`; put PDF parse on the expensive
-  limiter with a per-actor quota; server-side metadata parse runs with page and
-  time limits.
+- **Upload validation.** Sniff `%PDF-` at offset 0, then parse with `pdf-lib`
+  under the page and time limits. `PDFDocument.load` parses the xref/trailer
+  (and may repair a damaged one), rejects files it cannot load, and rejects
+  encrypted files; a failure is a typed 415 and nothing is stored. Do not check
+  `Content-Type` to decide the type. Put the PDF parse on the expensive limiter
+  with a per-actor quota.
 - **Serving.** Do not let a PDF render inline on the app origin by default.
   Use `Content-Disposition: attachment` for downloads and `Cache-Control:
   no-store` for sensitive bytes, or a dedicated viewer origin. The thumbnail
