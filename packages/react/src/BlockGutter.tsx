@@ -6,12 +6,14 @@ import {$createHeadingNode, $createQuoteNode} from '@lexical/rich-text';
 import {INSERT_TABLE_COMMAND} from '@lexical/table';
 import {
   $createParagraphNode,
+  $createRangeSelection,
   $getNodeByKey,
   $getRoot,
   $getSelection,
   $isElementNode,
   $isRangeSelection,
   $isRootNode,
+  $setSelection,
   COMMAND_PRIORITY_HIGH,
   KEY_ARROW_DOWN_COMMAND,
   KEY_ARROW_UP_COMMAND,
@@ -26,6 +28,8 @@ import {
   type JSX,
 } from 'react';
 import {INSERT_HORIZONTAL_RULE_COMMAND} from '@lexical/extension';
+import {useAssets} from './assets/AssetsContext';
+import {INSERT_IMAGE_COMMAND} from './assets/ImageUploadPlugin';
 import {BlockMenu, type BlockMenuKind} from './BlockMenu';
 import {BlockStatusChip} from './sections/BlockStatusChip';
 import {
@@ -64,6 +68,8 @@ export type BlockGutterProps = {
   sections?: SectionPolicyMap;
   /** Live block lock and instruction state from the projection. */
   blocks?: BlockPolicyMap;
+  /** Hide the image upload action when the host editor is read-only. */
+  readOnly?: boolean;
 };
 
 function $activeBlockKey(): string | null {
@@ -90,8 +96,10 @@ export function BlockGutter({
   onOpenThread,
   sections,
   blocks,
+  readOnly = false,
 }: BlockGutterProps): JSX.Element {
   const [editor] = useLexicalComposerContext();
+  const assets = useAssets();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const elementsRef = useRef<Map<string, HTMLElement>>(new Map());
   const dragKeyRef = useRef<string | null>(null);
@@ -276,6 +284,35 @@ export function BlockGutter({
       window.removeEventListener('resize', schedule);
     };
   }, [editor, measure, setHoverFromTarget]);
+
+  const insertImageAfter = (key: string) => {
+    if (readOnly || assets === null) {
+      return;
+    }
+    editor.update(
+      () => {
+        const node = $getNodeByKey(key);
+        const parent = node?.getParent() ?? null;
+        if (!node || parent === null || !$isBlockParent(parent)) {
+          return;
+        }
+        if (!canEditSection(sections ?? {}, sectionForNode(node))) {
+          return;
+        }
+
+        // Place an element-point selection immediately after the anchor. The
+        // upload plugin's normal selection insertion then wraps the inline
+        // image in its own block without modifying the anchor's contents.
+        const selection = $createRangeSelection();
+        const offset = node.getIndexWithinParent() + 1;
+        selection.anchor.set(parent.getKey(), offset, 'element');
+        selection.focus.set(parent.getKey(), offset, 'element');
+        $setSelection(selection);
+        editor.dispatchCommand(INSERT_IMAGE_COMMAND, undefined);
+      },
+      {discrete: true},
+    );
+  };
 
   const insertBlockAfter = (key: string, kind: BlockMenuKind) => {
     if (kind === 'table') {
@@ -683,8 +720,14 @@ export function BlockGutter({
       {insertMenu !== null ? (
         <BlockMenu
           anchor={insertMenu.anchor}
+          includeImage={assets !== null && !readOnly}
           mode="insert"
           onClose={() => setInsertMenu(null)}
+          onInsertImage={() => {
+            const key = insertMenu.key;
+            setInsertMenu(null);
+            insertImageAfter(key);
+          }}
           onSelect={(kind) => {
             const key = insertMenu.key;
             setInsertMenu(null);
