@@ -195,7 +195,9 @@ Behavior:
   reconfigures YAML ↔ JSON without recreating the view or losing the document.
 - External `value` changes (load, convert, reset) replace the document only when
   it differs from the editor document. The replacement is not added to undo
-  history and leaves the selection at the document start.
+  history, leaves the selection at the document start, and is guarded so the
+  update listener does not echo it back as an author edit (which would invalidate
+  an in-flight conversion validation).
 - The update listener calls `onChange` only for document changes; the parent
   keeps its existing invalidate/generation behavior.
 - The editor stays editable while validating/loading/publishing; editing still
