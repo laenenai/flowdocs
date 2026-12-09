@@ -1161,7 +1161,7 @@ export type CanonicalBlockHandler = {
 };
 ```
 
-Populate `CANONICAL_BLOCK_HANDLERS` for: `paragraph`, `heading`, `quote`, `code`, `list`, `listitem`, `table`, `tablerow`, `tablecell`, `horizontalrule`, `host-anchor` (only when `!node.isInline()`).
+Populate `CANONICAL_BLOCK_HANDLERS` for: `paragraph`, `heading`, `quote`, `code`, `list`, `listitem`, `table`, `tablerow`, `tablecell`, `horizontalrule`, `host-anchor`. The `host-anchor` block handler assumes block context; the inline converter owns inline anchors, so the handler is only reached for block-level anchors.
 
 `CANONICAL_INLINE_TYPES` contains: `text`, `linebreak`, `tab`, `link`, `autolink`, `lce-image`, `mention`, `host-anchor`.
 
@@ -1194,7 +1194,7 @@ Handler details:
 `$blockFromCanonical`:
 
 - Dispatch by `block.type`; unknown type throws `CanonicalUnsupportedNodeError`.
-- After creating the node and before returning, set the canonical ID explicitly with `$setState(node, blockIdState, block.id)`. Do not generate an ID.
+- After creating the node and before returning, set the canonical ID explicitly with `$setState(node, blockIdState, block.id)` from `@lexical/extension`. Do not generate an ID.
 - `paragraph`, `heading` (`h${level}`), `quote`, `code` (`$createCodeNode(language)`), list/list-item, table/row/cell, horizontal rule, and block anchor follow the inverse of the rules above.
 - For `list-item`, create with `$createListItemNode(checked ?? undefined)`, set `value` with `setValue`.
 - For table cells, create with `$createTableCellNode(header ? TableCellHeaderStates.ROW : TableCellHeaderStates.NO_STATUS, colSpan)` and `setRowSpan(rowSpan)`. If there are no children, append an empty paragraph so the cell is valid.
@@ -1340,7 +1340,7 @@ git commit -m "feat(canonical): project the live document with a byte cap"
 - Modify: `docs/openapi.json`
 
 **Interfaces:**
-- Consumes: `projectCanonicalDocument`, `CanonicalConversionContext`, `CanonicalTooLargeError`.
+- Consumes: `projectCanonicalDocument`, `CanonicalConversionContext`, `CanonicalTooLargeError`, `CanonicalUnsupportedNodeError`.
 - Produces: `loadCanonicalAssetHashes(documentId: string): Promise<Map<string, string>>`; `GET /api/documents/:id/canonical` returning a `CanonicalDocument`.
 
 - [ ] **Step 1: Write the failing asset-loader test**
