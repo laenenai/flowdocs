@@ -610,8 +610,10 @@ Pure helpers live in `src/model.ts` and are tested without a DOM:
   formatting, publish error guidance for 401/403/409/422, HTTP adapter request
   shapes and error extraction.
 - **Package component tests:** initial state, validate success/preview, validate
-  failure, editing clears valid state, load-existing switches to JSON, publish
-  confirmation/success, 403/409 guidance, focus return, `aria-live`.
+  failure, editing clears valid state, load-existing inserts the manifest in the
+  selected format (YAML by default), the convert action rewrites and re-validates
+  the source, publish confirmation/success, 403/409 guidance, focus return,
+  `aria-live`.
 - **Sandbox app tests:** route renders with the package; adapter calls the right
   endpoints; Templates page links to the new route.
 - **Showcase app tests:** route renders inside the authenticated shell; adapter

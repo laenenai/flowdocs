@@ -100,7 +100,8 @@ function scalar(
   }
   if (typeof value !== 'string') return {inline: 'null'};
 
-  const contentLines = value.split('\n');
+  const endsWithNewline = value.endsWith('\n');
+  const contentLines = endsWithNewline ? value.split('\n').slice(0, -1) : value.split('\n');
   const canUseBlock =
     value.includes('\n') &&
     !value.includes('\r') &&
@@ -113,7 +114,7 @@ function scalar(
     const pad = ' '.repeat(indent);
     return {
       block: {
-        header: value.endsWith('\n') ? '|' : '|-',
+        header: endsWithNewline ? '|' : '|-',
         lines: contentLines.map((line) => (line === '' ? '' : pad + line)),
       },
     };
@@ -123,12 +124,15 @@ function scalar(
 }
 
 function keyLabel(key: string): string {
-  return /^[A-Za-z_][A-Za-z0-9_-]*$/.test(key) ? key : JSON.stringify(key);
+  return /^[A-Za-z_][A-Za-z0-9_-]*$/.test(key) && plainString(key) !== null
+    ? key
+    : JSON.stringify(key);
 }
 
 function plainString(value: string): string | null {
   if (
     value === '' ||
+    value === '...' ||
     value.trim() !== value ||
     /[\n\r\t]/.test(value) ||
     !/^[A-Za-z0-9_./]/.test(value) ||
