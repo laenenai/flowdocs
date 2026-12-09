@@ -28,6 +28,17 @@ afterEach(() => {
 });
 
 describe('useMentionCandidates', () => {
+  it('returns no config while there is no document id', () => {
+    const { result } = renderHook(() => useMentionCandidates('', true));
+
+    expect(result.current).toEqual({
+      config: undefined,
+      notAMember: false,
+      error: null,
+    });
+    expect(searchMock).not.toHaveBeenCalled();
+  });
+
   it('returns no config for a non-member and never searches', () => {
     const { result } = renderHook(() =>
       useMentionCandidates('doc-1', false),

@@ -72,6 +72,13 @@ export function useDocumentMembers(
 
   const refresh = useCallback(async (): Promise<void> => {
     const requestId = ++requestRef.current;
+    if (documentId === '') {
+      setMembers([]);
+      setCanManage(false);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
 
@@ -107,6 +114,7 @@ export function useDocumentMembers(
 
   const add = useCallback(
     async (personId: string): Promise<void> => {
+      if (documentId === '') return;
       const requestId = requestRef.current;
       try {
         const member = await addMember(documentId, personId);
@@ -125,6 +133,7 @@ export function useDocumentMembers(
 
   const remove = useCallback(
     async (personId: string): Promise<void> => {
+      if (documentId === '') return;
       const requestId = requestRef.current;
       try {
         await removeMember(documentId, personId);

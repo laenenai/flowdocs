@@ -3,7 +3,9 @@ import {
   CollaborativeEditor,
   createHttpCommentsAdapter,
   type AssetsConfig,
+  type CommandsConfig,
   type CommentsConfig,
+  type MentionsConfig,
 } from 'flowdoc';
 
 import {
@@ -27,6 +29,10 @@ export type SectionEditorProps = {
   readOnly: boolean;
   /** Canonical comment capability, independent of the edit capability. */
   canComment: boolean;
+  /** Host mention candidates for the tree's member scope, when available. */
+  mentions?: MentionsConfig;
+  /** Host slash commands from the app database, when available. */
+  commands?: CommandsConfig;
 };
 
 /**
@@ -39,6 +45,8 @@ export function SectionEditor({
   contentDocumentId,
   readOnly,
   canComment,
+  mentions,
+  commands,
 }: SectionEditorProps) {
   const { user } = useAuth();
   const { token, error: tokenError, refresh } = useCollabToken(contentDocumentId);
@@ -133,6 +141,8 @@ export function SectionEditor({
         readOnly={readOnly}
         assets={assets}
         comments={comments}
+        mentions={mentions}
+        commands={commands}
       />
     </section>
   );

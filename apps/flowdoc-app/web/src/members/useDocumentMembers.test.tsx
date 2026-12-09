@@ -56,6 +56,20 @@ afterEach(() => {
 });
 
 describe('useDocumentMembers', () => {
+  it('stays idle while there is no document id', async () => {
+    const { result } = renderHook(() => useDocumentMembers('', owner.id));
+    await flush();
+
+    expect(bootstrapMock).not.toHaveBeenCalled();
+    expect(result.current).toMatchObject({
+      members: [],
+      canManage: false,
+      isMember: false,
+      loading: false,
+      error: null,
+    });
+  });
+
   it('bootstraps on mount and exposes membership and management state', async () => {
     bootstrapMock.mockResolvedValueOnce({
       members: [owner],

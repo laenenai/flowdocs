@@ -43,6 +43,7 @@ export function useMentionCandidates(
 
   const search = useCallback(
     async (query: string, signal?: AbortSignal) => {
+      if (documentId === '') return [];
       const generation = generationRef.current;
       try {
         const people = await searchMentionCandidates(documentId, query, signal);
@@ -74,11 +75,11 @@ export function useMentionCandidates(
   );
 
   const config = useMemo<MentionsConfig | undefined>(() => {
-    if (!isMember || notAMember) {
+    if (documentId === '' || !isMember || notAMember) {
       return undefined;
     }
     return { search, maxResults: 8 };
-  }, [isMember, notAMember, search]);
+  }, [documentId, isMember, notAMember, search]);
 
   return { config, notAMember, error };
 }

@@ -1600,6 +1600,10 @@ code {
 }
 
 .tree-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
   margin-bottom: 20px;
 }
 
@@ -1607,6 +1611,16 @@ code {
   margin: 0;
   font-size: 28px;
   letter-spacing: -0.02em;
+}
+
+.tree-heading-copy {
+  min-width: 0;
+}
+
+.tree-heading-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
 }
 
 .section-editor {
