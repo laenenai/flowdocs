@@ -28,7 +28,7 @@ If your bundler needs an explicit entry, import `flowdoc/styles.css`.
 | `documentId` | `string` | yes | — | Hocuspocus room name. Use the FlowDoc document UUID. |
 | `collabUrl` | `string` | yes | — | WebSocket URL of the Hocuspocus server, for example `ws://localhost:1234` or `wss://collab.example.com`. |
 | `user` | `CollaborativeUser` | yes | — | `{id?, name, color}`. `id` is the stable actor id for history attribution and defaults to `name`. `color` drives the presence chip and remote cursor. |
-| `accessToken` | `string` | no | dev fallback | Signed document-scoped JWT sent to Hocuspocus as the provider token. Production hosts must supply it. In `AUTH_MODE=dev` an omitted token falls back to the dev actor. A changed value is sent over the live connection. |
+| `accessToken` | `string` | yes | — | Signed document-scoped JWT sent to Hocuspocus as the provider token. The server rejects a connection without it. A changed value is sent over the live connection. |
 | `refreshAccessToken` | `() => Promise<string \| null \| undefined>` | no | — | Called when the server rejects the collaboration token (expired or revoked). Return a freshly minted JWT; the editor re-authenticates over the live connection without recreating the provider or resyncing the document. Retries are bounded. |
 | `placeholder` | `string` | no | `"Start writing…"` | Shown while the document is empty. |
 | `className` | `string` | no | — | Extra class name(s) on the package's outer element. |

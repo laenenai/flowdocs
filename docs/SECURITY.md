@@ -32,7 +32,7 @@ it to `true`, choose a strong session TTL, and keep the callback/origin URLs in
 sync. The OIDC transaction state is held in a separate short-lived HTTP-only
 cookie and consumed once.
 
-The SPA never handles a Dex token or an `AUTH_SERVICE_TOKEN`. Same-origin API
+The SPA never handles a Dex token or a service-admin credential. Same-origin API
 requests and collaboration-token requests authenticate to the BFF with the
 session cookie. The BFF then signs short-lived Ed25519 FlowDoc JWTs containing
 the expected issuer/audience and the demo bucket/document role scope. REST
@@ -46,11 +46,13 @@ with the old key and makes the Node verifier resolve the new JWKS key.
 
 The showcase's authorizer grants the configured demo bucket/role to Dex's two
 static users (`demo@flowdoc.local` and `ada@flowdoc.local`). Those users, their
-passwords, the shared demo role mapping, `BFF_ALLOW_EPHEMERAL_KEY=true`, and
-`AUTH_SERVICE_TOKEN=dev-service-token` are development-only conveniences, not a
-production identity or authorization system. Replace them with a real IdP,
-per-user authorization, persistent protected signing material, and strong
-service credentials.
+passwords, the shared demo role mapping, and `BFF_ALLOW_EPHEMERAL_KEY=true` are
+development-only conveniences, not a production identity or authorization
+system. There is no static service
+credential: mint a short-lived service-admin JWT with
+`mise run token -- --service --admin`. Replace the demo users and grant mapping
+with a real IdP, per-user authorization, and persistent protected signing
+material.
 
 BFF sessions and in-flight login transactions are intentionally memory-only.
 A restart drops every session, even if its browser cookie has not expired;
@@ -105,21 +107,23 @@ characters, no empty/`.`/`..` segments); bucket names are lowercase
 Configuration:
 
 ```text
-AUTH_MODE=jwt
 AUTH_JWKS_URL=https://app.example.com/.well-known/jwks.json
+# Or exactly one of: AUTH_PUBLIC_KEY_FILE=/run/secrets/lexical-public.pem
 AUTH_ISSUER=https://app.example.com
 AUTH_AUDIENCE=lexical-collab
-AUTH_SERVICE_TOKEN=<long-random-service-token>
 AUTH_DISABLE_COLLECTION_ROUTES=false
 ```
 
-`AUTH_MODE` defaults to `jwt`; local sandbox use must explicitly opt in with
-`AUTH_MODE=dev`, and dev mode is rejected when `NODE_ENV=production`.
-`AUTH_SERVICE_TOKEN` is the system/admin credential for bucket administration
-and cross-bucket moves only. It is not accepted by document content routes or
-Hocuspocus, preserving least privilege. The deprecated flat collection routes
-also accept it and use `default` unless `?bucket=` is supplied.
-`AUTH_DISABLE_COLLECTION_ROUTES=true` disables those aliases.
+The server always verifies JWTs. `AUTH_ISSUER` is required, and exactly one of
+`AUTH_JWKS_URL`/`AUTH_PUBLIC_KEY_FILE` must be set; both or neither fail
+startup. Retired dev-mode variables fail startup rather than being ignored.
+
+Bucket administration and cross-bucket moves require a short-lived service-admin
+JWT (`service` + `admin` claims, owner role). It is not accepted by document
+content routes or Hocuspocus, preserving least privilege. The deprecated flat
+collection routes accept a service-admin JWT and use `default` unless
+`?bucket=` is supplied. `AUTH_DISABLE_COLLECTION_ROUTES=true` disables those
+aliases.
 
 REST uses `Authorization: Bearer <jwt>`. Hocuspocus uses the provider `token`
 option. `viewer` and `commenter` connections set `connection.readOnly = true`;

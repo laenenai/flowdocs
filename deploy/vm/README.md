@@ -58,7 +58,7 @@ STORAGE_PROVIDER=s3              # local assets are refused in production
 API_BIND_HOST=0.0.0.0            # loopback is the process default
 COLLAB_BIND_HOST=0.0.0.0
 # The server always verifies JWTs: issuer + audience plus exactly one of
-# AUTH_JWKS_URL / AUTH_PUBLIC_KEY_FILE. AUTH_MODE and AUTH_SERVICE_TOKEN are
+# AUTH_JWKS_URL / AUTH_PUBLIC_KEY_FILE. The retired dev-mode settings are
 # refused at boot.
 AUTH_ISSUER=https://sso.example.com
 AUTH_AUDIENCE=flowdoc

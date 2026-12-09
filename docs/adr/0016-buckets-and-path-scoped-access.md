@@ -33,11 +33,11 @@ S3-like browsing. Create and move are scope-checked; a move requires `owner`
 and a token covering both source and destination, closes live connections, and
 is audited.
 
-`AUTH_SERVICE_TOKEN` administers buckets and cross-bucket moves only; it is not
-a document-content or Hocuspocus credential. Dev mode without a token is an
-owner wildcard. `POST /api/dev/token` can mint a document token or a scope
-token. The flat `/api/documents` routes remain as deprecated single-bucket
-aliases.
+A short-lived service-admin JWT administers buckets and cross-bucket moves
+only; it is not a document-content or Hocuspocus credential. There is no
+tokenless or wildcard path: the host issuer mints document or scope tokens, and
+the server always verifies them. The flat `/api/documents` routes remain as
+deprecated single-bucket aliases.
 
 ## Consequences
 

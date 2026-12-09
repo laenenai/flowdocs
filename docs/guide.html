@@ -396,7 +396,7 @@ tbody tr:nth-child(even) { background: #fafbfc; }
 </div>
 <div class="nav-page">
   <a class="nav-page-link" href="#http-api">HTTP API and authentication</a>
-  <div class="nav-sub"><a class="nav-sub-link" href="#http-api-authentication-modes">Authentication modes</a>
+  <div class="nav-sub"><a class="nav-sub-link" href="#http-api-authentication">Authentication</a>
 <a class="nav-sub-link" href="#http-api-buckets-keys-and-prefixes">Buckets, keys, and prefixes</a>
 <a class="nav-sub-link" href="#http-api-documents">Documents</a>
 <a class="nav-sub-link" href="#http-api-templates-and-tree-creation">Templates and tree creation</a>
@@ -414,7 +414,7 @@ tbody tr:nth-child(even) { background: #fafbfc; }
 <div class="nav-page">
   <a class="nav-page-link" href="#api-reference">HTTP API contract (MVP)</a>
   <div class="nav-sub"><a class="nav-sub-link" href="#api-reference-addresses-and-scopes">Addresses and scopes</a>
-<a class="nav-sub-link" href="#api-reference-actor-attribution-mvp">Actor attribution (MVP)</a>
+<a class="nav-sub-link" href="#api-reference-actor-attribution">Actor attribution</a>
 <a class="nav-sub-link" href="#api-reference-buckets">Buckets</a>
 <a class="nav-sub-link" href="#api-reference-documents">Documents</a>
 <a class="nav-sub-link" href="#api-reference-templates">Templates</a>
@@ -845,19 +845,21 @@ checked-in <code>mise.toml</code>.</p>
 <div class="code-block"><pre><code class="language-bash">cp .env.example .env
 </code></pre></div>
 <p>For local development, edit <code>.env</code> and set <strong>at minimum</strong>:</p>
-<div class="code-block"><pre><code class="language-dotenv">AUTH_MODE=dev
-ENCRYPTION_PROVIDER=local
+<div class="code-block"><pre><code class="language-dotenv">ENCRYPTION_PROVIDER=local
 ENCRYPTION_DEV_KEY=&lt;base64 32-byte key&gt;
 TRANSLATION_PROVIDER=mock
 </code></pre></div>
 <p>Generate the key with:</p>
 <div class="code-block"><pre><code class="language-bash">openssl rand -base64 32
 </code></pre></div>
+<p>The Node API always verifies JWTs. <code>mise run dev</code> wires Dex as the local
+issuer: it sets <code>AUTH_ISSUER</code>, <code>AUTH_AUDIENCE</code>, and
+<code>AUTH_JWKS_URL=http://localhost:8088/.well-known/jwks.json</code> for the API and
+starts the Go BFF, which mints short-lived tokens from the Dex session. If you
+run the API by itself, set those three variables explicitly (or
+<code>AUTH_PUBLIC_KEY_FILE</code> instead of <code>AUTH_JWKS_URL</code>, never both).</p>
 <p>Why these values:</p>
 <ul>
-<li><code>AUTH_MODE=dev</code> lets the local API run without a host JWT issuer.
-Dev mode is refused when <code>NODE_ENV=production</code>; production must use
-<code>AUTH_MODE=jwt</code>.</li>
 <li><code>ENCRYPTION_PROVIDER=local</code> uses a development-only AES-256-GCM master key.
 It is refused in production; production must use OpenBao.</li>
 <li><code>ENCRYPTION_DEV_KEY</code> must decode to exactly 32 bytes. A missing or malformed
@@ -963,37 +965,19 @@ npm run app:dev      # Dex + API + Go BFF + SPA
 <p><code>/api/health</code> is a pure liveness check; it does not touch dependencies, so a
 restart is never masked by a healthy process. Readiness is separate:</p>
 <ul>
-<li><code>/api/ready</code> covers Postgres, migrations, and drain state.</li>
+<li><code>/api/ready</code> covers Postgres, migrations, auth-verifier reachability, and
+drain state.</li>
 <li><code>/ws/ready</code> (on <code>WS_HEALTH_PORT</code>) additionally requires the Redis heartbeat,
 because live rooms cannot be hosted without fan-out.</li>
 </ul>
 <div class="code-block"><pre><code class="language-bash">curl -s http://localhost:3000/api/ready
 curl -s http://localhost:1235/ws/ready
 </code></pre></div>
-<h3 id="getting-started-real-app-alternative-dex-go-bff">Real app alternative: Dex + Go BFF<a class="anchor" href="#getting-started-real-app-alternative-dex-go-bff" aria-label="Link to this section">#</a></h3>
-<p>The real app uses the same API, Hocuspocus, Postgres, and Redis services but
-puts a Go backend-for-frontend between the browser and FlowDoc. The browser
-uses same-origin <code>/bff/*</code> and <code>/api/*</code> requests. The BFF performs the OIDC code
-flow with Dex, stores the session server-side, proxies REST requests with a
-server-minted token, and issues per-document collaboration tokens. The Node
-server verifies those tokens against the BFF&#39;s
-<code>/.well-known/jwks.json</code> endpoint.</p>
-<p>For this workspace, start the showcase Postgres at <code>127.0.0.1:55432</code> (database
-<code>flowdoc_showcase</code>) and Redis at <code>127.0.0.1:6379</code> first. Unlike <code>mise run dev</code>,
-the real-app command does not start the Compose <code>db</code>/<code>redis</code> services. Go 1.27
-and Docker are required; Node 22/npm 10 remain required for the API and SPA.</p>
-<div class="code-block"><pre><code class="language-bash">cp .env.example .env         # if not already created above
-cp .env.app.example .env.app # scripts also auto-copy this when missing
-mise run app:dev             # fallback: npm run app:dev
-</code></pre></div>
-<p>The command checks Postgres/Redis, starts Dex with the Compose <code>app</code> profile,
-waits up to 30 seconds for discovery, migrates the database, and starts the API,
-BFF, and Vite. Open <a href="http://localhost:5173" target="_blank" rel="noopener noreferrer">http://localhost:5173</a> and sign in with either dev-only
-account: <code>demo@flowdoc.local</code> / <code>flowdoc-demo</code> or <code>ada@flowdoc.local</code> /
-<code>flowdoc-ada</code>. Both get the same demo bucket and role. Use a separate browser
-profile or incognito window to hold two sessions at once. Dex is at
-<a href="http://localhost:5556/dex" target="_blank" rel="noopener noreferrer">http://localhost:5556/dex</a> and the BFF at <a href="http://localhost:8088" target="_blank" rel="noopener noreferrer">http://localhost:8088</a>. Ctrl+C stops
-the three app process trees but leaves the shared Dex container running.</p>
+<p>Sign in with either local account: <code>demo@flowdoc.local</code> / <code>flowdoc-demo</code> or
+<code>ada@flowdoc.local</code> / <code>flowdoc-ada</code>. Both get the same demo bucket and role.
+Use a separate browser profile or incognito window to hold two sessions at
+once. Ctrl+C stops the app process trees but leaves the shared dependencies
+running.</p>
 <p>The server publishes its built-in schema-1 tree templates at deployment scope
 once migrations finish. From the tree gallery, create a blank tree or the
 structured starter with required overview and optional details sections.</p>
@@ -1009,11 +993,13 @@ API and Hocuspocus; the Go app SPA is the only browser client and runs with
 <li>Add a section, then open the same tree URL in a second browser window to see
 live text, presence, and remote cursors.</li>
 </ol>
-<p>The Go app gets short-lived collaboration tokens from the BFF. In <code>AUTH_MODE=dev</code>,
-requests without a token fall back to the built-in dev user.</p>
+<p>The Go app gets short-lived collaboration tokens from the BFF. Every request
+must present a verified JWT; there is no tokenless fallback.</p>
 <h3 id="getting-started-through-the-api">Through the API<a class="anchor" href="#getting-started-through-the-api" aria-label="Link to this section">#</a></h3>
-<p>In dev mode with the wildcard fallback:</p>
-<div class="code-block"><pre><code class="language-bash">curl -s http://localhost:3000/api/buckets/default/documents \
+<p>Mint a short-lived owner token, then use it as a bearer credential:</p>
+<div class="code-block"><pre><code class="language-bash">TOKEN=$(mise run token -- --bucket default --role owner)
+curl -s http://localhost:3000/api/buckets/default/documents \
+  -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;title&quot;:&quot;My first tree&quot;,&quot;kind&quot;:&quot;tree&quot;}&#39; | jq .
 </code></pre></div>
@@ -1043,7 +1029,9 @@ HTTP authoring route (<code>POST /api/templates</code>).</p>
 publish a new version.</p>
 <p>Now create a tree from it. In the Go app, choose the template in the gallery; or
 call the canonical bucket route:</p>
-<div class="code-block"><pre><code class="language-bash">curl -s http://localhost:3000/api/buckets/default/documents \
+<div class="code-block"><pre><code class="language-bash">TOKEN=$(mise run token -- --bucket default --role owner)
+curl -s http://localhost:3000/api/buckets/default/documents \
+  -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{
     &quot;title&quot;: &quot;Quarterly plan&quot;,
@@ -1089,9 +1077,9 @@ export function DocumentScreen({
 <p>The editor owns the Y.Doc, Hocuspocus provider, awareness, cursors, toolbar,
 presence, and optional comments/translation. It does <strong>not</strong> create documents,
 mint tokens, own routing, or fetch a document list.</p>
-<p>For local development in <code>AUTH_MODE=dev</code>, <code>accessToken</code> may be omitted and the
-server falls back to a dev actor. Production hosts must mint a short-lived,
-document-scoped JWT and pass it as <code>accessToken</code>.</p>
+<p>Hosts must mint a short-lived, document-scoped JWT and pass it as
+<code>accessToken</code>. There is no tokenless fallback; the local app obtains these
+tokens from the Go BFF after the Dex login.</p>
 <p>The full prop table and feature guide is <a href="#editor">Editor guide</a>.</p>
 <h2 id="getting-started-8-next-steps">8. Next steps<a class="anchor" href="#getting-started-8-next-steps" aria-label="Link to this section">#</a></h2>
 <div class="table-wrap"><table>
@@ -1919,9 +1907,9 @@ If your bundler needs an explicit entry, import <code>flowdoc/styles.css</code>.
 <tr>
 <td><code>accessToken</code></td>
 <td><code>string</code></td>
-<td>no</td>
-<td>dev fallback</td>
-<td>Signed document-scoped JWT sent to Hocuspocus as the provider token. Production hosts must supply it. In <code>AUTH_MODE=dev</code> an omitted token falls back to the dev actor. A changed value is sent over the live connection.</td>
+<td>yes</td>
+<td>—</td>
+<td>Signed document-scoped JWT sent to Hocuspocus as the provider token. The server rejects a connection without it. A changed value is sent over the live connection.</td>
 </tr>
 <tr>
 <td><code>refreshAccessToken</code></td>
@@ -2608,12 +2596,10 @@ is available under <code>/api/openapi.json</code>, <code>/api/docs</code>, and <
 <p>Hocuspocus WebSocket synchronization is a separate protocol and is not part of
 the OpenAPI surface. MCP tools are documented in the <a href="#mcp">MCP guide</a>.</p>
 <p>Base URL for local development: <code>http://localhost:3000</code>.</p>
-<h2 id="http-api-authentication-modes">Authentication modes<a class="anchor" href="#http-api-authentication-modes" aria-label="Link to this section">#</a></h2>
-<p><code>AUTH_MODE</code> defaults to <strong><code>jwt</code></strong>. Dev mode must be explicitly opted into and is
-refused when <code>NODE_ENV=production</code>.</p>
-<h3 id="http-api-jwt-mode-production">JWT mode (production)<a class="anchor" href="#http-api-jwt-mode-production" aria-label="Link to this section">#</a></h3>
+<h2 id="http-api-authentication">Authentication<a class="anchor" href="#http-api-authentication" aria-label="Link to this section">#</a></h2>
 <p>REST uses <code>Authorization: Bearer &lt;jwt&gt;</code>. Hocuspocus uses the provider <code>token</code>
-option (the editor&#39;s <code>accessToken</code> prop).</p>
+option (the editor&#39;s <code>accessToken</code> prop). Every request must carry a verified
+JWT; there is no tokenless or dev-mode fallback.</p>
 <p>The host backend mints a short-lived token scoped to one bucket, one
 folder-boundary prefix, and one base role. It may optionally narrow to one
 document and carry verified tree grants:</p>
@@ -2654,36 +2640,20 @@ fresh JWT and send it over the live connection, or replace <code>accessToken</co
 is also sent in place). See
 <a href="#security-token-lifetime-and-refresh">Security — Token lifetime and refresh</a>.</p>
 <p>JWT configuration:</p>
-<div class="code-block"><pre><code class="language-dotenv">AUTH_MODE=jwt
-AUTH_ISSUER=https://app.example.com
+<div class="code-block"><pre><code class="language-dotenv">AUTH_ISSUER=https://app.example.com
 AUTH_AUDIENCE=lexical-collab
 AUTH_JWKS_URL=https://app.example.com/.well-known/jwks.json
-# or AUTH_PUBLIC_KEY_FILE=/path/to/public.pem
-AUTH_SERVICE_TOKEN=&lt;long-random-service-token&gt;
+# or exactly one of: AUTH_PUBLIC_KEY_FILE=/path/to/public.pem
 AUTH_DISABLE_COLLECTION_ROUTES=false
 </code></pre></div>
-<p><code>AUTH_ISSUER</code> is required. One of <code>AUTH_JWKS_URL</code> or <code>AUTH_PUBLIC_KEY_FILE</code> is
-required. <code>AUTH_SERVICE_TOKEN</code> is required unless collection routes are disabled
-with <code>AUTH_DISABLE_COLLECTION_ROUTES=true</code>.</p>
-<p><code>AUTH_SERVICE_TOKEN</code> is the system/admin credential for bucket administration
-and cross-bucket moves only. It is <strong>not</strong> accepted by document content routes
-or Hocuspocus.</p>
-<h3 id="http-api-dev-mode-local-only">Dev mode (local only)<a class="anchor" href="#http-api-dev-mode-local-only" aria-label="Link to this section">#</a></h3>
-<div class="code-block"><pre><code class="language-dotenv">AUTH_MODE=dev
-</code></pre></div>
-<p><code>POST /api/dev/token</code> signs a real short-lived Ed25519 JWT with an in-memory
-keypair. Tokens expire after one hour. The keypair is never persisted;
-restarting the server invalidates all dev tokens.</p>
-<p>Request either a document token or a bucket/prefix token — never both:</p>
-<div class="code-block"><pre><code class="language-json">{&quot;documentId&quot;: &quot;2e9fd023-7bee-4270-a2b2-18d630b7b041&quot;, &quot;role&quot;: &quot;editor&quot;, &quot;name&quot;: &quot;Ada&quot;}
-</code></pre></div>
-<div class="code-block"><pre><code class="language-json">{&quot;bucket&quot;: &quot;default&quot;, &quot;prefix&quot;: &quot;contracts/&quot;, &quot;role&quot;: &quot;editor&quot;, &quot;name&quot;: &quot;Ada&quot;}
-</code></pre></div>
-<p>A document request may also carry <code>treeGrants</code>; each grant names a verified
-<code>treeId</code>, <code>bucket</code>, <code>prefix</code>, and <code>role</code>. The response is <code>{token}</code>.</p>
-<p>Requests without a token fall back to the built-in dev actor. MCP can send
-<code>COLLAB_ACTOR_ID</code>, <code>COLLAB_ACTOR_NAME</code>, and <code>COLLAB_ACTOR_COLOR</code> as
-<code>X-Actor-*</code> headers in dev mode.</p>
+<p><code>AUTH_ISSUER</code> is required, and exactly one of <code>AUTH_JWKS_URL</code> or
+<code>AUTH_PUBLIC_KEY_FILE</code> must be set. The retired dev-auth variables fail startup
+instead of being ignored.</p>
+<p>Bucket administration and cross-bucket moves use a short-lived service-admin
+JWT (<code>service</code> + <code>admin</code> claims). It is <strong>not</strong> accepted by document content
+routes or Hocuspocus. Mint one with <code>mise run token -- --service --admin</code>.</p>
+<p>MCP and API-only clients must mint a document-scoped JWT with
+<code>mise run token</code>; identity headers are never trusted.</p>
 <h3 id="http-api-discovery-and-docs">Discovery and docs<a class="anchor" href="#http-api-discovery-and-docs" aria-label="Link to this section">#</a></h3>
 <div class="table-wrap"><table>
 <thead>
@@ -2701,12 +2671,7 @@ restarting the server invalidates all dev tokens.</p>
 <tr>
 <td>GET</td>
 <td><code>/api/ready</code></td>
-<td>Readiness for API traffic: Postgres, migrations, and drain state.</td>
-</tr>
-<tr>
-<td>GET</td>
-<td><code>/api/auth/config</code></td>
-<td>Public auth mode; <code>{mode: &quot;dev&quot; | &quot;jwt&quot;}</code>.</td>
+<td>Readiness for API traffic: Postgres, migrations, auth-verifier reachability, and drain state.</td>
 </tr>
 <tr>
 <td>GET</td>
@@ -2909,8 +2874,8 @@ publishes (administrator, or a bucket-wide owner for its own bucket). The CLI
 <p>Creation returns <code>{document, treeVersion, rootId, template, placementMap}</code>.
 An unqualified create pins the deployment default. A template outside the
 caller scope returns <code>404 TemplateNotFound</code>; an ordinary token naming another
-bucket returns <code>403 AccessDenied</code>. Full shapes:
-<a href="#api-reference-templates">API — Templates</a>.</p>
+bucket returns <code>403 AccessDenied</code>, while a service-admin JWT may inspect another
+bucket. Full shapes: <a href="#api-reference-templates">API — Templates</a>.</p>
 <h2 id="http-api-tree-authoring-and-metadata">Tree authoring and metadata<a class="anchor" href="#http-api-tree-authoring-and-metadata" aria-label="Link to this section">#</a></h2>
 <div class="table-wrap"><table>
 <thead>
@@ -3343,18 +3308,17 @@ OpenAPI document. Their generated reference is served at <code>/docs/mcp</code> 
 response; <code>npm run docs:mcp</code> regenerates them and
 <code>npm run docs:mcp:check</code> fails if they drift.</p>
 <p>All responses are JSON unless noted. Errors are <code>{ &quot;error&quot;: &quot;message&quot;, &quot;code&quot;?: string }</code>
-with a 4xx/5xx status. Document routes require <code>Authorization: Bearer &lt;jwt&gt;</code> in
-JWT mode. A token is scoped to one <code>bucket</code>, one folder-boundary <code>prefix</code>, and
-one role (<code>viewer</code>, <code>commenter</code>, <code>editor</code>, <code>reviewer</code>, <code>owner</code>); it may
-additionally carry an optional <code>doc</code> claim narrowing it to one document and an
-optional <code>treeGrants</code> claim naming verified tree grants. Capabilities are
-enforced by the server and by Hocuspocus, not just the UI. In <code>AUTH_MODE=dev</code>
-the local client mints a short-lived token from <code>POST /api/dev/token</code> and uses
-the same paths.</p>
-<p>Actor headers (<code>X-Actor-*</code>) are ignored when a verified JWT is present; the
-actor always comes from the token claims. <code>AUTH_SERVICE_TOKEN</code> administers
+with a 4xx/5xx status. Every request requires <code>Authorization: Bearer &lt;jwt&gt;</code>. A
+token is scoped to one <code>bucket</code>, one folder-boundary <code>prefix</code>, and one role
+(<code>viewer</code>, <code>commenter</code>, <code>editor</code>, <code>reviewer</code>, <code>owner</code>); it may additionally
+carry an optional <code>doc</code> claim narrowing it to one document and an optional
+<code>treeGrants</code> claim naming verified tree grants. Capabilities are enforced by
+the server and by Hocuspocus, not just the UI.</p>
+<p>Actor headers (<code>X-Actor-*</code>) are ignored; the actor always comes from the token
+claims. A short-lived service-admin JWT (<code>service</code> + <code>admin</code> claims) administers
 buckets and performs cross-bucket moves; it is never accepted by document
-content routes or Hocuspocus. Dev mode without a token is a local wildcard.</p>
+content routes or Hocuspocus. Mint one with
+<code>mise run token -- --service --admin</code>. There is no tokenless fallback.</p>
 <h2 id="api-reference-addresses-and-scopes">Addresses and scopes<a class="anchor" href="#api-reference-addresses-and-scopes" aria-label="Link to this section">#</a></h2>
 <p>A document has a stable <code>id</code> plus an S3-style address <code>bucket/key</code>.
 <code>bucket</code> matches <code>^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$</code>; <code>key</code> is NFC-normalized
@@ -3365,13 +3329,13 @@ enforced. Existing documents live at <code>default/&lt;id&gt;</code>.</p>
 <code>&quot;&quot;</code> or end in <code>/</code>, so <code>/contracts/</code> never matches <code>/contracts-secret/</code>.
 Out-of-scope document ids and lookups return <code>404 NoSuchKey</code>; explicit
 out-of-scope list/create/move requests return <code>403 AccessDenied</code>.</p>
-<p><code>POST /api/dev/token</code> accepts either <code>{documentId, role}</code> or
-<code>{bucket, prefix?, role}</code> (never both). A document token is narrowed by <code>doc</code>
-and uses the document key&#39;s parent folder as its prefix.</p>
-<h2 id="api-reference-actor-attribution-mvp">Actor attribution (MVP)<a class="anchor" href="#api-reference-actor-attribution-mvp" aria-label="Link to this section">#</a></h2>
-<p>In <code>AUTH_MODE=dev</code>, requests without a token fall back to the dev user. MCP
-reads <code>COLLAB_ACTOR_ID</code>, <code>COLLAB_ACTOR_NAME</code>, and <code>COLLAB_ACTOR_COLOR</code>.
-Production integrations must mint a document-scoped JWT instead.</p>
+<p>A document token is narrowed by <code>doc</code> and uses the document key&#39;s parent folder
+as its prefix.</p>
+<h2 id="api-reference-actor-attribution">Actor attribution<a class="anchor" href="#api-reference-actor-attribution" aria-label="Link to this section">#</a></h2>
+<p>The actor and role come from the verified JWT. MCP and other clients must send
+<code>Authorization: Bearer &lt;jwt&gt;</code>; identity headers are never trusted. Mint a
+document-scoped token for the operation, or a short-lived service-admin JWT for
+bucket administration.</p>
 <h2 id="api-reference-buckets">Buckets<a class="anchor" href="#api-reference-buckets" aria-label="Link to this section">#</a></h2>
 <div class="table-wrap"><table>
 <thead>
@@ -3426,10 +3390,10 @@ Production integrations must mint a document-scoped JWT instead.</p>
 </tr>
 </tbody></table></div>
 <p><code>GET /api/buckets</code> is the discovery route. A scoped token sees only its own
-bucket (or <code>[]</code> if the bucket row is missing); the service token and dev
-wildcard see every bucket. Bucket creation/deletion requires the service token
-or dev wildcard. Deleting <code>default</code> is forbidden and deleting a non-empty
-bucket returns <code>409 BucketNotEmpty</code>.</p>
+bucket (or <code>[]</code> if the bucket row is missing); a service-admin JWT sees every
+bucket. Bucket creation/deletion requires a service-admin JWT. Deleting
+<code>default</code> is forbidden and deleting a non-empty bucket returns
+<code>409 BucketNotEmpty</code>.</p>
 <p>Listing parameters:</p>
 <div class="table-wrap"><table>
 <thead>
@@ -3599,12 +3563,12 @@ a missing or out-of-scope key.</p>
 restore ACLs. Deleting a tree container returns <code>409 TreeContainerDeleteNotSupported</code>.</p>
 <p><code>DocumentSummary</code> is <code>{id, bucket, key, address, title, kind: &#39;tree&#39;, createdAt, updatedAt}</code>; every created document is a tree container.</p>
 <p>The flat collection routes are deprecated single-bucket aliases. A scope token
-uses its own bucket and prefix; the service token or dev wildcard uses
-<code>default</code> unless <code>?bucket=</code> is supplied. They never cross a bucket on their
-own and keep the <code>{ documents }</code> shape with <code>sort=updated</code> order.</p>
+uses its own bucket and prefix; a service-admin JWT uses <code>default</code> unless
+<code>?bucket=</code> is supplied. They never cross a bucket on their own and keep the
+<code>{ documents }</code> shape with <code>sort=updated</code> order.</p>
 <p>Move requires <code>owner</code> on the source document and a scope token with no <code>doc</code>
 claim. The token must contain both source and destination; crossing buckets
-requires the service token. Destination collision is <code>409 KeyAlreadyExists</code>,
+requires a service-admin JWT. Destination collision is <code>409 KeyAlreadyExists</code>,
 and a successful move is audited in <code>document_moves</code> and closes all live
 Hocuspocus connections for the document. Moving to the same address is a
 no-op.</p>
@@ -3666,8 +3630,8 @@ The service/ops CLI path (<code>npm run templates:publish</code>) remains availa
 </tbody></table></div>
 <p>The caller&#39;s token selects the bucket scope; deployment-wide templates are
 always included. A <code>bucket</code> query may name another bucket only for the service
-token or dev wildcard; an ordinary token naming a different bucket is rejected
-with <code>403 AccessDenied</code>. A template outside the caller scope returns
+token or a service-admin JWT; an ordinary token naming a different bucket is
+rejected with <code>403 AccessDenied</code>. A template outside the caller scope returns
 <code>404 TemplateNotFound</code>. Creation is tree-only: an unqualified request pins the
 deployment default (the blank tree unless configured otherwise).</p>
 <div class="code-block"><pre><code class="language-ts">type LocalizedText = string | {en?: string; ar?: string};
@@ -4468,33 +4432,17 @@ only needs the HTTP API to be reachable.</p>
 </tr>
 <tr>
 <td><code>COLLAB_API_TOKEN</code></td>
-<td>unset</td>
-<td>Bearer token. In production this must be a scoped JWT. In dev mode it may be omitted.</td>
+<td>required</td>
+<td>Bearer JWT. Mint one with <code>mise run token</code>; startup fails without it.</td>
 </tr>
 <tr>
 <td><code>COLLAB_BUCKET</code></td>
 <td>unset</td>
 <td>Default bucket for bucket-scoped tools. If unset, the tools use the only visible bucket or require an explicit <code>bucket</code> argument.</td>
 </tr>
-<tr>
-<td><code>COLLAB_ACTOR_ID</code></td>
-<td>unset</td>
-<td>Dev-mode actor id sent as <code>X-Actor-Id</code>.</td>
-</tr>
-<tr>
-<td><code>COLLAB_ACTOR_NAME</code></td>
-<td>unset</td>
-<td>Dev-mode actor name sent as <code>X-Actor-Name</code>.</td>
-</tr>
-<tr>
-<td><code>COLLAB_ACTOR_COLOR</code></td>
-<td>unset</td>
-<td>Dev-mode actor color sent as <code>X-Actor-Color</code>.</td>
-</tr>
 </tbody></table></div>
-<p><code>X-Actor-*</code> headers are ignored when a verified JWT is present. Production must
-mint a scoped JWT and set <code>COLLAB_API_TOKEN</code>; the actor then comes from the
-verified claims.</p>
+<p><code>X-Actor-*</code> headers are never trusted. The actor and role come from the verified
+JWT claims.</p>
 <h3 id="mcp-bucket-selection">Bucket selection<a class="anchor" href="#mcp-bucket-selection" aria-label="Link to this section">#</a></h3>
 <p>Most tools accept an optional <code>bucket</code> argument. Resolution order is:</p>
 <ol>
@@ -4839,14 +4787,9 @@ live in <a href="https://github.com/laenenai/flowdocs/blob/main/packages/server/
 </tr>
 </thead>
 <tbody><tr>
-<td><code>AUTH_MODE</code></td>
-<td><code>jwt</code></td>
-<td><code>dev</code> must be explicit and is refused in production.</td>
-</tr>
-<tr>
 <td><code>AUTH_ISSUER</code></td>
-<td>required in JWT mode</td>
-<td>Expected <code>iss</code>.</td>
+<td>required</td>
+<td>Expected <code>iss</code>; blank fails startup.</td>
 </tr>
 <tr>
 <td><code>AUTH_AUDIENCE</code></td>
@@ -4856,7 +4799,7 @@ live in <a href="https://github.com/laenenai/flowdocs/blob/main/packages/server/
 <tr>
 <td><code>AUTH_JWKS_URL</code></td>
 <td>unset</td>
-<td>JWKS endpoint; one of this or <code>AUTH_PUBLIC_KEY_FILE</code> is required in JWT mode.</td>
+<td>JWKS endpoint; set exactly one of this or <code>AUTH_PUBLIC_KEY_FILE</code>.</td>
 </tr>
 <tr>
 <td><code>AUTH_PUBLIC_KEY_FILE</code></td>
@@ -4864,16 +4807,16 @@ live in <a href="https://github.com/laenenai/flowdocs/blob/main/packages/server/
 <td>PEM public key file.</td>
 </tr>
 <tr>
-<td><code>AUTH_SERVICE_TOKEN</code></td>
-<td>unset</td>
-<td>Admin/service credential for buckets and cross-bucket moves; required in JWT mode unless collection routes are disabled.</td>
-</tr>
-<tr>
 <td><code>AUTH_DISABLE_COLLECTION_ROUTES</code></td>
 <td><code>false</code></td>
 <td>Disable the deprecated flat <code>/api/documents</code> collection aliases.</td>
 </tr>
 </tbody></table></div>
+<p>The retired dev-auth variables (mode, static service token, and unsafe flag)
+are removed settings and fail startup if left set; the error names the
+replacement. Bucket administration and cross-bucket moves use a short-lived
+service-admin JWT minted with <code>mise run token -- --service --admin</code>; there is no
+static service credential.</p>
 <h3 id="operations-real-app-dex-and-the-go-bff">Real app: Dex and the Go BFF<a class="anchor" href="#operations-real-app-dex-and-the-go-bff" aria-label="Link to this section">#</a></h3>
 <p>The real app reads <a href="https://github.com/laenenai/flowdocs/blob/main/.env.app.example" target="_blank" rel="noopener noreferrer"><code>.env.app.example</code></a> over the normal
 process environment. <code>app:dev</code> and <code>app:e2e</code> copy it to the gitignored <code>.env.app</code>
@@ -4905,13 +4848,13 @@ also be registered in Dex.</p>
 <p>The managed app startup adds <code>--force-recreate</code> so Dex reloads its mounted OIDC
 client configuration. The checked-in client accepts callbacks on 5173, 5273,
 and 8088.</p>
-<p>The Node API uses <code>AUTH_MODE=jwt</code>, <code>AUTH_ISSUER=http://localhost:8088</code>,
+<p>The Node API uses <code>AUTH_ISSUER=http://localhost:8088</code>,
 <code>AUTH_AUDIENCE=flowdoc</code>, and
 <code>AUTH_JWKS_URL=http://localhost:8088/.well-known/jwks.json</code>. It lazily resolves
-new signing keys from the BFF. <code>AUTH_SERVICE_TOKEN=dev-service-token</code> is a
-<strong>development-only placeholder</strong> required to keep the flat <code>/api/documents</code>
-list/create routes enabled; the BFF never sends it and instead mints scoped
-user tokens. Set a real independent service credential outside this demo.</p>
+new signing keys from the BFF and includes JWKS reachability in readiness. The
+BFF never sends a static service credential; it mints scoped user tokens. For
+API-only administration, mint a short-lived service-admin JWT with
+<code>mise run token -- --service --admin</code>.</p>
 <p>The BFF environment is:</p>
 <div class="table-wrap"><table>
 <thead>
@@ -5202,7 +5145,10 @@ store together, as described below.</p>
 <h3 id="operations-production-guardrails">Production guardrails<a class="anchor" href="#operations-production-guardrails" aria-label="Link to this section">#</a></h3>
 <p>Startup fails closed when:</p>
 <ul>
-<li><code>AUTH_MODE=dev</code> and <code>NODE_ENV=production</code>.</li>
+<li>Any retired dev-auth variable is present (the message names it and the
+replacement).</li>
+<li>Both or neither of <code>AUTH_JWKS_URL</code>/<code>AUTH_PUBLIC_KEY_FILE</code>, or a blank
+<code>AUTH_ISSUER</code>.</li>
 <li><code>ALLOW_PENDING_MIGRATIONS=true</code> in production.</li>
 <li><code>ENCRYPTION_PROVIDER=local</code> in production.</li>
 <li><code>ENCRYPTION_ALLOW_LEGACY_PLAINTEXT=true</code> in production.</li>
@@ -5290,15 +5236,11 @@ DC is sized for the whole load.</p>
 </tr>
 <tr>
 <td><code>GET /api/ready</code></td>
-<td>Readiness for API traffic: Postgres, migrations, and drain state.</td>
+<td>Readiness for API traffic: Postgres, migrations, auth-verifier reachability, and drain state.</td>
 </tr>
 <tr>
 <td><code>GET /ws/ready</code> (WS health port)</td>
 <td>Readiness for new WebSocket rooms: the API checks plus Redis heartbeat and fence recovery.</td>
-</tr>
-<tr>
-<td><code>GET /api/auth/config</code></td>
-<td>Public auth mode.</td>
 </tr>
 </tbody></table></div>
 <p><code>/api/health</code> is deliberately dependency-free so a restart is not masked by a
@@ -5477,7 +5419,7 @@ cookie. Local HTTP uses <code>BFF_SECURE_COOKIES=false</code>; HTTPS deployments
 it to <code>true</code>, choose a strong session TTL, and keep the callback/origin URLs in
 sync. The OIDC transaction state is held in a separate short-lived HTTP-only
 cookie and consumed once.</p>
-<p>The SPA never handles a Dex token or an <code>AUTH_SERVICE_TOKEN</code>. Same-origin API
+<p>The SPA never handles a Dex token or a service-admin credential. Same-origin API
 requests and collaboration-token requests authenticate to the BFF with the
 session cookie. The BFF then signs short-lived Ed25519 FlowDoc JWTs containing
 the expected issuer/audience and the demo bucket/document role scope. REST
@@ -5490,11 +5432,13 @@ key file must be protected; deleting or rotating it invalidates tokens signed
 with the old key and makes the Node verifier resolve the new JWKS key.</p>
 <p>The showcase&#39;s authorizer grants the configured demo bucket/role to Dex&#39;s two
 static users (<code>demo@flowdoc.local</code> and <code>ada@flowdoc.local</code>). Those users, their
-passwords, the shared demo role mapping, <code>BFF_ALLOW_EPHEMERAL_KEY=true</code>, and
-<code>AUTH_SERVICE_TOKEN=dev-service-token</code> are development-only conveniences, not a
-production identity or authorization system. Replace them with a real IdP,
-per-user authorization, persistent protected signing material, and strong
-service credentials.</p>
+passwords, the shared demo role mapping, and <code>BFF_ALLOW_EPHEMERAL_KEY=true</code> are
+development-only conveniences, not a production identity or authorization
+system. There is no static service
+credential: mint a short-lived service-admin JWT with
+<code>mise run token -- --service --admin</code>. Replace the demo users and grant mapping
+with a real IdP, per-user authorization, and persistent protected signing
+material.</p>
 <p>BFF sessions and in-flight login transactions are intentionally memory-only.
 A restart drops every session, even if its browser cookie has not expired;
 users must sign in again. There is no seamless restart recovery or shared
@@ -5539,20 +5483,21 @@ another bucket. <code>key</code> accepts arbitrary UTF-8 (NFC, ≤1024 bytes, no
 characters, no empty/<code>.</code>/<code>..</code> segments); bucket names are lowercase
 <code>[a-z0-9-]</code>, 3–63 characters.</p>
 <p>Configuration:</p>
-<div class="code-block"><pre><code class="language-text">AUTH_MODE=jwt
-AUTH_JWKS_URL=https://app.example.com/.well-known/jwks.json
+<div class="code-block"><pre><code class="language-text">AUTH_JWKS_URL=https://app.example.com/.well-known/jwks.json
+# Or exactly one of: AUTH_PUBLIC_KEY_FILE=/run/secrets/lexical-public.pem
 AUTH_ISSUER=https://app.example.com
 AUTH_AUDIENCE=lexical-collab
-AUTH_SERVICE_TOKEN=&lt;long-random-service-token&gt;
 AUTH_DISABLE_COLLECTION_ROUTES=false
 </code></pre></div>
-<p><code>AUTH_MODE</code> defaults to <code>jwt</code>; local sandbox use must explicitly opt in with
-<code>AUTH_MODE=dev</code>, and dev mode is rejected when <code>NODE_ENV=production</code>.
-<code>AUTH_SERVICE_TOKEN</code> is the system/admin credential for bucket administration
-and cross-bucket moves only. It is not accepted by document content routes or
-Hocuspocus, preserving least privilege. The deprecated flat collection routes
-also accept it and use <code>default</code> unless <code>?bucket=</code> is supplied.
-<code>AUTH_DISABLE_COLLECTION_ROUTES=true</code> disables those aliases.</p>
+<p>The server always verifies JWTs. <code>AUTH_ISSUER</code> is required, and exactly one of
+<code>AUTH_JWKS_URL</code>/<code>AUTH_PUBLIC_KEY_FILE</code> must be set; both or neither fail
+startup. Retired dev-mode variables fail startup rather than being ignored.</p>
+<p>Bucket administration and cross-bucket moves require a short-lived service-admin
+JWT (<code>service</code> + <code>admin</code> claims, owner role). It is not accepted by document
+content routes or Hocuspocus, preserving least privilege. The deprecated flat
+collection routes accept a service-admin JWT and use <code>default</code> unless
+<code>?bucket=</code> is supplied. <code>AUTH_DISABLE_COLLECTION_ROUTES=true</code> disables those
+aliases.</p>
 <p>REST uses <code>Authorization: Bearer &lt;jwt&gt;</code>. Hocuspocus uses the provider <code>token</code>
 option. <code>viewer</code> and <code>commenter</code> connections set <code>connection.readOnly = true</code>;
 Hocuspocus drops document writes from those sockets. Moving a document closes
@@ -6189,7 +6134,7 @@ curl -s http://localhost:3000/api/ready
 npm run db:migrate:status
 
 # What auth mode is the server using?
-curl -s http://localhost:3000/api/auth/config
+curl -s http://localhost:3000/api/ready
 
 # Is the generated MCP reference stale?
 npm run docs:mcp:check
@@ -6197,14 +6142,11 @@ npm run docs:mcp:check
 <p>Check the server terminal first. Startup errors are explicit and fail closed;
 they usually name the exact environment variable or migration.</p>
 <h2 id="troubleshooting-server-will-not-start">Server will not start<a class="anchor" href="#troubleshooting-server-will-not-start" aria-label="Link to this section">#</a></h2>
-<h3 id="troubleshooting-auth-issuer-is-required-when-auth-mode-jwt"><code>AUTH_ISSUER is required when AUTH_MODE=jwt</code><a class="anchor" href="#troubleshooting-auth-issuer-is-required-when-auth-mode-jwt" aria-label="Link to this section">#</a></h3>
-<p>The default mode is JWT. Either configure JWT or opt into local dev mode.</p>
-<p>For local development:</p>
-<div class="code-block"><pre><code class="language-dotenv">AUTH_MODE=dev
-</code></pre></div>
-<p>For production, set <code>AUTH_ISSUER</code>, one of <code>AUTH_JWKS_URL</code> /
-<code>AUTH_PUBLIC_KEY_FILE</code>, and <code>AUTH_SERVICE_TOKEN</code> (unless collection routes are
-disabled).</p>
+<h3 id="troubleshooting-auth-issuer-is-required"><code>AUTH_ISSUER is required</code><a class="anchor" href="#troubleshooting-auth-issuer-is-required" aria-label="Link to this section">#</a></h3>
+<p>The server always verifies JWTs. For local development, <code>mise run dev</code> wires
+Dex and the BFF JWKS. For a standalone API, set <code>AUTH_ISSUER</code>, <code>AUTH_AUDIENCE</code>,
+and exactly one of <code>AUTH_JWKS_URL</code> / <code>AUTH_PUBLIC_KEY_FILE</code> (both or neither is
+a startup error).</p>
 <h3 id="troubleshooting-encryption-dev-key-must-decode-to-exactly-32-bytes"><code>ENCRYPTION_DEV_KEY must decode to exactly 32 bytes</code><a class="anchor" href="#troubleshooting-encryption-dev-key-must-decode-to-exactly-32-bytes" aria-label="Link to this section">#</a></h3>
 <p>Generate a fresh key:</p>
 <div class="code-block"><pre><code class="language-bash">openssl rand -base64 32
@@ -6221,9 +6163,11 @@ OPENBAO_TOKEN_FILE=/run/secrets/openbao-token
 <h3 id="troubleshooting-s3-bucket-is-required-when-storage-provider-s3"><code>S3_BUCKET is required when STORAGE_PROVIDER=s3</code><a class="anchor" href="#troubleshooting-s3-bucket-is-required-when-storage-provider-s3" aria-label="Link to this section">#</a></h3>
 <p>Set <code>S3_BUCKET</code>, <code>S3_ACCESS_KEY_ID</code>, and <code>S3_SECRET_ACCESS_KEY</code>. If you use a
 custom endpoint, <code>S3_ENDPOINT</code> must be an absolute <code>http://</code> or <code>https://</code> URL.</p>
-<h3 id="troubleshooting-auth-mode-dev-is-not-allowed-when-node-env-production"><code>AUTH_MODE=dev is not allowed when NODE_ENV=production</code><a class="anchor" href="#troubleshooting-auth-mode-dev-is-not-allowed-when-node-env-production" aria-label="Link to this section">#</a></h3>
-<p>This is intentional. Use <code>AUTH_MODE=jwt</code> in production and mint scoped tokens
-from your host backend.</p>
+<h3 id="troubleshooting-startup-refuses-a-retired-dev-auth-variable">Startup refuses a retired dev-auth variable<a class="anchor" href="#troubleshooting-startup-refuses-a-retired-dev-auth-variable" aria-label="Link to this section">#</a></h3>
+<p>The error names the removed mode/token/unsafe variable and its replacement.
+Delete it from the environment. Configure <code>AUTH_ISSUER</code>, <code>AUTH_AUDIENCE</code>, and
+exactly one key source, and mint service administration with
+<code>mise run token -- --service --admin</code>.</p>
 <h2 id="troubleshooting-database-and-migrations">Database and migrations<a class="anchor" href="#troubleshooting-database-and-migrations" aria-label="Link to this section">#</a></h2>
 <h3 id="troubleshooting-econnrefused-127-0-0-1-5434"><code>ECONNREFUSED 127.0.0.1:5434</code><a class="anchor" href="#troubleshooting-econnrefused-127-0-0-1-5434" aria-label="Link to this section">#</a></h3>
 <p>Postgres is not running, or it is on a different port.</p>

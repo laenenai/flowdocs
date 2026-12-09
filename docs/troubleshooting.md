@@ -17,7 +17,7 @@ curl -s http://localhost:3000/api/ready
 npm run db:migrate:status
 
 # What auth mode is the server using?
-curl -s http://localhost:3000/api/auth/config
+curl -s http://localhost:3000/api/ready
 
 # Is the generated MCP reference stale?
 npm run docs:mcp:check
@@ -28,19 +28,12 @@ they usually name the exact environment variable or migration.
 
 ## Server will not start
 
-### `AUTH_ISSUER is required when AUTH_MODE=jwt`
+### `AUTH_ISSUER is required`
 
-The default mode is JWT. Either configure JWT or opt into local dev mode.
-
-For local development:
-
-```dotenv
-AUTH_MODE=dev
-```
-
-For production, set `AUTH_ISSUER`, one of `AUTH_JWKS_URL` /
-`AUTH_PUBLIC_KEY_FILE`, and `AUTH_SERVICE_TOKEN` (unless collection routes are
-disabled).
+The server always verifies JWTs. For local development, `mise run dev` wires
+Dex and the BFF JWKS. For a standalone API, set `AUTH_ISSUER`, `AUTH_AUDIENCE`,
+and exactly one of `AUTH_JWKS_URL` / `AUTH_PUBLIC_KEY_FILE` (both or neither is
+a startup error).
 
 ### `ENCRYPTION_DEV_KEY must decode to exactly 32 bytes`
 
@@ -70,10 +63,12 @@ The same rule applies to `STORAGE_PROVIDER=local`: production must use S3.
 Set `S3_BUCKET`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY`. If you use a
 custom endpoint, `S3_ENDPOINT` must be an absolute `http://` or `https://` URL.
 
-### `AUTH_MODE=dev is not allowed when NODE_ENV=production`
+### Startup refuses a retired dev-auth variable
 
-This is intentional. Use `AUTH_MODE=jwt` in production and mint scoped tokens
-from your host backend.
+The error names the removed mode/token/unsafe variable and its replacement.
+Delete it from the environment. Configure `AUTH_ISSUER`, `AUTH_AUDIENCE`, and
+exactly one key source, and mint service administration with
+`mise run token -- --service --admin`.
 
 ## Database and migrations
 
