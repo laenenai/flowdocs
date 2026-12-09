@@ -17,11 +17,11 @@ import {readFile} from 'node:fs/promises';
 
 import {validateBucketName} from '../packages/server/src/scope.js';
 import {loadTemplateSource} from '../packages/server/src/templates/authoring.js';
+import {parseTreeTemplateManifest} from '../packages/server/src/templates/tree-manifest.js';
+import type {TreeTemplateManifest} from '../packages/server/src/templates/tree-manifest.js';
 import type {TemplateScope} from '../packages/server/src/templates/types.js';
-import type {TemplateManifest} from '../packages/server/src/templates/types.js';
 import {
   canonicalJson,
-  parseTemplateManifest,
   templateManifestHash,
 } from '../packages/server/src/templates/validate.js';
 
@@ -105,8 +105,21 @@ function readArgs(argv: readonly string[]): PublishArgs {
   return {file, scope, bucket, createdBy, validate, dryRun};
 }
 
+/**
+ * Parse a template file with the current tree-only path: the same
+ * `loadTemplateSource` YAML/JSON loader and `parseTreeTemplateManifest`
+ * parser the publish route uses. A schema-2/3 document is rejected here,
+ * never silently accepted.
+ */
+export function parsePublishManifest(
+  source: string,
+  filename: string,
+): TreeTemplateManifest {
+  return parseTreeTemplateManifest(loadTemplateSource(source, filename));
+}
+
 /** Stable, human-readable output for validate and dry-run. */
-function printManifest(manifest: TemplateManifest): void {
+function printManifest(manifest: TreeTemplateManifest): void {
   console.log(
     `template ${manifest.id}@${manifest.version} schema ${manifest.schema}`,
   );
@@ -117,9 +130,7 @@ function printManifest(manifest: TemplateManifest): void {
 async function main(): Promise<void> {
   const args = readArgs(process.argv.slice(2));
   const source = await readFile(args.file, 'utf8');
-  const manifest = parseTemplateManifest(
-    loadTemplateSource(source, args.file),
-  );
+  const manifest = parsePublishManifest(source, args.file);
 
   if (args.validate || args.dryRun) {
     printManifest(manifest);
