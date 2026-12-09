@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 
-import {remoteAuthToken} from './remote-auth.mjs';
+import {remoteAuthToken, resolveRemoteToken} from './remote-auth.mjs';
 
 test('uses an explicit remote token', () => {
   assert.equal(remoteAuthToken({CHAOS_AUTH_TOKEN: ' token '}, 'CHAOS'), 'token');
@@ -32,5 +32,22 @@ test('fails fast without a remote token, naming the actionable env vars', () => 
   assert.throws(
     () => remoteAuthToken({CHAOS_AUTH_TOKEN_FILE: '/definitely/missing'}, 'CHAOS'),
     /CHAOS_AUTH_TOKEN_FILE is set but unreadable/,
+  );
+});
+
+test('resolves the quota smoke external token or token file', () => {
+  const options = {
+    fileVar: 'COLLAB_API_TOKEN_FILE',
+    hint: 'cannot mint remotely',
+    label: 'a remote API',
+    tokenName: 'COLLAB_API_TOKEN',
+  };
+  assert.equal(
+    resolveRemoteToken({COLLAB_API_TOKEN: ' remote-token '}, options),
+    'remote-token',
+  );
+  assert.throws(
+    () => resolveRemoteToken({}, options),
+    /COLLAB_API_TOKEN or COLLAB_API_TOKEN_FILE is required when targeting a remote API/,
   );
 });
