@@ -22,6 +22,7 @@ import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
 
 import {ROOT, startAppStack, stopAll} from './app-stack.mjs';
+import {startIsolatedAppStack} from './lib/isolated-app-stack.mjs';
 import {signIn} from './app-browser.mjs';
 
 async function observedText(page) {
@@ -698,7 +699,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
 
   let stack;
   try {
-    stack = await startAppStack({
+    const startStack = process.env.APP_ISOLATED === '1'
+      ? startIsolatedAppStack
+      : startAppStack;
+    stack = await startStack({
       APP_API_PORT: process.env.APP_API_PORT ?? '3000',
       APP_COLLAB_PORT: process.env.APP_COLLAB_PORT ?? '1234',
       APP_WS_HEALTH_PORT: process.env.APP_WS_HEALTH_PORT ?? '1235',
@@ -722,6 +726,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     console.error(`app tree e2e: failed — ${error instanceof Error ? error.message : String(error)}`);
   } finally {
     await stopAll();
+    await stack?.stopIsolated?.();
     fs.rmSync(signingKeyFile, {force: true});
   }
 }

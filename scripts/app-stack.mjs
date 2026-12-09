@@ -483,29 +483,28 @@ export async function startAppStackFrom(
   try {
     await assertPortsFree(Object.values(ports));
     await check(env);
-    // Reuse an already-running Dex when its discovery endpoint answers. The
-    // Dex issuer and its registered redirect URIs are bound to port 5556, so
-    // a second isolated instance cannot share them; recreating the container
-    // would also disturb another worktree's stack. When none is running, the
-    // stack starts its own.
+    // Reuse an already-running Dex when its configured discovery endpoint
+    // answers. The default Dex issuer and its redirect URIs are bound to
+    // port 5556, so a second default instance cannot share them. Isolated
+    // stacks (including the browser proofs) bring up their own Dex on a free
+    // port with a generated config and matching redirect URIs; this probe
+    // then reuses it without touching the default container.
+    const dexIssuer = requiredEnv(env, 'OIDC_ISSUER').replace(/\/+$/, '');
+    const dexDiscoveryUrl = `${dexIssuer}/.well-known/openid-configuration`;
     let dexReady = false;
     try {
-      const discovery = await fetch(
-        'http://localhost:5556/dex/.well-known/openid-configuration',
-        {signal: AbortSignal.timeout(1_500)},
-      );
+      const discovery = await fetch(dexDiscoveryUrl, {
+        signal: AbortSignal.timeout(1_500),
+      });
       dexReady = discovery.ok;
     } catch {
       dexReady = false;
     }
     if (dexReady) {
-      console.log('Dex discovery: reusing the running instance at http://localhost:5556/dex');
+      console.log(`Dex discovery: reusing the running instance at ${dexIssuer}`);
     } else {
       await run('docker', ['compose', '--profile', 'app', 'up', '-d', '--force-recreate', 'dex'], {env});
-      await waitForHttp(
-        'http://localhost:5556/dex/.well-known/openid-configuration',
-        'Dex discovery',
-      );
+      await waitForHttp(dexDiscoveryUrl, 'Dex discovery');
     }
     await runCommand('npm', ['run', 'db:migrate'], {env});
 

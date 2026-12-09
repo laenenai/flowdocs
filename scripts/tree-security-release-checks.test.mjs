@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -58,6 +59,18 @@ function writeAllowlist(entry) {
     blockedPackages: [],
   }));
   return file;
+}
+
+function writeAllowlistDocument(document) {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'flowdoc-allowlist-'));
+  REPOS.push(root);
+  const file = path.join(root, 'allowlist.json');
+  writeFileSync(file, JSON.stringify(document));
+  return file;
+}
+
+function sha256(file) {
+  return createHash('sha256').update(readFileSync(file)).digest('hex');
 }
 
 const BASE_EXCEPTION = {
@@ -132,6 +145,118 @@ describe('dependency manifest release gate', () => {
     const fromMain = checkManifests({root});
     assert.equal(fromMain.ok, true);
     assert.equal(fromMain.baseSource, 'merge-base main');
+  });
+});
+
+describe('manifest allowlist release gate', () => {
+  it('accepts only a reviewed delta whose exact hash matches', () => {
+    const {root, base} = makeRepo();
+    const manifest = path.join(root, 'package.json');
+    writeFileSync(manifest, JSON.stringify({name: 'root', scripts: {dev: 'node scripts/app-dev.mjs'}}));
+    git(root, ['add', '-A']);
+    git(root, ['-c', 'user.email=test@example.test', '-c', 'user.name=Test', 'commit', '-qm', 'intentional manifest']);
+    mkdirSync(path.join(root, 'scripts'), {recursive: true});
+    writeFileSync(
+      path.join(root, 'scripts', 'security-release-manifest.json'),
+      JSON.stringify({
+        intentionalChanges: [
+          {file: 'package.json', sha256: sha256(manifest), reason: 'reviewed runtime entry point'},
+        ],
+      }),
+    );
+
+    const result = checkManifests({root, baseRef: base});
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.allowlisted, [
+      {file: 'package.json', reason: 'reviewed runtime entry point'},
+    ]);
+  });
+
+  it('rejects an allowlisted file whose content changed after review', () => {
+    const {root, base} = makeRepo();
+    const manifest = path.join(root, 'package.json');
+    writeFileSync(manifest, JSON.stringify({name: 'root', scripts: {dev: 'node scripts/app-dev.mjs'}}));
+    git(root, ['add', '-A']);
+    git(root, ['-c', 'user.email=test@example.test', '-c', 'user.name=Test', 'commit', '-qm', 'intentional manifest']);
+    mkdirSync(path.join(root, 'scripts'), {recursive: true});
+    writeFileSync(
+      path.join(root, 'scripts', 'security-release-manifest.json'),
+      JSON.stringify({
+        intentionalChanges: [
+          {file: 'package.json', sha256: sha256(manifest), reason: 'reviewed runtime entry point'},
+        ],
+      }),
+    );
+    writeFileSync(manifest, JSON.stringify({name: 'root', scripts: {dev: 'node scripts/other.mjs'}}));
+    git(root, ['add', 'package.json']);
+    git(root, ['-c', 'user.email=test@example.test', '-c', 'user.name=Test', 'commit', '-qm', 'unreviewed edit']);
+
+    const result = checkManifests({root, baseRef: base});
+    assert.equal(result.ok, false);
+    assert.match(result.detail, /hash mismatch: package\.json/);
+  });
+
+  it('still rejects a manifest delta with no allowlist entry', () => {
+    const {root, base} = makeRepo();
+    writeFileSync(
+      path.join(root, 'packages', 'demo', 'package.json'),
+      JSON.stringify({name: '@demo/app', version: '2.0.0'}),
+    );
+    git(root, ['add', '-A']);
+    git(root, ['-c', 'user.email=test@example.test', '-c', 'user.name=Test', 'commit', '-qm', 'unreviewed manifest']);
+    const result = checkManifests({root, baseRef: base});
+    assert.equal(result.ok, false);
+    assert.match(result.detail, /unreviewed: packages\/demo\/package\.json/);
+  });
+});
+
+describe('license selection release gate', () => {
+  it('selects the permitted BSD branch of a dual-licensed package', () => {
+    const allowlist = readAllowlist(writeAllowlistDocument({
+      licenses: ['MIT', 'BSD-3-Clause'],
+      acceptedExceptions: [],
+      licenseSelections: [{
+        package: 'json-schema',
+        version: '0.4.0',
+        expression: '(AFL-2.1 OR BSD-3-Clause)',
+        selected: 'BSD-3-Clause',
+        reason: 'test selection',
+      }],
+      blockedPackages: [],
+    }));
+    const result = evaluateLicenses([{
+      name: 'json-schema',
+      version: '0.4.0',
+      expression: '(AFL-2.1 OR BSD-3-Clause)',
+      licenseSource: 'package',
+    }], allowlist);
+    assert.equal(result.blocking.length, 0);
+    assert.equal(result.selections.length, 1);
+    assert.equal(result.selections[0].selected, 'BSD-3-Clause');
+  });
+
+  it('rejects a selection that is not a branch of the expression', () => {
+    const allowlist = readAllowlist(writeAllowlistDocument({
+      licenses: ['MIT', 'BSD-3-Clause'],
+      acceptedExceptions: [],
+      licenseSelections: [{
+        package: 'json-schema',
+        version: '0.4.0',
+        expression: '(AFL-2.1 OR BSD-3-Clause)',
+        selected: 'MIT',
+        reason: 'invalid test selection',
+      }],
+      blockedPackages: [],
+    }));
+    const result = evaluateLicenses([{
+      name: 'json-schema',
+      version: '0.4.0',
+      expression: '(AFL-2.1 OR BSD-3-Clause)',
+      licenseSource: 'package',
+    }], allowlist);
+    assert.equal(result.selections.length, 0);
+    assert.equal(result.blocking.length, 1);
+    assert.match(result.blocking[0].reason, /not one of the expression branches/);
   });
 });
 
