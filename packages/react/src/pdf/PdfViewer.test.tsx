@@ -30,7 +30,9 @@ function fakeHandle(pageCount: number): PdfDocumentHandle {
     renderTile: vi.fn(async () => {
       throw new Error('the shell must not render tiles');
     }),
-    textPage: vi.fn(async () => []),
+    textPage: vi.fn(async () => {
+      throw new Error('the shell must not extract text');
+    }),
     close: vi.fn(),
   };
 }
@@ -147,12 +149,51 @@ describe('PdfViewer', () => {
     expect(signals[0]?.aborted).toBe(true);
   });
 
+  it('does not open the document when unmounted before the bytes arrive', async () => {
+    const renderer = fakeRenderer({pageCount: 2});
+    let resolveBytes!: (bytes: ArrayBuffer) => void;
+    const loadBytes = () =>
+      new Promise<ArrayBuffer>((resolve) => {
+        resolveBytes = resolve;
+      });
+    const {unmount} = renderViewer({renderer, loadBytes});
+
+    unmount();
+    resolveBytes(new ArrayBuffer(0));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(renderer.open).not.toHaveBeenCalled();
+    expect(renderer.handle.close).not.toHaveBeenCalled();
+  });
+
   it('closes the document handle on unmount', async () => {
     const renderer = fakeRenderer({pageCount: 2});
     const {unmount} = renderViewer({renderer});
 
     expect(await screen.findByText('1 / 2')).toBeTruthy();
     expect(renderer.handle.close).not.toHaveBeenCalled();
+    unmount();
+    expect(renderer.handle.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the document handle when the page count fails', async () => {
+    const onError = vi.fn();
+    const renderer = fakeRenderer({pageCount: 3});
+    vi.mocked(renderer.handle.pageCount).mockImplementationOnce(() => {
+      throw new Error('page count unavailable');
+    });
+    const {unmount} = renderViewer({renderer, onError});
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('The PDF failed to open.');
+    expect(alert.textContent).toContain('page count unavailable');
+    expect((onError.mock.calls[0]?.[0] as PdfViewerError).code).toBe('open');
+    // The handle never reached the unmount cleanup, so the failure path
+    // itself must close it — exactly once.
+    expect(renderer.handle.close).toHaveBeenCalledTimes(1);
+
     unmount();
     expect(renderer.handle.close).toHaveBeenCalledTimes(1);
   });

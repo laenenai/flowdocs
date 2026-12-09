@@ -62,8 +62,8 @@ function toViewerError(code: 'load' | 'open', error: unknown): PdfViewerError {
  * containers; the document itself is opened through the injected
  * `PdfRenderer`, so no PDF engine is imported here and tiling, text
  * extraction, and annotation rendering are later milestones. Bytes are
- * fetched through an abortable signal and the document handle is closed on
- * unmount.
+ * fetched through an abortable signal and the document handle is closed
+ * when the viewer unmounts or opening fails.
  */
 export function PdfViewer({
   source,
@@ -110,27 +110,42 @@ export function PdfViewer({
     setState({status: 'loading'});
 
     void (async () => {
+      // The opened handle lives outside the try so every failure path can
+      // close it: it only reaches handleRef after the page count succeeds,
+      // so a throw in between would otherwise leak it.
+      let opened: PdfDocumentHandle | null = null;
       try {
         const bytes = await loadBytes(controller.signal);
         const buffer =
           bytes instanceof Blob ? await bytes.arrayBuffer() : bytes;
-        stage = 'open';
-        const handle = await renderer.open(buffer);
-        if (cancelled) {
-          // The viewer went away while opening; nothing else will close it.
-          handle.close();
+        if (cancelled || controller.signal.aborted) {
           return;
         }
-        const count = handle.pageCount();
+        stage = 'open';
+        opened = await renderer.open(buffer);
+        if (cancelled) {
+          // The viewer went away while opening; nothing else will close it.
+          opened.close();
+          opened = null;
+          return;
+        }
+        const count = opened.pageCount();
         if (!Number.isFinite(count) || count < 1) {
-          handle.close();
+          opened.close();
+          opened = null;
           setState({status: 'empty'});
           return;
         }
-        handleRef.current = handle;
+        handleRef.current = opened;
+        opened = null;
         setPage((current) => (current > count ? count : current));
         setState({status: 'open', pageCount: count});
       } catch (error) {
+        // The handle never reached handleRef, so nothing else will close it.
+        if (opened !== null) {
+          opened.close();
+          opened = null;
+        }
         if (cancelled || controller.signal.aborted) {
           return;
         }
