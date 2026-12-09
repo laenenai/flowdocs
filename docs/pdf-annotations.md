@@ -36,17 +36,27 @@ Pass `annotations` as `PdfViewerProps.annotations` or as
 `PdfProviderValue.annotations`. The viewer calls `list(assetId, signal)` when
 it opens an asset. Because the adapter interface's `update(id, patch)` and
 `delete(id)` omit the asset id while the REST routes are asset-scoped, the HTTP
-adapter remembers associations returned by `list` and `create`; update/delete
-therefore follow a list or create (the normal viewer lifecycle). An update may
-instead include `assetId` in its patch. A successful delete forgets the
-association.
+adapter remembers associations returned by `list` and `create`; mutations
+**must** therefore follow a list or create (the normal viewer lifecycle). An
+update may instead pass `assetId` in its patch. Without a remembered
+association or patch asset, update/delete reject with the exported
+`PdfAnnotationsAdapterError` and stable code `'unknown-annotation'`; this is a
+local routing-state failure, no request is sent, and it is distinct from HTTP
+and validation errors. A successful delete forgets the association.
 
 Request and response annotations are validated with the same rules as
 `validatePdfAnnotation`; malformed success responses are rejected rather than
-returned. HTTP failures reject with `CommentsApiError`, which exposes `status`
-and `body`. A caller abort rejects with `signal.reason`. Create bodies are
-validated before any network request, and JSON requests set `Content-Type`
-automatically unless the host supplied it.
+returned. A create response must have the requested `assetId`, and an update
+response must have both the requested annotation id and asset id. Identity or
+shape mismatches reject with a `CommentsApiError` whose status is `502`, before
+the response is returned or cached. Other HTTP failures also reject with
+`CommentsApiError`, which exposes the response `status` and `body`.
+
+A caller abort rejects with `signal.reason`. If a list signal is already
+aborted, the call rejects immediately with that reason without resolving auth
+headers or invoking `fetch`. Create bodies are validated before any network
+request, and JSON requests set `Content-Type` automatically unless the host
+supplied it.
 
 ## Routes and permissions
 

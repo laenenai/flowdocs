@@ -1,7 +1,10 @@
 import {describe, expect, it, vi} from 'vitest';
 import {CommentsApiError} from '../comments/httpAdapter';
 import type {PdfAnnotation} from './annotations';
-import {createHttpPdfAnnotationsAdapter} from './httpAnnotations';
+import {
+  createHttpPdfAnnotationsAdapter,
+  PdfAnnotationsAdapterError,
+} from './httpAnnotations';
 
 const baseUrl = 'https://flowdoc.example.com/api/documents/doc-1';
 const collectionUrl = `${baseUrl}/assets/asset-1/annotations`;
@@ -24,6 +27,18 @@ function json(body: unknown, status = 200): Response {
     status,
     headers: {'content-type': 'application/json'},
   });
+}
+
+function validCreateInput(): Omit<PdfAnnotation, 'id' | 'createdAt' | 'updatedAt'> {
+  return {
+    assetId: annotation.assetId,
+    page: annotation.page,
+    kind: annotation.kind,
+    geometry: annotation.geometry,
+    quote: annotation.quote,
+    style: annotation.style,
+    authorId: annotation.authorId,
+  };
 }
 
 describe('createHttpPdfAnnotationsAdapter', () => {
@@ -173,5 +188,133 @@ describe('createHttpPdfAnnotationsAdapter', () => {
     controller.abort(reason);
 
     await expect(pending).rejects.toBe(reason);
+  });
+
+  it('rejects pre-aborted list calls before resolving headers or fetching', async () => {
+    const controller = new AbortController();
+    const reason = new Error('already closed');
+    controller.abort(reason);
+    const headers = vi.fn(() => ({Authorization: 'Bearer unused'}));
+    const fetchMock = vi.fn(async () => json({annotations: []}));
+    const adapter = createHttpPdfAnnotationsAdapter({
+      baseUrl,
+      headers,
+      fetch: fetchMock as typeof fetch,
+    });
+
+    await expect(adapter.list('asset-1', controller.signal)).rejects.toBe(reason);
+    expect(headers).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a direct HTTP 404 as a typed error with its status', async () => {
+    const body = {error: 'PDF annotation not found'};
+    const adapter = createHttpPdfAnnotationsAdapter({
+      baseUrl,
+      fetch: (async () => json(body, 404)) as typeof fetch,
+    });
+
+    const pending = adapter.list('asset-1');
+    await expect(pending).rejects.toBeInstanceOf(CommentsApiError);
+    await expect(pending).rejects.toMatchObject({
+      name: 'CommentsApiError',
+      status: 404,
+      message: 'PDF annotation not found',
+      body,
+    } satisfies Partial<CommentsApiError>);
+  });
+
+  it('rejects unknown update and delete with a typed routing error and no fetch', async () => {
+    const fetchMock = vi.fn(async () => json(annotation));
+    const adapter = createHttpPdfAnnotationsAdapter({
+      baseUrl,
+      fetch: fetchMock as typeof fetch,
+    });
+
+    const unknownUpdate = adapter.update('unknown', {quote: 'revised'});
+    await expect(unknownUpdate).rejects.toBeInstanceOf(PdfAnnotationsAdapterError);
+    await expect(unknownUpdate).rejects.toMatchObject({
+      name: 'PdfAnnotationsAdapterError',
+      code: 'unknown-annotation',
+    });
+    const unknownDelete = adapter.delete('unknown');
+    await expect(unknownDelete).rejects.toBeInstanceOf(PdfAnnotationsAdapterError);
+    await expect(unknownDelete).rejects.toMatchObject({
+      name: 'PdfAnnotationsAdapterError',
+      code: 'unknown-annotation',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a create response for another asset and does not cache its association', async () => {
+    const wrongAsset = {...annotation, assetId: 'asset-2'};
+    const fetchMock = vi.fn(async () => json(wrongAsset, 201));
+    const adapter = createHttpPdfAnnotationsAdapter({
+      baseUrl,
+      fetch: fetchMock as typeof fetch,
+    });
+
+    await expect(adapter.create(validCreateInput())).rejects.toMatchObject({
+      name: 'CommentsApiError',
+      status: 502,
+    } satisfies Partial<CommentsApiError>);
+    await expect(adapter.delete(annotation.id)).rejects.toMatchObject({
+      name: 'PdfAnnotationsAdapterError',
+      code: 'unknown-annotation',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a different id', {...annotation, id: 'annotation-2'}],
+    ['a different asset', {...annotation, assetId: 'asset-2'}],
+  ])('rejects an update response with %s and does not cache it', async (_name, response) => {
+    const fetchMock = vi.fn(async () => json(response));
+    const adapter = createHttpPdfAnnotationsAdapter({
+      baseUrl,
+      fetch: fetchMock as typeof fetch,
+    });
+
+    await expect(adapter.update(annotation.id, {
+      assetId: annotation.assetId,
+      quote: 'revised',
+    })).rejects.toMatchObject({
+      name: 'CommentsApiError',
+      status: 502,
+    } satisfies Partial<CommentsApiError>);
+    await expect(adapter.delete(response.id)).rejects.toMatchObject({
+      name: 'PdfAnnotationsAdapterError',
+      code: 'unknown-annotation',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  describe.each(['create', 'update'] as const)('%s response validation', (operation) => {
+    it.each([
+      ['a missing id', {...annotation, id: undefined}],
+      ['a mistyped assetId', {...annotation, assetId: 7}],
+      ['an unknown kind', {...annotation, kind: 'squiggle'}],
+      ['a fractional page', {...annotation, page: 1.5}],
+      ['a missing createdAt', {...annotation, createdAt: undefined}],
+      ['a mistyped updatedAt', {...annotation, updatedAt: 123}],
+    ])('rejects %s as malformed', async (_name, response) => {
+      const fetchMock = vi.fn(async () => json(response, operation === 'create' ? 201 : 200));
+      const adapter = createHttpPdfAnnotationsAdapter({
+        baseUrl,
+        fetch: fetchMock as typeof fetch,
+      });
+
+      const pending = operation === 'create'
+        ? adapter.create(validCreateInput())
+        : adapter.update(annotation.id, {
+            assetId: annotation.assetId,
+            quote: 'revised',
+          });
+      await expect(pending).rejects.toMatchObject({
+        name: 'CommentsApiError',
+        status: 502,
+      } satisfies Partial<CommentsApiError>);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
   });
 });

@@ -5,6 +5,18 @@ import {
   type PdfAnnotationsAdapter,
 } from './annotations';
 
+/** A local adapter-routing failure, distinct from HTTP and payload errors. */
+export class PdfAnnotationsAdapterError extends Error {
+  readonly code = 'unknown-annotation' as const;
+
+  constructor(annotationId: string) {
+    super(
+      `Cannot locate PDF annotation ${annotationId}: list its asset or create it before update/delete.`,
+    );
+    this.name = 'PdfAnnotationsAdapterError';
+  }
+}
+
 export type HttpPdfAnnotationsAdapterOptions = {
   /**
    * Document-scoped FlowDoc API URL, for example
@@ -153,9 +165,7 @@ export function createHttpPdfAnnotationsAdapter(
   function assetFor(id: string, patch?: Partial<PdfAnnotation>): string {
     const assetId = patch?.assetId ?? annotationsById.get(id)?.assetId;
     if (typeof assetId !== 'string') {
-      throw new Error(
-        `Cannot locate PDF annotation ${id}: list its asset or create it before update/delete.`,
-      );
+      throw new PdfAnnotationsAdapterError(id);
     }
     return assetId;
   }
@@ -193,7 +203,14 @@ export function createHttpPdfAnnotationsAdapter(
         method: 'POST',
         body: JSON.stringify(input),
       });
-      return remember(parseAnnotation(body));
+      const annotation = parseAnnotation(body);
+      if (annotation.assetId !== input.assetId) {
+        throw malformedResponse(
+          body,
+          'created annotation belongs to a different asset.',
+        );
+      }
+      return remember(annotation);
     },
 
     async update(id, patch) {
@@ -202,7 +219,14 @@ export function createHttpPdfAnnotationsAdapter(
         method: 'PATCH',
         body: JSON.stringify(patch),
       });
-      return remember(parseAnnotation(body));
+      const annotation = parseAnnotation(body);
+      if (annotation.id !== id || annotation.assetId !== assetId) {
+        throw malformedResponse(
+          body,
+          'updated annotation id or asset does not match the request.',
+        );
+      }
+      return remember(annotation);
     },
 
     async delete(id) {
