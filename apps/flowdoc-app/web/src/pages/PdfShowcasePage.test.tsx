@@ -1,0 +1,427 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { AssetSummary, PdfCommentThread, PdfViewerProps } from 'flowdoc';
+import {
+  createHttpCommentsAdapter,
+  createHttpPdfAnnotationsAdapter,
+} from 'flowdoc';
+import { useAuth } from '../auth/AuthProvider';
+import {
+  createPdfDocument,
+  fetchDocumentAsset,
+  listDocumentAssets,
+  listPdfDocuments,
+  uploadDocumentAsset,
+} from '../api/pdfDemo';
+import { PdfShowcasePage } from './PdfShowcasePage';
+
+const DOCUMENT_ID = '2db7472e-f902-41de-b547-ea52df68cb7d';
+const ASSET_ID = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+
+const navigateMock = vi.hoisted(() => vi.fn());
+const viewerState = vi.hoisted(() => ({ props: null as unknown }));
+const engineImportMock = vi.hoisted(() => vi.fn());
+const openDocumentMock = vi.hoisted(() => vi.fn());
+const pageInfoMock = vi.hoisted(() => vi.fn());
+const renderTileMock = vi.hoisted(() => vi.fn());
+const freeDocumentMock = vi.hoisted(() => vi.fn());
+const commentsListMock = vi.hoisted(() => vi.fn());
+const commentsCreateMock = vi.hoisted(() => vi.fn());
+const commentsReplyMock = vi.hoisted(() => vi.fn());
+const commentsResolveMock = vi.hoisted(() => vi.fn());
+const commentsRemoveMock = vi.hoisted(() => vi.fn());
+const commentsUnsubscribeMock = vi.hoisted(() => vi.fn());
+const commentsSubscribeMock = vi.hoisted(() => vi.fn());
+const bitmapCloseMock = vi.hoisted(() => vi.fn());
+const drawImageMock = vi.hoisted(() => vi.fn());
+const putImageDataMock = vi.hoisted(() => vi.fn());
+
+vi.mock('react-router-dom', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-router-dom')>()),
+  useNavigate: () => navigateMock,
+}));
+
+vi.mock('../auth/AuthProvider', () => ({ useAuth: vi.fn() }));
+
+vi.mock('../api/pdfDemo', () => ({
+  createPdfDocument: vi.fn(),
+  listPdfDocuments: vi.fn(),
+  listDocumentAssets: vi.fn(),
+  uploadDocumentAsset: vi.fn(),
+  fetchDocumentAsset: vi.fn(),
+}));
+
+vi.mock('pdfium-wasm', () => {
+  engineImportMock();
+  return { open_document: openDocumentMock };
+});
+
+vi.mock('flowdoc', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('flowdoc')>();
+  const { useEffect } = await import('react');
+
+  function MockPdfViewer(props: PdfViewerProps) {
+    viewerState.props = props;
+    useEffect(() => {
+      const controller = new AbortController();
+      let active = true;
+      let handle: { close(): void } | null = null;
+      void props
+        .loadBytes(controller.signal)
+        .then(async (bytes) => {
+          const buffer = bytes instanceof Blob ? await bytes.arrayBuffer() : bytes;
+          handle = (await props.renderer?.open(buffer)) ?? null;
+        })
+        .catch((error: unknown) => {
+          if (!active || controller.signal.aborted) return;
+          props.onError?.(
+            new actual.PdfViewerError(
+              'open',
+              error instanceof Error ? error.message : 'Could not open the document.',
+              { cause: error },
+            ),
+          );
+        });
+      return () => {
+        active = false;
+        controller.abort();
+        handle?.close();
+      };
+    }, [props.loadBytes, props.onError, props.renderer]);
+
+    return (
+      <section aria-label="PDF viewer">
+        <span>{props.source.title}</span>
+        {props.canAnnotate ? (
+          <div aria-label="PDF annotation tools" role="group">
+            <button type="button">Highlight</button>
+          </div>
+        ) : null}
+        <button type="button" onClick={props.onClose}>
+          Close viewer
+        </button>
+      </section>
+    );
+  }
+
+  return {
+    ...actual,
+    PdfViewer: MockPdfViewer,
+    createHttpCommentsAdapter: vi.fn(),
+    createHttpPdfAnnotationsAdapter: vi.fn(),
+  };
+});
+
+const useAuthMock = vi.mocked(useAuth);
+const createPdfDocumentMock = vi.mocked(createPdfDocument);
+const listPdfDocumentsMock = vi.mocked(listPdfDocuments);
+const listDocumentAssetsMock = vi.mocked(listDocumentAssets);
+const uploadDocumentAssetMock = vi.mocked(uploadDocumentAsset);
+const fetchDocumentAssetMock = vi.mocked(fetchDocumentAsset);
+const createCommentsMock = vi.mocked(createHttpCommentsAdapter);
+const createAnnotationsMock = vi.mocked(createHttpPdfAnnotationsAdapter);
+
+const documentSummary = {
+  id: DOCUMENT_ID,
+  title: 'Launch review',
+  createdAt: '2026-12-09T12:00:00Z',
+};
+
+const uploadedAsset: AssetSummary = {
+  id: ASSET_ID,
+  documentId: DOCUMENT_ID,
+  mimeType: 'application/pdf',
+  byteSize: 1024,
+  width: null,
+  height: null,
+  sha256: 'b'.repeat(64),
+  pageCount: 4,
+  pdfMetadata: {
+    pageCount: 4,
+    mediaBox: { x: 0, y: 0, w: 640, h: 480 },
+    cropBox: { x: 0, y: 0, w: 640, h: 480 },
+    rotation: 0,
+    userUnit: 1,
+  },
+};
+
+const pdfThread: PdfCommentThread = {
+  id: 'thread-1',
+  documentId: DOCUMENT_ID,
+  quote: 'selected text',
+  body: 'selected text',
+  author: { id: 'user-1', name: 'Ada', color: '#2563eb' },
+  anchor: { kind: 'pdf', assetId: ASSET_ID, annotationId: 'annotation-1', page: 0 },
+  resolved: false,
+  createdAt: '2026-12-09T12:00:00Z',
+  updatedAt: '2026-12-09T12:00:00Z',
+  replies: [],
+};
+
+function makePdfDocumentFacade() {
+  return {
+    page_count: () => 4,
+    page_info: pageInfoMock,
+    render_tile: renderTileMock,
+    text_page: () => [],
+    free: freeDocumentMock,
+  };
+}
+
+function authValue(user: { id: string; name: string; email: string; color: string } | null) {
+  return {
+    loading: false,
+    user,
+    login: vi.fn(),
+    logout: vi.fn(),
+  };
+}
+
+function renderShowcase(path = '/pdf') {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route path="/pdf" element={<PdfShowcasePage />} />
+        <Route path="/pdf/:id" element={<PdfShowcasePage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+function currentViewerProps(): PdfViewerProps {
+  return viewerState.props as PdfViewerProps;
+}
+
+async function uploadPdf(file = new File(['%PDF-1.7'], 'review.pdf', { type: 'application/pdf' })) {
+  fireEvent.change(screen.getByLabelText('PDF file'), { target: { files: [file] } });
+  await screen.findByRole('img', { name: 'Page 1 thumbnail for Launch review' });
+}
+
+beforeEach(() => {
+  navigateMock.mockReset();
+  viewerState.props = null;
+  openDocumentMock.mockReset();
+  pageInfoMock.mockReset();
+  renderTileMock.mockReset();
+  freeDocumentMock.mockReset();
+  commentsListMock.mockReset();
+  commentsCreateMock.mockReset();
+  commentsReplyMock.mockReset();
+  commentsResolveMock.mockReset();
+  commentsRemoveMock.mockReset();
+  commentsUnsubscribeMock.mockReset();
+  commentsSubscribeMock.mockReset();
+  bitmapCloseMock.mockReset();
+  drawImageMock.mockReset();
+  putImageDataMock.mockReset();
+
+  useAuthMock.mockReturnValue(
+    authValue({ id: 'user-1', name: 'Ada', email: 'ada@example.com', color: '#2563eb' }),
+  );
+  createPdfDocumentMock.mockReset().mockResolvedValue({ id: DOCUMENT_ID, title: 'Launch review' });
+  listPdfDocumentsMock.mockReset().mockImplementation(async () => [documentSummary]);
+  listDocumentAssetsMock.mockReset().mockResolvedValue([]);
+  uploadDocumentAssetMock.mockReset().mockResolvedValue(uploadedAsset);
+  fetchDocumentAssetMock.mockReset().mockResolvedValue(new Blob(['%PDF-1.7']));
+  createAnnotationsMock.mockReset().mockReturnValue({
+    list: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn(),
+    delete: vi.fn(),
+  });
+  commentsListMock.mockResolvedValue([]);
+  commentsCreateMock.mockResolvedValue(pdfThread);
+  commentsReplyMock.mockResolvedValue(pdfThread);
+  commentsResolveMock.mockResolvedValue(pdfThread);
+  commentsRemoveMock.mockResolvedValue(undefined);
+  commentsSubscribeMock.mockReturnValue(commentsUnsubscribeMock);
+  createCommentsMock.mockReset().mockReturnValue({
+    list: commentsListMock,
+    create: commentsCreateMock,
+    reply: commentsReplyMock,
+    setResolved: commentsResolveMock,
+    remove: commentsRemoveMock,
+    subscribe: commentsSubscribeMock,
+  });
+
+  pageInfoMock.mockReturnValue({
+    width_pt: 640,
+    height_pt: 480,
+    rotation: 0,
+    media_box: { x: 0, y: 0, w: 640, h: 480 },
+    crop_box: { x: 0, y: 0, w: 640, h: 480 },
+    user_unit: 1,
+  });
+  renderTileMock.mockImplementation(
+    (_page: number, clip: { w: number; h: number }, scale: number) =>
+      new Uint8Array(Math.round(clip.w * scale) * Math.round(clip.h * scale) * 4),
+  );
+  openDocumentMock.mockImplementation(makePdfDocumentFacade);
+
+  class FakeImageData {
+    readonly data: Uint8ClampedArray;
+    readonly width: number;
+    readonly height: number;
+    readonly close = bitmapCloseMock;
+
+    constructor(data: Uint8ClampedArray, width: number, height: number) {
+      this.data = data;
+      this.width = width;
+      this.height = height;
+    }
+  }
+  vi.stubGlobal('ImageData', FakeImageData);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+    () => ({ drawImage: drawImageMock, putImageData: putImageDataMock }) as unknown as CanvasRenderingContext2D,
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,dGh1bWI=');
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('PdfShowcasePage', () => {
+  it('creates a document and navigates without importing pdfium-wasm on the empty gallery', async () => {
+    listPdfDocumentsMock.mockResolvedValue([]);
+    renderShowcase();
+
+    expect(await screen.findByText('No PDF reviews yet.')).toBeTruthy();
+    expect(engineImportMock).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('PDF document title'), {
+      target: { value: '  Launch review  ' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'New PDF review' }));
+
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith(`/pdf/${DOCUMENT_ID}`));
+    expect(createPdfDocumentMock).toHaveBeenCalledWith('Launch review');
+    expect(engineImportMock).not.toHaveBeenCalled();
+  });
+
+  it('uploads, renders and releases a 320px thumbnail, then opens the viewer with one byte load', async () => {
+    renderShowcase(`/pdf/${DOCUMENT_ID}`);
+    await screen.findByRole('heading', { name: 'Launch review' });
+    await uploadPdf();
+
+    expect(uploadDocumentAssetMock).toHaveBeenCalledWith(DOCUMENT_ID, expect.any(File));
+    expect(renderTileMock).toHaveBeenCalledWith(
+      0,
+      expect.objectContaining({ w: 640, h: 480 }),
+      0.5,
+      0,
+    );
+    expect(putImageDataMock).toHaveBeenCalledTimes(1);
+    expect(freeDocumentMock).toHaveBeenCalledTimes(1);
+    expect(bitmapCloseMock).toHaveBeenCalledTimes(1);
+    expect(engineImportMock).toHaveBeenCalledTimes(1);
+
+    fetchDocumentAssetMock.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Open PDF 1' }));
+
+    expect(await screen.findByRole('region', { name: 'PDF viewer' })).toBeTruthy();
+    await waitFor(() => expect(fetchDocumentAssetMock).toHaveBeenCalledTimes(1));
+    expect(fetchDocumentAssetMock).toHaveBeenCalledWith(
+      DOCUMENT_ID,
+      ASSET_ID,
+      'full',
+      expect.any(AbortSignal),
+    );
+    expect(screen.getByRole('group', { name: 'PDF annotation tools' })).toBeTruthy();
+    expect(currentViewerProps().source).toEqual({
+      assetId: ASSET_ID,
+      title: 'Launch review',
+      pageCount: 4,
+      metadata: uploadedAsset.pdfMetadata,
+    });
+  });
+
+  it('hides annotation tools for a read-only viewer', async () => {
+    useAuthMock.mockReturnValue(authValue(null));
+    renderShowcase(`/pdf/${DOCUMENT_ID}`);
+    await uploadPdf();
+    fireEvent.click(screen.getByRole('button', { name: 'Open PDF 1' }));
+
+    expect(await screen.findByRole('region', { name: 'PDF viewer' })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: 'PDF annotation tools' })).toBeNull();
+    expect(currentViewerProps().canAnnotate).toBe(false);
+  });
+
+  it('surfaces the typed viewer error when the engine cannot open the PDF', async () => {
+    openDocumentMock
+      .mockImplementationOnce(makePdfDocumentFacade)
+      .mockImplementationOnce(() => {
+        throw new Error('OpenFailed: damaged fixture');
+      });
+    renderShowcase(`/pdf/${DOCUMENT_ID}`);
+    await uploadPdf();
+    fireEvent.click(screen.getByRole('button', { name: 'Open PDF 1' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('PDF open error');
+    expect(alert.textContent).toContain('OpenFailed: damaged fixture');
+  });
+
+  it('uploads the generated public sample as showcase.pdf', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('%PDF-1.7'));
+    vi.stubGlobal('fetch', fetchMock);
+    renderShowcase(`/pdf/${DOCUMENT_ID}`);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use sample PDF' }));
+    await screen.findByRole('img', { name: 'Page 1 thumbnail for Launch review' });
+
+    expect(fetchMock).toHaveBeenCalledWith('/showcase.pdf');
+    const [documentId, file] = uploadDocumentAssetMock.mock.calls[0];
+    expect(documentId).toBe(DOCUMENT_ID);
+    expect(file.name).toBe('showcase.pdf');
+    expect(file.type).toBe('application/pdf');
+  });
+
+  it('maps viewer comment mutations to the same-origin comments adapter and refreshes threads', async () => {
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue('11111111-1111-4111-8111-111111111111');
+    renderShowcase(`/pdf/${DOCUMENT_ID}`);
+    await uploadPdf();
+    fireEvent.click(screen.getByRole('button', { name: 'Open PDF 1' }));
+    await screen.findByRole('region', { name: 'PDF viewer' });
+
+    await currentViewerProps().onCreateThread?.({
+      annotationId: 'annotation-1',
+      assetId: ASSET_ID,
+      page: 0,
+      quote: 'selected text',
+    });
+    await currentViewerProps().onReplyThread?.('thread-1', 'A reply');
+    await currentViewerProps().onResolveThread?.('thread-1', true);
+    await currentViewerProps().onDeleteThread?.('thread-1');
+
+    expect(createCommentsMock).toHaveBeenCalledWith({ baseUrl: '' });
+    expect(createAnnotationsMock).toHaveBeenCalledWith({
+      baseUrl: `/api/documents/${DOCUMENT_ID}`,
+    });
+    expect(commentsCreateMock).toHaveBeenCalledWith(DOCUMENT_ID, {
+      id: '11111111-1111-4111-8111-111111111111',
+      quote: 'selected text',
+      body: 'selected text',
+      author: { id: 'user-1', name: 'Ada', color: '#2563eb' },
+      assetId: ASSET_ID,
+      annotationId: 'annotation-1',
+      page: 0,
+    });
+    expect(commentsReplyMock).toHaveBeenCalledWith(DOCUMENT_ID, 'thread-1', {
+      body: 'A reply',
+      author: { id: 'user-1', name: 'Ada', color: '#2563eb' },
+    });
+    expect(commentsResolveMock).toHaveBeenCalledWith(DOCUMENT_ID, 'thread-1', true);
+    expect(commentsRemoveMock).toHaveBeenCalledWith(DOCUMENT_ID, 'thread-1');
+    expect(commentsSubscribeMock).toHaveBeenCalledWith(
+      DOCUMENT_ID,
+      expect.any(Function),
+      expect.any(AbortSignal),
+    );
+    expect(commentsListMock.mock.calls.length).toBeGreaterThanOrEqual(5);
+  });
+});
