@@ -104,8 +104,8 @@ describe.skipIf(!TEST_DATABASE_URL)('production runtime and retention role provi
       cwd: process.cwd(),
       env: {
         ...process.env,
-        NODE_ENV: 'production',AUTH_MODE: 'jwt',AUTH_ISSUER: 'https://issuer.invalid',
-        AUTH_JWKS_URL: 'https://issuer.invalid/jwks',AUTH_SERVICE_TOKEN: 'service-token',
+        NODE_ENV: 'production',AUTH_ISSUER: 'https://issuer.invalid',
+        AUTH_JWKS_URL: 'https://issuer.invalid/jwks',
         ENCRYPTION_PROVIDER: 'openbao',STORAGE_PROVIDER: 's3',REDIS_URL: 'redis://127.0.0.1:6379',
         S3_BUCKET: 'test',S3_ACCESS_KEY_ID: 'test',S3_SECRET_ACCESS_KEY: 'test',
         FLOWDOC_RUNTIME_DATABASE_URL: roleUrl(runtimeName),

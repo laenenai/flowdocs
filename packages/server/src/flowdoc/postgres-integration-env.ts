@@ -13,6 +13,10 @@
 // safe provider defaults CI uses (scripts/ci.mjs and the GitHub workflow)
 // are applied — but only for values that are still unset, so an explicit
 // configuration always wins.
+//
+// Auth is not configured here: Vitest's setup file installs the per-worker
+// Ed25519 issuer. Running one integration file outside Vitest requires
+// AUTH_ISSUER, AUTH_AUDIENCE, and AUTH_PUBLIC_KEY_FILE to be supplied.
 
 import {randomBytes} from 'node:crypto';
 
@@ -34,12 +38,10 @@ function defaultEnv(name: string, value: string): void {
 if (TEST_DATABASE_URL !== '') {
   process.env.DATABASE_URL = TEST_DATABASE_URL;
 
-  // src/env.ts fails closed at import time without a usable auth mode, and
-  // the local providers are the only ones a disposable test database can use
+  // The local providers are the only ones a disposable test database can use
   // without external services. Blank means unset (the .env.example
   // convention), so a present-but-empty value must not win here.
   defaultEnv('NODE_ENV', 'test');
-  defaultEnv('AUTH_MODE', 'dev');
   defaultEnv('ENCRYPTION_PROVIDER', 'local');
   defaultEnv('STORAGE_PROVIDER', 'local');
 

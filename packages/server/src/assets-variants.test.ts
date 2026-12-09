@@ -27,7 +27,6 @@ import {
 
 const mocks = vi.hoisted(() => {
   process.env.NODE_ENV = 'test';
-  process.env.AUTH_MODE = 'dev';
   process.env.ENCRYPTION_PROVIDER = 'local';
   process.env.ENCRYPTION_DEV_KEY = Buffer.alloc(32, 7).toString('base64');
   process.env.STORAGE_PROVIDER = 'local';

@@ -1,7 +1,7 @@
 // HTTP coverage for the metrics endpoint and request identity. The app is
-// the real `createApi` (fake Hocuspocus/history seam, dev auth) served over
-// real HTTP, the same harness as dev-token-http.test.ts — only /metrics and
-// /api/health are exercised, so no database or Redis is touched.
+// the real `createApi` (fake Hocuspocus/history seam, JWT test issuer) served
+// over real HTTP — only /metrics and /api/health are exercised, so no database
+// or Redis is touched.
 
 import type {Server} from 'node:http';
 
@@ -19,7 +19,6 @@ let baseUrl: string;
 
 beforeAll(async () => {
   process.env.NODE_ENV = 'test';
-  process.env.AUTH_MODE = 'dev';
   process.env.ENCRYPTION_PROVIDER = 'local';
   process.env.STORAGE_PROVIDER = 'local';
 

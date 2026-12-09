@@ -32,7 +32,6 @@ import type {Pool, PoolClient, QueryResult} from 'pg';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import * as Y from 'yjs';
 
-import {getDevUser} from './auth.js';
 import {
   createDocumentLocks,
   type DocumentLocks,

@@ -17,6 +17,7 @@ import {
   type FetchLike,
   type OpenBaoKeyProviderOptions,
 } from './crypto-openbao.js';
+import {testAuthEnv} from './test-auth.test-helpers.js';
 
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_DOCUMENT_ID = '22222222-2222-4222-8222-222222222222';
@@ -145,11 +146,7 @@ describe('local key provider', () => {
         encoding: 'utf8',
         env: {
           ...process.env,
-          AUTH_AUDIENCE: 'lexical-collab',
-          AUTH_ISSUER: 'https://app.example.test',
-          AUTH_MODE: 'jwt',
-          AUTH_PUBLIC_KEY_FILE: '/tmp/test-public.pem',
-          AUTH_SERVICE_TOKEN: 'test-service-token',
+          ...testAuthEnv(),
           ENCRYPTION_PROVIDER: 'local',
           NODE_ENV: 'production',
         },
@@ -330,11 +327,7 @@ describe('environment encryption guards', () => {
         encoding: 'utf8',
         env: {
           ...process.env,
-          AUTH_AUDIENCE: 'lexical-collab',
-          AUTH_ISSUER: 'https://app.example.test',
-          AUTH_MODE: 'jwt',
-          AUTH_PUBLIC_KEY_FILE: '/tmp/test-public.pem',
-          AUTH_SERVICE_TOKEN: 'test-service-token',
+          ...testAuthEnv(),
           ENCRYPTION_PROVIDER: 'openbao',
           NODE_ENV: 'production',
           OPENBAO_ADDR: 'https://bao.example.test',

@@ -57,7 +57,6 @@ it('server env points at the init file from app-stack root and packages/server',
   const env = {
     ...process.env,
     NODE_ENV: 'development',
-    AUTH_MODE: 'jwt',
     AUTH_ISSUER: 'https://issuer.test.flowdoc.invalid',
     AUTH_PUBLIC_KEY_FILE: '/nonexistent/test-public.pem',
     AUTH_DISABLE_COLLECTION_ROUTES: 'true',

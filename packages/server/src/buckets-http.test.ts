@@ -1,10 +1,8 @@
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import type {Server} from 'node:http';
-import {tmpdir} from 'node:os';
-import path from 'node:path';
 
-import {exportSPKI, generateKeyPair, SignJWT} from 'jose';
 import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
+
+import {adminToken, mintTestToken} from './test-auth.test-helpers.js';
 
 const mocks = vi.hoisted(() => {
   const documentId = '11111111-1111-4111-8111-111111111111';
@@ -243,37 +241,23 @@ vi.mock('./translation-db.js', () => ({
 
 vi.mock('./translation.js', () => ({translateDocument: vi.fn()}));
 
-const ISSUER = 'https://app.example.test';
-const AUDIENCE = 'lexical-collab';
 const DOCUMENT_ID = mocks.documentId;
 const OTHER_ID = mocks.otherId;
-const SERVICE_TOKEN = 'test-service-token';
 
 let api: typeof import('./api.js');
 let types: typeof import('./types.js');
-let privateKey: CryptoKey;
-let tempDir: string;
 let httpServer: Server;
 let baseUrl: string;
+let serviceToken: string;
 
 beforeAll(async () => {
-  const keyPair = await generateKeyPair('EdDSA', {
-    crv: 'Ed25519',
-    extractable: true,
-  });
-  privateKey = keyPair.privateKey;
-
-  tempDir = await mkdtemp(path.join(tmpdir(), 'lexical-buckets-http-'));
-  const keyFile = path.join(tempDir, 'public.pem');
-  await writeFile(keyFile, await exportSPKI(keyPair.publicKey), 'utf8');
-
   process.env.NODE_ENV = 'test';
-  process.env.AUTH_MODE = 'jwt';
-  process.env.AUTH_ISSUER = ISSUER;
-  process.env.AUTH_AUDIENCE = AUDIENCE;
-  process.env.AUTH_PUBLIC_KEY_FILE = keyFile;
-  process.env.AUTH_SERVICE_TOKEN = SERVICE_TOKEN;
   delete process.env.AUTH_DISABLE_COLLECTION_ROUTES;
+
+  serviceToken = await adminToken({
+    bucket: 'default',
+    actor: {id: 'service-account', name: 'Service', color: '#475569'},
+  });
 
   vi.resetModules();
   api = await import('./api.js');
@@ -298,7 +282,6 @@ afterAll(async () => {
   await new Promise<void>((resolve, reject) => {
     httpServer.close((error) => (error ? reject(error) : resolve()));
   });
-  await rm(tempDir, {force: true, recursive: true});
 });
 
 type TokenOptions = {
@@ -309,26 +292,13 @@ type TokenOptions = {
 };
 
 async function token(options: TokenOptions = {}): Promise<string> {
-  const now = Math.floor(Date.now() / 1000);
-  const payload: Record<string, unknown> = {
+  return mintTestToken({
+    actor: {id: 'user_123', name: 'Ada Lovelace', color: '#2563eb'},
     bucket: options.bucket ?? 'acme',
-    color: '#2563eb',
-    name: 'Ada Lovelace',
     prefix: options.prefix ?? 'contracts/',
     role: options.role ?? 'owner',
-  };
-  if (options.documentId !== undefined) {
-    payload.doc = options.documentId;
-  }
-  return new SignJWT(payload)
-    .setProtectedHeader({alg: 'EdDSA', typ: 'JWT'})
-    .setSubject('user_123')
-    .setIssuer(ISSUER)
-    .setAudience(AUDIENCE)
-    .setIssuedAt(now)
-    .setNotBefore(now - 1)
-    .setExpirationTime(now + 60)
-    .sign(privateKey);
+    ...(options.documentId === undefined ? {} : {documentId: options.documentId}),
+  });
 }
 
 function request(
@@ -359,16 +329,16 @@ describe('bucket discovery and administration', () => {
     expect(mocks.listBuckets).not.toHaveBeenCalled();
   });
 
-  it('lists every bucket for the service token', async () => {
+  it('lists every bucket for a service admin JWT', async () => {
     mocks.listBuckets.mockClear();
     const response = await request('/api/buckets', {
-      headers: bearer(SERVICE_TOKEN),
+      headers: bearer(serviceToken),
     });
     expect(response.status).toBe(200);
     expect(mocks.listBuckets).toHaveBeenCalled();
   });
 
-  it('lets the service token create a bucket but not a scoped token', async () => {
+  it('lets a service admin JWT create a bucket but not a scoped token', async () => {
     const denied = await request('/api/buckets', {
       body: JSON.stringify({name: 'gamma'}),
       headers: jsonHeaders(await token()),
@@ -379,7 +349,7 @@ describe('bucket discovery and administration', () => {
     mocks.createBucket.mockClear();
     const created = await request('/api/buckets', {
       body: JSON.stringify({displayName: 'Gamma', name: 'gamma'}),
-      headers: jsonHeaders(SERVICE_TOKEN),
+      headers: jsonHeaders(serviceToken),
       method: 'POST',
     });
     expect(created.status).toBe(201);
@@ -401,7 +371,7 @@ describe('bucket discovery and administration', () => {
   it('reports an unknown bucket and a non-empty delete', async () => {
     mocks.getBucket.mockResolvedValueOnce(null);
     const missing = await request('/api/buckets/missing', {
-      headers: bearer(SERVICE_TOKEN),
+      headers: bearer(serviceToken),
     });
     expect(missing.status).toBe(404);
 
@@ -409,7 +379,7 @@ describe('bucket discovery and administration', () => {
       new types.HttpError(409, 'Bucket is not empty', 'BucketNotEmpty'),
     );
     const nonEmpty = await request('/api/buckets/acme', {
-      headers: bearer(SERVICE_TOKEN),
+      headers: bearer(serviceToken),
       method: 'DELETE',
     });
     expect(nonEmpty.status).toBe(409);
@@ -609,11 +579,11 @@ describe('move', () => {
     expect(cross.status).toBe(403);
   });
 
-  it('lets the service token move across buckets', async () => {
+  it('lets a service admin JWT move across buckets', async () => {
     mocks.moveDocumentRecord.mockClear();
     const response = await request(`/api/documents/${DOCUMENT_ID}/move`, {
       body: JSON.stringify({bucket: 'beta', key: 'legal/msa'}),
-      headers: jsonHeaders(SERVICE_TOKEN),
+      headers: jsonHeaders(serviceToken),
       method: 'POST',
     });
     expect(response.status).toBe(200);
