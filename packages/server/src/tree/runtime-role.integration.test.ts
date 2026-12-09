@@ -46,6 +46,45 @@ describe.skipIf(!TEST_DATABASE_URL)('production runtime and retention role provi
     await pool.end();
   });
 
+  it('enqueues, drains, and consumes the invalidation outbox as runtime',async () => {
+    const treeId=randomUUID();
+    const contentId=randomUUID();
+    const invalidationId=randomUUID();
+    await pool.query("INSERT INTO documents(id,bucket,key,title) VALUES($1,'default',$2,'Runtime outbox tree')",[treeId,`task11/tree/${treeId}`]);
+    await pool.query("INSERT INTO documents(id,bucket,key,title) VALUES($1,'default',$2,'Runtime outbox content')",[contentId,`task11/content/${contentId}`]);
+    await pool.query("INSERT INTO document_trees(document_id) VALUES($1)",[treeId]);
+    const client=await restricted!.connect();
+    try {
+      await client.query(
+        `INSERT INTO tree_content_invalidations
+           (id,content_document_id,tree_document_id,node_id,actor_id,actor_name,section_digest)
+         VALUES($1,$2,$3,$4,$5,$6,$7)`,
+        [invalidationId,contentId,treeId,'node-1','runtime-actor','Runtime',"sha256:runtime"],
+      );
+      const selected=await client.query<{id:string}>(
+        'SELECT id FROM tree_content_invalidations WHERE id=$1',
+        [invalidationId],
+      );
+      expect(selected.rows).toEqual([{id:invalidationId}]);
+      await client.query(
+        'UPDATE tree_content_invalidations SET processed_at=now() WHERE id=$1',
+        [invalidationId],
+      );
+      await client.query(
+        'DELETE FROM tree_content_invalidations WHERE id=$1',
+        [invalidationId],
+      );
+      await expect(
+        client.query('DELETE FROM tree_section_signoffs'),
+      ).rejects.toThrow(/permission denied/i);
+    } finally {
+      client.release();
+      await pool.query('DELETE FROM tree_content_invalidations WHERE tree_document_id=$1',[treeId]);
+      await pool.query('DELETE FROM document_trees WHERE document_id=$1',[treeId]);
+      await pool.query('DELETE FROM documents WHERE id=ANY($1::text[])',[[treeId,contentId]]);
+    }
+  });
+
   it('serves a real app document read as runtime and proves production role gates as separate users',async () => {
     const id = randomUUID();
     await pool.query("INSERT INTO documents(id,bucket,key,title) VALUES($1,'default',$2,'Restricted read')",[id,`task11/${id}`]);

@@ -293,6 +293,91 @@ describeDb('migration runner', () => {
     }
   });
 
+  itDb('grants the invalidation outbox to the runtime and retention roles', async () => {
+    const harness = await createSchema();
+    try {
+      await runMigrations(options(harness));
+      const table = `"${harness.schema}".tree_content_invalidations`;
+      const result = await harness.client.query<{
+        runtime_select: boolean;
+        runtime_insert: boolean;
+        runtime_update: boolean;
+        runtime_delete: boolean;
+        retention_select: boolean;
+        retention_insert: boolean;
+        retention_update: boolean;
+        retention_delete: boolean;
+      }>(
+        `SELECT
+           has_table_privilege('flowdoc_tree_runtime', $1, 'SELECT') AS runtime_select,
+           has_table_privilege('flowdoc_tree_runtime', $1, 'INSERT') AS runtime_insert,
+           has_table_privilege('flowdoc_tree_runtime', $1, 'UPDATE') AS runtime_update,
+           has_table_privilege('flowdoc_tree_runtime', $1, 'DELETE') AS runtime_delete,
+           has_table_privilege('flowdoc_tree_retention', $1, 'SELECT') AS retention_select,
+           has_table_privilege('flowdoc_tree_retention', $1, 'INSERT') AS retention_insert,
+           has_table_privilege('flowdoc_tree_retention', $1, 'UPDATE') AS retention_update,
+           has_table_privilege('flowdoc_tree_retention', $1, 'DELETE') AS retention_delete`,
+        [table],
+      );
+      expect(result.rows[0]).toEqual({
+        runtime_select: true,
+        runtime_insert: true,
+        runtime_update: true,
+        runtime_delete: true,
+        retention_select: true,
+        retention_insert: false,
+        retention_update: false,
+        retention_delete: false,
+      });
+    } finally {
+      await dropSchema(harness);
+    }
+  });
+
+  itDb('rolls back 0010 after committed review activity', async () => {
+    const harness = await createSchema();
+    try {
+      await runMigrations(options(harness));
+      const documentId = randomUUID();
+      await harness.client.query(`SET search_path TO "${harness.schema}"`);
+      await harness.client.query(
+        `INSERT INTO documents(id,bucket,key,title)
+         VALUES($1,'default',$2,'Rollback review rows')`,
+        [documentId, `rollback/${documentId}`],
+      );
+      await harness.client.query(
+        `INSERT INTO document_trees(document_id) VALUES($1)`,
+        [documentId],
+      );
+      await harness.client.query(
+        `INSERT INTO document_tree_events
+           (id,document_id,tree_version,type,payload,review_only)
+         VALUES ($1,$2,1,'tree.node.renamed','{"type":"tree.node.renamed","treeVersion":1,"nodeId":"n","label":"N","at":"2026-12-08T00:00:00.000Z"}'::jsonb,false),
+                ($3,$2,1,'tree.changed','{"type":"tree.changed","treeVersion":1,"at":"2026-12-08T00:00:00.000Z"}'::jsonb,true)`,
+        [randomUUID(), documentId, randomUUID()],
+      );
+
+      const result = await rollbackMigration(10, options(harness));
+      expect(result.reverted).toEqual(['0010_tree_review_stream.sql']);
+
+      const remaining = await harness.client.query<{count: string}>(
+        `SELECT count(*)::text AS count FROM document_tree_events
+          WHERE document_id = $1`,
+        [documentId],
+      );
+      expect(remaining.rows[0]?.count).toBe('1');
+      const constraint = await harness.client.query(
+        `SELECT 1 FROM pg_constraint
+          WHERE conrelid = $1::regclass
+            AND conname = 'document_tree_events_document_id_tree_version_key'`,
+        [`"${harness.schema}".document_tree_events`],
+      );
+      expect(constraint.rowCount).toBe(1);
+    } finally {
+      await dropSchema(harness);
+    }
+  });
+
   itDb('creates a numbered migration scaffold', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'flowdoc-create-'));
     try {

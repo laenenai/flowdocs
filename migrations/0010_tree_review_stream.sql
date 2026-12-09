@@ -43,3 +43,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS tree_content_invalidations_pending_idx
 CREATE INDEX IF NOT EXISTS tree_content_invalidations_tree_idx
   ON tree_content_invalidations (tree_document_id, created_at)
   WHERE processed_at IS NULL;
+
+-- 0009 installs the role grants for tables that exist at that point. This
+-- table is created afterwards, so grant it explicitly: the runtime drains and
+-- enqueues the outbox; retention only reads the evidence.
+GRANT SELECT,INSERT,UPDATE,DELETE ON tree_content_invalidations
+  TO flowdoc_tree_runtime;
+GRANT SELECT ON tree_content_invalidations TO flowdoc_tree_retention;
