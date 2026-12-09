@@ -20,15 +20,6 @@ type TestAuthState = {
   audience: string;
 };
 
-type TestAuthOptions = {
-  /**
-   * Defaults to `true`, which blanks the ambient dev settings. A pre-Stage-3
-   * run can pass `false` to keep the ambient `AUTH_MODE` while still using a
-   * real key and issuer.
-   */
-  jwtOnly?: boolean;
-};
-
 let state: TestAuthState | undefined;
 let privateKeyPromise: Promise<CryptoKey> | undefined;
 
@@ -73,16 +64,15 @@ function getPrivateKey(current: TestAuthState): Promise<CryptoKey> {
  * Installs a deterministic JWT issuer environment before `env.ts` loads.
  * Idempotent within a worker: the keypair and temp directory are cached.
  */
-export function installTestAuthEnvironment(options: TestAuthOptions = {}): void {
-  const {jwtOnly = true} = options;
+export function installTestAuthEnvironment(): void {
   const current = ensureState();
 
-  if (jwtOnly) {
-    process.env.AUTH_MODE = '';
-    process.env.ALLOW_UNSAFE_PUBLIC_DEV_AUTH = '';
-    process.env.AUTH_SERVICE_TOKEN = '';
-    process.env.AUTH_JWKS_URL = '';
-  }
+  // The JWT-only contract refuses these variables when they are non-empty,
+  // so remove them rather than setting blank values.
+  delete process.env.AUTH_MODE;
+  delete process.env.ALLOW_UNSAFE_PUBLIC_DEV_AUTH;
+  delete process.env.AUTH_SERVICE_TOKEN;
+  process.env.AUTH_JWKS_URL = '';
 
   process.env.AUTH_ISSUER = current.issuer;
   process.env.AUTH_AUDIENCE = current.audience;
@@ -96,7 +86,6 @@ export function installTestAuthEnvironment(options: TestAuthOptions = {}): void 
 export function testAuthEnv(): NodeJS.ProcessEnv {
   const current = ensureState();
   return {
-    AUTH_MODE: process.env.AUTH_MODE ?? '',
     AUTH_ISSUER: current.issuer,
     AUTH_AUDIENCE: current.audience,
     AUTH_PUBLIC_KEY_FILE: current.publicKeyFile,
