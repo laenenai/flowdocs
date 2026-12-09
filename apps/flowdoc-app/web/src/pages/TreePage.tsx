@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { useCollaborationSocket } from 'flowdoc';
+import { useCollaborationSocket, type BlockPolicyMap } from 'flowdoc';
 
 import { ApiError } from '../api/client';
 import {
@@ -293,6 +293,26 @@ export function TreePage() {
       });
     }
     return map;
+  }, [requirements]);
+  // Per-block lock policies for the live editors. Section content documents are
+  // flat, so the block map is the operative policy: a writable section with
+  // some locked blocks stays editable in its unlocked blocks. The requirements
+  // projection carries no block instructions, so `instructions` is always null.
+  const blockPoliciesByNode = useMemo(() => {
+    const byNode = new Map<string, BlockPolicyMap>();
+    for (const section of requirements?.sections ?? []) {
+      const blocks: BlockPolicyMap = {};
+      for (const block of section.blocks) {
+        blocks[block.blockId] = {
+          blockId: block.blockId,
+          label: optionLabel(block.label, block.blockKey),
+          instructions: null,
+          locked: block.locked,
+        };
+      }
+      byNode.set(section.nodeId, blocks);
+    }
+    return byNode;
   }, [requirements]);
 
   const rootOptions = rootNode?.authoring?.addOptions ?? [];
@@ -593,15 +613,15 @@ export function TreePage() {
           ) : null}
 
           {sectionOrdered.map(({ node, depth }) => {
-            const review = requirements?.sections.find(
-              (section) => section.nodeId === node.id,
-            );
             const status = statusByNode.get(node.id);
             const isActive = focusedId === node.id;
             const canEdit = node.capabilities?.edit === true;
             const canComment = node.capabilities?.comment === true;
             const isLive = liveNodeIds.has(node.id) && liveEligible(node);
-            const hasLockedBlocks = review?.blocks.some((block) => block.locked) === true;
+            const blocks = blockPoliciesByNode.get(node.id);
+            const hasLockedBlocks = Object.values(blocks ?? {}).some(
+              (block) => block.locked,
+            );
             const Heading = depth <= 1 ? 'h2' : 'h3';
             return (
               <section
@@ -656,6 +676,7 @@ export function TreePage() {
                     contentDocumentId={node.contentDocumentId}
                     readOnly={!canEdit}
                     canComment={canComment}
+                    blocks={blocks}
                     mentions={mentions.config}
                     commands={commands.config}
                     collabUrl={config.collabUrl}

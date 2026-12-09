@@ -48,6 +48,7 @@ const editorCapture = vi.hoisted(() => ({
     collabUrl?: string;
     collaborationSocket?: unknown;
     accessToken?: string;
+    blocks?: unknown;
   }>,
 }));
 
@@ -620,6 +621,68 @@ describe('TreePage', () => {
     );
     expect(treeTokenCapture.documentId).toBe(TREE_ID);
     expect(treeTokenCapture.scope).toBe('tree');
+  });
+
+  it('passes per-block lock state to a writable live editor', async () => {
+    getTreeRequirementsMock.mockResolvedValue({
+      ...emptyRequirements,
+      sections: [
+        sectionRequirement(NODE_A, {
+          blocks: [
+            {
+              blockId: 'block-locked',
+              blockKey: 'summary',
+              label: { en: 'Summary' },
+              blockType: 'paragraph',
+              required: true,
+              present: true,
+              readonly: false,
+              locked: true,
+              canUnlock: false,
+              digest: 'd1',
+              checks: [],
+            },
+            {
+              blockId: 'block-open',
+              blockKey: 'details',
+              label: { en: 'Details' },
+              blockType: 'paragraph',
+              required: false,
+              present: true,
+              readonly: false,
+              locked: false,
+              canUnlock: false,
+              digest: 'd2',
+              checks: [],
+            },
+          ],
+        }),
+      ],
+    });
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    const introEditor = () =>
+      editorCapture.props.find((props) => props.contentDocumentId === CONTENT_A);
+    await waitFor(() => expect(introEditor()).toBeDefined());
+
+    expect(introEditor()).toMatchObject({
+      readOnly: false,
+      blocks: {
+        'block-locked': {
+          blockId: 'block-locked',
+          label: 'Summary',
+          instructions: null,
+          locked: true,
+        },
+        'block-open': {
+          blockId: 'block-open',
+          label: 'Details',
+          instructions: null,
+          locked: false,
+        },
+      },
+    });
+    expect(within(sectionElement(NODE_A)).getByText('Locked')).toBeTruthy();
   });
 
   it('shows one page-level config error instead of an endless editor spinner', async () => {
