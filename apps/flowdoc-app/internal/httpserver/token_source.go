@@ -4,15 +4,11 @@
 // the last token minted for it, so most requests reuse a token that is
 // still fresh and only the ones near expiry pay for a signature.
 //
-// A request that names one document is different: the source verifies
-// what that document resolves to with the API's metadata endpoint and,
-// when it is a tree, signs a token carrying the canonical tree-wide
-// grant. The grant is never read from the request. The comments stream
-// (/api/documents/<uuid>/comments/events) is the one exception: its
-// token is a document-narrowed read credential that no tree needs to
-// vouch for. Standalone asset/comment/annotation paths get one other
-// fallback: after metadata answers not-a-tree, app-DB membership permits a
-// document-narrowed viewer or commenter token.
+// A request that names one document is different: standalone PDF paths first
+// consult app-DB membership, and all other document IDs resolve through the
+// API's metadata endpoint. Trees receive their canonical tree-wide grant;
+// standalone members receive a document-narrowed viewer or commenter token.
+// Neither grant is read from the request.
 
 package httpserver
 
@@ -74,30 +70,28 @@ const maxContentEventDocuments = 50
 //
 // The token rules:
 //
-//   - a request whose path addresses one document (/api/documents/<uuid>
-//     or a descendant) is checked against the metadata API first. It is
-//     minted only when the document resolves to a verified tree and the
-//     authorizer grants it; the token carries a tree-wide grant for that
-//     tree and its doc remains the requested document, so a section
-//     content id works. A missing document answers 404, a refused tree
-//     grant answers 403, and a metadata outage answers 502. After only an
-//     ErrNotTree verdict, an asset/comment/annotation path may instead use
-//     the caller's app-DB membership in a standalone PDF: GET/HEAD mints a
-//     document-narrowed viewer and POST/PATCH/DELETE a commenter; everyone
-//     else gets 403. Other non-tree paths stay refused. Document-addressed
-//     tokens are never cached because their grant is resource-specific.
+//   - an asset/comment/annotation path first looks up its document and the
+//     session person's membership in the app DB. An existing standalone PDF
+//     mints locally: GET/HEAD carries viewer, POST/PATCH/DELETE commenter,
+//     and a non-member gets 404 without an upstream metadata call. A local
+//     store outage answers 502. A missing PDF row falls through to tree
+//     metadata, so trees and tree content documents keep their grants and
+//     unknown IDs keep their 404 behavior.
+//   - every other document-addressed path is checked against the metadata
+//     API and minted only for a verified, authorized tree. A refused grant
+//     answers 403 and an outage 502. Document-addressed tokens are never
+//     cached because their grant is resource-specific.
 //   - a tab stream (/api/events?documents=<uuid>,...) or the preview
 //     wake-up stream (/api/content-events?documents=<uuid>,...) verifies
 //     every named document the same way and mints one token carrying an
 //     independent tree-wide grant per resolved tree, up to eight for the
 //     tab stream and fifty for preview wake-ups. Any bad document refuses
 //     the whole stream. These tokens are never cached.
-//   - the comments stream (/api/documents/<uuid>/comments/events) is the
-//     one document-addressed read that skips the tree verification: it
-//     mints a viewer token narrowed to that document — the least role
-//     the server accepts for the stream's read check — so a document
-//     that is not a tree can still report its comment changes. Like the
-//     other document-addressed tokens it is never cached.
+//   - the comments stream (/api/documents/<uuid>/comments/events) checks
+//     standalone membership locally before any mint: members get viewer and
+//     non-members 404. Without a PDF row it keeps the legacy behavior and
+//     skips tree verification, minting a viewer narrowed to the document.
+//     Like other document-addressed tokens it is never cached.
 //   - every other request reuses the session's cached token while it
 //     outlives the reuse window; otherwise it signs a bucket-wide token
 //     — the configured demo bucket, no prefix boundary, the configured
@@ -140,21 +134,32 @@ func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, checker
 			}
 		}
 
-		// The comments stream is the narrow exception among document
-		// paths: it mints a read credential without a verified tree, so
-		// a document that is not a tree can still report its comment
-		// changes. Every other document path keeps the verification
-		// below.
+		// The comments stream keeps its legacy no-tree-verification path
+		// for non-PDF documents, but an existing PDF first requires the
+		// same local membership as every other standalone comment path.
 		if documentID := commentsEventsDocumentID(r.URL.Path); documentID != "" {
+			access, err := localPdfDocumentAccess(ctx, pdfStore, sess.Identity, documentID)
+			if err != nil {
+				return "", err
+			}
+			if access.DocumentExists {
+				return mintStandalonePdfToken(issuer, sess.Identity, bucket, documentID, http.MethodGet, access.Member)
+			}
 			return mintCommentsEventsToken(issuer, sess.Identity, bucket, documentID)
 		}
 
-		if documentID := documentAPIID(r.URL.Path); documentID != "" {
-			minted, err := mintDocumentToken(ctx, issuer, checker, authorizer, sess.Identity, bucket, documentID)
-			if pdfStore == nil || standalonePdfDocumentID(r.URL.Path) == "" || !errors.Is(err, flowdoc.ErrNotTree) {
-				return minted, err
+		if documentID := standalonePdfDocumentID(r.URL.Path); documentID != "" {
+			access, err := localPdfDocumentAccess(ctx, pdfStore, sess.Identity, documentID)
+			if err != nil {
+				return "", err
 			}
-			return mintStandalonePdfToken(ctx, issuer, pdfStore, sess.Identity, bucket, documentID, r.Method)
+			if access.DocumentExists {
+				return mintStandalonePdfToken(issuer, sess.Identity, bucket, documentID, r.Method, access.Member)
+			}
+		}
+
+		if documentID := documentAPIID(r.URL.Path); documentID != "" {
+			return mintDocumentToken(ctx, issuer, checker, authorizer, sess.Identity, bucket, documentID)
 		}
 
 		// A cached token with more than the reuse window left is
@@ -312,15 +317,25 @@ func mintEventToken(ctx context.Context, issuer *token.Issuer, checker flowdoc.T
 	return minted, nil
 }
 
-// mintStandalonePdfToken authorizes the session person against the app DB,
-// then narrows the token to this document and the least role the method needs.
-func mintStandalonePdfToken(ctx context.Context, issuer *token.Issuer, store appdb.PdfDocumentStore, identity token.Identity, bucket, documentID, method string) (string, error) {
-	_, present, err := store.GetPdfDocumentMemberRole(ctx, documentID, personFromSession(session.Session{Identity: identity}).ID)
-	if err != nil {
-		return "", fmt.Errorf("authorize standalone pdf document: %w", err)
+// localPdfDocumentAccess distinguishes an absent PDF row (which may be a
+// tree/content document) from an existing PDF without the caller's membership.
+func localPdfDocumentAccess(ctx context.Context, store appdb.PdfDocumentStore, identity token.Identity, documentID string) (appdb.PdfDocumentAccess, error) {
+	if store == nil {
+		return appdb.PdfDocumentAccess{}, nil
 	}
-	if !present {
-		return "", fmt.Errorf("standalone pdf document: %w", proxy.ErrForbidden)
+	access, err := store.GetPdfDocumentAccess(ctx, documentID, personFromSession(session.Session{Identity: identity}).ID)
+	if err != nil {
+		return appdb.PdfDocumentAccess{}, fmt.Errorf("lookup standalone pdf document access: %w: %w", proxy.ErrUpstream, err)
+	}
+	return access, nil
+}
+
+// mintStandalonePdfToken narrows the token to this document and the least role
+// the method needs. Existing PDFs hidden from non-members use the same 404 as
+// unknown documents, so the local membership check is not an existence oracle.
+func mintStandalonePdfToken(issuer *token.Issuer, identity token.Identity, bucket, documentID, method string, member bool) (string, error) {
+	if !member {
+		return "", fmt.Errorf("standalone pdf document: %w", proxy.ErrNotFound)
 	}
 	var role string
 	switch method {

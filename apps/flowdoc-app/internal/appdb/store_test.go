@@ -335,9 +335,9 @@ func TestStorePdfDocumentLifecycle(t *testing.T) {
 		t.Fatalf("duplicate create: %v", err)
 	}
 
-	role, present, err := pdfStore.GetPdfDocumentMemberRole(ctx, testDocumentID, creator.ID)
-	if err != nil || !present || role != "owner" {
-		t.Fatalf("GetPdfDocumentMemberRole() = %q, %v, %v; want owner, true, nil", role, present, err)
+	access, err := pdfStore.GetPdfDocumentAccess(ctx, testDocumentID, creator.ID)
+	if err != nil || !access.DocumentExists || !access.Member || access.Role != "owner" {
+		t.Fatalf("GetPdfDocumentAccess() = %+v, %v; want existing owner membership, nil", access, err)
 	}
 	var memberCount int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM document_members WHERE document_id = $1", testDocumentID).Scan(&memberCount); err != nil {
@@ -371,8 +371,13 @@ func TestStorePdfDocumentLifecycle(t *testing.T) {
 	if len(documents) != 0 {
 		t.Errorf("outsider documents = %#v, want none", documents)
 	}
-	if role, present, err = pdfStore.GetPdfDocumentMemberRole(ctx, secondDocumentID, "outsider@flowdoc.local"); err != nil || present || role != "" {
-		t.Errorf("outsider role = %q, %v, %v; want absent without error", role, present, err)
+	access, err = pdfStore.GetPdfDocumentAccess(ctx, secondDocumentID, "outsider@flowdoc.local")
+	if err != nil || !access.DocumentExists || access.Member || access.Role != "" {
+		t.Errorf("outsider access = %+v, %v; want existing document without membership", access, err)
+	}
+	access, err = pdfStore.GetPdfDocumentAccess(ctx, "3f6b27dd-9db4-4a39-a60a-e2d4d1d2f254", creator.ID)
+	if err != nil || access.DocumentExists || access.Member || access.Role != "" {
+		t.Errorf("unknown document access = %+v, %v; want a local miss without error", access, err)
 	}
 }
 

@@ -34,6 +34,14 @@ type PdfDocument struct {
 	CreatedAt time.Time
 }
 
+// PdfDocumentAccess distinguishes a missing PDF row from an existing PDF
+// whose caller has no membership. Role is populated only for a member.
+type PdfDocumentAccess struct {
+	DocumentExists bool
+	Member         bool
+	Role           string
+}
+
 var (
 	ErrNotOwner       = errors.New("caller is not the document owner")
 	ErrNotMember      = errors.New("person is not a document member")
@@ -60,7 +68,7 @@ type Store interface {
 type PdfDocumentStore interface {
 	CreatePdfDocument(ctx context.Context, documentID, title string, creator Person) error
 	ListPdfDocuments(ctx context.Context, personID string) ([]PdfDocument, error)
-	GetPdfDocumentMemberRole(ctx context.Context, documentID, personID string) (string, bool, error)
+	GetPdfDocumentAccess(ctx context.Context, documentID, personID string) (PdfDocumentAccess, error)
 }
 
 type PostgresStore struct {
@@ -319,17 +327,17 @@ func (s *PostgresStore) ListPdfDocuments(ctx context.Context, personID string) (
 	return documents, nil
 }
 
-func (s *PostgresStore) GetPdfDocumentMemberRole(ctx context.Context, documentID, personID string) (string, bool, error) {
-	role, err := s.queries.GetPdfDocumentMemberRole(ctx, sqlc.GetPdfDocumentMemberRoleParams{
+func (s *PostgresStore) GetPdfDocumentAccess(ctx context.Context, documentID, personID string) (PdfDocumentAccess, error) {
+	role, err := s.queries.GetPdfDocumentAccess(ctx, sqlc.GetPdfDocumentAccessParams{
 		DocumentID: documentID, PersonID: personID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return PdfDocumentAccess{}, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("get pdf document member role: %w", err)
+		return PdfDocumentAccess{}, fmt.Errorf("get pdf document access: %w", err)
 	}
-	return role, true, nil
+	return PdfDocumentAccess{DocumentExists: true, Member: role.Valid, Role: role.String}, nil
 }
 
 func lockDocument(ctx context.Context, tx pgx.Tx, documentID string) error {

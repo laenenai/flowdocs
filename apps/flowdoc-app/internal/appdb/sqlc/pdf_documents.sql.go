@@ -11,21 +11,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const getPdfDocumentMemberRole = `-- name: GetPdfDocumentMemberRole :one
+const getPdfDocumentAccess = `-- name: GetPdfDocumentAccess :one
 SELECT m.role
 FROM pdf_documents AS d
-JOIN document_members AS m ON m.document_id = d.document_id
-WHERE d.document_id = $1 AND m.person_id = $2
+LEFT JOIN document_members AS m
+  ON m.document_id = d.document_id AND m.person_id = $2
+WHERE d.document_id = $1
 `
 
-type GetPdfDocumentMemberRoleParams struct {
+type GetPdfDocumentAccessParams struct {
 	DocumentID string
 	PersonID   string
 }
 
-func (q *Queries) GetPdfDocumentMemberRole(ctx context.Context, arg GetPdfDocumentMemberRoleParams) (string, error) {
-	row := q.db.QueryRow(ctx, getPdfDocumentMemberRole, arg.DocumentID, arg.PersonID)
-	var role string
+func (q *Queries) GetPdfDocumentAccess(ctx context.Context, arg GetPdfDocumentAccessParams) (pgtype.Text, error) {
+	row := q.db.QueryRow(ctx, getPdfDocumentAccess, arg.DocumentID, arg.PersonID)
+	var role pgtype.Text
 	err := row.Scan(&role)
 	return role, err
 }

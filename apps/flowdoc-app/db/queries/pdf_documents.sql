@@ -15,8 +15,9 @@ JOIN document_members AS m ON m.document_id = d.document_id
 WHERE m.person_id = $1
 ORDER BY d.created_at DESC, d.document_id DESC;
 
--- name: GetPdfDocumentMemberRole :one
+-- name: GetPdfDocumentAccess :one
 SELECT m.role
 FROM pdf_documents AS d
-JOIN document_members AS m ON m.document_id = d.document_id
-WHERE d.document_id = $1 AND m.person_id = $2;
+LEFT JOIN document_members AS m
+  ON m.document_id = d.document_id AND m.person_id = $2
+WHERE d.document_id = $1;

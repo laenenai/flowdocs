@@ -78,18 +78,18 @@ func (s *pdfDocumentStoreFake) ListPdfDocuments(_ context.Context, personID stri
 	return documents, nil
 }
 
-func (s *pdfDocumentStoreFake) GetPdfDocumentMemberRole(_ context.Context, documentID, personID string) (string, bool, error) {
+func (s *pdfDocumentStoreFake) GetPdfDocumentAccess(_ context.Context, documentID, personID string) (appdb.PdfDocumentAccess, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.roleCalls++
 	if s.roleErr != nil {
-		return "", false, s.roleErr
+		return appdb.PdfDocumentAccess{}, s.roleErr
 	}
 	if _, exists := s.documents[documentID]; !exists {
-		return "", false, nil
+		return appdb.PdfDocumentAccess{}, nil
 	}
 	role, present := s.members[documentID][personID]
-	return role, present, nil
+	return appdb.PdfDocumentAccess{DocumentExists: true, Member: present, Role: role}, nil
 }
 
 func (s *pdfDocumentStoreFake) add(documentID, personID, role, title string, createdAt time.Time) {

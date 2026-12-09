@@ -989,7 +989,7 @@ func TestTokenSourceEventGrantFailsClosedForASectionOutsideScope(t *testing.T) {
 	}
 }
 
-// TestTokenSourceStandalonePdfRoleMatrix pins tree-first resolution and the
+// TestTokenSourceStandalonePdfRoleMatrix pins local-first resolution and the
 // least-privilege standalone grant for every supported method.
 func TestTokenSourceStandalonePdfRoleMatrix(t *testing.T) {
 	for _, tc := range []struct {
@@ -1029,8 +1029,8 @@ func TestTokenSourceStandalonePdfRoleMatrix(t *testing.T) {
 				if len(claims.TreeGrants) != 0 {
 					t.Errorf("treeGrants = %+v, want none for a standalone document", claims.TreeGrants)
 				}
-				if f.checker.calls != 1 {
-					t.Errorf("metadata calls = %d, want the tree check to run first exactly once", f.checker.calls)
+				if f.checker.calls != 0 {
+					t.Errorf("metadata calls = %d, want zero for a locally authorized standalone PDF", f.checker.calls)
 				}
 				stored, getErr := f.sessions.Get(f.session.ID)
 				if getErr != nil {
@@ -1044,13 +1044,11 @@ func TestTokenSourceStandalonePdfRoleMatrix(t *testing.T) {
 	}
 }
 
-// TestTokenSourceTreeDocumentKeepsTreeGrantOnStandaloneCapablePath proves the
-// PDF fallback runs only after ErrNotTree, never merely because the URL family
-// also serves standalone PDFs.
+// TestTokenSourceTreeDocumentKeepsTreeGrantOnStandaloneCapablePath proves a
+// document without a PDF row falls through to the existing tree authorizer.
 func TestTokenSourceTreeDocumentKeepsTreeGrantOnStandaloneCapablePath(t *testing.T) {
 	f := newTokenSourceFixture(t)
 	store := newPdfDocumentStoreFake()
-	store.add(testDocumentID, "ada@example.com", "member", "Not really standalone", time.Now())
 	f.pdfStore = store
 	r := httptest.NewRequest(http.MethodPost, "/api/documents/"+testDocumentID+"/annotations", nil)
 	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
@@ -1064,15 +1062,15 @@ func TestTokenSourceTreeDocumentKeepsTreeGrantOnStandaloneCapablePath(t *testing
 	if claims.Role != token.RoleOwner || len(claims.TreeGrants) != 1 || claims.TreeGrants[0] != want {
 		t.Errorf("role/grants = %q/%+v, want owner/%+v", claims.Role, claims.TreeGrants, want)
 	}
-	if store.roleCalls != 0 {
-		t.Errorf("PDF membership calls = %d, want 0 for a resolved tree", store.roleCalls)
+	if store.roleCalls != 1 || f.checker.calls != 1 {
+		t.Errorf("PDF membership/metadata calls = %d/%d, want one local miss then one tree check", store.roleCalls, f.checker.calls)
 	}
 }
 
-// TestTokenSourceStandalonePdfNonMemberIsForbidden proves a known standalone
-// document cannot mint for another person. The only upstream interaction is
-// the mandatory tree metadata check; no document token exists to forward.
-func TestTokenSourceStandalonePdfNonMemberIsForbidden(t *testing.T) {
+// TestTokenSourceStandalonePdfNonMemberIsNotFound proves a known standalone
+// document cannot mint for another person or be distinguished from an unknown
+// document by an upstream verdict.
+func TestTokenSourceStandalonePdfNonMemberIsNotFound(t *testing.T) {
 	f := newTokenSourceFixture(t)
 	f.checker.err = flowdoc.ErrNotTree
 	store := newPdfDocumentStoreFake()
@@ -1082,26 +1080,110 @@ func TestTokenSourceStandalonePdfNonMemberIsForbidden(t *testing.T) {
 	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
 
 	got, err := f.source("default", token.RoleOwner)(context.Background(), r)
-	if got != "" || !errors.Is(err, proxy.ErrForbidden) {
-		t.Errorf("token/error = %q/%v, want empty/proxy.ErrForbidden", got, err)
+	if got != "" || !errors.Is(err, proxy.ErrNotFound) {
+		t.Errorf("token/error = %q/%v, want empty/proxy.ErrNotFound", got, err)
 	}
-	if f.checker.calls != 1 || store.roleCalls != 1 {
-		t.Errorf("metadata/membership calls = %d/%d, want 1/1 and no forwarded request", f.checker.calls, store.roleCalls)
+	if f.checker.calls != 0 || store.roleCalls != 1 {
+		t.Errorf("metadata/membership calls = %d/%d, want 0/1 and no forwarded request", f.checker.calls, store.roleCalls)
 	}
 }
 
-// TestTokenSourceUnknownStandaloneDocumentIsForbidden checks the indistinct
-// fail-closed verdict for an unknown non-tree document.
-func TestTokenSourceUnknownStandaloneDocumentIsForbidden(t *testing.T) {
+// TestTokenSourceUnknownStandaloneDocumentIsNotFound checks the local miss
+// falls through to the existing tree metadata path, which returns the same 404
+// verdict as a non-member of a known standalone document.
+func TestTokenSourceUnknownStandaloneDocumentIsNotFound(t *testing.T) {
 	f := newTokenSourceFixture(t)
-	f.checker.err = flowdoc.ErrNotTree
-	f.pdfStore = newPdfDocumentStoreFake()
+	f.checker.err = flowdoc.ErrNotFound
+	store := newPdfDocumentStoreFake()
+	f.pdfStore = store
 	r := httptest.NewRequest(http.MethodGet, "/api/documents/"+pdfTestDocumentID+"/assets", nil)
 	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
 
 	got, err := f.source("default", token.RoleOwner)(context.Background(), r)
-	if got != "" || !errors.Is(err, proxy.ErrForbidden) {
-		t.Errorf("token/error = %q/%v, want empty/proxy.ErrForbidden", got, err)
+	if got != "" || !errors.Is(err, proxy.ErrNotFound) {
+		t.Errorf("token/error = %q/%v, want empty/proxy.ErrNotFound", got, err)
+	}
+	if store.roleCalls != 1 || f.checker.calls != 1 {
+		t.Errorf("membership/metadata calls = %d/%d, want one local miss then one tree check", store.roleCalls, f.checker.calls)
+	}
+}
+
+// TestTokenSourceStandaloneStoreFailureIsUpstream fails closed without using
+// a tree/legacy path to bypass an app-DB outage.
+func TestTokenSourceStandaloneStoreFailureIsUpstream(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	f.checker.err = flowdoc.ErrNotTree
+	store := newPdfDocumentStoreFake()
+	store.roleErr = errors.New("database unavailable")
+	f.pdfStore = store
+	r := httptest.NewRequest(http.MethodGet, "/api/documents/"+pdfTestDocumentID+"/assets", nil)
+	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+
+	got, err := f.source("default", token.RoleOwner)(context.Background(), r)
+	if got != "" || !errors.Is(err, proxy.ErrUpstream) {
+		t.Errorf("token/error = %q/%v, want empty/proxy.ErrUpstream", got, err)
+	}
+	if f.checker.calls != 0 {
+		t.Errorf("metadata calls = %d, want zero after the local store failure", f.checker.calls)
+	}
+}
+
+// TestTokenSourceStandaloneCommentsEventsChecksMembership keeps the existing
+// viewer credential for members but hides known standalone documents from
+// non-members with the same 404 used for unknown documents.
+func TestTokenSourceStandaloneCommentsEventsChecksMembership(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		personID  string
+		wantError error
+	}{
+		{name: "member", personID: "ada@example.com"},
+		{name: "non-member", personID: "grace@example.com", wantError: proxy.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTokenSourceFixture(t)
+			store := newPdfDocumentStoreFake()
+			store.add(pdfTestDocumentID, tc.personID, "owner", "Standalone", time.Now())
+			f.pdfStore = store
+
+			got, err := f.source("default", token.RoleOwner)(context.Background(), f.commentsEventsRequest(pdfTestDocumentID, ""))
+			if tc.wantError != nil {
+				if got != "" || !errors.Is(err, tc.wantError) {
+					t.Fatalf("token/error = %q/%v, want empty/%v", got, err, tc.wantError)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("source error = %v, want nil", err)
+				}
+				claims := verifyToken(t, f, got)
+				if claims.Role != token.RoleViewer || claims.Doc != pdfTestDocumentID || len(claims.TreeGrants) != 0 {
+					t.Errorf("role/doc/grants = %q/%q/%+v, want viewer/%s/none", claims.Role, claims.Doc, claims.TreeGrants, pdfTestDocumentID)
+				}
+			}
+			if f.checker.calls != 0 || store.roleCalls != 1 {
+				t.Errorf("metadata/membership calls = %d/%d, want 0/1", f.checker.calls, store.roleCalls)
+			}
+		})
+	}
+}
+
+// TestTokenSourceTreeCommentsEventsUnchanged proves an empty PDF lookup leaves
+// the pre-existing comments-events credential and metadata behavior untouched.
+func TestTokenSourceTreeCommentsEventsUnchanged(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	store := newPdfDocumentStoreFake()
+	f.pdfStore = store
+
+	got, err := f.source("default", token.RoleOwner)(context.Background(), f.commentsEventsRequest(testDocumentID, ""))
+	if err != nil {
+		t.Fatalf("source error = %v, want nil", err)
+	}
+	claims := verifyToken(t, f, got)
+	if claims.Role != token.RoleViewer || claims.Doc != testDocumentID || len(claims.TreeGrants) != 0 {
+		t.Errorf("role/doc/grants = %q/%q/%+v, want viewer/%s/none", claims.Role, claims.Doc, claims.TreeGrants, testDocumentID)
+	}
+	if store.roleCalls != 1 || f.checker.calls != 0 {
+		t.Errorf("membership/metadata calls = %d/%d, want one local miss and no metadata call", store.roleCalls, f.checker.calls)
 	}
 }
 
@@ -1167,5 +1249,8 @@ func TestTokenSourceNeverReusesStandaloneTokenForAnotherDocument(t *testing.T) {
 	claims := verifyToken(t, f, second)
 	if claims.Doc != secondDocumentID {
 		t.Errorf("second token doc = %q, want %q", claims.Doc, secondDocumentID)
+	}
+	if f.checker.calls != 0 {
+		t.Errorf("metadata calls = %d, want zero for two locally authorized documents", f.checker.calls)
 	}
 }
