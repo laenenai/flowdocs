@@ -63,6 +63,24 @@ const mocks = vi.hoisted(() => {
         : {bucket: 'other', id, key: 'secret/other'},
     ),
     getDocumentState: vi.fn(async () => null),
+    getPdfAnnotation: vi.fn(async (documentId: string, assetId: string, annotationId: string) =>
+      documentId === '11111111-1111-4111-8111-111111111111' &&
+      assetId === '33333333-3333-4333-8333-333333333333' &&
+      annotationId === 'annotation-1'
+        ? {
+          id: annotationId,
+          assetId,
+          page: 3,
+          kind: 'highlight' as const,
+          geometry: {quads: [{x: 1, y: 2, w: 3, h: 4}]},
+          quote: '',
+          style: {},
+          authorId: 'user_123',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        }
+        : null,
+    ),
     getTranslation: vi.fn(async () => null),
     getVersion: vi.fn(async () => null),
     importDocumentMarkdown: vi.fn(async () => undefined),
@@ -179,6 +197,14 @@ vi.mock('./assets.js', () => ({
 
 vi.mock('./assets-db.js', () => ({
   getAsset: mocks.getAsset,
+}));
+
+vi.mock('./pdf-annotations-db.js', () => ({
+  createPdfAnnotation: vi.fn(),
+  deletePdfAnnotation: vi.fn(),
+  getPdfAnnotation: mocks.getPdfAnnotation,
+  listPdfAnnotations: vi.fn(async () => []),
+  updatePdfAnnotation: vi.fn(),
 }));
 
 vi.mock('./db.js', () => ({

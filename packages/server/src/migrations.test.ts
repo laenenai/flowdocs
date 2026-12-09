@@ -36,6 +36,7 @@ const BASELINE_MIGRATIONS = [
   '0010_tree_review_stream.sql',
   '0011_pdf_assets.sql',
   '0012_comment_pdf_anchor.sql',
+  '0013_pdf_annotations.sql',
 ];
 
 type SchemaHarness = {
@@ -174,6 +175,7 @@ describeDb('migration runner', () => {
       await runMigrations(options(harness));
       const result = await rollbackMigration(2, options(harness));
       expect(result.reverted).toEqual([
+        '0013_pdf_annotations.sql',
         '0012_comment_pdf_anchor.sql',
         '0011_pdf_assets.sql',
         '0010_tree_review_stream.sql',
@@ -199,6 +201,7 @@ describeDb('migration runner', () => {
         '0010_tree_review_stream.sql',
         '0011_pdf_assets.sql',
         '0012_comment_pdf_anchor.sql',
+        '0013_pdf_annotations.sql',
       ]);
     } finally {
       await dropSchema(harness);
@@ -367,6 +370,7 @@ describeDb('migration runner', () => {
       // At-or-above semantics: 0011 and 0012 are above 10, so they revert
       // first, then 0010 — the review rows this test commits and counts on.
       expect(result.reverted).toEqual([
+        '0013_pdf_annotations.sql',
         '0012_comment_pdf_anchor.sql',
         '0011_pdf_assets.sql',
         '0010_tree_review_stream.sql',

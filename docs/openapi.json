@@ -1726,6 +1726,202 @@
         }
       }
     },
+    "/api/documents/{id}/assets/{assetId}/annotations": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "$ref": "#/components/parameters/AssetId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Assets"
+        ],
+        "summary": "List live PDF annotations",
+        "description": "Returns live annotations for this document and asset in stable creation order. Requires read capability; soft-deleted rows are omitted.",
+        "operationId": "listPdfAnnotations",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Live PDF annotations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdfAnnotationsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Assets"
+        ],
+        "summary": "Create a PDF annotation",
+        "description": "Creates a mark on a zero-based page of this PDF asset. Requires comment capability. The actor and asset are taken from the verified token and route, never from a client-supplied authorId. The page must exist in the asset, quads are capped at 256, and quotes at 8 KiB of UTF-8.",
+        "operationId": "createPdfAnnotation",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePdfAnnotationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created PDF annotation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdfAnnotation"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/assets/{assetId}/annotations/{annotationId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "$ref": "#/components/parameters/AssetId"
+        },
+        {
+          "name": "annotationId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          }
+        }
+      ],
+      "patch": {
+        "tags": [
+          "Assets"
+        ],
+        "summary": "Update a PDF annotation",
+        "description": "Requires comment capability. The author may update their own annotation; another actor also needs the document write (edit) capability. The annotation must remain on the same document and asset, and authorId never changes.",
+        "operationId": "updatePdfAnnotation",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePdfAnnotationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated PDF annotation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdfAnnotation"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Assets"
+        ],
+        "summary": "Soft-delete a PDF annotation",
+        "description": "Requires comment capability. The author may delete their own annotation; another actor also needs document write (edit). Deleting hides the row from lists and PDF-comment anchor checks without deleting any comment thread.",
+        "operationId": "deletePdfAnnotation",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Soft-deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/api/buckets": {
       "get": {
         "tags": [
@@ -4827,6 +5023,215 @@
           }
         }
       },
+      "PdfRect": {
+        "type": "object",
+        "required": [
+          "x",
+          "y",
+          "w",
+          "h"
+        ],
+        "properties": {
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "w": {
+            "type": "number"
+          },
+          "h": {
+            "type": "number"
+          }
+        },
+        "description": "Rectangle in PDF user-space points."
+      },
+      "PdfAnnotationGeometry": {
+        "type": "object",
+        "properties": {
+          "quads": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/PdfRect"
+            }
+          },
+          "rect": {
+            "$ref": "#/components/schemas/PdfRect"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "x",
+                "y"
+              ],
+              "properties": {
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        },
+        "description": "Geometry in PDF points. All coordinates must be finite."
+      },
+      "PdfAnnotation": {
+        "type": "object",
+        "required": [
+          "id",
+          "assetId",
+          "page",
+          "kind",
+          "geometry",
+          "quote",
+          "style",
+          "authorId",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "assetId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Zero-based page index in this asset."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "highlight",
+              "underline",
+              "strikeout",
+              "pin",
+              "rect",
+              "ink"
+            ]
+          },
+          "geometry": {
+            "$ref": "#/components/schemas/PdfAnnotationGeometry"
+          },
+          "quote": {
+            "type": "string",
+            "description": "Covered text, capped at 8 KiB of UTF-8."
+          },
+          "style": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Opaque host-defined rendering hints."
+          },
+          "authorId": {
+            "type": "string",
+            "description": "Verified token actor; immutable after creation."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PdfAnnotationsResponse": {
+        "type": "object",
+        "required": [
+          "annotations"
+        ],
+        "properties": {
+          "annotations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PdfAnnotation"
+            }
+          }
+        }
+      },
+      "CreatePdfAnnotationRequest": {
+        "type": "object",
+        "required": [
+          "page",
+          "kind",
+          "geometry",
+          "quote",
+          "style"
+        ],
+        "properties": {
+          "page": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "highlight",
+              "underline",
+              "strikeout",
+              "pin",
+              "rect",
+              "ink"
+            ]
+          },
+          "geometry": {
+            "$ref": "#/components/schemas/PdfAnnotationGeometry"
+          },
+          "quote": {
+            "type": "string",
+            "description": "At most 8 KiB of UTF-8."
+          },
+          "style": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "UpdatePdfAnnotationRequest": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "highlight",
+              "underline",
+              "strikeout",
+              "pin",
+              "rect",
+              "ink"
+            ]
+          },
+          "geometry": {
+            "$ref": "#/components/schemas/PdfAnnotationGeometry"
+          },
+          "quote": {
+            "type": "string",
+            "description": "At most 8 KiB of UTF-8."
+          },
+          "style": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
       "CommentAnchor": {
         "oneOf": [
           {
@@ -5154,13 +5559,13 @@
           "annotationId": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_-]{1,64}$",
-            "description": "PDF annotation linked to this thread; supply with assetId and page."
+            "description": "Existing live PDF annotation linked to this thread; supply with assetId and page. The annotation must belong to the same document and asset or the request returns 404."
           },
           "page": {
             "type": "integer",
             "minimum": 0,
             "maximum": 2147483647,
-            "description": "Zero-based PDF page index; supply with assetId and annotationId."
+            "description": "Zero-based PDF page index; supply with assetId and annotationId. A page different from the live annotation returns 422 with code PdfAnnotationPageMismatch."
           },
           "blockId": {
             "type": "string",

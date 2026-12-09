@@ -9,6 +9,7 @@ import express, {
   type Response,
 } from 'express';
 
+import type {AccessClaims} from './auth-types.js';
 import {
   AssetNotFoundError,
   AssetTooLargeError,
@@ -26,6 +27,18 @@ import {
   PdfTooManyPagesError,
 } from './assets-types.js';
 import {pdfResponseHeaders} from './pdf-serving.js';
+import {
+  readPdfAnnotationCreate,
+  readPdfAnnotationUpdate,
+  type PdfAnnotation,
+} from './pdf-annotations.js';
+import {
+  createPdfAnnotation,
+  deletePdfAnnotation,
+  getPdfAnnotation,
+  listPdfAnnotations,
+  updatePdfAnnotation,
+} from './pdf-annotations-db.js';
 import {
   addCommentReply,
   createCommentThread,
@@ -525,6 +538,27 @@ function requireCommentId(value: string): string {
     throw new HttpError(400, 'Invalid comment id');
   }
   return value;
+}
+
+function requireAnnotationId(value: string): string {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(value)) {
+    throw new HttpError(400, 'Invalid annotation id');
+  }
+  return value;
+}
+
+function assertPdfAnnotationMutationAllowed(
+  claims: AccessClaims,
+  annotation: PdfAnnotation,
+): void {
+  // The role model calls its general edit capability `write`. Authors can
+  // mutate their own marks with `comment`; others also need document write.
+  if (
+    annotation.authorId !== claims.actor.id &&
+    !hasCapability(claims.role, 'write')
+  ) {
+    throw new HttpError(403, 'Insufficient permissions');
+  }
 }
 
 function readOptionalTemplateId(value: unknown): string | undefined {
@@ -1255,6 +1289,81 @@ export function createApi(
   );
 
   app.get(
+    '/api/documents/:id/assets/:assetId/annotations',
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      const assetId = requireAssetId(pathParam(req, 'assetId'));
+      await requireDocumentAccess(req, id, 'read');
+      const asset = await getAsset(id, assetId);
+      if (asset === null) throw new HttpError(404, 'Asset not found');
+      res.json({annotations: await listPdfAnnotations(id, assetId)});
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/assets/:assetId/annotations',
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      const assetId = requireAssetId(pathParam(req, 'assetId'));
+      const claims = await requireDocumentAccess(req, id, 'comment');
+      const asset = await getAsset(id, assetId);
+      if (asset === null) throw new HttpError(404, 'Asset not found');
+      const input = readPdfAnnotationCreate(req.body, asset.pageCount ?? null);
+      const annotation = await createPdfAnnotation(
+        id,
+        assetId,
+        claims.actor.id,
+        input,
+      );
+      res.status(201).json(annotation);
+    }),
+  );
+
+  app.patch(
+    '/api/documents/:id/assets/:assetId/annotations/:annotationId',
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      const assetId = requireAssetId(pathParam(req, 'assetId'));
+      const annotationId = requireAnnotationId(pathParam(req, 'annotationId'));
+      const claims = await requireDocumentAccess(req, id, 'comment');
+      const asset = await getAsset(id, assetId);
+      if (asset === null) throw new HttpError(404, 'Asset not found');
+      const existing = await getPdfAnnotation(id, assetId, annotationId);
+      if (existing === null) {
+        throw new HttpError(404, 'PDF annotation not found');
+      }
+      assertPdfAnnotationMutationAllowed(claims, existing);
+      const input = readPdfAnnotationUpdate(req.body, existing, asset.pageCount ?? null);
+      const annotation = await updatePdfAnnotation(id, assetId, annotationId, input);
+      if (annotation === null) {
+        throw new HttpError(404, 'PDF annotation not found');
+      }
+      res.json(annotation);
+    }),
+  );
+
+  app.delete(
+    '/api/documents/:id/assets/:assetId/annotations/:annotationId',
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      const assetId = requireAssetId(pathParam(req, 'assetId'));
+      const annotationId = requireAnnotationId(pathParam(req, 'annotationId'));
+      const claims = await requireDocumentAccess(req, id, 'comment');
+      const asset = await getAsset(id, assetId);
+      if (asset === null) throw new HttpError(404, 'Asset not found');
+      const existing = await getPdfAnnotation(id, assetId, annotationId);
+      if (existing === null) {
+        throw new HttpError(404, 'PDF annotation not found');
+      }
+      assertPdfAnnotationMutationAllowed(claims, existing);
+      if (!(await deletePdfAnnotation(id, assetId, annotationId))) {
+        throw new HttpError(404, 'PDF annotation not found');
+      }
+      res.status(204).end();
+    }),
+  );
+
+  app.get(
     '/api/documents/:id/markdown',
     expensiveEndpointLimiter,
     collaborationReady,
@@ -1485,6 +1594,23 @@ export function createApi(
         const asset = await getAsset(id, anchor.assetId);
         if (!asset) {
           throw new HttpError(404, 'Asset not found');
+        }
+        if ('annotationId' in anchor) {
+          const annotation = await getPdfAnnotation(
+            id,
+            anchor.assetId,
+            anchor.annotationId,
+          );
+          if (annotation === null) {
+            throw new HttpError(404, 'PDF annotation not found');
+          }
+          if (annotation.page !== anchor.page) {
+            throw new HttpError(
+              422,
+              'PDF annotation page does not match the comment anchor',
+              'PdfAnnotationPageMismatch',
+            );
+          }
         }
       }
       const thread = await createCommentThread(id, {
