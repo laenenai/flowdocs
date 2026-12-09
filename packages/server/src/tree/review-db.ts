@@ -503,6 +503,11 @@ export async function loadSectionRequirement(
     access === undefined
       ? null
       : resolveNodeCapabilities(tree, nodeId, access.claims);
+  const roleCanOverrideLock =
+    access !== undefined &&
+    (sectionType.lockOverrideRoles?.includes(access.claims.role) ?? false);
+  const mayUnlockLock =
+    capabilities?.has('manage_tree') === true || roleCanOverrideLock;
   const blocks: TreeRequirementBlock[] = node.blocks.map((block) => {
     const projection = projections.get(block.blockId);
     return {
@@ -514,11 +519,30 @@ export async function loadSectionRequirement(
       present: projection !== undefined,
       readonly: block.readonly,
       locked: block.locked,
-      canUnlock: false,
+      canUnlock: block.readonly && mayUnlockLock,
       digest: projection === undefined ? '' : blockContentDigest(projection),
       checks: checks.filter((check) => check.blockId === block.blockId),
     };
   });
+
+  const actions = allowedActionsFor({
+    state,
+    review: sectionType.review,
+    requiredMet,
+    blockingChecksPass,
+    contentDocumentId: node.contentDocumentId,
+    canWrite: capabilities?.has('edit') ?? false,
+    canReview: capabilities?.has('review') ?? false,
+  });
+  if (
+    capabilities?.has('edit') === true &&
+    blocks.some((block) => block.readonly && !block.locked)
+  ) {
+    actions.push('lock');
+  }
+  if (blocks.some((block) => block.readonly && block.locked && block.canUnlock)) {
+    actions.push('unlock');
+  }
 
   return {
     nodeId,
@@ -530,15 +554,7 @@ export async function loadSectionRequirement(
     blocks,
     checks,
     latestSignoff: signoffs.at(-1) ?? null,
-    allowedActions: allowedActionsFor({
-      state,
-      review: sectionType.review,
-      requiredMet,
-      blockingChecksPass,
-      contentDocumentId: node.contentDocumentId,
-      canWrite: capabilities?.has('edit') ?? false,
-      canReview: capabilities?.has('review') ?? false,
-    }),
+    allowedActions: actions,
     requiredMet,
     blockingChecksPass,
   };

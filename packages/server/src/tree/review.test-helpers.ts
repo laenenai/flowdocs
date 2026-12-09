@@ -317,11 +317,13 @@ export function createReviewHarness(prefix: string) {
     });
   }
 
-  async function setup(): Promise<void> {
+  async function setup(
+    manifestFor?: (id: string) => TreeTemplateManifest,
+  ): Promise<void> {
     const id = `${prefix}-${randomUUID()}`;
     templateIds.add(id);
     template = await publishTemplate({
-      manifest: reviewManifest(id),
+      manifest: manifestFor?.(id) ?? reviewManifest(id),
       scope: 'deployment',
     });
   }
