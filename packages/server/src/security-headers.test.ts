@@ -102,7 +102,7 @@ test('serves the exact PDF-safe directive set by default', async () => {
       "worker-src 'self' blob:; img-src 'self' blob: data:; " +
       "style-src 'self' 'unsafe-inline'; object-src 'none'; " +
       "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; " +
-      "connect-src 'self'",
+      "connect-src 'self'; report-uri /api/csp-report",
   );
 });
 

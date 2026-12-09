@@ -3,7 +3,7 @@
   "info": {
     "title": "FlowDoc Collaboration API",
     "version": "0.1.0",
-    "description": "HTTP API for the FlowDoc collaborative document server. Application data and document routes require a verified JWT; document content routes require a bucket/prefix-scoped document token, while bucket administration and cross-bucket moves require a short-lived service-admin JWT. Operational endpoints are intentionally unauthenticated exceptions: GET /api/health, GET /api/ready, GET /metrics, and the OpenAPI/discovery surfaces (/openapi.json, /docs, /api). Hocuspocus WebSocket synchronization is documented separately and is not part of this HTTP contract.",
+    "description": "HTTP API for the FlowDoc collaborative document server. Application data and document routes require a verified JWT; document content routes require a bucket/prefix-scoped document token, while bucket administration and cross-bucket moves require a short-lived service-admin JWT. Operational endpoints are intentionally unauthenticated exceptions: GET /api/health, GET /api/ready, GET /metrics, POST /api/csp-report, and the OpenAPI/discovery surfaces (/openapi.json, /docs, /api). Hocuspocus WebSocket synchronization is documented separately and is not part of this HTTP contract.",
     "license": {
       "name": "Proprietary"
     },
@@ -98,6 +98,43 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/csp-report": {
+      "post": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Submit a sanitized CSP violation report",
+        "description": "Unauthenticated, rate-limited CSP Level 2 and Level 3 report intake with an 8 KiB body cap. Report URIs and samples are never logged or stored.",
+        "operationId": "submitCspReport",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/csp-report": {},
+            "application/reports+json": {},
+            "application/json": {},
+            "text/plain": {}
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Report accepted for sanitized telemetry"
+          },
+          "400": {
+            "description": "Malformed report"
+          },
+          "413": {
+            "description": "Report exceeds 8 KiB"
+          },
+          "415": {
+            "description": "Unsupported report media type"
+          },
+          "429": {
+            "description": "Client report limit exceeded"
           }
         }
       }

@@ -110,7 +110,7 @@ func withSecurityHeaders(next http.Handler, cfg SecurityHeadersConfig) http.Hand
 	if connectSrc == "" {
 		connectSrc = "'self'"
 	}
-	csp := cspDirectives + "; connect-src " + connectSrc
+	csp := cspDirectives + "; connect-src " + connectSrc + "; report-uri /api/csp-report"
 	cspHeader := "Content-Security-Policy"
 	if cfg.CSPReportOnly {
 		cspHeader = "Content-Security-Policy-Report-Only"

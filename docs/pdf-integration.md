@@ -311,6 +311,8 @@ style-src 'self' 'unsafe-inline';
 object-src 'none';
 frame-ancestors 'none';
 base-uri 'none';
+form-action 'self';
+report-uri /api/csp-report;
 ```
 
 What each piece is for:
@@ -327,6 +329,9 @@ What each piece is for:
   `loadBytes` fetches, and your comment/annotation endpoints.
 - `img-src blob: data:` — the block's thumbnail and viewer surfaces use
   short-lived object URLs.
+- `report-uri /api/csp-report` — sends violation telemetry to the same-origin,
+  sanitized intake below. This adds only a reporting destination; it does not
+  widen any source directive.
 - Add `X-Content-Type-Options: nosniff`, `Referrer-Policy`,
   `Permissions-Policy`, and HSTS at your ingress. Add COOP/COEP only if the
   engine uses threads or `SharedArrayBuffer` — then prove it on Safari first.
@@ -349,6 +354,62 @@ None of this is required merely to *embed* the viewer UI — without a renderer
 the viewer shows a typed error — but a host that wires an engine should treat
 the list above as release requirements. The passing showcase E2E does not close
 the worker-isolation or real-iPad items.
+
+## Server audit and observability
+
+The reference Node adapter writes `pdf_audit_events` rows with an actor id,
+optional document/asset/annotation ids, action, result, and the existing
+`X-Request-Id`. These are **identifiers only**: never PDF or annotation bodies,
+quotes, geometry, document bytes, blocked/document/source URIs, or script
+samples. Upload and annotation audit inserts are part of their mutations and a
+database error reaches the caller. Read audit is best-effort so a failed insert
+cannot block an otherwise readable download; it emits a sanitized operational
+event and increments `flowdoc_pdf_audit_failures_total` instead.
+
+| Action | Result | Emitted for |
+| --- | --- | --- |
+| `upload` | `success`, `failure` | Successful PDF storage and bad/failed upload attempts |
+| `view` / `download` | `success` | Asset GET, selected by response `Content-Disposition` |
+| `annotation.create` | `success`, `failure` | Annotation creation attempts after document authorization |
+| `annotation.update` | `success`, `failure` | Annotation patch attempts after document authorization |
+| `annotation.delete` | `success`, `failure` | Annotation deletion attempts after document authorization |
+| `worker.failure` | `failure` | Upload-time server parse-worker error/exit/fatal/OOM |
+| `feature.denied` | `denied` | PDF upload or annotation mutation rejected by the feature flag |
+
+The existing metrics registry exposes only these bounded PDF families. The
+registry-wide instance id is the only additional label.
+
+| Counter | Labels and fixed values |
+| --- | --- |
+| `flowdoc_pdf_parse_failures_total` | `reason`: `malformed`, `too_many_pages`, `timeout`, `worker`, `busy` |
+| `flowdoc_pdf_worker_crashes_total` | `kind`: `error`, `exit`, `messageerror`, `fatal` |
+| `flowdoc_pdf_oom_total` | no PDF-specific labels |
+| `flowdoc_pdf_csp_reports_total` | `directive`: `script-src`, `worker-src`, `connect-src`, `img-src`, `style-src`, `default-src`, `unknown`; `disposition`: `enforce`, `report` |
+| `flowdoc_pdf_audit_failures_total` | no PDF-specific labels |
+
+The browser render worker and the Node upload parser are deliberately separate.
+Browser PDF.js/PDFium failures surface as client-side typed viewer errors; they
+are not server metrics or `worker.failure` rows. Server parse-worker failures at
+upload time are the ones counted and audited above.
+
+### Sanitized CSP report intake
+
+`POST /api/csp-report` accepts unauthenticated CSP Level 2
+(`{"csp-report": {...}}`) and Level 3 (`[{type: "csp-violation", body:
+{...}}]`) reports. The Node endpoint accepts `application/csp-report`,
+`application/reports+json`, `application/json`, and plain-text JSON, caps the
+body at 8 KiB, rate-limits per client, increments only the whitelisted counter
+labels, and logs a fixed operational event. Oversize requests return 413 and an
+empty client bucket returns 429.
+
+The Go BFF registers the exact path ahead of its session-requiring `/api/`
+proxy. It enforces its own 8 KiB cap and per-client-IP limiter, forwards a fresh
+POST to `<API_UPSTREAM>/api/csp-report` with no client `Authorization`, `Cookie`,
+`Forwarded`, or other client headers and no BFF-minted token, and returns 204
+regardless of upstream outcome. Its timestamped log contains no report fields.
+Non-POST methods are rejected. Neither tier logs or stores blocked/document/
+source URIs or script samples, even reduced to origins. This telemetry does not
+constitute production-readiness sign-off.
 
 ## Minimal host example
 

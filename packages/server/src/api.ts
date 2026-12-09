@@ -25,6 +25,8 @@ import {
   MalformedPdfError,
   PDF_MAX_BYTES,
   PdfParseBusyError,
+  PdfParseTimeoutError,
+  PdfParseWorkerError,
   PdfTooManyPagesError,
 } from './assets-types.js';
 import {pdfResponseHeaders} from './pdf-serving.js';
@@ -100,7 +102,11 @@ import {mountPrivacyRoutes} from './tree/privacy-routes.js';
 import {sharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limit.js';
 import {boundedDocumentSearch, boundedSearchQuery} from './search.js';
 import {operationalLog} from './observability.js';
-import {assertSafeMetricLabels} from './metrics.js';
+import {assertSafeMetricLabels, recordPdfCspReport} from './metrics.js';
+import {
+  recordPdfAuditEvent,
+  type PdfAuditAction,
+} from './pdf-audit.js';
 import {
   isPinnedTree,
   isTreeContainer,
@@ -309,6 +315,80 @@ function requirePdfFeature(): void {
   if (!env.PDF_FEATURE_ENABLED) {
     throw new HttpError(503, 'PDF feature is disabled', 'PdfFeatureDisabled');
   }
+}
+
+function pdfMagic(body: unknown): boolean {
+  return Buffer.isBuffer(body) && body.subarray(0, 5).toString('ascii') === '%PDF-';
+}
+
+type PdfMutationAuditAction = Extract<
+  PdfAuditAction,
+  'upload' | 'annotation.create' | 'annotation.update' | 'annotation.delete'
+>;
+
+async function recordPdfMutationFailure(
+  req: Request,
+  claims: AccessClaims,
+  ids: {documentId: string; assetId?: string; annotationId?: string},
+  operation: PdfMutationAuditAction,
+  error: unknown,
+): Promise<void> {
+  const denied = error instanceof HttpError && error.code === 'PdfFeatureDisabled';
+  await recordPdfAuditEvent({
+    actorId: claims.actor.id,
+    ...ids,
+    action: denied
+      ? 'feature.denied'
+      : operation === 'upload' && error instanceof PdfParseWorkerError
+        ? 'worker.failure'
+        : operation,
+    result: denied ? 'denied' : 'failure',
+    requestId: (req as RequestWithId).requestId,
+  });
+}
+
+const CSP_DIRECTIVES = new Set([
+  'script-src', 'worker-src', 'connect-src', 'img-src', 'style-src',
+  'default-src', 'unknown',
+]);
+
+type CspReportBody = Record<string, unknown>;
+
+function cspReportBodies(payload: unknown): CspReportBody[] | null {
+  if (Array.isArray(payload)) {
+    const bodies: CspReportBody[] = [];
+    for (const entry of payload) {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
+      const candidate = entry as Record<string, unknown>;
+      if (candidate.type !== 'csp-violation' || typeof candidate.body !== 'object' ||
+        candidate.body === null || Array.isArray(candidate.body)) return null;
+      bodies.push(candidate.body as CspReportBody);
+    }
+    return bodies.length === 0 ? null : bodies;
+  }
+  if (typeof payload !== 'object' || payload === null) return null;
+  const wrapped = (payload as Record<string, unknown>)['csp-report'];
+  if (typeof wrapped !== 'object' || wrapped === null || Array.isArray(wrapped)) return null;
+  return [wrapped as CspReportBody];
+}
+
+function recordSanitizedCspReport(body: CspReportBody): void {
+  const rawDirective = body['effective-directive'] ?? body.effectiveDirective ??
+    body['violated-directive'] ?? body.violatedDirective;
+  const directive = typeof rawDirective === 'string' && CSP_DIRECTIVES.has(rawDirective)
+    ? rawDirective
+    : 'unknown';
+  const disposition = body.disposition === 'report' ? 'report' : 'enforce';
+  recordPdfCspReport({directive, disposition});
+  // Strict operational projection by construction: no blocked/document/source
+  // URI or script sample is accepted by the logger, even reduced to an origin.
+  operationalLog({
+    at: new Date().toISOString(),
+    routeId: '/api/csp-report',
+    statusClass: '2xx',
+    latencyBucket: 'unknown',
+    result: 'success',
+  });
 }
 
 function requireUuid(id: string): string {
@@ -727,6 +807,42 @@ export function createApi(
   // JSON, docs pages, assets, SSE, and error responses all carry the
   // PDF-safe CSP and hardening headers.
   app.use(securityHeaders());
+
+  // Browsers send CSP reports without application credentials. Keep this route
+  // ahead of the JSON parser and the authenticated API family, give it its own
+  // 8 KiB cap and client bucket, and accept both CSP report generations. No
+  // report URI, source file, or sample is ever logged or stored.
+  const cspReportRateLimit = createRateLimitMiddleware({
+    bucket: createTokenBucket({capacity: 30, refillPerSecond: 1}),
+  });
+  app.post(
+    '/api/csp-report',
+    cspReportRateLimit,
+    express.raw({
+      type: ['application/csp-report', 'application/reports+json', 'application/json', 'text/plain'],
+      limit: 8 * 1024,
+    }),
+    (req, res) => {
+      if (!Buffer.isBuffer(req.body)) {
+        res.status(415).json({error: 'CSP report body must be JSON or plain-text JSON'});
+        return;
+      }
+      let bodies: CspReportBody[] | null;
+      try {
+        bodies = cspReportBodies(JSON.parse(req.body.toString('utf8')) as unknown);
+      } catch {
+        res.status(400).json({error: 'Malformed CSP report'});
+        return;
+      }
+      if (bodies === null) {
+        res.status(400).json({error: 'Malformed CSP report'});
+        return;
+      }
+      for (const body of bodies) recordSanitizedCspReport(body);
+      res.status(204).end();
+    },
+  );
+
   app.use(express.json({limit: '1mb'}));
 
   // Operational metrics. Intentionally unauthenticated: the endpoint is
@@ -1291,19 +1407,37 @@ export function createApi(
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const claims = await requireDocumentAccess(req, id, 'write');
-      if (!Buffer.isBuffer(req.body)) {
-        throw new UnsupportedImageError('Image body is required');
+      try {
+        if (!Buffer.isBuffer(req.body)) {
+          throw new UnsupportedImageError('Image body is required');
+        }
+        // Sniff the magic bytes before uploadAsset can start any parser or
+        // worker. Images and existing PDF downloads bypass the kill switch.
+        if (!env.PDF_FEATURE_ENABLED && pdfMagic(req.body)) {
+          requirePdfFeature();
+        }
+        const asset = await uploadAsset(id, req.body, claims.actor.id);
+        if (asset.mimeType === 'application/pdf') {
+          await recordPdfAuditEvent({
+            actorId: claims.actor.id,
+            documentId: id,
+            assetId: asset.id,
+            action: 'upload',
+            result: 'success',
+            requestId: (req as RequestWithId).requestId,
+          });
+        }
+        res.status(201).json({asset});
+      } catch (error) {
+        if (
+          pdfMagic(req.body) || error instanceof MalformedPdfError ||
+          error instanceof PdfTooManyPagesError || error instanceof PdfParseBusyError ||
+          error instanceof PdfParseTimeoutError || error instanceof PdfParseWorkerError
+        ) {
+          await recordPdfMutationFailure(req, claims, {documentId: id}, 'upload', error);
+        }
+        throw error;
       }
-      // Sniff the magic bytes before uploadAsset can start any parser or
-      // worker. Images and existing PDF downloads bypass the kill switch.
-      if (
-        !env.PDF_FEATURE_ENABLED &&
-        req.body.subarray(0, 5).toString('ascii') === '%PDF-'
-      ) {
-        requirePdfFeature();
-      }
-      const asset = await uploadAsset(id, req.body, claims.actor.id);
-      res.status(201).json({asset});
     }),
   );
 
@@ -1312,7 +1446,7 @@ export function createApi(
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const assetId = requireAssetId(pathParam(req, 'assetId'));
-      await requireDocumentAccess(req, id, 'read');
+      const claims = await requireDocumentAccess(req, id, 'read');
       const variant = readAssetVariant(req.query.variant);
       const asset = await readAsset(id, assetId, variant);
       res.setHeader('Content-Type', asset.mimeType);
@@ -1322,6 +1456,17 @@ export function createApi(
         pdfResponseHeaders(asset.mimeType),
       )) {
         res.setHeader(name, value);
+      }
+      if (asset.mimeType === 'application/pdf') {
+        const disposition = String(res.getHeader('Content-Disposition') ?? '');
+        await recordPdfAuditEvent({
+          actorId: claims.actor.id,
+          documentId: id,
+          assetId,
+          action: /^attachment(?:\s|;|$)/i.test(disposition) ? 'download' : 'view',
+          result: 'success',
+          requestId: (req as RequestWithId).requestId,
+        });
       }
       res.status(200).end(asset.bytes);
     }),
@@ -1358,19 +1503,33 @@ export function createApi(
       const id = requireUuid(pathParam(req, 'id'));
       const assetId = requireAssetId(pathParam(req, 'assetId'));
       const claims = await requireDocumentAccess(req, id, 'comment');
-      requirePdfFeature();
-      const asset = await getAsset(id, assetId);
-      if (asset === null || asset.mimeType !== 'application/pdf') {
-        throw new HttpError(404, 'Asset not found');
+      try {
+        requirePdfFeature();
+        const asset = await getAsset(id, assetId);
+        if (asset === null || asset.mimeType !== 'application/pdf') {
+          throw new HttpError(404, 'Asset not found');
+        }
+        const input = readPdfAnnotationCreate(req.body, asset.pageCount ?? null);
+        const annotation = await createPdfAnnotation(
+          id,
+          assetId,
+          claims.actor.id,
+          input,
+        );
+        await recordPdfAuditEvent({
+          actorId: claims.actor.id,
+          documentId: id,
+          assetId,
+          annotationId: annotation.id,
+          action: 'annotation.create',
+          result: 'success',
+          requestId: (req as RequestWithId).requestId,
+        });
+        res.status(201).json(annotation);
+      } catch (error) {
+        await recordPdfMutationFailure(req, claims, {documentId: id, assetId}, 'annotation.create', error);
+        throw error;
       }
-      const input = readPdfAnnotationCreate(req.body, asset.pageCount ?? null);
-      const annotation = await createPdfAnnotation(
-        id,
-        assetId,
-        claims.actor.id,
-        input,
-      );
-      res.status(201).json(annotation);
     }),
   );
 
@@ -1381,22 +1540,38 @@ export function createApi(
       const assetId = requireAssetId(pathParam(req, 'assetId'));
       const annotationId = requireAnnotationId(pathParam(req, 'annotationId'));
       const claims = await requireDocumentAccess(req, id, 'comment');
-      requirePdfFeature();
-      const asset = await getAsset(id, assetId);
-      if (asset === null || asset.mimeType !== 'application/pdf') {
-        throw new HttpError(404, 'Asset not found');
+      try {
+        requirePdfFeature();
+        const asset = await getAsset(id, assetId);
+        if (asset === null || asset.mimeType !== 'application/pdf') {
+          throw new HttpError(404, 'Asset not found');
+        }
+        const existing = await getPdfAnnotation(id, assetId, annotationId);
+        if (existing === null) {
+          throw new HttpError(404, 'PDF annotation not found');
+        }
+        assertPdfAnnotationMutationAllowed(claims, existing);
+        const input = readPdfAnnotationUpdate(req.body, existing, asset.pageCount ?? null);
+        const annotation = await updatePdfAnnotation(id, assetId, annotationId, input);
+        if (annotation === null) {
+          throw new HttpError(404, 'PDF annotation not found');
+        }
+        await recordPdfAuditEvent({
+          actorId: claims.actor.id,
+          documentId: id,
+          assetId,
+          annotationId,
+          action: 'annotation.update',
+          result: 'success',
+          requestId: (req as RequestWithId).requestId,
+        });
+        res.json(annotation);
+      } catch (error) {
+        await recordPdfMutationFailure(
+          req, claims, {documentId: id, assetId, annotationId}, 'annotation.update', error,
+        );
+        throw error;
       }
-      const existing = await getPdfAnnotation(id, assetId, annotationId);
-      if (existing === null) {
-        throw new HttpError(404, 'PDF annotation not found');
-      }
-      assertPdfAnnotationMutationAllowed(claims, existing);
-      const input = readPdfAnnotationUpdate(req.body, existing, asset.pageCount ?? null);
-      const annotation = await updatePdfAnnotation(id, assetId, annotationId, input);
-      if (annotation === null) {
-        throw new HttpError(404, 'PDF annotation not found');
-      }
-      res.json(annotation);
     }),
   );
 
@@ -1407,20 +1582,36 @@ export function createApi(
       const assetId = requireAssetId(pathParam(req, 'assetId'));
       const annotationId = requireAnnotationId(pathParam(req, 'annotationId'));
       const claims = await requireDocumentAccess(req, id, 'comment');
-      requirePdfFeature();
-      const asset = await getAsset(id, assetId);
-      if (asset === null || asset.mimeType !== 'application/pdf') {
-        throw new HttpError(404, 'Asset not found');
+      try {
+        requirePdfFeature();
+        const asset = await getAsset(id, assetId);
+        if (asset === null || asset.mimeType !== 'application/pdf') {
+          throw new HttpError(404, 'Asset not found');
+        }
+        const existing = await getPdfAnnotation(id, assetId, annotationId);
+        if (existing === null) {
+          throw new HttpError(404, 'PDF annotation not found');
+        }
+        assertPdfAnnotationMutationAllowed(claims, existing);
+        if (!(await deletePdfAnnotation(id, assetId, annotationId))) {
+          throw new HttpError(404, 'PDF annotation not found');
+        }
+        await recordPdfAuditEvent({
+          actorId: claims.actor.id,
+          documentId: id,
+          assetId,
+          annotationId,
+          action: 'annotation.delete',
+          result: 'success',
+          requestId: (req as RequestWithId).requestId,
+        });
+        res.status(204).end();
+      } catch (error) {
+        await recordPdfMutationFailure(
+          req, claims, {documentId: id, assetId, annotationId}, 'annotation.delete', error,
+        );
+        throw error;
       }
-      const existing = await getPdfAnnotation(id, assetId, annotationId);
-      if (existing === null) {
-        throw new HttpError(404, 'PDF annotation not found');
-      }
-      assertPdfAnnotationMutationAllowed(claims, existing);
-      if (!(await deletePdfAnnotation(id, assetId, annotationId))) {
-        throw new HttpError(404, 'PDF annotation not found');
-      }
-      res.status(204).end();
     }),
   );
 

@@ -558,6 +558,57 @@ visible. While false, the block renders its file-icon fallback, PDF uploads are
 rejected with a typed `503`, open viewers close, and the in-memory thumbnail
 object URLs are revoked. Existing PDF bytes remain downloadable.
 
+### PDF audit and observability
+
+Migration `0014_pdf_audit_events.sql` appends identifier-only rows to
+`pdf_audit_events`: `actor_id`, nullable `document_id`/`asset_id`/`annotation_id`,
+`action`, `result`, and `request_id`, plus the row id and timestamp. **PDF bytes,
+annotation quotes or geometry, comment bodies, document/blocked/source URIs, and
+script samples are never audit columns, log fields, or metric labels.** Upload
+and annotation mutations await their audit insert and propagate a database
+failure. View/download audit is best-effort so an audit outage cannot make a
+readable PDF unavailable; those failures emit a sanitized `PdfAuditFailed`
+event and increment `flowdoc_pdf_audit_failures_total`.
+
+| Action | Results emitted by the routes |
+| --- | --- |
+| `upload` | `success`, `failure` |
+| `view` / `download` | `success` (selected from the response disposition) |
+| `annotation.create` / `annotation.update` / `annotation.delete` | `success`, `failure` |
+| `worker.failure` | `failure` for the upload-time server parse worker |
+| `feature.denied` | `denied` when `PDF_FEATURE_ENABLED=false` caused the rejection |
+
+All families use the existing metrics registry; labels are fixed enums, never
+actor, document, asset, request, URI, or error values.
+
+| Counter | Labels |
+| --- | --- |
+| `flowdoc_pdf_parse_failures_total` | `reason=malformed|too_many_pages|timeout|worker|busy` |
+| `flowdoc_pdf_worker_crashes_total` | `kind=error|exit|messageerror|fatal` |
+| `flowdoc_pdf_oom_total` | none beyond the registry-wide instance label |
+| `flowdoc_pdf_csp_reports_total` | `directive=script-src|worker-src|connect-src|img-src|style-src|default-src|unknown`, `disposition=enforce|report` |
+| `flowdoc_pdf_audit_failures_total` | none beyond the registry-wide instance label |
+
+The browser's PDF.js/PDFium render worker is a separate trust boundary: its
+failures surface to the viewer as client-side typed errors and **do not** create
+server parse-worker rows or counters. Only fatal/error/exit/OOM failures in the
+Node upload-time `worker_threads` parser are audited and counted server-side.
+
+Both CSP baselines append `report-uri /api/csp-report`; this changes only the
+reporting directive and grants no new script, worker, image, style, frame, or
+connection source. `POST /api/csp-report` is deliberately unauthenticated. The
+Go BFF's exact-path handler wins over `/api/`, caps bodies at 8 KiB, limits each
+observed client IP, constructs a fresh upstream request with no browser
+`Authorization`, `Cookie`, `Forwarded`, or other client headers and no BFF token,
+then returns 204 regardless of upstream outcome. Non-POST methods are rejected;
+oversize and limited requests receive 413 and 429. The Node endpoint accepts
+CSP Level 2 and Level 3 JSON under `application/csp-report`,
+`application/reports+json`, `application/json`, or `text/plain`, applies its own
+8 KiB cap and client limit, and reduces report-controlled values to the bounded
+labels above. It never records blocked/document/source URIs or script samples,
+even reduced to origins. These diagnostics are not a production-readiness
+claim.
+
 ### PDF release gate
 
 A PDF release is blocked until every item has passing evidence in the release

@@ -74,6 +74,7 @@ type Deps struct {
 //	GET  /bff/collab-token         the collaboration ticket
 //	POST /bff/pdf-documents        create a standalone PDF document
 //	GET  /bff/pdf-documents        list the caller's standalone PDFs
+//	POST /api/csp-report           unauthenticated CSP report intake
 //	/api/                          the FlowDoc API, through the proxy
 //	/                              the SPA
 //
@@ -170,6 +171,11 @@ func New(cfg config.Config, deps Deps) http.Handler {
 		pdfRoute = unavailable("pdf documents store")
 	}
 	mux.Handle("/bff/pdf-documents", pdfRoute)
+
+	// Browser CSP reports bypass the session proxy. The exact path takes
+	// precedence over /api/ (Go 1.22 ServeMux), and the handler itself rejects
+	// every non-POST method without consulting a session.
+	mux.Handle("/api/csp-report", newCSPReportHandler(cfg.APIUpstream))
 
 	// The SPA's REST traffic, through the proxy; then the SPA itself.
 	mux.Handle("/api/", orUnavailable(deps.APIProxy, "api proxy"))

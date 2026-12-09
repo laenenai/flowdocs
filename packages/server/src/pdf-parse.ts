@@ -10,6 +10,7 @@ import {
   PdfTooManyPagesError,
 } from './assets-types.js';
 import {env} from './env.js';
+import {recordPdfOom, recordPdfParseFailure, recordPdfWorkerCrash} from './metrics.js';
 import {
   parsePdfCore,
   type PdfParseCoreOutcome,
@@ -74,6 +75,7 @@ function acquireParseSlot(): Promise<ReleaseParseSlot> {
 
   return new Promise<ReleaseParseSlot>((resolve, reject) => {
     if (parseQueue.length >= env.PDF_PARSE_QUEUE_LIMIT) {
+      recordPdfParseFailure('busy');
       reject(new PdfParseBusyError('PDF parser queue is full; retry later'));
       return;
     }
@@ -87,6 +89,7 @@ function acquireParseSlot(): Promise<ReleaseParseSlot> {
       timer: setTimeout(() => {
         const index = parseQueue.indexOf(queued);
         if (index !== -1) parseQueue.splice(index, 1);
+        recordPdfParseFailure('busy');
         reject(
           new PdfParseBusyError(
             'PDF parser queue wait timed out; retry later',
@@ -103,12 +106,26 @@ function errorFromCode(code: string, message: string): Error {
     case 'ASSET_TOO_LARGE':
       return new AssetTooLargeError(message);
     case 'MALFORMED_PDF':
+      recordPdfParseFailure('malformed');
       return new MalformedPdfError(message);
     case 'PDF_TOO_MANY_PAGES':
+      recordPdfParseFailure('too_many_pages');
       return new PdfTooManyPagesError(message);
     default:
-      return new PdfParseWorkerError(message);
+      return workerFailure(message);
   }
+}
+
+function workerFailure(message: string, options?: ErrorOptions): PdfParseWorkerError {
+  recordPdfParseFailure('worker');
+  return new PdfParseWorkerError(message, options);
+}
+
+function isMemoryExhaustion(error: unknown): boolean {
+  const candidate = error as {code?: unknown; message?: unknown};
+  return candidate?.code === 'ERR_WORKER_OUT_OF_MEMORY' ||
+    (typeof candidate?.message === 'string' &&
+      /(?:out of memory|heap limit|allocation failed|memory exhaustion)/i.test(candidate.message));
 }
 
 function callerBytes(bytes: Uint8Array): Buffer {
@@ -178,9 +195,9 @@ async function runPdfWorker(
           },
         });
   } catch (error) {
-    throw new PdfParseWorkerError('Unable to start PDF parse worker', {
-      cause: error,
-    });
+    recordPdfWorkerCrash('fatal');
+    if (isMemoryExhaustion(error)) recordPdfOom();
+    throw workerFailure('Unable to start PDF parse worker', {cause: error});
   }
 
   return new Promise<ProcessedPdf>((resolve, reject) => {
@@ -193,6 +210,7 @@ async function runPdfWorker(
       complete();
     };
     const deadline = setTimeout(() => {
+      recordPdfParseFailure('timeout');
       settle(() =>
         reject(
           new PdfParseTimeoutError(
@@ -212,19 +230,24 @@ async function runPdfWorker(
       });
     });
     worker.once('error', (error) => {
-      settle(() =>
-        reject(
-          new PdfParseWorkerError('PDF parse worker failed', {cause: error}),
-        ),
-      );
+      if (settled) return;
+      recordPdfWorkerCrash('error');
+      if (isMemoryExhaustion(error)) recordPdfOom();
+      settle(() => reject(workerFailure('PDF parse worker failed', {cause: error})));
+    });
+    worker.once('messageerror', (error) => {
+      if (settled) return;
+      recordPdfWorkerCrash('messageerror');
+      settle(() => reject(workerFailure('PDF parse worker response could not be deserialized', {cause: error})));
     });
     worker.once('exit', (code) => {
+      if (settled) return;
+      recordPdfWorkerCrash('exit');
+      // 128+SIGABRT (134) and 128+SIGKILL (137) are the conventional exit
+      // statuses left by an aborted heap or a cgroup OOM kill.
+      if (code === 134 || code === 137) recordPdfOom();
       settle(() =>
-        reject(
-          new PdfParseWorkerError(
-            `PDF parse worker exited before returning a result (code ${code})`,
-          ),
-        ),
+        reject(workerFailure(`PDF parse worker exited before returning a result (code ${code})`)),
       );
     });
 
@@ -233,13 +256,9 @@ async function runPdfWorker(
         transferableBytes.buffer,
       ]);
     } catch (error) {
-      settle(() =>
-        reject(
-          new PdfParseWorkerError('Unable to send PDF to parse worker', {
-            cause: error,
-          }),
-        ),
-      );
+      recordPdfWorkerCrash('fatal');
+      if (isMemoryExhaustion(error)) recordPdfOom();
+      settle(() => reject(workerFailure('Unable to send PDF to parse worker', {cause: error})));
     }
   });
 }

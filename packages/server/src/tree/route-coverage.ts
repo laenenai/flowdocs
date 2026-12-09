@@ -235,6 +235,7 @@ const ALWAYS_COLLECTION_ROUTES: TreeRouteCoverageEntry[] = [
   publicRoute('GET', '/metrics'),
   publicRoute('GET', '/api/health'),
   publicRoute('GET', '/api/ready'),
+  publicRoute('POST', '/api/csp-report'),
 ];
 
 const DOC_ROUTES = [

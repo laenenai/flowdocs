@@ -40,7 +40,7 @@ const defaultCSP = "default-src 'none'; " +
 	"frame-ancestors 'none'; " +
 	"base-uri 'none'; " +
 	"form-action 'self'; " +
-	"connect-src 'self'"
+	"connect-src 'self'; report-uri /api/csp-report"
 
 // TestSecurityHeadersPinThePolicy pins the exact header values the BFF
 // stamps, so a directive cannot change — or be dropped — silently.
@@ -130,7 +130,7 @@ func TestSecurityHeadersConfiguredConnectSrc(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
-	want := defaultCSP[:strings.Index(defaultCSP, "connect-src")] + "connect-src 'self' wss://collab.example/ws"
+	want := defaultCSP[:strings.Index(defaultCSP, "connect-src")] + "connect-src 'self' wss://collab.example/ws; report-uri /api/csp-report"
 	if got := rec.Header().Get("Content-Security-Policy"); got != want {
 		t.Errorf("Content-Security-Policy = %q, want %q", got, want)
 	}

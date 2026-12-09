@@ -5935,6 +5935,92 @@ refetches that config on mount, window focus, and when the document becomes
 visible. While false, the block renders its file-icon fallback, PDF uploads are
 rejected with a typed <code>503</code>, open viewers close, and the in-memory thumbnail
 object URLs are revoked. Existing PDF bytes remain downloadable.</p>
+<h3 id="security-pdf-audit-and-observability">PDF audit and observability<a class="anchor" href="#security-pdf-audit-and-observability" aria-label="Link to this section">#</a></h3>
+<p>Migration <code>0014_pdf_audit_events.sql</code> appends identifier-only rows to
+<code>pdf_audit_events</code>: <code>actor_id</code>, nullable <code>document_id</code>/<code>asset_id</code>/<code>annotation_id</code>,
+<code>action</code>, <code>result</code>, and <code>request_id</code>, plus the row id and timestamp. <strong>PDF bytes,
+annotation quotes or geometry, comment bodies, document/blocked/source URIs, and
+script samples are never audit columns, log fields, or metric labels.</strong> Upload
+and annotation mutations await their audit insert and propagate a database
+failure. View/download audit is best-effort so an audit outage cannot make a
+readable PDF unavailable; those failures emit a sanitized <code>PdfAuditFailed</code>
+event and increment <code>flowdoc_pdf_audit_failures_total</code>.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Results emitted by the routes</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>upload</code></td>
+<td><code>success</code>, <code>failure</code></td>
+</tr>
+<tr>
+<td><code>view</code> / <code>download</code></td>
+<td><code>success</code> (selected from the response disposition)</td>
+</tr>
+<tr>
+<td><code>annotation.create</code> / <code>annotation.update</code> / <code>annotation.delete</code></td>
+<td><code>success</code>, <code>failure</code></td>
+</tr>
+<tr>
+<td><code>worker.failure</code></td>
+<td><code>failure</code> for the upload-time server parse worker</td>
+</tr>
+<tr>
+<td><code>feature.denied</code></td>
+<td><code>denied</code> when <code>PDF_FEATURE_ENABLED=false</code> caused the rejection</td>
+</tr>
+</tbody></table></div>
+<p>All families use the existing metrics registry; labels are fixed enums, never
+actor, document, asset, request, URI, or error values.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Counter</th>
+<th>Labels</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>flowdoc_pdf_parse_failures_total</code></td>
+<td>`reason=malformed</td>
+</tr>
+<tr>
+<td><code>flowdoc_pdf_worker_crashes_total</code></td>
+<td>`kind=error</td>
+</tr>
+<tr>
+<td><code>flowdoc_pdf_oom_total</code></td>
+<td>none beyond the registry-wide instance label</td>
+</tr>
+<tr>
+<td><code>flowdoc_pdf_csp_reports_total</code></td>
+<td>`directive=script-src</td>
+</tr>
+<tr>
+<td><code>flowdoc_pdf_audit_failures_total</code></td>
+<td>none beyond the registry-wide instance label</td>
+</tr>
+</tbody></table></div>
+<p>The browser&#39;s PDF.js/PDFium render worker is a separate trust boundary: its
+failures surface to the viewer as client-side typed errors and <strong>do not</strong> create
+server parse-worker rows or counters. Only fatal/error/exit/OOM failures in the
+Node upload-time <code>worker_threads</code> parser are audited and counted server-side.</p>
+<p>Both CSP baselines append <code>report-uri /api/csp-report</code>; this changes only the
+reporting directive and grants no new script, worker, image, style, frame, or
+connection source. <code>POST /api/csp-report</code> is deliberately unauthenticated. The
+Go BFF&#39;s exact-path handler wins over <code>/api/</code>, caps bodies at 8 KiB, limits each
+observed client IP, constructs a fresh upstream request with no browser
+<code>Authorization</code>, <code>Cookie</code>, <code>Forwarded</code>, or other client headers and no BFF token,
+then returns 204 regardless of upstream outcome. Non-POST methods are rejected;
+oversize and limited requests receive 413 and 429. The Node endpoint accepts
+CSP Level 2 and Level 3 JSON under <code>application/csp-report</code>,
+<code>application/reports+json</code>, <code>application/json</code>, or <code>text/plain</code>, applies its own
+8 KiB cap and client limit, and reduces report-controlled values to the bounded
+labels above. It never records blocked/document/source URIs or script samples,
+even reduced to origins. These diagnostics are not a production-readiness
+claim.</p>
 <h3 id="security-pdf-release-gate">PDF release gate<a class="anchor" href="#security-pdf-release-gate" aria-label="Link to this section">#</a></h3>
 <p>A PDF release is blocked until every item has passing evidence in the release
 PR. The required <code>security</code> job (planned, Plan 1d) and the PDF/WASM job

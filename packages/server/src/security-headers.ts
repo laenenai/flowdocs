@@ -114,7 +114,13 @@ export function buildCsp(
     options.connectSrc?.trim() ||
     process.env.CSP_CONNECT_SRC?.trim() ||
     "'self'";
-  return [...CSP_BASE_DIRECTIVES, `connect-src ${normalizeConnectSrc(configured)}`].join('; ');
+  return [
+    ...CSP_BASE_DIRECTIVES,
+    `connect-src ${normalizeConnectSrc(configured)}`,
+    // Violation telemetry uses the credential-free intake, never a remote
+    // reporting service that could receive document URLs or cookies.
+    'report-uri /api/csp-report',
+  ].join('; ');
 }
 
 /**
