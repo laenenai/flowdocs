@@ -3,7 +3,9 @@ import http from 'node:http';
 import net from 'node:net';
 import {after, before, test} from 'node:test';
 import {
+  assertAppPortsFree,
   checkDependencies,
+  INTERNAL_LOOPBACK_HOST,
   startAppChildren,
   startAppStackFrom,
   waitForAppReadiness,
@@ -110,6 +112,20 @@ test('waits for the BFF and JWKS before websocket readiness', async () => {
   ]);
   assert.equal(new URL(calls[0]).hostname, '127.0.0.1');
   assert.equal(new URL(calls[3]).hostname, '127.0.0.1');
+  assert.equal(INTERNAL_LOOPBACK_HOST, '127.0.0.1');
+});
+
+test('port-availability probe dials IPv4 loopback', async () => {
+  const server = net.createServer((socket) => socket.end());
+  const port = await listen(server);
+  try {
+    await assert.rejects(
+      () => assertAppPortsFree([port]),
+      /already in use/,
+    );
+  } finally {
+    await closeServer(server);
+  }
 });
 
 test('production orchestration uses the shared gate before Vite', async () => {

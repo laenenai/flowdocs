@@ -11,6 +11,9 @@ import {fileURLToPath} from 'node:url';
 import {parse} from 'dotenv';
 
 export const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+// Internal probes and BFF dials use the IPv4 loopback the server binds by
+// default. Browser/OIDC URLs deliberately stay on localhost.
+export const INTERNAL_LOOPBACK_HOST = '127.0.0.1';
 const APP_DIR = path.join(ROOT, 'apps/flowdoc-app');
 const DEFAULT_APP_PORTS = {
   APP_API_PORT: 3000,
@@ -131,8 +134,8 @@ function deriveAppEnvironment(overrides) {
     ...Object.fromEntries(Object.entries(ports).map(([name, value]) => [name, String(value)])),
     // Internal probes/dials use the IPv4 loopback the server binds by
     // default. Browser-facing URLs stay on localhost for OIDC callbacks.
-    API_UPSTREAM: `http://127.0.0.1:${apiPort}`,
-    COLLAB_URL: `ws://127.0.0.1:${collabPort}`,
+    API_UPSTREAM: `http://${INTERNAL_LOOPBACK_HOST}:${apiPort}`,
+    COLLAB_URL: `ws://${INTERNAL_LOOPBACK_HOST}:${collabPort}`,
     BFF_ADDR: `:${bffPort}`,
     BFF_PUBLIC_URL: bffOrigin,
     FLOWDOC_ISSUER: bffOrigin,
@@ -161,7 +164,7 @@ function deriveAppEnvironment(overrides) {
 
 async function portIsInUse(port) {
   return new Promise((resolve, reject) => {
-    const socket = net.createConnection({host: 'localhost', port});
+    const socket = net.createConnection({host: INTERNAL_LOOPBACK_HOST, port});
     const timer = setTimeout(() => {
       socket.destroy();
       reject(new Error(`Timed out checking whether port ${port} is available`));
@@ -222,7 +225,7 @@ function parseDependencyUrl(label, raw) {
 function endpoint(label, raw, fallbackPort) {
   const url = parseDependencyUrl(label, raw);
   return {
-    host: url.hostname === 'localhost' ? '127.0.0.1' : url.hostname,
+    host: url.hostname === 'localhost' ? INTERNAL_LOOPBACK_HOST : url.hostname,
     port: Number(url.port || fallbackPort),
   };
 }
@@ -246,7 +249,7 @@ function requiredEnv(env, name) {
 
 function localhostUrl(label, raw) {
   const url = parseDependencyUrl(label, raw);
-  if (url.hostname === 'localhost') url.hostname = '127.0.0.1';
+  if (url.hostname === 'localhost') url.hostname = INTERNAL_LOOPBACK_HOST;
   return url;
 }
 
@@ -385,7 +388,7 @@ export async function waitForAppReadiness({
   startBff,
 }) {
   const apiChild = children.api ?? child;
-  await wait(`http://127.0.0.1:${apiPort}/api/health`, 'Node API', {
+  await wait(`http://${INTERNAL_LOOPBACK_HOST}:${apiPort}/api/health`, 'Node API', {
     timeoutMs: 60_000,
     child: apiChild,
   });
@@ -396,7 +399,7 @@ export async function waitForAppReadiness({
     ? children.bff ?? child
     : await startBff();
   await waitForBffReadiness({bffOrigin, waitForHttp: wait, child: bffChild});
-  await wait(`http://127.0.0.1:${wsHealthPort}/ws/ready`, 'Collaboration readiness', {
+  await wait(`http://${INTERNAL_LOOPBACK_HOST}:${wsHealthPort}/ws/ready`, 'Collaboration readiness', {
     child: apiChild,
   });
 }
