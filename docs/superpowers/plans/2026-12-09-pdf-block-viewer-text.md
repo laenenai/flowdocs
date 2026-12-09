@@ -193,6 +193,10 @@ git commit -m "feat(flowdoc): wire the PDF block to the viewer and renderer"
 **Interfaces:**
 - `TileScheduler({tileSize=512, maxTiles=200})` with `visibleTiles(pageInfo, viewport, scale)`, `prioritize`, and LRU eviction.
 - `Camera` with `setViewport`, `pan`, `zoomAt`, `settle`.
+- `PageTopology` (or equivalent) selecting `tiles | full-page-slice` per page from a measured/declared per-page tile cost.
+
+**M0 topology constraint (binding, from `reports/pdfium-wasm-tile-experiment.json`):**
+512 px tiling passes the aggregate `<16 ms` budget (13.717 ms p95) but is not sufficient for image-heavy pages: `un-wpp-2024` (42 ms) and `image-png-large` (33 ms) are decode-bound at both 512 and 256 px, and one full-page render plus client-side slicing measured 4.35x/7.03x cheaper than 20 per-tile re-renders. `sec-edgar-annual-report` is fill-bound (24.9 ms at 512, 8.0 ms at 256). The scheduler must therefore support two topologies: 512 px tiles by default, and a full-page render sliced client-side for a page whose measured tile p95 exceeds 16 ms (or an explicit `PdfAssetMetadata` hint). Do not retain a full-page device buffer and a large tile grid for the same page; a full-page buffer is ~48 MB at 4000x3000. Add a test for topology selection and a measurement note for `sec-edgar`.
 
 - [ ] **Step 1: Write the failing scheduler test**
 
@@ -216,7 +220,7 @@ Compute tiles in PDF points from the device viewport and scale; cache `ImageBitm
 
 - [ ] **Step 4: Mount the layers in the viewer**
 
-Canvas tiles, text layer, and annotation layer in one transformed container; render visible pages only; re-render sharp tiles after settle.
+Canvas tiles, text layer, and annotation layer in one transformed container; render visible pages only; re-render sharp tiles after settle. Select the topology per page (tiles vs full-page + slice) per the M0 constraint above, and release the buffer that is not in use.
 
 - [ ] **Step 5: Run tests and commit**
 
