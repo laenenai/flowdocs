@@ -73,7 +73,11 @@ The manifest source is edited in a CodeMirror 6 editor with:
 - YAML and JSON syntax highlighting, line numbers, code folding, search,
   bracket matching, and undo/redo.
 - Schema-aware completion, inline checks, and hover, driven by a
-  package-local JSON Schema of the manifest input.
+  package-local JSON Schema of the manifest input. In YAML, completion
+  follows the cursor into nested keys, sequence items, and enum values —
+  Ctrl+Space opens it on a blank nested line — and each field's description
+  appears both in the completion panel and on hover. Advisory errors show
+  as squiggles under the source and as markers in the editor gutter.
 - A keyboard model that avoids traps: Tab moves focus out of the editor,
   Ctrl/Cmd+Space opens completion, and Escape closes it. On macOS, Cmd+Space
   is bound but the system may reserve it for Spotlight, so Ctrl+Space is the
