@@ -5,20 +5,42 @@ import {
   useState,
   type JSX,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
 } from 'react';
 import {createPortal} from 'react-dom';
-import type {PdfDocumentHandle, PdfRenderer} from './renderer';
+import type {PdfDocumentHandle} from './renderer';
+import {Camera, type CameraState} from './viewer/camera';
+import {
+  selectPageTopology,
+  TileScheduler,
+  type PageTopology,
+  type PdfTileBuffer,
+} from './viewer/tileScheduler';
 import {
   PdfViewerError,
+  type PdfPageInfo,
   type PdfViewerErrorCode,
   type PdfViewerProps,
 } from './types';
 
+const PAGE_GAP = 16;
+const DEFAULT_VIEWPORT = {width: 800, height: 600};
+const LAYER_STYLE = {position: 'absolute', inset: 0} as const;
+
 type PdfViewerState =
   | {status: 'loading'}
   | {status: 'empty'}
-  | {status: 'open'; pageCount: number}
+  | {status: 'open'; pageCount: number; pages: PdfPageInfo[]}
   | {status: 'error'; error: PdfViewerError};
+
+type RenderRequest = {
+  generation: number;
+  pages: number[];
+  camera: CameraState;
+};
+
+type PageMeasurements = {512: number[]; 256: number[]};
 
 const FOCUSABLE_SELECTOR = [
   'button:not([disabled])',
@@ -55,20 +77,112 @@ function toViewerError(code: 'load' | 'open', error: unknown): PdfViewerError {
   return new PdfViewerError(code, message, {cause: error});
 }
 
+function pageOffsets(pages: PdfPageInfo[]): number[] {
+  let offset = 0;
+  return pages.map((page) => {
+    const current = offset;
+    offset += page.heightPt + PAGE_GAP;
+    return current;
+  });
+}
+
+function visiblePages(
+  pages: PdfPageInfo[],
+  offsets: number[],
+  camera: CameraState,
+): number[] {
+  const top = -camera.y / camera.scale;
+  const bottom = top + camera.viewportHeight / camera.scale;
+  const visible: number[] = [];
+  for (let index = 0; index < pages.length; index += 1) {
+    const pageTop = offsets[index] ?? 0;
+    const pageBottom = pageTop + (pages[index]?.heightPt ?? 0);
+    if (pageBottom > top && pageTop < bottom) visible.push(index);
+  }
+  return visible;
+}
+
+function p95(values: number[] | undefined): number | undefined {
+  if (values === undefined || values.length === 0) return undefined;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.max(0, Math.ceil(sorted.length * 0.95) - 1)];
+}
+
+function topologyKey(topology: PageTopology): string {
+  return topology.kind === 'tiles'
+    ? `${topology.kind}:${topology.tileSize}`
+    : topology.kind;
+}
+
+function bufferSize(buffer: PdfTileBuffer): {width: number; height: number} {
+  return {width: buffer.width, height: buffer.height};
+}
+
+function closeBuffer(buffer: PdfTileBuffer): void {
+  if ('close' in buffer) buffer.close();
+}
+
+function paintBuffer(
+  canvas: HTMLCanvasElement,
+  buffer: PdfTileBuffer,
+  source?: {x: number; y: number; w: number; h: number},
+): void {
+  let image: CanvasImageSource;
+  if (typeof ImageBitmap !== 'undefined' && buffer instanceof ImageBitmap) {
+    image = buffer;
+  } else if (
+    typeof ImageData !== 'undefined' &&
+    buffer instanceof ImageData
+  ) {
+    const scratch = canvas.ownerDocument.createElement('canvas');
+    scratch.width = buffer.width;
+    scratch.height = buffer.height;
+    scratch.getContext('2d')?.putImageData(buffer, 0, 0);
+    image = scratch;
+  } else {
+    // Test doubles need only geometry and lifecycle, not a browser rasterizer.
+    return;
+  }
+  const context = canvas.getContext('2d');
+  if (context === null) return;
+  if (source === undefined) {
+    context.drawImage(image, 0, 0);
+  } else {
+    context.drawImage(
+      image,
+      source.x,
+      source.y,
+      source.w,
+      source.h,
+      0,
+      0,
+      canvas.width,
+      canvas.height,
+    );
+  }
+}
+
+function makeCanvas(
+  layer: HTMLElement,
+  buffer: PdfTileBuffer,
+  css: {left: number; top: number; width: number; height: number},
+): HTMLCanvasElement {
+  const canvas = layer.ownerDocument.createElement('canvas');
+  const size = bufferSize(buffer);
+  canvas.width = size.width;
+  canvas.height = size.height;
+  canvas.style.position = 'absolute';
+  canvas.style.left = `${css.left}px`;
+  canvas.style.top = `${css.top}px`;
+  canvas.style.width = `${css.width}px`;
+  canvas.style.height = `${css.height}px`;
+  return canvas;
+}
+
 /**
- * Modal PDF viewer rendered in a portal on `document.body`, following the
- * image lightbox for focus trapping, Escape, and backdrop behavior. The
- * shell owns the dialog, toolbar, and the canvas / text / annotation layer
- * containers; the document itself is opened through the injected
- * `PdfRenderer`, so no PDF engine is imported here and tiling, text
- * extraction, and annotation rendering are later milestones. Bytes are
- * fetched through an abortable signal and the document handle is closed
- * when the viewer unmounts or opening fails.
- *
- * `PdfNode` mounts this with the values from `CollaborativeEditor`'s `pdf`
- * provider: the renderer and byte loader open the document, while the
- * threads, annotation adapter, and `canAnnotate` flag are carried for the
- * later annotation tools.
+ * Modal multi-page PDF viewer. Rendering stays behind the injected engine
+ * contract; pointer interaction updates only Camera's compositor transform,
+ * while a settle publishes one visible-page render request to React.
  */
 export function PdfViewer({
   source,
@@ -84,13 +198,28 @@ export function PdfViewer({
     const initial = initialPage ?? 1;
     return Number.isFinite(initial) && initial >= 1 ? Math.floor(initial) : 1;
   });
+  const [renderRequest, setRenderRequest] = useState<RenderRequest | null>(
+    null,
+  );
   const handleRef = useRef<PdfDocumentHandle | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const worldRef = useRef<HTMLDivElement | null>(null);
+  const cameraRef = useRef<Camera | null>(null);
+  const schedulerRef = useRef<TileScheduler | null>(null);
+  if (schedulerRef.current === null) schedulerRef.current = new TileScheduler();
+  const pageRef = useRef(page);
+  const offsetsRef = useRef<number[]>([]);
+  const retainedPagesRef = useRef<number[]>([]);
+  const canvasLayersRef = useRef(new Map<number, HTMLDivElement>());
+  const generationRef = useRef(0);
+  const measurementsRef = useRef(new Map<number, PageMeasurements>());
+  const topologiesRef = useRef(new Map<number, string>());
+  const fullPageScalesRef = useRef(new Map<number, number>());
+  const dragRef = useRef<{id: number; x: number; y: number} | null>(null);
   const onErrorRef = useRef(onError);
 
-  // Keep the latest `onError` without making it a dependency of the load
-  // pipeline: a host passing an inline arrow must not trigger a reload.
   useEffect(() => {
     onErrorRef.current = onError;
   }, [onError]);
@@ -108,28 +237,20 @@ export function PdfViewer({
 
     const controller = new AbortController();
     let cancelled = false;
-    // Which pipeline stage failed; distinguishes byte delivery (load) from
-    // document parsing (open) in the typed error.
     let stage: 'load' | 'open' = 'load';
-
     setState({status: 'loading'});
+    setRenderRequest(null);
 
     void (async () => {
-      // The opened handle lives outside the try so every failure path can
-      // close it: it only reaches handleRef after the page count succeeds,
-      // so a throw in between would otherwise leak it.
       let opened: PdfDocumentHandle | null = null;
       try {
         const bytes = await loadBytes(controller.signal);
         const buffer =
           bytes instanceof Blob ? await bytes.arrayBuffer() : bytes;
-        if (cancelled || controller.signal.aborted) {
-          return;
-        }
+        if (cancelled || controller.signal.aborted) return;
         stage = 'open';
         opened = await renderer.open(buffer);
         if (cancelled) {
-          // The viewer went away while opening; nothing else will close it.
           opened.close();
           opened = null;
           return;
@@ -141,19 +262,26 @@ export function PdfViewer({
           setState({status: 'empty'});
           return;
         }
+        const pages = await Promise.all(
+          Array.from({length: count}, (_, index) => opened!.pageInfo(index)),
+        );
+        if (cancelled) {
+          opened.close();
+          opened = null;
+          return;
+        }
         handleRef.current = opened;
         opened = null;
-        setPage((current) => (current > count ? count : current));
-        setState({status: 'open', pageCount: count});
+        const nextPage = Math.min(pageRef.current, count);
+        pageRef.current = nextPage;
+        setPage(nextPage);
+        setState({status: 'open', pageCount: count, pages});
       } catch (error) {
-        // The handle never reached handleRef, so nothing else will close it.
         if (opened !== null) {
           opened.close();
           opened = null;
         }
-        if (cancelled || controller.signal.aborted) {
-          return;
-        }
+        if (cancelled || controller.signal.aborted) return;
         const viewerError = toViewerError(stage, error);
         setState({status: 'error', error: viewerError});
         onErrorRef.current?.(viewerError);
@@ -163,17 +291,223 @@ export function PdfViewer({
     return () => {
       cancelled = true;
       controller.abort();
+      generationRef.current += 1;
       handleRef.current?.close();
       handleRef.current = null;
+      schedulerRef.current?.clear();
     };
   }, [renderer, loadBytes, source.assetId]);
 
-  // Move focus into the dialog once it opens so keyboard users start inside.
+  const pages = state.status === 'open' ? state.pages : null;
+  const pageCount = state.status === 'open' ? state.pageCount : null;
+
+  // The camera lives outside React. Only its settled position requests tiles.
+  useEffect(() => {
+    if (pages === null) return;
+    const stage = stageRef.current;
+    const world = worldRef.current;
+    if (stage === null || world === null) return;
+    const offsets = pageOffsets(pages);
+    offsetsRef.current = offsets;
+    const scheduler = schedulerRef.current!;
+    const camera = new Camera(world, {
+      onSettle: (cameraState) => {
+        const next = visiblePages(pages, offsets, cameraState);
+        for (const previous of retainedPagesRef.current) {
+          if (!next.includes(previous)) {
+            scheduler.releasePage(previous);
+            fullPageScalesRef.current.delete(previous);
+          }
+        }
+        retainedPagesRef.current = next;
+        const generation = ++generationRef.current;
+        setRenderRequest({generation, pages: next, camera: cameraState});
+      },
+    });
+    cameraRef.current = camera;
+    const updateViewport = () => {
+      camera.setViewport(
+        stage.clientWidth || DEFAULT_VIEWPORT.width,
+        stage.clientHeight || DEFAULT_VIEWPORT.height,
+      );
+    };
+    updateViewport();
+    const firstPage = Math.max(0, Math.min(pageRef.current - 1, pages.length - 1));
+    const targetY = -(offsets[firstPage] ?? 0);
+    if (targetY !== 0) camera.pan(0, targetY);
+    camera.settle();
+
+    const observer =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(updateViewport);
+    observer?.observe(stage);
+    if (observer === null) window.addEventListener('resize', updateViewport);
+    return () => {
+      observer?.disconnect();
+      if (observer === null) window.removeEventListener('resize', updateViewport);
+      camera.destroy();
+      cameraRef.current = null;
+      generationRef.current += 1;
+      scheduler.clear();
+      canvasLayersRef.current.clear();
+      retainedPagesRef.current = [];
+      fullPageScalesRef.current.clear();
+    };
+  }, [pages]);
+
+  useEffect(() => {
+    if (renderRequest === null || pages === null) return;
+    const handle = handleRef.current;
+    const scheduler = schedulerRef.current;
+    if (handle === null || scheduler === null) return;
+    const {camera, generation} = renderRequest;
+    const current = () =>
+      generationRef.current === generation && handleRef.current === handle;
+    const hint = (
+      source.metadata as (typeof source.metadata & {topology?: PageTopology})
+    )?.topology;
+
+    const renderPage = async (pageIndex: number): Promise<void> => {
+      const info = pages[pageIndex];
+      const layer = canvasLayersRef.current.get(pageIndex);
+      if (info === undefined || layer === undefined) return;
+      const measurements = measurementsRef.current.get(pageIndex);
+      const topology = selectPageTopology({
+        tile512P95Ms: p95(measurements?.[512]),
+        tile256P95Ms: p95(measurements?.[256]),
+        hint,
+      });
+      const key = topologyKey(topology);
+      if (topologiesRef.current.get(pageIndex) !== key) {
+        scheduler.releasePage(pageIndex);
+        fullPageScalesRef.current.delete(pageIndex);
+        layer.replaceChildren();
+        topologiesRef.current.set(pageIndex, key);
+      }
+      const level = Math.round(Math.log2(camera.scale));
+      const renderScale = 2 ** level;
+      const offset = offsetsRef.current[pageIndex] ?? 0;
+      const deviceViewport = {
+        x: -camera.x,
+        y: -camera.y - offset * camera.scale,
+        w: camera.viewportWidth,
+        h: camera.viewportHeight,
+      };
+
+      if (topology.kind === 'full-page-slice') {
+        let buffer = scheduler.getFullPage(pageIndex);
+        if (
+          buffer === undefined ||
+          fullPageScalesRef.current.get(pageIndex) !== renderScale
+        ) {
+          buffer = await handle.renderTile(
+            pageIndex,
+            {x: 0, y: 0, w: info.widthPt, h: info.heightPt},
+            renderScale,
+            info.rotation,
+          );
+          if (!current()) {
+            closeBuffer(buffer);
+            return;
+          }
+          scheduler.setFullPage(pageIndex, buffer);
+          fullPageScalesRef.current.set(pageIndex, renderScale);
+        }
+        if (!current()) return;
+        const viewport = {
+          x: deviceViewport.x / camera.scale,
+          y: deviceViewport.y / camera.scale,
+          w: deviceViewport.w / camera.scale,
+          h: deviceViewport.h / camera.scale,
+        };
+        const left = Math.max(0, viewport.x);
+        const top = Math.max(0, viewport.y);
+        const right = Math.min(info.widthPt, viewport.x + viewport.w);
+        const bottom = Math.min(info.heightPt, viewport.y + viewport.h);
+        if (right <= left || bottom <= top) {
+          layer.replaceChildren();
+          return;
+        }
+        const canvas = makeCanvas(layer, buffer, {
+          left,
+          top,
+          width: right - left,
+          height: bottom - top,
+        });
+        canvas.dataset.pdfSlice = String(pageIndex + 1);
+        canvas.width = Math.max(1, Math.ceil((right - left) * renderScale));
+        canvas.height = Math.max(1, Math.ceil((bottom - top) * renderScale));
+        paintBuffer(canvas, buffer, {
+          x: left * renderScale,
+          y: top * renderScale,
+          w: (right - left) * renderScale,
+          h: (bottom - top) * renderScale,
+        });
+        layer.replaceChildren(canvas);
+        return;
+      }
+
+      const tileSize = topology.tileSize;
+      const viewportTiles = scheduler.visibleTiles(
+        info,
+        deviceViewport,
+        camera.scale,
+        pageIndex,
+        tileSize,
+      );
+      const prioritized = scheduler.prioritize(
+        viewportTiles,
+        deviceViewport,
+        camera.scale,
+      );
+      const canvases: HTMLCanvasElement[] = [];
+      for (const tile of prioritized) {
+        let buffer = scheduler.get(tile);
+        if (buffer === undefined) {
+          const started = performance.now();
+          buffer = await handle.renderTile(
+            pageIndex,
+            tile.clip,
+            tile.scale,
+            info.rotation,
+          );
+          const elapsed = performance.now() - started;
+          const samples = measurementsRef.current.get(pageIndex) ?? {
+            512: [],
+            256: [],
+          };
+          samples[tileSize].push(elapsed);
+          measurementsRef.current.set(pageIndex, samples);
+          if (!current()) {
+            closeBuffer(buffer);
+            return;
+          }
+          scheduler.set(tile, buffer);
+        }
+        const tilePoints = tileSize / 2 ** tile.level;
+        const canvas = makeCanvas(layer, buffer, {
+          left: tile.col * tilePoints,
+          top: tile.row * tilePoints,
+          width: tile.clip.w,
+          height: tile.clip.h,
+        });
+        canvas.dataset.pdfTile = `${tile.level}:${tile.row}:${tile.col}`;
+        paintBuffer(canvas, buffer);
+        canvases.push(canvas);
+      }
+      if (current()) layer.replaceChildren(...canvases);
+    };
+
+    void Promise.all(renderRequest.pages.map(renderPage)).catch(() => {
+      // A superseded request can lose its engine handle during document close.
+    });
+  }, [pages, renderRequest, source.metadata]);
+
   useEffect(() => {
     closeRef.current?.focus();
   }, []);
 
-  // Escape closes; Tab stays inside the panel, wrapping at both ends.
   useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -181,26 +515,19 @@ export function PdfViewer({
         onClose();
         return;
       }
-      if (event.key !== 'Tab') {
-        return;
-      }
-
+      if (event.key !== 'Tab') return;
       const panel = panelRef.current;
-      if (panel === null) {
-        return;
-      }
+      if (panel === null) return;
       const focusable = focusableElements(panel);
       if (focusable.length === 0) {
         event.preventDefault();
         panel.focus();
         return;
       }
-
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
       const active = document.activeElement;
       const inside = active instanceof Node && panel.contains(active);
-
       if (event.shiftKey && (!inside || active === first)) {
         event.preventDefault();
         last.focus();
@@ -209,34 +536,70 @@ export function PdfViewer({
         first.focus();
       }
     };
-
     document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-    };
+    return () => document.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
-
-  const pageCount = state.status === 'open' ? state.pageCount : null;
 
   const goToPage = useCallback(
     (target: number) => {
-      if (pageCount === null) {
-        return;
-      }
+      if (pageCount === null) return;
       const next = Math.min(Math.max(1, target), pageCount);
-      if (next === page) {
-        return;
-      }
+      if (next === pageRef.current) return;
+      pageRef.current = next;
       setPage(next);
       onPageChange?.(next);
+      const camera = cameraRef.current;
+      if (camera !== null) {
+        const targetY = -(offsetsRef.current[next - 1] ?? 0);
+        camera.pan(0, targetY - camera.getState().y);
+        camera.settle();
+      }
     },
-    [pageCount, page, onPageChange],
+    [pageCount, onPageChange],
   );
 
   const handleBackdrop = (event: ReactMouseEvent<HTMLDivElement>) => {
     event.stopPropagation();
-    if (event.target === event.currentTarget) {
-      onClose();
+    if (event.target === event.currentTarget) onClose();
+  };
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    dragRef.current = {id: event.pointerId, x: event.clientX, y: event.clientY};
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (drag?.id !== event.pointerId) return;
+    cameraRef.current?.pan(event.clientX - drag.x, event.clientY - drag.y);
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+  };
+
+  const handlePointerEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.id !== event.pointerId) return;
+    dragRef.current = null;
+    cameraRef.current?.settle();
+  };
+
+  const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const camera = cameraRef.current;
+    if (camera === null) return;
+    if (event.ctrlKey || event.metaKey) {
+      const bounds = stageRef.current?.getBoundingClientRect();
+      const currentScale = camera.getState().scale;
+      const desired = Math.min(
+        8,
+        Math.max(0.25, currentScale * Math.exp(-event.deltaY * 0.002)),
+      );
+      camera.zoomAt(desired / currentScale, {
+        x: event.clientX - (bounds?.left ?? 0),
+        y: event.clientY - (bounds?.top ?? 0),
+      });
+    } else {
+      camera.pan(-event.deltaX, -event.deltaY);
     }
   };
 
@@ -263,6 +626,13 @@ export function PdfViewer({
       </p>
     );
   }
+
+  const offsets = pages === null ? [] : pageOffsets(pages);
+  const worldWidth = Math.max(0, ...(pages ?? []).map((info) => info.widthPt));
+  const worldHeight =
+    pages === null || pages.length === 0
+      ? 0
+      : (offsets.at(-1) ?? 0) + (pages.at(-1)?.heightPt ?? 0);
 
   return createPortal(
     <div
@@ -310,12 +680,66 @@ export function PdfViewer({
             ×
           </button>
         </div>
-        <div className="lce-pdf-stage">
-          {pageCount !== null ? (
-            <div className="lce-pdf-page" data-page={page}>
-              <div aria-hidden="true" className="lce-pdf-canvas-layer" />
-              <div className="lce-pdf-text-layer" />
-              <div className="lce-pdf-annotation-layer" />
+        <div
+          className="lce-pdf-stage"
+          onPointerCancel={handlePointerEnd}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+          onWheel={handleWheel}
+          ref={stageRef}
+          style={{
+            position: 'relative',
+            overflow: 'hidden',
+            minHeight: 360,
+            touchAction: 'none',
+          }}
+        >
+          {pages !== null ? (
+            <div
+              className="lce-pdf-transform"
+              ref={worldRef}
+              style={{
+                position: 'relative',
+                width: worldWidth,
+                height: worldHeight,
+                transformOrigin: '0 0',
+                willChange: 'transform',
+              }}
+            >
+              {(renderRequest?.pages ?? []).map((pageIndex) => {
+                const info = pages[pageIndex];
+                if (info === undefined) return null;
+                return (
+                  <div
+                    className="lce-pdf-page"
+                    data-page={pageIndex + 1}
+                    key={pageIndex}
+                    style={{
+                      position: 'absolute',
+                      left: 0,
+                      top: offsets[pageIndex] ?? 0,
+                      width: info.widthPt,
+                      height: info.heightPt,
+                    }}
+                  >
+                    <div
+                      aria-hidden="true"
+                      className="lce-pdf-canvas-layer"
+                      ref={(layer) => {
+                        if (layer === null) canvasLayersRef.current.delete(pageIndex);
+                        else canvasLayersRef.current.set(pageIndex, layer);
+                      }}
+                      style={LAYER_STYLE}
+                    />
+                    <div className="lce-pdf-text-layer" style={LAYER_STYLE} />
+                    <div
+                      className="lce-pdf-annotation-layer"
+                      style={LAYER_STYLE}
+                    />
+                  </div>
+                );
+              })}
             </div>
           ) : null}
           {status}

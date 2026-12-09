@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
-// Shell contract tests for the PDF viewer. The engine is a fake: the shell
-// must open documents through the injected PdfRenderer without importing any
-// PDF engine, and must not render tiles or extract text in this milestone.
+// Viewer contract tests with an injected fake engine: no PDF engine is imported
+// by the shell, while tiling and page topology stay independently testable.
 import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {PdfViewer} from './PdfViewer';
 import type {PdfDocumentHandle, PdfRenderer} from './renderer';
-import {PdfViewerError} from './types';
+import {PdfViewerError, type PdfViewerSource} from './types';
 import {
   PdfViewer as entryPdfViewer,
   PdfViewerError as entryPdfViewerError,
@@ -27,8 +26,12 @@ function fakeHandle(pageCount: number): PdfDocumentHandle {
       userUnit: 1,
       widthPt: 612,
     })),
-    renderTile: vi.fn(async () => {
-      throw new Error('the shell must not render tiles');
+    renderTile: vi.fn(async (_page, clip, scale) => {
+      return {
+        width: Math.max(1, Math.round(clip.w * scale)),
+        height: Math.max(1, Math.round(clip.h * scale)),
+        close: vi.fn(),
+      } as unknown as ImageBitmap;
     }),
     textPage: vi.fn(async () => {
       throw new Error('the shell must not extract text');
@@ -328,6 +331,97 @@ describe('PdfViewer', () => {
       shiftKey: true,
     });
     expect(document.activeElement).toBe(close);
+  });
+
+  it('renders visible pages only with all layers in one transformed container', async () => {
+    const renderer = fakeRenderer({pageCount: 2});
+    renderViewer({renderer});
+
+    expect(await screen.findByText('1 / 2')).toBeTruthy();
+    await waitFor(() => {
+      expect(document.querySelectorAll('canvas[data-pdf-tile]')).toHaveLength(4);
+    });
+    expect(renderer.handle.renderTile).toHaveBeenCalledTimes(4);
+    expect(
+      vi.mocked(renderer.handle.renderTile).mock.calls.every(
+        ([pageIndex]) => pageIndex === 0,
+      ),
+    ).toBe(true);
+    expect(document.querySelector('[data-page="2"]')).toBeNull();
+
+    const world = document.querySelector('.lce-pdf-transform');
+    const page = document.querySelector('[data-page="1"]');
+    expect(world).not.toBeNull();
+    expect(page?.parentElement).toBe(world);
+    for (const layer of ['canvas', 'text', 'annotation']) {
+      expect(page?.querySelector(`.lce-pdf-${layer}-layer`)).not.toBeNull();
+    }
+  });
+
+  it('releases buffers for pages that leave the viewport', async () => {
+    const renderer = fakeRenderer({pageCount: 2});
+    const firstPageBuffers: ImageBitmap[] = [];
+    vi.mocked(renderer.handle.renderTile).mockImplementation(
+      async (pageIndex, clip, scale) => {
+        const buffer = {
+          width: Math.max(1, Math.round(clip.w * scale)),
+          height: Math.max(1, Math.round(clip.h * scale)),
+          close: vi.fn(),
+        } as unknown as ImageBitmap;
+        if (pageIndex === 0) firstPageBuffers.push(buffer);
+        return buffer;
+      },
+    );
+    renderViewer({renderer});
+    await waitFor(() => expect(firstPageBuffers).toHaveLength(4));
+
+    fireEvent.click(screen.getByRole('button', {name: 'Next page'}));
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-page="2"] canvas')).toHaveLength(4);
+    });
+    expect(document.querySelector('[data-page="1"]')).toBeNull();
+    for (const buffer of firstPageBuffers) {
+      expect(buffer.close).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('honors a topology hint with one full-page render and client slicing', async () => {
+    const renderer = fakeRenderer({pageCount: 1});
+    const hintedSource = {
+      ...source,
+      pageCount: 1,
+      metadata: {
+        pageCount: 1,
+        mediaBox: {x: 0, y: 0, w: 612, h: 792},
+        cropBox: {x: 0, y: 0, w: 612, h: 792},
+        rotation: 0,
+        userUnit: 1,
+        topology: {kind: 'full-page-slice'},
+      },
+    } as PdfViewerSource;
+    const {unmount} = render(
+      <PdfViewer
+        loadBytes={emptyBytes}
+        onClose={vi.fn()}
+        renderer={renderer}
+        source={hintedSource}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(document.querySelector('canvas[data-pdf-slice]')).not.toBeNull();
+    });
+    expect(renderer.handle.renderTile).toHaveBeenCalledTimes(1);
+    expect(renderer.handle.renderTile).toHaveBeenCalledWith(
+      0,
+      {x: 0, y: 0, w: 612, h: 792},
+      1,
+      0,
+    );
+    const result = await vi.mocked(renderer.handle.renderTile).mock.results[0]
+      ?.value;
+    unmount();
+    expect(result.close).toHaveBeenCalledTimes(1);
   });
 
   it('exports the viewer contract from the package entry', () => {
