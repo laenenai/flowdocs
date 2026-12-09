@@ -2,6 +2,10 @@ import './styles.css';
 
 export {TemplateAuthoringHttpError} from './errors.js';
 export {
+  createHttpTemplateAuthoringClient,
+  type HttpTemplateAuthoringOptions,
+} from './httpClient.js';
+export {
   authoringBody,
   describePublishError,
   formatValidationErrors,
