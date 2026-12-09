@@ -55,6 +55,8 @@ type Deps struct {
 	APITokens proxy.TokenSource
 	// AppStore owns people, document membership, and command data.
 	AppStore appdb.Store
+	// PdfStore owns standalone PDF metadata and authorization.
+	PdfStore appdb.PdfDocumentStore
 	// Web serves the SPA's static build.
 	Web http.Handler
 }
@@ -70,6 +72,8 @@ type Deps struct {
 //	GET  /bff/callback            finish the OIDC flow
 //	POST /bff/logout              end the session
 //	GET  /bff/collab-token         the collaboration ticket
+//	POST /bff/pdf-documents        create a standalone PDF document
+//	GET  /bff/pdf-documents        list the caller's standalone PDFs
 //	/api/                          the FlowDoc API, through the proxy
 //	/                              the SPA
 //
@@ -158,6 +162,13 @@ func New(cfg config.Config, deps Deps) http.Handler {
 	mux.Handle("POST /bff/documents/{id}/members", memberRoute(members.Add))
 	mux.Handle("DELETE /bff/documents/{id}/members/{personId}", memberRoute(members.Remove))
 	mux.Handle("GET /bff/documents/{id}/mentions", memberRoute(members.Mentions))
+
+	pdfDocuments := newPdfDocumentsHandler(deps.Sessions, cfg.CookieName, deps.APITokens, deps.PdfStore, cfg.APIUpstream, nil)
+	pdfRoute := pdfDocuments
+	if deps.Sessions == nil || deps.APITokens == nil || deps.PdfStore == nil {
+		pdfRoute = unavailable("pdf documents store")
+	}
+	mux.Handle("/bff/pdf-documents", pdfRoute)
 
 	// The SPA's REST traffic, through the proxy; then the SPA itself.
 	mux.Handle("/api/", orUnavailable(deps.APIProxy, "api proxy"))

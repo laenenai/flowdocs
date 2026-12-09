@@ -13,6 +13,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/appdb"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/auth"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/flowdoc"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/proxy"
@@ -30,6 +31,7 @@ type tokenSourceFixture struct {
 	session    session.Session
 	checker    *fakeMetadataChecker
 	authorizer *auth.DemoTreeAuthorizer
+	pdfStore   appdb.PdfDocumentStore
 	// now is the clock the source reads; nil means time.Now.
 	now func() time.Time
 }
@@ -67,7 +69,7 @@ func newTokenSourceFixture(t *testing.T) *tokenSourceFixture {
 // source returns the token source for bucket and role, reading the
 // default flowdoc_sid cookie and the fixture's clock.
 func (f *tokenSourceFixture) source(bucket, role string) proxy.TokenSource {
-	return NewSessionTokenSource(f.sessions, f.issuer, f.checker, f.authorizer, "", bucket, role, f.now)
+	return NewSessionTokenSource(f.sessions, f.issuer, f.checker, f.authorizer, f.pdfStore, "", bucket, role, f.now)
 }
 
 // get calls the source with the fixture session's cookie.
@@ -171,7 +173,7 @@ func TestTokenSourceRefusesUnknownAndExpiredSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expired.Create error = %v, want nil", err)
 	}
-	expiredSource := NewSessionTokenSource(expired, f.issuer, f.checker, f.authorizer, "", "default", token.RoleOwner, nil)
+	expiredSource := NewSessionTokenSource(expired, f.issuer, f.checker, f.authorizer, f.pdfStore, "", "default", token.RoleOwner, nil)
 	r = httptest.NewRequest(http.MethodGet, "/api/documents", nil)
 	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: created.ID})
 	if _, err := expiredSource(context.Background(), r); !errors.Is(err, proxy.ErrUnauthenticated) {
@@ -364,7 +366,7 @@ var _ session.Store = updateFailingStore{}
 func TestTokenSourceUpdateFailureIsUnauthenticated(t *testing.T) {
 	f := newTokenSourceFixture(t)
 	sessions := updateFailingStore{sessions: f.sessions, err: session.ErrNotFound}
-	source := NewSessionTokenSource(sessions, f.issuer, f.checker, f.authorizer, "", "default", token.RoleOwner, nil)
+	source := NewSessionTokenSource(sessions, f.issuer, f.checker, f.authorizer, f.pdfStore, "", "default", token.RoleOwner, nil)
 
 	_, err := f.get(source)
 
@@ -408,7 +410,7 @@ func TestTokenSourceSigningFailureIsNotUnauthenticated(t *testing.T) {
 // unauthenticated sentinel. Meaningful under go test -race.
 func TestTokenSourceConcurrentFirstRequestsAreRaceFree(t *testing.T) {
 	f := newTokenSourceFixture(t)
-	source := NewSessionTokenSource(f.sessions, f.issuer, f.checker, f.authorizer, "", "default", token.RoleOwner, nil)
+	source := NewSessionTokenSource(f.sessions, f.issuer, f.checker, f.authorizer, f.pdfStore, "", "default", token.RoleOwner, nil)
 
 	const callers = 32
 	var wg sync.WaitGroup
@@ -434,7 +436,7 @@ func TestTokenSourceConcurrentFirstRequestsAreRaceFree(t *testing.T) {
 // default flowdoc_sid cookie entirely.
 func TestTokenSourceReadsTheConfiguredCookieName(t *testing.T) {
 	f := newTokenSourceFixture(t)
-	source := NewSessionTokenSource(f.sessions, f.issuer, f.checker, f.authorizer, "my_sid", "default", token.RoleOwner, nil)
+	source := NewSessionTokenSource(f.sessions, f.issuer, f.checker, f.authorizer, f.pdfStore, "my_sid", "default", token.RoleOwner, nil)
 
 	// The default cookie is ignored.
 	r := httptest.NewRequest(http.MethodGet, "/api/documents", nil)
@@ -580,7 +582,7 @@ func TestTokenSourceFailsClosedForDocumentVerdicts(t *testing.T) {
 // yields no token and the 403 sentinel, never a broader owner token.
 func TestTokenSourceFailsClosedWhenAuthorizerRefuses(t *testing.T) {
 	f := newTokenSourceFixture(t)
-	source := NewSessionTokenSource(f.sessions, f.issuer, f.checker, refusingAuthorizer{}, "", "default", token.RoleOwner, nil)
+	source := NewSessionTokenSource(f.sessions, f.issuer, f.checker, refusingAuthorizer{}, f.pdfStore, "", "default", token.RoleOwner, nil)
 
 	r := httptest.NewRequest(http.MethodGet, "/api/documents/"+testDocumentID, nil)
 	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
@@ -649,7 +651,7 @@ func TestTokenSourceMintsOneGrantPerEventDocument(t *testing.T) {
 		testDocumentID: eventTreeMetadata(testDocumentID),
 		secondTreeID:   eventTreeMetadata(secondTreeID),
 	}}
-	source := NewSessionTokenSource(f.sessions, f.issuer, checker, f.authorizer, "", "default", token.RoleOwner, nil)
+	source := NewSessionTokenSource(f.sessions, f.issuer, checker, f.authorizer, f.pdfStore, "", "default", token.RoleOwner, nil)
 
 	// A duplicate document is checked once and contributes one grant.
 	r := f.eventsRequest("documents=" + testDocumentID + "," + secondTreeID + "," + testDocumentID)
@@ -702,7 +704,7 @@ func TestTokenSourceIgnoresClientSuppliedGrants(t *testing.T) {
 	checker := &mapMetadataChecker{metadata: map[string]flowdoc.TreeMetadata{
 		testDocumentID: eventTreeMetadata(testDocumentID),
 	}}
-	source := NewSessionTokenSource(f.sessions, f.issuer, checker, f.authorizer, "", "default", token.RoleOwner, nil)
+	source := NewSessionTokenSource(f.sessions, f.issuer, checker, f.authorizer, f.pdfStore, "", "default", token.RoleOwner, nil)
 
 	r := f.eventsRequest("documents=" + testDocumentID + "&treeGrants=" + forgedTreeID + "&role=viewer")
 	got, err := source(context.Background(), r)
@@ -737,7 +739,7 @@ func TestTokenSourceMintsContentStreamGrantsBeyondTheTabLimit(t *testing.T) {
 			ContentDocumentID: id,
 		}
 	}
-	source := NewSessionTokenSource(f.sessions, f.issuer, checker, f.authorizer, "", "default", token.RoleOwner, nil)
+	source := NewSessionTokenSource(f.sessions, f.issuer, checker, f.authorizer, f.pdfStore, "", "default", token.RoleOwner, nil)
 
 	got, err := source(context.Background(), f.contentEventsRequest("documents="+strings.Join(ids, ",")))
 	if err != nil {
@@ -795,7 +797,7 @@ func TestTokenSourceFailsClosedForEventDocumentVerdicts(t *testing.T) {
 				},
 				errs: map[string]error{secondTreeID: tc.err},
 			}
-			source := NewSessionTokenSource(f.sessions, f.issuer, checker, f.authorizer, "", "default", token.RoleOwner, nil)
+			source := NewSessionTokenSource(f.sessions, f.issuer, checker, f.authorizer, f.pdfStore, "", "default", token.RoleOwner, nil)
 			r := f.eventsRequest("documents=" + testDocumentID + "," + secondTreeID)
 			got, err := source(context.Background(), r)
 			if got != "" {
@@ -849,7 +851,7 @@ func TestTokenSourceEventGrantForASectionContentDocument(t *testing.T) {
 			ContentDocumentID: contentID,
 		},
 	}}
-	source := NewSessionTokenSource(f.sessions, f.issuer, checker, f.authorizer, "", "default", token.RoleOwner, nil)
+	source := NewSessionTokenSource(f.sessions, f.issuer, checker, f.authorizer, f.pdfStore, "", "default", token.RoleOwner, nil)
 	got, err := source(context.Background(), f.eventsRequest("documents="+contentID))
 	if err != nil {
 		t.Fatalf("source error = %v, want nil", err)
@@ -963,7 +965,7 @@ func TestTokenSourceEventGrantFailsClosedForASectionOutsideScope(t *testing.T) {
 			ContentDocumentID: contentID,
 		},
 	}}
-	source := NewSessionTokenSource(f.sessions, f.issuer, checker, f.authorizer, "", "default", token.RoleOwner, nil)
+	source := NewSessionTokenSource(f.sessions, f.issuer, checker, f.authorizer, f.pdfStore, "", "default", token.RoleOwner, nil)
 	got, err := source(context.Background(), f.eventsRequest("documents="+contentID))
 	if got != "" {
 		t.Errorf("token = %q, want no token", got)
@@ -980,9 +982,190 @@ func TestTokenSourceEventGrantFailsClosedForASectionOutsideScope(t *testing.T) {
 			ContentDocumentID: contentID,
 		},
 	}}
-	mixedSource := NewSessionTokenSource(f.sessions, f.issuer, inScope, f.authorizer, "", "default", token.RoleOwner, nil)
+	mixedSource := NewSessionTokenSource(f.sessions, f.issuer, inScope, f.authorizer, f.pdfStore, "", "default", token.RoleOwner, nil)
 	mixed, mixedErr := mixedSource(context.Background(), f.eventsRequest("documents="+testDocumentID+","+contentID))
 	if mixed != "" || !errors.Is(mixedErr, proxy.ErrForbidden) {
 		t.Errorf("mixed stream: token/error = %q/%v, want empty/proxy.ErrForbidden", mixed, mixedErr)
+	}
+}
+
+// TestTokenSourceStandalonePdfRoleMatrix pins tree-first resolution and the
+// least-privilege standalone grant for every supported method.
+func TestTokenSourceStandalonePdfRoleMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		role   string
+	}{
+		{name: "GET assets", method: http.MethodGet, path: "/assets", role: token.RoleViewer},
+		{name: "HEAD assets", method: http.MethodHead, path: "/assets/pdf", role: token.RoleViewer},
+		{name: "POST annotations", method: http.MethodPost, path: "/annotations", role: token.RoleCommenter},
+		{name: "PATCH comments", method: http.MethodPatch, path: "/comments/thread-1", role: token.RoleCommenter},
+		{name: "DELETE asset annotation", method: http.MethodDelete, path: "/assets/pdf/annotations/annotation-1", role: token.RoleCommenter},
+	} {
+		for _, memberRole := range []string{"owner", "member"} {
+			t.Run(tc.name+"/"+memberRole, func(t *testing.T) {
+				f := newTokenSourceFixture(t)
+				f.checker.err = flowdoc.ErrNotTree
+				store := newPdfDocumentStoreFake()
+				store.add(pdfTestDocumentID, "ada@example.com", memberRole, "Standalone", time.Now())
+				f.pdfStore = store
+				r := httptest.NewRequest(tc.method, "/api/documents/"+pdfTestDocumentID+tc.path, nil)
+				r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+
+				got, err := f.source("default", token.RoleOwner)(context.Background(), r)
+
+				if err != nil {
+					t.Fatalf("source error = %v, want nil", err)
+				}
+				claims := verifyToken(t, f, got)
+				if claims.Role != tc.role || claims.Doc != pdfTestDocumentID {
+					t.Errorf("role/doc = %q/%q, want %q/%q", claims.Role, claims.Doc, tc.role, pdfTestDocumentID)
+				}
+				if claims.Bucket != "default" || claims.Prefix != "" {
+					t.Errorf("bucket/prefix = %q/%q, want default and no prefix", claims.Bucket, claims.Prefix)
+				}
+				if len(claims.TreeGrants) != 0 {
+					t.Errorf("treeGrants = %+v, want none for a standalone document", claims.TreeGrants)
+				}
+				if f.checker.calls != 1 {
+					t.Errorf("metadata calls = %d, want the tree check to run first exactly once", f.checker.calls)
+				}
+				stored, getErr := f.sessions.Get(f.session.ID)
+				if getErr != nil {
+					t.Fatal(getErr)
+				}
+				if stored.APIToken != "" {
+					t.Error("standalone document token was cached")
+				}
+			})
+		}
+	}
+}
+
+// TestTokenSourceTreeDocumentKeepsTreeGrantOnStandaloneCapablePath proves the
+// PDF fallback runs only after ErrNotTree, never merely because the URL family
+// also serves standalone PDFs.
+func TestTokenSourceTreeDocumentKeepsTreeGrantOnStandaloneCapablePath(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	store := newPdfDocumentStoreFake()
+	store.add(testDocumentID, "ada@example.com", "member", "Not really standalone", time.Now())
+	f.pdfStore = store
+	r := httptest.NewRequest(http.MethodPost, "/api/documents/"+testDocumentID+"/annotations", nil)
+	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+
+	got, err := f.source("default", token.RoleOwner)(context.Background(), r)
+	if err != nil {
+		t.Fatalf("source error = %v, want nil", err)
+	}
+	claims := verifyToken(t, f, got)
+	want := token.TreeGrant{TreeID: testDocumentID, Bucket: "default", Prefix: "", Role: token.RoleOwner}
+	if claims.Role != token.RoleOwner || len(claims.TreeGrants) != 1 || claims.TreeGrants[0] != want {
+		t.Errorf("role/grants = %q/%+v, want owner/%+v", claims.Role, claims.TreeGrants, want)
+	}
+	if store.roleCalls != 0 {
+		t.Errorf("PDF membership calls = %d, want 0 for a resolved tree", store.roleCalls)
+	}
+}
+
+// TestTokenSourceStandalonePdfNonMemberIsForbidden proves a known standalone
+// document cannot mint for another person. The only upstream interaction is
+// the mandatory tree metadata check; no document token exists to forward.
+func TestTokenSourceStandalonePdfNonMemberIsForbidden(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	f.checker.err = flowdoc.ErrNotTree
+	store := newPdfDocumentStoreFake()
+	store.add(pdfTestDocumentID, "grace@example.com", "owner", "Private", time.Now())
+	f.pdfStore = store
+	r := httptest.NewRequest(http.MethodGet, "/api/documents/"+pdfTestDocumentID+"/assets", nil)
+	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+
+	got, err := f.source("default", token.RoleOwner)(context.Background(), r)
+	if got != "" || !errors.Is(err, proxy.ErrForbidden) {
+		t.Errorf("token/error = %q/%v, want empty/proxy.ErrForbidden", got, err)
+	}
+	if f.checker.calls != 1 || store.roleCalls != 1 {
+		t.Errorf("metadata/membership calls = %d/%d, want 1/1 and no forwarded request", f.checker.calls, store.roleCalls)
+	}
+}
+
+// TestTokenSourceUnknownStandaloneDocumentIsForbidden checks the indistinct
+// fail-closed verdict for an unknown non-tree document.
+func TestTokenSourceUnknownStandaloneDocumentIsForbidden(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	f.checker.err = flowdoc.ErrNotTree
+	f.pdfStore = newPdfDocumentStoreFake()
+	r := httptest.NewRequest(http.MethodGet, "/api/documents/"+pdfTestDocumentID+"/assets", nil)
+	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+
+	got, err := f.source("default", token.RoleOwner)(context.Background(), r)
+	if got != "" || !errors.Is(err, proxy.ErrForbidden) {
+		t.Errorf("token/error = %q/%v, want empty/proxy.ErrForbidden", got, err)
+	}
+}
+
+// TestTokenSourceStandaloneFallbackDoesNotMintForOtherPaths keeps document
+// roots, move, and arbitrary descendants on the tree-only authorization path.
+func TestTokenSourceStandaloneFallbackDoesNotMintForOtherPaths(t *testing.T) {
+	for _, suffix := range []string{"", "/move", "/tree/metadata"} {
+		t.Run(suffix, func(t *testing.T) {
+			f := newTokenSourceFixture(t)
+			f.checker.err = flowdoc.ErrNotTree
+			store := newPdfDocumentStoreFake()
+			store.add(pdfTestDocumentID, "ada@example.com", "owner", "Standalone", time.Now())
+			f.pdfStore = store
+			r := httptest.NewRequest(http.MethodPost, "/api/documents/"+pdfTestDocumentID+suffix, nil)
+			r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+
+			got, err := f.source("default", token.RoleOwner)(context.Background(), r)
+			if got != "" || !errors.Is(err, proxy.ErrForbidden) {
+				t.Errorf("token/error = %q/%v, want empty/proxy.ErrForbidden", got, err)
+			}
+		})
+	}
+}
+
+// TestTokenSourceNeverReusesStandaloneTokenForAnotherDocument seeds the
+// ordinary cache with document A's token, then proves document B still gets
+// its own membership check and document narrowing.
+func TestTokenSourceNeverReusesStandaloneTokenForAnotherDocument(t *testing.T) {
+	const secondDocumentID = "123e4567-e89b-42d3-a456-4266141740b2"
+	f := newTokenSourceFixture(t)
+	f.checker.err = flowdoc.ErrNotTree
+	store := newPdfDocumentStoreFake()
+	store.add(pdfTestDocumentID, "ada@example.com", "owner", "First", time.Now())
+	store.add(secondDocumentID, "ada@example.com", "owner", "Second", time.Now())
+	f.pdfStore = store
+	source := f.source("default", token.RoleOwner)
+	request := func(documentID string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/api/documents/"+documentID+"/assets", nil)
+		r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+		return r
+	}
+	first, err := source(context.Background(), request(pdfTestDocumentID))
+	if err != nil {
+		t.Fatalf("first source error = %v, want nil", err)
+	}
+	sess, err := f.sessions.Get(f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.APIToken = first
+	sess.APIExpiry = time.Now().Add(5 * time.Minute)
+	if err := f.sessions.Update(sess); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := source(context.Background(), request(secondDocumentID))
+	if err != nil {
+		t.Fatalf("second source error = %v, want nil", err)
+	}
+	if second == first {
+		t.Fatal("second document reused the first document's cached token")
+	}
+	claims := verifyToken(t, f, second)
+	if claims.Doc != secondDocumentID {
+		t.Errorf("second token doc = %q, want %q", claims.Doc, secondDocumentID)
 	}
 }

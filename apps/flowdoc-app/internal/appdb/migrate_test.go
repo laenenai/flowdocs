@@ -21,7 +21,7 @@ func TestMigrateRoundTrip(t *testing.T) {
 	if err := Migrate(ctx, url); err != nil {
 		t.Fatal(err)
 	}
-	assertTables(t, url, "people", "document_members", "commands", "goose_db_version")
+	assertTables(t, url, "people", "pdf_documents", "document_members", "commands", "goose_db_version")
 	assertSeededPeople(t, url, 6)
 	if err := Migrate(ctx, url); err != nil {
 		t.Fatal(err)
@@ -29,12 +29,12 @@ func TestMigrateRoundTrip(t *testing.T) {
 
 	insertSeededDocumentMember(t, url)
 	migrateDownToZero(t, url)
-	assertTablesMissing(t, url, "people", "document_members", "commands")
+	assertTablesMissing(t, url, "people", "pdf_documents", "document_members", "commands")
 
 	if err := Migrate(ctx, url); err != nil {
 		t.Fatal(err)
 	}
-	assertTables(t, url, "people", "document_members", "commands", "goose_db_version")
+	assertTables(t, url, "people", "pdf_documents", "document_members", "commands", "goose_db_version")
 	assertSeededPeople(t, url, 6)
 }
 

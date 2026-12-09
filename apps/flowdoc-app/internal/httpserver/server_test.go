@@ -120,7 +120,7 @@ func newRouterFixture(t *testing.T) *routerFixture {
 	if err != nil {
 		t.Fatalf("parse upstream URL error = %v, want nil", err)
 	}
-	tokens := NewSessionTokenSource(sessions, issuer, checker, authorizer, "", "default", token.RoleOwner, nil)
+	tokens := NewSessionTokenSource(sessions, issuer, checker, authorizer, nil, "", "default", token.RoleOwner, nil)
 	apiProxy := proxy.NewAPIProxy(upstreamURL, tokens)
 
 	// The production SPA path: the real webassets handler over a
