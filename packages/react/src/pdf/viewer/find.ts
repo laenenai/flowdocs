@@ -22,30 +22,40 @@ type FoldedText = {
   endOffsets: number[];
 };
 
-/** Folds by code point and tracks the original owner of every folded unit. */
+/** Folds the whole string and tracks original offsets through per-symbol folds. */
 function foldText(text: string): FoldedText {
-  let folded = '';
+  const wholeStringFold = text.toLowerCase();
+  let fallbackFold = '';
   const startOffsets: number[] = [];
   const endOffsets: number[] = [];
   let originalOffset = 0;
   for (const symbol of text) {
     const originalEnd = originalOffset + symbol.length;
     const foldedSymbol = symbol.toLowerCase();
+    fallbackFold += foldedSymbol;
     for (let index = 0; index < foldedSymbol.length; index += 1) {
-      folded += foldedSymbol[index];
       // Some folded symbols (İ -> i + combining dot) have multiple units.
       startOffsets.push(originalOffset);
       endOffsets.push(originalEnd);
     }
     originalOffset = originalEnd;
   }
-  return {text: folded, startOffsets, endOffsets};
+  // Whole-string folding preserves context such as Greek final sigma. If its
+  // length differs, per-symbol offsets cannot safely align, so use the fallback.
+  return {
+    text:
+      wholeStringFold.length === fallbackFold.length
+        ? wholeStringFold
+        : fallbackFold,
+    startOffsets,
+    endOffsets,
+  };
 }
 
 /** Case-insensitive, non-overlapping literal search in page reading order. */
 export function findMatches(pages: string[], query: string): FindMatch[] {
   if (query.length === 0) return [];
-  const needle = foldText(query).text;
+  const needle = query.toLowerCase();
   if (needle.length === 0) return [];
   const matches: FindMatch[] = [];
   for (const [page, text] of pages.entries()) {
