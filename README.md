@@ -124,27 +124,29 @@ FlowDoc API and collaboration server. Dex provides OIDC identity; the BFF owns
 the browser session and mints short-lived bucket-scoped tokens for `/api` and
 document-scoped tokens for Hocuspocus.
 
-Prerequisites are Node.js 22/npm 10, Go 1.27, Docker with Compose, the showcase
-Postgres at `127.0.0.1:55432` (database `flowdoc_showcase`), and Redis at
-`127.0.0.1:6379`. The app command checks Postgres and Redis but deliberately
-does **not** start the Compose `db` or `redis` services. It starts the shared
-Dex sidecar itself. Prepare the normal `.env` for settings such as the local
-encryption key, then create the app overrides:
+Prerequisites are Node.js 22/npm 10, Go 1.27, and Docker with Compose. The
+local development stack is production-shaped: Postgres 16 on
+`127.0.0.1:5434`, Redis on `6379`, Dex on `5556`, OpenBao on `8201`, and
+SeaweedFS S3 on `8333`. `mise run up` starts those services, waits for health,
+and writes the scoped `./.data/openbao-token` used by the API. It does not
+start the Node API, Go BFF, or SPA.
 
 ```bash
 mise install                 # or install Node 22 yourself
-cp .env.example .env         # set ENCRYPTION_DEV_KEY for local encryption
+mise run up                  # Postgres, Redis, Dex, OpenBao, SeaweedFS
 cp .env.app.example .env.app # local only; scripts auto-copy it if omitted
-mise run app:dev
+mise run dev                 # up + Node API, Go BFF, and Vite
 ```
 
-Without `mise`, use `npm run app:dev`. Startup checks dependencies, waits for
-Dex discovery on `localhost:5556`, runs migrations, and starts the Node API,
-Go BFF, and app Vite server. Development defaults to ports `3000`, `1234`,
-`1235`, `8088`, and `5173`; the `APP_API_PORT`, `APP_COLLAB_PORT`,
-`APP_WS_HEALTH_PORT`, `APP_BFF_PORT`, and `APP_WEB_PORT` environment variables
-derive a different set when needed. Put those overrides in `.env.app` so
-`mise run app:dev` picks them up without an inline environment:
+`mise run dev` runs `mise run up` and then the app stack. For dependencies that
+are already running, `mise run app:dev` (or `npm run app:dev`) starts only the
+host processes: it checks Postgres, Redis, Dex discovery, OpenBao, and S3,
+fails with `mise run up` guidance if one is missing, runs migrations, then
+starts the Node API, Go BFF, and app Vite server. Development defaults to ports
+`3000`, `1234`, `1235`, `8088`, and `5173`; the `APP_API_PORT`,
+`APP_COLLAB_PORT`, `APP_WS_HEALTH_PORT`, `APP_BFF_PORT`, and `APP_WEB_PORT`
+environment variables derive a different set when needed. Put those overrides
+in `.env.app` so `mise run app:dev` picks them up without an inline environment:
 
 ```dotenv
 # .env.app — optional, when the defaults are already in use
