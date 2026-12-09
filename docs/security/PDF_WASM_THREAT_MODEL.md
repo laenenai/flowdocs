@@ -675,22 +675,29 @@ One record per attempt, success or failure:
 
 ```json
 {
-  "event": "<enum: pdf.upload | pdf.view | pdf.download | pdf.annotation.create | pdf.annotation.update | pdf.annotation.delete | pdf.worker.failure | pdf.killswitch>",
+  "action": "<enum: upload | download | annotation.create | annotation.update | annotation.delete | worker.failure | feature.denied>",
   "actorId": "<verified sub>",
   "documentId": "<id>",
   "assetId": "<id, when applicable>",
   "annotationId": "<id, when applicable>",
-  "result": "success | denied | error | limit",
+  "result": "success | failure | denied",
   "requestId": "<server request id>",
   "at": "<ISO-8601>"
 }
 ```
 
-Rules: no PDF text, geometry, quote, body, filename, title, or key; `event`,
+Rules: no PDF text, geometry, quote, body, filename, title, or key; `action`,
 `result`, and error codes are enumerations; the record is written only after the
-authorization check; a failed write must not fail the user action (audit is
-best-effort, with a counter). The existing `flowdoc_transfers` table is the
-platform precedent for an append-only audit record, not a table to reuse for PDF.
+authorization check. Every PDF byte read is audited as `download`: the viewer's
+fetch and a user download are the same server operation, so there is no separate
+`view` action. Audit is part of a mutation: an upload whose audit insert fails is
+compensated by deleting the stored asset, and annotation create/update/delete and
+their success row commit in one transaction, so an unaudited mutation never
+persists. Read audit (`download`) is best-effort: a readable PDF stays
+downloadable during an audit-database outage and the failure is counted instead.
+`feature.denied` records a kill-switch rejection. The existing `flowdoc_transfers`
+table is the platform precedent for an append-only audit record, not a table to
+reuse for PDF.
 
 ## 7. Verification and release gate
 

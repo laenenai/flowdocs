@@ -6066,7 +6066,7 @@ PR. The required <code>security</code> job (planned, Plan 1d) and the PDF/WASM j
 <tr>
 <td>6</td>
 <td><strong>Audit and observability</strong></td>
-<td>Upload, view, download, annotation create/update/delete, and worker failure record actor, document, asset/annotation, result, and request id — identifiers only, never content — with 365-day retention. Metrics count parse failures, worker crashes, OOM, and CSP violations with bounded labels.</td>
+<td>Upload, download, annotation create/update/delete, worker failure, and kill-switch denial record actor, document, asset/annotation, result, and request id — identifiers only, never content — with 365-day retention. A PDF byte read is audited as <code>download</code>; there is no separate <code>view</code> action. Metrics count parse failures, worker crashes, OOM, and CSP violations with bounded labels.</td>
 </tr>
 <tr>
 <td>7</td>
