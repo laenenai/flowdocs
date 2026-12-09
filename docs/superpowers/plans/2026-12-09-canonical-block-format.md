@@ -674,13 +674,12 @@ export function $isIdentifiedBlock(node: LexicalNode): boolean {
   }
   return (
     ($isElementNode(node) || $isDecoratorNode(node)) &&
-    !node.isInline() &&
-    !node.isShadowRoot()
+    !node.isInline()
   );
 }
 ```
 
-Add the imports `$isDecoratorNode`, `$isElementNode`, and `$isRootNode` to both files. Remove the now-unused `$isListNode` and `$isTableNode` imports from both predicate files. Keep the existing comments, but update them to say the section wrapper is structural and every other non-inline block is addressable.
+Add the imports `$isDecoratorNode`, `$isElementNode`, and `$isRootNode` to both files. Remove the now-unused `$isListNode` and `$isTableNode` imports from both predicate files. Do **not** exclude shadow roots: Lexical 0.54 models `TableNode`, `TableRowNode`, and `TableCellNode` as shadow roots, and those are exactly the containers canonical must identify. Keep the existing comments, but update them to say the section wrapper is structural and every other non-inline block is addressable.
 
 - [ ] **Step 4: Add the matching client predicate test**
 
