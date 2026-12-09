@@ -37,6 +37,17 @@ export class PdfTooManyPagesError extends Error {
   }
 }
 
+/** Thrown when parser capacity and its bounded wait queue are exhausted. */
+export class PdfParseBusyError extends Error {
+  constructor(
+    message = 'PDF parser is busy; retry later',
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = 'PdfParseBusyError';
+  }
+}
+
 /** Thrown when isolated PDF parsing exceeds its hard wall-clock deadline. */
 export class PdfParseTimeoutError extends Error {
   constructor(

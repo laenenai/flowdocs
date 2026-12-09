@@ -24,6 +24,7 @@ import {mountCommentEventStream} from './comment-event-stream.js';
 import {
   MalformedPdfError,
   PDF_MAX_BYTES,
+  PdfParseBusyError,
   PdfTooManyPagesError,
 } from './assets-types.js';
 import {pdfResponseHeaders} from './pdf-serving.js';
@@ -1859,6 +1860,13 @@ export function createApi(
       }
       if (error instanceof UnsupportedImageError) {
         res.status(415).json({error: 'Unsupported or malformed image'});
+        return;
+      }
+      if (error instanceof PdfParseBusyError) {
+        res.status(503).json({
+          code: 'PdfParseBusy',
+          error: 'PDF parser is busy; retry later',
+        });
         return;
       }
       if (error instanceof MalformedPdfError) {

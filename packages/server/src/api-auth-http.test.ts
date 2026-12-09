@@ -1046,6 +1046,25 @@ describe('real HTTP auth boundaries', () => {
     expect(oversized.status).toBe(413);
   });
 
+  it('maps a saturated PDF parser to 503 PdfParseBusy', async () => {
+    const {PdfParseBusyError} = await import('./assets-types.js');
+    mocks.uploadAsset.mockRejectedValueOnce(new PdfParseBusyError());
+    const response = await request(`/api/documents/${DOCUMENT_ID}/assets`, {
+      body: Buffer.from('%PDF-1.7\n'),
+      headers: {
+        ...bearer(await token('editor')),
+        'content-type': 'application/pdf',
+      },
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      code: 'PdfParseBusy',
+      error: 'PDF parser is busy; retry later',
+    });
+  });
+
   it('requires owner capability for rename', async () => {
     const editor = await request(`/api/documents/${DOCUMENT_ID}`, {
       body: JSON.stringify({title: 'Nope'}),

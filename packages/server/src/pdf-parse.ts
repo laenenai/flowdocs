@@ -4,6 +4,7 @@ import {
   MalformedPdfError,
   PDF_MAX_BYTES,
   PDF_MAX_PAGES,
+  PdfParseBusyError,
   PdfParseTimeoutError,
   PdfParseWorkerError,
   PdfTooManyPagesError,
@@ -35,6 +36,67 @@ export const PDF_PARSE_BUDGET_MS = 10_000;
 export type ProcessedPdf = PdfParseCoreResult & {
   bytes: Buffer;
 };
+
+type ReleaseParseSlot = () => void;
+type QueuedParse = {
+  start: () => void;
+  timer: NodeJS.Timeout;
+};
+
+let activeParseWorkers = 0;
+const parseQueue: QueuedParse[] = [];
+let testWorkerFactory: (() => Worker) | undefined;
+
+/** @internal Test-only worker factory; never exposed through the HTTP API. */
+export function __setPdfParseWorkerFactoryForTests(
+  factory: (() => Worker) | undefined,
+): void {
+  testWorkerFactory = factory;
+}
+
+function newSlotRelease(): ReleaseParseSlot {
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeParseWorkers -= 1;
+    // Synchronous FIFO promotion keeps every admission accounted for. The
+    // queued timer is cleared before its parse enters the active phase.
+    parseQueue.shift()?.start();
+  };
+}
+
+function acquireParseSlot(): Promise<ReleaseParseSlot> {
+  if (activeParseWorkers < env.PDF_PARSE_MAX_CONCURRENCY) {
+    activeParseWorkers += 1;
+    return Promise.resolve(newSlotRelease());
+  }
+
+  return new Promise<ReleaseParseSlot>((resolve, reject) => {
+    if (parseQueue.length >= env.PDF_PARSE_QUEUE_LIMIT) {
+      reject(new PdfParseBusyError('PDF parser queue is full; retry later'));
+      return;
+    }
+
+    const queued: QueuedParse = {
+      start: () => {
+        clearTimeout(queued.timer);
+        activeParseWorkers += 1;
+        resolve(newSlotRelease());
+      },
+      timer: setTimeout(() => {
+        const index = parseQueue.indexOf(queued);
+        if (index !== -1) parseQueue.splice(index, 1);
+        reject(
+          new PdfParseBusyError(
+            'PDF parser queue wait timed out; retry later',
+          ),
+        );
+      }, env.PDF_PARSE_QUEUE_TIMEOUT_MS),
+    };
+    parseQueue.push(queued);
+  });
+}
 
 function errorFromCode(code: string, message: string): Error {
   switch (code) {
@@ -97,7 +159,7 @@ function workerUrl(): {url: URL; typeScript: boolean} {
  * never detached. A hard deadline always terminates the worker; there is no
  * synchronous-parser fallback.
  */
-export async function parsePdfIsolated(
+async function runPdfWorker(
   bytes: Uint8Array,
   limits: PdfLimits,
 ): Promise<ProcessedPdf> {
@@ -105,14 +167,16 @@ export async function parsePdfIsolated(
   const source = workerUrl();
   let worker: Worker;
   try {
-    worker = new Worker(source.url, {
-      // tsx executes source workers during development and Vitest. Compiled
-      // production workers need no loader and resolve beside dist/pdf-parse.js.
-      ...(source.typeScript ? {execArgv: ['--import', 'tsx']} : {}),
-      resourceLimits: {
-        maxOldGenerationSizeMb: env.PDF_PARSE_WORKER_MEMORY_MB,
-      },
-    });
+    worker = testWorkerFactory
+      ? testWorkerFactory()
+      : new Worker(source.url, {
+          // tsx executes source workers during development and Vitest. Compiled
+          // production workers need no loader and resolve beside dist/pdf-parse.js.
+          ...(source.typeScript ? {execArgv: ['--import', 'tsx']} : {}),
+          resourceLimits: {
+            maxOldGenerationSizeMb: env.PDF_PARSE_WORKER_MEMORY_MB,
+          },
+        });
   } catch (error) {
     throw new PdfParseWorkerError('Unable to start PDF parse worker', {
       cause: error,
@@ -178,5 +242,17 @@ export async function parsePdfIsolated(
       );
     }
   });
+}
+
+export async function parsePdfIsolated(
+  bytes: Uint8Array,
+  limits: PdfLimits,
+): Promise<ProcessedPdf> {
+  const release = await acquireParseSlot();
+  try {
+    return await runPdfWorker(bytes, limits);
+  } finally {
+    release();
+  }
 }
 
