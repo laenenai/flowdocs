@@ -1,0 +1,559 @@
+import type {PoolClient} from 'pg';
+
+import type {Actor} from '../auth-types.js';
+import {pool} from '../db-pool.js';
+import {resolveExactTemplateNodeCapabilities} from '../templates/exact-acl.js';
+import type {TreeTemplatePin} from '../templates/default-tree.js';
+import type {
+  TreeSectionType,
+  TreeTemplateManifest,
+} from '../templates/tree-manifest.js';
+import {HttpError} from '../types.js';
+import {isReservedTreeOwner, type TreeClaims} from './claims.js';
+import {blockContentDigest, sectionDigest} from './section-digest.js';
+import {
+  allBlockingChecksPass,
+  evaluateSectionChecks,
+  isBlockFilled,
+} from './section-checks.js';
+import {projectSectionBlocks} from './section-projection.js';
+import type {
+  TreeRequirementBlock,
+  TreeReviewAction,
+  TreeReviewEvent,
+  TreeSectionRequirement,
+  TreeSectionReviewState,
+  TreeSignoff,
+} from './review-types.js';
+import {loadTreeRows, type Queryable} from './tree-db.js';
+import {
+  TREE_CAPABILITIES,
+  type TreeCapability,
+  type TreeNodeRow,
+} from './types.js';
+
+const ALL_CAPABILITIES: ReadonlySet<TreeCapability> = new Set(TREE_CAPABILITIES);
+
+type TreeRow = {
+  tree_version: string | number;
+  bucket: string;
+  template_id: string | null;
+  template_version: string | null;
+  template_manifest_hash: string | null;
+  accepted_at: Date | string | null;
+  acceptance_invalidated_at: Date | string | null;
+  created_by: string | null;
+};
+
+type SignoffRow = {
+  seq: string | number;
+  node_id: string;
+  decision: 'accept' | 'return' | 'reopen';
+  digest: string;
+  workflow_id: string;
+  workflow_version: number;
+  actor_id: string;
+  actor_name: string;
+  reason: string | null;
+  created_at: Date | string;
+};
+
+type EventRow = {
+  seq: string | number;
+  node_ids: string[];
+  transition: TreeReviewEvent['transition'];
+  from_state: string | null;
+  to_state: string | null;
+  actor_id: string;
+  actor_name: string;
+  reason: string | null;
+  created_at: Date | string;
+};
+
+export type ReviewTree = {
+  documentId: string;
+  treeVersion: number;
+  bucket: string;
+  createdBy: string | null;
+  acceptedAt: string | null;
+  acceptanceInvalidatedAt: string | null;
+  pin: TreeTemplatePin;
+  manifest: TreeTemplateManifest;
+  rows: TreeNodeRow[];
+  signoffs: TreeSignoff[];
+  sectionEvents: TreeReviewEvent[];
+  treeEvents: TreeReviewEvent[];
+};
+
+function toIsoString(value: Date | string): string {
+  return new Date(value).toISOString();
+}
+
+function toSignoff(row: SignoffRow): TreeSignoff {
+  return {
+    seq: Number(row.seq),
+    nodeId: row.node_id,
+    decision: row.decision,
+    digest: row.digest,
+    workflowId: row.workflow_id,
+    workflowVersion: Number(row.workflow_version),
+    actorId: row.actor_id,
+    actorName: row.actor_name,
+    reason: row.reason,
+    createdAt: toIsoString(row.created_at),
+  };
+}
+
+const TREE_TRANSITIONS: ReadonlySet<TreeReviewEvent['transition']> = new Set([
+  'tree_accept',
+  'tree_return',
+  'tree_reopen',
+]);
+
+function toEvent(row: EventRow): TreeReviewEvent {
+  return {
+    seq: Number(row.seq),
+    nodeIds: row.node_ids ?? [],
+    transition: row.transition,
+    fromState: row.from_state,
+    toState: row.to_state,
+    actorId: row.actor_id,
+    actorName: row.actor_name,
+    reason: row.reason,
+    createdAt: toIsoString(row.created_at),
+  };
+}
+
+function treeUnavailable(): HttpError {
+  return new HttpError(
+    409,
+    'The pinned tree template is unavailable',
+    'TreeTemplateUnavailable',
+  );
+}
+
+/** Locks the tree row that serializes every review and structural write. */
+export async function lockTree(
+  client: Queryable,
+  documentId: string,
+): Promise<void> {
+  const locked = await client.query(
+    `SELECT 1 FROM document_trees WHERE document_id = $1 FOR UPDATE`,
+    [documentId],
+  );
+  if ((locked.rowCount ?? 0) === 0) {
+    throw new HttpError(404, 'Document tree not found', 'TreeNotFound');
+  }
+}
+
+/**
+ * Loads the pinned tree, its nodes/blocks, and the append-only review evidence
+ * under the caller's transaction client. Pass `forUpdate` only when the caller
+ * has not already taken the tree lock.
+ */
+export async function loadReviewTree(
+  db: Queryable,
+  documentId: string,
+  options: {forUpdate?: boolean} = {},
+): Promise<ReviewTree> {
+  const result = await db.query<TreeRow>(
+    `SELECT t.tree_version, d.bucket, t.template_id, t.template_version,
+            t.template_manifest_hash, t.accepted_at,
+            t.acceptance_invalidated_at, d.created_by
+       FROM document_trees t
+       JOIN documents d ON d.id = t.document_id
+      WHERE t.document_id = $1
+      ${options.forUpdate === true ? 'FOR UPDATE OF t' : ''}`,
+    [documentId],
+  );
+  const row = result.rows[0];
+  if (row === undefined) {
+    throw new HttpError(404, 'Document tree not found', 'TreeNotFound');
+  }
+  if (
+    row.template_id === null ||
+    row.template_version === null ||
+    row.template_manifest_hash === null
+  ) {
+    throw treeUnavailable();
+  }
+  const pin: TreeTemplatePin = {
+    id: row.template_id,
+    version: row.template_version,
+    manifestHash: row.template_manifest_hash,
+  };
+  const {loadExactTreeTemplate} = await import('../templates/tree-loader.js');
+  let manifest: TreeTemplateManifest;
+  try {
+    manifest = (
+      await loadExactTreeTemplate({
+        pin,
+        bucket: row.bucket,
+        db,
+        selection: 'existing-pin',
+      })
+    ).manifest;
+  } catch {
+    throw treeUnavailable();
+  }
+
+  const rows = await loadTreeRows(documentId, db);
+  const signoffs = await db.query<SignoffRow>(
+    `SELECT seq, node_id, decision, digest, workflow_id, workflow_version,
+            actor_id, actor_name, reason, created_at
+       FROM tree_section_signoffs
+      WHERE tree_document_id = $1
+      ORDER BY seq ASC`,
+    [documentId],
+  );
+  const events = await db.query<EventRow>(
+    `SELECT seq, node_ids, transition, from_state, to_state, actor_id,
+            actor_name, reason, created_at
+       FROM tree_review_events
+      WHERE tree_document_id = $1
+      ORDER BY seq ASC`,
+    [documentId],
+  );
+
+  const mappedEvents = events.rows.map(toEvent);
+  return {
+    documentId,
+    treeVersion: Number(row.tree_version),
+    bucket: row.bucket,
+    createdBy: row.created_by,
+    acceptedAt: row.accepted_at === null ? null : toIsoString(row.accepted_at),
+    acceptanceInvalidatedAt:
+      row.acceptance_invalidated_at === null
+        ? null
+        : toIsoString(row.acceptance_invalidated_at),
+    pin,
+    manifest,
+    rows,
+    signoffs: signoffs.rows.map(toSignoff),
+    sectionEvents: mappedEvents.filter(
+      (event) => !TREE_TRANSITIONS.has(event.transition),
+    ),
+    treeEvents: mappedEvents.filter((event) =>
+      TREE_TRANSITIONS.has(event.transition),
+    ),
+  };
+}
+
+/**
+ * The section lifecycle. A `changed` event after an accept (or a reopen) is
+ * sticky until a later submit; an accept whose digest differs from the
+ * current digest is `changed`.
+ */
+export function deriveSectionState(input: {
+  events: readonly TreeReviewEvent[];
+  signoffs: readonly TreeSignoff[];
+  currentDigest: string;
+}): TreeSectionReviewState {
+  const acceptSignoffs = input.signoffs.filter(
+    (signoff) => signoff.decision === 'accept',
+  );
+  let acceptIndex = 0;
+  let state: TreeSectionReviewState = 'draft';
+  let stickyChanged = false;
+
+  for (const event of input.events) {
+    switch (event.transition) {
+      case 'submit':
+        state = 'submitted';
+        stickyChanged = false;
+        break;
+      case 'accept': {
+        const signoff = acceptSignoffs[acceptIndex];
+        acceptIndex += 1;
+        if (stickyChanged) {
+          state = 'changed';
+        } else {
+          state =
+            signoff !== undefined && signoff.digest === input.currentDigest
+              ? 'accepted'
+              : 'changed';
+        }
+        break;
+      }
+      case 'return':
+        state = 'returned';
+        break;
+      case 'reopen':
+        state = 'changed';
+        stickyChanged = true;
+        break;
+      case 'changed':
+        state = 'changed';
+        stickyChanged = true;
+        break;
+      default:
+        break;
+    }
+  }
+  return state;
+}
+
+function eventsForNode(
+  tree: ReviewTree,
+  nodeId: string,
+): TreeReviewEvent[] {
+  return tree.sectionEvents.filter((event) => event.nodeIds.includes(nodeId));
+}
+
+function signoffsForNode(tree: ReviewTree, nodeId: string): TreeSignoff[] {
+  return tree.signoffs.filter((signoff) => signoff.nodeId === nodeId);
+}
+
+function sectionTypeOf(
+  tree: ReviewTree,
+  node: TreeNodeRow,
+): TreeSectionType {
+  if (node.sectionTypeKey === null || node.sectionTypeKey === undefined) {
+    throw new HttpError(
+      409,
+      'Pinned tree node provenance is incomplete',
+      'TreeTemplateUnavailable',
+    );
+  }
+  const sectionType = tree.manifest.sectionTypes[node.sectionTypeKey];
+  if (sectionType === undefined) {
+    throw new HttpError(
+      409,
+      `Section type ${node.sectionTypeKey} is not declared by the pinned template`,
+      'TreeTemplateUnavailable',
+    );
+  }
+  return sectionType;
+}
+
+function allowedActionsFor(input: {
+  state: TreeSectionReviewState;
+  review: TreeSectionType['review'];
+  requiredMet: boolean;
+  blockingChecksPass: boolean;
+  contentDocumentId: string | null;
+  canWrite: boolean;
+  canReview: boolean;
+}): TreeReviewAction[] {
+  const actions: TreeReviewAction[] = [];
+  if (input.contentDocumentId !== null) actions.push('open');
+  if (input.review === 'none') return actions;
+
+  if (
+    input.canWrite &&
+    input.requiredMet &&
+    input.blockingChecksPass &&
+    (input.state === 'draft' ||
+      input.state === 'returned' ||
+      input.state === 'changed')
+  ) {
+    actions.push('submit');
+  }
+  if (input.state === 'submitted' && input.canReview) {
+    actions.push('accept', 'return');
+  }
+  if (input.state === 'accepted' && input.canReview) {
+    actions.push('reopen');
+  }
+  return actions;
+}
+
+export type SectionAccess = {claims: TreeClaims; actor: Actor};
+
+/** Builds the per-section review requirement from the locked tree context. */
+export async function loadSectionRequirement(
+  tree: ReviewTree,
+  nodeId: string,
+  access?: SectionAccess,
+): Promise<TreeSectionRequirement> {
+  const node = tree.rows.find((row) => row.id === nodeId);
+  if (node === undefined) {
+    throw new HttpError(404, `Section not found: ${nodeId}`, 'TreeSectionNotFound');
+  }
+  const sectionType = sectionTypeOf(tree, node);
+  const projections =
+    node.contentDocumentId === null
+      ? new Map()
+      : await projectSectionBlocks({
+          contentDocumentId: node.contentDocumentId,
+          blocks: node.blocks,
+        });
+
+  const content = [...projections.values()];
+  const digest = sectionDigest({
+    label: node.label,
+    blocks: node.blocks.map((block) => ({
+      blockKey: block.blockKey,
+      ordinal: block.ordinal,
+      required: block.required,
+      readonly: block.readonly,
+      locked: block.locked,
+    })),
+    content,
+  });
+  const checks = evaluateSectionChecks({
+    checks: sectionType.checks ?? [],
+    blocks: node.blocks,
+    projections,
+  });
+  const events = eventsForNode(tree, nodeId);
+  const signoffs = signoffsForNode(tree, nodeId);
+  const state = deriveSectionState({events, signoffs, currentDigest: digest});
+  const requiredMet = node.blocks
+    .filter((block) => block.required)
+    .every((block) => {
+      const projection = projections.get(block.blockId);
+      return projection !== undefined && isBlockFilled(projection);
+    });
+  const blockingChecksPass = allBlockingChecksPass(checks);
+  const capabilities =
+    access === undefined
+      ? null
+      : resolveNodeCapabilities(tree, nodeId, access.claims);
+  const blocks: TreeRequirementBlock[] = node.blocks.map((block) => {
+    const projection = projections.get(block.blockId);
+    return {
+      blockId: block.blockId,
+      blockKey: block.blockKey,
+      label: block.label,
+      blockType: projection?.type ?? block.blockType,
+      required: block.required,
+      present: projection !== undefined,
+      readonly: block.readonly,
+      locked: block.locked,
+      canUnlock: false,
+      digest: projection === undefined ? '' : blockContentDigest(projection),
+      checks: checks.filter((check) => check.blockId === block.blockId),
+    };
+  });
+
+  return {
+    nodeId,
+    label: node.label,
+    sectionTypeKey: node.sectionTypeKey!,
+    review: sectionType.review,
+    state,
+    digest,
+    blocks,
+    checks,
+    latestSignoff: signoffs.at(-1) ?? null,
+    allowedActions: allowedActionsFor({
+      state,
+      review: sectionType.review,
+      requiredMet,
+      blockingChecksPass,
+      contentDocumentId: node.contentDocumentId,
+      canWrite: capabilities?.has('edit') ?? false,
+      canReview: capabilities?.has('review') ?? false,
+    }),
+    requiredMet,
+    blockingChecksPass,
+  };
+}
+
+/** Effective literal capabilities for one node, including ancestor bounds. */
+export function resolveNodeCapabilities(
+  tree: ReviewTree,
+  nodeId: string,
+  claims: TreeClaims,
+): Set<TreeCapability> {
+  if (isReservedTreeOwner(claims)) return new Set(ALL_CAPABILITIES);
+  const byId = new Map(tree.rows.map((row) => [row.id, row]));
+  const path: TreeNodeRow[] = [];
+  let current = byId.get(nodeId);
+  const seen = new Set<string>();
+  while (current !== undefined) {
+    if (seen.has(current.id)) break;
+    seen.add(current.id);
+    path.unshift(current);
+    current =
+      current.parentId === null ? undefined : byId.get(current.parentId);
+  }
+  let parentCapabilities: ReadonlySet<TreeCapability> = ALL_CAPABILITIES;
+  let capabilities: ReadonlySet<TreeCapability> = ALL_CAPABILITIES;
+  for (let index = 0; index < path.length; index += 1) {
+    const row = path[index]!;
+    capabilities = resolveExactTemplateNodeCapabilities({
+      claims,
+      nodeId: row.id,
+      nodeAcl: row.acl,
+      parentCapabilities,
+      ancestorPredicate: index < path.length - 1,
+    });
+    parentCapabilities = capabilities;
+  }
+  return new Set(capabilities);
+}
+
+/** Structural `manage_tree` authority is resolved at the tree root. */
+export function resolveTreeCapabilities(
+  tree: ReviewTree,
+  claims: TreeClaims,
+): Set<TreeCapability> {
+  const root = tree.rows.find((row) => row.parentId === null);
+  if (root === undefined) {
+    throw new HttpError(409, 'Tree has no root', 'TreeNotFound');
+  }
+  return resolveNodeCapabilities(tree, root.id, claims);
+}
+
+async function sectionAuthorWith(
+  db: Queryable,
+  documentId: string,
+  nodeId: string,
+): Promise<string | null> {
+  const node = await db.query<{content_document_id: string | null}>(
+    `SELECT content_document_id FROM document_nodes
+      WHERE document_id = $1 AND id = $2`,
+    [documentId, nodeId],
+  );
+  const contentDocumentId = node.rows[0]?.content_document_id ?? null;
+  if (contentDocumentId === null) return null;
+  const version = await db.query<{actor_id: string}>(
+    `SELECT actor_id FROM document_versions
+      WHERE document_id = $1
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1`,
+    [contentDocumentId],
+  );
+  if (version.rows[0] !== undefined) return version.rows[0].actor_id;
+  const document = await db.query<{created_by: string | null}>(
+    `SELECT created_by FROM documents WHERE id = $1`,
+    [contentDocumentId],
+  );
+  return document.rows[0]?.created_by ?? null;
+}
+
+/**
+ * The latest editor of the section's content document, falling back to the
+ * document creator. `document_versions` records the actor as `actor_id`.
+ */
+export async function loadSectionAuthor(
+  documentId: string,
+  nodeId: string,
+): Promise<string | null> {
+  return sectionAuthorWith(pool, documentId, nodeId);
+}
+
+export {sectionAuthorWith};
+
+/** Runs `work` inside one transaction holding the tree row lock. */
+export async function withTreeLock<T>(
+  documentId: string,
+  work: (client: PoolClient, tree: ReviewTree) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await lockTree(client, documentId);
+    const tree = await loadReviewTree(client, documentId);
+    const result = await work(client, tree);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
