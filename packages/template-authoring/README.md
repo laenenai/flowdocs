@@ -81,8 +81,9 @@ The manifest source is edited in a CodeMirror 6 editor with:
 - A keyboard model that avoids traps: Tab moves focus out of the editor,
   Ctrl/Cmd+Space opens completion, and Escape closes it. On macOS, Cmd+Space
   is bound but the system may reserve it for Spotlight, so Ctrl+Space is the
-  combination that always works. Indentation comes from auto-indent on Enter
-  and typed spaces.
+  combination that always works. Indentation comes from typed spaces; Enter
+  keeps the current line's leading whitespace where the language provides
+  indent rules, and YAML mappings are not auto-indented.
 
 Inline suggestions and checks are **advisory**: they never gate publishing.
 The server's **Validate** action is authoritative, and Publish stays disabled

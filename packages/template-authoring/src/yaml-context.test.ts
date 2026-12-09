@@ -160,6 +160,9 @@ it('merges the content oneOf branches', () => {
   expect(options.map((option) => option.label)).toEqual(
     expect.arrayContaining(['kind', 'hostType', 'hostConfig']),
   );
+  // The `kind` property is a {oneOf: [...]} wrapper produced by the merge;
+  // its detail is derived from the branches instead of being lost.
+  expect(options.find((option) => option.label === 'kind')?.detail).toBe('enum');
 });
 
 it('offers both content kinds from the merged oneOf', () => {
@@ -195,4 +198,48 @@ it('filters keys already used in the mapping', () => {
   const context = contextFor('schema: 1\nid: x\n|');
   const options = schemaOptions(resolveSchemaNode(manifestSchema, context), context);
   expect(options.map((option) => option.label)).not.toContain('id');
+});
+
+function rootContext(overrides: Partial<YamlContext> = {}): YamlContext {
+  return {
+    path: [],
+    mode: 'key',
+    key: null,
+    indent: 0,
+    siblingKeys: [],
+    onSequenceItem: false,
+    ...overrides,
+  };
+}
+
+it('terminates on a self-referencing oneOf branch', () => {
+  const cyclic: Record<string, unknown> = {
+    definitions: {
+      loop: {
+        oneOf: [
+          {$ref: '#/definitions/loop'},
+          {properties: {stop: {const: 'end'}}},
+        ],
+      },
+    },
+    properties: {
+      root: {$ref: '#/definitions/loop'},
+    },
+  };
+  const context = rootContext({path: ['root']});
+  const options = schemaOptions(resolveSchemaNode(cyclic, context), context);
+  expect(options.map((option) => option.label)).toEqual(['stop']);
+  expect(options[0].detail).toBe('enum');
+});
+
+it('terminates when oneOf branches share a cycle', () => {
+  const leaf: Record<string, unknown> = {enum: ['leaf']};
+  const loop: Record<string, unknown> = {oneOf: [leaf, {enum: ['stem']}]};
+  leaf.oneOf = [loop];
+  const cyclic: Record<string, unknown> = {properties: {root: loop}};
+  const context = rootContext({mode: 'value', key: 'root'});
+  const options = schemaOptions(resolveSchemaNode(cyclic, context), context);
+  expect(options.map((option) => option.label)).toEqual(
+    expect.arrayContaining(['leaf', 'stem']),
+  );
 });

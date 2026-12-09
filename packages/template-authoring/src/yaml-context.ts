@@ -206,17 +206,26 @@ function alternatives(node: SchemaNode): SchemaNode[] {
   });
 }
 
-function mergeAlternatives(root: SchemaNode, value: SchemaNode): SchemaNode {
+// Path-based cycle guard: `visited` holds the schema nodes on the current
+// recursion path, so a node reached again on the same path is returned as-is
+// instead of being walked forever, while shared DAG nodes on different paths
+// are still merged normally.
+function mergeAlternatives(
+  root: SchemaNode,
+  value: SchemaNode,
+  visited: Set<SchemaNode> = new Set(),
+): SchemaNode {
   const node = dereference(root, value);
   const branches = alternatives(node);
-  if (branches.length === 0) return node;
+  if (branches.length === 0 || visited.has(node)) return node;
 
+  visited.add(node);
   const directProperties = objectValue(node.properties);
   let properties = directProperties ? {...directProperties} : undefined;
   let items = objectValue(node.items);
 
   for (const branchValue of branches) {
-    const branch = mergeAlternatives(root, branchValue);
+    const branch = mergeAlternatives(root, branchValue, visited);
     const branchProperties = objectValue(branch.properties);
     if (branchProperties) {
       const mergedProperties = properties ?? {};
@@ -231,6 +240,7 @@ function mergeAlternatives(root: SchemaNode, value: SchemaNode): SchemaNode {
     }
     if (!items) items = objectValue(branch.items);
   }
+  visited.delete(node);
 
   return {
     ...node,
@@ -289,6 +299,18 @@ function optionDetail(property: SchemaNode): string | undefined {
   if (typeof property.type === 'string') return property.type;
   if (objectValue(property.properties)) return 'object';
   if (objectValue(property.items)) return 'array';
+
+  // A bare {oneOf: [...]} wrapper is produced by mergeAlternatives when two
+  // branches declare the same key. Derive a detail from the branches so the
+  // collision does not silently lose its metadata.
+  const branches = alternatives(property);
+  if (branches.length === 0) return undefined;
+  if (branches.some((branch) => 'const' in branch || Array.isArray(branch.enum))) return 'enum';
+  const [first] = branches;
+  if (typeof first.$ref === 'string') return first.$ref.split('/').pop();
+  if (typeof first.type === 'string') return first.type;
+  if (objectValue(first.properties)) return 'object';
+  if (objectValue(first.items)) return 'array';
   return undefined;
 }
 
@@ -296,10 +318,19 @@ function optionInfo(node: SchemaNode): {info?: string} {
   return typeof node.description === 'string' ? {info: node.description} : {};
 }
 
-function enumValues(node: SchemaNode, values: unknown[]): void {
+// Same path-based cycle guard as mergeAlternatives: a node already on the
+// current recursion path is skipped instead of being walked forever.
+function enumValues(
+  node: SchemaNode,
+  values: unknown[],
+  visited: Set<SchemaNode> = new Set(),
+): void {
+  if (visited.has(node)) return;
+  visited.add(node);
   if ('const' in node) values.push(node.const);
   if (Array.isArray(node.enum)) values.push(...node.enum);
-  for (const branch of alternatives(node)) enumValues(branch, values);
+  for (const branch of alternatives(node)) enumValues(branch, values, visited);
+  visited.delete(node);
 }
 
 export function schemaOptions(

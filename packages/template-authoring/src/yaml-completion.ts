@@ -7,9 +7,20 @@ import {
   type SchemaOption,
 } from './yaml-context.js';
 
+// A dash with only whitespace before it on its line is the sequence-item
+// marker, not part of a token; consuming it would let a completion replace
+// and destroy the marker.
+function isSequenceMarker(text: string, index: number): boolean {
+  const lineStart = text.lastIndexOf('\n', index - 1) + 1;
+  return !/\S/.test(text.slice(lineStart, index));
+}
+
 function scanTokenStart(text: string, pos: number): number {
   let start = pos;
-  while (start > 0 && /[\w-]/.test(text[start - 1])) start -= 1;
+  while (start > 0 && /[\w-]/.test(text[start - 1])) {
+    if (text[start - 1] === '-' && isSequenceMarker(text, start - 1)) break;
+    start -= 1;
+  }
   return start;
 }
 
