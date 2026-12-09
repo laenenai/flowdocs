@@ -27,3 +27,8 @@ and the docs commits `9567307` and `ce91f7d`; no `packages/server/src/tree`,
 - Constants: `packages/react/src/find/findMatches.ts:56:export const FIND_MAX_SCAN_BYTES = 2 * 1024 * 1024;` and `packages/react/src/find/findMatches.ts:62:export const FIND_MAX_MATCHES = 2_000;`.
 - Command: `npm test -w flowdoc -- src/find`.
 - Result: `Test Files 2 passed (2)`, `Tests 41 passed (41)`, 0 failed.
+
+## Canonical CI
+
+- `mise run ci`: 1; suite totals unavailable (startup blocked before migrations/tests: `Bind for 0.0.0.0:6379 failed: port is already allocated`); migration idempotency not run.
+- `node scripts/tree-security-release-checks.mjs`: 0; `Result: PASS (manifests unchanged, 0 high/critical vulnerabilities, 0 blocking license violation(s), 2 accepted-risk exception(s), 1 license-file resolution(s))`.
