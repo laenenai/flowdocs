@@ -4,8 +4,19 @@
   "private": true,
   "description": "PDFium compiled to WebAssembly behind the FlowDoc PDF facade",
   "type": "module",
+  "main": "./js/index.mjs",
+  "types": "./js/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./js/index.d.ts",
+      "import": "./js/index.mjs",
+      "default": "./js/index.mjs"
+    }
+  },
   "files": [
-    "pkg"
+    "js",
+    "pkg",
+    "vendor/pdfium"
   ],
   "scripts": {
     "build": "wasm-pack build --target web --release --out-dir pkg",
