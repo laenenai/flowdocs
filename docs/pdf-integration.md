@@ -66,10 +66,14 @@ SerializedPdfNode, PdfNodePayload, PdfThumbnailProps
 ## Opt in with `PdfExtension`
 
 PDF support is opt-in. A host that does not include `PdfExtension` keeps the
-base editor bundle — and documents without PDF blocks never import any module
-under the package's `pdf/` directory, so no PDF engine can be reached from a
-normal editor render. `src/pdf/lazy.test.ts` proves this at the import
-boundary.
+base editor bundle. The important guarantee: **the editor's render path never
+reaches `pdf/`, and no module there touches an engine**, so a document without
+PDF blocks never imports or downloads one. The package entry re-exports the
+engine-free PDF shell statically (`PdfViewer`, `PdfNode`, `PdfExtension`, and
+the adapter types), so the guarantee is about the render path, not the entry's
+export graph — importing `flowdoc` does load the shell code, which is small
+and engine-free. `src/pdf/lazy.test.ts` proves the render-path half at the
+import boundary.
 
 ```tsx
 import {CollaborativeEditor, PdfExtension} from 'flowdoc';
