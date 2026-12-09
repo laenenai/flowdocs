@@ -96,6 +96,25 @@ describe('tree room connection invalidator', () => {
     expect(() => harness.invalidator.assertUpdateAllowed('later', harness.now())).toThrow(/expired|closed/i);
   });
 
+  it('allows a post-disconnect store but still refuses a stale tree generation', async () => {
+    const harness = makeHarness({heads: {'tree-a': 7}});
+    admit(harness, {
+      connectionId: 'viewer',
+      documentId: 'content-a',
+      treeId: 'tree-a',
+      eventSeq: 7,
+      expiresAt: harness.now() + TOKEN_CAP,
+    });
+    harness.invalidator.releaseConnection('viewer');
+
+    expect(() => harness.invalidator.assertUpdateAllowed('viewer')).toThrow(/expired|closed/i);
+    expect(() => harness.invalidator.assertStoreAllowed('tree-a', 7)).not.toThrow();
+
+    harness.heads.set('tree-a', 8);
+    await harness.invalidator.invalidateTree('tree-a', 8);
+    expect(() => harness.invalidator.assertStoreAllowed('tree-a', 7)).toThrow(/generation|revoked|closed/i);
+  });
+
   it('verifies the durable head and closes current plus retained rooms before fencing late updates', async () => {
     const harness = makeHarness({
       heads: {'tree-a': 10},
