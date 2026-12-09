@@ -61,7 +61,8 @@ transfer, and agents unchanged.
   name.
 - A sidecar projection that no consumer reads.
 - Converting and persisting on every keystroke.
-- Breaking existing FlowDoc archives or making old exports unreadable.
+- Breaking existing FlowDoc archives or making old exports unreadable. (Not a
+  requirement here: dev data and archives are reset; see Constraints.)
 - Two independent content models that drift because only one has round-trip
   tests.
 
@@ -74,10 +75,12 @@ transfer, and agents unchanged.
   work budget. Canonical reads need their own explicit byte cap.
 - Existing authorisation applies to every canonical reader. A canonical store
   must not become an unauthenticated content side channel.
-- FlowDoc archives are durable. `formatVersion: 1` (Lexical JSON) must remain
-  importable forever, or until an explicit deprecation policy says otherwise.
-- Block IDs and section IDs are the identity spine. They must survive edits,
-  moves, restores, and template upgrades.
+- There is no backwards-compatibility requirement for this project. Existing
+  dev documents, history rows, and FlowDoc archives may be reset; there is one
+  canonical schema version and one FlowDoc v2 format. If durable archives are
+  reintroduced later, they start from v2 with an explicit version policy.
+- Every block, including containers, has a stable ID. IDs are the identity
+  spine and must survive edits, moves, restores, and template upgrades.
 
 ## Current state (what already exists)
 
@@ -93,7 +96,9 @@ transfer, and agents unchanged.
   `{sections: {key, blocks}[] | null, blocks: BlockProjection[]}`.
   `BlockProjection` includes `blockId`, `type`, `attrs`, `text`, `format`,
   `inline`, `listItems`, `table`, `assets`, `anchors` and is documented as
-  "the canonical, reviewable shape of one live document block".
+  "the canonical, reviewable shape of one live document block". Its `sections`
+  branch is for legacy sectioned documents; canonical level 1 is flat and those
+  documents are reset.
 - `packages/server/src/markdown.ts` derives Markdown on demand from the same
   headless editor. Markdown is an export view, not a lossless canonical form.
 - `packages/server/src/flowdoc/*` builds the durable transfer archive.
@@ -156,24 +161,25 @@ is a modest extension.
 A fresh builder reviewed the first draft. These are the decisions made in
 response; they are part of the design, not left to implementation.
 
-1. **Container IDs are optional.** Addressable content blocks carry the live
-   block id; table rows/cells and list wrappers may omit it. Diff uses a
-   structural path for containers. No synthetic block IDs.
-2. **Level 1 supports sectioned documents.** A flat tree section document uses
-   `blocks`; a document that still contains Lexical `SectionNode` containers
-   uses an ordered `sections` array with the in-document section key. Tree node
-   ids belong only to the tree-level form.
+1. **Every block has an ID, and no IDs are synthetic.** IDs are generated at
+   node creation on the client (and by the server headless editor for templates
+   and imports). Table rows, table cells, list wrappers, and all other
+   containers get IDs too. The converter never invents an ID at export time;
+   a missing ID is a bug, not something to paper over.
+2. **Level 1 is flat.** A content document is an ordered `blocks` list. Legacy
+   `SectionNode` documents are not supported and are dropped in the dev reset;
+   tree structure lives only in the tree-level form.
 3. **Unknown nodes require a mirrored registration set.** The server headless
    editor must register every serializable node type the client can produce
    (the server set is currently narrower). If a type is genuinely unknown to a
    consumer, `meta` preserves it for canonical→canonical reads, but the editor
    cannot hydrate it. `canonical → editor → canonical` is only guaranteed for
    registered types; the tests assert that boundary explicitly.
-4. **FlowDoc v2 stays per content document.** The existing archive is one
-   document, and v2 keeps that scope: `document.canonical.json` plus canonical
-   history snapshots, comments, and assets. A tree-level canonical document is
-   a separate API/format, not an archive profile. No existing v1 archive is
-   rewritten.
+4. **The first shipped FlowDoc archive is v2; there is no v1 compatibility.**
+   The archive stays per content document, with `document.canonical.json` plus
+   canonical history snapshots, comments, and assets. A tree-level canonical
+   document is a separate API/format, not an archive profile. Existing dev
+   archives and stored documents are reset, not migrated.
 5. **The tree-level form is a content projection, not a full tree snapshot.**
    Structure, labels, and positions come from `document_nodes`; block metadata
    (required/readonly/locked/label/instructions) comes from
@@ -193,12 +199,11 @@ response; they are part of the design, not left to implementation.
 
 The canonical format has two levels.
 
-### 1. Canonical section document
+### 1. Canonical content document
 
 One content document, the unit stored in `documents.state` and converted to a
-Y.Doc today. Flat tree section documents use `blocks` directly; documents that
-still contain Lexical `SectionNode` containers (the legacy/standalone shape)
-carry an ordered `sections` array. Both shapes are valid v1.
+Y.Doc today. It is a flat ordered block list; tree structure lives only in the
+tree-level form.
 
 ```json
 {
@@ -227,25 +232,6 @@ carry an ordered `sections` array. Both shapes are valid v1.
   ]
 }
 ```
-
-Sectioned document:
-
-```json
-{
-  "schemaVersion": 1,
-  "sections": [
-    {
-      "key": "section-key-from-the-document",
-      "label": "Overview",
-      "blocks": [ ... ]
-    }
-  ]
-}
-```
-
-The section `key` is the opacity-preserving identity inside that document. It
-is not a tree node id; a tree-level canonical document supplies `nodeId`
-separately.
 
 ### 2. Canonical FlowDoc (tree-level transfer)
 
@@ -280,8 +266,8 @@ additive.
 
 ```ts
 type CanonicalBlock = {
-  /** Present on addressable blocks; optional for structural containers. */
-  id?: string;
+  /** Every block has a stable id, including containers. */
+  id: string;
   type: string;
   attrs: Record<string, unknown>;
   content?: CanonicalInline[];
@@ -291,19 +277,15 @@ type CanonicalBlock = {
 };
 ```
 
-**Identity rule for containers.** Lexical only assigns live block IDs to
-identified blocks (root children, list items, nested text-bearing blocks, and
-registered decorators). Table rows, table cells, and list wrappers may have no
-live ID. The canonical format therefore makes `id` optional:
+**Every block has an ID.** The current Lexical `$isIdentifiedBlock` predicate
+only covers root children, list items, nested text-bearing blocks, and
+decorators, so table rows/cells and list wrappers currently have no ID. That
+predicate is extended to include every canonical block node before this format
+ships. IDs are generated client-side at node creation and by the server
+headless editor for template/import content; the converter never synthesizes
+one at export time. A missing ID is a validation error.
 
-- Addressable content blocks (root blocks, list items, table cells containing
-  text, decorators) carry the live `$getBlockId` and are the identity spine for
-  comments, locks, review digests, search, and diff.
-- Structural containers may omit `id`. Diff falls back to a structural path
-  (`parentId/path/index`) for them; they are not addressable by comments or
-  locks.
-- Do not synthesize fake block IDs for containers. If a future editor needs
-  them, add an explicit `containerId` with its own stability rule.
+The rest of the block shape:
 
 - Leaf/inline blocks use `content`.
 - Containers use `children`. Lists use `children` of `list-item` blocks;
@@ -316,6 +298,34 @@ live ID. The canonical format therefore makes `id` optional:
   `image.width/height`.
 - The top-level `blocks` order is document order. Nested containers define
   their own order.
+
+### Client-generated IDs
+
+Lexical already generates block IDs on the client: `BlockIdExtension` uses
+`crypto.getRandomValues` to produce a 21-character base64url ID, stores it in
+`blockIdState`, and sets `resetOnCopyNode: true`. That means a copied subtree
+gets fresh IDs while a move preserves them. This is exactly the semantics the
+canonical format needs.
+
+The required change is the predicate, not the generator. Both the client
+`$isIdentifiedBlock` (`packages/react/src/sections/SectionNode.tsx`) and the
+server copy (`packages/server/src/section-node.ts`) must include every
+canonical block node: table, table row, table cell, list, list item, and any
+future container type. The server and client predicates must match; a
+conformance test asserts that every registered block type is identified on
+both sides.
+
+Rules:
+
+- IDs are generated at creation; canonical export validates, never invents.
+- Copy/paste regenerates IDs for the copied subtree (the state's
+  `resetOnCopyNode` behavior); moves preserve IDs.
+- Duplicate IDs are invalid and are repaired by the existing extension or
+  rejected by canonical validation.
+- Template seeding, import, agents, and server-side edits create nodes through
+  the same headless editor predicate, so they get IDs too.
+- Section wrappers are not canonical blocks; in the flat tree model they do not
+  appear at all.
 
 ### Inline shape
 
@@ -346,8 +356,9 @@ type CanonicalMark =
 
 Notes:
 
-- Text marks may be a string list or typed objects. Typed objects are preferred
-  going forward; a v1 parser accepts strings for the built-in marks.
+- Text marks may be a string list or typed objects. Typed objects are preferred;
+  the v1 schema accepts strings for the built-in mark names and typed objects
+  for everything with attributes.
 - Images carry `assetId` and `sha256` so the canonical document is
   self-verifying against the CAS. Asset bytes never live in the canonical JSON.
   A historical or purged asset may legitimately have no hash; it is emitted
@@ -365,18 +376,16 @@ Notes:
 
 ### Identity rules
 
-- An addressable block `id` is the live block ID (`$getBlockId`) and is stable
-  across edits, moves, and restores. It is the join key for comments, locks,
-  review digests, search, and diff. Structural containers may omit `id`; see
-  the container rule above.
+- Every block `id` is the live block ID (`$getBlockId`) and is stable across
+  edits, moves, and restores. It is the join key for comments, locks, review
+  digests, search, diff, and containment.
 - A copy/paste creates new block IDs in the destination; two blocks with the
-  same `id` in one document are invalid.
+  same `id` in one document are invalid. A move preserves the ID.
 - A split/merge follows the existing editor's ID rules; the canonical
   converter preserves whatever IDs the live document carries.
-- Section `nodeId` is the tree node ID, not the Y.Doc section key. In the
-  tree-level form, the Y.Doc section key is an editor-internal detail and must
-  not leak; the sectioned level-1 form uses the in-document key only because
-  that document has no tree node id.
+- Section `nodeId` is the tree node ID. There is no Y.Doc section key in the
+  canonical format; level 1 is flat and tree structure belongs to the
+  tree-level form.
 - When a block is copied to a different document, IDs are regenerated and
   references (comments, anchors) are not silently rebound.
 
@@ -396,9 +405,8 @@ type CanonicalHandler<TNode> = {
 ```
 
 - `toCanonical` is pure and must not mutate the editor.
-- `fromCanonical` must set an addressable block's ID explicitly; it must not
-  generate a new ID when the canonical block has one. Structural containers
-  with no ID get no block ID.
+- `fromCanonical` must set every block's ID explicitly; it must not generate a
+  new ID when the canonical block has one.
 - A registry-level CI test iterates every registered node type and fails if a
   type has no handler. This is the "a new block type cannot ship without a
   converter" rule.
@@ -421,8 +429,8 @@ their canonical forms from drifting.
 
 - `Lexical -> canonical -> Lexical -> canonical` is idempotent for every
   fixture.
-- `canonical -> Lexical -> canonical` preserves addressable `id`, `type`,
-  `attrs`, `content`, `children`, and `meta`.
+- `canonical -> Lexical -> canonical` preserves every `id`, `type`, `attrs`,
+  `content`, `children`, and `meta`.
 - Canonical → canonical preserves unknown blocks through `meta` without loss.
   Editor round-trip is guaranteed only for registered types; the boundary is
   asserted explicitly.
@@ -474,16 +482,19 @@ document_canonical (
 ### Stage 3 — FlowDoc transfer v2 (per content document)
 
 Add a canonical document entry to the per-document transfer archive, for
-example `document.canonical.json`, and bump the FlowDoc `formatVersion` to 2.
+example `document.canonical.json`, and set the FlowDoc `formatVersion` to 2.
 Canonical history snapshots use the same converter per version.
 
-- The archive remains per content document, matching v1 and the current
+- The archive remains per content document, matching the current
   `source.documentId`/`source.revision` contract. A tree-level canonical
   document is a separate endpoint/format, not a new archive profile.
-- Import accepts both v1 (Lexical JSON) and v2 (canonical).
-- Export defaults to v2 only after the converter conformance suite and a
-  browser/CLI migration proof pass.
-- Keep `lexicalVersion` and node-type metadata for v1 compatibility.
+- There is no v1 import path. Existing dev archives are reset; the importer
+  accepts v2 only. If durable archives are reintroduced later, they start at
+  v2.
+- Export defaults to v2 after the converter conformance suite and a browser/CLI
+  migration proof pass.
+- Drop `lexicalVersion` and Lexical node-type metadata from v2 unless a
+  consumer still needs them for diagnostics.
 - Never rewrite an existing archive in place.
 
 ### Stage 4 — move consumers
@@ -492,10 +503,8 @@ Move consumers one at a time, behind tests:
 
 - **Search**: build the search text from canonical blocks instead of
   `BlockSummary`. Keep the existing budgets and the 100-match cap.
-- **Diff**: compare addressable blocks by `id`; containers fall back to their
-  structural path. Structural changes are add/remove/move, text changes are
-  block-local. Section labels come from tree
-  metadata.
+- **Diff**: every block has an `id`; structural changes are add/remove/move,
+  text changes are block-local. Section labels come from tree metadata.
 - **Transfer/import**: read canonical v2; use `fromCanonical` to build a fresh
   Y.Doc/Yjs state on import.
 - **Agents/Go**: read canonical JSON through an authorized endpoint; generate
@@ -514,6 +523,9 @@ Move consumers one at a time, behind tests:
 - `meta` and unknown `type` values are preserved verbatim.
 - The FlowDoc `formatVersion` and the canonical `schemaVersion` are separate.
   A FlowDoc v2 archive records both.
+- There is no v1 compatibility surface. The first shipped format is v1
+  canonical; the first shipped archive is v2. Existing dev data is reset rather
+  than migrated.
 
 ## Security
 
@@ -549,7 +561,8 @@ Move consumers one at a time, behind tests:
 - Asset hash integrity tests (canonical image references match the CAS).
 - Conformance tests comparing server and client canonical output.
 - Budget tests: oversized document rejected; search/diff keep their caps.
-- A migration test: FlowDoc v1 archive imports; v2 exports and re-imports.
+- A transfer test: a v2 archive exports and re-imports; a v1 archive is
+  rejected with a clear error.
 - A browser proof: edit a document with every block type, export, re-import,
   and confirm the canonical document and the live content agree.
 
@@ -580,13 +593,16 @@ policy.
 - Whether image annotations are included in the review digest (recommendation:
   no, keep the digest stable; include them in canonical).
 - When to default FlowDoc export to v2.
-- The concrete structural-path syntax for container diffing.
+- The exact generator string format and the final predicate set for container
+  nodes (the existing 21-character base64url ID and `resetOnCopyNode` behavior
+  are the starting point).
 
-Settled by this design (do not reopen without cause): optional container IDs;
-sectioned-document support at level 1; the server must mirror the client node
-set; FlowDoc v2 is per content document; the tree-level form is content-only;
-tree-level reads report per-section `stateSha256`; missing asset hashes are
-explicit.
+Settled by this design (do not reopen without cause): every block, including
+containers, has a required ID; IDs are client/server generated at creation and
+never synthesized at export; level 1 is flat; there is no v1 compatibility and
+dev data is reset; the server must mirror the client node set; FlowDoc v2 is
+per content document; the tree-level form is content-only; tree-level reads
+report per-section `stateSha256`; missing asset hashes are explicit.
 
 ## Risks
 
@@ -594,7 +610,8 @@ explicit.
 |---|---|---|
 | Dual-model drift | High | Registry completeness test, round-trip fixtures, shared conformance suite. |
 | Lossy custom nodes | High | `meta` extension point, opaque preservation, unknown-type tests. |
-| Transfer-format migration | High | New FlowDoc `formatVersion`, keep v1 import forever, never rewrite archives. |
+| Container-ID coverage | High | Extend the client and server `$isIdentifiedBlock` predicates, registry test, duplicate-ID validation. |
+| Transfer-format change | High | One v2 format, dev data reset, explicit rejection of v1 archives. |
 | Conversion cost / lock time | Medium | One-pass projection, byte cap, persist on the debounced store path if needed. |
 | Storage growth | Medium | Content-hash dedupe, retention tied to versions, object storage for large docs. |
 | Schema evolution | Medium | Versioned schema, pure upgrade functions, reject unknown majors. |
