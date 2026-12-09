@@ -1,8 +1,8 @@
 # Releasing the packages
 
 This runbook covers publishing `flowdoc` (and, separately,
-`@lexical-collab/server` and `@lexical-collab/mcp`) so another project can
-install them from npm.
+`flowdoc-template-authoring`, `@lexical-collab/server`, and
+`@lexical-collab/mcp`) so another project can install them from npm.
 
 ## Current state (2026-12-06)
 
@@ -170,6 +170,99 @@ Check that the editor loads, the styles apply, a document opens over the
 WebSocket, and a comment can be created through the HTTP adapter. If the host
 app cannot resolve `lexical`, it has a duplicate copy; the package depends on
 Lexical 0.54 and the host must not install a second incompatible copy.
+
+## `flowdoc-template-authoring`
+
+The template-authoring React toolkit is a second independently published
+package. It follows the `flowdoc` pattern above with the differences below.
+
+### Versioning
+
+- The package versions independently of `flowdoc`, the server, and the MCP
+  package. While major is `0`, a minor release may break.
+- Tag releases `template-authoring-v0.1.0` (per package, never
+  workspace-wide):
+
+```bash
+npm version patch -w flowdoc-template-authoring --no-git-tag-version
+git add packages/template-authoring/package.json package-lock.json
+git commit -m "release(template-authoring): v0.1.1"
+git tag template-authoring-v0.1.1
+```
+
+- Update `packages/template-authoring/README.md` and the changelog/release
+  notes for any public API or peer-dependency change.
+
+### Pre-release gate
+
+Run from the repository root:
+
+```bash
+npm ci
+npm run typecheck
+npm test
+npm run build -w flowdoc-template-authoring
+```
+
+### Inspect the tarball
+
+```bash
+npm pack -w flowdoc-template-authoring --dry-run
+```
+
+The tarball must contain `package/package.json`, `package/README.md`,
+`package/LICENSE`, `package/dist/index.js`, `package/dist/index.d.ts`,
+`package/dist/index.css`, and the dist source maps. It must not contain
+`src/`, tests, `.env`, or repository-only files. `files: ["dist"]` plus the
+package README and metadata produce that result, and `prepack` rebuilds so a
+pack from a clean checkout cannot ship stale output.
+
+### Publish
+
+```bash
+npm login
+npm publish -w flowdoc-template-authoring
+```
+
+Immediately verify:
+
+```bash
+npm view flowdoc-template-authoring version dist-tags
+npm view flowdoc-template-authoring peerDependencies
+```
+
+### Verify in a clean app
+
+Do this in a temporary directory, not in the monorepo (a workspace install
+can hide missing files). The `css.d.ts` shim stands in for the host's CSS
+handling; a real app gets that from its bundler:
+
+```bash
+tmp=$(mktemp -d)
+npm pack -w flowdoc-template-authoring --pack-destination "$tmp" >/dev/null
+cd "$tmp"
+npm init -y >/dev/null
+npm install ./flowdoc-template-authoring-0.1.0.tgz react react-dom typescript @types/react @types/react-dom >/dev/null
+cat > css.d.ts <<'EOF'
+declare module '*.css';
+EOF
+cat > index.tsx <<'EOF'
+import {TemplateAuthoring, createHttpTemplateAuthoringClient} from 'flowdoc-template-authoring';
+import 'flowdoc-template-authoring/styles.css';
+void TemplateAuthoring;
+void createHttpTemplateAuthoringClient;
+EOF
+npx tsc --noEmit --jsx react-jsx --module esnext --moduleResolution bundler --target es2022 --skipLibCheck index.tsx css.d.ts
+```
+
+The command must exit `0`. Do not run `npm publish` as part of this check.
+
+### No dependency on the Redlock gate
+
+The package is a browser toolkit over the template registry routes. It has no
+dependency on `@lexical-collab/server` and nothing in its graph pulls in
+`@sesamecare-oss/redlock`, so the license gate above does not apply:
+`flowdoc-template-authoring` publishes independently of that decision.
 
 ## CI release workflow (recommended)
 

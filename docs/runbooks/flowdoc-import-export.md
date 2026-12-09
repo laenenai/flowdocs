@@ -325,7 +325,8 @@ global.
 
 ## Publishing FlowDoc templates
 
-Template publishing is an ops action, not an HTTP admin route. Publish the
+Template publishing is an ops action (CLI or the authorized HTTP authoring
+route). Publish the
 reviewed manifest with `npm run templates:publish -- <manifest.json> --scope bucket --bucket <bucket>` (or `--scope deployment` for a shared
 template), then verify `GET /api/templates?bucket=<bucket>` returns the pinned
 version for that bucket. A published `template_id@version` is immutable: fix a

@@ -69,6 +69,7 @@ verifies it is current in CI. The MCP manifest/docs are generated with
 | --- | --- |
 | `packages/server` | Express REST API + Hocuspocus WebSocket server + Postgres persistence |
 | `packages/react` | Reusable `<CollaborativeEditor>` (Lexical + Yjs + Hocuspocus) |
+| `packages/template-authoring` | Reusable `<TemplateAuthoring>` React toolkit for authoring, validating, and publishing templates |
 | `packages/mcp` | stdio MCP server for agents, backed by the HTTP API |
 | `apps/web` | Vite sandbox app that consumes the React package |
 | `apps/flowdoc-app` | Go OIDC/session/token BFF plus the real Vite/React app in `web/` |
@@ -286,6 +287,7 @@ npm run test:tree-multi    # 3-instance tree SSE/replay/recovery proof
 npm run test:ingress       # ingress rate-limit harness
 npm run restore:s3         # S3 restore drill
 npm run pack:react         # dry-run the React package tarball
+npm run pack:template-authoring # dry-run the template-authoring tarball
 node scripts/tree-security-release-checks.mjs # manifests, audit, and license gate
 RELEASE_BASE_REF=origin/main node scripts/tree-security-release-checks.mjs # explicit release base
 node --test scripts/tree-security-release-checks.test.mjs # offline gate self-checks

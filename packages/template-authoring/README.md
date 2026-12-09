@@ -29,6 +29,47 @@ You also need a running FlowDoc server whose registry routes are reachable:
 npm run dev:server
 ```
 
+## Quick start
+
+Render the authoring surface against the bundled fetch adapter:
+
+```tsx
+import {TemplateAuthoring, createHttpTemplateAuthoringClient} from 'flowdoc-template-authoring';
+
+const client = createHttpTemplateAuthoringClient({
+  baseUrl: 'https://flowdoc.example.com',
+  headers: () => ({Authorization: `Bearer ${token}`}),
+});
+
+export function TemplateAuthoringScreen() {
+  return (
+    <TemplateAuthoring
+      client={client}
+      initialBucket="acme"
+      onPublished={(published) => console.log(published.templateId, published.version)}
+      onBack={() => history.back()}
+    />
+  );
+}
+```
+
+The host owns identity and routing: it decides which token reaches the server,
+which bucket the page opens on, and where **Back** and a successful publish
+navigate. The component never reads configuration beyond the injected
+`TemplateAuthoringClient`.
+
+### HTTP client options
+
+Every option of `createHttpTemplateAuthoringClient` is optional; the defaults
+work for a same-origin app with cookie sessions:
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `baseUrl` | `''` (same origin) | Point at a separate API host; trailing slashes are trimmed |
+| `headers` | – | A function returning extra headers, e.g. `` () => ({Authorization: `Bearer ${token}`}) `` |
+| `credentials` | `'same-origin'` | Any `RequestCredentials`, e.g. `'include'` for cross-site cookies |
+| `fetch` | `globalThis.fetch` | Swap the transport, e.g. in tests |
+
 ## The client contract
 
 The UI is rendered against a `TemplateAuthoringClient`; the host injects the
