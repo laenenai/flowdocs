@@ -606,6 +606,7 @@ describe('useCollaborationSession shared socket', () => {
     const socket = {
       connect: vi.fn(),
       status: 'connected',
+      webSocket: {readyState: 1},
       configuration: {providerMap},
       detach: vi.fn(() => {
         entryPresentAtDetach = providerMap.has('doc-1');
@@ -631,9 +632,84 @@ describe('useCollaborationSession shared socket', () => {
     unmount();
 
     expect(provider?.destroy).toHaveBeenCalledTimes(1);
-    // A connected socket has a live document connection, so the normal
-    // detach still sends the close for this name.
+    // A connected socket with an open transport has a live document
+    // connection, so the normal detach still sends the close for this name.
     expect(entryPresentAtDetach).toBe(true);
+  });
+
+  it('drops the name when connected status races a closing transport', () => {
+    const providerMap = new Map<string, unknown>();
+    let entryPresentAtDetach: boolean | null = null;
+    const socket = {
+      connect: vi.fn(),
+      status: 'connected',
+      // The close event has not reached Hocuspocus yet, so status still says
+      // connected while the raw transport is already closing.
+      webSocket: {readyState: 2},
+      configuration: {providerMap},
+      detach: vi.fn(() => {
+        entryPresentAtDetach = providerMap.has('doc-1');
+        providerMap.delete('doc-1');
+      }),
+    } as unknown as CollaborationSocket;
+
+    const {unmount} = renderHook(() =>
+      useCollaborationSession(
+        'doc-1',
+        'ws://collab.test',
+        'jwt-token-1',
+        undefined,
+        socket,
+      ),
+    );
+
+    flushProviderCreation();
+
+    const provider = providerMock.instances[0];
+    providerMap.set('doc-1', provider);
+
+    unmount();
+
+    expect(provider?.destroy).toHaveBeenCalledTimes(1);
+    expect(entryPresentAtDetach).toBe(false);
+    expect(providerMap.has('doc-1')).toBe(false);
+  });
+
+  it('leaves an incumbent provider with the same name untouched', () => {
+    const incumbent = {name: 'doc-1'};
+    const providerMap = new Map<string, unknown>([['doc-1', incumbent]]);
+    let entryPresentAtDetach: boolean | null = null;
+    const socket = {
+      connect: vi.fn(),
+      status: 'connected',
+      webSocket: {readyState: 1},
+      configuration: {providerMap},
+      detach: vi.fn(() => {
+        entryPresentAtDetach = socket.configuration.providerMap.has('doc-1');
+        socket.configuration.providerMap.delete('doc-1');
+      }),
+    } as unknown as CollaborationSocket;
+
+    const {unmount} = renderHook(() =>
+      useCollaborationSession(
+        'doc-1',
+        'ws://collab.test',
+        'jwt-token-1',
+        undefined,
+        socket,
+      ),
+    );
+
+    flushProviderCreation();
+
+    const provider = providerMock.instances[0];
+    unmount();
+
+    expect(provider?.destroy).toHaveBeenCalledTimes(1);
+    // The rejected provider detached against an isolated map, so it could not
+    // close or remove the incumbent's routing entry.
+    expect(entryPresentAtDetach).toBe(false);
+    expect(providerMap.get('doc-1')).toBe(incumbent);
   });
 
   it('keeps the URL-based provider when no socket is supplied', () => {
