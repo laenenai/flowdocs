@@ -1,0 +1,90 @@
+import { useEffect, useRef, useState } from 'react';
+
+export type ContentEventStatus = 'connecting' | 'open' | 'closed';
+
+const RECONNECT_DELAY_MS = 1_000;
+
+/**
+ * Subscribes to the content-change wake-ups for the section previews currently
+ * on the page. One stream per tab, never one socket per section. A reconnect
+ * resyncs every preview because a dropped listener may have missed a change.
+ */
+export function useContentEvents(
+  documentIds: string[],
+  onChanged: (documentId: string) => void,
+  onResync?: () => void,
+): { status: ContentEventStatus } {
+  const [status, setStatus] = useState<ContentEventStatus>('connecting');
+  const onChangedRef = useRef(onChanged);
+  onChangedRef.current = onChanged;
+  const onResyncRef = useRef(onResync);
+  onResyncRef.current = onResync;
+  const openedOnce = useRef(false);
+
+  const idsKey = [...new Set(documentIds)].sort().join(',');
+
+  useEffect(() => {
+    const documents = idsKey === '' ? [] : idsKey.split(',');
+    if (documents.length === 0) {
+      setStatus('closed');
+      return undefined;
+    }
+
+    let source: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+    let closed = false;
+
+    const connect = (): void => {
+      if (closed) return;
+      const query = new URLSearchParams({ documents: documents.join(',') });
+      source = new EventSource(`/api/content-events?${query.toString()}`);
+      setStatus('connecting');
+
+      source.onopen = () => {
+        if (closed) return;
+        setStatus('open');
+        if (openedOnce.current) onResyncRef.current?.();
+        openedOnce.current = true;
+      };
+      source.onerror = () => {
+        if (closed) return;
+        source?.close();
+        source = null;
+        setStatus('connecting');
+        reconnectTimer = window.setTimeout(connect, RECONNECT_DELAY_MS);
+      };
+
+      const dispatch = (event: MessageEvent): void => {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(String(event.data)) as unknown;
+        } catch {
+          return;
+        }
+        if (typeof parsed !== 'object' || parsed === null) return;
+        const documentId = (parsed as { documentId?: unknown }).documentId;
+        if (typeof documentId !== 'string') return;
+        if (!documents.includes(documentId)) return;
+        onChangedRef.current(documentId);
+      };
+
+      source.onmessage = dispatch;
+      source.addEventListener('document.changed', dispatch as EventListener);
+    };
+
+    connect();
+
+    return () => {
+      closed = true;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      source?.close();
+      source = null;
+      setStatus('closed');
+    };
+  }, [idsKey]);
+
+  return { status };
+}

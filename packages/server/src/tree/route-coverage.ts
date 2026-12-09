@@ -206,6 +206,7 @@ const ALWAYS_DOCUMENT_ROUTES: TreeRouteCoverageEntry[] = [
   document('POST', '/api/documents/:id/tree/return', 'read'),
   document('POST', '/api/documents/:id/tree/reopen', 'read'),
   document('GET', '/api/events', 'read'),
+  document('GET', '/api/content-events', 'read'),
 ];
 
 const ALWAYS_COLLECTION_ROUTES: TreeRouteCoverageEntry[] = [
@@ -427,6 +428,7 @@ export function assertRequestTreeAuthorization(
   )!;
   if (
     entry.path !== '/api/events' &&
+    entry.path !== '/api/content-events' &&
     entry.documentIdFrom === 'id' &&
     req.params.id !== documentId
   ) {

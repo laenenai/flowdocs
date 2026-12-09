@@ -97,9 +97,10 @@ browsing or “see all sections.” Rejected by the product owner.
    summary.
 4. **Freshness rule.** Invalidate the active section's preview on edit
    deactivation, on `contentRevision`, on tree version change, and on SSE
-   review/structure events. Cross-user draft edits that emit no event remain
-   stale until activation or an SSE-triggered refresh; this is documented and
-   acceptable in phase 1.
+   review/structure events. Cross-user content edits publish a transient wake-up
+   after the revision store commits; the reader refetches only the changed
+   preview. A missed wake-up (listener reconnect, sleep) resyncs every mounted
+   preview on the next stream open and never affects the live editor.
 5. **Review and history stay tree-level.** The existing tree-wide review and
    history panels move to a rail below/next to the active section; they are
    not split into duplicated per-section components. Section content history
@@ -171,15 +172,16 @@ browsing or “see all sections.” Rejected by the product owner.
   read-only content through the existing document read API (blocks/markdown)
   and render a lightweight preview that preserves paragraphs, lists, tables,
   images, and block status reasonably.
-- Previews are lazy: fetch only sections near the viewport (IntersectionObserver
-  with a generous root margin), abort on unmount, cache by content document id
-  and tree version, and refetch when the section changes or is restored.
-- The active editor is never unmounted by scrolling; inactive previews may be
-  released when far off-screen.
+- Previews fetch when their section card mounts, abort on unmount, refetch on
+  tree version change, revision restore, and a content-change wake-up, and
+  retry a 429 once. No preview opens a collaboration socket.
+- The active editor is never unmounted by scrolling; inactive previews are
+  released with their cards.
 - Scroll-spy uses IntersectionObserver with a sticky-header offset; programmatic
   jumps suppress the observer briefly to avoid flicker.
-- No polling beyond the existing SSE refresh; SSE still refreshes the snapshot
-  and requirements, and previews invalidate for changed sections.
+- One tab-scoped `/api/content-events` stream carries transient
+  `document.changed` wake-ups for the section content documents on the page. It
+  is not a replay log; a reconnect resyncs all mounted previews.
 
 ### Accessibility
 

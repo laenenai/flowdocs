@@ -5,6 +5,7 @@ import type {AccessClaims} from '../auth-types.js';
 import {
   requireDocumentAccess,
 } from '../auth.js';
+import type {ContentEventSource} from '../content-events.js';
 import {hasCanonicalTreeGrant, toTreeClaims} from './claims.js';
 import {HttpError} from '../types.js';
 import {brandTreeRouteHandler} from './route-coverage.js';
@@ -303,6 +304,107 @@ export function mountTreeEventStream(
           closeTransport();
           cleanup();
         }, Math.max(0, primaryAccess.expiresAt - Date.now()));
+        expiryTimer.unref();
+      }
+      heartbeat = setInterval(() => {
+        if (res.writableEnded || res.destroyed) {
+          cleanup();
+          return;
+        }
+        if (!res.write(': heartbeat\n\n')) {
+          closeTransport();
+          cleanup();
+        }
+      }, heartbeatMs);
+      heartbeat.unref();
+    }),
+  );
+}
+
+export type ContentEventStreamDeps = {
+  source: ContentEventSource;
+  heartbeatMs?: number;
+};
+
+/**
+ * `GET /api/content-events?documents=:id,:id` — transient content wake-ups for
+ * preview readers. Every document is authorized first; a message names only
+ * the content document that changed, so the client refetches that one
+ * preview. The stream is not a replay log.
+ */
+export function mountContentEventStream(
+  app: express.Express,
+  deps: ContentEventStreamDeps,
+): void {
+  const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+
+  app.get(
+    '/api/content-events',
+    asyncRoute(async (req, res) => {
+      const documents = parseDocuments(req);
+      const access = await Promise.all(
+        documents.map((documentId) =>
+          requireDocumentAccess(req, documentId, 'read'),
+        ),
+      );
+
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.setHeader('Connection', 'keep-alive');
+      res.setTimeout(0);
+      res.socket?.setNoDelay(true);
+      res.flushHeaders();
+      res.write(': connected\n\n');
+
+      const followed = new Set(documents);
+      let unsubscribe: (() => void) | null = null;
+      let heartbeat: ReturnType<typeof setInterval> | null = null;
+      let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const closeTransport = (): void => {
+        if (!res.writableEnded && !res.destroyed) res.end();
+      };
+
+      const cleanup = (): void => {
+        if (heartbeat !== null) {
+          clearInterval(heartbeat);
+          heartbeat = null;
+        }
+        if (expiryTimer !== null) {
+          clearTimeout(expiryTimer);
+          expiryTimer = null;
+        }
+        unsubscribe?.();
+        unsubscribe = null;
+      };
+      res.on('close', cleanup);
+
+      unsubscribe = deps.source.subscribe((change) => {
+        if (!followed.has(change.documentId)) return;
+        if (res.writableEnded || res.destroyed) return;
+        if (!res.write(`event: document.changed\ndata: ${JSON.stringify(change)}\n\n`)) {
+          closeTransport();
+          cleanup();
+        }
+      });
+
+      if (res.writableEnded || res.destroyed) {
+        cleanup();
+        return;
+      }
+
+      res.write(': ready\n\n');
+      const expiresAt = access
+        .map((claims) => claims.expiresAt)
+        .filter((value): value is number => typeof value === 'number')
+        .sort((left, right) => left - right)[0];
+      if (expiresAt !== undefined) {
+        expiryTimer = setTimeout(() => {
+          closeTransport();
+          cleanup();
+        }, Math.max(0, expiresAt - Date.now()));
         expiryTimer.unref();
       }
       heartbeat = setInterval(() => {

@@ -26,6 +26,7 @@ import { TreeOutline, type TreeOutlineStatus } from '../components/TreeOutline';
 import { TreeReviewPanel } from '../components/TreeReviewPanel';
 import { orderTreeNodes } from '../components/treeOrder';
 import { useSectionSpy } from '../hooks/useSectionSpy';
+import { useContentEvents } from '../hooks/useContentEvents';
 import { useTreeEvents } from '../hooks/useTreeEvents';
 import { MembersDialog } from '../members/MembersDialog';
 import { useDocumentMembers } from '../members/useDocumentMembers';
@@ -109,6 +110,7 @@ export function TreePage() {
   const [contentRevision, setContentRevision] = useState(0);
   const [membersOpen, setMembersOpen] = useState(false);
   const [sectionsOpen, setSectionsOpen] = useState(false);
+  const [contentRevisions, setContentRevisions] = useState<Record<string, number>>({});
   // Programmatic jumps suppress the scroll-spy briefly so smooth scrolling
   // does not flicker the highlight through every section it passes.
   const suppressSpyUntil = useRef(0);
@@ -233,6 +235,36 @@ export function TreePage() {
   const sectionIds = useMemo(
     () => sectionOrdered.map(({ node }) => node.id),
     [sectionOrdered],
+  );
+  const contentDocumentIds = useMemo(
+    () => [
+      ...new Set(
+        sectionOrdered
+          .map(({ node }) => node.contentDocumentId)
+          .filter((id): id is string => id !== null),
+      ),
+    ],
+    [sectionOrdered],
+  );
+  const bumpContentRevision = useCallback((documentId: string): void => {
+    setContentRevisions((current) => ({
+      ...current,
+      [documentId]: (current[documentId] ?? 0) + 1,
+    }));
+  }, []);
+  const resyncContentRevisions = useCallback((): void => {
+    setContentRevisions((current) => {
+      const next = { ...current };
+      for (const documentId of contentDocumentIds) {
+        next[documentId] = (next[documentId] ?? 0) + 1;
+      }
+      return next;
+    });
+  }, [contentDocumentIds]);
+  useContentEvents(
+    contentDocumentIds,
+    bumpContentRevision,
+    resyncContentRevisions,
   );
   const activeNode = useMemo(
     () => snapshot?.nodes.find((node) => node.id === activeId) ?? null,
@@ -598,6 +630,7 @@ export function TreePage() {
                     contentDocumentId={node.contentDocumentId}
                     active={false}
                     canActivate={activatable}
+                    revision={contentRevisions[node.contentDocumentId] ?? 0}
                     onActivate={() => activateNode(node.id, false)}
                   />
                 )}

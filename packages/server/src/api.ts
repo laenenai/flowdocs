@@ -68,7 +68,8 @@ import {
 import {MemoryTreeEventBus, type TreeEventBus} from './tree/event-bus.js';
 import {brandTreeRouteHandler} from './tree/route-coverage.js';
 import {instantiateTree} from './tree/instantiate.js';
-import {mountTreeEventStream} from './tree/event-stream.js';
+import {mountContentEventStream, mountTreeEventStream} from './tree/event-stream.js';
+import {NO_CONTENT_EVENTS, type ContentEventSource} from './content-events.js';
 import type {TreeEventHub} from './tree/event-hub.js';
 import {mountTreeRoutes} from './tree/routes.js';
 import {mountTreeReviewRoutes} from './tree/review-routes.js';
@@ -558,6 +559,8 @@ export type ApiOptions = {
   treeBus?: TreeEventBus;
   /** Required to mount the tab-scoped `/api/events` stream. */
   treeHub?: TreeEventHub;
+  /** Transient content wake-ups for preview readers; never fires by default. */
+  contentEvents?: ContentEventSource;
 };
 
 function sharedRouteLimit(
@@ -1576,6 +1579,9 @@ export function createApi(
       },
     });
   }
+  mountContentEventStream(app, {
+    source: options.contentEvents ?? NO_CONTENT_EVENTS,
+  });
 
   app.use(
     (

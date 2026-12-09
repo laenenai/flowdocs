@@ -1,6 +1,7 @@
 import type {PoolClient} from 'pg';
 
 import type {Actor} from './auth-types.js';
+import {notifyContentChanged} from './content-events.js';
 import {documentLocks, type DocumentLocks} from './document-locks.js';
 import {compareStates, hashState, mergeStates} from './document-state.js';
 import {
@@ -85,6 +86,12 @@ export type PersistenceDeps = {
     documentId: string;
     client: PoolClient;
   }): Promise<Uint8Array | null>;
+  /**
+   * Post-commit wake-up for preview readers. Best-effort and never part of the
+   * transaction: a missed signal only leaves a preview stale until the next
+   * change or activation, never a lost edit.
+   */
+  publishChange?(documentId: string): void;
 };
 
 /**
@@ -224,6 +231,11 @@ export function createDocumentPersistence(
         // drain it before deriving or accepting.
         if (stored.changed) {
           try {
+            deps.publishChange?.(documentId);
+          } catch {
+            operationalError('ContentPublishFailed', '/api/content-events');
+          }
+          try {
             const {drainContentInvalidationsForContentDocument} = await import(
               './tree/review-db.js'
             );
@@ -275,6 +287,11 @@ const productionDeps: PersistenceDeps = {
   // split by another instance's store.
   readLatestHistoryState: ({documentId, client}) =>
     getLatestVersionState(documentId, client),
+  publishChange: (documentId) => {
+    void notifyContentChanged(documentId).catch(() => {
+      operationalError('ContentPublishFailed', '/api/content-events');
+    });
+  },
 };
 
 export const documentPersistence: DocumentPersistence =

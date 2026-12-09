@@ -89,8 +89,27 @@ async function signInAs(page, appUrl, login, password) {
   }
 }
 
-async function typeIntoSelectedSection(page, text) {
-  const editor = page.locator('.section-editor [contenteditable="true"]').first();
+/**
+ * Waits for a section preview to show text, clicking the preview's Retry
+ * action if the first markdown fetch was rate-limited. The app retries a 429
+ * once; this keeps the proof from flaking when several previews mount at once
+ * on a cold limiter bucket.
+ */
+async function waitForPreviewText(section, text, timeout = 30_000) {
+  const preview = section.locator('.section-preview').filter({hasText: text});
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if ((await preview.count()) > 0 && (await preview.first().isVisible())) return;
+    const retry = section.getByRole('button', {name: 'Retry'});
+    if ((await retry.count()) > 0) {
+      await retry.first().click().catch(() => {});
+    }
+    await section.page().waitForTimeout(500);
+  }
+  await preview.first().waitFor({state: 'visible', timeout: 1_000});
+}
+
+async function typeIntoSelectedSection(page, text) {  const editor = page.locator('.section-editor [contenteditable="true"]').first();
   await step('waiting for the section editor', () =>
     editor.waitFor({state: 'visible', timeout: 30_000}),
   );
@@ -166,8 +185,10 @@ export async function runTreeProof({
   let browser;
   let page1;
   let adaPage;
+  let viewerPage;
   let context;
   let adaContext;
+  let viewerContext;
 
   try {
     browser = await chromium.launch({headless: true});
@@ -251,6 +272,38 @@ export async function runTreeProof({
         .waitFor({state: 'visible', timeout: 30_000}),
     );
     console.log('tree proof: nested section edit persisted the reload');
+
+    // --- A second viewer receives live content changes in the preview ------
+    const previewMarker = `tree-preview-${unique}`;
+    viewerContext = await browser.newContext();
+    viewerPage = await viewerContext.newPage();
+    await step('signing in a second viewer', () =>
+      signInAs(viewerPage, appUrl, 'ada@flowdoc.local', 'flowdoc-ada'),
+    );
+    await step('opening the blank tree as a second viewer', () =>
+      viewerPage.goto(blankTreeUrl, {waitUntil: 'domcontentloaded'}),
+    );
+    const viewerNestedSection = viewerPage
+      .locator('.flowdoc-section')
+      .filter({hasText: /Nested section/});
+    await step('waiting for the second viewer preview', () =>
+      waitForPreviewText(viewerNestedSection, marker),
+    );
+    await step('editing the section while the second viewer previews it', () =>
+      typeIntoSelectedSection(page1, previewMarker),
+    );
+    await step('waiting for the preview to receive the live content change', () =>
+      waitForPreviewText(viewerNestedSection, previewMarker),
+    );
+    await step('closing the second viewer', async () => {
+      await viewerContext?.close();
+      viewerContext = undefined;
+      viewerPage = undefined;
+    });
+    await step('re-selecting the nested section after the preview proof', () =>
+      page1.getByRole('button', {name: 'Select Nested section'}).click(),
+    );
+    console.log('tree proof: second viewer preview received a live content change');
 
     // --- Comments are scoped to the selected section ------------------------
     const commentBody = `comment-${unique}`;
@@ -833,12 +886,15 @@ export async function runTreeProof({
     console.error(`app tree proof: failed — ${String(error)}`);
     console.error(`author page observed text:\n${await observedText(page1)}`);
     console.error(`reviewer page observed text:\n${await observedText(adaPage)}`);
+    console.error(`viewer page observed text:\n${await observedText(viewerPage)}`);
     throw error;
   } finally {
     if (page1 && !page1.isClosed()) await page1.close().catch(() => {});
     if (adaPage && !adaPage.isClosed()) await adaPage.close().catch(() => {});
+    if (viewerPage && !viewerPage.isClosed()) await viewerPage.close().catch(() => {});
     if (context) await context.close().catch(() => {});
     if (adaContext) await adaContext.close().catch(() => {});
+    if (viewerContext) await viewerContext.close().catch(() => {});
     if (browser) await browser.close();
   }
 }

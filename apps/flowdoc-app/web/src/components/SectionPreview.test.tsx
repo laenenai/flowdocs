@@ -90,4 +90,30 @@ describe('SectionPreview', () => {
     );
     expect(await screen.findByText('This section is empty.')).toBeTruthy();
   });
+
+  it('refetches when another user bumps the content revision', async () => {
+    loadMock.mockResolvedValueOnce('Before').mockResolvedValueOnce('After edit');
+    const { rerender } = render(
+      <SectionPreview
+        contentDocumentId="content-1"
+        active={false}
+        canActivate
+        onActivate={vi.fn()}
+        revision={0}
+      />,
+    );
+    expect(await screen.findByText('Before')).toBeTruthy();
+
+    rerender(
+      <SectionPreview
+        contentDocumentId="content-1"
+        active={false}
+        canActivate
+        onActivate={vi.fn()}
+        revision={1}
+      />,
+    );
+    expect(await screen.findByText('After edit')).toBeTruthy();
+    expect(loadMock).toHaveBeenCalledTimes(2);
+  });
 });
