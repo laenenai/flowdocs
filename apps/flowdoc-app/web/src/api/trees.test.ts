@@ -10,6 +10,7 @@ import {
   moveTreeNode,
   removeTreeNode,
   renameTreeNode,
+  updateSectionTitle,
   type TreeNode,
   type TreeSnapshot,
 } from './trees';
@@ -273,6 +274,21 @@ describe('tree API', () => {
     expect(remove.method).toBe('DELETE');
     expect(remove.headers.get('If-Match')).toBe('"tree-9"');
     expect(remove.body).toBeUndefined();
+  });
+
+  it('updates the section title against the content document id', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ treeVersion: 8, node }));
+
+    await expect(updateSectionTitle(CONTENT_ID, 'Overview', 7)).resolves.toEqual({
+      treeVersion: 8,
+      node,
+    });
+
+    const [path, init] = fetchMock.mock.calls[0];
+    expect(path).toBe(`/api/documents/${CONTENT_ID}/section-title`);
+    expect(init.method).toBe('PATCH');
+    expect(init.headers.get('If-Match')).toBe('"tree-7"');
+    expect(JSON.parse(String(init.body))).toEqual({ label: 'Overview' });
   });
 
   it('surfaces a stale tree version as an ApiError', async () => {

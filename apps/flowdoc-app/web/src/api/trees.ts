@@ -102,6 +102,11 @@ export type RenameTreeNodeResult = {
   node: TreeNode;
 };
 
+export type SectionTitleResult = {
+  treeVersion: number;
+  node: TreeNode;
+};
+
 export type MoveTreeNodeResult = {
   treeVersion: number;
   node?: TreeNode;
@@ -227,6 +232,26 @@ export async function renameTreeNode(
 ): Promise<RenameTreeNodeResult> {
   const result = await apiRequest<RenameTreeNodeResult>(
     `/api/documents/${encodeURIComponent(id)}/tree/nodes/${encodeURIComponent(nodeId)}`,
+    {
+      method: 'PATCH',
+      headers: ifMatch(treeVersion),
+      body: JSON.stringify({ label }),
+    },
+  );
+  return requireBody(result);
+}
+
+/**
+ * Renames the bound section document's title. The path takes the content
+ * document id, not the tree id, because the title lives on the section.
+ */
+export async function updateSectionTitle(
+  contentDocumentId: string,
+  label: string,
+  treeVersion: number,
+): Promise<SectionTitleResult> {
+  const result = await apiRequest<SectionTitleResult>(
+    `/api/documents/${encodeURIComponent(contentDocumentId)}/section-title`,
     {
       method: 'PATCH',
       headers: ifMatch(treeVersion),
