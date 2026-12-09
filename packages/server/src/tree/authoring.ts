@@ -44,6 +44,7 @@ import {
   ensureTreeSnapshot,
   writeNextTreeVersion,
 } from './version-writer.js';
+import {resolveNodeCapabilitiesForRows} from './visibility.js';
 
 const POSITION_OFFSET = 1_000_000;
 
@@ -88,6 +89,27 @@ export function assertTreeAuthoringOwner(claims: TreeClaims): void {
   ) {
     throw new HttpError(403, 'Only the unbound tree-wide owner may edit tree structure', 'TreeForbidden');
   }
+}
+
+/**
+ * Section-title authority is `edit` on the target node's ACL. It can only be
+ * resolved against the locked rows, so the pre-connect check is a no-op; the
+ * post-lock check also binds the authorized content document to the node.
+ */
+function sectionTitleAuthority(target: {
+  nodeId: string;
+  contentDocumentId: string;
+}): TreeMutationAuthority {
+  return (claims, locked) => {
+    if (locked === null) return;
+    const row = locked.rows.find((entry) => entry.id === target.nodeId);
+    if (row === undefined || row.contentDocumentId !== target.contentDocumentId) {
+      throw new HttpError(409, 'The section changed since it was read', 'TreeVersionConflict');
+    }
+    if (!resolveNodeCapabilitiesForRows(locked.rows, target.nodeId, claims).has('edit')) {
+      throw new HttpError(403, 'Insufficient permissions', 'TreeForbidden');
+    }
+  };
 }
 
 function pinUnavailable(): never {
@@ -542,43 +564,101 @@ export async function addTreeNode(
   return completion.value;
 }
 
+async function applyLabelUpdate(
+  client: PoolClient,
+  input: AuthoringInput,
+  locked: LockedTree,
+  row: TreeNodeRow,
+  label: string,
+  reserveHistory: () => Promise<void>,
+  labelOnly: boolean,
+): Promise<TransactionResult<{node: VisibleTreeNode}>> {
+  const current = policyNodes(locked.rows);
+  planTreeMutation(locked.manifest, current, {kind: 'rename', nodeId: row.id, label});
+  if (row.label === label) return {value: {node: toVisibleTreeNode(row)}};
+  await reserveHistory();
+  await client.query(
+    `UPDATE document_nodes SET label = $3, updated_at = now()
+      WHERE document_id = $1 AND id = $2`,
+    [input.documentId, row.id, label],
+  );
+  await invalidateSectionAcceptance(client, {
+    documentId: input.documentId,
+    nodeId: row.id,
+    actor: input.actor,
+    reason: 'Section renamed',
+  });
+  await invalidateTreeAcceptance(client, {
+    documentId: input.documentId,
+    actor: input.actor,
+    reason: 'Section renamed',
+    nodeIds: [row.id],
+    force: true,
+  });
+  return {
+    value: {node: toVisibleTreeNode({...row, label})},
+    event: {
+      type: 'tree.node.renamed' as const,
+      nodeId: row.id,
+      parentId: row.parentId,
+      position: row.position,
+      label,
+      previousLabel: row.label,
+      ...(labelOnly ? {labelOnly: true as const} : {}),
+    },
+  };
+}
+
 export async function renameTreeNode(
   input: AuthoringInput & {nodeId: string; label: string},
 ): Promise<{treeVersion: number; node: VisibleTreeNode}> {
   const completion = await transact(input, 'rename', async (client, locked, reserveHistory) => {
-    const current = policyNodes(locked.rows);
-    planTreeMutation(locked.manifest, current, {kind: 'rename', nodeId: input.nodeId, label: input.label});
-    const row = locked.rows.find((entry) => entry.id === input.nodeId)!;
-    if (row.label === input.label) return {value: {node: toVisibleTreeNode(row)}};
-    await reserveHistory();
-    await client.query(
-      `UPDATE document_nodes SET label = $3, updated_at = now()
-        WHERE document_id = $1 AND id = $2`,
-      [input.documentId, input.nodeId, input.label],
-    );
-    await invalidateSectionAcceptance(client, {
-      documentId: input.documentId,
-      nodeId: input.nodeId,
-      actor: input.actor,
-      reason: 'Section renamed',
-    });
-    await invalidateTreeAcceptance(client, {
-      documentId: input.documentId,
-      actor: input.actor,
-      reason: 'Section renamed',
-      nodeIds: [input.nodeId],
-      force: true,
-    });
-    return {
-      value: {node: visible({...row, label: input.label, content: row.content!, placementKey: row.placementKey ?? null, sectionTypeKey: row.sectionTypeKey!})},
-      event: {
-        type: 'tree.node.renamed' as const, nodeId: input.nodeId,
-        parentId: row.parentId, position: row.position, label: input.label,
-        previousLabel: row.label,
-      },
-    };
+    const row = locked.rows.find((entry) => entry.id === input.nodeId);
+    if (row === undefined) {
+      throw new HttpError(404, `Section not found: ${input.nodeId}`, 'TreeNotFound');
+    }
+    return applyLabelUpdate(client, input, locked, row, input.label, reserveHistory, false);
   });
   return completion.value;
+}
+
+/**
+ * A label-only title edit of an existing section. Structural owner authority
+ * is intentionally not required: `edit` on the target node's ACL authorizes
+ * the mutation. Content-room invalidation is skipped because the section
+ * document itself did not change.
+ */
+export async function renameSectionTitle(
+  input: AuthoringInput & {nodeId: string; contentDocumentId: string; label: string},
+): Promise<{treeVersion: number; node: VisibleTreeNode}> {
+  const target = {nodeId: input.nodeId, contentDocumentId: input.contentDocumentId};
+  const completion = await transact(
+    input,
+    'rename',
+    async (client, locked, reserveHistory) => {
+      const row = locked.rows.find((entry) => entry.id === input.nodeId)!;
+      return applyLabelUpdate(client, input, locked, row, input.label, reserveHistory, true);
+    },
+    sectionTitleAuthority(target),
+    {invalidateRooms: false},
+  );
+  return completion.value;
+}
+
+/** Resolves the live tree node attached to a section content document. */
+export async function findSectionNodeByContentDocument(
+  contentDocumentId: string,
+): Promise<{treeId: string; nodeId: string} | null> {
+  const result = await pool.query<{tree_id: string; node_id: string}>(
+    `SELECT n.document_id AS tree_id, n.id AS node_id
+       FROM document_nodes n
+       JOIN document_trees t ON t.document_id = n.document_id
+      WHERE n.content_document_id = $1
+      LIMIT 1`,
+    [contentDocumentId],
+  );
+  const row = result.rows[0];
+  return row === undefined ? null : {treeId: row.tree_id, nodeId: row.node_id};
 }
 
 export async function removeTreeNode(

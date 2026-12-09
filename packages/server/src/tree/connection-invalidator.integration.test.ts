@@ -7,7 +7,7 @@ import {pool} from '../db.js';
 import {publishTemplate} from '../templates/db.js';
 import type {TreeTemplateManifest} from '../templates/tree-manifest.js';
 import type {TemplateRecord} from '../templates/types.js';
-import {addTreeNode, removeTreeNode, renameTreeNode, transactTreeMove, type AuthoringInput} from './authoring.js';
+import {addTreeNode, removeTreeNode, renameSectionTitle, renameTreeNode, transactTreeMove, type AuthoringInput} from './authoring.js';
 import {createTreeRoomInvalidator, type TreeRoomInvalidator} from './connection-invalidator.js';
 import {MemoryTreeEventBus} from './event-bus.js';
 import {instantiateTree} from './instantiate.js';
@@ -128,6 +128,43 @@ describe.skipIf(!TEST_DATABASE_URL)('durable tree room invalidation', () => {
     await applyTreeTemplate({...input(7), templateVersion: target.version, planHash: plan.planHash});
     await expectLatestInvalidation(8);
     expect(() => invalidator.assertUpdateAllowed('root-writer', rootContentId)).toThrow(/generation|revoked|closed/i);
+    invalidator.close();
+    await bus.stop();
+  });
+
+  it('does not invalidate content rooms for a label-only section title edit', async () => {
+    const id = randomUUID();
+    documents.add(id);
+    const bus = new MemoryTreeEventBus();
+    await bus.start();
+    const calls: Array<{treeId: string; eventSeq: number}> = [];
+    const inner = createTreeRoomInvalidator({
+      closeConnections: () => undefined,
+      listTreeContentDocumentIds,
+      loadTreeEventHead: (treeId) => loadTreeEventHead([treeId]),
+      now: Date.now,
+      reconciliationMs: 60_000,
+    });
+    const invalidator: TreeRoomInvalidator = {
+      ...inner,
+      async invalidateTree(treeId, eventSeq) {
+        calls.push({treeId, eventSeq});
+        await inner.invalidateTree(treeId, eventSeq);
+      },
+    };
+    const created = await instantiateTree({
+      id, bucket: 'default', key: `invalidator/${id}`, title: 'Label only',
+      owner: actor, actor, template: current, bus, invalidator,
+    });
+    expect(calls).toHaveLength(1);
+    const root = (await loadTreeRows(id)).find((row) => row.id === created.rootId)!;
+    const renamed = await renameSectionTitle({
+      documentId: id, baseVersion: 1, actor, claims, bus, invalidator,
+      nodeId: root.id, contentDocumentId: root.contentDocumentId!, label: 'Label-only title',
+    });
+    expect(renamed.treeVersion).toBe(2);
+    expect(renamed.node.label).toBe('Label-only title');
+    expect(calls).toHaveLength(1);
     invalidator.close();
     await bus.stop();
   });

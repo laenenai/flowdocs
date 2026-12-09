@@ -5,14 +5,13 @@ import type {PoolClient} from 'pg';
 import type {Actor} from '../auth-types.js';
 import {pool} from '../db-pool.js';
 import {operationalError} from '../observability.js';
-import {resolveExactTemplateNodeCapabilities} from '../templates/exact-acl.js';
 import type {TreeTemplatePin} from '../templates/default-tree.js';
 import type {
   TreeSectionType,
   TreeTemplateManifest,
 } from '../templates/tree-manifest.js';
 import {HttpError} from '../types.js';
-import {isReservedTreeOwner, type TreeClaims} from './claims.js';
+import type {TreeClaims} from './claims.js';
 import {blockContentDigest, sectionDigest} from './section-digest.js';
 import {
   allBlockingChecksPass,
@@ -33,12 +32,10 @@ import {treeChanged} from './events.js';
 import {loadTreeRows, type Queryable} from './tree-db.js';
 import {writeTreeStreamEvent} from './version-writer.js';
 import {
-  TREE_CAPABILITIES,
   type TreeCapability,
   type TreeNodeRow,
 } from './types.js';
-
-const ALL_CAPABILITIES: ReadonlySet<TreeCapability> = new Set(TREE_CAPABILITIES);
+import {resolveNodeCapabilitiesForRows} from './visibility.js';
 
 type TreeRow = {
   tree_version: string | number;
@@ -655,32 +652,7 @@ export function resolveNodeCapabilities(
   nodeId: string,
   claims: TreeClaims,
 ): Set<TreeCapability> {
-  if (isReservedTreeOwner(claims)) return new Set(ALL_CAPABILITIES);
-  const byId = new Map(tree.rows.map((row) => [row.id, row]));
-  const path: TreeNodeRow[] = [];
-  let current = byId.get(nodeId);
-  const seen = new Set<string>();
-  while (current !== undefined) {
-    if (seen.has(current.id)) break;
-    seen.add(current.id);
-    path.unshift(current);
-    current =
-      current.parentId === null ? undefined : byId.get(current.parentId);
-  }
-  let parentCapabilities: ReadonlySet<TreeCapability> = ALL_CAPABILITIES;
-  let capabilities: ReadonlySet<TreeCapability> = ALL_CAPABILITIES;
-  for (let index = 0; index < path.length; index += 1) {
-    const row = path[index]!;
-    capabilities = resolveExactTemplateNodeCapabilities({
-      claims,
-      nodeId: row.id,
-      nodeAcl: row.acl,
-      parentCapabilities,
-      ancestorPredicate: index < path.length - 1,
-    });
-    parentCapabilities = capabilities;
-  }
-  return new Set(capabilities);
+  return resolveNodeCapabilitiesForRows(tree.rows, nodeId, claims);
 }
 
 /** Structural `manage_tree` authority is resolved at the tree root. */
