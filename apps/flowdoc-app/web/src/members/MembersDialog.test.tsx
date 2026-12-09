@@ -167,7 +167,9 @@ describe('MembersDialog', () => {
 
   it('renders loading and empty member states', () => {
     const { rerender } = renderDialog({ members: [], loading: true });
-    expect(screen.getByText('Loading members…')).toBeTruthy();
+    expect(screen.getByText('Loading members…').getAttribute('role')).toBe(
+      'status',
+    );
 
     useDocumentMembersMock.mockReturnValue(
       membersState({ members: [], loading: false }),
@@ -180,7 +182,31 @@ describe('MembersDialog', () => {
         currentPersonId={owner.id}
       />,
     );
-    expect(screen.getByText('No document members.')).toBeTruthy();
+    expect(screen.getByText('No document members.').getAttribute('role')).toBe(
+      'status',
+    );
+  });
+
+  it('announces searching and no-results updates politely', async () => {
+    let resolveSearch!: (people: Person[]) => void;
+    searchPeopleMock.mockImplementationOnce(
+      () =>
+        new Promise<Person[]>((resolve) => {
+          resolveSearch = resolve;
+        }),
+    );
+    renderDialog();
+    fireEvent.change(screen.getByLabelText('Search people'), {
+      target: { value: 'nobody' },
+    });
+
+    expect(screen.getByRole('status').textContent).toBe('Searching…');
+
+    await act(async () => {
+      resolveSearch([]);
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('status').textContent).toBe('No people found.');
   });
 
   it('aborts stale searches and ignores their responses', async () => {
@@ -247,5 +273,137 @@ describe('MembersDialog', () => {
     unmount();
 
     expect(signal?.aborted).toBe(true);
+  });
+
+  it('moves focus to the first control when opened', () => {
+    renderDialog();
+
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Close' }),
+    );
+  });
+
+  it('confines Tab and Shift+Tab to the dialog controls', () => {
+    renderDialog();
+    const close = screen.getByRole('button', { name: 'Close' });
+    const last = screen.getByLabelText('Search people');
+
+    last.focus();
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(document.activeElement).toBe(close);
+
+    fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+  });
+
+  it('closes when Escape is pressed', () => {
+    renderDialog();
+
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+
+    expect(onCloseMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes when the backdrop is clicked but not when the dialog is clicked', () => {
+    const { container } = renderDialog();
+    const overlay = container.querySelector('.app-members-overlay');
+    expect(overlay).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('dialog'));
+    expect(onCloseMock).not.toHaveBeenCalled();
+    fireEvent.click(overlay as Element);
+
+    expect(onCloseMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns focus to the opener when closed', () => {
+    const opener = render(<button type="button">Open members</button>).getByRole(
+      'button',
+      { name: 'Open members' },
+    );
+    opener.focus();
+    const { rerender } = renderDialog();
+    expect(document.activeElement).not.toBe(opener);
+
+    rerender(
+      <MembersDialog
+        open={false}
+        onClose={onCloseMock}
+        documentId="doc-1"
+        currentPersonId={owner.id}
+      />,
+    );
+
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('returns focus to the opener when unmounted', () => {
+    const opener = render(<button type="button">Open members</button>).getByRole(
+      'button',
+      { name: 'Open members' },
+    );
+    opener.focus();
+    const { unmount } = renderDialog();
+    expect(document.activeElement).not.toBe(opener);
+
+    unmount();
+
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('disables add and prevents duplicate submission while add is pending', async () => {
+    let resolveAdd!: () => void;
+    addMock.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolveAdd = () => resolve(undefined);
+        }),
+    );
+    searchPeopleMock.mockResolvedValue([candidate]);
+    renderDialog();
+    fireEvent.change(screen.getByLabelText('Search people'), {
+      target: { value: 'katherine' },
+    });
+    const addButton = await screen.findByRole<HTMLButtonElement>('button', {
+      name: 'Add Katherine Johnson',
+    });
+
+    fireEvent.click(addButton);
+    expect(addButton.disabled).toBe(true);
+    fireEvent.click(addButton);
+    expect(addMock).toHaveBeenCalledTimes(1);
+    expect(addMock).toHaveBeenCalledWith(candidate.id);
+
+    await act(async () => {
+      resolveAdd();
+      await Promise.resolve();
+    });
+    expect(addButton.disabled).toBe(false);
+  });
+
+  it('disables remove and prevents duplicate submission while remove is pending', async () => {
+    let resolveRemove!: () => void;
+    removeMock.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolveRemove = () => resolve(undefined);
+        }),
+    );
+    renderDialog();
+    const removeButton = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Remove Grace Hopper',
+    });
+
+    fireEvent.click(removeButton);
+    expect(removeButton.disabled).toBe(true);
+    fireEvent.click(removeButton);
+    expect(removeMock).toHaveBeenCalledTimes(1);
+    expect(removeMock).toHaveBeenCalledWith(reviewer.id);
+
+    await act(async () => {
+      resolveRemove();
+      await Promise.resolve();
+    });
+    expect(removeButton.disabled).toBe(false);
   });
 });
