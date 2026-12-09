@@ -300,7 +300,7 @@ export function createMcpServer(): McpServer {
   server.registerTool(
     'create_document',
     {
-      description: `Create a new empty document at a key. If key is omitted, the server generates prefix + slug(title); creating at an existing key returns a conflict. ${GUIDANCE}`,
+      description: `Create a document from the default blank tree (flowdoc/blank-tree). Untemplated document creation is no longer supported. If key is omitted, the server generates prefix + slug(title); creating at an existing key returns a conflict. ${GUIDANCE}`,
       inputSchema: {
         bucket: bucketSchema,
         title: z

@@ -83,7 +83,7 @@ tool. The categories are:
 | --- | --- |
 | `list_buckets` | Buckets this token can see. |
 | `list_documents` | Bucket-aware listing with `prefix`, `delimiter`, `maxKeys`, and `continuationToken`; groups deeper keys into `commonPrefixes`. |
-| `create_document` | Create an untemplated document. |
+| `create_document` | Create a document from the default blank tree (`flowdoc/blank-tree`); untemplated documents are no longer creatable. |
 | `get_document` | Document metadata and address. |
 | `rename_document` | Change the title (owner). |
 

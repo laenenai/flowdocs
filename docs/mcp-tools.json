@@ -38,7 +38,7 @@
     },
     {
       "name": "create_document",
-      "description": "Create a new empty document at a key. If key is omitted, the server generates prefix + slug(title); creating at an existing key returns a conflict. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "description": "Create a document from the default blank tree (flowdoc/blank-tree). Untemplated document creation is no longer supported. If key is omitted, the server generates prefix + slug(title); creating at an existing key returns a conflict. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {
         "type": "object",
         "properties": {

@@ -131,6 +131,17 @@ describe('MCP tool reference', () => {
     }
   });
 
+  it('describes create_document as default blank-tree creation', async () => {
+    const { tools } = await manifest();
+    const tool = tools.find((entry) => entry.name === 'create_document');
+    expect(tool, 'missing tool create_document').toBeDefined();
+    const description = tool!.description ?? '';
+    expect(description).toContain('blank tree');
+    expect(description).toContain('flowdoc/blank-tree');
+    expect(description).not.toContain('untemplated');
+    expect(description).not.toContain('empty document');
+  });
+
   it('publishes the tree tools with their required inputs', async () => {
     const { tools } = await manifest();
     const byName = new Map(tools.map((tool) => [tool.name, tool]));
