@@ -21,3 +21,9 @@ and the docs commits `9567307` and `ce91f7d`; no `packages/server/src/tree`,
 
 - Command: `npm run db:migrate`, `npm run db:migrate:down -- 16`, then `npm run db:migrate`.
 - Result: applied `0001`–`0017` (17 migrations, `Pending: 0`); reverted `0017_tree_lifecycle_security.sql` and `0016_template_tree_blueprints.sql` (latest applied `0015`, `Pending: 2`); re-applied `0016_template_tree_blueprints.sql` and `0017_tree_lifecycle_security.sql`; `Pending: 0`.
+
+## Find bounds
+
+- Constants: `packages/react/src/find/findMatches.ts:56:export const FIND_MAX_SCAN_BYTES = 2 * 1024 * 1024;` and `packages/react/src/find/findMatches.ts:62:export const FIND_MAX_MATCHES = 2_000;`.
+- Command: `npm test -w flowdoc -- src/find`.
+- Result: `Test Files 2 passed (2)`, `Tests 41 passed (41)`, 0 failed.
