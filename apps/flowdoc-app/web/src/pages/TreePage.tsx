@@ -238,7 +238,7 @@ export function TreePage() {
           <h1>Could not open this tree</h1>
           <p>{loadError}</p>
           <Link className="button" to="/">
-            Back to trees
+            Back to FlowDocs
           </Link>
         </div>
       </main>
@@ -262,9 +262,9 @@ export function TreePage() {
     <main className="page tree-page">
       <div className="document-toolbar">
         <Link className="document-back-link" to="/">
-          <span aria-hidden="true">←</span> Back to trees
+          <span aria-hidden="true">←</span> Back to FlowDocs
         </Link>
-        <span className="muted">Tree version {snapshot.treeVersion}</span>
+        <span className="muted">FlowDoc version {snapshot.treeVersion}</span>
       </div>
 
       <header className="tree-heading" data-tree-document-id={snapshot.documentId}>
@@ -294,7 +294,7 @@ export function TreePage() {
       ) : null}
 
       <div className="tree-workspace">
-        <section className="tree-structure" aria-label="Tree structure">
+        <section className="tree-structure" aria-label="FlowDoc structure">
           {rootOption !== undefined ? (
             <div className="tree-add-root">
               {rootOptions.length > 1 ? (

@@ -570,7 +570,7 @@ describe('TreePage', () => {
       trees[1]!.resolve({ ...snapshot, treeVersion: 9 });
       reviews[1]!.resolve({ ...emptyRequirements, treeVersion: 9, state: 'in_review' });
     });
-    await waitFor(() => expect(screen.getByText('Tree version 9')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('FlowDoc version 9')).toBeTruthy());
     expect(screen.getByText('in_review')).toBeTruthy();
 
     await act(async () => {
@@ -578,8 +578,8 @@ describe('TreePage', () => {
       reviews[0]!.resolve({ ...emptyRequirements, treeVersion: 7, state: 'draft' });
     });
 
-    expect(screen.getByText('Tree version 9')).toBeTruthy();
-    expect(screen.queryByText('Tree version 7')).toBeNull();
+    expect(screen.getByText('FlowDoc version 9')).toBeTruthy();
+    expect(screen.queryByText('FlowDoc version 7')).toBeNull();
     expect(screen.getByText('in_review')).toBeTruthy();
     expect(screen.queryByText('draft')).toBeNull();
   });
