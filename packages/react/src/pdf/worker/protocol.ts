@@ -32,6 +32,8 @@ export type PdfWorkerResponse = {
   ok: boolean;
   result?: unknown;
   error?: string;
+  errorName?: string;
+  errorCode?: string;
   fatal?: boolean;
 };
 

@@ -58,6 +58,31 @@ describe('pdfWorker', () => {
     });
   });
 
+  it('serializes the resource error name and code across the worker boundary', async () => {
+    loadPdfiumMock.mockRejectedValue(Object.assign(
+      new RangeError('ResourceLimitExceeded: decoded stream exceeds 67108864 bytes'),
+      {name: 'ResourceLimitError', code: 'ResourceLimitExceeded'},
+    ));
+    await importWorker();
+
+    request({
+      id: 8,
+      op: 'open',
+      bytes: new Uint8Array([1]).buffer,
+      wasmBinary: new ArrayBuffer(4),
+      facadeWasmBinary: new ArrayBuffer(4),
+    });
+
+    await vi.waitFor(() => expect(scope.messages).toHaveLength(1));
+    expect(scope.messages[0].message).toMatchObject({
+      id: 8,
+      ok: false,
+      fatal: true,
+      errorName: 'ResourceLimitError',
+      errorCode: 'ResourceLimitExceeded',
+    });
+  });
+
   it.each([
     ['RuntimeError', Object.assign(new Error('unreachable'), {name: 'RuntimeError'})],
     ['RangeError', new RangeError('allocation failed')],

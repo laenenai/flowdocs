@@ -97,6 +97,10 @@ class WorkerConnection {
         const failure = new Error(
           response.error ?? 'The PDF worker operation failed.',
         );
+        if (response.errorName !== undefined) failure.name = response.errorName;
+        if (response.errorCode !== undefined) {
+          Object.assign(failure, {code: response.errorCode});
+        }
         request.reject(failure);
         if (response.fatal) {
           this.discard(failure);

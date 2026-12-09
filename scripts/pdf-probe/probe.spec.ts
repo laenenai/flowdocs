@@ -65,3 +65,36 @@ test('renders one 512 device-px tile in a dedicated worker', async ({page}) => {
   expect(result.pageReadback.inkFraction, JSON.stringify(result)).toBeGreaterThanOrEqual(0.01);
   expect(result.pageReadback.inkFraction, JSON.stringify(result)).toBeLessThanOrEqual(0.5);
 });
+
+test('real cap errors cross the worker boundary and recover exactly once', async ({page}) => {
+  const response = await page.goto('/scripts/pdf-probe/worker-cap-probe.html');
+  expect(response?.ok(), `cap probe page returned HTTP ${response?.status()}`).toBe(true);
+  await page.waitForFunction(
+    () => (window as any).__workerCapProbeResult !== undefined,
+    undefined,
+    {timeout: PROBE_RESULT_TIMEOUT},
+  );
+  const result = await page.evaluate(() => (window as any).__workerCapProbeResult);
+  test.info().attach('worker-cap-probe-result', {
+    body: JSON.stringify(result, null, 2),
+    contentType: 'application/json',
+  });
+  console.log(`${test.info().project.name} worker cap result:`, JSON.stringify(result));
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+
+  for (const scenario of result.scenarios) {
+    expect(scenario.exactTerminationAfterFatal, JSON.stringify(scenario)).toBe(1);
+    expect(scenario.workersConstructed, JSON.stringify(scenario)).toBe(2);
+    expect(scenario.distinctReplacementWorker, JSON.stringify(scenario)).toBe(true);
+    expect(scenario.replacement.opened, JSON.stringify(scenario)).toBe(true);
+    expect(scenario.replacement.pageCount, JSON.stringify(scenario)).toBeGreaterThan(0);
+    expect(scenario.replacement.widthPt, JSON.stringify(scenario)).toBeGreaterThan(0);
+    expect(scenario.rejections.length, JSON.stringify(scenario)).toBe(scenario.kind === 'hugePage' ? 2 : 1);
+    for (const rejection of scenario.rejections) {
+      expect(rejection.status, JSON.stringify(scenario)).toBe('rejected');
+      expect(rejection.name, JSON.stringify(scenario)).toBe('ResourceLimitError');
+      expect(rejection.code, JSON.stringify(scenario)).toBe('ResourceLimitExceeded');
+      expect(rejection.message, JSON.stringify(scenario)).toMatch(/^ResourceLimitExceeded: /);
+    }
+  }
+});

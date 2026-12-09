@@ -174,10 +174,19 @@ workerScope.onmessage = (event: MessageEvent<PdfWorkerRequest>): void => {
           break;
       }
     } catch (error: unknown) {
+      const details = typeof error === 'object' && error !== null
+        ? error as {name?: unknown; code?: unknown}
+        : {};
+      const errorName = typeof details.name === 'string' && details.name !== 'Error'
+        ? details.name
+        : undefined;
+      const errorCode = typeof details.code === 'string' ? details.code : undefined;
       workerScope.postMessage({
         id: request.id,
         ok: false,
         error: errorMessage(error),
+        ...(errorName === undefined ? {} : {errorName}),
+        ...(errorCode === undefined ? {} : {errorCode}),
         ...(isFatalEngineError(error) ? {fatal: true} : {}),
       });
     }

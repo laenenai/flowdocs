@@ -35,6 +35,10 @@ test('serves only the probe allowlist', async () => {
   const allowed = [
     '/scripts/pdf-probe/index.html',
     '/scripts/pdf-probe/probe.mjs',
+    '/scripts/pdf-probe/worker-cap-probe.html',
+    '/scripts/pdf-probe/worker-cap-probe.mjs',
+    '/packages/react/dist/pdfWorkerRenderer.js',
+    '/packages/react/dist/pdfWorker.js',
     '/packages/pdfium-wasm/js/index.mjs',
     '/packages/pdfium-wasm/pkg/pdfium_wasm_bg.wasm',
     '/packages/pdfium-wasm/vendor/pdfium/pdfium.wasm',

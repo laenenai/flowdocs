@@ -6,9 +6,10 @@
 // Security contract:
 //   * Binds to 127.0.0.1 by default. Set PDF_PROBE_HOST explicitly to expose
 //     it on another interface (for example, on a LAN for a manual iPad run).
-//   * Serves only scripts/pdf-probe/index.html, scripts/pdf-probe/probe.mjs,
-//     and packages/pdfium-wasm/{js,pkg,vendor,test-fixtures}/**, plus the one
-//     pako inflate artifact, served through an ESM adapter. Nothing else in the
+//   * Serves the two probe pages/modules, packages/react/dist/** (the real
+//     production worker bundle), packages/pdfium-wasm/{js,pkg,vendor,
+//     test-fixtures}/**, and one pako inflate artifact through an ESM adapter.
+//     Nothing else in the
 //     repository is reachable. The resource-limits module's bare pako specifier
 //     is mapped to that artifact, as the production bundler resolves it.
 //   * Rejects dot-segment escapes before resolving, and rechecks the realpath
@@ -35,6 +36,9 @@ const host = process.env.PDF_PROBE_HOST || '127.0.0.1';
 const ALLOWED_PREFIXES = [
   '/scripts/pdf-probe/index.html',
   '/scripts/pdf-probe/probe.mjs',
+  '/scripts/pdf-probe/worker-cap-probe.html',
+  '/scripts/pdf-probe/worker-cap-probe.mjs',
+  '/packages/react/dist/',
   '/packages/pdfium-wasm/js/',
   '/packages/pdfium-wasm/pkg/',
   '/packages/pdfium-wasm/vendor/',

@@ -135,7 +135,7 @@ run = "node scripts/pdf-corpus/bench.mjs"
 
 [tasks."pdf:probe"]
 description = "Run the WebKit + Chromium worker probe (install browsers first)"
-run = "npx playwright test --config=scripts/pdf-probe/playwright.config.ts"
+run = "npm run build -w flowdoc && npx playwright test --config=scripts/pdf-probe/playwright.config.ts"
 
 [tasks."pdf:ci"]
 description = "Full PDFium gate: build, Rust tests, clippy, and the Node suites"

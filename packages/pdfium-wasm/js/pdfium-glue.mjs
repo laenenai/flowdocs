@@ -133,6 +133,7 @@ function createEngine(module) {
   const documents = new Map();
   let nextHandle = 1;
   let lastError = '';
+  let lastErrorCode = 'OpenFailed';
 
   const rememberException = (error) => {
     lastError = `the PDFium engine threw ${String(error)}`;
@@ -143,6 +144,7 @@ function createEngine(module) {
     // on any allocation, parsing, or runtime failure with a message in
     // lastError(). No engine exception escapes this adapter.
     openDocument(bytes) {
+      lastErrorCode = 'OpenFailed';
       if (bytes.length === 0) {
         lastError = 'the PDF data is empty';
         return 0;
@@ -168,7 +170,10 @@ function createEngine(module) {
         return handle;
       } catch (error) {
         if (error instanceof ResourceLimitError || error?.code === 'ResourceLimitExceeded') {
-          lastError = error.message;
+          lastError = error.message.replace(/^ResourceLimitExceeded: /, '');
+          lastErrorCode = 'ResourceLimitExceeded';
+        } else if (error?.code === 'UnsupportedStreamSyntax') {
+          lastError = `UnsupportedStreamSyntax: ${error.message}`;
         } else {
           rememberException(error);
         }
@@ -188,6 +193,12 @@ function createEngine(module) {
     // Reason for the most recent engine failure.
     lastError() {
       return lastError;
+    },
+
+    // Stable failure classification for the open path. This deliberately does
+    // not require Rust to parse the human-readable message.
+    lastErrorCode() {
+      return lastErrorCode;
     },
 
     // Number of pages; 0 for a document that opened with no pages or failure.

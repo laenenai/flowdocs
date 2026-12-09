@@ -180,11 +180,14 @@ before the binary is accepted.
 real engine with generated `/OpenAction` JavaScript, widget `/AA`, `/Launch`, and
 `/URI (https://example.invalid/)` fixtures. Host spies observe zero
 fetch/XHR/beacon/WebSocket/EventSource calls, navigation/`window.open`, downloads,
-and JavaScript sentinel mutations while every page renders. The committed CI
-assertion checks the exact upstream recipe (`pdf_enable_v8=false`; the C++ config
-has no V8 isolate), pinned artifact hashes, and the absence of action entry points
-in the facade. Browser-level SubmitForm/dialog and DOM evidence remain part of the
-broader release gate; the Node fixture proof does not claim it.
+child-process spawn/exec variants, and write-capable filesystem effects while every
+page renders. The Node JavaScript/XFA sentinels observe only the Node host realm
+and are supplementary, not execution-proof for an embedded V8 realm. The actual
+no-JavaScript claim rests on the committed CI assertion: the exact upstream recipe
+(`pdf_enable_v8=false`; the C++ config has no V8 isolate), pinned artifact hashes,
+and no action entry points in the facade. The URI fixture is a passive link;
+activation needs browser evidence. Browser-level link activation,
+SubmitForm/dialog, and DOM evidence remain part of the broader release gate.
 
 ### TH-03 Embedded files and portfolios
 
@@ -201,8 +204,11 @@ portfolios. Export returns the original PDF bytes only.
 
 **Verification:** the generated `embedded-file.pdf` contains an
 `/EmbeddedFiles` name tree, `/Filespec`, and `/EmbeddedFile`. The real-engine
-security test renders it and observes zero network, URL/blob creation, and anchor
-click side effects. The facade exposes no attachment API. Portfolio coverage,
+security test renders it and observes zero network, URL/blob creation, anchor
+clicks, process launches, and filesystem writes. Its synthetic payload and
+filename are checked against every exposed facade result (page count/info, text,
+and pixels), not merely against the input. The facade exposes no attachment API.
+Portfolio coverage,
 DOM/asset-row assertions, and the archive round-trip remain separate UI/server
 release-gate evidence; this task does not claim them.
 
@@ -225,8 +231,10 @@ form is fillable.
 packets and a static page appearance. In the observed pinned engine it opens and
 renders that static content; no `UnsupportedXfa` error is thrown. Spies around
 `FPDF_LoadXFA`, all XFA packet APIs, form-environment initialization, and document
-JavaScript actions record zero calls, and network/script/download/navigation
-spies stay empty. CI asserts `pdf_enable_xfa=false` in the exact upstream recipe.
+JavaScript actions record zero calls. Every listed export must exist and be
+wrapped; absence now fails setup instead of silently making the assertion vacuous.
+Network/script/download/navigation spies stay empty. CI asserts
+`pdf_enable_xfa=false` in the exact upstream recipe.
 The Node test does not create a browser DOM, so the `<input>`/`<form>` assertion
 remains E2E evidence. XFA-only (without static content) rejection is not covered.
 
@@ -267,13 +275,21 @@ deep nesting; the parser or the tab runs out of memory.
 
 **Control:** §4 sets the release-gate targets: 15 MiB file, 500 pages, 64 MiB
 decoded per stream, 256 MiB decoded per document, 200,000 objects, nesting depth
-64, and a 400 MB worker ceiling. The facade now enforces the 15 MiB input cap, a
-64 MiB cap for each direct single-filter `/FlateDecode` stream, and a 256 MiB
-aggregate over those streams plus unfiltered streams. Pako emits bounded 64 KiB
-chunks and throws as soon as a stream crosses the cap, before PDFium opens it.
-Multi-codec/image-codec streams and generic object-count/depth traversal are not
-covered by the public prebuilt API; those gaps are named in §8 and keep this gate
-open rather than being silently marked implemented. The main thread also enforces
+64, and a 400 MB worker ceiling. The facade enforces the 15 MiB input cap with a
+conservative object-aware tokenizer: comments, nested/escaped literal strings,
+hex strings, escaped `#xx` names, arrays, dictionaries, and indirect references
+are parsed before stream bytes are counted. `/Length`, `/Filter`, and filter-array
+entries resolve through indirect objects. Conventional object streams and xref
+streams pass through the same bounded single-Flate path. A stream without a
+conclusive dictionary/length/filter, an ambiguous or missing reference, or any
+`UnsupportedStreamSyntax` condition fails closed as `OpenFailed`; encrypted files
+are also rejected before PDFium. Raw unfiltered streams count their raw bytes and
+exactly one Flate filter (`FlateDecode`/`Fl`) is inflated with bounded 64 KiB pako
+chunks: 64 MiB per stream and 256 MiB aggregate. Other or multiple filters count
+compressed bytes only. LZW, RunLength, image-codec, and multi-codec **expansion**
+is not capped by this preflight and remains an open gate item, with generic
+object-count/depth traversal; neither is silently marked implemented. The main
+thread also enforces
 wall-clock deadlines and calls `worker.terminate()` on breach. Server-side
 metadata parsing (`pdf-lib`, `processPdf` in `packages/server/src/assets.ts`)
 runs under the 15 MiB and 500-page caps and a cooperative parse deadline
@@ -293,15 +309,19 @@ stored; `width`/`height` come from page 1 of a successfully parsed document,
 and 612×792 is used only when page 1 parses but its box data is unreadable or
 degenerate.
 
-**Verification:** the generated 65,715-byte `stream-bomb.pdf` expands to
-67,108,865 bytes (64 MiB + 1) and returns a JavaScript `RangeError` named
-`ResourceLimitError` with `code = "ResourceLimitExceeded"`, rather than
-OOM/timeout. The real corpus still passes. Worker unit proofs add this exact cap
-shape to the fatal classifier and verify pending-request rejection, one
-termination, and replacement on the next open. No object-bomb proof is claimed;
-200,000-object/depth-64 enforcement remains an open release-gate item. Server
-metadata isolation/deadline and upload `415` evidence are verified by the server
-workstream, not by these engine tests.
+**Verification:** four generated Flate bombs (direct, indirect `/Filter`,
+`/Flate#44ecode`, and comment-delimited with a literal `(>>)` string) each expand
+to 67,108,865 bytes and return `ResourceLimitError` /
+`ResourceLimitExceeded` before PDFium. Valid indirect-length, object-stream,
+xref-stream, and nested-Flate documents still open and render. Wrong/missing
+lengths, invalid Flate, ambiguous references, and encrypted envelopes return
+`OpenFailed`. The real generated corpus also passes. Chromium and WebKit probes
+drive the production worker renderer through the huge page and indirect bomb:
+resource `name`/`code` survive the protocol, both queued huge-page operations
+reject, the old worker terminates exactly once, and a valid document opens on a
+fresh worker. No general uncompressed LZW/RunLength/image/multi-codec expansion
+proof and no object-bomb proof is claimed; those limits remain open. Server
+metadata isolation/deadline and upload `415` evidence are verified separately.
 
 ### TH-07 Huge pages
 
@@ -555,8 +575,8 @@ value needs security review and an updated corpus run.
 | Server metadata parse | 10 s cooperative deadline (`PDF_PARSE_BUDGET_MS`) | `processPdf` in `packages/server/src/assets.ts` | Existing; cooperative — cannot preempt the synchronous parse; release blocker, §8 |
 | Page side | 14,400 pt (200 in) | Rust `enforce_page_limits`, called by page info and render | Implemented for displayed/MediaBox/CropBox; exact-boundary gate open |
 | Page area | 25,000,000 pt² | Rust `enforce_page_limits`, called by page info and render | Implemented for displayed/MediaBox/CropBox; exact-boundary gate open |
-| Decoded stream | 64 MiB per stream | bounded facade preflight in `js/resource-limits.mjs` | Implemented for direct single-filter Flate; other codecs remain open |
-| Decoded document | 256 MiB total | bounded facade preflight | Implemented for direct Flate + unfiltered streams; other codecs remain open |
+| Decoded stream | 64 MiB per stream | object-aware facade preflight in `js/resource-limits.mjs` | Implemented for exactly one direct/indirect Flate filter; raw bytes counted for unfiltered/other/multiple filters; expansion of those other filters remains open |
+| Decoded document | 256 MiB total | object-aware facade preflight | Aggregate decoded single-Flate + raw/unfiltered/compressed counts; non-Flate expansion remains open |
 | Objects | 200,000 per document | no generic public PDFium object-graph API | Open release-gate gap (R-PDF-SYNTAX-BUDGET) |
 | Object nesting | 64 | no generic public PDFium object-graph API | Open release-gate gap (R-PDF-SYNTAX-BUDGET) |
 | Open deadline | 5 s | main-thread watchdog, then `terminate()` | Default |
@@ -577,10 +597,14 @@ value needs security review and an updated corpus run.
 Task 5 did not raise or loosen any budget. The 200-inch side bounds pathological
 layout surfaces independently of output zoom; 25,000,000 pt² rejects a large-area
 page even when both sides are individually legal. A 64 MiB decoded-stream ceiling
-prevents a small Flate input from expanding into the 400 MB worker budget, and
-256 MiB total permits at most four maximum-size accounted streams while retaining
+prevents an accounted Flate input from expanding into the 400 MB worker budget,
+and 256 MiB total permits at most four maximum-size decoded streams while retaining
 headroom for engine state and pixels. These values are caps, not allocation
-targets. The bounded inflater is the exact direct dependency `pako@1.0.11`
+targets. Every accepted single-Flate stream is inflated once during preflight and
+again when PDFium consumes it; this duplicates CPU work, while pako's bounded
+chunks keep preflight memory bounded. Other/multiple-filter expansion is not
+included in that guarantee. The bounded inflater is exact direct dependency
+`pako@1.0.11`
 (MIT AND Zlib, both already allowlisted), shared with the existing pdf-lib
 transitive dependency. Pako 2 was evaluated during the probe but rejected because
 it did not finalize the CJK fixture stream; the implementation does not use it. No `/UserUnit` query exists in the vendored facade, which continues to
@@ -760,7 +784,7 @@ with the corpus; see the spec's "Corpus and provenance".
 
 ### Task 5 active-content and cap evidence (2026-12-10)
 
-Generate the seven committed synthetic fixtures and their hash/provenance record:
+Generate the 17 committed synthetic fixtures and their hash/provenance record:
 
 ```bash
 node packages/pdfium-wasm/test-fixtures/security/generate.mjs
@@ -773,19 +797,33 @@ license, byte counts, and SHA-256 values are in
 
 | Fixture | Observed real-engine behavior |
 | --- | --- |
-| `javascript.pdf` | `/OpenAction` and widget `/AA` render; both JavaScript globals remain zero even though the scripts would mutate them and throw. |
+| `javascript.pdf` | `/OpenAction` and widget `/AA` render; Node-realm sentinels stay zero as supplementary evidence while build flags provide the primary control. |
 | `launch.pdf` | `/Launch` renders; no process or navigation sink is called. |
 | `uri.pdf` | `/URI` renders; zero request/navigation operations. |
 | `embedded-file.pdf` | `/EmbeddedFiles` payload renders without extraction; zero `URL.createObjectURL` or anchor-click effects. |
 | `xfa.pdf` | Static page content renders. No XFA packet/load, form-environment, or document-action entry point is called and the XFA script global remains zero. |
 | `huge-page.pdf` | Page info and rendering throw `ResourceLimitError`, code `ResourceLimitExceeded`, for the 200,000 pt sides/area. |
-| `stream-bomb.pdf` | Bounded preflight throws the same typed error at 64 MiB + 1 decoded bytes; PDFium does not open the document. |
+| `stream-bomb.pdf` | Direct single-Flate bomb throws the same typed error at 64 MiB + 1 decoded bytes. |
+| `stream-bomb-indirect-filter.pdf` | Indirect `/Filter` bomb resolves to the same bounded Flate path and typed error. |
+| `stream-bomb-escaped-filter.pdf` | Escaped `/Flate#44ecode` bomb decodes the PDF name and throws the same error. |
+| `stream-bomb-comment-dictionary.pdf` | Comment-delimited filter plus a literal `(>>)` dictionary string cannot bypass the cap. |
+| `indirect-length.pdf` | Valid indirect scalar `/Length` resolves; the real page opens and renders. |
+| `object-stream.pdf` | Valid Flate `/ObjStm` and xref stream both pass bounded preflight and render. |
+| `xref-stream.pdf` | Valid Flate `/XRef` stream passes and renders. |
+| `corrupt-length.pdf`, `missing-length.pdf` | Exact stream bounds are inconclusive; both fail closed with `OpenFailed`. |
+| `multiple-filter.pdf` | Two stacked Flate filters render; only compressed bytes are counted and expansion remains residual. |
+| `encrypted-stream.pdf` | The encrypted envelope is rejected before PDFium with `OpenFailed`. |
 
 For the five active-content fixtures, `active-content.test.mjs` observes zero
 calls across `fetch`, XHR, beacon, WebSocket, EventSource, `importScripts`,
 `window.open`/`open`, location assignment/replacement/URI changes, blob URL
-creation, and download clicks. These are Node host-side observers around the real
-PDFium binary; they are not a substitute for browser DOM/CSP E2E assertions.
+creation, download clicks, child-process spawn/exec variants, and write-capable
+filesystem effects. The embedded payload is checked against all facade outputs.
+JavaScript/XFA globals observe only the Node host realm and are supplementary;
+the build/artifact checks above are the primary no-script evidence. XFA/action
+spies require every listed export to exist and be wrapped. URI activation remains
+a browser case. A separate determinism test regenerates all 17 PDFs plus
+provenance under the recorded Node/zlib runtime and byte-compares every file.
 
 The pinned build is `@hyzyla/pdfium` 3.0.1 / pdfium-lib `8046d`, PDFium
 `chromium/8046`, Emscripten 6.0.0. The actual reviewed upstream build recipe is
@@ -809,19 +847,20 @@ npm test -w flowdoc -- src/pdf/worker/pdfWorker.test.ts src/pdf/worker/workerRen
 mise run pdf:probe
 ```
 
-Observed outputs: the build assertion prints `pdf_enable_v8=false;
-pdf_enable_xfa=false` and verifies both artifact hashes; the focused security file
-passes 9/9, including fail-closed rejection of a corrupted Flate stream after
-self-review; `mise run pdf:test` passes 10 Rust tests and 34 Node tests in nine
-files; the worker proofs pass 28/28, including termination exactly once and a
-fresh replacement worker after a `ResourceLimitError`. The complete FlowDoc
-consumer suite also passes 511/511 tests in 54 files. `mise run pdf:probe` passes
-both Chromium and WebKit, including a real 512×512 worker render/ImageBitmap
-transfer; its narrowly allowlisted static server maps only pako's inflate artifact
-through a tiny ESM adapter, matching the production bundler's dependency resolution. CI runs the build
-assertion in the existing `pdfium-wasm` job only. The assertion downloads four
-exact-commit recipe files and checks their committed SHA-256 values as well as
-their semantics.
+Observed outputs after the review fix: the build assertion prints
+`pdf_enable_v8=false; pdf_enable_xfa=false` and verifies both artifact hashes;
+the focused security file passes 19/19 and regeneration passes 1/1; `mise run
+pdf:test` passes 10 Rust tests and 46 Node tests in ten files; the worker unit
+proofs pass 29/29, including structured resource `name`/`code`. The complete
+FlowDoc consumer suite passes 512/512 tests in 54 files. `mise run pdf:probe`
+passes all four browser cases plus 5/5 server tests in Chromium and WebKit: both
+retain the original 512×512 render/ImageBitmap proof and both run the real
+huge-page/indirect-bomb recovery chain with exactly one old-worker termination,
+all queued rejections typed, and a successful new worker. The emitted production
+worker includes its pinned loader/dependency rather than relying on unresolved
+bare imports. CI runs the build assertion in the existing `pdfium-wasm` job only;
+it downloads and verifies four exact-commit recipe files. Typecheck, docs checks,
+`pdf:ci`, and the full supply-chain gate are also green.
 
 ## 8. Residual risks and open items
 
@@ -838,7 +877,7 @@ their semantics.
 | PDF audit/metrics implementation (Plan 5) and the exact audit table | Open, gate item 6 | Land before enabling `PDF_FEATURE_ENABLED`; the contract in §6 is the acceptance test. |
 | CSP violation metric collection needs a client-to-server report path | Open, gate item 6 | Prefer counting only directive names, never blocked URLs; if no path exists, assert zero violations in E2E and record the gap. |
 | **R-PDF-BUILD-INTROSPECTION** — the prebuilt PDFium WASM does not expose its compiled GN args, and artifact SHA-256 does not prove reproducibility | **Accepted evidence limitation for Task 5; not production sign-off** | CI checks the exact reviewed `8046d` recipe commit, `pdf_enable_v8=false`, `pdf_enable_xfa=false`, null V8 isolate, pinned binary hashes, and active-content behavior. Do not upgrade this to a claim of binary introspection or a reproducible-build attestation. A self-built, reproducible engine is required if that stronger guarantee becomes mandatory. |
-| **R-PDF-STREAM-CODECS** — bounded preflight decodes direct single-filter Flate streams; multi-codec and image-codec expansion is not metered by the facade | Open, gate item 3 | Keep worker memory ceilings and termination; add bounded codec-chain/image-dimension enforcement or an engine hook before closing the general decoded-stream gate. The 64/256 MiB claims are explicitly limited to the implemented scope. |
+| **R-PDF-STREAM-CODECS** — preflight bounds decoded exactly-one-Flate streams through direct or indirect filters and charges raw bytes to unfiltered/other/multiple-filter streams; LZW, RunLength, image-codec, and multi-codec expansion is not metered | Open, gate item 3 | Keep worker memory ceilings and termination; add bounded codec-chain/image-dimension enforcement or an engine hook before closing the general decoded-stream gate. The 64/256 MiB claims explicitly exclude expansion by non-single-Flate filters. Accepted single-Flate streams are decoded twice (preflight + PDFium), duplicating CPU work. |
 | **R-PDF-SYNTAX-BUDGET** — the prebuilt public API exposes no generic object graph traversal for 200,000-object/depth-64 caps | Open, gate item 3 | Do not claim those gates are implemented. Add an audited parser/engine hook plus bomb fixtures, or document a separate security-approved alternative before release. The 15 MiB file/page/stream limits and worker watchdog are compensating controls, not equivalents. |
 | **R-PDF-XFA-ONLY** — Task 5 proves XFA+static page rendering, not rejection of XFA-only malformed/dynamic content | Open, gate item 4 | Add an XFA-only fixture and assert either its static fallback or a typed unsupported error; retain the current no-script/no-network checks. |
 

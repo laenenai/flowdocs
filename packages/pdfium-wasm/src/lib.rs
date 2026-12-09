@@ -439,6 +439,10 @@ mod engine {
         #[wasm_bindgen(method, catch, js_name = "lastError")]
         fn last_error(this: &PdfiumEngine) -> Result<String, JsValue>;
 
+        /// Stable code for the most recent `openDocument` failure.
+        #[wasm_bindgen(method, catch, js_name = "lastErrorCode")]
+        fn last_error_code(this: &PdfiumEngine) -> Result<String, JsValue>;
+
         /// Page count of the document behind `handle`.
         #[wasm_bindgen(method, catch, js_name = "pageCount")]
         fn page_count(this: &PdfiumEngine, handle: u32) -> Result<u32, JsValue>;
@@ -511,8 +515,11 @@ mod engine {
             let message = engine.last_error().unwrap_or_else(|_| {
                 "the PDFium engine failed without reporting a reason".to_string()
             });
-            if let Some(detail) = message.strip_prefix("ResourceLimitExceeded: ") {
-                return Err(PdfError::resource_limit(detail));
+            let code = engine
+                .last_error_code()
+                .unwrap_or_else(|_| "OpenFailed".to_string());
+            if code == super::RESOURCE_LIMIT_EXCEEDED {
+                return Err(PdfError::resource_limit(message));
             }
             return Err(PdfError::open_failed(message));
         }

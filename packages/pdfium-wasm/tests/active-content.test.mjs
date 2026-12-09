@@ -1,7 +1,8 @@
 // Security proof against the real, pinned PDFium WASM engine. Only host
 // side-effect sinks are instrumented; neither the documents nor PDFium is mocked.
 import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import childProcess from 'node:child_process';
+import fs, {readFileSync} from 'node:fs';
 import {afterAll, beforeAll, beforeEach, describe, expect, test, vi} from 'vitest';
 import {loadPdfium} from '../js/pdfium-glue.mjs';
 import {PDFiumLibrary} from '../vendor/pdfium/pdfium.mjs';
@@ -26,6 +27,8 @@ const sideEffects = {
   network: [],
   navigation: [],
   downloads: [],
+  process: [],
+  writes: [],
 };
 
 function resetObject(object) {
@@ -40,7 +43,7 @@ async function createInstrumentedFacade() {
   const wasmBinary = readFileSync(new URL('../vendor/pdfium/pdfium.wasm', import.meta.url));
   const {module} = await PDFiumLibrary.init({wasmBinary});
   for (const name of XFA_ENTRY_POINTS) {
-    if (typeof module[name] !== 'function') continue;
+    expect(module[name], `required XFA/action export ${name} must be instrumentable`).toBeTypeOf('function');
     const original = module[name];
     module[name] = function (...args) {
       xfaEntryPointCalls.push({name, args});
@@ -58,6 +61,31 @@ async function createInstrumentedFacade() {
 }
 
 beforeAll(async () => {
+  for (const method of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync']) {
+    vi.spyOn(childProcess, method).mockImplementation((...args) => {
+      sideEffects.process.push([`child_process.${method}`, ...args]);
+      return undefined;
+    });
+  }
+  for (const method of [
+    'writeFile', 'writeFileSync', 'appendFile', 'appendFileSync',
+    'createWriteStream', 'open', 'openSync', 'mkdir', 'mkdirSync',
+  ]) {
+    const original = fs[method];
+    vi.spyOn(fs, method).mockImplementation((...args) => {
+      if (method === 'open' || method === 'openSync') {
+        const flags = args[1];
+        const readOnly = typeof flags === 'string'
+          ? /^rs?\+?$/.test(flags) && !flags.includes('+')
+          : (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR | fs.constants.O_APPEND |
+            fs.constants.O_CREAT | fs.constants.O_TRUNC)) === 0;
+        if (readOnly) return original.apply(fs, args);
+      }
+      sideEffects.writes.push([`fs.${method}`, ...args]);
+      return undefined;
+    });
+  }
+
   vi.stubGlobal('__pdfActiveContentExecuted', 0);
   vi.stubGlobal('__pdfXfaScriptExecuted', 0);
   vi.stubGlobal('fetch', vi.fn(async (...args) => {
@@ -133,7 +161,7 @@ describe('generated security fixture provenance', () => {
     expect(provenance.synthetic).toBe(true);
     expect(provenance.customerData).toBe(false);
     expect(provenance.generator).toBe('packages/pdfium-wasm/test-fixtures/security/generate.mjs');
-    expect(provenance.fixtures).toHaveLength(7);
+    expect(provenance.fixtures).toHaveLength(17);
     for (const record of provenance.fixtures) {
       const bytes = readFileSync(new URL(`../../../${record.path}`, import.meta.url));
       expect(record.bytes).toBe(bytes.length);
@@ -155,29 +183,39 @@ const ACTIVE_FIXTURES = [
 
 describe('active content is inert in real PDFium', () => {
   test.each(ACTIVE_FIXTURES)(
-    '%s opens and renders without script, network, navigation, download, or XFA side effects',
+    '%s opens and renders without script, network, navigation, launch, file-write, or XFA side effects',
     (name, requiredConstructs) => {
       const bytes = fixture(name);
       const source = bytes.toString('latin1');
       for (const construct of requiredConstructs) expect(source).toContain(construct);
 
       const doc = facade.open_document(bytes);
+      let observableResults;
       try {
-        expect(doc.page_count()).toBe(1);
+        const pageCount = doc.page_count();
+        expect(pageCount).toBe(1);
         const info = doc.page_info(0);
         expect(info.width_pt).toBe(612);
         const rgba = doc.render_tile(0, info.crop_box, 0.25, 0);
         expect(rgba.length).toBe(153 * 198 * 4);
         expect(rgba.some((byte, index) => index % 4 !== 3 && byte !== 255)).toBe(true);
+        const text = doc.text_page(0);
+        observableResults = JSON.stringify({pageCount, info, text}) + Buffer.from(rgba).toString('latin1');
       } finally {
         doc.free();
       }
 
+      if (name === 'embedded-file.pdf') {
+        expect(observableResults).not.toContain('SYNTHETIC ATTACHMENT');
+        expect(observableResults).not.toContain('not-a-download.txt');
+      }
       expect(globalThis.__pdfActiveContentExecuted).toBe(0);
       expect(globalThis.__pdfXfaScriptExecuted).toBe(0);
       expect(sideEffects.network).toEqual([]);
       expect(sideEffects.navigation).toEqual([]);
       expect(sideEffects.downloads).toEqual([]);
+      expect(sideEffects.process).toEqual([]);
+      expect(sideEffects.writes).toEqual([]);
       expect(xfaEntryPointCalls).toEqual([]);
     },
   );
@@ -217,6 +255,44 @@ describe('resource limits fail closed with a typed error', () => {
     expect(error.message).toContain('67108864');
     expect(globalThis.__pdfActiveContentExecuted).toBe(0);
     expect(sideEffects.network).toEqual([]);
+  });
+
+  test.each([
+    'stream-bomb-indirect-filter.pdf',
+    'stream-bomb-escaped-filter.pdf',
+    'stream-bomb-comment-dictionary.pdf',
+  ])('cannot bypass the Flate cap through equivalent PDF syntax: %s', (name) => {
+    const error = expectResourceLimit(() => facade.open_document(fixture(name)));
+    expect(error.message).toContain('67108864');
+    expect(sideEffects.network).toEqual([]);
+  });
+
+  test.each([
+    'indirect-length.pdf',
+    'object-stream.pdf',
+    'xref-stream.pdf',
+    'multiple-filter.pdf',
+  ])('keeps valid stream dictionary forms working: %s', (name) => {
+    const doc = facade.open_document(fixture(name));
+    try {
+      expect(doc.page_count()).toBe(1);
+      const info = doc.page_info(0);
+      expect(info.width_pt).toBe(612);
+      const rgba = doc.render_tile(0, info.crop_box, 0.25, 0);
+      expect(rgba.length).toBe(153 * 198 * 4);
+      expect(rgba.some((byte, index) => index % 4 !== 3 && byte !== 255)).toBe(true);
+    } finally {
+      doc.free();
+    }
+  });
+
+  test.each([
+    'corrupt-length.pdf',
+    'missing-length.pdf',
+    'encrypted-stream.pdf',
+  ])('fails closed on inconclusive or encrypted stream syntax: %s', (name) => {
+    expect(() => facade.open_document(fixture(name)))
+      .toThrow(/^OpenFailed: (?:UnsupportedStreamSyntax: )?/);
   });
 
   test('fails closed when preflight cannot fully decode a Flate stream', () => {

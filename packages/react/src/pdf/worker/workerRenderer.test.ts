@@ -359,9 +359,13 @@ describe('createWorkerPdfRenderer', () => {
   });
 
   it.each([
-    'RuntimeError: unreachable',
-    'ResourceLimitExceeded: decoded stream exceeds 67108864 bytes',
-  ])('rejects every pending request and terminates on fatal response %s', async (fatalError) => {
+    {message: 'RuntimeError: unreachable', name: 'Error', code: undefined},
+    {
+      message: 'ResourceLimitExceeded: decoded stream exceeds 67108864 bytes',
+      name: 'ResourceLimitError',
+      code: 'ResourceLimitExceeded',
+    },
+  ])('rejects every pending request and terminates on fatal response $message', async (fatal) => {
     const renderer = createWorkerPdfRenderer({
       workerFactory: () => asWorker(new FakeWorker()),
     });
@@ -384,14 +388,21 @@ describe('createWorkerPdfRenderer', () => {
         id: pageRequest.message.id,
         ok: false,
         fatal: true,
-        error: fatalError,
+        error: fatal.message,
+        errorName: fatal.name,
+        ...(fatal.code === undefined ? {} : {errorCode: fatal.code}),
       },
-    } as MessageEvent<ProtocolResponse>);
+    } as unknown as MessageEvent<ProtocolResponse>);
 
-    await expect(pageInfo).rejects.toThrow(fatalError);
+    const expected = {
+      name: fatal.name,
+      message: fatal.message,
+      ...(fatal.code === undefined ? {} : {code: fatal.code}),
+    };
+    await expect(pageInfo).rejects.toMatchObject(expected);
     await Promise.resolve();
     expect(textRejection).toBeInstanceOf(Error);
-    expect((textRejection as Error).message).toBe(fatalError);
+    expect(textRejection).toMatchObject(expected);
     expect(worker.terminationCount).toBe(1);
 
     const replacementPromise = openDocument(renderer);

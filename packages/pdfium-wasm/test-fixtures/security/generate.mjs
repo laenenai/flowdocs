@@ -10,7 +10,13 @@ import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {deflateSync, constants} from 'node:zlib';
 
-const OUTPUT_DIR = dirname(fileURLToPath(import.meta.url));
+const outputArgument = process.argv.indexOf('--output-dir');
+const OUTPUT_DIR = outputArgument === -1
+  ? dirname(fileURLToPath(import.meta.url))
+  : resolve(process.argv[outputArgument + 1] ?? '');
+if (outputArgument !== -1 && process.argv[outputArgument + 1] === undefined) {
+  throw new Error('--output-dir requires a directory');
+}
 const DECODED_STREAM_LIMIT = 64 * 1024 * 1024;
 const LICENSE = 'MIT (synthetic, first-party fixture; no customer data)';
 const SOURCE = 'packages/pdfium-wasm/test-fixtures/security/generate.mjs';
@@ -34,16 +40,21 @@ class PdfBuilder {
     return this.set(this.reserve(), body);
   }
 
-  addStream(dictionary, data) {
+  addRawStream(dictionary, data) {
     const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data, 'latin1');
     return this.add(Buffer.concat([
-      Buffer.from(`<< ${dictionary} /Length ${bytes.length} >>\nstream\n`, 'latin1'),
+      Buffer.from(`<< ${dictionary} >>\nstream\n`, 'latin1'),
       bytes,
       Buffer.from('\nendstream', 'latin1'),
     ]));
   }
 
-  build(root) {
+  addStream(dictionary, data) {
+    const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data, 'latin1');
+    return this.addRawStream(`${dictionary} /Length ${bytes.length}`, bytes);
+  }
+
+  build(root, trailer = '') {
     const chunks = [Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n', 'latin1')];
     const offsets = [0];
     let offset = chunks[0].length;
@@ -63,7 +74,7 @@ class PdfBuilder {
       xref.push(`${String(offsets[number]).padStart(10, '0')} 00000 n \n`);
     }
     xref.push(
-      `trailer\n<< /Size ${this.objects.length} /Root ${root} 0 R >>\n`,
+      `trailer\n<< /Size ${this.objects.length} /Root ${root} 0 R ${trailer} >>\n`,
       `startxref\n${xrefOffset}\n%%EOF\n`,
     );
     chunks.push(Buffer.from(xref.join(''), 'latin1'));
@@ -71,7 +82,7 @@ class PdfBuilder {
   }
 }
 
-function document({catalog = '', page = '', mediaBox = '[0 0 612 792]', content, objects}) {
+function document({catalog = '', page = '', mediaBox = '[0 0 612 792]', content, objects, trailer = ''}) {
   const pdf = new PdfBuilder();
   const root = pdf.reserve();
   const pages = pdf.reserve();
@@ -81,14 +92,14 @@ function document({catalog = '', page = '', mediaBox = '[0 0 612 792]', content,
   pdf.set(pageNumber, '');
   const contents = content?.(pdf) ??
     pdf.addStream('', 'q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n');
-  objects?.({pdf, page: pageNumber, annotations});
+  const objectTrailer = objects?.({pdf, page: pageNumber, annotations}) ?? '';
   pdf.set(pageNumber,
     `<< /Type /Page /Parent ${pages} 0 R /MediaBox ${mediaBox} ` +
     `/Resources << >> /Contents ${contents} 0 R ` +
     `/Annots [${annotations.map((number) => `${number} 0 R`).join(' ')}] ${page} >>`,
   );
   pdf.set(pages, `<< /Type /Pages /Kids [${pageNumber} 0 R] /Count 1 >>`);
-  return pdf.build(root);
+  return pdf.build(root, trailer || objectTrailer);
 }
 
 function javascript() {
@@ -176,13 +187,172 @@ function hugePage() {
   return document({mediaBox: '[0 0 200000 200000]'});
 }
 
-function streamBomb() {
+let sharedBomb = null;
+function compressedBomb() {
   // 64 MiB + 1 byte of NULs: highly compressible, but above the exact facade
-  // cap. PDFium never sees this stream because the bounded preflight rejects it.
-  const compressed = deflateSync(Buffer.alloc(DECODED_STREAM_LIMIT + 1), {
+  // cap. PDFium must never inflate this stream because preflight rejects it.
+  sharedBomb ??= deflateSync(Buffer.alloc(DECODED_STREAM_LIMIT + 1), {
     level: constants.Z_BEST_COMPRESSION,
   });
-  return document({content: (pdf) => pdf.addStream('/Filter /FlateDecode', compressed)});
+  return sharedBomb;
+}
+
+function streamBomb() {
+  return document({content: (pdf) => pdf.addStream('/Filter /FlateDecode', compressedBomb())});
+}
+
+function indirectFilterBomb() {
+  return document({content: (pdf) => {
+    const filter = pdf.add('/FlateDecode');
+    return pdf.addStream(`/Filter ${filter} 0 R`, compressedBomb());
+  }});
+}
+
+function escapedFilterBomb() {
+  return document({
+    content: (pdf) => pdf.addStream('/Filter /Flate#44ecode', compressedBomb()),
+  });
+}
+
+function commentDelimitedBomb() {
+  return document({
+    content: (pdf) => pdf.addStream(
+      '/Filter % a PDF comment between the key and value\n /FlateDecode /Synthetic (>>)',
+      compressedBomb(),
+    ),
+  });
+}
+
+function indirectLength() {
+  return document({content: (pdf) => {
+    const data = deflateSync(Buffer.from('q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n'));
+    const length = pdf.add(String(data.length));
+    return pdf.addRawStream(`/Filter /FlateDecode /Length ${length} 0 R`, data);
+  }});
+}
+
+function corruptLength() {
+  return document({content: (pdf) => {
+    const data = deflateSync(Buffer.from('q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n'));
+    return pdf.addRawStream(`/Filter /FlateDecode /Length ${data.length - 1}`, data);
+  }});
+}
+
+function missingLength() {
+  return document({content: (pdf) => {
+    const data = deflateSync(Buffer.from('q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n'));
+    return pdf.addRawStream('/Filter /FlateDecode', data);
+  }});
+}
+
+function multipleFilters() {
+  return document({content: (pdf) => {
+    const data = deflateSync(deflateSync(
+      Buffer.from('q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n'),
+    ));
+    return pdf.addStream('/Filter [/FlateDecode /FlateDecode]', data);
+  }});
+}
+
+function encryptedStream() {
+  return document({
+    content: (pdf) => pdf.addStream(
+      '/Filter /FlateDecode',
+      deflateSync(Buffer.from('q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n')),
+    ),
+    objects({pdf}) {
+      const encryption = pdf.add(
+        '/Filter /Standard /V 1 /R 2 /O (synthetic-owner) /U (synthetic-user) /P -1',
+      );
+      return `/Encrypt ${encryption} 0 R`;
+    },
+  });
+}
+
+function xrefStreamDocument(withObjectStream) {
+  const pdf = new PdfBuilder();
+  const root = pdf.reserve();
+  const pages = pdf.reserve();
+  const page = pdf.reserve();
+  const content = pdf.addStream('', 'q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n');
+  const objectStream = withObjectStream ? pdf.reserve() : null;
+  const resources = withObjectStream ? pdf.reserve() : null;
+  const xref = pdf.reserve();
+  pdf.set(root, `<< /Type /Catalog /Pages ${pages} 0 R >>`);
+  pdf.set(page,
+    `<< /Type /Page /Parent ${pages} 0 R /MediaBox [0 0 612 792] ` +
+    `/Resources ${withObjectStream ? `${resources} 0 R` : '<< >>'} /Contents ${content} 0 R >>`,
+  );
+  pdf.set(pages, `<< /Type /Pages /Kids [${page} 0 R] /Count 1 >>`);
+
+  const chunks = [Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n', 'latin1')];
+  const offsets = [0];
+  let offset = chunks[0].length;
+  for (let number = 1; number < pdf.objects.length; number++) {
+    if (number === xref || number === objectStream || number === resources) continue;
+    const body = Buffer.from(pdf.objects[number], 'latin1');
+    const prefix = Buffer.from(`${number} 0 obj\n`, 'latin1');
+    const suffix = Buffer.from('\nendobj\n', 'latin1');
+    offsets[number] = offset;
+    chunks.push(prefix, body, suffix);
+    offset += prefix.length + body.length + suffix.length;
+  }
+
+  const compressed = [];
+  if (withObjectStream) {
+    const header = Buffer.from(`${resources} 0 `, 'latin1');
+    const value = Buffer.from('<< >>', 'latin1');
+    const bytes = Buffer.concat([header, value]);
+    const data = deflateSync(bytes);
+    const body = Buffer.concat([
+      Buffer.from(
+        `<< /Type /ObjStm /N 1 /First ${header.length} /Filter /FlateDecode /Length ${data.length} >>\nstream\n`,
+        'latin1',
+      ),
+      data,
+      Buffer.from('\nendstream', 'latin1'),
+    ]);
+    const prefix = Buffer.from(`${objectStream} 0 obj\n`, 'latin1');
+    const suffix = Buffer.from('\nendobj\n', 'latin1');
+    offsets[objectStream] = offset;
+    chunks.push(prefix, body, suffix);
+    offset += prefix.length + body.length + suffix.length;
+    compressed.push({number: resources, objectStream, index: 0});
+  }
+
+  const xrefOffset = offset;
+  const size = pdf.objects.length;
+  const rowFor = (number) => {
+    if (number === 0) return {type: 0, field2: 0, field3: 65535};
+    const packed = compressed.find((entry) => entry.number === number);
+    if (packed) return {type: 2, field2: packed.objectStream, field3: packed.index};
+    if (number === xref) return {type: 1, field2: xrefOffset, field3: 0};
+    if (offsets[number] === undefined) throw new Error(`missing xref offset for ${number}`);
+    return {type: 1, field2: offsets[number], field3: 0};
+  };
+  const rows = [];
+  for (let number = 0; number < size; number++) {
+    const {type, field2, field3} = rowFor(number);
+    const row = Buffer.alloc(7);
+    row.writeUInt8(type, 0);
+    row.writeUInt32BE(field2, 1);
+    row.writeUInt16BE(field3, 5);
+    rows.push(row);
+  }
+  const data = deflateSync(Buffer.concat(rows));
+  const body = Buffer.concat([
+    Buffer.from(
+      `<< /Type /XRef /Size ${size} /W [1 4 2] /Root ${root} 0 R ` +
+      `/Filter /FlateDecode /Length ${data.length} >>\nstream\n`,
+      'latin1',
+    ),
+    data,
+    Buffer.from('\nendstream', 'latin1'),
+  ]);
+  const prefix = Buffer.from(`${xref} 0 obj\n`, 'latin1');
+  chunks.push(prefix, body, Buffer.from('\nendobj\n', 'latin1'));
+  chunks.push(Buffer.from(`startxref\n${xrefOffset}\n%%EOF\n`, 'latin1'));
+  return Buffer.concat(chunks);
 }
 
 const FIXTURES = [
@@ -228,6 +398,66 @@ const FIXTURES = [
     bytes: streamBomb(),
     notes: 'FlateDecode content stream expands to 67108865 bytes; must fail the 64 MiB per-stream cap.',
   },
+  {
+    id: 'flate-stream-bomb-indirect-filter',
+    file: 'stream-bomb-indirect-filter.pdf',
+    bytes: indirectFilterBomb(),
+    notes: 'The same bomb through an indirect /Filter reference; reference resolution must preserve the cap.',
+  },
+  {
+    id: 'flate-stream-bomb-escaped-filter',
+    file: 'stream-bomb-escaped-filter.pdf',
+    bytes: escapedFilterBomb(),
+    notes: 'The same bomb using the equivalent escaped name /Flate#44ecode; must fail the cap.',
+  },
+  {
+    id: 'flate-stream-bomb-comment-dictionary',
+    file: 'stream-bomb-comment-dictionary.pdf',
+    bytes: commentDelimitedBomb(),
+    notes: 'The same bomb with a comment between /Filter and its value plus a literal delimiter string.',
+  },
+  {
+    id: 'flate-indirect-length',
+    file: 'indirect-length.pdf',
+    bytes: indirectLength(),
+    notes: 'Valid Flate page whose /Length is an indirect scalar; must resolve and render.',
+  },
+  {
+    id: 'flate-object-stream',
+    file: 'object-stream.pdf',
+    bytes: xrefStreamDocument(true),
+    notes: 'Valid object stream plus cross-reference stream; compressed containers must pass the bounded preflight.',
+  },
+  {
+    id: 'flate-xref-stream',
+    file: 'xref-stream.pdf',
+    bytes: xrefStreamDocument(false),
+    notes: 'Valid cross-reference stream without an object stream; must pass and render.',
+  },
+  {
+    id: 'corrupt-stream-length',
+    file: 'corrupt-length.pdf',
+    bytes: corruptLength(),
+    notes: 'A direct /Length that splits the encoded stream; preflight must fail closed instead of repairing.',
+  },
+  {
+    id: 'missing-stream-length',
+    file: 'missing-length.pdf',
+    bytes: missingLength(),
+    notes: 'A stream without /Length; preflight must fail closed as unsupported syntax.',
+  },
+  {
+    id: 'nested-flate-compressed-count',
+    file: 'multiple-filter.pdf',
+    bytes: multipleFilters(),
+    notes: 'Two valid stacked Flate filters; expansion remains a named residual and compressed bytes are counted.',
+  },
+  {
+    id: 'encrypted-stream-unsupported',
+    file: 'encrypted-stream.pdf',
+    bytes: encryptedStream(),
+    notes: 'An encrypted-document envelope with a Flate stream; encrypted streams fail closed before PDFium.',
+  },
 ];
 
 mkdirSync(OUTPUT_DIR, {recursive: true});
@@ -237,6 +467,7 @@ const provenance = {
   synthetic: true,
   customerData: false,
   command: 'node packages/pdfium-wasm/test-fixtures/security/generate.mjs',
+  runtime: {node: process.version, zlib: process.versions.zlib},
   fixtures: [],
 };
 for (const fixture of FIXTURES) {

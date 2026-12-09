@@ -16,8 +16,15 @@ export default defineConfig({
   },
   clean: true,
   dts: true,
-  entry: {index: 'src/index.ts', pdfWorker: 'src/pdf/worker/pdfWorker.ts'},
+  entry: {
+    index: 'src/index.ts',
+    pdfWorker: 'src/pdf/worker/pdfWorker.ts',
+    pdfWorkerRenderer: 'src/pdf/worker/workerRenderer.ts',
+  },
   external: ['react', 'react-dom'],
+  // The engine worker must be directly executable in a browser module worker;
+  // leaving workspace/bare dependencies would require each host to rebundle it.
+  noExternal: ['pdfium-wasm', 'pako'],
   format: ['esm'],
   platform: 'browser',
   sourcemap: true,
