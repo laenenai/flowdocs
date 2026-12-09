@@ -30,5 +30,7 @@ and the docs commits `9567307` and `ce91f7d`; no `packages/server/src/tree`,
 
 ## Canonical CI
 
-- `mise run ci`: 1; suite totals unavailable (startup blocked before migrations/tests: `Bind for 0.0.0.0:6379 failed: port is already allocated`); migration idempotency not run.
+- Initial `mise run ci`: 1; this repo's local `lexical-redis-1` dependency (started by `npm run up`) held port 6379, so disposable Redis startup failed with `Bind for 0.0.0.0:6379 failed: port is already allocated`; no suites or migration idempotency ran.
+- Authorized recovery: `docker stop lexical-redis-1` succeeded and `lsof -nP -iTCP:6379 -sTCP:LISTEN` produced no output. After the gates, `docker start lexical-redis-1` succeeded; `docker ps --filter name=lexical-redis-1` showed the container running and `lsof` confirmed `TCP *:6379 (LISTEN)`.
+- `mise run ci` after the temporary stop: 0; totals across five workspaces were 207 test files passed (207) and 2,966 tests passed (2,966): MCP 2 files/37 tests, React 35/264, server 147/2,315, web 8/182, FlowDoc app 15/168. Built-server smoke: `FlowDoc smoke: all checks passed`. Migration idempotency rerun: `Database schema is up to date`, `Applied: 17`, `Pending: 0`; `ci database: migrate, status, tests, FlowDoc smoke, and idempotent rerun are clean`.
 - `node scripts/tree-security-release-checks.mjs`: 0; `Result: PASS (manifests unchanged, 0 high/critical vulnerabilities, 0 blocking license violation(s), 2 accepted-risk exception(s), 1 license-file resolution(s))`.
