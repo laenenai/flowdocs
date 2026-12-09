@@ -57,7 +57,7 @@ export type AuthoringInput = {
   hostRegistry?: TreeHostRegistry;
 };
 
-type LockedTree = {
+export type LockedTree = {
   currentVersion: number;
   bucket: string;
   owner: Actor;
@@ -65,6 +65,12 @@ type LockedTree = {
   manifest: TreeTemplateManifest;
   rows: TreeNodeRow[];
 };
+
+/** Gate rechecked before the connection and again after the tree row lock. */
+export type TreeMutationAuthority = (
+  claims: TreeClaims,
+  locked: LockedTree | null,
+) => void;
 
 type PendingEvent = Omit<TreeEvent, 'treeVersion' | 'at'> & {at?: string};
 
@@ -165,11 +171,9 @@ async function loadLockedTree(
   client: PoolClient,
   input: AuthoringInput,
 ): Promise<LockedTree> {
-  // The command's owner authority and optimistic version are rechecked only
-  // after the exclusive tree row lock; no reference or policy work precedes it.
-  assertTreeAuthoringOwner(input.claims);
+  // The command's authority and optimistic version are rechecked only after
+  // the exclusive tree row lock; no reference or policy work precedes it.
   const state = await lockedState(client, input.documentId, input.baseVersion);
-  assertTreeAuthoringOwner(input.claims);
   const manifest = await loadCurrentManifest(
     client, state.bucket, state.pin, input.hostRegistry ?? DENY_ALL_TREE_HOSTS,
   );
@@ -240,12 +244,16 @@ async function transact<CommandResult>(
     locked: LockedTree,
     reserveHistory: () => Promise<void>,
   ) => Promise<TransactionResult<CommandResult>>,
+  authority: TreeMutationAuthority = assertTreeAuthoringOwner,
+  options: {invalidateRooms?: boolean} = {},
 ): Promise<{value: VersionedResult<CommandResult>; event?: TreeEvent; eventSeq?: number}> {
-  assertTreeAuthoringOwner(input.claims);
+  authority(input.claims, null);
   const client = await pool.connect();
+  let completion: {value: VersionedResult<CommandResult>; event?: TreeEvent; eventSeq?: number} | undefined;
   try {
     await client.query('BEGIN');
     const locked = await loadLockedTree(client, input);
+    authority(input.claims, locked);
     const reserveHistory = async (): Promise<void> => {
       await ensureTreeSnapshot(client, {
         documentId: input.documentId, treeVersion: locked.currentVersion,
@@ -254,41 +262,50 @@ async function transact<CommandResult>(
     const pending = await handler(client, locked, reserveHistory);
     if (pending.event === undefined) {
       await client.query('COMMIT');
-      return {value: {...pending.value, treeVersion: locked.currentVersion}};
+      completion = {value: {...pending.value, treeVersion: locked.currentVersion}};
+    } else {
+      const snapshot = await buildCurrentTreeSnapshot(client, input.documentId, {
+        source: 'mutation', template: locked.pin, manifest: locked.manifest,
+      });
+      const written = await writeNextTreeVersion(client, {
+        documentId: input.documentId,
+        currentVersion: locked.currentVersion,
+        source: 'mutation',
+        actor: input.actor,
+        event: pending.event,
+        snapshot,
+      });
+      await client.query('COMMIT');
+      treeAuthoringMutations.inc({operation, outcome: 'success'});
+      completion = {
+        value: {...pending.value, treeVersion: written.treeVersion},
+        event: written.event,
+        eventSeq: written.eventSeq,
+      };
     }
-    const snapshot = await buildCurrentTreeSnapshot(client, input.documentId, {
-      source: 'mutation', template: locked.pin, manifest: locked.manifest,
-    });
-    const written = await writeNextTreeVersion(client, {
-      documentId: input.documentId,
-      currentVersion: locked.currentVersion,
-      source: 'mutation',
-      actor: input.actor,
-      event: pending.event,
-      snapshot,
-    });
-    await client.query('COMMIT');
-    treeAuthoringMutations.inc({operation, outcome: 'success'});
-    return {
-      value: {...pending.value, treeVersion: written.treeVersion},
-      event: written.event,
-      eventSeq: written.eventSeq,
-    };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
     throw error;
   } finally {
     client.release();
   }
+  if (completion === undefined) throw new Error('Tree transaction did not complete');
+  await publishAfterCommit(
+    input, completion.value.treeVersion, completion.eventSeq, options.invalidateRooms ?? true,
+  );
+  return completion;
 }
 
 async function publishAfterCommit(
   input: AuthoringInput,
   treeVersion: number,
   eventSeq: number | undefined,
+  invalidateRooms = true,
 ): Promise<void> {
   if (eventSeq === undefined) return;
-  await invalidateTreeAfterCommit(input.documentId, eventSeq, input.invalidator);
+  if (invalidateRooms) {
+    await invalidateTreeAfterCommit(input.documentId, eventSeq, input.invalidator);
+  }
   try {
     await input.bus.publish({documentId: input.documentId, eventSeq, treeVersion});
   } catch (error) {
@@ -521,7 +538,6 @@ export async function addTreeNode(
       },
     };
   });
-  await publishAfterCommit(input, completion.value.treeVersion, completion.eventSeq);
   return completion.value;
 }
 
@@ -561,7 +577,6 @@ export async function renameTreeNode(
       },
     };
   });
-  await publishAfterCommit(input, completion.value.treeVersion, completion.eventSeq);
   return completion.value;
 }
 
@@ -632,7 +647,6 @@ export async function removeTreeNode(
       },
     };
   });
-  await publishAfterCommit(input, completion.value.treeVersion, completion.eventSeq);
   return completion.value;
 }
 
@@ -699,7 +713,6 @@ export async function transactTreeMove(
       },
     };
   });
-  await publishAfterCommit(input, completion.value.treeVersion, completion.eventSeq);
   return {
     ...completion.value,
     ...(completion.event === undefined ? {} : {event: completion.event}),
