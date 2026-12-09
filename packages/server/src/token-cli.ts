@@ -314,7 +314,10 @@ export async function runTokenCli(
     return;
   }
 
-  const env = loadEnvironment(deps.env ?? process.env);
+  // Only a real CLI invocation consults the local dotenv files. Callers that
+  // pass an explicit environment (tests, embedders) get exactly that
+  // environment, so a developer's .env/.env.app cannot change their behavior.
+  const env = deps.env === undefined ? loadEnvironment(process.env) : {...deps.env};
   const issuer = options.issuer ?? env.AUTH_ISSUER;
   const audience = options.audience ?? env.AUTH_AUDIENCE ?? DEFAULT_AUDIENCE;
 
