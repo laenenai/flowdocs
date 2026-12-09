@@ -220,6 +220,9 @@ describeDb('migration runner', () => {
         '{}',
         '{"schema":1}',
         '{"kind":"tree"}',
+        '{"schema":null,"kind":"tree"}',
+        '{"schema":1,"kind":null}',
+        '{"schema":null,"kind":null}',
         '{"schema":3,"kind":"tree"}',
       ].entries()) {
         await expect(insert(`invalid-${index}`, manifest)).rejects.toThrow(

@@ -24,12 +24,13 @@ CREATE TABLE IF NOT EXISTS templates (
   PRIMARY KEY (template_id, version),
   CHECK ((scope = 'bucket' AND bucket IS NOT NULL)
       OR (scope = 'deployment' AND bucket IS NULL)),
-  -- CHECK passes for NULL, so require both keys to be present before
-  -- comparing their values. An absent key can never enter the registry.
-  CONSTRAINT templates_manifest_v1_check CHECK (
+  -- A CHECK passes on SQL NULL, and a JSON null comparison yields NULL. Require
+  -- both keys and force the whole predicate to true so absent and JSON-null
+  -- values can never enter the registry.
+  CONSTRAINT templates_manifest_v1_check CHECK ((
     manifest ? 'schema' AND manifest ? 'kind'
     AND manifest->>'schema' = '1' AND manifest->>'kind' = 'tree'
-  )
+  ) IS TRUE)
 );
 
 CREATE INDEX IF NOT EXISTS templates_scope_idx

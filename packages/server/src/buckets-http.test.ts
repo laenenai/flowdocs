@@ -471,6 +471,32 @@ describe('bucket document routes', () => {
     });
   });
 
+  it('creates a blank tree for the service token with the supplied author', async () => {
+    mocks.instantiateTree.mockClear();
+    mocks.createDocumentRecord.mockClear();
+    mocks.recordCreated.mockClear();
+    const author = {id: 'service-author', name: 'Service Author'};
+    const response = await request('/api/buckets/acme/documents', {
+      body: JSON.stringify({title: 'Service Tree', author}),
+      headers: jsonHeaders(SERVICE_TOKEN),
+      method: 'POST',
+    });
+    expect(response.status).toBe(201);
+    expect(mocks.instantiateTree).toHaveBeenCalledWith(expect.objectContaining({
+      actor: expect.objectContaining({id: 'service-account'}),
+      bucket: 'acme',
+      owner: author,
+      template: mocks.defaultTreeRecord,
+      title: 'Service Tree',
+    }));
+    expect(mocks.createDocumentRecord).not.toHaveBeenCalled();
+    expect(mocks.recordCreated).not.toHaveBeenCalled();
+    expect((await response.json())).toMatchObject({
+      document: {bucket: 'acme', kind: 'tree', title: 'Service Tree'},
+      treeVersion: 1,
+    });
+  });
+
   it('generates a collision-free tree key from the title', async () => {
     mocks.instantiateTree.mockClear();
     mocks.lookupDocument
