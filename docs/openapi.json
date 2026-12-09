@@ -2273,6 +2273,16 @@
               }
             }
           },
+          "400": {
+            "description": "InvalidBucketName: the bucket name is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2290,7 +2300,7 @@
             }
           },
           "422": {
-            "description": "Malformed publish request or TemplateInvalid with details.errors",
+            "description": "Malformed publish request, TemplateBucketRequired when bucket scope omits bucket, or TemplateInvalid with details.errors",
             "content": {
               "application/json": {
                 "schema": {
@@ -4891,7 +4901,8 @@
                 ]
               },
               "bucket": {
-                "type": "string"
+                "type": "string",
+                "description": "Required for bucket scope, forbidden for deployment, and must match the token bucket for a non-admin owner."
               }
             }
           }

@@ -93,6 +93,23 @@ describe('readPublishRequest', () => {
     expect(() => readPublishRequest(req({source: 'x', format: 'yaml', scope: 'deployment', bucket: 'acme'}))).toThrow(/bucket/i);
     expect(() => readPublishRequest(req({source: 'x', format: 'yaml', scope: 'other'}))).toThrow(/scope/i);
   });
+
+  it('distinguishes a missing bucket from a malformed bucket name', () => {
+    for (const bucket of [undefined, null, '']) {
+      try {
+        readPublishRequest(req({source: 'x', format: 'yaml', scope: 'bucket', bucket}));
+        expect.unreachable('expected the missing bucket to be rejected');
+      } catch (error) {
+        expect(error).toMatchObject({
+          status: 422,
+          code: 'TemplateBucketRequired',
+          message: 'bucket is required for bucket scope',
+        });
+      }
+    }
+    expect(() => readPublishRequest(req({source: 'x', format: 'yaml', scope: 'bucket', bucket: 'INVALID'})))
+      .toThrow(expect.objectContaining({status: 400, code: 'InvalidBucketName'}));
+  });
 });
 
 describe('canPublishTemplates', () => {

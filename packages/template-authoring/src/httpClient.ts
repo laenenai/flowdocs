@@ -62,12 +62,33 @@ export function createHttpTemplateAuthoringClient(
       const message = error instanceof Error ? error.message : String(error);
       throw new TemplateAuthoringHttpError(0, undefined, message);
     }
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new TemplateAuthoringHttpError(0, undefined, message);
+    }
     let body: unknown;
-    if (text !== '') {
+    if (text === '') {
+      if (response.ok) {
+        throw new TemplateAuthoringHttpError(
+          0,
+          undefined,
+          'Template authoring success response had an empty JSON body',
+        );
+      }
+    } else {
       try {
         body = JSON.parse(text);
       } catch {
+        if (response.ok) {
+          throw new TemplateAuthoringHttpError(
+            0,
+            undefined,
+            'Template authoring success response contained malformed JSON',
+          );
+        }
         body = text;
       }
     }

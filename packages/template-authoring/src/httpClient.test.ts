@@ -129,4 +129,56 @@ describe('createHttpTemplateAuthoringClient', () => {
     expect(error).toBeInstanceOf(TemplateAuthoringHttpError);
     expect(error).toMatchObject({status: 0, code: null, body: undefined, message: 'boom'});
   });
+
+  it('turns a response body stream failure into a status 0 typed error', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: vi.fn().mockRejectedValue(new Error('stream broke')),
+    } as unknown as Response);
+    const error = await client.listBuckets().then(
+      () => null,
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toBeInstanceOf(TemplateAuthoringHttpError);
+    expect(error).toMatchObject({status: 0, code: null, body: undefined, message: 'stream broke'});
+  });
+
+  const successfulOperations = [
+    ['listBuckets', () => client.listBuckets()],
+    ['listTemplates', () => client.listTemplates('acme')],
+    ['getTemplate', () => client.getTemplate('t', '1.0.0')],
+    ['validateTemplateSource', () => client.validateTemplateSource({source: 'x', format: 'json'})],
+    ['publishTemplateSource', () => client.publishTemplateSource({source: 'x', format: 'json', scope: 'bucket', bucket: 'acme'})],
+  ] satisfies Array<[string, () => Promise<unknown>]>;
+
+  it.each(successfulOperations)('rejects an empty success body for %s', async (_name, operation) => {
+    fetchMock.mockResolvedValueOnce(new Response('', {status: 200}));
+    const error = await operation().then(
+      () => null,
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toBeInstanceOf(TemplateAuthoringHttpError);
+    expect(error).toMatchObject({
+      status: 0,
+      code: null,
+      body: undefined,
+      message: expect.stringMatching(/empty/i),
+    });
+  });
+
+  it('rejects malformed JSON in a success body with a typed error', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{not-json', {status: 200}));
+    const error = await client.listBuckets().then(
+      () => null,
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toBeInstanceOf(TemplateAuthoringHttpError);
+    expect(error).toMatchObject({
+      status: 0,
+      code: null,
+      body: undefined,
+      message: expect.stringMatching(/JSON/i),
+    });
+  });
 });

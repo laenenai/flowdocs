@@ -55,9 +55,11 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
   const [error, setError] = useState<ErrorState | null>(null);
   const [templates, setTemplates] = useState<TemplateSummary[]>([]);
   const [loadKey, setLoadKey] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [validating, setValidating] = useState(false);
+  const [loading, setLoading] = useState(false);
 
   const publishRef = useRef<HTMLButtonElement>(null);
+  const restorePublishFocus = useRef(false);
   /** Bumped whenever the source/format changes; in-flight validation results from an older generation are dropped. */
   const validateGeneration = useRef(0);
   const bucketId = useId();
@@ -123,6 +125,13 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
     publishRef.current?.focus();
   };
 
+  useEffect(() => {
+    if (publish === 'published' || (publish === 'idle' && restorePublishFocus.current)) {
+      restorePublishFocus.current = false;
+      focusPublish();
+    }
+  }, [publish]);
+
   const handleSourceChange = (event: ChangeEvent<HTMLTextAreaElement>): void => {
     setSource(event.currentTarget.value);
     invalidate();
@@ -135,7 +144,7 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
 
   const handleValidate = async (): Promise<void> => {
     const generation = validateGeneration.current;
-    setBusy(true);
+    setValidating(true);
     setValidation('validating');
     setError(null);
     try {
@@ -158,7 +167,7 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
       setValidated(null);
       setError({kind: 'message', message: describePublishError(caught)});
     } finally {
-      setBusy(false);
+      setValidating(false);
     }
   };
 
@@ -168,8 +177,8 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
   };
 
   const handleDialogCancel = (): void => {
+    restorePublishFocus.current = true;
     setPublish('idle');
-    focusPublish();
   };
 
   const handleConfirmPublish = async (): Promise<void> => {
@@ -187,7 +196,6 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
       setPublished(record);
       setPublish('published');
       setError(null);
-      focusPublish();
     } catch (caught) {
       // Keep the dialog open so the guidance is read in context.
       setError({kind: 'message', message: describePublishError(caught)});
@@ -198,17 +206,22 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
   const handleLoadExisting = async (value: string): Promise<void> => {
     const parsed = splitLoadValue(value);
     if (parsed === null) return;
-    setBusy(true);
+    const generation = validateGeneration.current;
+    setLoading(true);
     try {
       const detail = await client.getTemplate(parsed.id, parsed.version);
+      // Loading is another source replacement, so it follows the same
+      // generation discipline as validation: newer author edits always win.
+      if (generation !== validateGeneration.current) return;
       setSource(JSON.stringify(detail.manifest, null, 2));
       setFormat('json');
       invalidate();
       setLoadKey((key) => key + 1);
     } catch (caught) {
+      if (generation !== validateGeneration.current) return;
       setError({kind: 'message', message: describePublishError(caught)});
     } finally {
-      setBusy(false);
+      setLoading(false);
     }
   };
 
@@ -238,16 +251,30 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
     );
 
   const dialogOpen = publish === 'confirming' || publish === 'publishing';
+  const publishing = publish === 'publishing';
+  const missingBucket = scope === 'bucket' && bucket.trim() === '';
   const validatedSummary =
     dialogOpen && validated !== null ? summarizeManifest(validated.manifest) : null;
 
   return (
     <div className="fta-authoring">
+      <header className="fta-header">
+        <h1>Template authoring</h1>
+        <p>Validate and publish an immutable template version from YAML or JSON source.</p>
+      </header>
+
       {publish === 'published' && published !== null ? (
-        <div className="fta-published">
+        <div
+          className="fta-published"
+          role="status"
+          aria-live="polite"
+          aria-label="Publish result"
+        >
           <p className="fta-published-text">
             Published {published.templateId}@{published.version}
           </p>
+          <p>Scope: {published.scope}</p>
+          <p>Manifest hash: <code>{published.manifestHash}</code></p>
           <button
             type="button"
             className="fta-button fta-button-primary"
@@ -300,7 +327,7 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
             key={loadKey}
             value=""
             onChange={(event) => void handleLoadExisting(event.currentTarget.value)}
-            disabled={busy}
+            disabled={loading || publishing}
           >
             <option value="">
               {templates.length === 0 ? 'No saved templates' : 'Choose a template'}
@@ -314,6 +341,7 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
               </option>
             ))}
           </select>
+          <p className="fta-hint">After loading an existing template, change its id and version before publishing.</p>
         </div>
       </div>
 
@@ -325,15 +353,21 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
           value={source}
           onChange={handleSourceChange}
           spellCheck={false}
+          autoCapitalize="off"
         />
+        <p className="fta-hint">{source.length} characters. Maximum source size: 256 KiB in UTF-8 bytes.</p>
       </div>
+
+      {missingBucket ? (
+        <p className="fta-hint">Select a bucket before publishing a bucket template.</p>
+      ) : null}
 
       <div className="fta-actions">
         <button
           type="button"
           className="fta-button"
           onClick={() => void handleValidate()}
-          disabled={busy}
+          disabled={validating || publishing}
         >
           Validate
         </button>
@@ -342,7 +376,7 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
           type="button"
           className="fta-button fta-button-primary"
           onClick={handlePublishOpen}
-          disabled={busy || validation !== 'valid'}
+          disabled={validating || loading || publishing || validation !== 'valid' || missingBucket}
         >
           Publish
         </button>
@@ -356,7 +390,10 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
       {dialogOpen ? null : errorAlert}
 
       {validation === 'valid' && validated !== null ? (
-        <ManifestPreview manifest={validated.manifest} manifestHash={validated.manifestHash} />
+        <div role="status" aria-live="polite" aria-label="Validation result">
+          <p>Template source is valid.</p>
+          <ManifestPreview manifest={validated.manifest} manifestHash={validated.manifestHash} />
+        </div>
       ) : null}
 
       {dialogOpen ? (
@@ -367,12 +404,13 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
         >
           {validatedSummary !== null ? (
             <p className="fta-dialog-summary">
-              Publish {validatedSummary.id}@{validatedSummary.version} to{' '}
-              {scope === 'bucket' && bucket !== '' ? `bucket ${bucket}` : 'the deployment'}.
+              Publish {validatedSummary.id}@{validatedSummary.version} as a{' '}
+              {scope === 'bucket' ? `bucket template in ${bucket}` : 'deployment-wide template'}.
             </p>
           ) : (
             <p className="fta-dialog-summary">Publish the validated manifest.</p>
           )}
+          <p className="fta-dialog-warning">Published versions are immutable.</p>
           {errorAlert}
         </PublishDialog>
       ) : null}

@@ -30,9 +30,15 @@ export function PublishDialog({busy, onCancel, onConfirm, children}: PublishDial
   const titleId = useId();
 
   // The confirm action is where the decision lives, so it gets focus first.
+  // Once publication locks both actions, the container keeps focus inside the
+  // modal until the request settles and the actions become available again.
   useEffect(() => {
-    confirmRef.current?.focus();
-  }, []);
+    if (busy) {
+      dialogRef.current?.focus();
+    } else {
+      confirmRef.current?.focus();
+    }
+  }, [busy]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key === 'Escape') {
@@ -45,8 +51,17 @@ export function PublishDialog({busy, onCancel, onConfirm, children}: PublishDial
     if (event.key !== 'Tab') return;
     const dialog = dialogRef.current;
     if (dialog === null) return;
+    if (busy) {
+      event.preventDefault();
+      dialog.focus();
+      return;
+    }
     const focusables = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE));
-    if (focusables.length === 0) return;
+    if (focusables.length === 0) {
+      event.preventDefault();
+      dialog.focus();
+      return;
+    }
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
     const active = document.activeElement;
@@ -69,6 +84,7 @@ export function PublishDialog({busy, onCancel, onConfirm, children}: PublishDial
         aria-modal="true"
         aria-labelledby={titleId}
         className="fta-dialog"
+        tabIndex={-1}
         onKeyDown={handleKeyDown}
       >
         <h2 id={titleId} className="fta-dialog-title">

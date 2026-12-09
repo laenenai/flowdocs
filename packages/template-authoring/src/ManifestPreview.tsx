@@ -42,17 +42,7 @@ export function ManifestPreview({manifest, manifestHash}: ManifestPreviewProps) 
         <div className="fta-preview-fact">
           <dt>Version</dt>
           <dd>
-            {/* The source textarea already carries the version string as its
-                text, so the fact renders as a readonly input value: the
-                version stays visible (and selectable) without becoming a
-                second text node a host page's queries would trip over. */}
-            <input
-              className="fta-preview-value"
-              type="text"
-              readOnly
-              aria-label="Version"
-              value={summary.version}
-            />
+            <span className="fta-preview-value fta-preview-version">{summary.version}</span>
           </dd>
         </div>
         <div className="fta-preview-fact">

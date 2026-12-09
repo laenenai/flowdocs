@@ -85,7 +85,8 @@ export type TemplateAuthoringClient = {
 };
 ```
 
-The contract maps to these server endpoints:
+The bundled `createHttpTemplateAuthoringClient` adapter maps the contract to
+these server endpoints:
 
 | Method | Endpoint | Notes |
 | --- | --- | --- |
@@ -93,7 +94,12 @@ The contract maps to these server endpoints:
 | `publishTemplateSource` | `POST /api/templates` | `201` with the published record; `422` carries `details.errors` |
 | `listTemplates` | `GET /api/templates` | Optional `?bucket=` filter |
 | `getTemplate` | `GET /api/templates/:id/versions/:version` | Exact id + SemVer |
-| `listBuckets` | Host-provided | The package never lists buckets itself |
+| `listBuckets` | `GET /api/buckets` | Returns the `buckets` envelope as an array |
+
+A custom injected `TemplateAuthoringClient` owns transport for all five methods
+and need not use these routes; the component itself never calls an endpoint
+directly. The bundled adapter and a custom client are interchangeable at the
+component's `client` prop.
 
 Non-2xx responses surface as `TemplateAuthoringHttpError` with `status`, the
 registry `code`, the raw `body`, and the server's `details.errors` already

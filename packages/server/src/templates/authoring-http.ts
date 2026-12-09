@@ -68,7 +68,11 @@ export function readPublishRequest(req: Request): TemplatePublishRequest {
     );
   }
   if (scope === 'bucket') {
-    return {...source, scope, bucket: validateBucketName(record.bucket)};
+    const bucket = record.bucket;
+    if (bucket === undefined || bucket === null || (typeof bucket === 'string' && bucket.trim() === '')) {
+      throw new HttpError(422, 'bucket is required for bucket scope', 'TemplateBucketRequired');
+    }
+    return {...source, scope, bucket: validateBucketName(bucket)};
   }
   if (record.bucket !== undefined) {
     throw new HttpError(

@@ -4,10 +4,12 @@ This runbook covers publishing `flowdoc` (and, separately,
 `flowdoc-template-authoring`, `@lexical-collab/server`, and
 `@lexical-collab/mcp`) so another project can install them from npm.
 
-## Current state (2026-12-06)
+## Current state (2026-12-09)
 
 - `flowdoc@0.1.0` is the first public release; publish it with the `plaenen`
   npm account.
+- `flowdoc-template-authoring@0.1.0` is packaged for its first independent
+  public release and is unaffected by the server's Redlock release gate.
 - The package is unscoped and the name `flowdoc` is available on npm.
 - The package has `exports`, `files`, ESM output, declarations, CSS, and peer
   dependencies. It is packaged for publication.

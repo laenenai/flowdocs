@@ -587,6 +587,25 @@ describe('POST /api/templates', () => {
     }));
   });
 
+  it('returns a specific 422 when bucket scope omits its bucket', async () => {
+    const response = await post('/api/templates', {source, format: 'json', scope: 'bucket'});
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toEqual({
+      code: 'TemplateBucketRequired',
+      error: 'bucket is required for bucket scope',
+    });
+    expect(mocks.publishTemplate).not.toHaveBeenCalled();
+  });
+
+  it('keeps malformed bucket names as 400 InvalidBucketName', async () => {
+    const response = await post('/api/templates', {
+      source, format: 'json', scope: 'bucket', bucket: 'INVALID',
+    });
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({code: 'InvalidBucketName'});
+    expect(mocks.publishTemplate).not.toHaveBeenCalled();
+  });
+
   it('allows a bucket-wide owner JWT for its own bucket', async () => {
     mocks.publishTemplate.mockResolvedValueOnce(record());
     const response = await post('/api/templates', {source, format: 'json', scope: 'bucket', bucket: 'acme'});

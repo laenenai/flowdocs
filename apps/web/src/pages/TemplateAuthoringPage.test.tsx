@@ -28,15 +28,17 @@ describe('TemplateAuthoringPage', () => {
   // The page creates its client at module scope, and vitest 5 only records
   // mock calls made after the test phase begins, so the page module must be
   // imported here rather than at the top of the file.
-  it('passes the bearer token to the client', async () => {
-    setApiAccessToken('test-token');
+  it('reads the bearer token lazily and omits the header for a null token', async () => {
     const {TemplateAuthoringPage} = await import('./TemplateAuthoringPage');
+    setApiAccessToken('test-token');
     render(<MemoryRouter><TemplateAuthoringPage /></MemoryRouter>);
     expect(mocks.createClient).toHaveBeenCalledWith(expect.objectContaining({
       headers: expect.any(Function),
     }));
     const options = mocks.createClient.mock.calls[0]?.[0] as {headers: () => Record<string, string>};
     expect(options.headers()).toEqual({Authorization: 'Bearer test-token'});
+    setApiAccessToken(null);
+    expect(options.headers()).toEqual({});
     expect(screen.getByTestId('authoring')).toBeTruthy();
   });
 });

@@ -4,7 +4,13 @@ import {cleanup, fireEvent, render, screen, waitFor, within} from '@testing-libr
 
 import {TemplateAuthoring} from './TemplateAuthoring.js';
 import {TemplateAuthoringHttpError} from './errors.js';
-import type {TemplateAuthoringClient, TemplateSummary, TemplateValidationResult} from './types.js';
+import type {
+  PublishedTemplate,
+  TemplateAuthoringClient,
+  TemplateDetail,
+  TemplateSummary,
+  TemplateValidationResult,
+} from './types.js';
 
 // The repo has no @testing-library/jest-dom dependency; register the single
 // DOM matcher these assertions need (the brief writes `toBeDisabled()`
@@ -65,7 +71,7 @@ describe('TemplateAuthoring', () => {
     fireEvent.change(screen.getByLabelText('Manifest source'), {target: {value: SOURCE}});
     fireEvent.click(screen.getByRole('button', {name: 'Validate'}));
     expect(await screen.findByText('test-policy')).toBeTruthy();
-    expect(screen.getByText(/1\.0\.0/)).toBeTruthy();
+    expect(within(screen.getByLabelText('Manifest preview')).getByText('1.0.0')).toBeTruthy();
     expect(screen.getByText('abc123')).toBeTruthy();
   });
 
@@ -192,5 +198,141 @@ describe('TemplateAuthoring', () => {
     fireEvent.click(screen.getByRole('button', {name: 'Publish'}));
     fireEvent.click(screen.getByRole('button', {name: 'Confirm publish'}));
     expect(await screen.findByText(/new version/i)).toBeTruthy();
+  });
+
+  it('does not overwrite newer source edits when an existing template finishes loading', async () => {
+    let resolveTemplate: ((detail: TemplateDetail) => void) | undefined;
+    client.listTemplates.mockResolvedValueOnce([summary()]);
+    client.getTemplate.mockImplementationOnce(
+      () => new Promise<TemplateDetail>((resolve) => {
+        resolveTemplate = resolve;
+      }),
+    );
+    render(<TemplateAuthoring client={client} />);
+    const option = await screen.findByRole('option', {name: /1\.0\.0/});
+    const load = screen.getByLabelText('Load an existing template');
+    fireEvent.change(load, {target: {value: option.getAttribute('value')}});
+    expect(client.getTemplate).toHaveBeenCalledWith('t', '1.0.0');
+    const source = screen.getByLabelText('Manifest source') as HTMLTextAreaElement;
+    fireEvent.change(source, {target: {value: 'newer author edits'}});
+    resolveTemplate?.({
+      templateId: 't', version: '1.0.0', scope: 'bucket', label: 'T', manifest: {schema: 2},
+    });
+    await waitFor(() => expect(load).not.toBeDisabled());
+    expect(source.value).toBe('newer author edits');
+    expect((screen.getByLabelText('Format') as HTMLSelectElement).value).toBe('yaml');
+  });
+
+  it('keeps validation pending when an overlapping template load completes', async () => {
+    let resolveValidation: ((result: TemplateValidationResult) => void) | undefined;
+    let resolveTemplate: ((detail: TemplateDetail) => void) | undefined;
+    client.validateTemplateSource.mockImplementationOnce(
+      () => new Promise<TemplateValidationResult>((resolve) => {
+        resolveValidation = resolve;
+      }),
+    );
+    client.listTemplates.mockResolvedValueOnce([summary()]);
+    client.getTemplate.mockImplementationOnce(
+      () => new Promise<TemplateDetail>((resolve) => {
+        resolveTemplate = resolve;
+      }),
+    );
+    render(<TemplateAuthoring client={client} />);
+    const option = await screen.findByRole('option', {name: /1\.0\.0/});
+    fireEvent.change(screen.getByLabelText('Manifest source'), {target: {value: SOURCE}});
+    fireEvent.click(screen.getByRole('button', {name: 'Validate'}));
+    const load = screen.getByLabelText('Load an existing template');
+    fireEvent.change(load, {target: {value: option.getAttribute('value')}});
+    expect(client.getTemplate).toHaveBeenCalledWith('t', '1.0.0');
+    resolveTemplate?.({
+      templateId: 't', version: '1.0.0', scope: 'bucket', label: 'T', manifest: {schema: 2},
+    });
+    await waitFor(() => expect(screen.getByLabelText('Load an existing template')).not.toBeDisabled());
+    expect(screen.getByRole('button', {name: 'Validate'})).toBeDisabled();
+    resolveValidation?.({
+      valid: true,
+      manifest: {schema: 1, id: 'test-policy', version: '1.0.0', label: 'Test policy'},
+      manifestHash: 'abc123',
+    });
+    await waitFor(() => expect(screen.getByRole('button', {name: 'Validate'})).not.toBeDisabled());
+  });
+
+  it('requires a selected bucket before opening a bucket-scoped publish', async () => {
+    client.listBuckets.mockResolvedValueOnce([]);
+    render(<TemplateAuthoring client={client} />);
+    fireEvent.change(screen.getByLabelText('Manifest source'), {target: {value: SOURCE}});
+    fireEvent.click(screen.getByRole('button', {name: 'Validate'}));
+    await screen.findByText('test-policy');
+    expect(screen.getByRole('button', {name: 'Publish'})).toBeDisabled();
+    expect(screen.getByText(/select a bucket before publishing/i)).toBeTruthy();
+  });
+
+  it.each([
+    {scope: 'bucket' as const, copy: 'bucket template'},
+    {scope: 'deployment' as const, copy: 'deployment-wide template'},
+  ])('uses $scope scope for confirmation copy and warns about immutability', async ({scope, copy}) => {
+    render(<TemplateAuthoring client={client} />);
+    fireEvent.change(screen.getByLabelText('Scope'), {target: {value: scope}});
+    fireEvent.change(screen.getByLabelText('Manifest source'), {target: {value: SOURCE}});
+    fireEvent.click(screen.getByRole('button', {name: 'Validate'}));
+    await screen.findByText('test-policy');
+    fireEvent.click(screen.getByRole('button', {name: 'Publish'}));
+    const dialog = screen.getByRole('dialog', {name: 'Publish template'});
+    expect(within(dialog).getByText(new RegExp(copy))).toBeTruthy();
+    expect(within(dialog).getByText('Published versions are immutable.')).toBeTruthy();
+  });
+
+  it('announces successful validation and publication politely with scope and hash', async () => {
+    render(<TemplateAuthoring client={client} />);
+    fireEvent.change(screen.getByLabelText('Manifest source'), {target: {value: SOURCE}});
+    fireEvent.click(screen.getByRole('button', {name: 'Validate'}));
+    const validationStatus = await screen.findByRole('status', {name: 'Validation result'});
+    expect(validationStatus.getAttribute('aria-live')).toBe('polite');
+    fireEvent.click(screen.getByRole('button', {name: 'Publish'}));
+    fireEvent.click(screen.getByRole('button', {name: 'Confirm publish'}));
+    const publishStatus = await screen.findByRole('status', {name: 'Publish result'});
+    expect(publishStatus.getAttribute('aria-live')).toBe('polite');
+    expect(publishStatus.textContent).toContain('Published test-policy@1.0.0');
+    expect(publishStatus.textContent).toContain('Scope: bucket');
+    expect(publishStatus.textContent).toContain('Manifest hash: abc123');
+  });
+
+  it('traps Tab and Shift+Tab on the dialog container while publishing', async () => {
+    let resolvePublish: ((record: PublishedTemplate) => void) | undefined;
+    client.publishTemplateSource.mockImplementationOnce(
+      () => new Promise<PublishedTemplate>((resolve) => {
+        resolvePublish = resolve;
+      }),
+    );
+    render(<TemplateAuthoring client={client} />);
+    fireEvent.change(screen.getByLabelText('Manifest source'), {target: {value: SOURCE}});
+    fireEvent.click(screen.getByRole('button', {name: 'Validate'}));
+    await screen.findByText('test-policy');
+    fireEvent.click(screen.getByRole('button', {name: 'Publish'}));
+    fireEvent.click(screen.getByRole('button', {name: 'Confirm publish'}));
+    const dialog = screen.getByRole('dialog', {name: 'Publish template'});
+    await waitFor(() => expect(dialog).toBe(document.activeElement));
+    expect(fireEvent.keyDown(dialog, {key: 'Tab'})).toBe(false);
+    expect(dialog).toBe(document.activeElement);
+    expect(fireEvent.keyDown(dialog, {key: 'Tab', shiftKey: true})).toBe(false);
+    expect(dialog).toBe(document.activeElement);
+    resolvePublish?.({
+      templateId: 'test-policy', version: '1.0.0', scope: 'bucket', bucket: 'default',
+      status: 'published', label: 'Test policy', manifestHash: 'abc123', schemaVersion: 1,
+    });
+    await screen.findByText(/Published test-policy@1\.0\.0/);
+  });
+
+  it('shows source limits, editor guidance, and a page heading', async () => {
+    render(<TemplateAuthoring client={client} />);
+    expect(screen.getByRole('heading', {name: 'Template authoring'})).toBeTruthy();
+    expect(screen.getByText(/Validate and publish an immutable template version/i)).toBeTruthy();
+    expect(screen.getByText(/change its id and version before publishing/i)).toBeTruthy();
+    const source = screen.getByLabelText('Manifest source');
+    expect(source.getAttribute('autocapitalize')).toBe('off');
+    expect(screen.getByText(/^0 characters/)).toBeTruthy();
+    expect(screen.getByText(/256 KiB/)).toBeTruthy();
+    fireEvent.change(source, {target: {value: SOURCE}});
+    expect(screen.getByText(new RegExp(`^${SOURCE.length} characters`))).toBeTruthy();
   });
 });
