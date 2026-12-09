@@ -28,6 +28,12 @@ import {
   type TreeNode,
   type TreeSnapshot,
 } from '../api/trees';
+import {
+  getContentVersion,
+  listContentHistory,
+  listTreeHistory,
+  restoreContentVersion,
+} from '../api/history';
 
 const editorCapture = vi.hoisted(() => ({
   mounts: [] as string[],
@@ -67,6 +73,7 @@ const treeTokenCapture = vi.hoisted(() => ({
   documentId: '',
   scope: '',
   token: 'tree-token',
+  error: null as Error | null,
   refresh: vi.fn(async () => 'tree-token'),
 }));
 const sharedSocket = vi.hoisted(() => ({ id: 'shared-socket' }));
@@ -82,7 +89,11 @@ vi.mock('../hooks/useCollabToken', () => ({
   useCollabToken: (documentId: string, scope = 'document') => {
     treeTokenCapture.documentId = documentId;
     treeTokenCapture.scope = scope;
-    return { token: treeTokenCapture.token, error: null, refresh: treeTokenCapture.refresh };
+    return {
+      token: treeTokenCapture.token,
+      error: treeTokenCapture.error,
+      refresh: treeTokenCapture.refresh,
+    };
   },
 }));
 
@@ -227,6 +238,7 @@ class FakeIntersectionObserver {
   static instances: FakeIntersectionObserver[] = [];
   readonly rootMargin: string;
   readonly elements = new Set<Element>();
+  private active = true;
   private readonly callback: (
     entries: IntersectionObserverEntry[],
     observer: IntersectionObserver,
@@ -245,6 +257,7 @@ class FakeIntersectionObserver {
   }
 
   observe(element: Element): void {
+    if (!this.active) return;
     this.elements.add(element);
     if (this.rootMargin === '100% 0px') {
       queueMicrotask(() => {
@@ -258,6 +271,9 @@ class FakeIntersectionObserver {
   }
 
   disconnect(): void {
+    // A disconnected observer is dead: it must not keep delivering callbacks
+    // (React has already run the effect cleanup for it).
+    this.active = false;
     this.elements.clear();
   }
 
@@ -266,6 +282,7 @@ class FakeIntersectionObserver {
   }
 
   emit(entries: FakeEntry[]): void {
+    if (!this.active) return;
     this.callback(
       entries.map(
         (entry) =>
@@ -281,9 +298,11 @@ class FakeIntersectionObserver {
 }
 
 function observerFor(rootMargin: string): FakeIntersectionObserver {
-  const observer = FakeIntersectionObserver.instances.find(
-    (entry) => entry.rootMargin === rootMargin,
-  );
+  // The hook creates an observer for the empty id set before the tree loads,
+  // then replaces it once sections exist. Always drive the live observer.
+  const observer = FakeIntersectionObserver.instances
+    .filter((entry) => entry.rootMargin === rootMargin)
+    .at(-1);
   if (observer === undefined) throw new Error(`missing observer ${rootMargin}`);
   return observer;
 }
@@ -294,6 +313,10 @@ const renameTreeNodeMock = vi.mocked(renameTreeNode);
 const moveTreeNodeMock = vi.mocked(moveTreeNode);
 const removeTreeNodeMock = vi.mocked(removeTreeNode);
 const getTreeRequirementsMock = vi.mocked(getTreeRequirements);
+const listContentHistoryMock = vi.mocked(listContentHistory);
+const getContentVersionMock = vi.mocked(getContentVersion);
+const restoreContentVersionMock = vi.mocked(restoreContentVersion);
+const listTreeHistoryMock = vi.mocked(listTreeHistory);
 
 const emptyRequirements: TreeRequirements = {
   documentId: '2db7472e-f902-41de-b547-ea52df68cb7d',
@@ -446,6 +469,7 @@ beforeEach(() => {
   editorCapture.props = [];
   appConfigCapture.config = { collabUrl: 'ws://collab.test', bucket: 'demo' };
   appConfigCapture.error = null;
+  treeTokenCapture.error = null;
   getTreeMock.mockReset();
   addTreeNodeMock.mockReset();
   renameTreeNodeMock.mockReset();
@@ -454,6 +478,12 @@ beforeEach(() => {
   getTreeRequirementsMock.mockReset();
   getTreeMock.mockResolvedValue(snapshot);
   getTreeRequirementsMock.mockResolvedValue(emptyRequirements);
+  listContentHistoryMock.mockReset();
+  getContentVersionMock.mockReset();
+  restoreContentVersionMock.mockReset();
+  listTreeHistoryMock.mockReset();
+  listContentHistoryMock.mockResolvedValue([]);
+  listTreeHistoryMock.mockResolvedValue({ versions: [], nextBeforeVersion: null });
   addTreeNodeMock.mockResolvedValue({ treeVersion: 8, node: snapshot.nodes[1]! });
   renameTreeNodeMock.mockResolvedValue({ treeVersion: 8, node: snapshot.nodes[1]! });
   moveTreeNodeMock.mockResolvedValue({ treeVersion: 8 });
@@ -592,20 +622,70 @@ describe('TreePage', () => {
     expect(treeTokenCapture.scope).toBe('tree');
   });
 
-  it('shows a config error instead of an endless editor spinner', async () => {
+  it('shows one page-level config error instead of an endless editor spinner', async () => {
     appConfigCapture.config = null;
     appConfigCapture.error = new Error('offline');
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
     fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
 
-    expect(
-      (await screen.findAllByText(
-        /Could not load the collaboration configuration\. offline/,
-      )).length,
-    ).toBeGreaterThanOrEqual(1);
+    const configAlerts = (await screen.findAllByRole('alert')).filter((alert) =>
+      alert.textContent?.includes(
+        'Could not load the collaboration configuration. offline',
+      ),
+    );
+    expect(configAlerts).toHaveLength(1);
     expect(screen.queryByText('Preparing the section editor…')).toBeNull();
     expect(screen.queryByTestId('section-editor')).toBeNull();
+  });
+
+  it('shows one page-level tree token error instead of one per section', async () => {
+    treeTokenCapture.error = new Error('expired');
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    const tokenAlerts = (await screen.findAllByRole('alert')).filter((alert) =>
+      alert.textContent?.includes(
+        'Could not authenticate this section editor. expired',
+      ),
+    );
+    expect(tokenAlerts).toHaveLength(1);
+    expect(screen.queryByText('Preparing the section editor…')).toBeNull();
+    expect(screen.queryByTestId('section-editor')).toBeNull();
+  });
+
+  it('remounts only the focused section editor after a content restore', async () => {
+    const version = {
+      id: 3,
+      documentId: CONTENT_A,
+      actor: { id: 'user-1', name: 'Ada' },
+      actors: [],
+      summary: 'Restored',
+      createdAt: '2026-12-09T00:00:00.000Z',
+    };
+    listContentHistoryMock.mockResolvedValue([version]);
+    getContentVersionMock.mockResolvedValue({
+      version: { ...version, markdown: 'Restored body' },
+    });
+    restoreContentVersionMock.mockResolvedValue(undefined);
+
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
+    await waitFor(() =>
+      expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(1),
+    );
+    expect(editorCapture.mounts.filter((id) => id === CONTENT_B)).toHaveLength(1);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Version 3/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Restore version 3/ }));
+
+    await waitFor(() =>
+      expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(2),
+    );
+    expect(editorCapture.mounts.filter((id) => id === CONTENT_B)).toHaveLength(1);
   });
 
   it('focus does not unmount other live editors', async () => {

@@ -110,9 +110,6 @@ export function TreePage() {
   const [rootChoice, setRootChoice] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // Bumped after a section-content restore so the editor remounts against the
-  // restored live state instead of keeping stale local Yjs content.
-  const [contentRevision, setContentRevision] = useState(0);
   const [membersOpen, setMembersOpen] = useState(false);
   const [sectionsOpen, setSectionsOpen] = useState(false);
   const [contentRevisions, setContentRevisions] = useState<Record<string, number>>({});
@@ -440,6 +437,9 @@ export function TreePage() {
   }
 
   const isTreeOwner = rootNode?.authoring !== undefined;
+  // Both boot failures are rendered once at page level; the section bodies stay
+  // empty rather than repeating the alert or spinning forever.
+  const collaborationUnavailable = treeTokenError !== null || configError !== null;
   const summary = requirements?.summary;
   const progress =
     summary !== undefined && (summary.requiredTotal > 0 || summary.blockingFailures > 0)
@@ -499,6 +499,19 @@ export function TreePage() {
       {actionError !== null ? (
         <div className="banner banner-error" role="alert">
           {actionError}
+        </div>
+      ) : null}
+
+      {/* Collaboration boot failures are page-scoped: one banner instead of a
+          duplicate alert for every live section. */}
+      {treeTokenError !== null ? (
+        <div className="banner banner-error" role="alert">
+          Could not authenticate this section editor. {treeTokenError.message}
+        </div>
+      ) : null}
+      {configError !== null ? (
+        <div className="banner banner-error" role="alert">
+          Could not load the collaboration configuration. {configError.message}
         </div>
       ) : null}
 
@@ -632,15 +645,7 @@ export function TreePage() {
                   <p className="muted flowdoc-hosted">
                     This section's content is hosted outside the document editor.
                   </p>
-                ) : isLive && treeTokenError !== null ? (
-                  <div className="banner banner-error" role="alert">
-                    Could not authenticate this section editor. {treeTokenError.message}
-                  </div>
-                ) : isLive && configError !== null ? (
-                  <div className="banner banner-error" role="alert">
-                    Could not load the collaboration configuration. {configError.message}
-                  </div>
-                ) : isLive && config !== null ? (
+                ) : isLive && collaborationUnavailable ? null : isLive && config !== null ? (
                   <SectionEditor
                     // A collab token is bound to the tree generation it was
                     // minted for; any structural mutation closes the room. Key
@@ -697,7 +702,15 @@ export function TreePage() {
               canRestoreContent={focusedNode?.capabilities?.edit === true}
               isTreeOwner={isTreeOwner}
               onContentRestored={async () => {
-                setContentRevision((revision) => revision + 1);
+                // Remount the restored section's editor so it re-reads the
+                // restored live state instead of keeping stale local Yjs
+                // content. Other live editors keep their identity.
+                if (
+                  focusedNode !== null &&
+                  focusedNode.contentDocumentId !== null
+                ) {
+                  bumpContentRevision(focusedNode.contentDocumentId);
+                }
                 await refreshAll();
               }}
               onTreeRestored={refreshAll}
