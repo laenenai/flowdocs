@@ -12,6 +12,7 @@ const embeddedDist = path.join(appDir, 'internal/webassets/dist');
 installProcessCleanup();
 try {
   await run('npm', ['run', 'build', '-w', 'flowdoc']);
+  await run('npm', ['run', 'build', '-w', 'flowdoc-template-authoring']);
   await run('npm', ['run', 'build', '-w', '@flowdoc/app-web']);
 
   await fs.rm(embeddedDist, {recursive: true, force: true});

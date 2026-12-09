@@ -4,6 +4,7 @@ import { AppShell } from './components/AppShell';
 import { DocumentPage } from './pages/DocumentPage';
 import { DocumentsPage } from './pages/DocumentsPage';
 import { LoginPage } from './pages/LoginPage';
+import { TemplateAuthoringPage } from './pages/TemplateAuthoringPage';
 
 function Shell() {
   const { loading, user } = useAuth();
@@ -19,6 +20,7 @@ function Shell() {
       <Routes>
         <Route path="/" element={<DocumentsPage />} />
         <Route path="/doc/:id" element={<DocumentPage />} />
+        <Route path="/templates/new" element={<TemplateAuthoringPage />} />
       </Routes>
     </AppShell>
   );
