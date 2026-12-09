@@ -24,18 +24,38 @@ const (
 // side. Lengths are in bytes, which is at least as strict as the server's
 // UTF-16 code unit counts, so anything signed here passes verification.
 const (
-	maxIdentityLength    = 200 // sub and name
-	maxDocumentIDLength  = 200 // doc
-	maxColorLength       = 50  // color
-	maxPrefixBytes       = 1024
-	maxTemplateTemplates = 20
-	maxTemplateRoles     = 32
+	maxIdentityLength   = 200 // sub and name
+	maxDocumentIDLength = 200 // doc
+	maxColorLength      = 50  // color
+	maxPrefixBytes      = 1024
+	// maxTreeGrants mirrors TREE_GRANT_LIMITS.grants in
+	// packages/server/src/tree/claims.ts. The BFF mints at most one
+	// tree-wide grant per token; the limit leaves room for host
+	// deployments that add sibling grants.
+	maxTreeGrants = 8
 )
 
 var validRoles = []string{RoleViewer, RoleCommenter, RoleEditor, RoleReviewer, RoleOwner}
 
 // bucketRegexp mirrors BUCKET_RE in packages/server/src/scope.ts.
 var bucketRegexp = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
+
+// treeIDRegexp mirrors the UUID shape the server's parseTreeGrants
+// enforces for treeId: the 8-4-4-4-12 layout with an RFC 4122 version
+// in [1-5] and variant in [89ab], case-insensitively.
+var treeIDRegexp = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// TreeGrant is one canonical tree access grant. The BFF only mints
+// tree-wide grants: no nodeId or documentId binding is present, so the
+// grant applies to the whole tree. The server's parser rejects a
+// scoped owner, and there is deliberately no field here to express a
+// section binding.
+type TreeGrant struct {
+	TreeID string `json:"treeId"`
+	Bucket string `json:"bucket"`
+	Prefix string `json:"prefix"`
+	Role   string `json:"role"`
+}
 
 // Identity is the authenticated user a token is issued for. Email rides
 // along for the BFF's own use; only ID, Name, and Color are signed.
@@ -48,13 +68,15 @@ type Identity struct {
 
 // Scope is the access a token grants: one bucket, an optional folder
 // boundary prefix ("" means the whole bucket), a role that applies to every
-// document in that scope, and an optional single document the token
-// narrows to.
+// document in that scope, an optional single document the token narrows
+// to, and optional canonical tree grants. Tree access comes only from
+// TreeGrants; the top-level Role is never inherited by a tree.
 type Scope struct {
 	Bucket     string
 	Prefix     string
 	Role       string
 	DocumentID string
+	TreeGrants []TreeGrant
 }
 
 // Claims is the FlowDoc access-token payload. The field names and JSON keys
@@ -64,13 +86,13 @@ type Scope struct {
 // boundary as absent, never as a wildcard.
 type Claims struct {
 	jwt.RegisteredClaims
-	Name          string              `json:"name"`
-	Color         string              `json:"color,omitempty"`
-	Bucket        string              `json:"bucket"`
-	Prefix        string              `json:"prefix"`
-	Role          string              `json:"role"`
-	Doc           string              `json:"doc,omitempty"`
-	TemplateRoles map[string][]string `json:"templateRoles,omitempty"`
+	Name       string      `json:"name"`
+	Color      string      `json:"color,omitempty"`
+	Bucket     string      `json:"bucket"`
+	Prefix     string      `json:"prefix"`
+	Role       string      `json:"role"`
+	Doc        string      `json:"doc,omitempty"`
+	TreeGrants []TreeGrant `json:"treeGrants,omitempty"`
 }
 
 // validateIdentity normalizes the identity for signing: ID and Name are
@@ -165,7 +187,45 @@ func validateScope(scope Scope) (Scope, error) {
 			return Scope{}, errors.New("scope: document id exceeds 200 bytes")
 		}
 	}
+	if err := validateTreeGrants(scope.TreeGrants); err != nil {
+		return Scope{}, err
+	}
 	return scope, nil
+}
+
+// validateTreeGrants mirrors the tree-wide subset of parseTreeGrants in
+// packages/server/src/tree/claims.ts: at most eight grants, distinct
+// UUID tree ids, a valid bucket and folder-boundary prefix, and a known
+// document role. The BFF has no field for nodeId/documentId, so it can
+// never mint a section binding or a scoped owner; the server would
+// reject either, and the type makes both unrepresentable here.
+func validateTreeGrants(grants []TreeGrant) error {
+	if len(grants) > maxTreeGrants {
+		return errors.New("scope: treeGrants must contain at most 8 grants")
+	}
+	seen := make(map[string]struct{}, len(grants))
+	for _, grant := range grants {
+		if !treeIDRegexp.MatchString(grant.TreeID) {
+			return errors.New("scope: tree grant treeId must be a UUID")
+		}
+		if !bucketRegexp.MatchString(grant.Bucket) {
+			return errors.New("scope: tree grant bucket must be 3-63 lowercase letters, digits, or hyphens and start and end with an alphanumeric")
+		}
+		if !isValidRole(grant.Role) {
+			return errors.New("scope: tree grant role must be one of viewer, commenter, editor, reviewer, owner")
+		}
+		if !utf8.ValidString(grant.Prefix) {
+			return errors.New("scope: tree grant prefix must be valid UTF-8")
+		}
+		if err := validatePrefix(grant.Prefix); err != nil {
+			return err
+		}
+		if _, duplicate := seen[grant.TreeID]; duplicate {
+			return errors.New("scope: tree grants must name distinct trees")
+		}
+		seen[grant.TreeID] = struct{}{}
+	}
+	return nil
 }
 
 // validatePrefix enforces that a prefix is a folder boundary: either the

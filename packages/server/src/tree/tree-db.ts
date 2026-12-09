@@ -3,6 +3,7 @@ import type {Pool, PoolClient} from 'pg';
 import type {AccessClaims} from '../auth-types.js';
 import {pool} from '../db-pool.js';
 import type {TreeContentBond} from '../templates/tree-compile.js';
+import type {LocalizedText} from '../templates/types.js';
 import type {TreeTemplatePin} from '../templates/default-tree.js';
 import {selectExactNodeAcl} from '../templates/exact-acl.js';
 import {loadExactTreeTemplate} from '../templates/tree-loader.js';
@@ -22,7 +23,7 @@ import {
   type TreeSnapshot,
 } from './types.js';
 import {filterTree, projectOwnerAuthoringHints} from './visibility.js';
-import {assertTreeMigrationReady} from './migration-gate.js';
+import type {SectionSeedBlock} from './section-content.js';
 
 type Db = Pick<Pool, 'query'>;
 
@@ -70,23 +71,7 @@ function parseContentBond(value: unknown): TreeContentBond | null {
   if (value === null || value === undefined) return null;
   if (!isRecord(value)) throw new Error('Unsupported document node content bond');
   if (value.kind === 'document') {
-    let template: TreeTemplatePin | null = null;
-    if (value.template !== null) {
-      if (
-        !isRecord(value.template) ||
-        typeof value.template.id !== 'string' || value.template.id === '' ||
-        typeof value.template.version !== 'string' || value.template.version === '' ||
-        typeof value.template.manifestHash !== 'string' || value.template.manifestHash === ''
-      ) {
-        throw new Error('Invalid nested document-template provenance');
-      }
-      template = {
-        id: value.template.id,
-        version: value.template.version,
-        manifestHash: value.template.manifestHash,
-      };
-    }
-    return {kind: 'document', template};
+    return {kind: 'document'};
   }
   if (
     value.kind === 'host' &&
@@ -124,23 +109,66 @@ function toTreeNodeRow(row: NodeRow): TreeNodeRow {
     content,
     placementKey: row.placement_key ?? null,
     sectionTypeKey: row.section_type_key ?? null,
+    blocks: [],
     acl: parseNodeAcl(row.acl),
   };
 }
+
+type BlockRow = {
+  node_id: string;
+  block_id: string;
+  block_key: string;
+  block_type: string;
+  ordinal: number;
+  required: boolean;
+  readonly: boolean;
+  locked: boolean;
+  label: unknown;
+  instructions: unknown;
+};
 
 export async function loadTreeRows(
   documentId: string,
   db: Queryable = pool,
 ): Promise<TreeNodeRow[]> {
-  const result = await db.query<NodeRow>(
-    `SELECT id, document_id, parent_id, position, kind, label,
-            content_document_id, content, placement_key, section_type_key, acl
-       FROM document_nodes
-      WHERE document_id = $1
-      ORDER BY parent_id NULLS FIRST, position ASC, id ASC`,
-    [documentId],
-  );
-  return result.rows.map(toTreeNodeRow);
+  const [result, blocks] = await Promise.all([
+    db.query<NodeRow>(
+      `SELECT id, document_id, parent_id, position, kind, label,
+              content_document_id, content, placement_key, section_type_key, acl
+         FROM document_nodes
+        WHERE document_id = $1
+        ORDER BY parent_id NULLS FIRST, position ASC, id ASC`,
+      [documentId],
+    ),
+    db.query<BlockRow>(
+      `SELECT node_id, block_id, block_key, block_type, ordinal, required,
+              readonly, locked, label, instructions
+         FROM tree_section_blocks
+        WHERE tree_document_id = $1
+        ORDER BY node_id, ordinal ASC, block_id ASC`,
+      [documentId],
+    ),
+  ]);
+  const byNode = new Map<string, SectionSeedBlock[]>();
+  for (const block of blocks.rows) {
+    const list = byNode.get(block.node_id) ?? [];
+    list.push({
+      blockId: block.block_id,
+      blockKey: block.block_key,
+      blockType: block.block_type as SectionSeedBlock['blockType'],
+      ordinal: block.ordinal,
+      label: block.label as LocalizedText,
+      instructions: block.instructions as LocalizedText | null,
+      required: block.required,
+      readonly: block.readonly,
+      locked: block.locked,
+    });
+    byNode.set(block.node_id, list);
+  }
+  return result.rows.map((row) => ({
+    ...toTreeNodeRow(row),
+    blocks: byNode.get(row.id) ?? [],
+  }));
 }
 
 export async function loadTreeVersion(
@@ -246,12 +274,11 @@ async function exactClaims(input: {
 export async function loadFilteredTree(input: {
   documentId: string;
   claims: TreeClaims;
-  /** Verified token grants used only when a current schema-3 pin requires them. */
+  /** Verified token grants used only when a current schema-1 pin requires them. */
   accessClaims?: AccessClaims;
   db?: Queryable;
 }): Promise<TreeSnapshot | null> {
   const db = input.db ?? pool;
-  await assertTreeMigrationReady(input.documentId, db);
   const state = await loadCurrentTreeState(input.documentId, db);
   if (state === null) return null;
   const rows = await loadTreeRows(input.documentId, db);
@@ -343,6 +370,34 @@ export async function loadTreeEventHead(
     [documentIds],
   );
   return Number(result.rows[0]?.head ?? 0);
+}
+
+/** The newest cursor from events that may fence editing rooms. */
+export async function loadTreeRoomEventHead(
+  documentIds: string[],
+  db: Db = pool,
+): Promise<number> {
+  const result = await db.query<{head: string | number}>(
+    `SELECT COALESCE(MAX(event_seq), 0)::text AS head
+       FROM document_tree_events
+      WHERE document_id = ANY($1::text[]) AND review_only = false`,
+    [documentIds],
+  );
+  return Number(result.rows[0]?.head ?? 0);
+}
+
+/** Whether the document has a pinned tree template (schema-1 tree). */
+export async function isPinnedTree(
+  documentId: string,
+  db: Db = pool,
+): Promise<boolean> {
+  const result = await db.query<{pinned: boolean}>(
+    `SELECT template_id IS NOT NULL AS pinned
+       FROM document_trees
+      WHERE document_id = $1`,
+    [documentId],
+  );
+  return result.rows[0]?.pinned === true;
 }
 
 /**
@@ -441,8 +496,9 @@ export async function createTree(
   await db.query(
     `INSERT INTO document_nodes
        (id, document_id, parent_id, position, kind, label,
-        content_document_id, acl)
-     VALUES ($1, $2, NULL, 0, 'section', $3, $4, $5::jsonb)`,
+        content_document_id, content, placement_key, section_type_key, acl)
+     VALUES ($1, $2, NULL, 0, 'section', $3, $4, '{"kind":"document"}'::jsonb,
+             'root', 'section', $5::jsonb)`,
     [
       input.root.id,
       input.documentId,
@@ -471,8 +527,9 @@ export async function insertNode(
   await db.query(
     `INSERT INTO document_nodes
        (id, document_id, parent_id, position, kind, label,
-        content_document_id, acl)
-     VALUES ($1, $2, $3, $4, 'section', $5, $6, $7::jsonb)`,
+        content_document_id, content, placement_key, section_type_key, acl)
+     VALUES ($1, $2, $3, $4, 'section', $5, $6, '{"kind":"document"}'::jsonb,
+             NULL, 'section', $7::jsonb)`,
     [
       input.id,
       input.documentId,

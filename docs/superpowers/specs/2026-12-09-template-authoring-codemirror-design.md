@@ -73,13 +73,11 @@ advisory.
   checks.
 - Both apps consume the built package; the Go showcase embeds the Vite output
   (~1.1 MB JS today). Split chunks must be served by the embedded asset handler.
-- The server's accepted input differs from its normalized TypeScript types:
-  - schemas 1/2 allow `defaultLocale` to be omitted (defaults to `en`);
-  - schema 1/2 ACL input accepts the `edit` capability and normalizes it to
-    `write`;
-  - schema 3 requires `defaultLocale` to be exactly `en` or `ar`.
-  A JSON Schema generated from the normalized types would therefore emit false
-  errors for valid input.
+- The registry accepts only schema-1 tree manifests on this branch, while the
+  server's normalized TypeScript types describe the post-parse shape. The
+  authoring input schema must mirror the accepted source shape (tree-only,
+  section-owned blocks/checks, `defaultLocale` `en`/`ar`) rather than generate
+  false errors from the normalized types.
 - The server rejects unknown fields, non-string version values, aliases, custom
   tags, and non-string mapping keys. The editor schema should mirror the
   structural rules it can, while the server keeps the semantic authority.
@@ -248,21 +246,19 @@ Behavior:
 A hand-written draft-07 JSON Schema in `manifest-schema.ts`, curated for the
 **authoring input**:
 
-- One `oneOf` branch per schema, discriminated by `schema: 1 | 2 | 3` (and
-  `kind: 'tree'` for schema 3).
-- Schema 1: required `id`, `version`, `label`, `approval`, `blocks`, `checks`;
-  `defaultLocale` optional; `instructions` optional.
-- Schema 2: required `id`, `version`, `label`, `workflow`, `sections`, `blocks`,
-  `checks`; `defaultLocale` optional; `acl` optional.
-- Schema 3: required `kind`, `id`, `version`, `defaultLocale` (`en`/`ar`),
-  `label`, `acl`, `authoring`, `sectionTypes`, `tree`; `instructions` and
-  `legacyMigration` optional.
-- Enums: block types, check kinds, severities, approval mode/role, tree
-  capabilities (including `manage_tree`), schema 1/2 capabilities (including
-  input `edit`), presence/removal/addChildren/initial values, content kinds, and
-  localized locale keys.
-- Recursive `tree.root`/`children` definitions; `sectionTypes` and ACL role keys
-  are arbitrary strings; host `hostConfig` is an open object.
+- A single schema-1 tree branch: required `schema: 1`, `kind: 'tree'`, `id`,
+  `version`, `defaultLocale` (`en`/`ar`), `label`, `acl`, `authoring`,
+  `sectionTypes`, and `tree`; optional `instructions` and `workflow`.
+- `acl` is a role map with an explicit `owner`; capabilities are arrays of
+  `read|comment|edit|review|manage_tree`. There is no document-template ACL,
+  `approval` object, or schema-2/3 branch.
+- `authoring` is the complete baseline policy. Section types may override a
+  partial policy; placements may add `initial: included|omitted`.
+- `sectionTypes` own their `blocks` and `checks`; content is either a document
+  or host descriptor. Placement `tree.root`/`children` are recursive.
+- Enums: block types, check kinds, severities, tree capabilities,
+  presence/removal/addChildren/initial values, content kinds, and localized
+  locale keys.
 - `additionalProperties: false` on fixed-shape objects; open objects where the
   server allows arbitrary keys.
 

@@ -26,15 +26,52 @@ const scope = (overrides = {}) => ({
 function jsonManifest() {
   return {
     schema: 1,
-    id: 'test-policy',
+    kind: 'tree',
+    id: 'test-tree',
     version: '1.0.0',
     defaultLocale: 'en',
-    label: 'Test policy',
-    approval: {mode: 'single', role: 'reviewer'},
-    blocks: [
-      {key: 'purpose', type: 'paragraph', label: 'Purpose', required: true, instructions: 'Say why.'},
-    ],
-    checks: [],
+    label: 'Test tree',
+    acl: {
+      owner: {
+        label: 'Owner',
+        capabilities: ['read', 'comment', 'edit', 'review', 'manage_tree'],
+      },
+    },
+    authoring: {
+      presence: 'optional',
+      removal: 'subtree',
+      addChildren: 'any',
+      minChildren: 0,
+      maxChildren: null,
+      renamable: true,
+      movable: {reorder: true, reparent: true},
+    },
+    sectionTypes: {
+      document: {
+        label: 'Document',
+        content: {kind: 'document'},
+        blocks: [],
+        checks: [],
+        review: 'none',
+      },
+    },
+    tree: {
+      root: {
+        key: 'root',
+        type: 'document',
+        label: 'Tree',
+        authoring: {
+          presence: 'required',
+          removal: 'forbid',
+          addChildren: 'any',
+          minChildren: 0,
+          maxChildren: null,
+          renamable: true,
+          movable: {reorder: false, reparent: false},
+        },
+        children: [],
+      },
+    },
   };
 }
 
@@ -59,10 +96,11 @@ describe('readSourceRequest', () => {
 });
 
 describe('parseTemplateSource', () => {
-  it('normalizes a JSON document manifest', () => {
+  it('normalizes a JSON tree manifest', () => {
     const manifest = parseTemplateSource(JSON.stringify(jsonManifest()), 'json');
     expect(manifest.schema).toBe(1);
-    expect(manifest.id).toBe('test-policy');
+    expect(manifest.kind).toBe('tree');
+    expect(manifest.id).toBe('test-tree');
   });
 
   it('returns a path for a YAML parse error', () => {

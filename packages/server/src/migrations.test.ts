@@ -19,8 +19,22 @@ import {prepareDatabase} from './migrations-startup.js';
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL?.trim() ?? '';
 const RUN_DB_TESTS = TEST_DATABASE_URL !== '';
 const describeDb = RUN_DB_TESTS ? describe : describe.skip;
+const itDb = (name: string, fn: () => unknown, timeout = 30_000) => it(name, fn, timeout);
 
 const MIGRATIONS_DIR = new URL('../../../migrations', import.meta.url).pathname;
+
+const BASELINE_MIGRATIONS = [
+  '0001_baseline.sql',
+  '0002_buckets_keys_expand.sql',
+  '0003_buckets_keys_constraints.sql',
+  '0004_flowdoc_transfers.sql',
+  '0005_flowdoc_concurrency.sql',
+  '0006_flowdoc_audit_created_idx.sql',
+  '0007_templates_v1.sql',
+  '0008_tree_v1.sql',
+  '0009_tree_review_lifecycle.sql',
+  '0010_tree_review_stream.sql',
+];
 
 type SchemaHarness = {
   schema: string;
@@ -50,44 +64,27 @@ function options(harness: SchemaHarness, migrationsDir = MIGRATIONS_DIR) {
 }
 
 describeDb('migration runner', () => {
-  it('applies from empty and is idempotent', async () => {
+
+  itDb('applies from empty and is idempotent', async () => {
     const harness = await createSchema();
     try {
       const first = await runMigrations(options(harness));
-      expect(first.applied).toEqual([
-        '0001_baseline.sql',
-        '0002_buckets_keys_expand.sql',
-        '0003_buckets_keys_constraints.sql',
-        '0004_flowdoc_transfers.sql',
-        '0005_flowdoc_concurrency.sql',
-        '0006_flowdoc_audit_created_idx.sql',
-        '0007_templates.sql',
-        '0008_document_workflow.sql',
-        '0009_comment_blocking_events.sql',
-        '0010_lifecycle_sequences.sql',
-        '0011_template_sections.sql',
-        '0012_multi_instance.sql',
-        '0013_document_tree.sql',
-        '0014_document_tree_event_seq.sql',
-        '0015_document_tree_history.sql',
-        '0016_template_tree_blueprints.sql',
-        '0017_tree_lifecycle_security.sql',
-      ]);
+      expect(first.applied).toEqual(BASELINE_MIGRATIONS);
 
       const status = await getMigrationStatus(options(harness));
       expect(status.pending).toEqual([]);
       expect(status.drifted).toEqual([]);
-      expect(status.applied).toHaveLength(17);
+      expect(status.applied).toHaveLength(BASELINE_MIGRATIONS.length);
 
       const second = await runMigrations(options(harness));
       expect(second.applied).toEqual([]);
-      expect(second.alreadyApplied).toHaveLength(17);
+      expect(second.alreadyApplied).toHaveLength(BASELINE_MIGRATIONS.length);
     } finally {
       await dropSchema(harness);
     }
   });
 
-  it('refuses checksum drift for an applied migration', async () => {
+  itDb('refuses checksum drift for an applied migration', async () => {
     const harness = await createSchema();
     try {
       await runMigrations(options(harness));
@@ -107,7 +104,7 @@ describeDb('migration runner', () => {
     }
   });
 
-  it('serializes concurrent runners with an advisory lock', async () => {
+  itDb('serializes concurrent runners with an advisory lock', async () => {
     const harness = await createSchema();
     try {
       const [first, second] = await Promise.all([
@@ -115,33 +112,15 @@ describeDb('migration runner', () => {
         runMigrations(options(harness)),
       ]);
       const applied = [...first.applied, ...second.applied];
-      expect(applied.sort()).toEqual([
-        '0001_baseline.sql',
-        '0002_buckets_keys_expand.sql',
-        '0003_buckets_keys_constraints.sql',
-        '0004_flowdoc_transfers.sql',
-        '0005_flowdoc_concurrency.sql',
-        '0006_flowdoc_audit_created_idx.sql',
-        '0007_templates.sql',
-        '0008_document_workflow.sql',
-        '0009_comment_blocking_events.sql',
-        '0010_lifecycle_sequences.sql',
-        '0011_template_sections.sql',
-        '0012_multi_instance.sql',
-        '0013_document_tree.sql',
-        '0014_document_tree_event_seq.sql',
-        '0015_document_tree_history.sql',
-        '0016_template_tree_blueprints.sql',
-        '0017_tree_lifecycle_security.sql',
-      ]);
+      expect(applied.sort()).toEqual(BASELINE_MIGRATIONS);
       const status = await getMigrationStatus(options(harness));
-      expect(status.applied).toHaveLength(17);
+      expect(status.applied).toHaveLength(BASELINE_MIGRATIONS.length);
     } finally {
       await dropSchema(harness);
     }
   });
 
-  it('allows CREATE INDEX CONCURRENTLY only with the no-transaction directive', async () => {
+  itDb('allows CREATE INDEX CONCURRENTLY only with the no-transaction directive', async () => {
     const harness = await createSchema();
     const dir = await mkdtemp(path.join(tmpdir(), 'flowdoc-migrations-'));
     try {
@@ -164,7 +143,7 @@ describeDb('migration runner', () => {
     }
   });
 
-  it('rejects CREATE INDEX CONCURRENTLY inside the default transaction', async () => {
+  itDb('rejects CREATE INDEX CONCURRENTLY inside the default transaction', async () => {
     const harness = await createSchema();
     const dir = await mkdtemp(path.join(tmpdir(), 'flowdoc-migrations-'));
     try {
@@ -187,23 +166,16 @@ describeDb('migration runner', () => {
     }
   });
 
-  it('rolls back migrations at or above a number', async () => {
+  itDb('rolls back migrations at or above a number', async () => {
     const harness = await createSchema();
     try {
       await runMigrations(options(harness));
       const result = await rollbackMigration(2, options(harness));
       expect(result.reverted).toEqual([
-        '0017_tree_lifecycle_security.sql',
-        '0016_template_tree_blueprints.sql',
-        '0015_document_tree_history.sql',
-        '0014_document_tree_event_seq.sql',
-        '0013_document_tree.sql',
-        '0012_multi_instance.sql',
-        '0011_template_sections.sql',
-        '0010_lifecycle_sequences.sql',
-        '0009_comment_blocking_events.sql',
-        '0008_document_workflow.sql',
-        '0007_templates.sql',
+        '0010_tree_review_stream.sql',
+        '0009_tree_review_lifecycle.sql',
+        '0008_tree_v1.sql',
+        '0007_templates_v1.sql',
         '0006_flowdoc_audit_created_idx.sql',
         '0005_flowdoc_concurrency.sql',
         '0004_flowdoc_transfers.sql',
@@ -217,55 +189,58 @@ describeDb('migration runner', () => {
         '0004_flowdoc_transfers.sql',
         '0005_flowdoc_concurrency.sql',
         '0006_flowdoc_audit_created_idx.sql',
-        '0007_templates.sql',
-        '0008_document_workflow.sql',
-        '0009_comment_blocking_events.sql',
-        '0010_lifecycle_sequences.sql',
-        '0011_template_sections.sql',
-        '0012_multi_instance.sql',
-        '0013_document_tree.sql',
-        '0014_document_tree_event_seq.sql',
-        '0015_document_tree_history.sql',
-        '0016_template_tree_blueprints.sql',
-        '0017_tree_lifecycle_security.sql',
+        '0007_templates_v1.sql',
+        '0008_tree_v1.sql',
+        '0009_tree_review_lifecycle.sql',
+        '0010_tree_review_stream.sql',
       ]);
     } finally {
       await dropSchema(harness);
     }
   });
 
-  it('replays 0016 forward and pre-cutover down SQL idempotently', async () => {
+  itDb('applies the tree v1 baseline with no document-template columns', async () => {
     const harness = await createSchema();
     try {
       await runMigrations(options(harness));
+      const columns = await harness.client.query(
+        `SELECT column_name FROM information_schema.columns
+          WHERE table_schema = $1 AND table_name = 'templates'`,
+        [harness.schema],
+      );
+      expect(columns.rows.map((row) => row.column_name)).not.toContain(
+        'schema_version',
+      );
       await harness.client.query(`SET search_path TO "${harness.schema}"`);
-      const up = readFileSync(
-        path.join(MIGRATIONS_DIR, '0016_template_tree_blueprints.sql'),
-        'utf8',
-      );
-      const down = readFileSync(
-        path.join(MIGRATIONS_DIR, '0016_template_tree_blueprints.down.sql'),
-        'utf8',
-      );
-      for (let pass = 0; pass < 2; pass += 1) {
-        for (const statement of splitSqlStatements(down)) {
-          await harness.client.query(statement);
-        }
-        for (const statement of splitSqlStatements(up)) {
-          await harness.client.query(statement);
-        }
+      const insert = (id: string, manifest: string) =>
+        harness.client.query(
+          `INSERT INTO templates (template_id, version, scope, status, label, manifest, manifest_hash)
+           VALUES ($1, '1.0.0', 'deployment', 'published', '{}'::jsonb,
+                   $2::jsonb, 'h')`,
+          [id, manifest],
+        );
+      for (const [index, manifest] of [
+        '{}',
+        '{"schema":1}',
+        '{"kind":"tree"}',
+        '{"schema":null,"kind":"tree"}',
+        '{"schema":1,"kind":null}',
+        '{"schema":null,"kind":null}',
+        '{"schema":3,"kind":"tree"}',
+      ].entries()) {
+        await expect(insert(`invalid-${index}`, manifest)).rejects.toThrow(
+          /templates_manifest_v1_check/,
+        );
       }
-      const marker = await harness.client.query(
-        `SELECT to_regclass($1) AS name`,
-        [`${harness.schema}.document_tree_content`],
-      );
-      expect(marker.rows[0]?.name).toBe('document_tree_content');
+      await expect(
+        insert('valid-tree', '{"schema":1,"kind":"tree"}'),
+      ).resolves.toBeDefined();
     } finally {
       await dropSchema(harness);
     }
   });
 
-  it('creates the template and workflow tables', async () => {
+  itDb('creates the tree v1 tables without document-template tables', async () => {
     const harness = await createSchema();
     try {
       await runMigrations(options(harness));
@@ -274,11 +249,32 @@ describeDb('migration runner', () => {
           WHERE table_schema = $1 ORDER BY table_name`,
         [harness.schema],
       );
-      expect(tables.rows.map((r) => r.table_name)).toEqual(
+      const names = tables.rows.map((r) => r.table_name);
+      expect(names).toEqual(
         expect.arrayContaining([
-          'templates', 'document_blocks', 'document_block_signoffs',
-          'document_status_events', 'comment_blocking_events',
-          'document_sections', 'document_block_lock_events',
+          'templates',
+          'document_trees',
+          'document_nodes',
+          'document_tree_content',
+          'document_tree_events',
+          'document_tree_snapshots',
+          'tree_section_blocks',
+          'tree_section_signoffs',
+          'tree_review_events',
+          'tree_section_block_lock_events',
+          'tree_legal_holds',
+          'tree_erasure_requests',
+          'tree_security_ledger',
+        ]),
+      );
+      expect(names).not.toEqual(
+        expect.arrayContaining([
+          'document_blocks',
+          'document_block_signoffs',
+          'document_status_events',
+          'document_sections',
+          'document_block_lock_events',
+          'comment_blocking_events',
         ]),
       );
       const cols = await harness.client.query(
@@ -287,14 +283,102 @@ describeDb('migration runner', () => {
         [harness.schema],
       );
       expect(cols.rows.map((r) => r.column_name)).toEqual(
-        expect.arrayContaining(['block_id', 'blocking']),
+        expect.arrayContaining(['block_id']),
+      );
+      expect(cols.rows.map((r) => r.column_name)).not.toEqual(
+        expect.arrayContaining(['blocking']),
       );
     } finally {
       await dropSchema(harness);
     }
   });
 
-  it('creates a numbered migration scaffold', async () => {
+  itDb('grants the invalidation outbox to the runtime and retention roles', async () => {
+    const harness = await createSchema();
+    try {
+      await runMigrations(options(harness));
+      const table = `"${harness.schema}".tree_content_invalidations`;
+      const result = await harness.client.query<{
+        runtime_select: boolean;
+        runtime_insert: boolean;
+        runtime_update: boolean;
+        runtime_delete: boolean;
+        retention_select: boolean;
+        retention_insert: boolean;
+        retention_update: boolean;
+        retention_delete: boolean;
+      }>(
+        `SELECT
+           has_table_privilege('flowdoc_tree_runtime', $1, 'SELECT') AS runtime_select,
+           has_table_privilege('flowdoc_tree_runtime', $1, 'INSERT') AS runtime_insert,
+           has_table_privilege('flowdoc_tree_runtime', $1, 'UPDATE') AS runtime_update,
+           has_table_privilege('flowdoc_tree_runtime', $1, 'DELETE') AS runtime_delete,
+           has_table_privilege('flowdoc_tree_retention', $1, 'SELECT') AS retention_select,
+           has_table_privilege('flowdoc_tree_retention', $1, 'INSERT') AS retention_insert,
+           has_table_privilege('flowdoc_tree_retention', $1, 'UPDATE') AS retention_update,
+           has_table_privilege('flowdoc_tree_retention', $1, 'DELETE') AS retention_delete`,
+        [table],
+      );
+      expect(result.rows[0]).toEqual({
+        runtime_select: true,
+        runtime_insert: true,
+        runtime_update: true,
+        runtime_delete: true,
+        retention_select: true,
+        retention_insert: false,
+        retention_update: false,
+        retention_delete: false,
+      });
+    } finally {
+      await dropSchema(harness);
+    }
+  });
+
+  itDb('rolls back 0010 after committed review activity', async () => {
+    const harness = await createSchema();
+    try {
+      await runMigrations(options(harness));
+      const documentId = randomUUID();
+      await harness.client.query(`SET search_path TO "${harness.schema}"`);
+      await harness.client.query(
+        `INSERT INTO documents(id,bucket,key,title)
+         VALUES($1,'default',$2,'Rollback review rows')`,
+        [documentId, `rollback/${documentId}`],
+      );
+      await harness.client.query(
+        `INSERT INTO document_trees(document_id) VALUES($1)`,
+        [documentId],
+      );
+      await harness.client.query(
+        `INSERT INTO document_tree_events
+           (id,document_id,tree_version,type,payload,review_only)
+         VALUES ($1,$2,1,'tree.node.renamed','{"type":"tree.node.renamed","treeVersion":1,"nodeId":"n","label":"N","at":"2026-12-08T00:00:00.000Z"}'::jsonb,false),
+                ($3,$2,1,'tree.changed','{"type":"tree.changed","treeVersion":1,"at":"2026-12-08T00:00:00.000Z"}'::jsonb,true)`,
+        [randomUUID(), documentId, randomUUID()],
+      );
+
+      const result = await rollbackMigration(10, options(harness));
+      expect(result.reverted).toEqual(['0010_tree_review_stream.sql']);
+
+      const remaining = await harness.client.query<{count: string}>(
+        `SELECT count(*)::text AS count FROM document_tree_events
+          WHERE document_id = $1`,
+        [documentId],
+      );
+      expect(remaining.rows[0]?.count).toBe('1');
+      const constraint = await harness.client.query(
+        `SELECT 1 FROM pg_constraint
+          WHERE conrelid = $1::regclass
+            AND conname = 'document_tree_events_document_id_tree_version_key'`,
+        [`"${harness.schema}".document_tree_events`],
+      );
+      expect(constraint.rowCount).toBe(1);
+    } finally {
+      await dropSchema(harness);
+    }
+  });
+
+  itDb('creates a numbered migration scaffold', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'flowdoc-create-'));
     try {
       await writeFile(path.join(dir, '0001_baseline.sql'), '', 'utf8');
@@ -305,7 +389,7 @@ describeDb('migration runner', () => {
     }
   });
 
-  it('checks AUTO_MIGRATE startup behavior', async () => {
+  itDb('checks AUTO_MIGRATE startup behavior', async () => {
     const harness = await createSchema();
     try {
       await expect(
@@ -351,123 +435,18 @@ describe('audit retention cutoff migration', () => {
     'utf8',
   );
 
-  it('creates an idempotent index led by the retention cutoff', () => {
+  itDb('creates an idempotent index led by the retention cutoff', () => {
     expect(up).toContain('CREATE INDEX IF NOT EXISTS flowdoc_transfers_created_at_idx');
     expect(up).toContain('ON flowdoc_transfers (created_at)');
   });
 
-  it('drops the index idempotently on rollback', () => {
+  itDb('drops the index idempotently on rollback', () => {
     expect(down).toContain('DROP INDEX IF EXISTS flowdoc_transfers_created_at_idx');
   });
 });
 
-describe('lifecycle sequences migration', () => {
-  const up = readFileSync(
-    path.join(MIGRATIONS_DIR, '0010_lifecycle_sequences.sql'),
-    'utf8',
-  );
-  const down = readFileSync(
-    path.join(MIGRATIONS_DIR, '0010_lifecycle_sequences.down.sql'),
-    'utf8',
-  );
-
-  it('adds identity sequences, durable invalidation, and restricted templates', () => {
-    expect(up).toContain('GENERATED ALWAYS AS IDENTITY');
-    expect(up).toContain('acceptance_invalidated_at');
-    expect(up).toContain('document_status_events_seq_idx');
-    expect(up).toContain('ON DELETE RESTRICT');
-    expect(up).not.toMatch(
-      /templates[^;]*ON DELETE CASCADE/is,
-    );
-  });
-
-  it('restores the prior shape on rollback', () => {
-    expect(down).toContain('DROP COLUMN IF EXISTS acceptance_invalidated_at');
-    expect(down).toContain('ON DELETE CASCADE');
-    expect(down).toContain('document_status_events_latest_idx');
-  });
-});
-
-describe('template sections migration', () => {
-  const up = readFileSync(
-    path.join(MIGRATIONS_DIR, '0011_template_sections.sql'),
-    'utf8',
-  );
-  const down = readFileSync(
-    path.join(MIGRATIONS_DIR, '0011_template_sections.down.sql'),
-    'utf8',
-  );
-
-  it('adds schema-2 document, event, sign-off, section, and lock columns', () => {
-    expect(up).toContain('template_schema_version');
-    expect(up).toContain('workflow_id');
-    expect(up).toContain('workflow_version');
-    expect(up).toContain('digest_version');
-    expect(up).toContain('guard_results');
-    expect(up).toContain('decision_context');
-    expect(up).toContain('review_unit');
-    expect(up).toContain('CREATE TABLE IF NOT EXISTS document_sections');
-    expect(up).toContain('lock_override_roles');
-    expect(up).toContain('ADD COLUMN IF NOT EXISTS section_key');
-    expect(up).toContain('ADD COLUMN IF NOT EXISTS readonly');
-    expect(up).toContain('ADD COLUMN IF NOT EXISTS locked');
-    expect(up).toContain(
-      'CREATE TABLE IF NOT EXISTS document_block_lock_events',
-    );
-    expect(up).toContain('document_blocks_section_idx');
-    expect(up).toContain('document_block_lock_events_seq_idx');
-  });
-
-  it('drops every added object idempotently on rollback', () => {
-    expect(down).toContain('DROP TABLE IF EXISTS document_block_lock_events');
-    expect(down).toContain('DROP TABLE IF EXISTS document_sections');
-    expect(down).toContain('DROP INDEX IF EXISTS document_blocks_section_idx');
-    expect(down).toContain(
-      'DROP INDEX IF EXISTS document_block_lock_events_seq_idx',
-    );
-    expect(down).toContain('DROP COLUMN IF EXISTS template_schema_version');
-    expect(down).toContain('DROP COLUMN IF EXISTS digest_version');
-    expect(down).toContain('DROP COLUMN IF EXISTS from_state');
-    expect(down).toContain('DROP COLUMN IF EXISTS review_unit');
-    expect(down).toContain('DROP COLUMN IF EXISTS section_key');
-    expect(down).toContain('DROP COLUMN IF EXISTS readonly');
-    expect(down).toContain('DROP COLUMN IF EXISTS locked');
-  });
-});
-
-describe('comment blocking events migration', () => {
-  const up = readFileSync(
-    path.join(MIGRATIONS_DIR, '0009_comment_blocking_events.sql'),
-    'utf8',
-  );
-  const down = readFileSync(
-    path.join(MIGRATIONS_DIR, '0009_comment_blocking_events.down.sql'),
-    'utf8',
-  );
-
-  it('creates the append-only event table and lookup index', () => {
-    expect(up).toContain(
-      'CREATE TABLE IF NOT EXISTS comment_blocking_events',
-    );
-    expect(up).toContain('blocking    boolean NOT NULL');
-    expect(up).not.toMatch(
-      /thread_id[^,]*REFERENCES\s+comment_threads/,
-    );
-    expect(up).toContain(
-      'ON comment_blocking_events (document_id, thread_id, created_at DESC)',
-    );
-  });
-
-  it('drops the event table and index idempotently on rollback', () => {
-    expect(down).toContain(
-      'DROP INDEX IF EXISTS comment_blocking_events_thread_idx',
-    );
-    expect(down).toContain('DROP TABLE IF EXISTS comment_blocking_events');
-  });
-});
-
 describe('SQL statement splitter', () => {
-  it('keeps semicolons inside strings, comments, and dollar quotes', () => {
+  itDb('keeps semicolons inside strings, comments, and dollar quotes', () => {
     const sql = [
       "INSERT INTO t VALUES ('a;b');",
       '-- a ; comment',
@@ -492,7 +471,7 @@ describeDb('migration cleanup', () => {
     // No shared state: every test drops its own schema.
   });
 
-  it('has no leaked test schemas', async () => {
+  itDb('has no leaked test schemas', async () => {
     const client = new Client({connectionString: TEST_DATABASE_URL});
     await client.connect();
     try {

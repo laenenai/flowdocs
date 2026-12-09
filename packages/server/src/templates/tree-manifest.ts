@@ -1,4 +1,10 @@
-import {TemplateValidationError, type LocalizedText} from './types.js';
+import {parseManifestBlocks, parseManifestChecks} from './block-manifest.js';
+import {
+  TemplateValidationError,
+  type LocalizedText,
+  type TemplateBlock,
+  type TemplateCheck,
+} from './types.js';
 
 export type TreeCapability =
   | 'read'
@@ -21,8 +27,10 @@ export type TreePlacementAuthoringPolicy = Partial<TreeAuthoringPolicy> & {
   initial?: 'included' | 'omitted';
 };
 
+export type TreeSectionReview = 'required' | 'optional' | 'none';
+
 export type TreeContentDescriptor =
-  | {kind: 'document'; template?: {id: string; version: string}}
+  | {kind: 'document'}
   | {
       kind: 'host';
       hostType: string;
@@ -39,6 +47,10 @@ export type TreeSectionType = {
   label: LocalizedText;
   instructions?: LocalizedText;
   content: TreeContentDescriptor;
+  blocks: TemplateBlock[];
+  checks: TemplateCheck[];
+  lockOverrideRoles?: string[];
+  review: TreeSectionReview;
   hostTypes?: string[];
   authoring?: Partial<TreeAuthoringPolicy>;
   /** A complete same-manifest capability map, never a grant delta. */
@@ -50,14 +62,15 @@ export type TreePlacement = {
   type: string;
   label: LocalizedText;
   instructions?: LocalizedText;
-  content?: TreeContentDescriptor;
   authoring?: TreePlacementAuthoringPolicy;
   acl?: Record<string, TreeCapability[]>;
   children: TreePlacement[];
 };
 
+export type TreeWorkflowRef = {id: string; version: number};
+
 export type TreeTemplateManifest = {
-  schema: 3;
+  schema: 1;
   kind: 'tree';
   id: string;
   version: string;
@@ -66,8 +79,8 @@ export type TreeTemplateManifest = {
   instructions?: LocalizedText;
   acl: Record<string, TreeTemplateRole>;
   authoring: TreeAuthoringPolicy;
+  workflow?: TreeWorkflowRef;
   sectionTypes: Record<string, TreeSectionType>;
-  legacyMigration?: {rootPlacement: string; sectionType: string};
   tree: {root: TreePlacement};
 };
 
@@ -101,8 +114,8 @@ const ROOT_FIELDS = new Set([
   'instructions',
   'acl',
   'authoring',
+  'workflow',
   'sectionTypes',
-  'legacyMigration',
   'tree',
 ]);
 const TYPE_FIELDS = new Set([
@@ -112,13 +125,16 @@ const TYPE_FIELDS = new Set([
   'hostTypes',
   'authoring',
   'acl',
+  'blocks',
+  'checks',
+  'lockOverrideRoles',
+  'review',
 ]);
 const PLACEMENT_FIELDS = new Set([
   'key',
   'type',
   'label',
   'instructions',
-  'content',
   'authoring',
   'acl',
   'children',
@@ -132,13 +148,14 @@ const POLICY_FIELDS = new Set([
   'renamable',
   'movable',
 ]);
-const DOCUMENT_CONTENT_FIELDS = new Set(['kind', 'template']);
+const DOCUMENT_CONTENT_FIELDS = new Set(['kind']);
 const HOST_CONTENT_FIELDS = new Set([
   'kind',
   'hostType',
   'hostConfig',
   'hostRoleExpectations',
 ]);
+const WORKFLOW_FIELDS = new Set(['id', 'version']);
 const KEY_RE = /^[a-z][a-z0-9-]{0,63}$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 const CAPABILITIES: readonly TreeCapability[] = [
@@ -385,19 +402,7 @@ function parseContent(value: unknown, path: string): TreeContentDescriptor {
   if (!isPlainObject(value)) fail(path, 'content descriptor must be an object');
   if (value.kind === 'document') {
     assertKnownFields(value, DOCUMENT_CONTENT_FIELDS, path);
-    let template: {id: string; version: string} | undefined;
-    if (value.template !== undefined) {
-      const templatePath = childPath(path, 'template');
-      if (!isPlainObject(value.template)) {
-        fail(templatePath, 'document template reference must be an object');
-      }
-      assertKnownFields(value.template, new Set(['id', 'version']), templatePath);
-      template = {
-        id: readId(value.template.id, childPath(templatePath, 'id')),
-        version: readVersion(value.template.version, childPath(templatePath, 'version')),
-      };
-    }
-    return {kind: 'document', ...(template === undefined ? {} : {template})};
+    return {kind: 'document'};
   }
   if (value.kind === 'host') {
     assertKnownFields(value, HOST_CONTENT_FIELDS, path);
@@ -425,6 +430,66 @@ function parseContent(value: unknown, path: string): TreeContentDescriptor {
   fail(childPath(path, 'kind'), 'content kind must be document or host');
 }
 
+function parseWorkflow(value: unknown): TreeWorkflowRef {
+  const path = '$.workflow';
+  if (!isPlainObject(value)) fail(path, 'workflow must be an object');
+  assertKnownFields(value, WORKFLOW_FIELDS, path);
+  const id = readString(value.id, childPath(path, 'id'), 'workflow id');
+  if (
+    typeof value.version !== 'number' ||
+    !Number.isInteger(value.version) ||
+    value.version < 1
+  ) {
+    fail(childPath(path, 'version'), 'workflow.version must be a positive integer');
+  }
+  const version = value.version;
+  if (id !== 'flowdoc/single-review' || version !== 1) {
+    fail(path, `unknown workflow "${id}" version ${version}`);
+  }
+  return {id, version};
+}
+
+function parseReview(
+  value: unknown,
+  path: string,
+  content: TreeContentDescriptor,
+  hasWorkflow: boolean,
+): TreeSectionReview {
+  let review: TreeSectionReview | undefined;
+  if (value !== undefined) {
+    if (value !== 'required' && value !== 'optional' && value !== 'none') {
+      fail(path, 'review must be required, optional, or none');
+    }
+    review = value;
+  }
+  if (content.kind === 'host') {
+    if (review === 'required' || review === 'optional') {
+      fail(path, 'host section review must be none');
+    }
+    return 'none';
+  }
+  if (!hasWorkflow) {
+    if (review === 'required' || review === 'optional') {
+      fail(path, 'section review requires a workflow');
+    }
+    return 'none';
+  }
+  return review ?? 'required';
+}
+
+function parseLockOverrideRoles(value: unknown, path: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) fail(path, 'lockOverrideRoles must be an array of role keys');
+  const seen = new Set<string>();
+  return value.map((entry, index) => {
+    const entryPath = indexPath(path, index);
+    const role = readKey(entry, entryPath, 'lock override role');
+    if (seen.has(role)) fail(entryPath, 'duplicate lock override role');
+    seen.add(role);
+    return role;
+  });
+}
+
 type RawSectionType = {
   value: TreeSectionType;
   raw: Record<string, unknown>;
@@ -447,7 +512,10 @@ function parseHostTypes(value: unknown, path: string): string[] | undefined {
   });
 }
 
-function parseSectionTypes(value: unknown): Map<string, RawSectionType> {
+function parseSectionTypes(
+  value: unknown,
+  hasWorkflow: boolean,
+): Map<string, RawSectionType> {
   if (!isPlainObject(value)) fail('$.sectionTypes', 'sectionTypes must be an object');
   const keys = Object.keys(value);
   if (keys.length === 0) fail('$.sectionTypes', 'at least one section type is required');
@@ -461,6 +529,13 @@ function parseSectionTypes(value: unknown): Map<string, RawSectionType> {
     const raw = value[key];
     if (!isPlainObject(raw)) fail(path, 'section type must be an object');
     assertKnownFields(raw, TYPE_FIELDS, path);
+    const content = parseContent(raw.content, childPath(path, 'content'));
+    const blocks = parseManifestBlocks(raw.blocks, childPath(path, 'blocks'));
+    const checks = parseManifestChecks(
+      raw.checks,
+      childPath(path, 'checks'),
+      new Set(blocks.map((block) => block.key)),
+    );
     const parsed: TreeSectionType = {
       label: parseLocalizedText(raw.label, childPath(path, 'label'), 'label'),
       ...(raw.instructions === undefined
@@ -472,14 +547,22 @@ function parseSectionTypes(value: unknown): Map<string, RawSectionType> {
               'instructions',
             ),
           }),
-      content: parseContent(raw.content, childPath(path, 'content')),
+      content,
+      blocks,
+      checks,
+      review: parseReview(raw.review, childPath(path, 'review'), content, hasWorkflow),
     };
+    const lockOverrideRoles = parseLockOverrideRoles(
+      raw.lockOverrideRoles,
+      childPath(path, 'lockOverrideRoles'),
+    );
+    if (lockOverrideRoles !== undefined) parsed.lockOverrideRoles = lockOverrideRoles;
     const hostTypes = parseHostTypes(raw.hostTypes, childPath(path, 'hostTypes'));
     if (hostTypes !== undefined) parsed.hostTypes = hostTypes;
-    if (parsed.content.kind === 'host' && hostTypes === undefined) {
+    if (content.kind === 'host' && hostTypes === undefined) {
       fail(childPath(path, 'hostTypes'), 'host types require an explicit allowlist');
     }
-    if (parsed.content.kind === 'document' && hostTypes !== undefined) {
+    if (content.kind === 'document' && hostTypes !== undefined) {
       fail(childPath(path, 'hostTypes'), 'hostTypes is valid only for host content');
     }
     result.set(key, {value: parsed, raw, path});
@@ -492,7 +575,6 @@ type PlacementNode = {
   type: string;
   label: LocalizedText;
   instructions?: LocalizedText;
-  content?: TreeContentDescriptor;
   raw: Record<string, unknown>;
   path: string;
   parent: PlacementNode | null;
@@ -535,9 +617,6 @@ function parsePlacement(
             'instructions',
           ),
         }),
-    ...(value.content === undefined
-      ? {}
-      : {content: parseContent(value.content, childPath(path, 'content'))}),
     raw: value,
     path,
     parent,
@@ -686,10 +765,7 @@ function completePolicy(
   ...overrides: Array<Partial<TreeAuthoringPolicy> | undefined>
 ): TreeAuthoringPolicy {
   const merged = Object.assign({}, baseline, ...overrides) as TreeAuthoringPolicy;
-  if (
-    merged.maxChildren !== null &&
-    merged.minChildren > merged.maxChildren
-  ) {
+  if (merged.maxChildren !== null && merged.minChildren > merged.maxChildren) {
     fail(childPath(sourcePath, 'minChildren'), 'effective minChildren must not exceed maxChildren');
   }
   return merged;
@@ -764,11 +840,13 @@ function assertOwnerAndRoles(
 ): void {
   const owner = acl.owner;
   if (owner === undefined) fail(childPath(path, 'owner'), 'owner must be explicitly granted');
-  if (roleLabelRequired && CAPABILITIES.some((entry) => !owner.includes(entry))) {
-    fail(childPath(path, 'owner.capabilities'), 'owner requires every canonical capability');
-  }
-  if (!roleLabelRequired && CAPABILITIES.some((entry) => !owner.includes(entry))) {
-    fail(childPath(path, 'owner'), 'owner requires every canonical capability');
+  if (CAPABILITIES.some((entry) => !owner.includes(entry))) {
+    fail(
+      roleLabelRequired
+        ? childPath(path, 'owner.capabilities')
+        : childPath(path, 'owner'),
+      'owner requires every canonical capability',
+    );
   }
   for (const [role, capabilities] of Object.entries(acl)) {
     if (role !== 'owner') {
@@ -833,6 +911,27 @@ function parseAclOverride(
   }
   assertOwnerAndRoles(acl, path, false);
   return acl;
+}
+
+function validateLockOverrideRoles(
+  type: RawSectionType,
+  acl: Readonly<Record<string, TreeTemplateRole>>,
+): void {
+  const roles = type.value.lockOverrideRoles;
+  if (roles === undefined) return;
+  roles.forEach((role, index) => {
+    const rolePath = indexPath(
+      childPath(type.path, 'lockOverrideRoles'),
+      index,
+    );
+    const declared = acl[role];
+    if (declared === undefined) {
+      fail(rolePath, `section type references unknown role "${role}"`);
+    }
+    if (!declared.capabilities.includes('edit')) {
+      fail(rolePath, `role "${role}" cannot unlock without edit`);
+    }
+  });
 }
 
 function effectivePlacementPolicies(
@@ -926,8 +1025,6 @@ function assertReachableTypes(
     reachable.add(key);
   };
   const admitTypeDriven = (key: string) => {
-    // Required identity belongs to a static placement and cannot be created
-    // from a type-driven add. Optional types recurse using their own defaults.
     if (typePolicies.get(key)?.presence === 'required') return;
     reachable.add(key);
     if (!processedTypeDriven.has(key)) typeDrivenQueue.push(key);
@@ -957,7 +1054,6 @@ function assertReachableTypes(
 }
 
 function validateHosts(
-  root: PlacementNode,
   types: ReadonlyMap<string, RawSectionType>,
   registry: TreeHostRegistry,
 ): void {
@@ -982,18 +1078,6 @@ function validateHosts(
   for (const type of types.values()) {
     validate(type.value.content, type.value.hostTypes, childPath(type.path, 'content'));
   }
-  const pending = [root];
-  while (pending.length > 0) {
-    const node = pending.pop()!;
-    const type = types.get(node.type)!;
-    if (node.content !== undefined) {
-      if (node.content.kind !== type.value.content.kind) {
-        fail(childPath(node.path, 'content.kind'), 'placement content cannot change kind');
-      }
-      validate(node.content, type.value.hostTypes, childPath(node.path, 'content'));
-    }
-    pending.push(...node.children);
-  }
 }
 
 function materializePlacement(
@@ -1006,7 +1090,6 @@ function materializePlacement(
     type: node.type,
     label: node.label,
     ...(node.instructions === undefined ? {} : {instructions: node.instructions}),
-    ...(node.content === undefined ? {} : {content: node.content}),
     ...(node.raw.authoring === undefined
       ? {}
       : {
@@ -1020,35 +1103,15 @@ function materializePlacement(
   };
 }
 
-function validateLegacyMigration(
-  value: unknown,
-  root: PlacementNode,
-  types: ReadonlyMap<string, RawSectionType>,
-): TreeTemplateManifest['legacyMigration'] {
-  if (value === undefined) return undefined;
-  const path = '$.legacyMigration';
-  if (!isPlainObject(value)) fail(path, 'legacy migration mapping must be an object');
-  assertKnownFields(value, new Set(['rootPlacement', 'sectionType']), path);
-  const rootPlacement = readString(value.rootPlacement, childPath(path, 'rootPlacement'), 'root placement');
-  const sectionType = readString(value.sectionType, childPath(path, 'sectionType'), 'section type');
-  if (rootPlacement !== root.key || !types.has(sectionType)) {
-    fail(path, 'legacy migration must name this root and a declared section type');
-  }
-  if (types.get(sectionType)!.value.content.kind !== 'document') {
-    fail(childPath(path, 'sectionType'), 'legacy migration requires a document section type');
-  }
-  return {rootPlacement, sectionType};
-}
-
-/** Validate and normalize one complete, standalone schema-3 tree manifest. */
+/** Validate and normalize one complete, standalone schema-1 tree manifest. */
 export function parseTreeTemplateManifest(
   input: unknown,
   hostRegistry: TreeHostRegistry = DENY_ALL_TREE_HOSTS,
 ): TreeTemplateManifest {
   assertNormalizedSize(input, '$', MAX_MANIFEST_BYTES);
   if (!isPlainObject(input)) fail('$', 'manifest must be an object');
-  if (input.schema !== 3) fail('$.schema', 'tree schema must be 3');
-  if (input.kind !== 'tree') fail('$.kind', 'schema 3 requires kind tree');
+  if (input.schema !== 1) fail('$.schema', 'schema must be 1');
+  if (input.kind !== 'tree') fail('$.kind', 'schema 1 requires kind tree');
   assertKnownFields(input, ROOT_FIELDS, '$');
 
   const id = readId(input.id, '$.id');
@@ -1061,7 +1124,9 @@ export function parseTreeTemplateManifest(
     input.instructions === undefined
       ? undefined
       : parseLocalizedText(input.instructions, '$.instructions', 'instructions');
-  const types = parseSectionTypes(input.sectionTypes);
+  const workflow =
+    input.workflow === undefined ? undefined : parseWorkflow(input.workflow);
+  const types = parseSectionTypes(input.sectionTypes, workflow !== undefined);
   const root = parsePlacement(
     parseTreeRoot(input.tree),
     '$.tree.root',
@@ -1116,8 +1181,7 @@ export function parseTreeTemplateManifest(
   assertReachableTypes(root, types, typePolicies, placementPolicies);
   // Validate every binary optional inclusion choice before interpreting ACLs.
   validateInitialSelections(root, placementPolicies);
-  validateHosts(root, types, hostRegistry);
-  const legacyMigration = validateLegacyMigration(input.legacyMigration, root, types);
+  validateHosts(types, hostRegistry);
 
   // Security maps are deliberately read only after shape/graph/policy checks.
   const acl = parseTopAcl(input.acl);
@@ -1129,6 +1193,7 @@ export function parseTreeTemplateManifest(
       declaredRoles,
     );
     if (override !== undefined) type.value.acl = override;
+    validateLockOverrideRoles(type, acl);
     if (type.raw.authoring !== undefined) {
       type.value.authoring = parsePolicy(type.raw.authoring, childPath(type.path, 'authoring'), {
         complete: false,
@@ -1138,7 +1203,7 @@ export function parseTreeTemplateManifest(
   }
 
   return {
-    schema: 3,
+    schema: 1,
     kind: 'tree',
     id,
     version,
@@ -1147,9 +1212,8 @@ export function parseTreeTemplateManifest(
     ...(instructions === undefined ? {} : {instructions}),
     acl,
     authoring: baseline,
+    ...(workflow === undefined ? {} : {workflow}),
     sectionTypes: Object.fromEntries([...types].map(([key, type]) => [key, type.value])),
-    ...(legacyMigration === undefined ? {} : {legacyMigration}),
     tree: {root: materializePlacement(root, declaredRoles)},
   };
 }
-

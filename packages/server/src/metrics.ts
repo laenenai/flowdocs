@@ -237,20 +237,6 @@ export const lifecycleNotifyFailures = new Counter({
   registers: [registry],
 });
 
-/** Migration outcomes only: no tree, principal, capability, or diff labels. */
-export const treeMigrations = new Counter({
-  name: 'flowdoc_tree_migrations_total',
-  help: 'Historical tree migration outcomes (equivalent, ownerOnly, alreadyComplete, failed, unrepresentable).',
-  labelNames: ['outcome'],
-  registers: [registry],
-});
-
-export const treeMigrationGrants = new Counter({
-  name: 'flowdoc_tree_migration_grants_total',
-  help: 'Owner-approved migration grant changes, without tree or principal labels.',
-  registers: [registry],
-});
-
 /**
  * Express handler that serves the registry in the Prometheus text format.
  *

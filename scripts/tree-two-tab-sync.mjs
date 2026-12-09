@@ -1,104 +1,177 @@
 #!/usr/bin/env node
-// Two-tab live-sync proof for a tree page over its shared Hocuspocus socket.
+// Two-tab live-sync proof for the Go app SPA's tree page.
 //
-// Opens the seeded tree in two tabs of one browser profile, asserts that each
-// tab opened exactly one Hocuspocus websocket (the page-owned shared socket),
-// types a unique marker into the first editor of tab 1, and requires tab 2's
-// first editor to receive the marker within 5 seconds. Fails with the
-// observed editor texts if it does not.
-//
-// Usage: node scripts/tree-two-tab-sync.mjs
-// Override the target with TREE_URL; the dev servers are expected on
-// 5173 (web), 3000 (API), and 1234 (Hocuspocus).
+// Starts the real Dex → Go BFF → Node API → Vite stack, signs in, creates a
+// blank tree with one section, opens the same tree in two tabs, asserts each
+// tab owns exactly one Hocuspocus websocket, types a unique marker into the
+// first section editor, and requires the second tab to receive it within five
+// seconds. The stack is torn down at the end; foreign stacks are untouched.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import {fileURLToPath} from 'node:url';
 
 import {chromium} from 'playwright';
 
-const TREE_URL =
-  process.env.TREE_URL ??
-  'http://localhost:5173/tree/1a52391b-fc77-4434-93a8-f429c2e6ea6d';
+import {ROOT, startAppStack, stopAll} from './app-stack.mjs';
+import {signIn} from './app-browser.mjs';
 
 const MARKER = `sync-${Date.now().toString(36)}-${Math.random()
   .toString(36)
   .slice(2, 8)}`;
 
-function assert(condition, message) {
-  if (!condition) {
-    throw new Error(message);
+async function step(description, action) {
+  try {
+    return await action();
+  } catch (error) {
+    throw new Error(
+      `${description} failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 }
 
-const browser = await chromium.launch({headless: true});
-try {
+export async function runTreeTwoTabSync({
+  appUrl = process.env.APP_URL ?? 'http://localhost:5173',
+} = {}) {
+  const browser = await chromium.launch({headless: true});
   const context = await browser.newContext();
-
-  async function openTab(label) {
-    const page = await context.newPage();
-    const sockets = [];
-    page.on('websocket', (socket) => {
-      if (socket.url().includes(':1234')) {
-        sockets.push(socket);
-      }
-    });
-    page.on('pageerror', (error) => {
-      console.log(`${label} page error: ${error.message}`);
-    });
-    await page.goto(TREE_URL, {waitUntil: 'domcontentloaded'});
-    await page.waitForFunction(
-      () => document.querySelectorAll('[contenteditable="true"]').length > 0,
-      undefined,
-      {timeout: 20000},
-    );
-    // Let the deferred providers mount and the shared socket finish its
-    // authentication/sync handshake before counting connections.
-    await page.waitForTimeout(1000);
-    console.log(`${label} hocuspocus sockets: ${sockets.length}`);
-    return {label, page, sockets};
-  }
-
-  const tab1 = await openTab('tab1');
-  const tab2 = await openTab('tab2');
-
-  assert(
-    tab1.sockets.length === 1,
-    `tab1 expected exactly one hocuspocus websocket, saw ${tab1.sockets.length}`,
-  );
-  assert(
-    tab2.sockets.length === 1,
-    `tab2 expected exactly one hocuspocus websocket, saw ${tab2.sockets.length}`,
-  );
-
-  const editor1 = tab1.page.locator('[contenteditable="true"]').first();
-  const editor2 = tab2.page.locator('[contenteditable="true"]').first();
-
-  await editor1.click();
-  await tab1.page.keyboard.type(` ${MARKER}`);
-
-  let synced = false;
+  let first;
+  let second;
   try {
-    await tab2.page.waitForFunction(
-      (marker) =>
-        document
-          .querySelector('[contenteditable="true"]')
-          ?.textContent?.includes(marker) ?? false,
-      MARKER,
-      {timeout: 5000},
+    first = await context.newPage();
+    await step('signing in', () => signIn(first, appUrl));
+    const title = `sync-${Date.now().toString(36)}`;
+    await step('waiting for the tree gallery', () =>
+      first.locator('#new-document-title').waitFor({state: 'visible', timeout: 30_000}),
     );
-    synced = true;
-  } catch {
-    synced = false;
-  }
-
-  if (!synced) {
-    const text1 = await editor1.innerText();
-    const text2 = await editor2.innerText();
-    throw new Error(
-      `two-tab sync failed: marker ${JSON.stringify(MARKER)} never reached ` +
-        `tab 2 within 5s; tab1 editor text=${JSON.stringify(text1)}, ` +
-        `tab2 editor text=${JSON.stringify(text2)}`,
+    await step('creating a blank tree', async () => {
+      await first.locator('#new-document-title').fill(title);
+      await first.getByRole('button', {name: 'New document'}).click();
+    });
+    await step('waiting for the tree page', () =>
+      first.waitForURL(/\/doc\//, {timeout: 30_000}),
     );
-  }
+    const treeUrl = first.url();
+    await step('adding a section', () =>
+      first.getByRole('button', {name: 'Add section'}).click(),
+    );
+    await step('waiting for the section editor', () =>
+      first
+        .locator('.section-editor [contenteditable="true"]')
+        .first()
+        .waitFor({state: 'visible', timeout: 30_000}),
+    );
 
-  console.log('two-tab sync: ok');
-} finally {
-  await browser.close();
+    const selectedLabel = (
+      await first.locator('.tree-outline-select[aria-current="true"] .tree-outline-label').innerText()
+    ).trim();
+
+    const sockets = new Map();
+    function track(page, label) {
+      const state = {live: new Set(), seen: []};
+      sockets.set(label, state);
+      page.on('websocket', (socket) => {
+        if (!socket.url().includes(':1234')) return;
+        state.seen.push(socket.url());
+        state.live.add(socket);
+        socket.on('close', () => state.live.delete(socket));
+      });
+    }
+    track(first, 'tab1');
+
+    second = await context.newPage();
+    track(second, 'tab2');
+    await step('opening the second tab', () =>
+      second.goto(treeUrl, {waitUntil: 'domcontentloaded'}),
+    );
+    // A fresh tab starts with no section selected, so pick the same section
+    // the first tab is editing before waiting for its editor.
+    await step('selecting the edited section in the second tab', () =>
+      second.getByRole('button', {name: `Select ${selectedLabel}`}).click(),
+    );
+    await step('waiting for the second editor', () =>
+      second
+        .locator('.section-editor [contenteditable="true"]')
+        .first()
+        .waitFor({state: 'visible', timeout: 30_000}),
+    );
+    // Let deferred providers mount, authenticate, and settle any StrictMode
+    // or retry attempts before asserting the steady-state socket count.
+    const waitForSingleLiveSocket = async (label) => {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        if (sockets.get(label)?.live.size === 1) return;
+        await first.waitForTimeout(100);
+      }
+    };
+    await waitForSingleLiveSocket('tab1');
+    await waitForSingleLiveSocket('tab2');
+
+    const describe = (label) => sockets.get(label)?.seen ?? [];
+    assert.equal(
+      sockets.get('tab1')?.live.size,
+      1,
+      `tab1 should keep exactly one live Hocuspocus socket: ${JSON.stringify(describe('tab1'))}`,
+    );
+    assert.equal(
+      sockets.get('tab2')?.live.size,
+      1,
+      `tab2 should keep exactly one live Hocuspocus socket: ${JSON.stringify(describe('tab2'))}`,
+    );
+
+    const editor1 = first.locator('.section-editor [contenteditable="true"]').first();
+    await step('typing into the first tab', async () => {
+      await editor1.click();
+      await first.keyboard.type(` ${MARKER}`);
+    });
+    await step('waiting for the marker in the second tab', () =>
+      second.waitForFunction(
+        (marker) =>
+          document.querySelector('.section-editor [contenteditable="true"]')
+            ?.textContent?.includes(marker) ?? false,
+        MARKER,
+        {timeout: 5_000},
+      ),
+    );
+    console.log('tree two-tab sync: ok');
+  } finally {
+    if (first && !first.isClosed()) await first.close().catch(() => {});
+    if (second && !second.isClosed()) await second.close().catch(() => {});
+    await context.close().catch(() => {});
+    await browser.close();
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  const keyDir = path.join(ROOT, '.e2e');
+  const signingKeyFile = path.join(keyDir, `flowdoc-tree-sync-${process.pid}-signing-key.pem`);
+  fs.mkdirSync(keyDir, {recursive: true});
+  fs.rmSync(signingKeyFile, {force: true});
+  let stack;
+  try {
+    stack = await startAppStack({
+      APP_API_PORT: process.env.APP_API_PORT ?? '3000',
+      APP_COLLAB_PORT: process.env.APP_COLLAB_PORT ?? '1234',
+      APP_WS_HEALTH_PORT: process.env.APP_WS_HEALTH_PORT ?? '1235',
+      APP_BFF_PORT: process.env.APP_BFF_PORT ?? '8088',
+      APP_WEB_PORT: process.env.APP_WEB_PORT ?? '5173',
+      DATABASE_URL:
+        process.env.DATABASE_URL ??
+        'postgres://lexical:lexical@127.0.0.1:5435/flowdoc_treev1_test',
+      REDIS_URL: process.env.REDIS_URL ?? 'redis://127.0.0.1:6379',
+      ENCRYPTION_PROVIDER: 'local',
+      ENCRYPTION_DEV_KEY: 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=',
+      STORAGE_PROVIDER: 'local',
+      FLOWDOC_TOKEN_TTL: '90s',
+      BFF_SIGNING_KEY_FILE: signingKeyFile,
+      BFF_ALLOW_EPHEMERAL_KEY: 'true',
+    });
+    await runTreeTwoTabSync({appUrl: stack.appUrl});
+  } catch (error) {
+    process.exitCode = 1;
+    console.error(`tree two-tab sync: failed — ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    await stopAll();
+    fs.rmSync(signingKeyFile, {force: true});
+  }
 }

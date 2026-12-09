@@ -1,7 +1,6 @@
 import {Database} from '@hocuspocus/extension-database';
 import {randomUUID} from 'node:crypto';
 
-import {Client} from 'pg';
 import * as Y from 'yjs';
 import {
   IncomingMessage,
@@ -24,7 +23,6 @@ import {
 import {getDocumentLocation, getDocumentState} from './db.js';
 import {isInternalOperationContext} from './auth-request.js';
 export {internalOperationContext} from './auth-request.js';
-import {pool} from './db-pool.js';
 import {storeDocumentRevision, type StoreRevisionInput} from './document-persistence.js';
 import {env} from './env.js';
 import {sharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limit.js';
@@ -54,11 +52,8 @@ import {
   registerTreeRoomInvalidator,
   type TreeRoomInvalidator,
 } from './tree/connection-invalidator.js';
-import {listTreeContentDocumentIds, loadTreeEventHead} from './tree/tree-db.js';
+import {listTreeContentDocumentIds, loadTreeRoomEventHead} from './tree/tree-db.js';
 import type {Capability} from './auth-types.js';
-import {effectiveCapabilities} from './templates/policy.js';
-import {assertDocumentTemplateManifest, type DocumentTemplateManifest} from './templates/types.js';
-import {parseTemplateManifest} from './templates/validate.js';
 import {HttpError, type DocumentLocation} from './types.js';
 
 const liveCollaborationServers = new Set<Hocuspocus>();
@@ -66,7 +61,6 @@ const historyAdmissionFences = new Map<string, {
   context: unknown;
   treeRooms?: TreeRoomInvalidator;
 }>();
-const TREE_MIGRATION_ROOM_CHANNEL = 'document_tree_migration_rooms';
 
 function closeCollaborationRoom(server: Hocuspocus, documentId: string): void {
   const room = server.documents.get(documentId);
@@ -87,47 +81,6 @@ function closeLocalTreeRooms(contentDocumentIds: readonly string[]): void {
       closeCollaborationRoom(server, documentId);
     }
   }
-}
-
-async function listenForMigrationRoomFences(server: Hocuspocus): Promise<() => Promise<void>> {
-  const client = new Client({connectionString: env.DATABASE_URL});
-  await client.connect();
-  await client.query(`LISTEN ${TREE_MIGRATION_ROOM_CHANNEL}`);
-  client.on('notification', (message) => {
-    if (message.channel !== TREE_MIGRATION_ROOM_CHANNEL) return;
-    try {
-      const payload = JSON.parse(message.payload ?? '') as {contentDocumentIds?: unknown};
-      if (!Array.isArray(payload.contentDocumentIds) || payload.contentDocumentIds.length > 128 ||
-        payload.contentDocumentIds.some((id) => typeof id !== 'string')) return;
-      closeLocalTreeRooms(payload.contentDocumentIds);
-    } catch {
-      // A malformed wake-up is not authorization to keep serving. The DB gate
-      // still denies reads/writes; conservative all-room closure is safest.
-      for (const live of liveCollaborationServers) live.closeConnections();
-    }
-  });
-  client.on('error', () => {
-    // Lost fencing is itself a revocation event. Reauthorization requires a
-    // fresh socket after operators restore the listener.
-    for (const live of liveCollaborationServers) live.closeConnections();
-  });
-  liveCollaborationServers.add(server);
-  return async () => {
-    liveCollaborationServers.delete(server);
-    await client.end().catch(() => undefined);
-  };
-}
-
-/** Closes rooms on every collaboration instance before the selected map changes. */
-export async function closeTreeRoomsForMigration(
-  _treeId: string,
-  contentDocumentIds: readonly string[],
-): Promise<void> {
-  closeLocalTreeRooms(contentDocumentIds);
-  await pool.query('SELECT pg_notify($1, $2)', [
-    TREE_MIGRATION_ROOM_CHANNEL,
-    JSON.stringify({contentDocumentIds: [...new Set(contentDocumentIds)]}),
-  ]);
 }
 
 export type CollaborationServer = {
@@ -189,63 +142,6 @@ export type ConnectionReadOnlyConfig = {
   readOnly: boolean;
 };
 
-/** The template a document is pinned to, resolved to its validated manifest. */
-export type PinnedTemplate = {
-  templateId: string;
-  manifest: DocumentTemplateManifest;
-};
-
-/** Test seam: load the document's pinned template, or `null` if unavailable. */
-export type PinnedTemplateLoader = (
-  documentId: string,
-) => Promise<PinnedTemplate | null>;
-
-type PinnedTemplateRow = {
-  template_id: string | null;
-  template_version: string | null;
-  manifest: unknown | null;
-};
-
-/**
- * Load the document's pinned template. A missing/unsupported/deprecated row
- * returns `null` so callers can fail closed; it never throws into a connection
- * handler.
- */
-export async function loadPinnedTemplate(
-  documentId: string,
-): Promise<PinnedTemplate | null> {
-  const result = await pool.query<PinnedTemplateRow>(
-    `SELECT d.template_id, d.template_version, t.manifest
-       FROM documents d
-       LEFT JOIN templates t
-         ON t.template_id = d.template_id
-        AND t.version = d.template_version
-      WHERE d.id = $1`,
-    [documentId],
-  );
-  const row = result.rows[0];
-  if (
-    row === undefined ||
-    row.template_id === null ||
-    row.template_version === null ||
-    row.manifest === null
-  ) {
-    return null;
-  }
-  try {
-    return {
-      manifest: assertDocumentTemplateManifest(
-        parseTemplateManifest(row.manifest),
-      ),
-      templateId: row.template_id,
-    };
-  } catch {
-    // An unsupported schema or malformed stored manifest is not a reason to
-    // grant write access.
-    return null;
-  }
-}
-
 /**
  * Whether a collaboration connection may write.
  *
@@ -258,36 +154,23 @@ export async function loadPinnedTemplate(
 export async function canEditAnySection(
   documentId: string,
   claims: AccessClaims,
-  loadTemplate: PinnedTemplateLoader = loadPinnedTemplate,
 ): Promise<boolean> {
   if (hasCapability(claims.role, 'write')) {
     return true;
   }
-
-  let pinned: PinnedTemplate | null;
+  const location = await getDocumentLocation(documentId);
+  if (location === null) return false;
   try {
-    pinned = await loadTemplate(documentId);
+    const access = await authorizeCurrentTreeContent({
+      claims,
+      documentId,
+      location,
+      capability: 'write',
+    });
+    return access !== null && access.capabilities.has('edit');
   } catch {
     return false;
   }
-  if (pinned === null) {
-    return false;
-  }
-
-  for (const section of pinned.manifest.sections ?? []) {
-    const capabilities = effectiveCapabilities({
-      actorId: claims.actor.id,
-      claims,
-      createdBy: null,
-      manifest: pinned.manifest,
-      sectionKey: section.key,
-      templateId: pinned.templateId,
-    });
-    if (capabilities.write) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /**
@@ -300,7 +183,6 @@ export async function authorizeCollaborationConnection(
   token: string | undefined,
   connectionConfig: ConnectionReadOnlyConfig,
   locate: (id: string) => Promise<DocumentLocation | null> = getDocumentLocation,
-  loadTemplate: PinnedTemplateLoader = loadPinnedTemplate,
   runtime: {connectionId?: string; treeRooms?: TreeRoomInvalidator; now?: () => number} = {},
 ): Promise<CollaborationContext> {
   // Verify the signature and any `doc` binding before touching the room.
@@ -320,7 +202,7 @@ export async function authorizeCollaborationConnection(
 
   // A tree section edit is an independent intersection. Document write or an
   // existing document-template grant can never override a section denial.
-  let writable = await canEditAnySection(documentName, claims, loadTemplate);
+  let writable = await canEditAnySection(documentName, claims);
   if (treeAccess !== null && writable) {
     try {
       await authorizeCurrentTreeContent({
@@ -740,7 +622,6 @@ export function buildCollaborationServerConfiguration(
           token,
           connectionConfig,
           getDocumentLocation,
-          loadPinnedTemplate,
           {connectionId: socketId, treeRooms: options.treeRooms},
         );
       },
@@ -776,7 +657,6 @@ export function buildCollaborationServerConfiguration(
             token,
             connectionConfig,
             getDocumentLocation,
-            loadPinnedTemplate,
             {
               connectionId: socketId,
               treeRooms: options.treeRooms,
@@ -1012,7 +892,7 @@ export async function startCollaborationServer(
     },
     closeConnection: (connectionId) => connectionClosers.get(connectionId)?.(),
     listTreeContentDocumentIds,
-    loadTreeEventHead: (treeId) => loadTreeEventHead([treeId]),
+    loadTreeEventHead: (treeId) => loadTreeRoomEventHead([treeId]),
     now: Date.now,
     reconciliationMs: 30_000,
   });
@@ -1030,13 +910,11 @@ export async function startCollaborationServer(
   hocuspocus = await server.listen(env.COLLAB_PORT);
   const live = hocuspocus;
   const unregisterTreeRooms = registerTreeRoomInvalidator(treeRooms);
-  const stopMigrationFence = await listenForMigrationRoomFences(live);
   const destroy = server.destroy.bind(server);
   server.destroy = async () => {
     unregisterTreeRooms();
     treeRooms.close();
     connectionClosers.clear();
-    await stopMigrationFence();
     await destroy();
   };
   // The metrics gauges read the live connection/room counts straight from

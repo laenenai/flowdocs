@@ -79,6 +79,8 @@ async function startStream(
     heartbeatMs?: number;
     snapshots?: Record<string, TreeSnapshot>;
     floor?: number;
+    pinned?: Record<string, boolean>;
+    loadTreeAccess?: boolean;
   } = {},
 ): Promise<Started> {
   const snapshots = options.snapshots ?? {
@@ -106,12 +108,27 @@ async function startStream(
           .map((item) => item.eventSeq),
       ),
     loadRetentionFloor: async () => options.floor ?? 0,
+    ...(options.pinned === undefined
+      ? {}
+      : {isPinnedTree: async (documentId: string) => options.pinned?.[documentId] === true}),
     catchUpIntervalMs: 60_000,
   });
   await hub.start();
 
   const app = express();
-  mountTreeEventStream(app, {hub, heartbeatMs: options.heartbeatMs ?? 15_000});
+  mountTreeEventStream(app, {
+    hub,
+    heartbeatMs: options.heartbeatMs ?? 15_000,
+    ...(options.loadTreeAccess === true
+      ? {
+          loadTreeAccess: async ({documentId}: {documentId: string}) => ({
+            bucket: 'default',
+            key: `tree/${documentId}`,
+            pinned: options.pinned?.[documentId] === true,
+          }),
+        }
+      : {}),
+  });
   app.use(
     (
       error: unknown,
@@ -433,6 +450,95 @@ describe('GET /api/events', () => {
       expect(text).toContain(ROOT_B);
       expect(text).not.toContain(`${DOC_A}\",\"rootId\":\"${ROOT_B}`);
       expect(text).not.toContain(`${DOC_B}\",\"rootId\":\"${ROOT_A}`);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('fails closed at admission for a grantless owner on a pinned tree', async () => {
+    const harness = await startStream([], {
+      pinned: {[DOC_A]: true},
+      loadTreeAccess: true,
+    });
+    const subscribe = vi.spyOn(harness.hub, 'subscribe');
+    vi.mocked(requireDocumentAccess).mockResolvedValue({
+      role: 'owner',
+      actor: {id: 'actor-1', name: 'Owner'},
+    } as never);
+    try {
+      const response = await fetch(
+        `${harness.baseUrl}/api/events?documents=${DOC_A}`,
+      );
+      expect(response.status).toBe(403);
+      expect(response.headers.get('content-type')).not.toContain(
+        'text/event-stream',
+      );
+      expect(subscribe).not.toHaveBeenCalled();
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('fails closed for a mixed stream when one pinned document has no grant', async () => {
+    const harness = await startStream([], {
+      pinned: {[DOC_A]: true, [DOC_B]: false},
+      loadTreeAccess: true,
+    });
+    const subscribe = vi.spyOn(harness.hub, 'subscribe');
+    vi.mocked(requireDocumentAccess).mockResolvedValue({
+      role: 'owner',
+      actor: {id: 'actor-1', name: 'Owner'},
+    } as never);
+    try {
+      const response = await fetch(
+        `${harness.baseUrl}/api/events?documents=${DOC_A},${DOC_B}`,
+      );
+      expect(response.status).toBe(403);
+      expect(subscribe).not.toHaveBeenCalled();
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('does not replay generic activity when a pinned snapshot is unavailable', async () => {
+    const harness = await startStream([row(1, DOC_A, 2, CHILD_A, 1)], {
+      snapshots: {},
+      pinned: {[DOC_A]: true},
+      loadTreeAccess: true,
+    });
+    vi.mocked(requireDocumentAccess).mockResolvedValue({
+      role: 'owner',
+      actor: {id: 'actor-1', name: 'Owner'},
+      treeGrants: [{
+        treeId: DOC_A,
+        bucket: 'default',
+        prefix: '',
+        role: 'owner',
+      }],
+    } as never);
+    try {
+      const {reader, text: initial} = await readHeadersAndConnect(
+        harness,
+        `/api/events?documents=${DOC_A}`,
+        {'Last-Event-ID': '0'},
+      );
+      let text = initial;
+      const decoder = new TextDecoder();
+      const deadline = Date.now() + 500;
+      for (;;) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        const result = await Promise.race([
+          reader.read(),
+          new Promise<'timeout'>((resolve) =>
+            setTimeout(() => resolve('timeout'), remaining),
+          ),
+        ]);
+        if (result === 'timeout' || result.done) break;
+        text += decoder.decode(result.value, {stream: true});
+      }
+      expect(text).not.toContain('tree.node.moved');
+      expect(text).not.toContain('id: 1');
     } finally {
       await harness.close();
     }

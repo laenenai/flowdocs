@@ -22,6 +22,22 @@ import (
 // the upstream: an anonymous request never becomes an API request.
 var ErrUnauthenticated = errors.New("proxy: no live session for this api request")
 
+// ErrForbidden is what a TokenSource returns when the browser has a live
+// session but the addressed document is not a tree it may open. The proxy
+// answers 403 without contacting the upstream, so a refused document can
+// never borrow a broader bucket token.
+var ErrForbidden = errors.New("proxy: document is not an authorized tree")
+
+// ErrNotFound is what a TokenSource returns when the addressed document
+// does not exist or is outside the session's scope. The proxy answers 404
+// without contacting the upstream.
+var ErrNotFound = errors.New("proxy: document not found")
+
+// ErrUpstream is what a TokenSource returns when the metadata API could
+// not answer the tree check. The proxy answers 502: the BFF spoke to the
+// API, but not in a verdict it can act on, and no token is minted.
+var ErrUpstream = errors.New("proxy: document metadata unavailable")
+
 // TokenSource produces the FlowDoc API token for one request, minted
 // fresh or reused from the session's cache. It receives the browser
 // request's own context — so the mint honors the request's cancellation
@@ -66,9 +82,15 @@ var _ http.Handler = apiProxy{}
 //
 //   - tokenSource returns ErrUnauthenticated: 401, "session required".
 //     The upstream is not contacted.
+//   - tokenSource returns ErrForbidden: 403, "document not authorized".
+//   - tokenSource returns ErrNotFound: 404, "document not found".
+//   - tokenSource returns ErrUpstream: 502, "document metadata
+//     unavailable". The upstream is not contacted: the BFF could not
+//     verify the tree, so it mints nothing rather than falling back to a
+//     broader token.
 //   - tokenSource returns any other error: 500, "api token unavailable".
 //     The upstream is not contacted either. A mint that fails outside
-//     the anonymous path is a fault in the BFF — a broken store, a key
+//     the verdict path is a fault in the BFF — a broken store, a key
 //     that will not sign — and the browser cannot retry its way out of
 //     it, so 500 is the honest answer; forwarding anyway would only
 //     turn a server fault into a misleading API 401 or 403.
@@ -137,11 +159,18 @@ func unbracket(addr string) string {
 func (p apiProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	minted, err := p.tokens(r.Context(), r)
 	if err != nil {
-		if errors.Is(err, ErrUnauthenticated) {
+		switch {
+		case errors.Is(err, ErrUnauthenticated):
 			http.Error(w, "session required", http.StatusUnauthorized)
-			return
+		case errors.Is(err, ErrForbidden):
+			http.Error(w, "document not authorized", http.StatusForbidden)
+		case errors.Is(err, ErrNotFound):
+			http.Error(w, "document not found", http.StatusNotFound)
+		case errors.Is(err, ErrUpstream):
+			http.Error(w, "document metadata unavailable", http.StatusBadGateway)
+		default:
+			http.Error(w, "api token unavailable", http.StatusInternalServerError)
 		}
-		http.Error(w, "api token unavailable", http.StatusInternalServerError)
 		return
 	}
 	out := r.Clone(r.Context())

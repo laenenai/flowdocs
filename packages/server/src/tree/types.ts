@@ -10,6 +10,7 @@ import type {DocumentRole} from '../auth-types.js';
 import type {TreeContentBond} from '../templates/tree-compile.js';
 import type {TreeTemplatePin} from '../templates/default-tree.js';
 import type {TreeAuthoringHint} from '../templates/tree-policy.js';
+import type {SectionSeedBlock} from './section-content.js';
 
 export type {TreeDiff, TreeSnapshotSource, TreeSnapshotState} from './snapshot.js';
 
@@ -33,7 +34,7 @@ export type TreeGrantBinding = {
 
 /**
  * Projection claims. Pre-cutover calls provide only `role`/`nodeRoles`; exact
- * schema-3 calls also carry the canonical scope and resolved current binding.
+ * schema-1 calls also carry the canonical scope and resolved current binding.
  */
 export type TreeClaims = {
   role: DocumentRole;
@@ -54,6 +55,7 @@ export type TreeNodeRow = {
   content?: TreeContentBond | null;
   placementKey?: string | null;
   sectionTypeKey?: string | null;
+  blocks: SectionSeedBlock[];
   acl: NodeAcl;
 };
 
@@ -111,8 +113,6 @@ export type TreeEventType =
   | 'tree.restored'
   | 'tree.instantiated'
   | 'tree.template.applied'
-  | 'tree.migration.applied'
-  | 'tree.migration.grants.approved'
   | 'tree.changed';
 
 export type TreeEvent = {
@@ -133,7 +133,6 @@ export type TreeEvent = {
   /** Snapshot sequence number a restore reconstructed the tree from. */
   restoredFrom?: number;
   target?: TreeTemplatePin;
-  diffHash?: string;
   planHash?: string;
   at: string;
 };

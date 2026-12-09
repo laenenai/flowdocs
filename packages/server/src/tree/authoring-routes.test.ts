@@ -23,7 +23,7 @@ const NODE_ID = 'child-node';
 const bus = new MemoryTreeEventBus();
 const NODE: VisibleTreeNode = {
   id: NODE_ID, parentId: ROOT_ID, position: 0, kind: 'section', label: 'Section',
-  contentDocumentId: 'content-id', content: {kind: 'document', template: null},
+  contentDocumentId: 'content-id', content: {kind: 'document'},
   placementKey: null, sectionTypeKey: 'document',
 };
 let server: ReturnType<express.Express['listen']>;

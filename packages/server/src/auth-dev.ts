@@ -2,10 +2,8 @@ import {generateKeyPair, SignJWT} from 'jose';
 
 import {
   isDocumentRole,
-  parseTemplateRoleGrants,
   type Actor,
   type DocumentRole,
-  type TemplateRoleGrants,
   type TreeGrant,
 } from './auth-types.js';
 import {env} from './env.js';
@@ -61,8 +59,6 @@ export type DevTokenInput = {
   documentId?: string;
   role: DocumentRole;
   name?: string;
-  /** Optional host-signed named-role assignments for section grants. */
-  templateRoles?: TemplateRoleGrants;
   treeGrants?: unknown;
   nodeRoles?: unknown;
 };
@@ -76,15 +72,6 @@ export async function signDevToken(input: DevTokenInput): Promise<string> {
     throw new Error('Invalid document role');
   }
   const prefix = input.prefix ?? '';
-
-  let templateRoles: TemplateRoleGrants | undefined;
-  try {
-    templateRoles = parseTemplateRoleGrants(input.templateRoles);
-  } catch {
-    // The route validates first and returns 400; this guard keeps direct
-    // callers from ever signing a token that verification would reject.
-    throw new Error('Invalid template roles');
-  }
 
   let treeGrants: TreeGrant[] | undefined;
   try {
@@ -120,7 +107,6 @@ export async function signDevToken(input: DevTokenInput): Promise<string> {
     name: actor.name,
     prefix,
     role: input.role,
-    ...(templateRoles === undefined ? {} : {templateRoles}),
     ...(treeGrants === undefined ? {} : {treeGrants}),
     ...(nodeRoles === undefined ? {} : {nodeRoles}),
   })

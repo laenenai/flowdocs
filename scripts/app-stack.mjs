@@ -328,23 +328,31 @@ export async function startAppStack(overrides = {}, {onUnexpectedExit} = {}) {
   try {
     await assertAppPortsFree(Object.values(ports));
     await checkDependencies(env);
-    await run('docker', ['compose', '--profile', 'app', 'up', '-d', '--force-recreate', 'dex'], {env});
-    await waitForHttp(
-      'http://localhost:5556/dex/.well-known/openid-configuration',
-      'Dex discovery',
-    );
-    await run('npm', ['run', 'db:migrate'], {env});
-
+    // Reuse an already-running Dex when its discovery endpoint answers. The
+    // Dex issuer and its registered redirect URIs are bound to port 5556, so
+    // a second isolated instance cannot share them; recreating the container
+    // would also disturb another worktree's stack. When none is running, the
+    // stack starts its own.
+    let dexReady = false;
     try {
-      await run(
-        'npm',
-        ['run', 'templates:publish', '--', 'templates/vendor-policy/1.0.0.yaml', '--scope', 'deployment'],
-        {env},
+      const discovery = await fetch(
+        'http://localhost:5556/dex/.well-known/openid-configuration',
+        {signal: AbortSignal.timeout(1_500)},
       );
-    } catch (error) {
-      if (stopping) throw error;
-      console.warn(`[stack] template publish failed: ${error instanceof Error ? error.message : String(error)}`);
+      dexReady = discovery.ok;
+    } catch {
+      dexReady = false;
     }
+    if (dexReady) {
+      console.log('Dex discovery: reusing the running instance at http://localhost:5556/dex');
+    } else {
+      await run('docker', ['compose', '--profile', 'app', 'up', '-d', '--force-recreate', 'dex'], {env});
+      await waitForHttp(
+        'http://localhost:5556/dex/.well-known/openid-configuration',
+        'Dex discovery',
+      );
+    }
+    await run('npm', ['run', 'db:migrate'], {env});
 
     const server = start('server', 'npm', ['run', 'dev:server'], {env, onExit: fail});
     running.set('server', server);

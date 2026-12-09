@@ -51,7 +51,6 @@ type TokenOverrides = {
   prefix?: string | null;
   role?: string;
   subject?: string;
-  templateRoles?: unknown;
   treeGrants?: unknown;
   nodeRoles?: unknown;
   issuedAt?: number | string | null;
@@ -70,9 +69,6 @@ async function signToken(overrides: TokenOverrides = {}): Promise<string> {
     role: overrides.role ?? 'editor',
     ...overrides.extraClaims,
   };
-  if (overrides.templateRoles !== undefined) {
-    claims.templateRoles = overrides.templateRoles;
-  }
   if (overrides.treeGrants !== undefined) {
     claims.treeGrants = overrides.treeGrants;
   }
@@ -306,119 +302,6 @@ describe('createJwtVerifier', () => {
   });
 });
 
-describe('templateRoles claims', () => {
-  it('preserves a well-formed templateRoles object verbatim', async () => {
-    const templateRoles = {
-      'controlled-policy': ['finance-reviewer', 'legal-person'],
-      'vendor/policy': [],
-    };
-    const token = await signToken({templateRoles});
-
-    await expect(verifier(token)).resolves.toMatchObject({templateRoles});
-  });
-
-  it('accepts an empty templateRoles object', async () => {
-    const token = await signToken({templateRoles: {}});
-
-    await expect(verifier(token)).resolves.toMatchObject({templateRoles: {}});
-  });
-
-  it('preserves prototype-named template ids and role keys', async () => {
-    const templateRoles = JSON.parse(
-      '{"constructor":["constructor"],"__proto__":["finance-reviewer"]}',
-    ) as Record<string, string[]>;
-    const token = await signToken({templateRoles});
-
-    const claims = await verifier(token);
-    expect(Object.hasOwn(claims.templateRoles!, 'constructor')).toBe(true);
-    expect(Object.hasOwn(claims.templateRoles!, '__proto__')).toBe(true);
-    expect(claims.templateRoles).toEqual(templateRoles);
-  });
-
-  it.each([
-    ['a string', 'finance-reviewer'],
-    ['an array', ['finance-reviewer']],
-    ['null', null],
-    ['a number', 1],
-  ] as const)('rejects templateRoles as %s', async (_label, templateRoles) => {
-    const token = await signToken({templateRoles});
-
-    await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
-  });
-
-  it('rejects more than 20 template ids', async () => {
-    const templateRoles = Object.fromEntries(
-      Array.from({length: 21}, (_, index) => [`template-${index}`, []]),
-    );
-    const token = await signToken({templateRoles});
-
-    await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
-  });
-
-  it('rejects more than 32 roles for one template', async () => {
-    const templateRoles = {
-      'controlled-policy': Array.from(
-        {length: 33},
-        (_, index) => `role-${index}`,
-      ),
-    };
-    const token = await signToken({templateRoles});
-
-    await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
-  });
-
-  it('accepts role keys at the 64-character limit', async () => {
-    const role = 'a'.repeat(64);
-    const token = await signToken({
-      templateRoles: {'controlled-policy': [role]},
-    });
-
-    await expect(verifier(token)).resolves.toMatchObject({
-      templateRoles: {'controlled-policy': [role]},
-    });
-  });
-
-  it.each([
-    ['uppercase', 'Finance'],
-    ['underscore', 'finance_reviewer'],
-    ['empty', ''],
-    ['leading digit', '1finance'],
-    ['too long', 'a'.repeat(65)],
-  ] as const)('rejects a malformed role key: %s', async (_label, role) => {
-    const token = await signToken({
-      templateRoles: {'controlled-policy': [role]},
-    });
-
-    await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
-  });
-
-  it.each([
-    ['empty template id', ''],
-    ['too-long template id', 'a'.repeat(201)],
-    ['control character', 'finance\nreviewer'],
-  ] as const)('rejects a template id with %s', async (_label, templateId) => {
-    const token = await signToken({templateRoles: {[templateId]: []}});
-
-    await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
-  });
-
-  it('rejects a non-array role list', async () => {
-    const token = await signToken({
-      templateRoles: {'controlled-policy': 'finance-reviewer'},
-    });
-
-    await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
-  });
-
-  it('rejects a non-string role', async () => {
-    const token = await signToken({
-      templateRoles: {'controlled-policy': [42]},
-    });
-
-    await expect(verifier(token)).rejects.toBeInstanceOf(AccessTokenError);
-  });
-});
-
 describe('tree grants and legacy node roles', () => {
   const treeGrants = [
     {
@@ -546,20 +429,6 @@ describe('dev tokens', () => {
     expect(claims.bucket).toBe('acme');
     expect(claims.prefix).toBe('contracts/');
     expect(claims.documentId).toBeUndefined();
-  });
-
-  it('round-trips host-signed template roles', async () => {
-    const templateRoles = {
-      'controlled-policy': ['finance-reviewer'],
-    };
-    const token = await signDevToken({
-      bucket: 'acme',
-      role: 'commenter',
-      templateRoles,
-    });
-
-    const claims = await verifyAccessToken(token);
-    expect(claims.templateRoles).toEqual(templateRoles);
   });
 
   it('round-trips canonical tree grants with a 15-minute issued lifetime', async () => {

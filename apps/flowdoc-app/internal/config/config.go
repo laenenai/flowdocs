@@ -23,6 +23,11 @@ var validRoles = []string{RoleViewer, RoleCommenter, RoleEditor, RoleReviewer, R
 
 const defaultScopes = "openid,profile,email,offline_access"
 
+// maxFlowDocTokenTTL is the plan's five-minute ceiling for a
+// collaboration/API token. Configuring more is a boot-time error, so a
+// token the server would reject is never minted.
+const maxFlowDocTokenTTL = 5 * time.Minute
+
 // Config is the runtime configuration of the flowdoc Go BFF.
 type Config struct {
 	Addr              string
@@ -87,9 +92,18 @@ func Load() (Config, error) {
 		}
 	}
 
-	// Durations.
+	// Durations. The collaboration token is deliberately short-lived: the
+	// plan caps it at five minutes, and the server rejects anything over
+	// fifteen. A larger configured value is refused at boot rather than
+	// silently minting tokens the server would discard.
 	if cfg.FlowDocTokenTTL, err = duration("FLOWDOC_TOKEN_TTL", "5m"); err != nil {
 		return Config{}, err
+	}
+	if cfg.FlowDocTokenTTL > maxFlowDocTokenTTL {
+		return Config{}, fmt.Errorf(
+			"FLOWDOC_TOKEN_TTL %s exceeds the 5m maximum",
+			cfg.FlowDocTokenTTL,
+		)
 	}
 	if cfg.SessionTTL, err = duration("BFF_SESSION_TTL", "8h"); err != nil {
 		return Config{}, err

@@ -284,12 +284,12 @@ if (NODE_ENV === 'production' && REDIS_URL === '' && REDIS_SENTINELS === '') {
   );
 }
 
-// Exact identity of the default schema-3 tree template used for new trees.
+// Exact identity of the default schema-1 tree template used for new trees.
 // Unset (or blank) is exactly the built-in flowdoc/default-tree@1.0.0; a
 // set-but-invalid value fails startup here — there is no secondary fallback
 // and never a `latest` resolution. Readiness independently verifies the
 // configured default resolves to a published deployment-scoped standalone
-// schema-3 row with an intact canonical hash.
+// schema-1 row with an intact canonical hash.
 const DEFAULT_TREE_TEMPLATE = readDefaultTreeTemplate(
   process.env.FLOWDOC_DEFAULT_TREE_TEMPLATE,
 );

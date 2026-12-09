@@ -4,7 +4,6 @@ COPY package.json package-lock.json ./
 COPY packages/server/package.json packages/server/package.json
 COPY packages/react/package.json packages/react/package.json
 COPY packages/mcp/package.json packages/mcp/package.json
-COPY apps/web/package.json apps/web/package.json
 RUN npm ci
 COPY . .
 RUN npm run build -w @lexical-collab/server
@@ -16,7 +15,6 @@ COPY package.json package-lock.json ./
 COPY packages/server/package.json packages/server/package.json
 COPY packages/react/package.json packages/react/package.json
 COPY packages/mcp/package.json packages/mcp/package.json
-COPY apps/web/package.json apps/web/package.json
 RUN npm ci --omit=dev
 COPY --from=build /app/packages/server/dist packages/server/dist
 # Migrations are the deployment schema source of truth. Production runs

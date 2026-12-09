@@ -10,6 +10,7 @@ import type {
   TreePlacement,
   TreeTemplateManifest,
 } from '../templates/tree-manifest.js';
+import type {TemplateBlock} from '../templates/types.js';
 import type {TreeDiff} from './snapshot.js';
 import type {NodeAcl, TreeNodeRow} from './types.js';
 
@@ -44,9 +45,28 @@ export type TreeTemplateUpgradeCapabilityDiff = {
 };
 
 export type TreeTemplateUpgradeConflict = {
-  code: 'current-removal-forbid' | 'unknown-type' | 'duplicate-placement' | 'content-bond' | 'invalid-graph';
+  code:
+    | 'current-removal-forbid'
+    | 'unknown-type'
+    | 'unknown-block-key'
+    | 'duplicate-placement'
+    | 'content-bond'
+    | 'invalid-graph';
   nodeId?: string;
   placementKey?: string;
+};
+
+export type TreeSectionChange = {
+  nodeId: string;
+  sectionTypeKey: string;
+  blocksAdded: string[];
+  blocksRemoved: string[];
+  blocksUpdated: string[];
+  blocksLockedChanged: string[];
+  checksChanged: boolean;
+  reviewChanged: boolean;
+  workflowChanged: boolean;
+  structureChanged: boolean;
 };
 
 export type TreeTemplateUpgradePlan = {
@@ -55,6 +75,7 @@ export type TreeTemplateUpgradePlan = {
   contentConsequences: TreeTemplateUpgradeContentConsequence[];
   policyDiff: TreeTemplateUpgradePolicyDiff[];
   capabilityDiff: TreeTemplateUpgradeCapabilityDiff[];
+  sectionChanges: TreeSectionChange[];
   conflicts: TreeTemplateUpgradeConflict[];
   diff: TreeDiff;
   planHash: string;
@@ -91,8 +112,7 @@ function descriptor(manifest: TreeTemplateManifest, placementKey: string | null,
   const type = manifest.sectionTypes[sectionTypeKey];
   if (type === undefined) return null;
   if (placementKey === null) return type.content;
-  const placement = placementIndex(manifest).get(placementKey)?.placement;
-  return placement === undefined ? null : placement.content ?? type.content;
+  return type.content;
 }
 
 function syntheticNode(manifest: TreeTemplateManifest, placementKey: string | null, sectionTypeKey: string, id = '__policy') {
@@ -100,7 +120,7 @@ function syntheticNode(manifest: TreeTemplateManifest, placementKey: string | nu
     id, parentId: placementKey === null ? 'parent' : null, position: 0,
     placementKey, sectionTypeKey,
     // Policy resolution intentionally does not inspect bond contents.
-    content: {kind: 'document', template: null} as TreeContentBond,
+    content: {kind: 'document'} as TreeContentBond,
   };
 }
 
@@ -300,6 +320,71 @@ export function buildTreeTemplateUpgradePlan(input: {
     }
   }
 
+  const workflowChanged = !isDeepStrictEqual(
+    currentManifest.workflow,
+    targetManifest.workflow,
+  );
+  const sectionChanges: TreeSectionChange[] = [];
+  for (const row of rows) {
+    if (removed.has(row.id)) continue;
+    const entry = row.placementKey == null ? undefined : targetIndex.get(row.placementKey);
+    const sectionTypeKey = entry?.placement.type ?? row.sectionTypeKey;
+    if (sectionTypeKey == null) continue;
+    const currentType = row.sectionTypeKey == null
+      ? undefined
+      : currentManifest.sectionTypes[row.sectionTypeKey];
+    const targetType = targetManifest.sectionTypes[sectionTypeKey];
+    if (targetType === undefined) continue;
+    const currentBlocks = row.blocks ?? [];
+    const currentKeys = new Set((currentType?.blocks ?? []).map((block) => block.key));
+    const targetKeys = new Set((targetType.blocks ?? []).map((block) => block.key));
+    const currentPlacement = row.placementKey == null
+      ? undefined
+      : currentIndex.get(row.placementKey);
+    const structureChanged =
+      row.sectionTypeKey !== sectionTypeKey ||
+      (entry !== undefined &&
+        currentPlacement !== undefined &&
+        (currentPlacement.parentKey !== entry.parentKey ||
+          currentPlacement.position !== entry.position));
+    for (const block of currentBlocks) {
+      if (!currentKeys.has(block.blockKey) && !targetKeys.has(block.blockKey)) {
+        conflicts.push({
+          code: 'unknown-block-key',
+          nodeId: row.id,
+          ...(row.placementKey === null ? {} : {placementKey: row.placementKey}),
+        });
+      }
+    }
+    const change = sectionChange({
+      nodeId: row.id,
+      sectionTypeKey,
+      currentBlocks,
+      targetBlocks: targetType.blocks ?? [],
+      checksChanged: !isDeepStrictEqual(currentType?.checks ?? [], targetType.checks ?? []),
+      reviewChanged: currentType?.review !== targetType.review,
+      workflowChanged,
+      structureChanged,
+    });
+    if (change !== null) sectionChanges.push(change);
+  }
+  for (const key of [...addedPlacements].sort()) {
+    const entry = targetIndex.get(key)!;
+    const targetType = targetManifest.sectionTypes[entry.placement.type];
+    if (targetType === undefined) continue;
+    const change = sectionChange({
+      nodeId: `__add-${key}`,
+      sectionTypeKey: entry.placement.type,
+      currentBlocks: [],
+      targetBlocks: targetType.blocks ?? [],
+      checksChanged: (targetType.checks ?? []).length > 0,
+      reviewChanged: targetType.review !== 'none',
+      workflowChanged,
+    });
+    if (change !== null) sectionChanges.push(change);
+  }
+  sectionChanges.sort((left, right) => left.nodeId.localeCompare(right.nodeId));
+
   operations.sort((left, right) => canonical(left).localeCompare(canonical(right)));
   contentConsequences.sort((left, right) => canonical(left).localeCompare(canonical(right)));
   policyDiff.sort((left, right) => canonical(left).localeCompare(canonical(right)));
@@ -322,15 +407,82 @@ export function buildTreeTemplateUpgradePlan(input: {
   };
   return conflictLess({
     target: {id: targetManifest.id, version: targetManifest.version},
-    operations, contentConsequences, policyDiff, capabilityDiff, conflicts, diff,
+    operations, contentConsequences, policyDiff, capabilityDiff, sectionChanges, conflicts, diff,
   });
 }
 
 function descriptorMatchesStoredBond(descriptor: TreeContentDescriptor, bond: TreeContentBond): boolean {
   if (descriptor.kind === 'host') return isDeepStrictEqual(descriptor, bond);
-  if (bond.kind !== 'document') return false;
-  if (descriptor.template === undefined) return bond.template === null;
-  return bond.template?.id === descriptor.template.id && bond.template.version === descriptor.template.version && typeof bond.template.manifestHash === 'string' && bond.template.manifestHash !== '';
+  return bond.kind === 'document';
+}
+
+function blockRowDiffers(
+  current: TreeNodeRow['blocks'][number],
+  target: TemplateBlock,
+  ordinal: number,
+): boolean {
+  return current.blockType !== target.type ||
+    current.ordinal !== ordinal ||
+    current.required !== target.required ||
+    current.readonly !== (target.readonly ?? false) ||
+    !isDeepStrictEqual(current.label, target.label) ||
+    !isDeepStrictEqual(current.instructions, target.instructions ?? null);
+}
+
+function sectionChange(input: {
+  nodeId: string;
+  sectionTypeKey: string;
+  currentBlocks: readonly TreeNodeRow['blocks'][number][];
+  targetBlocks: readonly TemplateBlock[];
+  checksChanged: boolean;
+  reviewChanged: boolean;
+  workflowChanged: boolean;
+  structureChanged?: boolean;
+}): TreeSectionChange | null {
+  const structureChanged = input.structureChanged === true;
+  const currentByKey = new Map(input.currentBlocks.map((block) => [block.blockKey, block]));
+  const targetKeys = new Set(input.targetBlocks.map((block) => block.key));
+  const blocksAdded = input.targetBlocks
+    .filter((block) => !currentByKey.has(block.key))
+    .map((block) => block.key)
+    .sort();
+  const blocksRemoved = [...currentByKey.keys()]
+    .filter((key) => !targetKeys.has(key))
+    .sort();
+  const blocksUpdated: string[] = [];
+  const blocksLockedChanged: string[] = [];
+  input.targetBlocks.forEach((target, ordinal) => {
+    const current = currentByKey.get(target.key);
+    if (current === undefined) return;
+    if (blockRowDiffers(current, target, ordinal)) blocksUpdated.push(target.key);
+    if (current.locked !== (target.readonly ?? false)) {
+      blocksLockedChanged.push(target.key);
+    }
+  });
+  if (
+    blocksAdded.length === 0 &&
+    blocksRemoved.length === 0 &&
+    blocksUpdated.length === 0 &&
+    blocksLockedChanged.length === 0 &&
+    !input.checksChanged &&
+    !input.reviewChanged &&
+    !input.workflowChanged &&
+    !structureChanged
+  ) {
+    return null;
+  }
+  return {
+    nodeId: input.nodeId,
+    sectionTypeKey: input.sectionTypeKey,
+    blocksAdded,
+    blocksRemoved,
+    blocksUpdated: blocksUpdated.sort(),
+    blocksLockedChanged: blocksLockedChanged.sort(),
+    checksChanged: input.checksChanged,
+    reviewChanged: input.reviewChanged,
+    workflowChanged: input.workflowChanged,
+    structureChanged,
+  };
 }
 
 export function treeTemplateUpgradePlanHasChanges(plan: TreeTemplateUpgradePlan): boolean {

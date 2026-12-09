@@ -47,12 +47,11 @@ vi.mock('./document-store.js', () => ({
   writeStoredState: vi.fn(),
 }));
 
-// `importDocumentMarkdown` reads the document's digest version before it
-// takes the room, and the restore guard reads the documents/document_blocks
-// rows on the lock-held client. Keep both off the default template schema.
+// The restore guard reads tree_section_blocks through the lock-held client.
+// Keep the default template schema out of these lock tests.
 vi.mock('./db-pool.js', () => ({
   pool: {
-    query: vi.fn(async () => ({rows: [{digest_version: 1}]})),
+    query: vi.fn(async () => ({rows: []})),
   },
 }));
 
@@ -115,12 +114,9 @@ function persistedStateAheadOfRoom(): Uint8Array {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(readStoredState).mockResolvedValue(null);
-  // The restore guard runs on the lock-held client: answer its two reads.
+  // The restore guard runs on the lock-held client.
   vi.mocked(mocks.lockClient.query).mockImplementation(
-    async (sql: string) =>
-      (sql.includes('document_blocks')
-        ? {rows: []}
-        : {rows: [{digest_version: 1}]}) as never,
+    async () => ({rows: []}) as never,
   );
 });
 

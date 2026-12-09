@@ -23,7 +23,7 @@ option (the editor's `accessToken` prop).
 
 The host backend mints a short-lived token scoped to one bucket, one
 folder-boundary prefix, and one base role. It may optionally narrow to one
-document and carry named template roles:
+document and carry verified tree grants:
 
 ```json
 {
@@ -36,9 +36,14 @@ document and carry named template roles:
   "prefix": "contracts/",
   "role": "editor",
   "doc": "2e9fd023-7bee-4270-a2b2-18d630b7b041",
-  "templateRoles": {
-    "vendor-policy": ["finance-reviewer"]
-  },
+  "treeGrants": [
+    {
+      "treeId": "2e9fd023-7bee-4270-a2b2-18d630b7b041",
+      "bucket": "acme",
+      "prefix": "contracts/",
+      "role": "reviewer"
+    }
+  ],
   "exp": 1760000300
 }
 ```
@@ -48,8 +53,9 @@ The server verifies signature, `iss`, `aud`, `exp`/`nbf`, the required
 from the verified claims; `X-Actor-*` headers are ignored when a JWT is present.
 A token for one document cannot open another.
 
-Base roles: `viewer`, `commenter`, `editor`, `reviewer`, `owner`. Template
-`acl` roles are carried in `templateRoles` and can only add section grants. See
+Base roles: `viewer`, `commenter`, `editor`, `reviewer`, `owner`. A tree grant
+names the verified tree, bucket, prefix, and role; node capabilities are
+derived from that role and the pinned tree ACL. See
 [Concepts — Roles and capabilities](concepts.md#roles-and-capabilities).
 
 Tokens are verified per REST request and each time a Hocuspocus connection
@@ -100,7 +106,8 @@ Request either a document token or a bucket/prefix token — never both:
 {"bucket": "default", "prefix": "contracts/", "role": "editor", "name": "Ada"}
 ```
 
-Both forms accept an optional `templateRoles`. The response is `{token}`.
+A document request may also carry `treeGrants`; each grant names a verified
+`treeId`, `bucket`, `prefix`, and `role`. The response is `{token}`.
 
 Requests without a token fall back to the built-in dev actor. MCP can send
 `COLLAB_ACTOR_ID`, `COLLAB_ACTOR_NAME`, and `COLLAB_ACTOR_COLOR` as
@@ -166,79 +173,113 @@ deeper keys into `commonPrefixes`), `max-keys` (1–1000, default 100),
 | POST | `/api/documents/:id/move` | `{bucket?, key?}`; owner on source, token must contain both; closes live connections. |
 | DELETE | `/api/documents/:id` | Owner only. Deletes the document row (comment/asset rows cascade); delete assets first if you need their ciphertext objects removed. |
 | GET | `/api/documents/:id/markdown` | Whole-document Markdown export. |
-| PUT | `/api/documents/:id/markdown` | Whole-document Markdown import; `409 SectionedDocumentImport` for schema 2. |
+| PUT | `/api/documents/:id/markdown` | Whole-document Markdown import of a flat section content document. |
 | GET | `/api/documents/:id/history` | List versions (`limit`, default 100). |
 | GET | `/api/documents/:id/history/:versionId` | Version detail with Markdown preview. |
 | POST | `/api/documents/:id/history/:versionId/restore` | Restore; appends a new version. |
 
 `DocumentSummary` is `{id, bucket, key, address, title, createdAt, updatedAt}`.
 
-## Templates
+## Templates and tree creation
 
-The HTTP surface validates raw template source, publishes it, lists and
-inspects published templates, and creates documents from them. The CLI
-(`npm run templates:publish`) remains as the service/ops path.
+Templates are schema-1 tree manifests. `POST /api/templates/validate` lints raw
+YAML/JSON without database writes; `POST /api/templates` revalidates and
+publishes (administrator, or a bucket-wide owner for its own bucket). The CLI
+(`npm run templates:publish`) remains the service/ops path.
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| POST | `/api/templates/validate` | Lint raw YAML/JSON without database writes; `200` with `{valid, …}`. |
-| POST | `/api/templates` | Publish source; administrator or bucket-wide owner; `201 PublishedTemplate`. |
-| GET | `/api/templates?bucket=` | Visible template summaries. Deployment templates are always included. |
-| GET | `/api/templates/:id/versions/:version` | Full manifest detail. |
-| POST | `/api/buckets/:bucket/documents` | Create from `templateId`, optional `templateVersion` and `locale`. |
+| POST | `/api/templates/validate` | Lint raw YAML/JSON; `200 {valid, …}`. |
+| POST | `/api/templates` | Publish a tree manifest; `201 PublishedTemplate`. |
+| GET | `/api/templates?bucket=` | Visible tree template summaries. Deployment templates are always included. |
+| GET | `/api/templates/:id/versions/:version` | Full tree manifest detail. |
+| POST | `/api/documents` | Create a tree in the token bucket; body `{title?, key?, kind:'tree', templateId, templateVersion, locale?}`. |
+| POST | `/api/buckets/:bucket/documents` | Canonical create route; same body. |
 
-A template outside the caller's scope returns `404 TemplateNotFound`. An
-ordinary token naming another bucket returns `403 AccessDenied`; the service
-token and dev wildcard may inspect another bucket.
+Creation returns `{document, treeVersion, rootId, template, placementMap}`.
+An unqualified create pins the deployment default. A template outside the
+caller scope returns `404 TemplateNotFound`; an ordinary token naming another
+bucket returns `403 AccessDenied`. Full shapes:
+[API — Templates](API.md#templates).
 
-Full shapes: [API — Templates](API.md#templates) and
-[Template reference](templates.md).
+## Tree authoring and metadata
 
-## Review requirements and lifecycle
-
-The server is the authority. The projection only hints at what the caller may
-do; every action route re-checks its capability.
-
-| Method | Path | Capability |
+| Method | Path | Notes |
 | --- | --- | --- |
-| GET | `/api/documents/:id/requirements` | document `read` |
-| POST | `/api/documents/:id/blocks/:blockId/approval` | `review`; body `{decision, expectedDigest, reason?}` |
-| POST | `/api/documents/:id/blocks/:blockId/restore` | `write` |
-| POST | `/api/documents/:id/submit` | `write`; body `{expectedManifestDigest}` |
-| POST | `/api/documents/:id/accept` | `review`; body `{expectedManifestDigest, reason?}` |
-| POST | `/api/documents/:id/return` | `review`; body `{expectedManifestDigest, reason}` |
-| POST | `/api/documents/:id/reopen` | `review`; body `{reason}` |
-| POST | `/api/documents/:id/comments/:threadId/blocking` | `review`; body `{blocking, reason?}` |
-| POST | `/api/documents/:id/blocks/:blockId/lock` | document `read` + section edit/override; body `{locked, reason?}` |
+| GET | `/api/documents/:id/tree/metadata` | `{id, bucket, key, kind:'tree', contentDocumentId}`; a section content id resolves to its tree. |
+| GET | `/api/documents/:id/tree` | Filtered `TreeSnapshot`. |
+| POST | `/api/documents/:id/tree/nodes` | Add a section; `If-Match: "tree-N"`. |
+| PATCH | `/api/documents/:id/tree/nodes/:nodeId` | Rename; `If-Match`. |
+| DELETE | `/api/documents/:id/tree/nodes/:nodeId` | Remove; `If-Match`. |
+| POST | `/api/documents/:id/tree/move` | Reorder/reparent; `If-Match`. |
+| POST | `/api/documents/:id/tree/template/preview` | `{templateVersion}` plan. |
+| POST | `/api/documents/:id/tree/template/apply` | `{templateVersion, planHash}`. |
+| GET | `/api/documents/:id/tree/history` | Owner tree history. |
+| GET | `/api/documents/:id/tree/versions/:version` | Owner tree version detail. |
+| POST | `/api/documents/:id/tree/restore` | Owner append-only restore; `If-Match`. |
 
-Submit-first order is binding: blocks can be approved only after submission.
-The author cannot approve or accept their own document. `409 BlockChanged` and
-`409 DocumentChanged` mean the caller's digest is stale; re-read requirements
-and retry. `409 RequirementsNotMet` and `409 AcceptanceNotMet` include failing
-blocks, checks, and blocking comments.
+Every action comes from the server's per-node `authoring` and `capabilities`
+hints; clients never infer add/rename/move/remove policy. Hidden nodes are
+omitted, and a child is visible only when its parent is visible. Deleting a
+tree container returns `409 TreeContainerDeleteNotSupported`. Full shapes:
+[API — Tree authoring and authorization](API.md#tree-authoring-and-authorization).
 
-Full status machine, digest rules, and projection fields:
-[Concepts — Digests and acceptance](concepts.md#digests-and-acceptance) and
-[API — Review requirements and lifecycle](API.md#review-requirements-and-lifecycle).
+## Tree review requirements and lifecycle
+
+The server is the authority; the projection only hints at what the caller may
+do, and every action re-checks its capability. A submission binds to the
+section digest; an edit after submit makes acceptance stale. The submitter and
+the section's last editor cannot accept their own section.
+
+| Method | Path | Body |
+| --- | --- | --- |
+| GET | `/api/documents/:id/tree/requirements` | – |
+| POST | `/api/documents/:id/tree/sections/:nodeId/submit` | `{expectedDigest}` |
+| POST | `/api/documents/:id/tree/sections/:nodeId/accept` | `{expectedDigest, reason?}` |
+| POST | `/api/documents/:id/tree/sections/:nodeId/return` | `{expectedDigest, reason}` |
+| POST | `/api/documents/:id/tree/sections/:nodeId/reopen` | `{reason}` |
+| POST | `/api/documents/:id/tree/sections/:nodeId/blocks/:blockId/lock` | `{locked, reason?}` |
+| POST | `/api/documents/:id/tree/accept` | `{reason?}` |
+| POST | `/api/documents/:id/tree/return` | `{nodeIds, reason}` |
+| POST | `/api/documents/:id/tree/reopen` | `{reason}` |
+
+Submit requires required blocks present and every blocking check passing.
+Accept requires a submitted section at the immutable submission digest, current
+requirements still passing, and a different principal. Return/reopen require a
+reason. Readonly blocks start locked; unlocking requires `manage_tree` or a
+role named in the section type's `lockOverrideRoles`. The tree is `accepted`
+only when every required section is accepted and passes its blocking checks.
+Tree accept/return/reopen require `manage_tree`. Full state machine and DTOs:
+[API — Tree review requirements and lifecycle](API.md#tree-review-requirements-and-lifecycle).
+
+## Events
+
+`GET /api/events?documents=<uuid>[,<uuid>]&afterEventSeq=<cursor>` is the
+durable SSE stream; `Last-Event-ID` wins over `afterEventSeq`. Events include
+`tree.reset`/`tree.changed`, `tree.invalidated`, node created/moved/renamed/
+deleted/visibility/ACL events, and tree restore/instantiate/template-apply.
+The `id:` field is the replay cursor (numeric for tree owners, opaque base64url
+for section-scoped recipients). Events stay per-document-claims; hidden node
+ids, labels, and positions are never sent, and a hidden move degrades to
+`tree.changed`. Full contract:
+[API — Events](API.md#events).
 
 ## Blocks
 
-Block operations run against the live Hocuspocus room, so connected editors see
-changes immediately. Blocks are the addressable root children of a flat document
-and the addressable children of each section in a sectioned document. Section
-wrappers are never returned as blocks.
+Blocks are the addressable root children of a section content document; the
+tree structure is not returned as blocks. Block content routes run against the
+live Hocuspocus room:
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| GET | `/api/documents/:id/blocks` | `{blocks: BlockSummary[]}` |
+| GET | `/api/documents/:id/blocks` | `{blocks: BlockSummary[]}`. |
 | GET | `/api/documents/:id/blocks/:blockId` | One block. |
 | GET | `/api/documents/:id/blocks/:blockId/markdown` | Block Markdown. |
 | PUT | `/api/documents/:id/blocks/:blockId/markdown` | Replace block content from Markdown. |
 | POST | `/api/documents/:id/blocks` | Insert Markdown blocks; `{markdown, afterBlockId?}`. |
-| DELETE | `/api/documents/:id/blocks/:blockId` | Delete; leaves an empty paragraph if it was the last block. |
+| DELETE | `/api/documents/:id/blocks/:blockId` | Delete; leaves an empty paragraph if last. |
 
-Markdown is CommonMark + GFM. Import is lossy for underline, colors, merged
-cells, and column widths. See [API — Blocks](API.md#blocks).
+See [API — Blocks](API.md#blocks).
 
 ## Comments
 
@@ -338,25 +379,6 @@ never fetches it. Markdown export is label-only by default; set
 `ANCHOR_EXPORT_REFS=true` to export `[label](anchor:<type>:<ref>)` links. See
 [API — Host anchors](API.md#host-anchors).
 
-## Export and import (`.flowdoc`)
-
-`.flowdoc` is a versioned ZIP containing a Lexical `SerializedEditorState`, not
-Markdown. It preserves custom nodes, anchors, block ids, and supported node
-state. Translations are excluded. Import always creates a new document with new
-document, asset, comment-thread, and reply ids; block ids are preserved and
-asset/comment references are remapped.
-
-| Method | Path | Notes |
-| --- | --- | --- |
-| GET | `/api/documents/:id/export?profile=archive\|content&includeHistory=false` | ZIP bytes. `archive` requires owner; `content` requires read. |
-| POST | `/api/buckets/:bucket/documents/import` | Multipart `file`; optional `key`, `title`, `mode=new`, `includeHistory=true`. |
-
-Limits, quotas, idempotency, the container manifest, and the backup/restore
-procedure are in [API — FlowDoc export and import](API.md#flowdoc-export-and-import)
-and the [operator runbook](runbooks/flowdoc-import-export.md). Export bytes are
-**plaintext**; server-side encryption at rest does not protect a downloaded
-archive.
-
 ## Errors
 
 Errors are JSON:
@@ -369,16 +391,16 @@ with a 4xx/5xx status. Common families:
 
 | Status | Meaning |
 | --- | --- |
-| `400` | Malformed request, invalid key/bucket option, unsupported import mode. |
+| `400` | Malformed request, invalid key/bucket option, or template reference. |
 | `401` | Missing/invalid credentials or a malformed token claim. |
 | `403` | Valid credentials but insufficient role/scope (`AccessDenied`, `SelfApproval`, `WriteDenied`, `ReviewDenied`). |
-| `404` | Missing or out-of-scope document, block, template, or asset variant (`NoSuchKey`, `TemplateNotFound`). |
-| `409` | Conflict: locked content (`BlockLocked`), stale digest (`BlockChanged`, `DocumentChanged`), unmet requirements, duplicate key, invalid transition, locked restore, unsupported workflow. |
-| `413` | Payload too large (assets or import limits). |
+| `404` | Missing or out-of-scope document, section, template, or asset variant (`NoSuchKey`, `TreeNotFound`, `TreeSectionNotFound`, `TemplateNotFound`). |
+| `409` | Conflict: stale section digest or tree version (`TreeVersionConflict`), unmet requirements (`RequirementsNotMet`), duplicate key, locked restore, or invalid review transition. |
+| `413` | Payload too large (assets). |
 | `415` | Unsupported image/media. |
 | `422` | Semantic validation and integrity failures. |
 | `429` | Rate limited; check `Retry-After`. |
-| `503` | Import concurrency unavailable; check `Retry-After`. |
+| `503` | Service unavailable or draining; check `Retry-After`. |
 
-The complete code list is in [API.md](API.md). For the action-specific review
-errors, see [API — Review requirements and lifecycle](API.md#review-requirements-and-lifecycle).
+The complete code list is in [API.md](API.md). For action-specific review
+errors, see [API — Tree review requirements and lifecycle](API.md#tree-review-requirements-and-lifecycle).

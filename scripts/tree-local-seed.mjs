@@ -1,17 +1,11 @@
 #!/usr/bin/env node
 /**
- * Local canonical (schema-3) tree seed for the viewer read-only proof.
+ * Local canonical (schema-1) tree seed for manual tree/viewer checks.
  *
  * Creates one published tree template pin, a tree document with a root and
  * three document-backed sections, and prints:
  *
- *   - the owner URL:  http://localhost:5173/tree/<id>
- *   - a scoped viewer URL binding the three section nodes:
- *       http://localhost:5173/tree/<id>?scoped=viewer&bindings=<node>:<doc>,...
- *
- * The viewer URL mints one tree-projection token per binding plus one content
- * token per selected editor. Three bindings stay under the dev mint limit of
- * 10/minute while still proving more than one canonical section.
+ *   - the Go app SPA URL: http://localhost:5173/doc/<id>
  *
  * Safe to run repeatedly; each run creates a new tree and template version row.
  *
@@ -33,7 +27,7 @@ if (!connectionString) {
 const webOrigin = (process.env.WEB_ORIGIN ?? 'http://localhost:5173').replace(/\/$/, '');
 const pool = new pg.Pool({connectionString});
 const runId = randomUUID().slice(0, 8);
-const templateId = `local/tree-viewer-readonly-${runId}`;
+const templateId = `local/tree-seed-${runId}`;
 const templateVersion = '1.0.0';
 
 const OWNER_CAPABILITIES = ['read', 'comment', 'edit', 'review', 'manage_tree'];
@@ -70,7 +64,7 @@ function placement(key, label) {
 }
 
 const manifest = {
-  schema: 3,
+  schema: 1,
   kind: 'tree',
   id: templateId,
   version: templateVersion,
@@ -91,7 +85,7 @@ const manifest = {
     movable: {reorder: true, reparent: true},
   },
   sectionTypes: {
-    document: {label: {en: 'Section'}, content: {kind: 'document'}},
+    document: {label: {en: 'Section'}, content: {kind: 'document'}, blocks: [], checks: []},
   },
   tree: {
     root: {
@@ -160,15 +154,14 @@ try {
   await client.query(
     `INSERT INTO templates
        (template_id, version, scope, bucket, status, label, manifest,
-        manifest_hash, schema_version, published_at)
+        manifest_hash, published_at)
      VALUES ($1, $2, 'deployment', NULL, 'published', $3::jsonb, $4::jsonb,
-             $5, 3, now())
+             $5, now())
      ON CONFLICT (template_id, version) DO UPDATE
        SET status = EXCLUDED.status,
            label = EXCLUDED.label,
            manifest = EXCLUDED.manifest,
            manifest_hash = EXCLUDED.manifest_hash,
-           schema_version = EXCLUDED.schema_version,
            published_at = EXCLUDED.published_at`,
     [
       templateId,
@@ -187,8 +180,8 @@ try {
   await client.query(
     `INSERT INTO document_trees
        (document_id, tree_version, template_id, template_version,
-        template_manifest_hash, migration_state)
-     VALUES ($1, 1, $2, $3, $4, 'complete')`,
+        template_manifest_hash)
+     VALUES ($1, 1, $2, $3, $4)`,
     [tree.id, templateId, templateVersion, hash(manifest)],
   );
   for (const node of nodes) {
@@ -225,20 +218,11 @@ try {
   await pool.end();
 }
 
-const bindings = sections
-  .map((section) => {
-    const node = nodes.find((candidate) => candidate.key === section.key);
-    return `${node.id}:${node.document.id}`;
-  })
-  .join(',');
-const treeUrl = `${webOrigin}/tree/${tree.id}`;
-const viewerUrl = `${treeUrl}?scoped=viewer&bindings=${bindings}`;
+const treeUrl = `${webOrigin}/doc/${tree.id}`;
 
 console.log(`tree:   ${tree.id}`);
 console.log(`root:   ${root.id}`);
 console.log(`url:    ${treeUrl}`);
-console.log(`viewer: ${viewerUrl}`);
 console.log('');
-console.log('Proof overrides:');
-console.log(`export TREE_URL="${treeUrl}"`);
-console.log(`export TREE_VIEWER_URL="${viewerUrl}"`);
+console.log('Open the URL in the Go app SPA after signing in; the dev-seeded rows');
+console.log('carry no browser session, so a normal Dex sign-in is still required.');

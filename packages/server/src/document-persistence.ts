@@ -8,6 +8,7 @@ import {
   insertVersionRow,
 } from './history-db.js';
 import {metrics} from './metrics.js';
+import {operationalError} from './observability.js';
 import {readStoredState, writeStoredState} from './document-store.js';
 import {assertResultingDocumentWithinLimit} from './tree/collaboration-limits.js';
 
@@ -39,6 +40,12 @@ export type StoreRevisionInput = {
       next: Uint8Array,
     ) => string;
   };
+};
+
+/** Content stores without history have no actor; the evidence is still durable. */
+const CONTENT_INVALIDATION_ACTOR: Actor = {
+  id: 'system:content-persistence',
+  name: 'Content persistence',
 };
 
 export type StoredRevision = {
@@ -193,6 +200,16 @@ export function createDocumentPersistence(
                 client,
               });
             }
+            if (changed) {
+              const {enqueueContentInvalidation} = await import(
+                './tree/review-db.js'
+              );
+              await enqueueContentInvalidation(client, {
+                contentDocumentId: documentId,
+                state: finalState,
+                actor: history?.actor ?? CONTENT_INVALIDATION_ACTOR,
+              });
+            }
             return {
               state: finalState,
               stateSha256: hashState(finalState),
@@ -201,6 +218,20 @@ export function createDocumentPersistence(
             };
           },
         );
+        // The outbox row is committed with the bytes. Draining it after the
+        // document lock is released keeps tree/content lock order safe; if it
+        // fails, the durable row remains for the retry sweep and review paths
+        // drain it before deriving or accepting.
+        if (stored.changed) {
+          try {
+            const {drainContentInvalidationsForContentDocument} = await import(
+              './tree/review-db.js'
+            );
+            await drainContentInvalidationsForContentDocument(documentId);
+          } catch {
+            operationalError('TreePublishFailed', '/api/documents/:id/tree');
+          }
+        }
         observeDone({outcome: stored.changed ? 'written' : 'skipped'});
         return stored;
       } catch (error) {

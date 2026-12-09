@@ -87,15 +87,14 @@ The collab server verifies:
 - optional `doc`; when present it must equal the requested document/room
 - the document's current `bucket`/`key` against the token scope
 
-An optional `templateRoles` claim carries host-assigned named roles for
-schema-2 templates: `{"template": ["role-key", ...]}`. It is trusted exactly
-like `role` because the host signs the whole token; the server never accepts a
-role assignment from a request body. The claim is bounded to 20 template ids,
-32 roles per template, verbatim template ids, and slug role keys matching
-`^[a-z][a-z0-9-]{0,63}$`; a malformed value fails the token closed with `401`.
-A named role can only add section grants. The base role is a floor, so a host
-that wants a section-scoped editor must mint a lower base role (`viewer` or
-`commenter`) plus the named role; minting `editor` grants edit everywhere.
+An optional `treeGrants` claim carries host-assigned tree grants. Each grant
+names a verified `treeId`, `bucket`, `prefix`, and `role`; the server resolves
+node capabilities from the pinned tree ACL for that role. The claim is trusted
+exactly like `role` because the host signs the whole token; the server never
+accepts a role assignment from a request body. A malformed grant fails the
+token closed with `401`. A section-scoped token also binds one node and its
+content document; the token's `doc` claim remains the content document while
+the grant names the tree.
 
 Tokens without `bucket`/`prefix` fail closed; there is no global fallback.
 Out-of-scope document ids return 404 rather than 403 so a token cannot probe
@@ -136,7 +135,7 @@ consequences follow:
 
 - A live collaboration session can outlast the JWT's `exp`; the socket stays
   authorized while it remains connected.
-- Role, scope, and `templateRoles` changes take effect only at the next
+- Role, scope, and `treeGrants` changes take effect only at the next
   authentication: a new connection or an in-place token sync. Revoking access is
   not an immediate mid-session action; close the connection to force
   re-authentication (moving a document does this automatically).

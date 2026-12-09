@@ -92,7 +92,7 @@ async function main(): Promise<void> {
   await mkdir(path.dirname(args.output), {recursive: true});
   await writeFile(args.output, `${JSON.stringify(manifest, null, 2)}\n`);
 
-  console.log(`template ${manifest.id}@${manifest.version} schema 3`);
+  console.log(`template ${manifest.id}@${manifest.version} schema 1`);
   console.log(`manifest hash: ${templateManifestHash(manifest)}`);
   console.log(`standalone draft written to ${args.output}`);
 }

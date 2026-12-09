@@ -18,7 +18,7 @@ Build an npm workspace with four packages:
 - `packages/server` — standalone HTTP API and Hocuspocus server.
 - `packages/react` — reusable `<CollaborativeEditor>` and adapter interfaces.
 - `packages/mcp` — stdio MCP server for agents.
-- `apps/web` — sandbox consumer.
+- `apps/flowdoc-app/web` — the Go app SPA client (the former `apps/web` sandbox was retired in the tree v1 reset).
 
 The MCP server is a thin client of the HTTP API. It never touches Postgres or
 the Yjs room directly, so auth, validation, permissions, and live-update

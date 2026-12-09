@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -240,5 +241,50 @@ describe('license exception release gate', () => {
       () => readAllowlist(writeAllowlist({...BASE_EXCEPTION, status: 'whatever'})),
       /accepted-risk.*legal-pending/,
     );
+  });
+});
+
+
+describe('tree v1 fixtures and browser entry points', () => {
+  const scripts = path.dirname(fileURLToPath(import.meta.url));
+  const root = path.join(scripts, '..');
+
+  it('ships a schema-1 tree starter and no vendor-policy fixture', () => {
+    const starter = path.join(root, 'templates', 'tree-starter', '1.0.0.yaml');
+    assert.equal(existsSync(starter), true);
+    assert.match(readFileSync(starter, 'utf8'), /^schema: 1$/m);
+    assert.match(readFileSync(starter, 'utf8'), /^kind: tree$/m);
+    assert.equal(existsSync(path.join(root, 'templates', 'vendor-policy')), false);
+  });
+
+  it('keeps the live tree proofs on schema 1', () => {
+    for (const file of [
+      'tree-local-seed.mjs',
+      'tree-multi-instance-e2e.mjs',
+      'tree-collaboration-security-e2e.mjs',
+    ]) {
+      const source = readFileSync(path.join(scripts, file), 'utf8');
+      assert.doesNotMatch(source, /schema:\s*3/, `${file} must not declare schema 3`);
+      assert.doesNotMatch(source, /legacyMigration|owner-only-migration-tree/, `${file} must not name legacy migration fixtures`);
+    }
+  });
+
+  it('points app:e2e and mise at the tree browser proof', () => {
+    const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+    assert.equal(pkg.scripts['app:e2e'], 'node scripts/app-tree-e2e.mjs');
+    assert.equal(pkg.scripts['e2e'], 'node scripts/app-tree-e2e.mjs');
+    assert.equal(pkg.scripts['dev:web'], undefined);
+    const mise = readFileSync(path.join(root, 'mise.toml'), 'utf8');
+    assert.match(mise, /node scripts\/app-tree-e2e\.mjs/);
+    assert.doesNotMatch(mise, /scripts\/app-e2e\.mjs/);
+    assert.equal(existsSync(path.join(scripts, 'app-showcase-e2e.mjs')), false);
+    assert.equal(existsSync(path.join(scripts, 'app-two-tab-sync.mjs')), false);
+  });
+
+  it('removes the Phase-1 sandbox from the workspace', () => {
+    assert.equal(existsSync(path.join(root, 'apps', 'web')), false);
+    const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+    assert.equal(pkg.scripts['dev:web'], undefined);
+    assert.doesNotMatch(JSON.stringify(pkg), /@lexical-collab\/web/);
   });
 });

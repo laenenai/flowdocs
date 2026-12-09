@@ -25,22 +25,32 @@ export type TemplateValidationResult =
   | {valid: true; manifest: unknown; manifestHash: string}
   | {valid: false; errors: TemplateSourceError[]};
 
+/**
+ * The schema-1 tree manifest the authoring surface writes. Blocks and checks
+ * are owned by section types; the tree is a root-first placement graph, not
+ * a list of document sections.
+ */
 export type AuthoringManifest = {
-  schema: 1 | 2 | 3;
+  schema: 1;
+  kind: 'tree';
   id: string;
   version: string;
   defaultLocale?: string;
   label: LocalizedText;
   instructions?: LocalizedText;
-  blocks?: Array<{key: string; type: string; label: LocalizedText; required: boolean; instructions?: LocalizedText}>;
-  sections?: Array<{key: string; label: LocalizedText; instructions?: LocalizedText}>;
-  checks?: unknown[];
   authoring?: {presence?: string};
-  sectionTypes?: Record<string, {label: LocalizedText; authoring?: {presence?: string}}>;
+  workflow?: {id: string; version: number};
+  sectionTypes?: Record<string, {
+    label: LocalizedText;
+    instructions?: LocalizedText;
+    review?: 'required' | 'optional' | 'none';
+    blocks?: Array<{key: string; type: string; label: LocalizedText; required: boolean; instructions?: LocalizedText}>;
+    checks?: Array<{id: string; kind: string; block: string; message?: string; severity?: 'blocking' | 'advisory'}>;
+    authoring?: {presence?: string};
+  }>;
   acl?: Record<string, {
     label: LocalizedText;
     capabilities?: string[];
-    sections?: Record<string, string[]>;
   }>;
   tree?: {root: {
     key: string; type: string; label: LocalizedText;

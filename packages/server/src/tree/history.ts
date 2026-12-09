@@ -9,8 +9,6 @@
 
 import type {Actor} from '../auth-types.js';
 import {pool} from '../db-pool.js';
-import {selectExactNodeAcl} from '../templates/exact-acl.js';
-import {resolveTreeAuthoring} from '../templates/tree-policy.js';
 import {loadExactTreeTemplate} from '../templates/tree-loader.js';
 import type {TreeTemplatePin} from '../templates/default-tree.js';
 import {
@@ -87,12 +85,6 @@ export function summarizeTreeVersion(input: {
   payload: TreeEvent | null;
   snapshot: TreeSnapshotState;
 }): string {
-  // The backfill row is the baseline: the oldest structure history can show.
-  // Any event at that version predates recorded history and is not replayed.
-  if (input.source === 'backfill') {
-    return 'Baseline snapshot';
-  }
-
   const {eventType, payload, snapshot} = input;
   switch (eventType) {
     case 'tree.restored':
@@ -156,6 +148,7 @@ export async function listTreeHistory(input: {
       FROM document_tree_snapshots s
       LEFT JOIN document_tree_events e
         ON e.document_id = s.document_id AND e.tree_version = s.tree_version
+       AND e.review_only = false
      WHERE s.document_id = $1
        AND ($2::bigint IS NULL OR s.tree_version < $2)
      ORDER BY s.tree_version DESC
@@ -218,37 +211,20 @@ async function currentAudit(input: {
   );
   const row = selected.rows[0];
   if (row === undefined) throw new Error('Document tree not found');
-  const rows = await loadTreeRows(input.documentId, input.db);
-  if (row.template_id === null) {
-    return {target: input.target, current: buildTreeSnapshot(rows)};
+  if (row.template_id === null || row.template_version === null || row.template_manifest_hash === null) {
+    throw new Error('Tree is not pinned to a template');
   }
+  const rows = await loadTreeRows(input.documentId, input.db);
   const pin: TreeTemplatePin = {
-    id: row.template_id, version: row.template_version!, manifestHash: row.template_manifest_hash!,
+    id: row.template_id, version: row.template_version, manifestHash: row.template_manifest_hash,
   };
   const {manifest} = await loadExactTreeTemplate({
     pin, bucket: row.bucket, db: input.db, selection: 'existing-pin',
   });
-  const current = buildTreeSnapshot(rows, {source: 'mutation', template: pin, manifest});
-  if (input.target.schema !== 2) return {target: input.target, current};
-  const target: TreeSnapshotState = {
-    ...input.target,
-    template: pin,
-    nodes: input.target.nodes.map((node) => {
-      // Retired historical types remain readable audit entries. For every
-      // currently resolvable node the displayed authority is recomputed from
-      // the live manifest, never accepted from the historical row.
-      try {
-        return {
-          ...node,
-          authoring: resolveTreeAuthoring(manifest, node),
-          acl: selectExactNodeAcl(manifest, node),
-        };
-      } catch {
-        return node;
-      }
-    }),
+  return {
+    target: input.target,
+    current: buildTreeSnapshot(rows, {source: 'mutation', template: pin, manifest}),
   };
-  return {target, current};
 }
 
 /**

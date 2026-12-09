@@ -1,14 +1,12 @@
-// Advisory JSON Schema for the template authoring input, not normalized output.
-// The server remains authoritative (packages/server/src/templates/validate.ts and
-// tree-manifest.ts). In particular, schemas 1/2 accept an omitted defaultLocale
-// (the server defaults it to "en"), schema-2 ACL input accepts "edit" and
-// normalizes it to "write", and a schema-2 section capability may be a single
-// capability or an array (tree ACL capabilities must be arrays).
+// Advisory JSON Schema for the schema-1 tree authoring input, not normalized
+// output. The server remains authoritative
+// (packages/server/src/templates/validate.ts and tree-manifest.ts). Schema 1 is
+// tree-only: blocks and checks belong to section types, and the tree is a
+// root-first placement graph. Host content remains a schema-1 tree feature.
 
 const nonEmptyString = {type: 'string', minLength: 1};
 const version = {type: 'string', pattern: '^\\d+\\.\\d+\\.\\d+$'};
 const localizedText = {$ref: '#/definitions/localizedText'};
-const instructions = {$ref: '#/definitions/localizedText'};
 
 const blockProperties = {
   key: nonEmptyString,
@@ -18,10 +16,11 @@ const blockProperties = {
   level: {type: 'integer', minimum: 1, maximum: 6},
   label: localizedText,
   required: {type: 'boolean'},
-  instructions,
+  instructions: localizedText,
   initialText: localizedText,
   initialItems: {type: 'array', items: {type: 'string'}},
   table: {$ref: '#/definitions/table'},
+  readonly: {type: 'boolean'},
 };
 
 const policyProperties = {
@@ -54,16 +53,10 @@ const policyFields = [
   'movable',
 ];
 
-// The document ACL parser accepts one capability or a non-empty array; the
-// tree parser requires arrays.
-const documentCapability = {enum: ['read', 'comment', 'edit', 'write', 'review']};
-
-const documentCapabilities = {
-  oneOf: [documentCapability, {type: 'array', items: documentCapability}],
-};
-
 const treeCapabilities = {
   type: 'array',
+  minItems: 1,
+  uniqueItems: true,
   items: {enum: ['read', 'comment', 'edit', 'review', 'manage_tree']},
 };
 
@@ -90,19 +83,10 @@ export const manifestSchema: Record<string, unknown> = {
         },
       ],
     },
-    approval: {
-      type: 'object',
-      properties: {
-        mode: {const: 'single'},
-        role: {const: 'reviewer'},
-      },
-      required: ['mode', 'role'],
-      additionalProperties: false,
-    },
     table: {
       type: 'object',
       properties: {
-        columns: {type: 'array', items: {type: 'string'}},
+        columns: {type: 'array', minItems: 1, items: {type: 'string'}},
         initialRows: {
           type: 'array',
           items: {type: 'array', items: {type: 'string'}},
@@ -111,19 +95,9 @@ export const manifestSchema: Record<string, unknown> = {
       required: ['columns'],
       additionalProperties: false,
     },
-    schemaOneBlock: {
+    block: {
       type: 'object',
       properties: blockProperties,
-      required: ['key', 'type', 'label', 'required'],
-      additionalProperties: false,
-    },
-    schemaTwoBlock: {
-      type: 'object',
-      properties: {
-        ...blockProperties,
-        section: {type: 'string'},
-        readonly: {type: 'boolean'},
-      },
       required: ['key', 'type', 'label', 'required'],
       additionalProperties: false,
     },
@@ -152,38 +126,11 @@ export const manifestSchema: Record<string, unknown> = {
     workflow: {
       type: 'object',
       properties: {
-        id: nonEmptyString,
-        version: {type: 'integer'},
+        id: {const: 'flowdoc/single-review'},
+        version: {const: 1},
       },
       required: ['id', 'version'],
       additionalProperties: false,
-    },
-    section: {
-      type: 'object',
-      properties: {
-        key: nonEmptyString,
-        label: localizedText,
-        instructions,
-        lockOverrideRoles: {type: 'array', items: {type: 'string'}},
-      },
-      required: ['key', 'label'],
-      additionalProperties: false,
-    },
-    documentCapabilities,
-    documentAcl: {
-      type: 'object',
-      additionalProperties: {
-        type: 'object',
-        properties: {
-          label: localizedText,
-          sections: {
-            type: 'object',
-            additionalProperties: {$ref: '#/definitions/documentCapabilities'},
-          },
-        },
-        required: ['label', 'sections'],
-        additionalProperties: false,
-      },
     },
     movable: {
       type: 'object',
@@ -194,15 +141,15 @@ export const manifestSchema: Record<string, unknown> = {
       required: ['reorder', 'reparent'],
       additionalProperties: false,
     },
-    partialTreePolicy: {
-      type: 'object',
-      properties: policyProperties,
-      additionalProperties: false,
-    },
     completeTreePolicy: {
       type: 'object',
       properties: policyProperties,
       required: policyFields,
+      additionalProperties: false,
+    },
+    partialTreePolicy: {
+      type: 'object',
+      properties: policyProperties,
       additionalProperties: false,
     },
     placementTreePolicy: {
@@ -224,23 +171,27 @@ export const manifestSchema: Record<string, unknown> = {
       required: ['label', 'capabilities'],
       additionalProperties: false,
     },
-    templateReference: {
+    treeAcl: {
       type: 'object',
       properties: {
-        id: nonEmptyString,
-        version,
+        owner: {$ref: '#/definitions/treeRole'},
       },
-      required: ['id', 'version'],
+      required: ['owner'],
+      additionalProperties: {$ref: '#/definitions/treeRole'},
+    },
+    hostRoleExpectations: {
+      type: 'object',
+      properties: {
+        read: {type: 'array', items: {type: 'string'}},
+        edit: {type: 'array', items: {type: 'string'}},
+      },
       additionalProperties: false,
     },
     content: {
       oneOf: [
         {
           type: 'object',
-          properties: {
-            kind: {const: 'document'},
-            template: {$ref: '#/definitions/templateReference'},
-          },
+          properties: {kind: {const: 'document'}},
           required: ['kind'],
           additionalProperties: false,
         },
@@ -248,16 +199,9 @@ export const manifestSchema: Record<string, unknown> = {
           type: 'object',
           properties: {
             kind: {const: 'host'},
-            hostType: {type: 'string'},
+            hostType: {type: 'string', minLength: 1},
             hostConfig: {type: 'object'},
-            hostRoleExpectations: {
-              type: 'object',
-              properties: {
-                read: {type: 'array', items: {type: 'string'}},
-                edit: {type: 'array', items: {type: 'string'}},
-              },
-              additionalProperties: false,
-            },
+            hostRoleExpectations: {$ref: '#/definitions/hostRoleExpectations'},
           },
           required: ['kind', 'hostType', 'hostConfig'],
           additionalProperties: false,
@@ -268,11 +212,15 @@ export const manifestSchema: Record<string, unknown> = {
       type: 'object',
       properties: {
         label: localizedText,
-        instructions,
+        instructions: localizedText,
         content: {$ref: '#/definitions/content'},
-        hostTypes: {type: 'array', items: {type: 'string'}},
+        hostTypes: {type: 'array', minItems: 1, items: {type: 'string'}},
         authoring: {$ref: '#/definitions/partialTreePolicy'},
         acl: {$ref: '#/definitions/treeAclOverride'},
+        blocks: {type: 'array', items: {$ref: '#/definitions/block'}},
+        checks: {type: 'array', items: {$ref: '#/definitions/check'}},
+        lockOverrideRoles: {type: 'array', items: {type: 'string'}},
+        review: {enum: ['required', 'optional', 'none']},
       },
       required: ['label', 'content'],
       additionalProperties: false,
@@ -283,8 +231,7 @@ export const manifestSchema: Record<string, unknown> = {
         key: nonEmptyString,
         type: nonEmptyString,
         label: localizedText,
-        instructions,
-        content: {$ref: '#/definitions/content'},
+        instructions: localizedText,
         authoring: {$ref: '#/definitions/placementTreePolicy'},
         acl: {$ref: '#/definitions/treeAclOverride'},
         children: {
@@ -295,109 +242,61 @@ export const manifestSchema: Record<string, unknown> = {
       required: ['key', 'type', 'label', 'children'],
       additionalProperties: false,
     },
-  },
-  oneOf: [
-    {
+    rootPlacement: {
       type: 'object',
       properties: {
-        schema: {const: 1},
-        id: nonEmptyString,
-        version,
-        defaultLocale: nonEmptyString,
+        key: nonEmptyString,
+        type: nonEmptyString,
         label: localizedText,
-        instructions,
-        approval: {$ref: '#/definitions/approval'},
-        blocks: {
-          type: 'array',
-          items: {$ref: '#/definitions/schemaOneBlock'},
-        },
-        checks: {
-          type: 'array',
-          items: {$ref: '#/definitions/check'},
-        },
-      },
-      required: ['schema', 'id', 'version', 'label', 'approval', 'blocks', 'checks'],
-      additionalProperties: false,
-    },
-    {
-      type: 'object',
-      properties: {
-        schema: {const: 2},
-        id: nonEmptyString,
-        version,
-        defaultLocale: nonEmptyString,
-        label: localizedText,
-        instructions,
-        workflow: {$ref: '#/definitions/workflow'},
-        sections: {
-          type: 'array',
-          minItems: 1,
-          items: {$ref: '#/definitions/section'},
-        },
-        acl: {$ref: '#/definitions/documentAcl'},
-        blocks: {
-          type: 'array',
-          items: {$ref: '#/definitions/schemaTwoBlock'},
-        },
-        checks: {
-          type: 'array',
-          items: {$ref: '#/definitions/check'},
-        },
-      },
-      required: ['schema', 'id', 'version', 'label', 'workflow', 'sections', 'blocks', 'checks'],
-      additionalProperties: false,
-    },
-    {
-      type: 'object',
-      properties: {
-        schema: {const: 3},
-        kind: {const: 'tree'},
-        id: nonEmptyString,
-        version,
-        defaultLocale: {enum: ['en', 'ar']},
-        label: localizedText,
-        instructions,
-        acl: {
-          type: 'object',
-          additionalProperties: {$ref: '#/definitions/treeRole'},
-        },
+        instructions: localizedText,
         authoring: {$ref: '#/definitions/completeTreePolicy'},
-        sectionTypes: {
-          type: 'object',
-          minProperties: 1,
-          additionalProperties: {$ref: '#/definitions/sectionType'},
-        },
-        legacyMigration: {
-          type: 'object',
-          properties: {
-            rootPlacement: nonEmptyString,
-            sectionType: nonEmptyString,
-          },
-          required: ['rootPlacement', 'sectionType'],
-          additionalProperties: false,
-        },
-        tree: {
-          type: 'object',
-          properties: {
-            root: {$ref: '#/definitions/placement'},
-          },
-          required: ['root'],
-          additionalProperties: false,
+        acl: {$ref: '#/definitions/treeAclOverride'},
+        children: {
+          type: 'array',
+          items: {$ref: '#/definitions/placement'},
         },
       },
-      required: [
-        'schema',
-        'kind',
-        'id',
-        'version',
-        'defaultLocale',
-        'label',
-        'acl',
-        'authoring',
-        'sectionTypes',
-        'tree',
-      ],
+      required: ['key', 'type', 'label', 'authoring', 'children'],
       additionalProperties: false,
     },
+  },
+  type: 'object',
+  properties: {
+    schema: {const: 1},
+    kind: {const: 'tree'},
+    id: nonEmptyString,
+    version,
+    defaultLocale: {enum: ['en', 'ar']},
+    label: localizedText,
+    instructions: localizedText,
+    acl: {$ref: '#/definitions/treeAcl'},
+    authoring: {$ref: '#/definitions/completeTreePolicy'},
+    workflow: {$ref: '#/definitions/workflow'},
+    sectionTypes: {
+      type: 'object',
+      minProperties: 1,
+      additionalProperties: {$ref: '#/definitions/sectionType'},
+    },
+    tree: {
+      type: 'object',
+      properties: {
+        root: {$ref: '#/definitions/rootPlacement'},
+      },
+      required: ['root'],
+      additionalProperties: false,
+    },
+  },
+  required: [
+    'schema',
+    'kind',
+    'id',
+    'version',
+    'defaultLocale',
+    'label',
+    'acl',
+    'authoring',
+    'sectionTypes',
+    'tree',
   ],
+  additionalProperties: false,
 };

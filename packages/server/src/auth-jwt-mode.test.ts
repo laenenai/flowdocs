@@ -21,7 +21,6 @@ import type {
   Capability,
   DocumentRole,
 } from './auth-types.js';
-import type {DocumentTemplateManifest} from './templates/types.js';
 
 // Authorization helpers call documentExists after the token and capability
 // checks. Mock it so these tests stay focused on security boundaries and do
@@ -89,7 +88,6 @@ type TokenOverrides = {
   prefix?: string | null;
   role?: string;
   subject?: string | null;
-  templateRoles?: unknown;
 };
 
 async function signToken(overrides: TokenOverrides = {}): Promise<string> {
@@ -98,9 +96,6 @@ async function signToken(overrides: TokenOverrides = {}): Promise<string> {
     color: '#2563eb',
     role: overrides.role ?? 'editor',
   };
-  if (overrides.templateRoles !== undefined) {
-    payload.templateRoles = overrides.templateRoles;
-  }
   if (overrides.bucket !== null) {
     payload.bucket = overrides.bucket ?? 'acme';
   }
@@ -345,20 +340,6 @@ describe('JWT-mode REST boundaries', () => {
     expect(claims.documentId).toBeUndefined();
   });
 
-  it('rejects malformed templateRoles claims with 401', async () => {
-    const token = await signToken({
-      templateRoles: {'controlled-policy': ['Finance Reviewer']},
-    });
-    await expectStatus(
-      auth.requireDocumentAccess(
-        fakeRequest(`Bearer ${token}`),
-        DOCUMENT_ID,
-        'read',
-      ),
-      401,
-    );
-  });
-
   it('rejects an alg=none token with 401', async () => {
     await expectStatus(
       auth.requireDocumentAccess(
@@ -536,16 +517,6 @@ describe('api.ts route capability audit', () => {
       expected.size,
     );
 
-    const sectionBlockRoutes = new Set([
-      'PUT /api/documents/:id/blocks/:blockId/markdown',
-      'DELETE /api/documents/:id/blocks/:blockId',
-    ]);
-    const sectionThreadRoutes = new Set([
-      'POST /api/documents/:id/comments/:threadId/replies',
-      'PATCH /api/documents/:id/comments/:threadId',
-      'DELETE /api/documents/:id/comments/:threadId',
-    ]);
-
     for (const route of routes) {
       const capability = expected.get(route.key);
       if (capability === undefined) {
@@ -557,22 +528,6 @@ describe('api.ts route capability audit', () => {
         expect(route.block).toContain('moveDocumentRecord(');
         continue;
       }
-      if (sectionBlockRoutes.has(route.key)) {
-        expect(
-          route.block,
-          `${route.key} must call requireBlockAccess(..., '${capability}')`,
-        ).toContain(`requireBlockAccess(`);
-        expect(route.block).toContain(`'${capability}'`);
-        continue;
-      }
-      if (sectionThreadRoutes.has(route.key)) {
-        expect(
-          route.block,
-          `${route.key} must call requireThreadAccess(..., '${capability}')`,
-        ).toContain(`requireThreadAccess(`);
-        expect(route.block).toContain(`'${capability}'`);
-        continue;
-      }
       expect(
         route.block,
         `${route.key} must call requireDocumentAccess(req, id, '${capability}')`,
@@ -582,35 +537,6 @@ describe('api.ts route capability audit', () => {
 });
 
 describe('Hocuspocus authorization', () => {
-  const sectionManifest: DocumentTemplateManifest = {
-    schema: 2,
-    id: 'controlled-policy',
-    version: '2.0.0',
-    defaultLocale: 'en',
-    label: {en: 'Controlled policy'},
-    workflow: {id: 'flowdoc/single-review', version: 1},
-    sections: [
-      {key: 'finance', label: {en: 'Finance'}},
-      {key: 'legal', label: {en: 'Legal'}},
-    ],
-    acl: {
-      'finance-reviewer': {
-        label: {en: 'Finance reviewer'},
-        sections: {finance: ['read', 'comment', 'write', 'review']},
-      },
-      'finance-reader': {
-        label: {en: 'Finance reader'},
-        sections: {finance: ['read']},
-      },
-    },
-    blocks: [],
-    checks: [],
-  };
-
-  async function withPinnedTemplate() {
-    return {manifest: sectionManifest, templateId: 'controlled-policy'};
-  }
-
   it('rejects a missing token', async () => {
     await expect(
       collab.authorizeCollaborationConnection(
@@ -698,7 +624,6 @@ describe('Hocuspocus authorization', () => {
       token,
       connectionConfig,
       async () => locationOf(),
-      async () => null,
     );
 
     expect(connectionConfig.readOnly).toBe(readOnly);
@@ -713,7 +638,6 @@ describe('Hocuspocus authorization', () => {
       token,
       {readOnly: false},
       async () => locationOf(),
-      async () => null,
     );
 
     expect(authRequest.isInternalOperationContext(context)).toBe(false);
@@ -726,7 +650,6 @@ describe('Hocuspocus authorization', () => {
       await signToken({role: 'editor'}),
       {readOnly: false},
       async () => locationOf(),
-      async () => null,
     );
     context.access = {...context.access, expiresAt: Date.now() - 1};
     const configuration = collab.buildCollaborationServerConfiguration({record: vi.fn()} as never);
@@ -754,7 +677,6 @@ describe('Hocuspocus authorization', () => {
       await signToken({role: 'editor'}),
       {readOnly: false},
       async () => locationOf(),
-      async () => null,
     );
     context.access = {...context.access, expiresAt: Date.now() - 1};
     const sender = new Y.Doc();
@@ -780,7 +702,6 @@ describe('Hocuspocus authorization', () => {
       await signToken({role: 'editor'}),
       {readOnly: false},
       async () => locationOf(),
-      async () => null,
     );
     const configuration = collab.buildCollaborationServerConfiguration({record: vi.fn()} as never);
 
@@ -803,10 +724,10 @@ describe('Hocuspocus authorization', () => {
     const configA = {readOnly: false};
     const configB = {readOnly: false};
     const first = await collab.authorizeCollaborationConnection(
-      DOCUMENT_ID, token, configA, async () => locationOf(), async () => null,
+      DOCUMENT_ID, token, configA, async () => locationOf(),
     );
     const second = await collab.authorizeCollaborationConnection(
-      DOCUMENT_ID, token, configB, async () => locationOf(), async () => null,
+      DOCUMENT_ID, token, configB, async () => locationOf(),
     );
     expect(first.connectionId).toEqual(expect.any(String));
     expect(second.connectionId).toEqual(expect.any(String));
@@ -819,7 +740,7 @@ describe('Hocuspocus authorization', () => {
     const admittedAt = Date.now() - 5 * 60 * 1_000;
     const first = await collab.authorizeCollaborationConnection(
       DOCUMENT_ID, await signToken({expiresAt: Math.floor(Date.now() / 1000) + 900}),
-      {readOnly: false}, async () => locationOf(), async () => null,
+      {readOnly: false}, async () => locationOf(),
       {now: () => admittedAt},
     );
     const configuration = collab.buildCollaborationServerConfiguration({record: vi.fn()} as never);
@@ -835,97 +756,7 @@ describe('Hocuspocus authorization', () => {
     expect(refreshed.connectionDeadline).toBeLessThan(Date.now() + 900_000);
   });
 
-  it('grants a writable connection to a viewer with a section write grant', async () => {
-    const token = await signToken({
-      role: 'viewer',
-      templateRoles: {'controlled-policy': ['finance-reviewer']},
-    });
-    const connectionConfig = {readOnly: false};
-    const context = await collab.authorizeCollaborationConnection(
-      DOCUMENT_ID,
-      token,
-      connectionConfig,
-      async () => locationOf(),
-      withPinnedTemplate,
-    );
-
-    expect(connectionConfig.readOnly).toBe(false);
-    expect(context.role).toBe('viewer');
-  });
-
-  it('keeps a viewer read-only when the named role grants no write', async () => {
-    const token = await signToken({
-      role: 'viewer',
-      templateRoles: {'controlled-policy': ['finance-reader']},
-    });
-    const connectionConfig = {readOnly: false};
-    await collab.authorizeCollaborationConnection(
-      DOCUMENT_ID,
-      token,
-      connectionConfig,
-      async () => locationOf(),
-      withPinnedTemplate,
-    );
-
-    expect(connectionConfig.readOnly).toBe(true);
-  });
-
-  it('ignores grants for a template other than the pinned template', async () => {
-    const token = await signToken({
-      role: 'viewer',
-      templateRoles: {'another-template': ['finance-reviewer']},
-    });
-    const connectionConfig = {readOnly: false};
-    await collab.authorizeCollaborationConnection(
-      DOCUMENT_ID,
-      token,
-      connectionConfig,
-      async () => locationOf(),
-      withPinnedTemplate,
-    );
-
-    expect(connectionConfig.readOnly).toBe(true);
-  });
-
-  it('fails closed to read-only when the pinned template is missing', async () => {
-    const token = await signToken({
-      role: 'viewer',
-      templateRoles: {'controlled-policy': ['finance-reviewer']},
-    });
-    const connectionConfig = {readOnly: false};
-    await collab.authorizeCollaborationConnection(
-      DOCUMENT_ID,
-      token,
-      connectionConfig,
-      async () => locationOf(),
-      async () => null,
-    );
-
-    expect(connectionConfig.readOnly).toBe(true);
-  });
-
-  it('fails closed to read-only when the template cannot be loaded', async () => {
-    const token = await signToken({
-      role: 'commenter',
-      templateRoles: {'controlled-policy': ['finance-reviewer']},
-    });
-    const connectionConfig = {readOnly: false};
-    await expect(
-      collab.authorizeCollaborationConnection(
-        DOCUMENT_ID,
-        token,
-        connectionConfig,
-        async () => locationOf(),
-        async () => {
-          throw new Error('template unavailable');
-        },
-      ),
-    ).resolves.toMatchObject({role: 'commenter'});
-
-    expect(connectionConfig.readOnly).toBe(true);
-  });
-
-  it('keeps base writers writable without resolving template grants', async () => {
+  it('keeps base writers writable without loading a template', async () => {
     const token = await signToken({role: 'editor'});
     const connectionConfig = {readOnly: false};
     await collab.authorizeCollaborationConnection(
@@ -933,9 +764,6 @@ describe('Hocuspocus authorization', () => {
       token,
       connectionConfig,
       async () => locationOf(),
-      async () => {
-        throw new Error('must not load the template for a base writer');
-      },
     );
 
     expect(connectionConfig.readOnly).toBe(false);

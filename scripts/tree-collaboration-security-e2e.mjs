@@ -347,9 +347,16 @@ async function expectMutationCloses(tree, label, mutate) {
 }
 
 async function createDocument(title) {
-  return api(ONE, '/api/documents', {
-    method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({title}),
-  });
+  const document = {
+    id: randomUUID(),
+    bucket: 'default',
+    key: `trees/${randomUUID()}`,
+    title,
+  };
+  await sql(`INSERT INTO documents (id, bucket, key, title)
+    VALUES (${literal(document.id)}, ${literal(document.bucket)},
+      ${literal(document.key)}, ${literal(document.title)})`);
+  return document;
 }
 
 async function seedTree() {
@@ -360,11 +367,11 @@ async function seedTree() {
   const rootId = randomUUID();
   const firstId = randomUUID();
   const secondId = randomUUID();
-  const bond = JSON.stringify({kind: 'document', template: null});
+  const bond = JSON.stringify({kind: 'document'});
   await sql(`
     INSERT INTO document_trees
-      (document_id, tree_version, template_id, template_version, template_manifest_hash, migration_state)
-    SELECT ${literal(container.id)}, 1, template_id, version, manifest_hash, 'complete'
+      (document_id, tree_version, template_id, template_version, template_manifest_hash)
+    SELECT ${literal(container.id)}, 1, template_id, version, manifest_hash
       FROM templates WHERE template_id = 'flowdoc/default-tree' AND version = '1.0.0';
     INSERT INTO document_tree_content (content_document_id, tree_document_id) VALUES
       (${literal(rootContent.id)}, ${literal(container.id)}),
@@ -375,11 +382,11 @@ async function seedTree() {
        content, placement_key, section_type_key, acl)
     VALUES
       (${literal(rootId)}, ${literal(container.id)}, NULL, 0, 'section', 'Security root',
-       ${literal(rootContent.id)}, ${literal(bond)}::jsonb, 'root', 'document', '{}'),
+       ${literal(rootContent.id)}, ${literal(bond)}::jsonb, 'root', 'overview', '{}'),
       (${literal(firstId)}, ${literal(container.id)}, ${literal(rootId)}, 0, 'section', 'First',
-       ${literal(firstContent.id)}, ${literal(bond)}::jsonb, NULL, 'document', '{}'),
+       ${literal(firstContent.id)}, ${literal(bond)}::jsonb, 'overview', 'overview', '{}'),
       (${literal(secondId)}, ${literal(container.id)}, ${literal(rootId)}, 1, 'section', 'Second',
-       ${literal(secondContent.id)}, ${literal(bond)}::jsonb, NULL, 'document', '{}');
+       ${literal(secondContent.id)}, ${literal(bond)}::jsonb, 'details', 'details', '{}');
   `);
   return {documentId: container.id, rootId, firstId, secondId, rootContentId: rootContent.id, secondContentId: secondContent.id};
 }
@@ -397,12 +404,12 @@ async function publishUpgradeTemplate() {
   const raw = await sqlValue("SELECT manifest::text FROM templates WHERE template_id = 'flowdoc/default-tree' AND version = '1.0.0'");
   const manifest = JSON.parse(raw);
   manifest.version = '1.1.0';
-  manifest.tree.root.children.push({key: 'appendix', type: 'document', label: {en: 'Appendix'}, children: [], authoring: {presence: 'required'}});
+  manifest.tree.root.children.push({key: 'appendix', type: 'details', label: {en: 'Appendix'}, children: [], authoring: {presence: 'required'}});
   const hash = createHash('sha256').update(JSON.stringify(canonical(manifest)), 'utf8').digest('hex');
   await sql(`INSERT INTO templates
-    (template_id, version, scope, bucket, status, label, manifest, manifest_hash, schema_version, published_at)
+    (template_id, version, scope, bucket, status, label, manifest, manifest_hash, published_at)
     VALUES ('flowdoc/default-tree', '1.1.0', 'deployment', NULL, 'published', ${literal(JSON.stringify(manifest.label))}::jsonb,
-      ${literal(JSON.stringify(manifest))}::jsonb, ${literal(hash)}, 3, now())`);
+      ${literal(JSON.stringify(manifest))}::jsonb, ${literal(hash)}, now())`);
 }
 
 async function storedRevision(documentId) {
@@ -453,7 +460,7 @@ async function proveMutationFences(tree) {
   const token3 = await devToken(ONE, tree.documentId);
   const added = await expectMutationCloses(tree, 'add/content-bond creation', () =>
     apiWithTree(ONE, tree, token3, 'POST', `/api/documents/${tree.documentId}/tree/nodes`, 3,
-      {parentId: tree.rootId, sectionTypeKey: 'document', placementKey: null, position: 2, label: 'Temporary child'}));
+      {parentId: tree.rootId, sectionTypeKey: 'details', placementKey: null, position: 2, label: 'Temporary child'}));
   const token4 = await devToken(ONE, tree.documentId);
   await expectMutationCloses(tree, 'subtree remove/detach', () =>
     apiWithTree(ONE, tree, token4, 'DELETE', `/api/documents/${tree.documentId}/tree/nodes/${added.node.id}`, 4, {}));
@@ -470,40 +477,6 @@ async function proveMutationFences(tree) {
     return preview;
   });
   return plan;
-}
-
-async function proveLegacyMigrationAndGrantFence() {
-  const container = await createDocument(`Legacy security tree ${randomUUID()}`);
-  const rootContent = await createDocument(`Legacy security content ${randomUUID()}`);
-  const rootId = randomUUID();
-  // A legacy fragment with non-default broad named-role data exercises the
-  // owner-only migration diff rather than an already-complete no-op.
-  const acl = JSON.stringify({owner: ['read', 'edit', 'manage_tree']});
-  await sql(`
-    INSERT INTO document_trees (document_id) VALUES (${literal(container.id)});
-    INSERT INTO document_nodes (id, document_id, parent_id, position, kind, label, content_document_id, acl)
-    VALUES (${literal(rootId)}, ${literal(container.id)}, NULL, 0, 'section', 'Legacy root', ${literal(rootContent.id)}, ${literal(acl)}::jsonb);
-  `);
-  const tree = {documentId: container.id, rootId, rootContentId: rootContent.id};
-  const opened = await openPair(tree);
-  await compose(['exec', '-T', 'server-1', 'node', '--input-type=module', '--eval', `
-    const [{SERVICE_ACTOR}, {internalOperationContext}, {migrateLegacyTrees}, {pool}] = await Promise.all([
-      import('./packages/server/dist/auth.js'), import('./packages/server/dist/auth-request.js'),
-      import('./packages/server/dist/tree/migration.js'), import('./packages/server/dist/db-pool.js')]);
-    const result = await migrateLegacyTrees({actor: internalOperationContext(SERVICE_ACTOR).user});
-    await pool.end();
-    if (result.failed || result.ownerOnly < 1) process.exit(2);
-  `]);
-  await Promise.all(opened.rooms.map((room) => room.waitClosed(20_000)));
-  log('legacy migration/content-bond+ACL change: both instances closed every tree room');
-
-  const token = await devToken(ONE, tree.documentId);
-  const preview = await apiWithTree(ONE, tree, token, 'POST', `/api/documents/${tree.documentId}/tree/migration/grants/preview`, undefined,
-    {target: {id: 'flowdoc/default-tree', version: '1.1.0'}});
-  const current = await currentTree(ONE, tree);
-  await expectMutationCloses(tree, 'migration grant approval', () =>
-    apiWithTree(ONE, tree, token, 'POST', `/api/documents/${tree.documentId}/tree/migration/grants/approve`, current.treeVersion,
-      {target: {id: 'flowdoc/default-tree', version: '1.1.0'}, diffHash: preview.diffHash, approve: true}));
 }
 
 async function proveDroppedWakeupRecovery(tree) {
@@ -1032,7 +1005,6 @@ async function main() {
   const tree = await seedTree();
   await publishUpgradeTemplate();
   await proveMutationFences(tree);
-  await proveLegacyMigrationAndGrantFence();
   await proveDroppedWakeupRecovery(tree);
   await proveStaleDebouncedStore(tree);
   await waitForStableTransport();

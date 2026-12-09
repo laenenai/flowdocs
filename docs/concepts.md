@@ -9,7 +9,7 @@ fields and endpoints exist.
 FlowDoc is four packages with one dependency direction:
 
 ```text
-apps/web ──────────────► packages/react (flowdoc)
+apps/flowdoc-app/web ──► packages/react (flowdoc)
     │                         │
     │                         └── Lexical 0.54 + Yjs 13 + Hocuspocus client
     │
@@ -24,66 +24,50 @@ apps/web ──────────────► packages/react (flowdoc)
 
 | Package | Owns | Does not own |
 | --- | --- | --- |
-| `packages/server` | Authentication and authorization, persistence, live rooms, requirements, templates registry, import/export, encryption | Host UI, document list routing |
+| `packages/server` | Authentication and authorization, persistence, live rooms, tree review, templates registry, encryption | Host UI, document list routing |
 | `packages/react` | Editor session: Y.Doc, provider, awareness, toolbar, comments UI, translation pane, section policy UX | Token minting, document create/list, backend anchors |
 | `packages/mcp` | stdio MCP tools that call the HTTP API | Database or storage credentials |
-| `apps/web` | Sandbox UI, dev token flow, document/template pages | Product contracts |
+| `apps/flowdoc-app/web` | Go app SPA: tree gallery, authoring, section review | Product contracts |
 
-The server is the authority. The editor's policy props and the requirements
+The server is the authority. The editor's policy props and the tree requirements
 projection are **hints for UX**; every REST route and Hocuspocus connection
 re-checks access on the server.
 
-## Documents and templates
+## Trees, sections, and templates
 
-A **document** is a live collaborative Yjs document with a stable id and an
-S3-style address `bucket/key`. Its content is stored as an encrypted Yjs
-snapshot in Postgres; every edit also appends to an append-only history log.
+A **tree** is the unit users create and review. It is a content-free structure
+of section nodes over one content document per node. A **section** owns a
+Lexical document; its blocks, checks, review mode, and lock overrides come from
+its **section type**.
 
-A **template** is a published, immutable manifest: ordered blocks, sections,
-required/optional flags, instructions, checks, and a pinned workflow. A document
-created from a template records the template id and version and copies the
-manifest's block positions into `document_blocks` with fresh, stable block ids.
+A **template** is a published, immutable schema-1 tree manifest. It declares:
+
+- section types, each owning blocks, checks, and a review mode;
+- ACL roles and authoring policy;
+- the initial placement graph;
+- an optional pinned workflow.
+
+Creating a tree materializes the placement graph, one content document per
+node, and the section block records. The tree records the exact template id,
+version, and canonical manifest hash, and keeps resolving that pin even after a
+new version is published.
 
 Key consequences:
 
-- Templates are versioned and **immutable**. Publishing `vendor-policy@1.0.0`
-  twice with the same manifest is idempotent; publishing different content
-  under the same version is rejected. Change the version.
-- A document remains pinned to the version it was created from, even after a
-  newer template version is published.
-- Template blocks are tracked positions. Authors can add untracked blocks and
-  edit tracked blocks; the requirements projection reports both.
-- Section labels and instructions are template chrome, not blocks. Moving a
-  block between sections changes the approval digest even when its text is
-  unchanged.
-
-## Flat and sectioned documents
-
-FlowDoc supports two template schemas and the documents they create.
-
-| | Schema 1 (flat) | Schema 2 (sectioned) |
-| --- | --- | --- |
-| `schema` | `1` | `2` |
-| Block placement | Direct children of the document root | Inside ordered `SectionNode` wrappers |
-| `sections` | Not allowed | Required, at least one |
-| `acl` | Not allowed | Optional named section roles |
-| `workflow` | Not allowed; `approval` is required | Required pinned workflow |
-| Block `section` / `readonly` | Not allowed | Allowed |
-| `table.initialRows` | Not allowed | Allowed |
-| Digest version | `1` | `2` |
-| Requirements `sections` | Empty | One entry per section |
-
-Schema 1 is the original flat format. Schema 2 adds ordered sections, named
-section ACLs, a pinned workflow, per-block instructions, read-only blocks, and
-seeded table rows. The editor keeps schema-2 content inside sections: a stray
-root block moves into the preceding section (or the first one) when the editor
-loads it.
+- Templates are versioned and **immutable**. Publishing the same version and
+  manifest twice is idempotent; publishing different content under the same
+  version is rejected.
+- Structure actions (add, rename, move, remove) are governed by the server's
+  per-node `authoring` projection; clients never infer them from a role.
+- Hidden nodes are omitted from a filtered snapshot, never masked. A child is
+  visible only when its parent is visible.
+- A tree snapshot is optimistic-concurrency controlled by
+  `If-Match: "tree-<n>"`; every structural mutation advances `treeVersion`.
+- Section labels and instructions are template chrome, not blocks.
 
 The authoritative shapes are
-[`packages/server/src/templates/types.ts`](../packages/server/src/templates/types.ts)
-and the validator in
-[`validate.ts`](../packages/server/src/templates/validate.ts). The field-by-field
-guide is [Template reference](templates.md).
+[`packages/server/src/templates/tree-manifest.ts`](../packages/server/src/templates/tree-manifest.ts)
+and the field-by-field guide is [Tree template reference](templates.md).
 
 ## Live collaboration: Yjs, Hocuspocus, Postgres
 
@@ -120,206 +104,120 @@ and the schema; WebSocket readiness also follows the Redis heartbeat, and an
 instance fences collaboration sockets when either dependency is unhealthy. See
 [Operations — deployment shape](operations.md#deployment-shape).
 
-## Requirements projection
+## Tree requirements and review
 
-`GET /api/documents/:id/requirements` returns the reviewer-facing view of a
-live document. It is computed from the pinned manifest, the live block
-projection, sign-offs, checks, comments, workflow state, and the caller's
-claims.
+`GET /api/documents/:id/tree/requirements` is the reviewer-facing projection
+computed from the pinned manifest, the live section content, section sign-offs,
+checks, comments, and the caller's claims. It only hints at what the caller may
+do; every action route re-checks its own capability.
 
-The top-level shape:
+The projection reports the tree state (`draft`, `in_review`, `accepted`,
+`returned`) and, for each visible section:
 
-| Field | Meaning |
-| --- | --- |
-| `status` | `draft`, `ready`, `submitted`, `accepted`, `returned`, or `reopened`. |
-| `manifestDigest` | The digest the caller must echo to submit/accept. |
-| `template` | `{id, version, label}` or `null` for an untemplated document. |
-| `summary` | Required totals/met, required approved, blocking comments, submission readiness. |
-| `sections` | Ordered sections with derived status, caller capabilities, `canUnlock`, and required progress. |
-| `blocks` | One row per tracked or untracked live block: presence, status, digest, stale, sign-off, allowed actions, section, lock state, last lock event. |
-| `checks` | Deterministic check results with severity and status. |
-| `comments` | Thread id, block id, blocking/resolved flags, quote, and whether the caller can manage blocking. |
-| `workflow` | Pinned workflow id/version and projected state. |
-| `digestVersion` | `1` for flat, `2` for section-aware. |
-| `reasons` | Document-level policy hints and remediations. |
-| `latestSignoff` / `latestStatusEvent` | Most recent review evidence. |
-| `allowedActions` | Document-level action hints. |
-| `canManageBlockingComments` | Raw `review` capability for blockers, independent of self-approval hints. |
+- `state` (`draft`, `submitted`, `accepted`, `returned`, `changed`), the
+  current digest, and the immutable submission digest;
+- required blocks, check results, and lock state;
+- the latest sign-off and the caller's allowed actions.
 
-Section status is **derived** from its blocks and is never a separate gate:
-submitting still requires every required block in every section. Per-block
-denials are represented by absent actions plus `locked`/`canUnlock`, not by a
-repeated reason string.
-
-The projection is a hint. Every action route re-checks its own capability:
-
-| Action | Capability |
-| --- | --- |
-| Read requirements | document `read` |
-| Submit | `write` |
-| Approve a block, accept, return, reopen | `review` (and not the author) |
-| Mark/clear a blocking comment | `review` |
-| Unlock/lock a read-only block | section `write` plus owner or a lock-override role |
-
-## Digests and acceptance
-
-A digest is a SHA-256 over canonical JSON. FlowDoc uses two levels.
-
-**Block digest.** The canonical projection of one block: stable `blockId`,
-type, attributes, text, text format, ordered inline content, list items, table
-structure, assets, and anchors. In schema 2 the live `sectionKey` is included,
-so moving a block to another section changes its digest even when its text is
-identical. Comment marks and other non-content state are absent, so adding a
-comment cannot stale an approval.
-
-**Manifest digest.** SHA-256 over the template id, template version, and the
-ordered block tuples `{blockId, type, required, digest}`. Reordering, adding,
-deleting, or editing a block changes it. `digestVersion: 2` binds the ordered
-section keys, section order, and block membership (and any unsectioned blocks);
-section labels and instructions are chrome and do not participate.
-
-Acceptance pins the manifest digest. The review lifecycle is:
+Section review lifecycle:
 
 ```text
-draft / ready / returned / reopened
-              │ submit
-              ▼
-          submitted ── accept ──► accepted
-              │                     │
-              └──── return ────────►┘
-                                    │ reopen
-                                    ▼
-                                reopened
+draft ── submit ──► submitted ── accept ──► accepted
+  ▲                    │                       │
+  │                    └── return ──► returned │
+  └──────────── reopen ────────────────────────┘
 ```
 
-- **Submit** requires every required block present, every blocking check
-  passing, and no open blocking comment.
-- **Accept** requires every required block `approved` at the current digest,
-  all blocking checks passing, and no open blocking comment.
-- The author cannot approve or accept their own document (`403 SelfApproval`).
-- `409 BlockChanged` / `409 DocumentChanged` mean the document moved under the
-  caller; re-read requirements and retry.
-- `409 RequirementsNotMet` / `409 AcceptanceNotMet` include the failing blocks,
-  checks, and blocking comments.
-- Post-acceptance edits change the digest and derive `reopened`. They never
-  mutate the acceptance row. The first mismatch is recorded durably, so an undo
-  back to the accepted bytes still derives `reopened` until a new accept.
-- Marking a blocking comment after acceptance appends a `reopen` event.
-  Resolving it does not restore `accepted`; the author resubmits and a reviewer
-  accepts again.
+- **Submit** requires every required block present and every blocking check
+  passing.
+- **Accept** requires a submitted section at the expected digest, current
+  requirements still passing, and a different principal. The submitter and the
+  section's last editor cannot accept their own section (`403 SelfApproval`).
+- **Return** and **reopen** require a reason.
+- An edit after submission keeps the section `submitted` but makes its digest
+  stale; accepting it fails with `409`. `changed` is a durable recorded
+  transition, so edit-then-undo cannot restore acceptance.
+- The tree aggregate is `accepted` only when every required section is
+  accepted and passes its blocking checks. Tree accept/return/reopen require
+  `manage_tree`.
 
-The workflow is pinned per document. V1 ships exactly one definition,
-`flowdoc/single-review` version `1`, with transitions:
+## Section digests and locks
 
-| Action | From | To |
-| --- | --- | --- |
-| `submit` | `draft`, `ready`, `returned`, `reopened` | `submitted` |
-| `accept` | `submitted` | `accepted` |
-| `return` | `submitted` | `returned` |
-| `reopen` | `accepted`, `reopened` | `reopened` |
+A section digest is a SHA-256 over the canonical projection of the section's
+blocks: stable block id, type, attributes, text, inline content, list/table
+structure, assets, and anchors. Comment marks and lock state are not content,
+so they do not change the digest.
 
-Unknown workflow ids or versions fail closed at publish and at request time
-with `409 UnsupportedDefinition`. There is no silent fallback.
+A section type may declare `readonly: true` blocks. A readonly block starts
+locked and can be edited only after an authorised actor unlocks it:
+
+- Unlocking requires effective `edit` on the section **and** either
+  `manage_tree` or a role named in the section type's `lockOverrideRoles`.
+- Lock/unlock calls the tree block-lock route and appends an audited lock event.
+- A lock change invalidates acceptance even though the content digest is
+  unchanged.
+- Locks are a workflow control enforced by the REST/agent paths and the editor,
+  not a cryptographic seal against a malicious raw Yjs client.
 
 ## Roles and capabilities
 
 Every request carries a verified JWT in production, scoped to one `bucket`,
 one folder-boundary `prefix`, and one base role. An optional `doc` claim narrows
-the token to one document. The base role is a **floor**:
-
-| Capability | viewer | commenter | editor | reviewer | owner |
-| --- | --- | --- | --- | --- | --- |
-| `read` | yes | yes | yes | yes | yes |
-| `comment` | no | yes | yes | yes | yes |
-| `write` | no | no | yes | no | yes |
-| `review` | no | no | no | yes | yes |
-
-Schema-2 templates can declare named roles in `acl`, each mapped to per-section
-capabilities (`read`, `comment`, `write`, `review`). The host signs those
-assignments into the token's `templateRoles` claim:
+the token to one content document. A token may also carry verified `treeGrants`:
 
 ```json
 {
-  "templateRoles": {
-    "vendor-policy": ["finance-reviewer", "legal-person"]
-  }
+  "treeGrants": [
+    {
+      "treeId": "2e9fd023-7bee-4270-a2b2-18d630b7b041",
+      "bucket": "acme",
+      "prefix": "contracts/",
+      "role": "reviewer"
+    }
+  ]
 }
 ```
 
-Rules that matter:
+A tree grant names the tree, bucket, prefix, and role. Node capabilities are
+resolved from the pinned tree ACL for that role; a section-scoped token also
+binds one node and its content document. The token's `doc` claim remains the
+content document while the grant names the tree. Client-supplied roles are
+never trusted.
 
-- Named roles only **add** capabilities. They never subtract from the base
-  role.
-- To scope an editor to one section, mint a lower base role (`viewer` or
-  `commenter`) plus the named role. Minting `editor` grants edit everywhere.
-- Template ids are matched verbatim against the document's pinned `templateId`.
-  They are not bucket-relative.
-- The claim is bounded to 20 template ids, 32 roles per template, template ids
-  up to 200 characters without control characters, and role keys matching
-  `^[a-z][a-z0-9-]{0,63}$`. A malformed claim fails the token closed.
-- `owner` is the administrative escape hatch: it can edit and unlock every
-  section. It is not a template ACL grant.
+The capabilities are `read`, `comment`, `edit`, `review`, and `manage_tree`.
+The built-in role conventions are:
+
+| Capability | viewer | editor | reviewer | owner |
+| --- | --- | --- | --- | --- |
+| `read` | yes | yes | yes | yes |
+| `comment` | no | yes | yes | yes |
+| `edit` | no | yes | no | yes |
+| `review` | no | no | yes | yes |
+| `manage_tree` | no | no | no | yes |
+
+Placement-level ACLs may narrow capabilities for a subtree. `owner` is the
+administrative escape hatch and may resolve every capability on every node.
 
 The resolver lives in
-[`packages/server/src/templates/policy.ts`](../packages/server/src/templates/policy.ts).
-REST content routes and the requirements projection call the same functions, so
-UI hints and enforcement cannot drift.
+[`packages/server/src/templates/tree-policy.ts`](../packages/server/src/templates/tree-policy.ts)
+and [`packages/server/src/templates/exact-acl.ts`](../packages/server/src/templates/exact-acl.ts).
+REST content routes, the tree snapshot, and the requirements projection call the
+same functions, so UI hints and enforcement cannot drift.
 
-## Locks and read-only blocks
-
-A schema-2 block may declare `readonly: true`. A read-only block:
-
-1. Must seed content (`initialText`, `initialItems`, or a table) that satisfies
-   its own blocking checks at publish time.
-2. Starts **locked** when the document is created. `document_blocks.locked`
-   copies `readonly`.
-3. Is protected from editing and removal by the editor, REST block routes, and
-   agent/MCP tools until an authorised actor unlocks it.
-4. Is unlocked and re-locked through
-   `POST /api/documents/:id/blocks/:blockId/lock` with `{locked: false|true}`.
-5. Appends a `document_block_lock_events` audit row on every real change. A
-   request that matches the current state is a no-op and returns no event.
-
-Unlock authorization requires effective `write` on the block's section **and**
-one of:
-
-- base role `owner`, or
-- a named role listed in the section's `lockOverrideRoles` when that list is
-  present, or
-- any effective editor when the section declares no override list.
-
-The lock can be re-applied after edits. The audit history survives re-locking.
-
-Lock state is outside the content digest. If a lock or unlock happens after an
-acceptance, the projection sets `changedSinceAcceptance: true` on that block and
-the document's accepted status is no longer trustworthy without review. The
-content digest itself is unchanged.
-
-> **Important limitation:** block locking is a server-owned flag enforced by
-> the REST/agent paths and the editor. The live Yjs connection is gated at the
-> whole-connection level (can the actor write *any* section?), not per block.
-> The design to remove locked content from Yjs and store it as sealed
-> server-owned content is [ADR 0018](adr/0018-locked-blocks-are-sealed.md),
-> **accepted but not implemented** at this revision. Treat the current lock as
-> a workflow control, not a cryptographic seal against a malicious editor
-> crafting raw Yjs updates.
-
-## Markdown, FlowDoc JSON, and history
+## Markdown and history
 
 - **Yjs** is the live source of truth.
 - **Markdown** is the human/agent interchange format: CommonMark + GFM through
   `@lexical/mdast` 0.54.0. It is lossy for editor-only state such as underline,
   colors, merged cells, and column widths.
-- **`.flowdoc`** is a versioned ZIP containing the Lexical
-  `SerializedEditorState`, comments, optional history, and assets. It preserves
-  custom nodes, anchors, block ids, and supported node state. It is the
-  backup/portability format.
 - **History** stores full Yjs snapshots. Restoring appends a new version; it
   never deletes the old one.
+- **Tree history** stores an immutable snapshot and audit event per
+  `treeVersion`. Restore is owner-only, append-only, and never restores ACLs.
 
-Whole-document Markdown import (`PUT /api/documents/:id/markdown`) is a flat
-feature. A sectioned document rejects it with `409 SectionedDocumentImport`;
-edit individual blocks instead.
+Whole-document Markdown import (`PUT /api/documents/:id/markdown`) applies to a
+single section content document. Tree structure is changed only through the
+tree authoring routes.
 
 ## Buckets and keys
 

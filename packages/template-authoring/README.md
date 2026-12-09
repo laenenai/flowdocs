@@ -97,6 +97,78 @@ a larger app, lazy-load that route (for example with `React.lazy` and
   editor's syntax/schema tooling parses locally only for highlighting and
   advisory diagnostics.
 
+## Starter manifest
+
+The editor authors schema-1 tree manifests. A minimal starter looks like this:
+
+```yaml
+schema: 1
+kind: tree
+id: acme/policy
+version: 1.0.0
+defaultLocale: en
+label:
+  en: Policy
+workflow:
+  id: flowdoc/single-review
+  version: 1
+authoring:
+  presence: optional
+  removal: subtree
+  addChildren: any
+  minChildren: 0
+  maxChildren: null
+  renamable: true
+  movable:
+    reorder: true
+    reparent: true
+acl:
+  owner:
+    label:
+      en: Owner
+    capabilities: [read, comment, edit, review, manage_tree]
+sectionTypes:
+  overview:
+    label:
+      en: Overview
+    content:
+      kind: document
+    review: required
+    blocks:
+      - key: summary
+        type: paragraph
+        label:
+          en: Summary
+        required: true
+        instructions:
+          en: Write a short summary of the policy.
+    checks:
+      - id: summary-filled
+        kind: block_filled
+        block: summary
+        message: Fill in the summary before submitting.
+tree:
+  root:
+    key: root
+    type: overview
+    label:
+      en: Policy
+    authoring:
+      presence: required
+      removal: forbid
+      addChildren: any
+      minChildren: 0
+      maxChildren: null
+      renamable: true
+      movable:
+        reorder: false
+        reparent: false
+    children: []
+```
+
+Blocks and checks belong to `sectionTypes`; the `tree` is a root-first
+placement graph. Schema 2/3 document manifests are not authored here.
+
 ## HTTP client options
 
 Every option of `createHttpTemplateAuthoringClient` is optional; the defaults
@@ -160,12 +232,11 @@ import {
 - `authoringBody({source, format, scope, bucket})` — the publish request body;
   deployment scope omits `bucket` because the server rejects it there.
 - `summarizeManifest(manifest)` — a defensive, render-ready digest of a
-  validated manifest: schema 3 trees become a root-first placement outline
-  (depth and required/optional per placement, with the always-present root
-  excluded from the counts), section types, and the ACL role matrix; schemas
-  1/2 documents become sections, blocks with required badges, and the check
-  count. Unknown input degrades to `kind: 'unknown'` with empty values and
-  never throws.
+  validated schema-1 tree manifest: section types with their owned blocks,
+  checks, and review mode; the ACL role matrix; and a root-first placement
+  outline (depth and required/optional per placement, with the always-present
+  root excluded from the counts). Schema 2/3 documents and unknown input
+  degrade to `kind: 'unknown'` with empty values and never throw.
 - `formatValidationErrors(errors)` — `$.path: message` per line; root-path
   errors keep just the message.
 - `describePublishError(error)` — actionable copy for publish failures:

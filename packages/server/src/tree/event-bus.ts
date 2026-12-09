@@ -21,6 +21,8 @@ export type TreeNotification = {
   documentId: string;
   eventSeq: number;
   treeVersion: number;
+  /** Review/lock rows wake SSE subscribers without fencing editing rooms. */
+  invalidateRooms?: boolean;
 };
 
 export type TreeEventHandler = (notification: TreeNotification) => void;
@@ -54,10 +56,11 @@ export function parseTreeNotification(payload: string): TreeNotification | null 
   if (typeof parsed !== 'object' || parsed === null) {
     return null;
   }
-  const {documentId, eventSeq, treeVersion} = parsed as {
+  const {documentId, eventSeq, treeVersion, invalidateRooms} = parsed as {
     documentId?: unknown;
     eventSeq?: unknown;
     treeVersion?: unknown;
+    invalidateRooms?: unknown;
   };
   if (
     typeof documentId !== 'string' ||
@@ -67,11 +70,17 @@ export function parseTreeNotification(payload: string): TreeNotification | null 
     eventSeq <= 0 ||
     typeof treeVersion !== 'number' ||
     !Number.isSafeInteger(treeVersion) ||
-    treeVersion <= 0
+    treeVersion <= 0 ||
+    (invalidateRooms !== undefined && typeof invalidateRooms !== 'boolean')
   ) {
     return null;
   }
-  return {documentId, eventSeq, treeVersion};
+  return {
+    documentId,
+    eventSeq,
+    treeVersion,
+    ...(invalidateRooms === undefined ? {} : {invalidateRooms}),
+  };
 }
 
 export class MemoryTreeEventBus implements TreeEventBus {

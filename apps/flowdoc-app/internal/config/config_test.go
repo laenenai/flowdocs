@@ -149,6 +149,37 @@ func TestLoadRejectsInvalidDuration(t *testing.T) {
 	}
 }
 
+func TestLoadAcceptsTheFiveMinuteTokenCeiling(t *testing.T) {
+	env := maps.Clone(minimalEnv)
+	env["FLOWDOC_TOKEN_TTL"] = "5m"
+	setEnv(t, env)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v, want nil", err)
+	}
+	if cfg.FlowDocTokenTTL != 5*time.Minute {
+		t.Errorf("FlowDocTokenTTL = %v, want 5m", cfg.FlowDocTokenTTL)
+	}
+}
+
+func TestLoadRejectsATokenTTLOverFiveMinutes(t *testing.T) {
+	env := maps.Clone(minimalEnv)
+	env["FLOWDOC_TOKEN_TTL"] = "5m1s"
+	setEnv(t, env)
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want an oversized-TTL error")
+	}
+	if !strings.Contains(err.Error(), "FLOWDOC_TOKEN_TTL") {
+		t.Errorf("Load() error = %q, want it to name FLOWDOC_TOKEN_TTL", err)
+	}
+	if !strings.Contains(err.Error(), "5m") {
+		t.Errorf("Load() error = %q, want it to name the 5m maximum", err)
+	}
+}
+
 func TestLoadReadsWebDir(t *testing.T) {
 	env := maps.Clone(minimalEnv)
 	env["FLOWDOC_WEB_DIR"] = "/srv/flowdoc-web"

@@ -90,10 +90,11 @@ func newRouterFixture(t *testing.T) *routerFixture {
 	issuer, _ := newTestIssuer(t)
 	sessions := session.NewMemoryStore(testSessionTTL)
 	logins := auth.NewMemoryLoginStore(DefaultLoginTTL)
-	authorizer, err := auth.NewDemoAuthorizer("default", token.RoleOwner)
+	authorizer, err := auth.NewDemoTreeAuthorizer("default", token.RoleOwner)
 	if err != nil {
-		t.Fatalf("auth.NewDemoAuthorizer error = %v, want nil", err)
+		t.Fatalf("auth.NewDemoTreeAuthorizer error = %v, want nil", err)
 	}
+	checker := &fakeMetadataChecker{metadata: treeMetadata()}
 
 	// The production proxy path: the router's own session token source
 	// feeding the real reverse proxy against the fake upstream.
@@ -102,7 +103,7 @@ func newRouterFixture(t *testing.T) *routerFixture {
 	if err != nil {
 		t.Fatalf("parse upstream URL error = %v, want nil", err)
 	}
-	tokens := NewSessionTokenSource(sessions, issuer, "", "default", token.RoleOwner, nil)
+	tokens := NewSessionTokenSource(sessions, issuer, checker, authorizer, "", "default", token.RoleOwner, nil)
 	apiProxy := proxy.NewAPIProxy(upstreamURL, tokens)
 
 	// The production SPA path: the real webassets handler over a
@@ -125,7 +126,7 @@ func newRouterFixture(t *testing.T) *routerFixture {
 			Sessions:   sessions,
 			Logins:     logins,
 			Provider:   fakeProvider{},
-			Checker:    &fakeChecker{},
+			Checker:    checker,
 			Authorizer: authorizer,
 			APIProxy:   apiProxy,
 			Web:        web,

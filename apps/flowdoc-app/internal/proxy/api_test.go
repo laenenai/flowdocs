@@ -24,6 +24,10 @@ const mintedToken = "minted"
 // hanging it.
 const streamTimeout = 5 * time.Second
 
+// documentPathID is a version-4 UUID shaped like the document ids the
+// proxy's document-verdict tests address.
+const documentPathID = "123e4567-e89b-42d3-a456-426614174000"
+
 // mintingTokens hands the fixed test token to every request.
 func mintingTokens(context.Context, *http.Request) (string, error) {
 	return mintedToken, nil
@@ -271,6 +275,38 @@ func TestProxyTokenSourceFailure(t *testing.T) {
 	}
 	if calls, _ := api.snapshot(); calls != 0 {
 		t.Errorf("upstream calls = %d, want 0: a failed mint must never reach the API", calls)
+	}
+}
+
+// TestProxyDocumentVerdicts pins the fail-closed document statuses: a
+// token source that refuses a document answers 403, a missing one 404,
+// and a metadata outage 502, and none of them reaches the upstream.
+func TestProxyDocumentVerdicts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want int
+	}{
+		"refused document": {fmt.Errorf("metadata: %w", ErrForbidden), http.StatusForbidden},
+		"missing document": {fmt.Errorf("metadata: %w", ErrNotFound), http.StatusNotFound},
+		"metadata outage":  {fmt.Errorf("metadata: %w", ErrUpstream), http.StatusBadGateway},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api, upstream := startFakeAPI(t, "")
+			verdict := func(context.Context, *http.Request) (string, error) {
+				return "", tc.err
+			}
+			handler := NewAPIProxy(upstream, verdict)
+
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/documents/"+documentPathID, nil))
+
+			if recorder.Code != tc.want {
+				t.Fatalf("status = %d, want %d", recorder.Code, tc.want)
+			}
+			if calls, _ := api.snapshot(); calls != 0 {
+				t.Errorf("upstream calls = %d, want 0: a failed verdict must never reach the API", calls)
+			}
+		})
 	}
 }
 

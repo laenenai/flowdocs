@@ -35,7 +35,9 @@ import {
 } from './tree/route-coverage.js';
 import {PostgresTreeEventBus} from './tree/event-bus.js';
 import {createTreeEventHub} from './tree/event-hub.js';
+import {sweepContentInvalidations} from './tree/review-db.js';
 import {
+  isPinnedTree,
   loadFilteredTree,
   loadTreeEventFloor,
   loadTreeEventHead,
@@ -118,7 +120,7 @@ export async function main(): Promise<void> {
     logger: (message) => console.log(message),
   });
 
-  // Publish the built-in schema-3 tree templates (the configured-default
+  // Publish the built-in schema-1 tree templates (the configured-default
   // fallback and the owner-only legacy-migration target) deployment-scoped,
   // idempotently, after migrations and before any creation or migration
   // traffic can name them. An existing row whose hash differs from the
@@ -450,6 +452,7 @@ export async function main(): Promise<void> {
     loadEvents: loadTreeEvents,
     loadSnapshot: loadFilteredTree,
     loadHeadEventSeq: loadTreeEventHead,
+    isPinnedTree,
     loadRetentionFloor: loadTreeEventFloor,
     authorizeDocument: async ({documentId, access}) => {
       const location = await getDocumentLocation(documentId);
@@ -471,11 +474,18 @@ export async function main(): Promise<void> {
     },
   });
   treeBus.subscribe((notification) => {
+    if (notification.invalidateRooms === false) return;
     void collab.treeRooms.invalidateTree(notification.documentId, notification.eventSeq).catch(() => {
       // Failure is fail-closed: the invalidator pauses admission until sweep.
     });
   });
   await treeHub.start();
+  const contentInvalidationSweeper = setInterval(() => {
+    void sweepContentInvalidations({bus: treeBus}).catch(() => {
+      operationalError('TreePublishFailed', '/api/documents/:id/tree');
+    });
+  }, 1_000);
+  contentInvalidationSweeper.unref();
 
   let app: ReturnType<typeof createApi> | null = null;
   const readiness = createReadiness({
@@ -558,6 +568,7 @@ export async function main(): Promise<void> {
     // or sweep may run while the servers below are tearing down.
     httpServer: {
       close: (callback) => {
+        clearInterval(contentInvalidationSweeper);
         void documentEvents
           .stop()
           .catch(() => undefined)

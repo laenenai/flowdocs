@@ -45,7 +45,7 @@ export class TreeTemplateUnavailable extends Error {
   }
 }
 
-/** The row exists but is not the pinned standalone schema-3 tree manifest. */
+/** The row exists but is not the pinned standalone schema-1 tree manifest. */
 export class TreeTemplateKindMismatch extends Error {
   readonly pin: TreeTemplatePin;
 
@@ -143,14 +143,13 @@ export async function loadExactTreeTemplate(input: {
   }
   const stored: unknown = record.manifest;
   if (
-    record.schemaVersion !== 3 ||
     !isPlainObject(stored) ||
-    stored.schema !== 3 ||
+    stored.schema !== 1 ||
     stored.kind !== 'tree'
   ) {
     throw new TreeTemplateKindMismatch(
       input.pin,
-      'the row is not a schema-3 kind tree template',
+      'the row is not a schema-1 kind tree template',
     );
   }
   if (record.manifestHash !== input.pin.manifestHash) {

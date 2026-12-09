@@ -34,6 +34,7 @@ function node(input: {
     kind: 'section',
     label: input.label,
     contentDocumentId: `content-${input.id}`,
+    blocks: [],
     acl: input.acl,
   };
 }

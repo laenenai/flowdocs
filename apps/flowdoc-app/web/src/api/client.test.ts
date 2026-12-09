@@ -1,31 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
-  acceptDocument,
   apiRequest,
-  createDocument,
-  createDocumentFromTemplate,
   fetchDocumentAsset,
   getAppConfig,
-  getDocument,
-  getDocumentAccess,
-  getRequirements,
-  getTemplate,
-  listDocuments,
-  listTemplates,
-  reopenDocument,
-  returnDocument,
-  submitDocument,
+  requireBody,
   uploadDocumentAsset,
-  type DocumentSummary,
 } from './client';
-import type {
-  RequirementsProjection,
-  ReviewStatusEvent,
-  TemplateCreateInput,
-  TemplateDetail,
-  TemplateSummary,
-} from './types';
 import type { AssetSummary } from 'flowdoc';
 
 const fetchMock = vi.fn();
@@ -36,87 +17,6 @@ function jsonResponse(body: unknown, status = 200): Response {
     headers: { 'content-type': 'application/json' },
   });
 }
-
-const summary: DocumentSummary = {
-  id: 'd1',
-  bucket: 'acme',
-  key: 'contracts/msa',
-  address: 'acme/contracts/msa',
-  title: 'Master agreement',
-  createdAt: '2026-12-08T09:00:00Z',
-  updatedAt: '2026-12-08T10:00:00Z',
-};
-
-const templateSummary: TemplateSummary = {
-  id: 'vendor-policy',
-  version: '1.0.0',
-  scope: 'bucket',
-  label: { en: 'Vendor policy' },
-  requiredCount: 2,
-  optionalCount: 1,
-};
-
-const templateDetail: TemplateDetail = {
-  templateId: 'vendor-policy',
-  version: '1.0.0',
-  scope: 'bucket',
-  label: { en: 'Vendor policy' },
-  manifest: {
-    schema: 1,
-    id: 'vendor-policy',
-    version: '1.0.0',
-    defaultLocale: 'en',
-    label: { en: 'Vendor policy' },
-    blocks: [],
-    checks: [],
-  },
-};
-
-const createInput: TemplateCreateInput = {
-  bucket: 'demo-bucket',
-  title: 'Vendor policy',
-  templateId: 'vendor-policy',
-  templateVersion: '1.0.0',
-};
-
-const projection: RequirementsProjection = {
-  status: 'ready',
-  manifestDigest: 'a'.repeat(64),
-  template: {
-    id: 'vendor-policy',
-    version: '1.0.0',
-    label: { en: 'Vendor policy' },
-  },
-  summary: {
-    requiredTotal: 1,
-    requiredMet: 1,
-    requiredApproved: 0,
-    blockingComments: 0,
-    submissionMet: true,
-  },
-  blocks: [],
-  checks: [],
-  comments: [],
-  sections: [],
-  workflow: null,
-  digestVersion: 1,
-  reasons: [],
-  latestSignoff: null,
-  latestStatusEvent: null,
-  allowedActions: ['submit'],
-  canManageBlockingComments: false,
-};
-
-const statusEvent: ReviewStatusEvent = {
-  id: 'event-1',
-  documentId: 'd1',
-  event: 'submit',
-  actorId: 'actor-1',
-  actorName: 'Priya',
-  reason: null,
-  manifestDigest: 'a'.repeat(64),
-  createdAt: '2026-12-08T10:00:00Z',
-};
 
 /** Runs `call` and returns the thrown value, or null when it resolves. */
 async function rejectionOf(call: () => Promise<unknown>): Promise<unknown> {
@@ -216,45 +116,13 @@ describe('apiRequest', () => {
   });
 });
 
-describe('documents API', () => {
-  it('listDocuments unwraps the documents key', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse({ documents: [summary] }));
-
-    await expect(listDocuments()).resolves.toEqual([summary]);
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/documents');
+describe('requireBody', () => {
+  it('returns a present body unchanged', () => {
+    expect(requireBody({ ok: true })).toEqual({ ok: true });
   });
 
-  it('listDocuments answers an empty list when the payload has no documents', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse({ documents: [] }));
-
-    await expect(listDocuments()).resolves.toEqual([]);
-  });
-
-  it('createDocument POSTs a JSON document and returns the summary', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(summary, 201));
-
-    await expect(createDocument('Master agreement')).resolves.toEqual(summary);
-
-    const [path, init] = fetchMock.mock.calls[0];
-    expect(path).toBe('/api/documents');
-    expect(init.method).toBe('POST');
-    expect(init.headers.get('content-type')).toBe('application/json');
-    expect(JSON.parse(init.body)).toEqual({ title: 'Master agreement' });
-  });
-
-  it('getDocument fetches a single document by id', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(summary));
-
-    await expect(getDocument('d1')).resolves.toEqual(summary);
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/documents/d1');
-  });
-
-  it('getDocument URL-encodes the document id', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(summary));
-
-    await getDocument('doc 1');
-
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/documents/doc%201');
+  it('rejects a missing body as a broken contract', () => {
+    expect(() => requireBody(undefined)).toThrow(ApiError);
   });
 });
 
@@ -307,211 +175,6 @@ describe('ApiError messages', () => {
     );
 
     expect(error.message).toBe('network request failed');
-  });
-});
-
-describe('templates API', () => {
-  it('listTemplates GETs /api/templates and unwraps the summaries', async () => {
-    fetchMock.mockResolvedValueOnce(
-      jsonResponse({ templates: [templateSummary] }),
-    );
-
-    await expect(listTemplates()).resolves.toEqual([templateSummary]);
-
-    const [path, init] = fetchMock.mock.calls[0];
-    expect(path).toBe('/api/templates');
-    expect(init.method ?? 'GET').toBe('GET');
-  });
-
-  it('listTemplates scopes the gallery request to the selected bucket', async () => {
-    fetchMock.mockResolvedValueOnce(
-      jsonResponse({ templates: [templateSummary] }),
-    );
-
-    await listTemplates('acme');
-
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/templates?bucket=acme');
-  });
-
-  it('getTemplate GETs the pinned version URL and returns the detail', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(templateDetail));
-
-    await expect(getTemplate('vendor-policy', '1.0.0')).resolves.toEqual(
-      templateDetail,
-    );
-
-    expect(fetchMock.mock.calls[0][0]).toBe(
-      '/api/templates/vendor-policy/versions/1.0.0',
-    );
-  });
-
-  it('getTemplate encodes ids and versions in the path', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(templateDetail));
-
-    await getTemplate('vendor-policy/annex', '1.0.0 beta');
-
-    expect(fetchMock.mock.calls[0][0]).toBe(
-      '/api/templates/vendor-policy%2Fannex/versions/1.0.0%20beta',
-    );
-  });
-
-  it('createDocumentFromTemplate POSTs the trimmed body to the bucket documents route', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(summary, 201));
-
-    const created = await createDocumentFromTemplate({
-      ...createInput,
-      title: '  Vendor policy  ',
-      key: ' legal/vendor-policy ',
-      locale: 'ar',
-    });
-
-    expect(created).toEqual(summary);
-
-    const [path, init] = fetchMock.mock.calls[0];
-    expect(path).toBe('/api/buckets/demo-bucket/documents');
-    expect(init.method).toBe('POST');
-    expect(init.headers.get('content-type')).toBe('application/json');
-    expect(JSON.parse(init.body)).toEqual({
-      title: 'Vendor policy',
-      key: 'legal/vendor-policy',
-      templateId: 'vendor-policy',
-      templateVersion: '1.0.0',
-      locale: 'ar',
-    });
-  });
-
-  it('createDocumentFromTemplate omits blank optional fields but always pins the version', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(summary, 201));
-
-    await createDocumentFromTemplate({
-      ...createInput,
-      key: '   ',
-      locale: '',
-    });
-
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
-      title: 'Vendor policy',
-      templateId: 'vendor-policy',
-      templateVersion: '1.0.0',
-    });
-  });
-});
-
-describe('requirements API', () => {
-  it('getRequirements GETs the exact requirements URL', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(projection));
-
-    await expect(getRequirements('d1')).resolves.toEqual(projection);
-
-    const [path, init] = fetchMock.mock.calls[0];
-    expect(path).toBe('/api/documents/d1/requirements');
-    expect(init.method ?? 'GET').toBe('GET');
-  });
-
-  it('getDocumentAccess GETs the access URL and returns the role', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse({ role: 'editor' }));
-
-    await expect(getDocumentAccess('d1')).resolves.toEqual({ role: 'editor' });
-
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/documents/d1/access');
-  });
-});
-
-describe('review lifecycle API', () => {
-  it('submitDocument POSTs the expected manifest digest only', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(statusEvent));
-
-    await expect(submitDocument('d1', 'manifest-1')).resolves.toEqual(
-      statusEvent,
-    );
-
-    const [path, init] = fetchMock.mock.calls[0];
-    expect(path).toBe('/api/documents/d1/submit');
-    expect(init.method).toBe('POST');
-    expect(init.headers.get('content-type')).toBe('application/json');
-    expect(JSON.parse(init.body)).toEqual({
-      expectedManifestDigest: 'manifest-1',
-    });
-  });
-
-  it('acceptDocument POSTs the digest with an optional reason', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(statusEvent));
-
-    await acceptDocument('d1', 'manifest-1', '  Looks good.  ');
-
-    const [path, init] = fetchMock.mock.calls[0];
-    expect(path).toBe('/api/documents/d1/accept');
-    expect(init.method).toBe('POST');
-    expect(JSON.parse(init.body)).toEqual({
-      expectedManifestDigest: 'manifest-1',
-      reason: 'Looks good.',
-    });
-  });
-
-  it('acceptDocument omits a blank accept reason', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(statusEvent));
-
-    await acceptDocument('d1', 'manifest-1');
-
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
-      expectedManifestDigest: 'manifest-1',
-    });
-  });
-
-  it('returnDocument POSTs the digest with the required reason', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(statusEvent));
-
-    await returnDocument('d1', 'manifest-1', '  Fix section 2.  ');
-
-    const [path, init] = fetchMock.mock.calls[0];
-    expect(path).toBe('/api/documents/d1/return');
-    expect(init.method).toBe('POST');
-    expect(JSON.parse(init.body)).toEqual({
-      expectedManifestDigest: 'manifest-1',
-      reason: 'Fix section 2.',
-    });
-  });
-
-  it('reopenDocument POSTs the reason and no digest', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(statusEvent));
-
-    await reopenDocument('d1', '  New evidence arrived.  ');
-
-    const [path, init] = fetchMock.mock.calls[0];
-    expect(path).toBe('/api/documents/d1/reopen');
-    expect(init.method).toBe('POST');
-    expect(JSON.parse(init.body)).toEqual({
-      reason: 'New evidence arrived.',
-    });
-  });
-
-  it('surfaces every failure as an ApiError with the server status', async () => {
-    const calls: Array<[string, () => Promise<unknown>]> = [
-      ['listTemplates', () => listTemplates()],
-      ['getTemplate', () => getTemplate('vendor-policy', '1.0.0')],
-      [
-        'createDocumentFromTemplate',
-        () => createDocumentFromTemplate(createInput),
-      ],
-      ['getRequirements', () => getRequirements('d1')],
-      ['getDocumentAccess', () => getDocumentAccess('d1')],
-      ['submitDocument', () => submitDocument('d1', 'manifest-1')],
-      ['acceptDocument', () => acceptDocument('d1', 'manifest-1')],
-      [
-        'returnDocument',
-        () => returnDocument('d1', 'manifest-1', 'Fix section 2.'),
-      ],
-      ['reopenDocument', () => reopenDocument('d1', 'New evidence arrived.')],
-    ];
-
-    for (const [name, call] of calls) {
-      fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'denied' }, 404));
-      const error = await rejectionOf(call);
-      if (!(error instanceof ApiError)) {
-        throw new Error(`${name} should reject with an ApiError`);
-      }
-      expect(error.status, name).toBe(404);
-    }
   });
 });
 

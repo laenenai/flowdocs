@@ -1,3 +1,7 @@
+import {readdir, readFile} from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
 import {describe, expect, it} from 'vitest';
 
 import {
@@ -31,14 +35,6 @@ describe('versioned tree authorizer coverage', () => {
       expect(TREE_ROUTE_COVERAGE).toContainEqual({
         method: 'POST',
         path: `/api/documents/:id/tree/template/${action}`,
-        documentIdFrom: 'id',
-        capability: 'tree-control',
-      });
-    }
-    for (const action of ['preview', 'approve']) {
-      expect(TREE_ROUTE_COVERAGE).toContainEqual({
-        method: 'POST',
-        path: `/api/documents/:id/tree/migration/grants/${action}`,
         documentIdFrom: 'id',
         capability: 'tree-control',
       });
@@ -94,4 +90,45 @@ describe('versioned tree authorizer coverage', () => {
       );
     }
   });
+  it('rejects every deleted document-template, migration, and schema-3 symbol', async () => {
+    const srcRoot = fileURLToPath(new URL('..', import.meta.url));
+    const files = (await readdir(srcRoot, {recursive: true}))
+      .filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts'))
+      .map((file) => path.join(srcRoot, file));
+    const source = (await Promise.all(files.map((file) => readFile(file, 'utf8')))).join('\n');
+    for (const legacy of [
+      /templateRoles/,
+      /document_block_signoffs/,
+      /document_status_events/,
+      /document_blocks/,
+      /document_sections/,
+      /migration_state/,
+      /template_schema_version/,
+      /owner-only-migration/,
+      /OWNER_ONLY_MIGRATION/,
+      /tree\.migration\.applied/,
+      /tree\.migration\.grants\.approved/,
+      /loadPinnedTemplate/,
+      /closeTreeRoomsForMigration/,
+      /\bschema:\s*3\b/,
+    ]) {
+      expect(source, `legacy symbol ${legacy}`).not.toMatch(legacy);
+    }
+    for (const route of [
+      '/api/documents/:id/requirements',
+      '/api/documents/:id/tree/migration/grants/',
+      '/api/documents/:id/comments/:threadId/blocking',
+      '/api/documents/:id/submit',
+      '/api/documents/:id/accept',
+      '/api/documents/:id/return',
+      '/api/documents/:id/reopen',
+    ]) {
+      expect(source, `legacy route ${route}`).not.toContain(route);
+    }
+    const api = await readFile(path.join(srcRoot, 'api.ts'), 'utf8');
+    expect(api).not.toContain('mountFlowdocRoutes');
+    expect(api).not.toContain('/api/documents/:id/export');
+    expect(api).not.toContain('/api/buckets/:bucket/documents/import');
+  });
+
 });

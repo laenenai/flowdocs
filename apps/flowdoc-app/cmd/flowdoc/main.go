@@ -85,20 +85,20 @@ func run() error {
 	sessions := session.NewMemoryStore(cfg.SessionTTL)
 	logins := auth.NewMemoryLoginStore(httpserver.DefaultLoginTTL)
 
-	// The FlowDoc API: the document checker the collaboration-token
-	// endpoint consults, the demo authorizer that decides its scopes,
-	// and the proxy that carries the SPA's REST traffic with a
+	// The FlowDoc API: the metadata checker the collaboration-token
+	// endpoint and proxy consult, the demo authorizer that decides tree
+	// grants, and the proxy that carries the SPA's REST traffic with a
 	// server-minted token instead of the browser's cookie.
 	checker := flowdoc.NewAPIClient(cfg.APIUpstream, nil)
-	authorizer, err := auth.NewDemoAuthorizer(cfg.DemoBucket, cfg.DemoRole)
+	authorizer, err := auth.NewDemoTreeAuthorizer(cfg.DemoBucket, cfg.DemoRole)
 	if err != nil {
-		return fmt.Errorf("build demo authorizer: %w", err)
+		return fmt.Errorf("build demo tree authorizer: %w", err)
 	}
 	upstream, err := url.Parse(cfg.APIUpstream)
 	if err != nil {
 		return fmt.Errorf("parse API_UPSTREAM %q: %w", cfg.APIUpstream, err)
 	}
-	tokens := httpserver.NewSessionTokenSource(sessions, issuer, cfg.CookieName, cfg.DemoBucket, cfg.DemoRole, nil)
+	tokens := httpserver.NewSessionTokenSource(sessions, issuer, checker, authorizer, cfg.CookieName, cfg.DemoBucket, cfg.DemoRole, nil)
 	apiProxy := proxy.NewAPIProxy(upstream, tokens)
 
 	// The SPA: the Vite build directory (or, under the embedspa tag,

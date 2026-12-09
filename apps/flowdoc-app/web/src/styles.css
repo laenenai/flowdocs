@@ -1,7 +1,7 @@
 /* FlowDoc app chrome. The shared editor's own styles come from
    flowdoc/styles.css (imported in main.tsx before this sheet); everything
    here is the shell, pages, and the buttons/inputs around the editor. The
-   tokens and component looks mirror the legacy sandbox (apps/web). */
+   tokens and component looks mirror the legacy editor. */
 
 :root {
   color-scheme: light;
@@ -1403,4 +1403,346 @@ code {
     min-width: 0;
     width: 100%;
   }
+}
+
+/* Tree gallery and workspace */
+
+.tree-create-section,
+.tree-templates-section,
+.tree-list-section {
+  margin-bottom: 28px;
+  padding: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+}
+
+.tree-create-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 14px;
+}
+
+.tree-create-fields .field select {
+  min-width: 220px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font: inherit;
+  font-size: 14px;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.tree-create-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.tree-templates-section h2,
+.tree-list-section h2 {
+  margin: 0 0 12px;
+  font-size: 18px;
+}
+
+.tree-template-list,
+.tree-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tree-template-card {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+
+.tree-template-card h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+
+.tree-template-card p {
+  margin: 2px 0;
+  font-size: 13px;
+}
+
+.tree-list-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+
+.tree-list-link {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.tree-list-link:hover {
+  text-decoration: underline;
+}
+
+.tree-workspace {
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.tree-structure,
+.tree-detail {
+  min-width: 0;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+}
+
+.tree-add-root {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.tree-outline-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tree-outline-row {
+  border-radius: 8px;
+}
+
+.tree-outline-row.is-selected {
+  background: var(--accent-soft);
+}
+
+.tree-outline-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.tree-outline-select {
+  display: flex;
+  flex: 1 1 160px;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tree-outline-select:hover {
+  background: var(--surface-subtle);
+}
+
+.tree-outline-label {
+  font-weight: 600;
+}
+
+.tree-outline-type {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.tree-outline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.tree-outline-rename {
+  width: 140px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+}
+
+.tree-outline-remove {
+  color: var(--danger);
+  border-color: var(--danger-soft);
+}
+
+.tree-detail-empty {
+  margin: 0;
+  padding: 24px 12px;
+  text-align: center;
+}
+
+.tree-heading {
+  margin-bottom: 20px;
+}
+
+.tree-heading h1 {
+  margin: 0;
+  font-size: 28px;
+  letter-spacing: -0.02em;
+}
+
+.section-editor {
+  min-height: 240px;
+}
+
+@media (max-width: 960px) {
+  .tree-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.tree-outline-reparent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.tree-outline-reparent select,
+.tree-outline-reparent input {
+  padding: 4px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  font: inherit;
+  font-size: 12px;
+}
+
+.tree-outline-reparent input {
+  width: 64px;
+}
+
+.review-tree-return-sections {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.review-tree-return-sections legend {
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.review-tree-return-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+/* Tree/section history panel */
+
+.history-panel {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.history-column {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.history-column h2 {
+  margin: 0 0 10px;
+  font-size: 15px;
+}
+
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 16rem;
+  margin: 0 0 10px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.history-version {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.history-version[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.history-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-subtle);
+}
+
+.history-preview pre {
+  max-height: 14rem;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.button-danger {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.button-danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: #fde8e6;
 }

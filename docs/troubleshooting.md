@@ -141,17 +141,17 @@ Check, in order:
 
 ### Edits are rejected but reads work
 
-The connection is read-only. This happens when the token's base role is
-`viewer`/`commenter` and it has no named `write` grant for any section of the
-pinned template. Check the token role and `templateRoles` claim. Hocuspocus sets
-`connection.readOnly = true` when the actor cannot write any section.
+The connection is read-only. The token's base role plus verified tree grants do
+not resolve `edit` on any section of the pinned tree. Check the token role and
+`treeGrants` claim. Hocuspocus sets `connection.readOnly = true` when the actor
+cannot edit any section.
 
 ### A section is read-only in the editor
 
-The requirements projection reports
-`sections[key].capabilities.write === false` for the caller. The editor refuses
-edits and structural moves. This is expected policy, not a bug. A flat schema-1
-document has no section policy and falls back to the host `readOnly` flag.
+The tree requirements projection reports `edit: false` for that section, or the
+snapshot's node capabilities omit `edit`. The editor refuses content edits and
+structural moves. This is expected policy, not a bug. Check the pinned tree ACL,
+the token role, and the placement-level ACL narrowing.
 
 ### `404 NoSuchKey` for a document you can see elsewhere
 
@@ -173,9 +173,9 @@ Deployment-scoped templates are visible everywhere. Bucket-scoped templates are
 visible only in their bucket. Publish with the intended scope:
 
 ```bash
-npm run templates:publish -- templates/vendor-policy/1.0.0.yaml --scope deployment
+npm run templates:publish -- templates/tree-starter/1.0.0.yaml --scope deployment
 # or
-npm run templates:publish -- templates/vendor-policy/1.0.0.yaml --scope bucket --bucket default
+npm run templates:publish -- templates/tree-starter/1.0.0.yaml --scope bucket --bucket default
 ```
 
 ### `TemplateVersionExists` on publish
@@ -195,8 +195,9 @@ version or restore the database.
 The path points at the field to fix:
 
 ```text
-$.blocks[0].type: unsupported block type "heading2"
-$.checks[1].block: check "budget_rows" targets optional block "budget"
+$.sectionTypes.overview.blocks[0].type: unsupported block type "heading2"
+$.sectionTypes.overview.checks[1].block: check "budget_rows" targets unknown block "budget"
+$.tree.root.children[0].type: placement type "details" is not a declared section type
 ```
 
 Run the validator directly for a clean error:
@@ -207,44 +208,33 @@ npm run templates:validate -- templates/your-template.yaml
 
 Common causes:
 
-- unquoted `version` (`1.0` is a YAML number),
-- a required block without `instructions`,
-- `table.initialRows` in schema 1,
-- a schema-2 block without `section`,
-- a `lockOverrideRoles` entry that is not an ACL role with `write`,
-- a read-only block whose seed cannot satisfy its own blocking check.
+- unquoted `version` (`1.0` is a YAML number; quote it),
+- a missing `blocks` or `checks` array on a section type,
+- a check that targets a block key the section type does not own,
+- a placement whose `type` is not a declared section type,
+- duplicate placement keys,
+- more than one node for a `presence: required` placement,
+- a `lockOverrideRoles` entry that is not an ACL role with `edit` capability.
 
-### `409 SectionedDocumentImport`
-
-You tried whole-document Markdown import (`PUT /api/documents/:id/markdown`) on a
-schema-2 document. Edit individual blocks instead:
-
-```http
-PUT /api/documents/:id/blocks/:blockId/markdown
-```
-
-### `409 SectionStructureMismatch` on history restore
-
-You tried to restore a flat snapshot into a sectioned document (or vice versa).
-Use a snapshot from the same schema. Create a fresh document from the source
-template instead.
 
 ## Locks
 
 ### `409 BlockLocked` / editor refuses edits
 
-The block is `readonly` and currently locked. Read the requirements projection
-and check `canUnlock`:
+The block is `readonly` and currently locked. Read the tree requirements
+projection and check the section block's `canUnlock`:
 
 ```bash
-curl -s http://localhost:3000/api/documents/$DOC/requirements | jq '.blocks[] | {blockId, readonly, locked, canUnlock}'
+curl -s http://localhost:3000/api/documents/$DOC/tree/requirements \
+  | jq '.sections[].blocks[] | {blockId, readonly, locked, canUnlock}'
 ```
 
-Unlock with a caller that has section `write` plus base `owner` or the section's
-override role:
+Unlock with a caller that has section `edit` plus `manage_tree` or the section
+type's override role:
 
 ```bash
-curl -s -X POST http://localhost:3000/api/documents/$DOC/blocks/$BLOCK/lock \
+curl -s -X POST \
+  http://localhost:3000/api/documents/$DOC/tree/sections/$NODE/blocks/$BLOCK/lock \
   -H 'Authorization: Bearer <token>' \
   -H 'Content-Type: application/json' \
   -d '{"locked":false,"reason":"Legal approved an edit"}'
@@ -271,48 +261,41 @@ accept again if appropriate.
 
 ## Review and acceptance
 
-### `409 BlockChanged` or `409 DocumentChanged`
+### `409` with a stale section digest or tree version
 
-The document changed after you read the digest. Re-read
-`GET /api/documents/:id/requirements`, take the new `manifestDigest`, and retry.
-Do not reuse a stale digest.
+The section or tree changed after you read the projection. Re-read
+`GET /api/documents/:id/tree/requirements` and the tree snapshot, take the new
+section digest and `treeVersion`, and retry. Do not reuse stale values.
 
 ### `409 RequirementsNotMet`
 
-Submission is missing a required block, a blocking check, or a clean blocking
-comment state. The error includes `details.blocks`, `details.checks`, and
-`details.blockingComments`.
-
-### `409 AcceptanceNotMet`
-
-Acceptance requires every required block `approved` at the current digest, all
-blocking checks passing, and no open blocking comment. Approve blocks only after
-the document is submitted.
+Submit is missing a required block or a blocking check is failing. The error
+identifies the section and the failing requirements.
 
 ### `403 SelfApproval`
 
-The token's actor is the document author. Use a different reviewer token. A
-service token that creates from a template must send `author: {id, name}` so the
-self-approval check compares against the real author.
+The caller is the submitter or the section's last editor. Use a different
+reviewer principal. A service token that creates a tree must send
+`author: {id, name}` so the self-approval check compares against the real
+author.
 
-### The document is `reopened` after I edited it
+### The section is `changed` after I edited it
 
-That is expected. Post-acceptance edits change the manifest digest and derive
-`reopened`. Undoing back to the accepted bytes does not restore `accepted`
-because the first mismatch is recorded durably. Resubmit and accept again.
+That is expected. An edit after submit makes the submission digest stale, and
+`changed` is recorded durably. Undoing back to the submitted bytes does not
+restore acceptance. Resubmit and accept again.
 
-### Clearing a blocking comment did not restore `accepted`
+### Tree accept is rejected
 
-Blockers are sticky. Resolving a blocking thread clears the blocker, but the
-author must resubmit and a reviewer must accept again. A resolved thread cannot
-be marked blocking; un-resolve it first.
+Tree accept requires every required section to be `accepted` and to pass every
+blocking check. Return or reopen the failing sections first.
 
 ## Comments
 
 ### `403` when creating or resolving comments
 
 The role lacks `comment` (creating/replies) or `review` (marking/clearing a
-blocking thread). Check the base role and named section roles. If you only want
+blocking thread). Check the base role and the pinned tree grant. If you only want
 to hide the UI, set `comments.canComment = false`; the server still enforces.
 
 ### Comments do not appear
@@ -357,9 +340,8 @@ snapshot intact.
 
 ### `413 PayloadTooLarge`
 
-The upload exceeds `ASSET_MAX_BYTES` (default 10 MiB, hard maximum 15 MiB) or a
-FlowDoc import limit. Reduce the file or raise the limit deliberately and
-restart.
+The upload exceeds `ASSET_MAX_BYTES` (default 10 MiB, hard maximum 15 MiB).
+Reduce the file or raise the limit deliberately and restart.
 
 ### `415 UnsupportedMedia`
 

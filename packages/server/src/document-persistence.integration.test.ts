@@ -46,6 +46,10 @@ import {
 import {hashState} from './document-state.js';
 import {storeDocumentRevision} from './document-persistence.js';
 import {getVersion} from './history-db.js';
+import {
+  drainContentInvalidationsForTree,
+} from './tree/review-db.js';
+import {createTree} from './tree/tree-db.js';
 
 function docWith(text: string): Uint8Array {
   const doc = new Y.Doc();
@@ -146,6 +150,101 @@ describe.skipIf(!TEST_DATABASE_URL)('document revision persistence', () => {
     // The pool is process-local (vitest isolates test files); close it so
     // a completed run never hangs on idle connections.
     await pool.end();
+  });
+
+  it('stores content for an unpinned legacy tree without review digest work', async () => {
+    const fixture = await makeFixture();
+    const treeId = randomUUID();
+    const contentId = randomUUID();
+    const nodeId = randomUUID();
+    try {
+      const base = docWith('legacy base');
+      await createDocumentRecord(
+        treeId,
+        fixture.bucket,
+        `docs/legacy-tree-${randomUUID()}`,
+        'Legacy tree',
+        docWith('tree'),
+      );
+      await createDocumentRecord(
+        contentId,
+        fixture.bucket,
+        `docs/legacy-content-${randomUUID()}`,
+        'Legacy content',
+        base,
+      );
+      fixture.documentIds.push(treeId, contentId);
+      await createTree({
+        documentId: treeId,
+        root: {
+          id: nodeId,
+          label: 'Root',
+          contentDocumentId: contentId,
+          acl: {owner: ['read', 'edit', 'manage_tree']},
+        },
+      });
+      await pool.query(
+        `INSERT INTO document_tree_content (content_document_id, tree_document_id)
+         VALUES ($1, $2)`,
+        [contentId, treeId],
+      );
+
+      const stored = await storeDocumentRevision({
+        documentId: contentId,
+        state: nextStateOf(base, ' edited'),
+        instanceId: 'legacy-instance',
+        history: {actor, actors: [actor], summary: 'Legacy edit'},
+      });
+      expect(stored.changed).toBe(true);
+      expect(stored.historyVersionId).not.toBeNull();
+      const pending = await pool.query<{count: string}>(
+        `SELECT count(*)::text AS count FROM tree_content_invalidations
+          WHERE tree_document_id = $1 AND processed_at IS NULL`,
+        [treeId],
+      );
+      expect(pending.rows[0]?.count).toBe('0');
+
+      // A row committed while the tree was still pinned must be consumable
+      // after it becomes unpinned, without loading a template.
+      await pool.query(
+        `INSERT INTO tree_content_invalidations
+           (id, content_document_id, tree_document_id, node_id, actor_id,
+            actor_name, section_digest)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          randomUUID(),
+          contentId,
+          treeId,
+          nodeId,
+          actor.id,
+          actor.name,
+          'sha256:legacy-pending',
+        ],
+      );
+      await expect(
+        drainContentInvalidationsForTree(treeId),
+      ).resolves.toBeUndefined();
+      const drained = await pool.query<{processed_at: string | null}>(
+        `SELECT processed_at FROM tree_content_invalidations
+          WHERE tree_document_id = $1`,
+        [treeId],
+      );
+      expect(drained.rows).toHaveLength(1);
+      expect(drained.rows[0]?.processed_at).not.toBeNull();
+    } finally {
+      await pool.query(
+        'DELETE FROM tree_content_invalidations WHERE tree_document_id = $1',
+        [treeId],
+      );
+      await pool.query(
+        'DELETE FROM document_tree_content WHERE tree_document_id = $1',
+        [treeId],
+      );
+      await pool.query('DELETE FROM document_trees WHERE document_id = $1', [
+        treeId,
+      ]);
+      await cleanup(fixture);
+    }
   });
 
   it('merges two concurrent divergent stores into one revision with a single history row', async () => {

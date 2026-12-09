@@ -20,7 +20,11 @@ async function insertRealArtifacts(): Promise<void> {
   await pool.query(`INSERT INTO document_nodes(id,document_id,position,label,content_document_id)
     VALUES($1,$2,0,'section',$3)`,[nodeId,treeId,contentId]);
   await pool.query(`INSERT INTO document_tree_snapshots(document_id,tree_version,source,snapshot)
-    VALUES($1,2,'mutation',$2::jsonb)`,[treeId,JSON.stringify({nodes:[{id:nodeId,contentDocumentId:contentId}]})]);
+    VALUES($1,2,'mutation',$2::jsonb)`,[treeId,JSON.stringify({
+      kind: 'tree-snapshot', version: 1, rootId: nodeId,
+      template: {id: 'test/tree', version: '1.0.0', manifestHash: 'hash'},
+      nodes: [{id: nodeId, contentDocumentId: contentId}],
+    })]);
   await pool.query(`INSERT INTO document_versions(document_id,version_seq,actor_id,actor_name,summary,state)
     VALUES($1,1,'actor','Actor','version',decode('00','hex'))`,[contentId]);
   const threadId = randomUUID();

@@ -2,6 +2,7 @@ import {describe, expect, it} from 'vitest';
 
 import type {AccessClaims} from '../auth-types.js';
 import {
+  hasCanonicalTreeGrant,
   isReservedTreeOwner,
   parseNodeRoleGrants,
   parseTreeGrants,
@@ -429,5 +430,47 @@ describe('toTreeClaims', () => {
         currentResource({nodeId: undefined, documentId: undefined}),
       ),
     ).toMatchObject({role: 'owner', scope: 'tree-wide', binding: {}});
+  });
+});
+
+describe('canonical tree grant admission', () => {
+  const address = {treeId: TREE_ID, bucket: 'acme', key: 'projects/acme/tree.json'};
+
+  it('admits a matching tree-wide grant and rejects a grantless token', () => {
+    expect(hasCanonicalTreeGrant(claimsWith([grant()]), address)).toBe(true);
+    expect(hasCanonicalTreeGrant(claimsWith(undefined), address)).toBe(false);
+    expect(hasCanonicalTreeGrant(claimsWith([]), address)).toBe(false);
+  });
+
+  it('admits a section grant without widening it to tree scope', () => {
+    const claims = claimsWith([sectionGrant({role: 'editor'})]);
+    expect(hasCanonicalTreeGrant(claims, address)).toBe(true);
+    expect(
+      toTreeClaims(claims, currentResource({nodeId: 'other', documentId: 'other'})),
+    ).toBeNull();
+  });
+
+  it('fails closed for ambiguous tree-wide grants and other trees', () => {
+    expect(
+      hasCanonicalTreeGrant(claimsWith([grant(), grant()]), address),
+    ).toBe(false);
+    expect(
+      hasCanonicalTreeGrant(
+        claimsWith([grant({treeId: OTHER_TREE_ID})]),
+        address,
+      ),
+    ).toBe(false);
+    expect(
+      hasCanonicalTreeGrant(
+        claimsWith([grant({prefix: 'projects/other/'})]),
+        address,
+      ),
+    ).toBe(false);
+  });
+
+  it('treats the verified dev wildcard as canonical for the addressed tree', () => {
+    expect(
+      hasCanonicalTreeGrant(claimsWith(undefined, {wildcard: true}), address),
+    ).toBe(true);
   });
 });

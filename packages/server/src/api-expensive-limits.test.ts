@@ -120,24 +120,6 @@ describe('expensive-endpoint limiter wiring', () => {
     );
   });
 
-  it('throttles the flowdoc export once the budget is drained', async () => {
-    const baseUrl = await createApp();
-    await assertThrottled(
-      baseUrl,
-      'GET',
-      `/api/documents/${DOCUMENT_ID}/export`,
-    );
-  });
-
-  it('throttles the flowdoc archive import once the budget is drained', async () => {
-    const baseUrl = await createApp();
-    await assertThrottled(
-      baseUrl,
-      'POST',
-      '/api/buckets/acme/documents/import',
-    );
-  });
-
   it('shares comment and search budgets across two real HTTP serving instances in production mode',async () => {
     const previousEnvironment = process.env.NODE_ENV;
     const now = Math.floor(Date.now()/1000);

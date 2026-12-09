@@ -26,14 +26,14 @@ let target: TemplateRecord;
 
 function manifest(version: string): TreeTemplateManifest {
   return {
-    schema: 3, kind: 'tree', id: templateId, version,
+    schema: 1, kind: 'tree', id: templateId, version,
     defaultLocale: 'en', label: 'Invalidator test',
     acl: {owner: {label: 'Owner', capabilities: ['read', 'comment', 'edit', 'review', 'manage_tree']}},
     authoring: {
       presence: 'optional', removal: 'subtree', addChildren: 'any', minChildren: 0,
       maxChildren: null, renamable: true, movable: {reorder: true, reparent: true},
     },
-    sectionTypes: {document: {label: 'Document', content: {kind: 'document'}}},
+    sectionTypes: {document: {label: 'Document', content: {kind: 'document'}, blocks: [], checks: [], review: 'none'}},
     tree: {root: {
       key: 'root', type: 'document', label: 'Root', children: [],
       authoring: {

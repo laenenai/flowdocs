@@ -39,8 +39,6 @@ import {
 } from './auth.js';
 import {signDevToken} from './auth-dev.js';
 import {
-  parseTemplateRoleGrants,
-  type TemplateRoleGrants,
   type TreeGrant,
 } from './auth-types.js';
 import {
@@ -60,8 +58,6 @@ import {
   parseListQuery,
 } from './buckets-db.js';
 import {
-  createDocumentFromTemplate,
-  createDocumentRecord,
   deleteDocumentRecord,
   getDocument,
   getDocumentLocation,
@@ -77,7 +73,6 @@ import {
 } from './scope.js';
 import {mountApiDocs} from './docs.js';
 import {env} from './env.js';
-import {mountFlowdocRoutes} from './flowdoc-routes.js';
 import {assertDocumentDeleteAllowed} from './tree/delete-policy.js';
 import {
   assertGenericDocumentMoveAllowed,
@@ -89,12 +84,18 @@ import {instantiateTree} from './tree/instantiate.js';
 import {mountTreeEventStream} from './tree/event-stream.js';
 import type {TreeEventHub} from './tree/event-hub.js';
 import {mountTreeRoutes} from './tree/routes.js';
+import {mountTreeReviewRoutes} from './tree/review-routes.js';
 import {mountPrivacyRoutes} from './tree/privacy-routes.js';
 import {sharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limit.js';
 import {boundedDocumentSearch, boundedSearchQuery} from './search.js';
 import {operationalLog} from './observability.js';
 import {assertSafeMetricLabels} from './metrics.js';
-import {isTreeContainer, isTreeContentDocument, loadFilteredTree} from './tree/tree-db.js';
+import {
+  isPinnedTree,
+  isTreeContainer,
+  isTreeContentDocument,
+  loadFilteredTree,
+} from './tree/tree-db.js';
 import {getVersion, listVersions} from './history-db.js';
 import type {HistoryRecorder} from './history.js';
 import type {InstanceState} from './instance.js';
@@ -117,18 +118,11 @@ import {
   restoreDocumentFromJSON,
 } from './markdown.js';
 import type {Readiness, ReadinessResult} from './readiness.js';
-import {createInitialState, readStateAsJSON} from './seed.js';
-import {
-  requireBlockAccess,
-  requireThreadAccess,
-  threadAllows,
-} from './templates/access.js';
+import {readStateAsJSON} from './seed.js';
 import {getTemplate} from './templates/db.js';
 import {verifyDefaultTreeTemplate} from './templates/default-tree.js';
-import {buildTemplateState} from './templates/instantiate.js';
 import {mountTemplateRoutes} from './templates/routes.js';
-import {assertDocumentTemplateManifest, type TemplateRecord} from './templates/types.js';
-import {parseTemplateManifest} from './templates/validate.js';
+import type {TemplateRecord} from './templates/types.js';
 import {deleteTranslation, getTranslation, listTranslations} from './translation-db.js';
 import {translateDocument} from './translation.js';
 import {
@@ -506,24 +500,6 @@ function readOptionalName(value: unknown): string | undefined {
   return name;
 }
 
-/**
- * Validates the host-shaped section-role claim before signing a dev token. The
- * real issuer is responsible for this shape in production; the route mirrors
- * it so the showcase exercises the same limits and failure modes.
- */
-function readOptionalTemplateRoles(
-  value: unknown,
-): TemplateRoleGrants | undefined {
-  try {
-    return parseTemplateRoleGrants(value);
-  } catch {
-    throw new HttpError(
-      400,
-      'templateRoles must map template ids to lowercase role keys',
-    );
-  }
-}
-
 function assertCanonicalDevGrantClaims(body: unknown): void {
   try {
     assertNoLegacyTreeGrantAliases(body);
@@ -765,15 +741,46 @@ export function createApi(
         bucket: document.bucket,
         key: document.key,
       });
-      if (selected === null) continue;
-      const snapshot = await loadFilteredTree({
-        documentId: document.id,
-        claims: selected,
-        accessClaims: scope.claims,
-      });
-      if (snapshot !== null && snapshot.rootId !== null) visible.push(document);
+      if (selected !== null) {
+        const snapshot = await loadFilteredTree({
+          documentId: document.id,
+          claims: selected,
+          accessClaims: scope.claims,
+        });
+        if (snapshot !== null && snapshot.rootId !== null) visible.push(document);
+        continue;
+      }
+      // A bucket/prefix-scoped read token may list the summary of a pinned
+      // tree without a per-tree grant. Section-scoped tokens and documents
+      // outside the token scope never reach this branch.
+      if (await listablePinnedTreeSummary(scope, document)) {
+        visible.push(document);
+      }
     }
     return visible;
+  }
+
+  async function listablePinnedTreeSummary(
+    scope: RequestScope,
+    document: DocumentSummary,
+  ): Promise<boolean> {
+    const claims = scope.claims;
+    if (claims === undefined) return false;
+    if (claims.documentId !== undefined) return false;
+    if (!hasCapability(scope.role, 'read')) return false;
+    if (!scopeContains(scope, {bucket: document.bucket, key: document.key})) {
+      return false;
+    }
+    const grants = claims.treeGrants;
+    if (
+      grants !== undefined &&
+      grants.some(
+        (grant) => grant.nodeId !== undefined || grant.documentId !== undefined,
+      )
+    ) {
+      return false;
+    }
+    return isPinnedTree(document.id);
   }
 
   function scopedKey(prefix: string, title: string): string {
@@ -834,24 +841,15 @@ export function createApi(
     let template = templateId === undefined
       ? null
       : await resolveTemplateForCreate(templateId, templateVersion!, bucket);
-    const explicitTree = template?.manifest.schema === 3;
-    const treeRequested = kind === 'tree' || explicitTree;
-    if (kind === 'tree' && template !== null && !explicitTree) {
-      invalidTemplateReference('A document template cannot create a tree');
-    }
-    if (!treeRequested && (includePlacements !== undefined || excludePlacements !== undefined)) {
-      invalidTemplateReference('Placement selections are valid only for tree creation');
-    }
-    if (treeRequested && template === null) {
+    // Creation is tree-only: an unqualified request uses the deployment
+    // default blank tree, so no bare document row can be created here.
+    if (template === null) {
       template = await verifyDefaultTreeTemplate({ref: env.defaultTreeTemplate});
     }
-    const author = scope.service && (templateId !== undefined || treeRequested)
+    const author = scope.service
       ? readServiceAuthor(req.body?.author)
       : {id: scope.actor.id, name: scope.actor.name};
     const locale = readOptionalLocale(req.body?.locale);
-    const templateManifest = treeRequested || template === null
-      ? null
-      : assertDocumentTemplateManifest(parseTemplateManifest(template.manifest));
 
     const explicitKey =
       req.body?.key === undefined ? undefined : validateKey(req.body.key);
@@ -880,50 +878,19 @@ export function createApi(
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const id = randomUUID();
       try {
-        let state: Uint8Array;
-        let document: DocumentSummary;
-        if (treeRequested && template !== null) {
-          return await instantiateTree({
-            id,
-            bucket,
-            key,
-            title,
-            owner: author,
-            actor: scope.actor,
-            template,
-            locale,
-            includePlacements,
-            excludePlacements,
-            bus: treeBus,
-          });
-        }
-        if (template !== null && templateManifest !== null) {
-          const built = buildTemplateState(templateManifest, locale);
-          state = built.state;
-          document = await createDocumentFromTemplate({
-            id,
-            bucket,
-            key,
-            title,
-            state,
-            template,
-            sections: built.sections,
-            blocks: built.blocks,
-            createdBy: author.id,
-            createdByName: author.name,
-          });
-        } else {
-          state = createInitialState();
-          document = await createDocumentRecord(
-            id,
-            bucket,
-            key,
-            title,
-            state,
-          );
-        }
-        await history.recordCreated(id, state, scope.actor);
-        return document;
+        return await instantiateTree({
+          id,
+          bucket,
+          key,
+          title,
+          owner: author,
+          actor: scope.actor,
+          template,
+          locale,
+          includePlacements,
+          excludePlacements,
+          bus: treeBus,
+        });
       } catch (error) {
         if (explicitKey !== undefined) {
           throw error;
@@ -975,7 +942,6 @@ export function createApi(
         assertCanonicalDevGrantClaims(req.body);
         const role = readDocumentRole(req.body?.role);
         const name = readOptionalName(req.body?.name);
-        const templateRoles = readOptionalTemplateRoles(req.body?.templateRoles);
         const treeGrants = readOptionalTreeGrants(req.body?.treeGrants);
         const nodeRoles = readOptionalNodeRoles(req.body?.nodeRoles);
         const hasDocument = req.body?.documentId !== undefined;
@@ -1002,7 +968,6 @@ export function createApi(
             name,
             prefix,
             role,
-            ...(templateRoles === undefined ? {} : {templateRoles}),
             ...(treeGrants === undefined ? {} : {treeGrants}),
             ...(nodeRoles === undefined ? {} : {nodeRoles}),
           });
@@ -1027,7 +992,6 @@ export function createApi(
           name,
           prefix,
           role,
-          ...(templateRoles === undefined ? {} : {templateRoles}),
           ...(treeGrants === undefined ? {} : {treeGrants}),
           ...(nodeRoles === undefined ? {} : {nodeRoles}),
         });
@@ -1424,19 +1388,13 @@ export function createApi(
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const blockId = pathParam(req, 'blockId');
-      const access = await requireBlockAccess(
-        req,
-        hocuspocus,
-        id,
-        blockId,
-        'write',
-      );
+      const claims = await requireDocumentAccess(req, id, 'write');
       await replaceBlockMarkdown(
         hocuspocus,
         id,
         blockId,
         readMarkdown(req.body?.markdown),
-        access.claims.actor,
+        claims.actor,
       );
       res.json({blockId});
     }),
@@ -1450,18 +1408,7 @@ export function createApi(
       const afterBlockId = readOptionalBlockId(req.body?.afterBlockId);
       // An insert after a block is a write inside that block's live section.
       // Appending without a target stays a whole-document write.
-      const claims =
-        afterBlockId === undefined
-          ? await requireDocumentAccess(req, id, 'write')
-          : (
-              await requireBlockAccess(
-                req,
-                hocuspocus,
-                id,
-                afterBlockId,
-                'write',
-              )
-            ).claims;
+      const claims = await requireDocumentAccess(req, id, 'write');
       const result = await insertBlocks(
         hocuspocus,
         id,
@@ -1478,18 +1425,12 @@ export function createApi(
     collaborationReady,
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
-      const access = await requireBlockAccess(
-        req,
-        hocuspocus,
-        id,
-        pathParam(req, 'blockId'),
-        'write',
-      );
+      const claims = await requireDocumentAccess(req, id, 'write');
       await deleteBlock(
         hocuspocus,
         id,
         pathParam(req, 'blockId'),
-        access.claims.actor,
+        claims.actor,
       );
       res.status(204).end();
     }),
@@ -1584,40 +1525,8 @@ export function createApi(
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const blockId = readBlockAssociation(req.body?.blockId);
-      let claims;
-      if (blockId === undefined) {
-        // Document-level comments use the base `comment` capability.
-        claims = await requireDocumentAccess(req, id, 'comment');
-      } else {
-        // A block comment is scoped to the block's live section.
-        try {
-          claims = (
-            await requireBlockAccess(
-              req,
-              hocuspocus,
-              id,
-              blockId,
-              'comment',
-            )
-          ).claims;
-        } catch (error) {
-          // Preserve the historical 422 for an association that does not point
-          // at a live block; the access helper's own 404 is for block routes.
-          if (
-            error instanceof HttpError &&
-            error.status === 404 &&
-            error.code === 'BlockNotFound'
-          ) {
-            throw new HttpError(
-              422,
-              `Block not found: ${blockId}`,
-              'BlockNotFound',
-            );
-          }
-          throw error;
-        }
-        // The access helper already resolves the live block; keep the live
-        // association check so an unknown id stays an invalid association.
+      const claims = await requireDocumentAccess(req, id, 'comment');
+      if (blockId !== undefined) {
         const blocks = await listBlocks(hocuspocus, id);
         if (!blocks.some((block) => block.id === blockId)) {
           throw new HttpError(
@@ -1669,17 +1578,11 @@ export function createApi(
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const threadId = requireCommentId(pathParam(req, 'threadId'));
-      const access = await requireThreadAccess(
-        req,
-        hocuspocus,
-        id,
-        threadId,
-        'comment',
-      );
+      const claims = await requireDocumentAccess(req, id, 'comment');
       const thread = await addCommentReply(id, threadId, {
         id: randomUUID(),
         body: readCommentText(req.body?.body, 'body', 5000),
-        author: access.claims.actor,
+        author: claims.actor,
       });
       if (!thread) {
         throw new HttpError(404, 'Comment thread not found');
@@ -1697,26 +1600,12 @@ export function createApi(
       if (typeof req.body?.resolved !== 'boolean') {
         throw new HttpError(400, 'resolved must be a boolean');
       }
-      const access = await requireThreadAccess(
-        req,
-        hocuspocus,
-        id,
-        threadId,
-        'comment',
-      );
-      const canClearBlocking = await threadAllows(
-        access.claims,
-        hocuspocus,
-        id,
-        threadId,
-        'review',
-      );
+      const claims = await requireDocumentAccess(req, id, 'comment');
       const thread = await setCommentResolved({
         documentId: id,
         threadId,
         resolved: req.body.resolved,
-        actor: access.claims.actor,
-        canClearBlocking,
+        actor: claims.actor,
       });
       if (!thread) {
         throw new HttpError(404, 'Comment thread not found');
@@ -1731,25 +1620,11 @@ export function createApi(
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const threadId = requireCommentId(pathParam(req, 'threadId'));
-      const access = await requireThreadAccess(
-        req,
-        hocuspocus,
-        id,
-        threadId,
-        'comment',
-      );
-      const canDeleteBlocking = await threadAllows(
-        access.claims,
-        hocuspocus,
-        id,
-        threadId,
-        'review',
-      );
+      const claims = await requireDocumentAccess(req, id, 'comment');
       const deleted = await deleteCommentThread({
         documentId: id,
         threadId,
-        actor: access.claims.actor,
-        canDeleteBlocking,
+        actor: claims.actor,
       });
       if (!deleted) {
         throw new HttpError(404, 'Comment thread not found');
@@ -1827,19 +1702,23 @@ export function createApi(
     }),
   );
 
-  // FlowDoc transfers move whole archives, so they share the same
-  // per-client expensive budget: the limiter is passed into the router
-  // and applied to the export and import routes themselves — no separate
-  // mount path that could drift from the real route patterns.
-  mountFlowdocRoutes(app, {
-    history,
-    expensiveRateLimit: expensiveEndpointLimiter,
-  });
   mountTemplateRoutes(app, hocuspocus);
   mountTreeRoutes(app, {bus: treeBus});
+  mountTreeReviewRoutes(app, {bus: treeBus});
   mountPrivacyRoutes(app);
   if (options.treeHub !== undefined) {
-    mountTreeEventStream(app, {hub: options.treeHub});
+    mountTreeEventStream(app, {
+      hub: options.treeHub,
+      loadTreeAccess: async ({documentId}) => {
+        const location = await getDocumentLocation(documentId);
+        if (location === null) return null;
+        return {
+          bucket: location.bucket,
+          key: location.key,
+          pinned: await isPinnedTree(documentId),
+        };
+      },
+    });
   }
 
   app.use(

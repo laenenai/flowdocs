@@ -3,12 +3,12 @@
 A standalone collaboration server, a reusable React editor, and an MCP server
 that lets agents read and edit documents alongside people.
 
-FlowDoc now includes signed bucket/prefix access with per-document roles,
-schema-2 templates with sections and named section roles, a requirements and
-review workflow with audited soft-locked blocks, OpenBao-backed encryption at
-rest, encrypted image assets, host-rendered anchors, image annotations,
-read-only translation, versioned SQL migrations, S3-style document addresses,
-and single-region multi-instance deployment (any instance hosts any room;
+FlowDoc now includes signed bucket/prefix access with tree grants and
+per-section capabilities, schema-1 tree templates, section authoring and
+review with audited soft-locked blocks, OpenBao-backed encryption at rest,
+encrypted image assets, host-rendered anchors, image annotations, read-only
+translation, versioned SQL migrations, S3-style document addresses, and
+single-region multi-instance deployment (any instance hosts any room;
 Redis fans out, Postgres owns locking, readiness/drain/fencing gate ingress).
 The decisions behind the platform are recorded
 as [ADRs](docs/adr/README.md); the original MVP narrative remains in
@@ -33,7 +33,7 @@ server's `tools/list` response and checked in CI.
 ## Documentation
 
 **New to FlowDoc? Start at the [documentation home](docs/README.md).** It maps
-the guides from a clean checkout through templates, embedding, the API/MCP,
+the guides from a clean checkout through tree templates, embedding, the API/MCP,
 operations, and troubleshooting. Prefer one page? Open the generated
 [single-file guide](docs/guide.html) (also ready to publish with GitHub Pages
 from `/docs`).
@@ -41,10 +41,10 @@ from `/docs`).
 | Guide | What it covers |
 | --- | --- |
 | [Getting started](docs/getting-started.md) | Install, configure, migrate, run, first document, first template publish, first embed |
-| [Concepts and architecture](docs/concepts.md) | Packages, documents vs templates, schema 1/2, Yjs/Hocuspocus + Postgres, digests, roles, locks |
+| [Concepts and architecture](docs/concepts.md) | Packages, trees vs templates, Yjs/Hocuspocus + Postgres, digests, grants, locks |
 | [Editor guide](docs/editor.md) | Every React prop and every shipped writing feature |
-| [Template reference](docs/templates.md) | Every manifest field, checks, workflow, locks, publishing, instantiation, annotated examples |
-| [HTTP API and authentication](docs/http-api.md) | Endpoint map, dev/JWT auth, buckets, documents, comments, history, export/import, translation, assets |
+| [Tree template reference](docs/templates.md) | Every schema-1 manifest field, section type, block, check, authoring policy, placement, and publish path |
+| [HTTP API and authentication](docs/http-api.md) | Endpoint map, dev/JWT auth, buckets, trees, review, events, comments, history, translation, assets |
 | [MCP guide](docs/mcp.md) | Build/configure the stdio server and its tool categories |
 | [Operations](docs/operations.md) | Environment variables, migrations, deployment, storage/encryption, backups, shutdown |
 | [Troubleshooting](docs/troubleshooting.md) · [Glossary](docs/glossary.md) | Common failures and vocabulary |
@@ -53,7 +53,6 @@ Deep references: [API contract](docs/API.md) · [OpenAPI spec](docs/openapi.json
 Swagger at `/docs` · discovery at `/api` · generated
 [MCP tool manifest](docs/mcp-tools.json) · [architecture decisions](docs/adr/README.md) ·
 [security and encryption](docs/SECURITY.md) ·
-[FlowDoc import/export runbook](docs/runbooks/flowdoc-import-export.md) ·
 [platform roadmap](docs/PLATFORM.md) · [translation details](docs/TRANSLATION.md) ·
 [template research](docs/research/2026-12-01-flowdoc-template-samples.yaml) ·
 [embedding guide (HTML)](docs/embedding-guide.html).
@@ -71,7 +70,6 @@ verifies it is current in CI. The MCP manifest/docs are generated with
 | `packages/react` | Reusable `<CollaborativeEditor>` (Lexical + Yjs + Hocuspocus) |
 | `packages/template-authoring` | Reusable `<TemplateAuthoring>` React toolkit for authoring, validating, and publishing templates |
 | `packages/mcp` | stdio MCP server for agents, backed by the HTTP API |
-| `apps/web` | Vite sandbox app that consumes the React package |
 | `apps/flowdoc-app` | Go OIDC/session/token BFF plus the real Vite/React app in `web/` |
 
 Core choices:
@@ -109,11 +107,11 @@ Core choices:
 - `@lexical/mdast` CommonMark + GFM for document/block import and export
 - Buckets and keys: S3-style `bucket/key` addresses, prefix listing, and
   path-scoped JWTs enforced in REST and Hocuspocus
-- Schema-2 templates authored as YAML: ordered sections, named-role section
-  ACLs, per-block instructions and read-only blocks, a pinned workflow, and
-  `table.initialRows` seeding
-- Requirements projection with per-section status, audited block locks, and
-  an acceptance snapshot that records workflow, digest, policy, and lock state
+- Schema-1 tree templates authored as YAML: section types own blocks, checks,
+  and review mode; placements declare the structure, ACL roles, and authoring
+  policy
+- Tree requirements with per-section status, audited block locks, and durable
+  section sign-offs bound to the section digest
 - Versioned SQL migrations with checksums, an advisory lock, and an optional
   `AUTO_MIGRATE` startup gate
 - Postgres 16 in Docker; `documents` for Yjs snapshots and addresses,
@@ -169,10 +167,9 @@ you configured), choose **Sign in with Dex**, and use either dev-only account:
 - `demo@flowdoc.local` / `flowdoc-demo`
 - `ada@flowdoc.local` / `flowdoc-ada`
 
-Startup publishes the bundled Vendor policy template
-(`templates/vendor-policy/1.0.0.yaml`) at deployment scope, so the Documents
-page offers it under **New from template** — a sectioned vendor-policy document
-ready to open and edit.
+Startup publishes the built-in tree templates. From the tree gallery, create a
+blank tree or a structured tree with required overview and optional details
+sections.
 
 Both accounts get the same demo bucket and role. To hold two sessions at once,
 use a separate browser profile or an incognito window for the second account;
@@ -186,9 +183,9 @@ requires a fresh login; it is not a seamless session recovery. Keep
 `BFF_SIGNING_KEY_FILE` persistent in normal development if outstanding tokens
 should survive a restart.
 
-The original unauthenticated-development sandbox is still available with
-`npm run dev` (or the Compose-backed `mise run dev`) as described below. Run only
-one of the two Vite apps at a time because both use port 5173.
+The API-only development mode is still available with `npm run dev` (or the
+Compose-backed `mise run dev`) as described below. The Go app SPA (run with
+`npm run app:dev`) is the only browser client.
 
 ## Quick start
 
@@ -205,7 +202,7 @@ With `mise`, the same path is:
 ```bash
 mise install
 cp .env.example .env
-mise run dev      # starts Postgres + Redis, then the API and sandbox
+mise run dev      # starts Postgres + Redis, then the API
 ```
 
 Schema changes are versioned SQL files in [`migrations/`](migrations). The
@@ -239,13 +236,12 @@ containers.
 ## Scripts
 
 ```bash
-npm run dev          # sandbox: server + Vite
+npm run dev          # API + Hocuspocus
 npm run dev:server   # server only
-npm run dev:web      # sandbox Vite only
 npm run app:dev      # real app: Dex + server + Go BFF + Vite
 npm run app:build    # build the embedded-SPA Go binary in .data/
 npm run app:go:test  # test the Go BFF
-npm run app:e2e     # managed Dex/login/refresh/restart/two-tab proof
+npm run app:e2e      # Dex login + tree authoring/review browser proof
 npm run up           # Postgres + Redis, waits for healthy
 npm run down         # stop dependency containers
 npm run db:up        # alias for npm run up
@@ -263,10 +259,8 @@ npm test             # package unit tests
 npm run smoke:collab  # two Hocuspocus clients, persistence, room auth
 npm run smoke:history # actor attribution, preview, restore, append-only log
 npm run smoke:crypto  # ciphertext at rest + authenticated reads
-npm run smoke:flowdoc # two profiles, round-trip restore, tamper rejection
-npm run smoke:mcp     # all 28 MCP tools over stdio
 npm run smoke:translation # translation adapter round-trip
-npm run e2e           # Playwright + real OpenBao + real SeaweedFS S3
+npm run app:e2e       # Dex login + tree authoring/review browser proof
 
 npm run docs:html        # rebuild docs/guide.html from docs/
 npm run docs:html:check  # verify the single-page guide is current
@@ -323,16 +317,16 @@ asset proxy, and role enforcement.
 Useful variants:
 
 ```bash
-npm run e2e:infra:up      # start the isolated infrastructure and init OpenBao
-npm run e2e:infra:down    # remove the e2e containers and volumes
-npm run e2e:playwright    # run only the browser suite against an existing stack
-E2E_EXTERNAL=1 WEB_URL=http://localhost:5173 npm run e2e
-E2E_KEEP_STACK=1 npm run e2e   # keep services/processes for debugging
+npm run e2e       # managed Dex → Go BFF → API → Vite tree proof
+npm run app:e2e   # same managed stack, tree authoring/review entry point
+node scripts/tree-two-tab-sync.mjs        # managed two-tab live-sync proof
+node scripts/tree-multi-instance-e2e.mjs  # isolated three-instance proof
+node scripts/tree-collaboration-security-e2e.mjs  # isolated collaboration fence proof
 ```
 
-The individual smoke scripts expect the normal dev server and web app to be
-running. `smoke:mcp` also expects `TRANSLATION_PROVIDER=mock` (the default when
-no HTTP provider URL is configured) for its `[ar]` translation-prefix check.
+The individual smoke scripts expect the normal API/Hocuspocus server to be
+running. The tree proofs manage their own isolated Compose project and ports;
+they never stop a foreign stack.
 
 ## Using the React component
 
@@ -415,7 +409,7 @@ remains the thread list. Resolved threads stay hidden until reopened.
 that wants to render its own panel. Omit the `comments` prop and all comment UI
 disappears. Set `comments.canComment` to `false` for viewers: threads and marks
 stay visible, while text comment creation, replies, resolve, and delete actions
-are hidden. The sandbox uses `createHttpCommentsAdapter` against
+are hidden. The Go app SPA uses `createHttpCommentsAdapter` against
 `/api/documents/:id/comments`; see [`docs/API.md`](docs/API.md).
 
 Set the top-level `readOnly` prop when the host knows the document is
@@ -467,7 +461,7 @@ edit re-translates after 800 ms of quiet; the first collaborative sync only
 loads the cached snapshot. Arabic and other RTL targets get `dir="rtl"` and a
 script-appropriate font stack automatically. To use another backend, implement
 `TranslationAdapter` (`get`, `translate`, `remove`) or point
-`createHttpTranslationAdapter` at a service with the same routes. The sandbox's
+`createHttpTranslationAdapter` at a service with the same routes. The Go app SPA's
 **Side by side** button toggles this view on the document page.
 
 Translation is cached in Postgres by source hash and block id, so unchanged
@@ -536,7 +530,7 @@ editors keep find and navigation but hide the replacement controls.
 
 ### Debug panel
 
-Hosts can pass `debug` to show a developer panel. The sandbox enables it with
+Hosts can pass `debug` to show a developer panel. The Go app SPA enables it with
 `?debug=1`. The panel has four tabs: **overview** (status, sections, blocks,
 locks, comments, awareness, Yjs state size, unsynced changes), **state** (the
 editor JSON with copy), **selection** (anchor/focus keys, block id, section),
@@ -615,7 +609,7 @@ supported.
 ### History and who changed what
 
 Every change is attributed to the actor behind it and coalesced into a
-version after a short quiet period. The sandbox's **History** button lists
+version after a short quiet period. The Go app SPA's **History** button lists
 versions, shows a block-level summary (`added 1 block, edited 2 blocks`),
 previews the version as Markdown, and restores it. Restoring appends a new
 history entry, so the previous content is never lost.
@@ -627,8 +621,8 @@ History uses the same actor identity as editing:
   The server verifies the signature, issuer, audience, expiry, and role, and
   takes the actor id, name, and colour from the verified claims — `X-Actor-*`
   headers are ignored, and a token for one document cannot open another.
-- In `AUTH_MODE=dev` (local sandbox only; refused in production) identity is
-  self-asserted: the sandbox mints a short-lived dev token from a self-chosen
+- In `AUTH_MODE=dev` (local development only; refused in production) identity is
+  self-asserted: the dev client mints a short-lived dev token from a self-chosen
   name and role via `POST /api/dev/token`, MCP sends `COLLAB_ACTOR_ID`,
   `COLLAB_ACTOR_NAME`, and `COLLAB_ACTOR_COLOR` as `X-Actor-*` headers, and
   requests without a token fall back to the built-in dev user.
@@ -722,8 +716,8 @@ discovery document. The short version:
 - Auth is on by default. In `AUTH_MODE=jwt` the server verifies a host-minted
   token (JWKS URL or public key file) whose claims scope it to one `bucket`,
   one folder-boundary `prefix`, an optional single `doc`, and a role —
-  `viewer`, `commenter`, `editor`, `reviewer`, or `owner`. `AUTH_MODE=dev` is the local
-  sandbox: `POST /api/dev/token` mints the same shape of token, and tokenless
+  `viewer`, `commenter`, `editor`, `reviewer`, or `owner`. `AUTH_MODE=dev` is local
+development: `POST /api/dev/token` mints the same shape of token, and tokenless
   requests fall back to the dev user.
 - Errors are deliberate: `401` for missing or invalid credentials,
   `403 AccessDenied` for explicit out-of-scope or over-capability requests,
@@ -740,14 +734,12 @@ discovery document. The short version:
   aliases.
 - Templates: `GET /api/templates` and `GET /api/templates/:id/:version`;
   create with `POST /api/documents` and a `templateId`/`templateVersion`.
-- Review: `GET /api/documents/:id/requirements`,
-  `POST /api/documents/:id/blocks/:blockId/approval`,
-  `POST /api/documents/:id/blocks/:blockId/lock`, and
-  `POST /api/documents/:id/{submit,accept,return,reopen}`.
-- Host roles: a signed token may carry `templateRoles`, mapping a template id
-  to named role keys. The base token role is a floor; named grants only add
-  section capabilities. To scope an editor to one section, mint a lower base
-  role plus the named role — never a high base role plus a section role.
+- Review: `GET /api/documents/:id/tree/requirements`,
+  `POST /api/documents/:id/tree/sections/:nodeId/{submit,accept,return,reopen}`,
+  section/block lock routes, and the tree-level accept/return/reopen routes.
+- Host roles: a signed token may carry verified `treeGrants` naming a tree,
+  bucket, prefix, and role. Node capabilities are resolved from the pinned tree
+  ACL; a section-scoped grant binds one node and its content document.
 - `POST /api/documents/:id/move` requires `owner` on the source and a token
   covering both source and destination; crossing buckets additionally
   requires `AUTH_SERVICE_TOKEN`, which also administers buckets but is never
@@ -758,18 +750,13 @@ discovery document. The short version:
   not-ready and refuses new rooms; existing collaboration sockets are closed
   with `1013` when Postgres or the Redis transport is lost.
 
-### Backups and templates
+### Backups
 
-Use `GET /api/documents/:id/export?profile=archive` for a backup that preserves
-Lexical state, block ids, images, and comments (`includeHistory=true` adds
-history), or `profile=content` for a template with comment marks and threads
-removed. Restore with multipart
-`POST /api/buckets/:bucket/documents/import`; v1 creates a new document id and
-preserves block ids. Archives are plaintext ZIPs, so store them with the same
-care as the source document. See the [API details](docs/API.md#flowdoc-export-and-import)
-and [operator runbook](docs/runbooks/flowdoc-import-export.md). The local
-round-trip/tamper check is `AUTH_MODE=dev COLLAB_API_URL=http://127.0.0.1:3000
-npm run smoke:flowdoc`.
+Postgres is the authoritative store for document state, history, review events,
+and tree snapshots; assets live in the configured object store. Back up both
+together and restore them together. There is no public archive import/export
+route in the tree v1 surface; see [Operations](docs/operations.md) for the
+supported backup and recovery procedure.
 
 ## Persistence model
 
@@ -831,8 +818,8 @@ well:
 docker compose --profile full up --build
 ```
 
-This starts Postgres, Redis, and the server. The web app still runs with
-`npm run dev:web` so it keeps hot reload. The runtime image is a production
+This starts Postgres, Redis, and the server. The Go app SPA still runs with
+`npm run app:dev` so it keeps hot reload. The runtime image is a production
 image (`NODE_ENV=production`), so the `server` service needs the production JWT,
 OpenBao, and S3 settings; use `npm run dev` for the local-capability path. The
 runtime image includes `migrations/`; run
@@ -851,20 +838,17 @@ lints the VM/Nomad artifacts. See the
 
 - `npm run typecheck` — all four workspaces pass
 - `npm run build` — server, React package, MCP package, Vite app pass
-- `npm test` with `TEST_DATABASE_URL` — 2,262 server, 221 React, 37 MCP, and
-  174 web tests (2,694 total across 187 files), all passing with no skips;
-  template blueprint release evidence is recorded in
-  [`docs/superpowers/reviews/2026-12-08-template-tree-blueprints-security.md`](docs/superpowers/reviews/2026-12-08-template-tree-blueprints-security.md)
+- `npm test` with `TEST_DATABASE_URL` — server, React, MCP, app-web, and
+  template-authoring suites pass with no skips. The tree v1 reset evidence is
+  recorded in
+  [`docs/superpowers/reviews/2026-12-09-tree-v1-reset-proof.md`](docs/superpowers/reviews/2026-12-09-tree-v1-reset-proof.md)
 - `npm run smoke:collab` — real-time sync, persistence, unknown-room rejection
-- `npm run smoke:flowdoc` — real PNG + host-anchor setup, archive/content
-  exports, new-id archive and comment-free content imports, byte-identical image
-  restore, preserved block ids, and checksum-tamper rejection without a created
-  destination; finally cleanup passed against API 3199 and disposable Postgres
-- `npm run smoke:mcp` — all 28 tools over stdio: list buckets and
-  bucket-scoped documents, create/insert/read/replace/delete by block ID,
-  translate/list/get translations
-- `npm run e2e` — two users, bidirectional sync, presence, Markdown export and
-  import, reload persistence, table insertion, table action bar, block-id
+- `npm run app:e2e` — Dex sign-in, blank tree authoring, structured tree
+  review, self-accept refusal, and reviewer acceptance against the real stack
+- `npm run e2e` — the tree browser proof; the same managed stack is used by
+  `node scripts/tree-two-tab-sync.mjs` for live two-tab sync
+- Legacy editor proof notes: two users, bidirectional sync, presence, reload
+  persistence, table insertion, table action bar, block-id
   exposure, comment create/reply/resolve, comment highlights and active-thread
   linking, inline comment composer and cancel/re-entry, floating selection
   toolbar, block type and gutter insert menus, gutter comment count, gutter

@@ -3,15 +3,25 @@
 // accepts. The cookie names a server-side session; the session caches
 // the last token minted for it, so most requests reuse a token that is
 // still fresh and only the ones near expiry pay for a signature.
+//
+// A request that names one document is different: the source verifies
+// what that document resolves to with the API's metadata endpoint and,
+// when it is a tree, signs a token carrying the canonical tree-wide
+// grant. The grant is never read from the request.
 
 package httpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/auth"
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/flowdoc"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/proxy"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/session"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/token"
@@ -23,13 +33,42 @@ import (
 // minute does not count as life.
 const apiTokenReuseWindow = 60 * time.Second
 
+// documentAPIPath matches the SPA's document-addressed API calls, the
+// only ones that need a tree grant. The captured segment is validated
+// as a UUID before any upstream call.
+var documentAPIPath = regexp.MustCompile(`^/api/documents/([^/]+)(?:/|$)`)
+
+// maxEventTreeDocuments mirrors the server's eight-grant limit. A tab stream
+// names every subscription in one request, so the BFF verifies each document
+// and mints one independent grant per tree; more than eight would be rejected
+// when signing anyway, but refusing before the metadata calls keeps a hostile
+// tab from fanning out.
+const maxEventTreeDocuments = 8
+
 // NewSessionTokenSource returns the API proxy's TokenSource. For each
 // request it reads the session cookie named cookieName (empty means
-// the flowdoc_sid default), then answers with the session's cached
-// FlowDoc API token while it outlives the reuse window; otherwise it
-// signs a bucket-wide token — the configured demo bucket, no prefix
-// boundary, the configured role — for the session's identity, caches
-// it in the session, and returns it.
+// the flowdoc_sid default), then answers with a server-minted FlowDoc
+// token.
+//
+// The token rules:
+//
+//   - a request whose path addresses one document (/api/documents/<uuid>
+//     or a descendant) is checked against the metadata API first. It is
+//     minted only when the document resolves to a verified tree and the
+//     authorizer grants it; the token carries a tree-wide grant for that
+//     tree and its doc remains the requested document, so a section
+//     content id works. A missing document answers 404, a non-tree or a
+//     refused grant answers 403, and a metadata outage answers 502 — no
+//     token is minted in any of those cases. Document-addressed tokens
+//     are not cached, because their grant is per tree.
+//   - a tab stream (/api/events?documents=<uuid>,...) verifies every named
+//     document the same way and mints one token carrying an independent
+//     tree-wide grant per resolved tree, up to eight. Any bad document
+//     refuses the whole stream. These tokens are never cached.
+//   - every other request reuses the session's cached token while it
+//     outlives the reuse window; otherwise it signs a bucket-wide token
+//     — the configured demo bucket, no prefix boundary, the configured
+//     role — for the session's identity, caches it, and returns it.
 //
 // The errors, in the order the source decides them:
 //
@@ -39,11 +78,7 @@ const apiTokenReuseWindow = 60 * time.Second
 //     proxy answers 401 and the upstream is never contacted.
 //   - a signing failure is returned as-is — the browser is not
 //     anonymous, so the proxy answers 500 instead.
-//
-// The scope is bucket-wide on purpose: the proxy serves the SPA's REST
-// calls for many documents, and the document-narrowed tokens belong
-// to the collaboration endpoint, not to the API proxy.
-func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, cookieName, bucket, role string, now func() time.Time) proxy.TokenSource {
+func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, checker flowdoc.TreeMetadataChecker, authorizer auth.TreeAuthorizer, cookieName, bucket, role string, now func() time.Time) proxy.TokenSource {
 	// The same default the configuration and the collaboration
 	// endpoint own: an empty name must not silently disable session
 	// lookup. Resolved here, exactly once, before the closure exists:
@@ -52,7 +87,7 @@ func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, cookieN
 	if cookieName == "" {
 		cookieName = defaultSessionCookieName
 	}
-	return func(_ context.Context, r *http.Request) (string, error) {
+	return func(ctx context.Context, r *http.Request) (string, error) {
 		cookie, err := r.Cookie(cookieName)
 		if err != nil {
 			return "", proxy.ErrUnauthenticated
@@ -60,6 +95,16 @@ func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, cookieN
 		sess, err := sessions.Get(cookie.Value)
 		if err != nil {
 			return "", proxy.ErrUnauthenticated
+		}
+
+		if r.URL.Path == "/api/events" {
+			if documentIDs, requested := eventDocumentIDs(r); requested {
+				return mintEventToken(ctx, issuer, checker, authorizer, sess.Identity, bucket, role, documentIDs)
+			}
+		}
+
+		if documentID := documentAPIID(r.URL.Path); documentID != "" {
+			return mintDocumentToken(ctx, issuer, checker, authorizer, sess.Identity, bucket, documentID)
 		}
 
 		// A cached token with more than the reuse window left is
@@ -91,6 +136,154 @@ func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, cookieN
 		}
 		return minted, nil
 	}
+}
+
+// documentAPIID returns the UUID of a document-addressed API path, or
+// "" for every other path. A malformed segment is treated as no
+// document: the ordinary token lets the upstream answer its own 404.
+func documentAPIID(path string) string {
+	match := documentAPIPath.FindStringSubmatch(path)
+	if len(match) != 2 || !flowdoc.ValidDocumentID(match[1]) {
+		return ""
+	}
+	return match[1]
+}
+
+// eventDocumentIDs returns the unique document ids named by an events
+// subscription. requested is false when the request has no documents
+// parameter at all (the ordinary token still lets the upstream reject it);
+// a present but malformed parameter fails closed with requested true.
+func eventDocumentIDs(r *http.Request) (documentIDs []string, requested bool) {
+	values, ok := r.URL.Query()["documents"]
+	if !ok {
+		return nil, false
+	}
+	seen := make(map[string]bool)
+	for _, value := range values {
+		for _, part := range strings.Split(value, ",") {
+			documentID := strings.TrimSpace(part)
+			if documentID == "" {
+				continue
+			}
+			if !flowdoc.ValidDocumentID(documentID) {
+				return nil, true
+			}
+			if seen[documentID] {
+				continue
+			}
+			seen[documentID] = true
+			documentIDs = append(documentIDs, documentID)
+		}
+	}
+	return documentIDs, true
+}
+
+// mintEventToken verifies every requested document and mints one token with
+// independent tree-wide grants. Each check uses a viewer credential narrowed
+// to that document, and each grant comes only from the verified metadata and
+// the authorizer; the request cannot supply or widen a grant. Any failure
+// returns no token: a tab stream is all-or-nothing so it cannot quietly miss
+// one document's events. Event tokens are never cached because their grants
+// are per requested tree set.
+func mintEventToken(ctx context.Context, issuer *token.Issuer, checker flowdoc.TreeMetadataChecker, authorizer auth.TreeAuthorizer, identity token.Identity, bucket, role string, documentIDs []string) (string, error) {
+	if len(documentIDs) == 0 {
+		return "", fmt.Errorf("events: no requested documents: %w", proxy.ErrForbidden)
+	}
+	if len(documentIDs) > maxEventTreeDocuments {
+		return "", fmt.Errorf("events: too many requested documents: %w", proxy.ErrForbidden)
+	}
+	grants := make([]token.TreeGrant, 0, len(documentIDs))
+	seenTrees := make(map[string]bool, len(documentIDs))
+	for _, documentID := range documentIDs {
+		metadataToken, _, err := issuer.Sign(identity, token.Scope{
+			Bucket:     bucket,
+			Prefix:     "",
+			Role:       token.RoleViewer,
+			DocumentID: documentID,
+		})
+		if err != nil {
+			return "", fmt.Errorf("mint metadata token: %w", err)
+		}
+		metadata, err := checker.Metadata(ctx, metadataToken, documentID)
+		if err != nil {
+			switch {
+			case errors.Is(err, flowdoc.ErrNotFound):
+				return "", fmt.Errorf("document metadata: %w: %w", proxy.ErrNotFound, err)
+			case errors.Is(err, flowdoc.ErrForbidden), errors.Is(err, flowdoc.ErrNotTree):
+				return "", fmt.Errorf("document metadata: %w: %w", proxy.ErrForbidden, err)
+			default:
+				return "", fmt.Errorf("document metadata: %w: %w", proxy.ErrUpstream, err)
+			}
+		}
+		grant, err := authorizer.TreeGrant(ctx, identity, metadata)
+		if err != nil {
+			return "", fmt.Errorf("authorize tree: %w: %w", proxy.ErrForbidden, err)
+		}
+		if seenTrees[grant.TreeID] {
+			continue
+		}
+		seenTrees[grant.TreeID] = true
+		grants = append(grants, grant)
+	}
+	if len(grants) == 0 {
+		return "", fmt.Errorf("events: no tree grants: %w", proxy.ErrForbidden)
+	}
+	minted, _, err := issuer.Sign(identity, token.Scope{
+		Bucket:     bucket,
+		Prefix:     "",
+		Role:       role,
+		TreeGrants: grants,
+	})
+	if err != nil {
+		return "", fmt.Errorf("mint events api token: %w", err)
+	}
+	return minted, nil
+}
+
+// mintDocumentToken verifies the requested document and mints its token.
+// The metadata check uses a viewer credential with no tree grant; the
+// final grant comes only from the verified metadata and the authorizer.
+// Every failure is fail-closed: no token is returned, and the wrapped
+// proxy sentinel tells the proxy whether the verdict was 403, 404, or a
+// 502 metadata outage. The proxy never falls back to an ordinary bucket
+// token for a document-addressed request.
+func mintDocumentToken(ctx context.Context, issuer *token.Issuer, checker flowdoc.TreeMetadataChecker, authorizer auth.TreeAuthorizer, identity token.Identity, bucket, documentID string) (string, error) {
+	metadataToken, _, err := issuer.Sign(identity, token.Scope{
+		Bucket:     bucket,
+		Prefix:     "",
+		Role:       token.RoleViewer,
+		DocumentID: documentID,
+	})
+	if err != nil {
+		return "", fmt.Errorf("mint metadata token: %w", err)
+	}
+	metadata, err := checker.Metadata(ctx, metadataToken, documentID)
+	if err != nil {
+		switch {
+		case errors.Is(err, flowdoc.ErrNotFound):
+			return "", fmt.Errorf("document metadata: %w: %w", proxy.ErrNotFound, err)
+		case errors.Is(err, flowdoc.ErrForbidden), errors.Is(err, flowdoc.ErrNotTree):
+			return "", fmt.Errorf("document metadata: %w: %w", proxy.ErrForbidden, err)
+		default:
+			return "", fmt.Errorf("document metadata: %w: %w", proxy.ErrUpstream, err)
+		}
+	}
+
+	grant, err := authorizer.TreeGrant(ctx, identity, metadata)
+	if err != nil {
+		return "", fmt.Errorf("authorize tree: %w: %w", proxy.ErrForbidden, err)
+	}
+	minted, _, err := issuer.Sign(identity, token.Scope{
+		Bucket:     grant.Bucket,
+		Prefix:     grant.Prefix,
+		Role:       grant.Role,
+		DocumentID: documentID,
+		TreeGrants: []token.TreeGrant{grant},
+	})
+	if err != nil {
+		return "", fmt.Errorf("mint tree api token: %w", err)
+	}
+	return minted, nil
 }
 
 // clock returns now, defaulting to time.Now when it was left nil.

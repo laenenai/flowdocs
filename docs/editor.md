@@ -64,7 +64,7 @@ forever. If the server rejects the refreshed token during token sync, the editor
 treats that close as an authentication failure, shows `unauthorized`, restarts
 the sync handshake after the next successful authentication, and retries within
 the same bound instead of leaving the badge at `connecting`. Hosts should still
-refresh proactively; the sandbox re-mints its one-hour dev token every 30
+refresh proactively; the Go app SPA re-mints its short-lived token before expiry
 minutes. If no `refreshAccessToken` callback is supplied, a reconnect after
 expiry fails until the host supplies a new `accessToken`.
 
@@ -407,9 +407,9 @@ History is a platform feature with an append-only version log:
   (`409 SectionStructureMismatch`) or to change a locked block
   (`409 LockedBlockRestore`).
 
-The React package does not render a history drawer. The sandbox demonstrates
-one in `apps/web` using the HTTP endpoints; hosts can build the same UI or call
-the API directly. See [API — History](API.md#history).
+The React package does not render a history drawer. The Go app SPA demonstrates
+history using the HTTP endpoints; hosts can build the same UI or call the API
+directly. See [API — History](API.md#history).
 
 ### Side-by-side translation
 
@@ -492,7 +492,7 @@ Pass `debug` to show a fixed developer panel with four tabs:
 | Selection | Anchor/focus keys, block id, section. |
 | Perf | Update count, dirty nodes, last key-to-update latency. |
 
-It is off by default. The sandbox enables it with `?debug=1`. It never contains
+It is off by default. The Go app SPA enables it with `?debug=1`. It never contains
 access tokens or decrypted asset bytes and is not rendered for production
 readers.
 

@@ -1,4 +1,6 @@
 export type DocumentSummary = {
+  /** Present on tree container summaries returned by tree creation. */
+  kind?: 'tree';
   id: string;
   bucket: string;
   key: string;

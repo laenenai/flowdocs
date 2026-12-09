@@ -18,6 +18,7 @@ import type {Actor} from '../auth-types.js';
 import {pool} from '../db.js';
 import {ensureBuiltInTreeTemplates} from '../templates/default-tree.js';
 import {MemoryTreeEventBus} from './event-bus.js';
+import {treeChanged} from './events.js';
 import {listTreeHistory, loadTreeVersionDetail} from './history.js';
 import {moveNode} from './move.js';
 import type {TreeSnapshotState} from './snapshot.js';
@@ -27,6 +28,7 @@ import type {NodeAcl, TreeEvent} from './types.js';
 import {
   buildCurrentTreeSnapshot,
   ensureTreeSnapshot,
+  writeTreeStreamEvent,
   writeTreeVersion,
 } from './version-writer.js';
 
@@ -45,7 +47,7 @@ async function insertDocument(id: string, title: string): Promise<void> {
 }
 
 async function pinMoveFixture(documentId: string, rootId: string): Promise<void> {
-  const {defaultTree} = await ensureBuiltInTreeTemplates();
+  const {blankTree} = await ensureBuiltInTreeTemplates();
   await pool.query(
     `WITH ranked AS (
        SELECT id, (row_number() OVER (
@@ -62,18 +64,17 @@ async function pinMoveFixture(documentId: string, rootId: string): Promise<void>
   );
   await pool.query(
     `UPDATE document_nodes
-        SET content = '{"kind":"document","template":null}'::jsonb,
-            section_type_key = 'document',
+        SET content = '{"kind":"document"}'::jsonb,
+            section_type_key = 'section',
             placement_key = CASE WHEN id = $2 THEN 'root' ELSE NULL END
       WHERE document_id = $1`,
     [documentId, rootId],
   );
   await pool.query(
     `UPDATE document_trees
-        SET template_id = $2, template_version = $3, template_manifest_hash = $4,
-            migration_state = 'complete'
+        SET template_id = $2, template_version = $3, template_manifest_hash = $4
       WHERE document_id = $1`,
-    [documentId, defaultTree.templateId, defaultTree.version, defaultTree.manifestHash],
+    [documentId, blankTree.templateId, blankTree.version, blankTree.manifestHash],
   );
   await pool.query(
     `INSERT INTO document_tree_content (content_document_id, tree_document_id)
@@ -208,12 +209,10 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history', () => {
         acl: ACL,
       });
 
+      await pinMoveFixture(documentId, rootId);
       const baseline = await withTransaction((client) =>
         ensureTreeSnapshot(client, {documentId, treeVersion: 1}),
       );
-      // Preserve the legacy historical baseline while live move authoring
-      // runs against a fully pinned schema-3 graph.
-      await pinMoveFixture(documentId, rootId);
 
       const bus = new MemoryTreeEventBus();
       await bus.start();
@@ -273,9 +272,9 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history', () => {
       expect(second.versions.map((version) => version.treeVersion)).toEqual([1]);
       expect(second.nextBeforeVersion).toBeNull();
       expect(second.versions[0]).toMatchObject({
-        source: 'backfill',
+        source: 'mutation',
         actor: null,
-        summary: 'Baseline snapshot',
+        summary: 'Changed the tree',
         eventType: null,
         nodeId: null,
       });
@@ -291,10 +290,11 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history', () => {
         actor: {id: actor.id, name: actor.name},
       });
       expect(restored!.createdAt).toMatch(ISO_TIMESTAMP);
-      expect(restored!.snapshot).toMatchObject({schema: 2, source: 'restore', policySource: 'pinned-template'});
+      expect(restored!.snapshot).toMatchObject({kind: 'tree-snapshot', version: 1});
       expect(restored!.diff).toEqual({
-        added: [], removed: [], moved: [], renamed: [], contentChanged: [],
-        templateChanged: false, policyChanged: [], capabilitiesChanged: [],
+        added: [], removed: [], moved: [aId, bId].sort(), renamed: [],
+        contentChanged: [], templateChanged: false, policyChanged: [],
+        capabilitiesChanged: [],
       });
 
       const baselineDetail = await loadTreeVersionDetail({
@@ -302,12 +302,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history', () => {
         version: 1,
       });
       expect(baselineDetail!.snapshot).toEqual(baseline);
-      expect(baselineDetail!.diff).toEqual({
-        ...restored!.diff,
-        moved: [aId, bId].sort(),
-        contentChanged: [rootId, aId, bId].sort(),
-        templateChanged: true,
-      });
+      expect(baselineDetail!.diff).toEqual(restored!.diff);
 
       // The current version's detail carries no difference.
       const current = await loadTreeVersionDetail({documentId, version: 2});
@@ -320,6 +315,110 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history', () => {
       expect(
         await loadTreeVersionDetail({documentId: randomUUID(), version: 1}),
       ).toBeNull();
+    } finally {
+      await deleteTreeFixtures(documentIds);
+    }
+  });
+
+  it('keeps history versions unique and pageable when review events share a version', async () => {
+    const documentId = randomUUID();
+    const contentRoot = randomUUID();
+    const contentA = randomUUID();
+    const contentB = randomUUID();
+    const rootId = randomUUID();
+    const aId = randomUUID();
+    const bId = randomUUID();
+    const documentIds = [documentId, contentRoot, contentA, contentB];
+    try {
+      await insertDocument(documentId, 'Review history');
+      await insertDocument(contentRoot, 'Root content');
+      await insertDocument(contentA, 'A content');
+      await insertDocument(contentB, 'B content');
+      await createTree({
+        documentId,
+        root: {
+          id: rootId,
+          label: 'Review history',
+          contentDocumentId: contentRoot,
+          acl: ACL,
+        },
+      });
+      await insertNode({
+        id: aId,
+        documentId,
+        parentId: rootId,
+        position: 0,
+        label: 'A',
+        contentDocumentId: contentA,
+        acl: ACL,
+      });
+      await insertNode({
+        id: bId,
+        documentId,
+        parentId: rootId,
+        position: 1,
+        label: 'B',
+        contentDocumentId: contentB,
+        acl: ACL,
+      });
+      await pinMoveFixture(documentId, rootId);
+      await withTransaction((client) =>
+        ensureTreeSnapshot(client, {documentId, treeVersion: 1}),
+      );
+      const bus = new MemoryTreeEventBus();
+      await bus.start();
+      await moveNode({
+        documentId,
+        nodeId: aId,
+        parentId: rootId,
+        position: 1,
+        baseVersion: 1,
+        actor,
+        claims: OWNER,
+        bus,
+      });
+      await moveNode({
+        documentId,
+        nodeId: aId,
+        parentId: rootId,
+        position: 0,
+        baseVersion: 2,
+        actor,
+        claims: OWNER,
+        bus,
+      });
+      await bus.stop();
+
+      // Two review transitions share the structural version. The history
+      // join must still return one line per snapshot.
+      await withTransaction(async (client) => {
+        for (const name of ['reviewer-a', 'reviewer-b']) {
+          await writeTreeStreamEvent(client, {
+            documentId,
+            treeVersion: 3,
+            event: treeChanged(3),
+            actor: {id: name, name},
+            reviewOnly: true,
+          });
+        }
+      });
+
+      const first = await listTreeHistory({documentId, limit: 2});
+      expect(first.versions.map((version) => version.treeVersion)).toEqual([
+        3, 2,
+      ]);
+      expect(first.nextBeforeVersion).toBe(2);
+      expect(first.versions[0]).toMatchObject({
+        eventType: 'tree.node.moved',
+      });
+
+      const second = await listTreeHistory({
+        documentId,
+        limit: 2,
+        beforeVersion: 2,
+      });
+      expect(second.versions.map((version) => version.treeVersion)).toEqual([1]);
+      expect(second.nextBeforeVersion).toBeNull();
     } finally {
       await deleteTreeFixtures(documentIds);
     }
@@ -383,6 +482,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history', () => {
         });
       }
 
+      await pinMoveFixture(documentId, rootId);
       const baseline = await withTransaction((client) =>
         ensureTreeSnapshot(client, {documentId, treeVersion: 1}),
       );
@@ -433,8 +533,6 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history', () => {
           client.query(`DELETE FROM document_nodes WHERE id = $1`, [cId]),
       });
 
-      // Only the current live graph needs schema-3 provenance for this setup
-      // move; the earlier history rows intentionally remain legacy fixtures.
       await pinMoveFixture(documentId, rootId);
       const bus = new MemoryTreeEventBus();
       await bus.start();
@@ -459,7 +557,7 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history', () => {
         [4, 'Removed “C”'],
         [3, 'Renamed “A” to “A2”'],
         [2, 'Added “E”'],
-        [1, 'Baseline snapshot'],
+        [1, 'Changed the tree'],
       ]);
 
       // Current -> target: C exists only in the target, E only in the
@@ -468,8 +566,8 @@ describe.skipIf(!TEST_DATABASE_URL)('tree history', () => {
       expect(detail!.snapshot).toEqual(baseline);
       expect(detail!.diff).toEqual({
         added: [cId], removed: [eId], moved: [bId], renamed: [aId],
-        contentChanged: [rootId, aId, bId].sort(),
-        templateChanged: true, policyChanged: [], capabilitiesChanged: [],
+        contentChanged: [], templateChanged: false, policyChanged: [],
+        capabilitiesChanged: [],
       });
 
       const current = await loadTreeVersionDetail({documentId, version: 5});

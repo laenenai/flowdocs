@@ -13,7 +13,7 @@
 // first. Without the variable every test below skips and the normal suite
 // is unaffected. The tests never require Docker themselves.
 //
-// Local recipe (see docs/runbooks/flowdoc-import-export.md for details):
+// Local recipe (see docs/operations.md for backup/migration details):
 //
 //   docker compose -p lexical-pg-tests --profile e2e up -d --wait db-e2e
 //   export TEST_DATABASE_URL=postgres://lexical:lexical@127.0.0.1:5435/lexical

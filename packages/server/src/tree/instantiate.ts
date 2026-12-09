@@ -3,34 +3,29 @@ import {randomUUID} from 'node:crypto';
 import type {PoolClient} from 'pg';
 
 import type {Actor} from '../auth-types.js';
-import {createDocumentFromTemplate, createDocumentRecord} from '../db.js';
+import {createDocumentRecord} from '../db.js';
 import {pool} from '../db-pool.js';
 import {insertVersionAt} from '../history-db.js';
 import {createInitialState} from '../seed.js';
 import {
   compileTreeTemplate,
   compiledNodeAcl,
-  treeContentTemplateRefs,
   type TreeContentBond,
 } from '../templates/tree-compile.js';
 import {getExactTemplate} from '../templates/db.js';
 import type {TreeTemplatePin} from '../templates/default-tree.js';
-import {buildTemplateState} from '../templates/instantiate.js';
 import {
   DENY_ALL_TREE_HOSTS,
   parseTreeTemplateManifest,
   type TreeHostRegistry,
   type TreeTemplateManifest,
 } from '../templates/tree-manifest.js';
-import {
-  assertDocumentTemplateManifest,
-  type DocumentTemplateManifest,
-  type TemplateRecord,
-} from '../templates/types.js';
-import {parseTemplateManifest, templateManifestHash} from '../templates/validate.js';
+import type {TemplateRecord} from '../templates/types.js';
+import {templateManifestHash} from '../templates/validate.js';
 import {HttpError, type DocumentSummary} from '../types.js';
 import type {TreeEventBus} from './event-bus.js';
 import {invalidateTreeAfterCommit, type TreeRoomInvalidator} from './connection-invalidator.js';
+import {buildSectionContent, type SectionSeedBlock} from './section-content.js';
 import {buildTreeSnapshot} from './snapshot.js';
 import type {NodeAcl, TreeNodeRow} from './types.js';
 import {writeTreeVersion} from './version-writer.js';
@@ -41,10 +36,6 @@ function pinOf(record: TemplateRecord): TreeTemplatePin {
     version: record.version,
     manifestHash: record.manifestHash,
   };
-}
-
-function templateKey(id: string, version: string): string {
-  return `${id}@${version}`;
 }
 
 async function selectedTreeManifest(
@@ -64,9 +55,6 @@ async function selectedTreeManifest(
   }
   if (
     record.manifestHash !== pin.manifestHash ||
-    record.schemaVersion !== 3 ||
-    record.manifest.schema !== 3 ||
-    record.manifest.kind !== 'tree' ||
     templateManifestHash(record.manifest) !== record.manifestHash
   ) {
     throw new Error('The exact tree template pin does not match its standalone registry record');
@@ -76,31 +64,6 @@ async function selectedTreeManifest(
     throw new Error('Tree template identity does not match its exact registry pin');
   }
   return {record, manifest};
-}
-
-async function selectedNestedTemplate(
-  client: PoolClient,
-  bucket: string,
-  ref: {id: string; version: string},
-): Promise<{record: TemplateRecord; manifest: DocumentTemplateManifest; pin: TreeTemplatePin}> {
-  const record = await getExactTemplate(ref.id, ref.version, {
-    bucket,
-    statuses: ['published'],
-    db: client,
-  });
-  if (record === null) throw new Error(`Nested document template ${templateKey(ref.id, ref.version)} is unavailable`);
-  if (
-    record.schemaVersion === 3 ||
-    record.manifest.schema === 3 ||
-    templateManifestHash(record.manifest) !== record.manifestHash
-  ) {
-    throw new Error('Schema-3 nesting or a nested registry hash mismatch is forbidden');
-  }
-  const manifest = assertDocumentTemplateManifest(parseTemplateManifest(record.manifest));
-  if (manifest.id !== record.templateId || manifest.version !== record.version) {
-    throw new Error('Nested document template identity does not match its exact pin');
-  }
-  return {record, manifest, pin: pinOf(record)};
 }
 
 async function createdHistory(
@@ -160,30 +123,16 @@ export async function instantiateTree(input: {
       input.bucket,
       input.hostRegistry ?? DENY_ALL_TREE_HOSTS,
     );
-    const nested = new Map<string, {
-      record: TemplateRecord;
-      manifest: DocumentTemplateManifest;
-      pin: TreeTemplatePin;
-    }>();
-    for (const ref of treeContentTemplateRefs({
-      manifest: selected.manifest,
-      includePlacements: input.includePlacements,
-      excludePlacements: input.excludePlacements,
-    })) {
-      const loaded = await selectedNestedTemplate(client, input.bucket, ref);
-      nested.set(templateKey(ref.id, ref.version), loaded);
-    }
     const compiled = compileTreeTemplate({
       manifest: selected.manifest,
       includePlacements: input.includePlacements,
       excludePlacements: input.excludePlacements,
       locale: input.locale,
-      nestedTemplates: new Map([...nested].map(([key, value]) => [key, value.pin])),
       createId: () => randomUUID(),
     });
 
     const containerState = createInitialState();
-    const document = await createDocumentRecord(
+    const created = await createDocumentRecord(
       input.id,
       input.bucket,
       input.key,
@@ -191,52 +140,39 @@ export async function instantiateTree(input: {
       containerState,
       {client, createdBy: input.owner.id, createdByName: input.owner.name},
     );
+    const document: DocumentSummary = {...created, kind: 'tree'};
     await createdHistory(client, input.id, containerState, input.actor);
     await client.query(
       `INSERT INTO document_trees
         (document_id, tree_version, template_id, template_version,
-         template_manifest_hash, migration_state)
-       VALUES ($1, 1, $2, $3, $4, $5)`,
-      [input.id, selected.record.templateId, selected.record.version, selected.record.manifestHash, 'complete'],
+         template_manifest_hash)
+       VALUES ($1, 1, $2, $3, $4)`,
+      [input.id, selected.record.templateId, selected.record.version, selected.record.manifestHash],
     );
 
     const rows: TreeNodeRow[] = [];
     for (const node of compiled.nodes) {
       const acl = compiledNodeAcl(selected.manifest, node.placementKey!) as NodeAcl;
+      let blocks: SectionSeedBlock[] = [];
       if (node.content.kind === 'document') {
         const contentDocumentId = node.contentDocumentId!;
         const key = `.flowdoc-tree/${input.id}/${node.id}`;
-        const nestedPin = node.content.template;
-        let contentState: Uint8Array;
-        if (nestedPin === null) {
-          contentState = createInitialState();
-          await createDocumentRecord(
-            contentDocumentId,
-            input.bucket,
-            key,
-            node.label,
-            contentState,
-            {client, createdBy: input.owner.id, createdByName: input.owner.name},
-          );
-        } else {
-          const nestedTemplate = nested.get(templateKey(nestedPin.id, nestedPin.version))!;
-          const built = buildTemplateState(nestedTemplate.manifest, input.locale);
-          contentState = built.state;
-          await createDocumentFromTemplate({
-            id: contentDocumentId,
-            bucket: input.bucket,
-            key,
-            title: node.label,
-            state: contentState,
-            template: nestedTemplate.record,
-            sections: built.sections,
-            blocks: built.blocks,
-            createdBy: input.owner.id,
-            createdByName: input.owner.name,
-            client,
-          });
-        }
-        await createdHistory(client, contentDocumentId, contentState, input.actor);
+        const sectionType = selected.manifest.sectionTypes[node.sectionTypeKey]!;
+        const built = buildSectionContent({
+          sectionType,
+          locale: input.locale ?? selected.manifest.defaultLocale,
+          createBlockId: () => randomUUID(),
+        });
+        blocks = built.blocks;
+        await createDocumentRecord(
+          contentDocumentId,
+          input.bucket,
+          key,
+          node.label,
+          built.state,
+          {client, createdBy: input.owner.id, createdByName: input.owner.name},
+        );
+        await createdHistory(client, contentDocumentId, built.state, input.owner);
         await client.query(
           `INSERT INTO document_tree_content (content_document_id, tree_document_id)
            VALUES ($1, $2)`,
@@ -261,6 +197,31 @@ export async function instantiateTree(input: {
           JSON.stringify(acl),
         ],
       );
+      for (const block of blocks) {
+        await client.query(
+          `INSERT INTO tree_section_blocks
+             (tree_document_id, node_id, block_id, block_key, block_type,
+              ordinal, required, readonly, locked, label, instructions,
+              placement, section_type_key)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb,
+                   $12, $13)`,
+          [
+            input.id,
+            node.id,
+            block.blockId,
+            block.blockKey,
+            block.blockType,
+            block.ordinal,
+            block.required,
+            block.readonly,
+            block.locked,
+            JSON.stringify(block.label),
+            block.instructions === null ? null : JSON.stringify(block.instructions),
+            node.placementKey,
+            node.sectionTypeKey,
+          ],
+        );
+      }
       rows.push({
         id: node.id,
         documentId: input.id,
@@ -272,12 +233,15 @@ export async function instantiateTree(input: {
         content: node.content,
         placementKey: node.placementKey,
         sectionTypeKey: node.sectionTypeKey,
+        blocks,
         acl,
       });
     }
 
     const snapshot = buildTreeSnapshot(rows, {
-      source: 'instantiate', template: pinOf(selected.record), manifest: selected.manifest,
+      source: 'instantiate',
+      template: pinOf(selected.record),
+      manifest: selected.manifest,
     });
     const audit = await writeTreeVersion(client, {
       documentId: input.id,

@@ -90,12 +90,13 @@ func (i *Issuer) Sign(identity Identity, scope Scope) (string, time.Time, error)
 			NotBefore: jwt.NewNumericDate(issuedAt),
 			IssuedAt:  jwt.NewNumericDate(issuedAt),
 		},
-		Name:   identity.Name,
-		Color:  identity.Color,
-		Bucket: scope.Bucket,
-		Prefix: scope.Prefix,
-		Role:   scope.Role,
-		Doc:    scope.DocumentID,
+		Name:       identity.Name,
+		Color:      identity.Color,
+		Bucket:     scope.Bucket,
+		Prefix:     scope.Prefix,
+		Role:       scope.Role,
+		Doc:        scope.DocumentID,
+		TreeGrants: scope.TreeGrants,
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)

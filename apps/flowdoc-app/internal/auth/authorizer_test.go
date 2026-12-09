@@ -5,13 +5,22 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/flowdoc"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/token"
 )
 
-// testDocumentID is a version-4 UUID the FlowDoc API accepts.
-const testDocumentID = "123e4567-e89b-42d3-a456-426614174000"
+// testTreeID is a version-4 UUID the FlowDoc API accepts.
+const testTreeID = "123e4567-e89b-42d3-a456-426614174000"
 
-func TestDemoAuthorizerGrantsTheConfiguredScope(t *testing.T) {
+// treeMetadata is the verified projection the API returns for the test
+// tree.
+func treeMetadata() flowdoc.TreeMetadata {
+	return flowdoc.TreeMetadata{
+		ID: testTreeID, Bucket: "default", Key: "trees/spec", Kind: "tree",
+	}
+}
+
+func TestDemoTreeAuthorizerGrantsTheConfiguredTree(t *testing.T) {
 	for name, tc := range map[string]struct {
 		bucket string
 		role   string
@@ -21,57 +30,62 @@ func TestDemoAuthorizerGrantsTheConfiguredScope(t *testing.T) {
 		"editor on a short bucket":    {"abc", token.RoleEditor},
 	} {
 		t.Run(name, func(t *testing.T) {
-			authorizer, err := NewDemoAuthorizer(tc.bucket, tc.role)
+			authorizer, err := NewDemoTreeAuthorizer(tc.bucket, tc.role)
 			if err != nil {
-				t.Fatalf("NewDemoAuthorizer(%q, %q) error = %v, want nil", tc.bucket, tc.role, err)
+				t.Fatalf("NewDemoTreeAuthorizer(%q, %q) error = %v, want nil", tc.bucket, tc.role, err)
 			}
-			scope, err := authorizer.ScopeFor(context.Background(), token.Identity{ID: "u1", Name: "Ada"}, testDocumentID)
+			metadata := treeMetadata()
+			metadata.Bucket = tc.bucket
+			grant, err := authorizer.TreeGrant(context.Background(), token.Identity{ID: "u1", Name: "Ada"}, metadata)
 			if err != nil {
-				t.Fatalf("ScopeFor error = %v, want nil", err)
+				t.Fatalf("TreeGrant error = %v, want nil", err)
 			}
-			want := token.Scope{Bucket: tc.bucket, Prefix: "", Role: tc.role, DocumentID: testDocumentID}
-			if scope != want {
-				t.Errorf("scope = %+v, want %+v", scope, want)
+			want := token.TreeGrant{TreeID: testTreeID, Bucket: tc.bucket, Prefix: "", Role: tc.role}
+			if grant != want {
+				t.Errorf("grant = %+v, want %+v", grant, want)
 			}
 
 			// The demo grants every authenticated user the same access:
-			// the identity does not change the scope.
-			other, err := authorizer.ScopeFor(context.Background(), token.Identity{ID: "someone-else", Name: "Alan"}, testDocumentID)
+			// the identity does not change the grant.
+			other, err := authorizer.TreeGrant(context.Background(), token.Identity{ID: "someone-else", Name: "Alan"}, metadata)
 			if err != nil {
-				t.Fatalf("ScopeFor error = %v, want nil", err)
+				t.Fatalf("TreeGrant error = %v, want nil", err)
 			}
-			if other != scope {
-				t.Errorf("scope for a second identity = %+v, want the same %+v", other, scope)
+			if other != grant {
+				t.Errorf("grant for a second identity = %+v, want the same %+v", other, grant)
 			}
 		})
 	}
 }
 
-func TestDemoAuthorizerRejectsUnusableDocumentID(t *testing.T) {
-	authorizer, err := NewDemoAuthorizer("default", token.RoleOwner)
+func TestDemoTreeAuthorizerRejectsUnusableMetadata(t *testing.T) {
+	authorizer, err := NewDemoTreeAuthorizer("default", token.RoleOwner)
 	if err != nil {
-		t.Fatalf("NewDemoAuthorizer error = %v, want nil", err)
+		t.Fatalf("NewDemoTreeAuthorizer error = %v, want nil", err)
 	}
-	for name, documentID := range map[string]string{
-		"empty":                "",
-		"a slug, not a UUID":   "doc-1",
-		"wrong version nibble": "123e4567-e89b-62d3-a456-426614174000",
-		"wrong variant nibble": "123e4567-e89b-42d3-c456-426614174000",
-		"padded with spaces":   " " + testDocumentID + " ",
+	base := treeMetadata()
+	for name, metadata := range map[string]func() flowdoc.TreeMetadata{
+		"a non-tree":            func() flowdoc.TreeMetadata { m := base; m.Kind = "document"; return m },
+		"missing kind":          func() flowdoc.TreeMetadata { m := base; m.Kind = ""; return m },
+		"another bucket":        func() flowdoc.TreeMetadata { m := base; m.Bucket = "acme"; return m },
+		"malformed tree id":     func() flowdoc.TreeMetadata { m := base; m.ID = "doc-1"; return m },
+		"empty tree id":         func() flowdoc.TreeMetadata { m := base; m.ID = ""; return m },
+		"empty key":             func() flowdoc.TreeMetadata { m := base; m.Key = ""; return m },
+		"absolute key":          func() flowdoc.TreeMetadata { m := base; m.Key = "/trees/spec"; return m },
 	} {
 		t.Run(name, func(t *testing.T) {
-			scope, err := authorizer.ScopeFor(context.Background(), token.Identity{ID: "u1", Name: "Ada"}, documentID)
+			grant, err := authorizer.TreeGrant(context.Background(), token.Identity{ID: "u1", Name: "Ada"}, metadata())
 			if err == nil {
-				t.Error("ScopeFor error = nil, want an error")
+				t.Error("TreeGrant error = nil, want an error")
 			}
-			if scope != (token.Scope{}) {
-				t.Errorf("ScopeFor returned %+v alongside the error, want the zero scope", scope)
+			if grant != (token.TreeGrant{}) {
+				t.Errorf("TreeGrant returned %+v alongside the error, want the zero grant", grant)
 			}
 		})
 	}
 }
 
-func TestNewDemoAuthorizerRejectsInvalidConfiguration(t *testing.T) {
+func TestNewDemoTreeAuthorizerRejectsInvalidConfiguration(t *testing.T) {
 	for name, tc := range map[string]struct{ bucket, role string }{
 		"empty bucket":         {"", token.RoleOwner},
 		"blank bucket":         {"   ", token.RoleOwner},
@@ -85,31 +99,31 @@ func TestNewDemoAuthorizerRejectsInvalidConfiguration(t *testing.T) {
 		"role with padding":    {"default", " owner"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			authorizer, err := NewDemoAuthorizer(tc.bucket, tc.role)
+			authorizer, err := NewDemoTreeAuthorizer(tc.bucket, tc.role)
 			if err == nil {
-				t.Errorf("NewDemoAuthorizer(%q, %q) error = nil, want an error", tc.bucket, tc.role)
+				t.Errorf("NewDemoTreeAuthorizer(%q, %q) error = nil, want an error", tc.bucket, tc.role)
 			}
 			if authorizer != nil {
-				t.Error("NewDemoAuthorizer returned an authorizer alongside the error")
+				t.Error("NewDemoTreeAuthorizer returned an authorizer alongside the error")
 			}
 		})
 	}
 }
 
-func TestNewDemoAuthorizerAcceptsEveryDocumentRole(t *testing.T) {
+func TestNewDemoTreeAuthorizerAcceptsEveryDocumentRole(t *testing.T) {
 	for _, role := range []string{token.RoleViewer, token.RoleCommenter, token.RoleEditor, token.RoleReviewer, token.RoleOwner} {
-		authorizer, err := NewDemoAuthorizer("default", role)
+		authorizer, err := NewDemoTreeAuthorizer("default", role)
 		if err != nil {
-			t.Errorf("NewDemoAuthorizer(default, %q) error = %v, want nil", role, err)
+			t.Errorf("NewDemoTreeAuthorizer(default, %q) error = %v, want nil", role, err)
 			continue
 		}
-		scope, err := authorizer.ScopeFor(context.Background(), token.Identity{ID: "u1", Name: "Ada"}, testDocumentID)
+		grant, err := authorizer.TreeGrant(context.Background(), token.Identity{ID: "u1", Name: "Ada"}, treeMetadata())
 		if err != nil {
-			t.Errorf("ScopeFor error = %v, want nil", err)
+			t.Errorf("TreeGrant error = %v, want nil", err)
 			continue
 		}
-		if scope.Role != role {
-			t.Errorf("scope role = %q, want %q", scope.Role, role)
+		if grant.Role != role {
+			t.Errorf("grant role = %q, want %q", grant.Role, role)
 		}
 	}
 }

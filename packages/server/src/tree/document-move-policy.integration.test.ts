@@ -32,7 +32,7 @@ let baseUrl = '';
 
 function manifest() {
   return parseTreeTemplateManifest({
-    schema: 3, kind: 'tree', id: `test/move-policy-${run}`, version: '1.0.0',
+    schema: 1, kind: 'tree', id: `test/move-policy-${run}`, version: '1.0.0',
     defaultLocale: 'en', label: 'Move policy',
     acl: {
       owner: {label: 'Owner', capabilities: ['read', 'comment', 'edit', 'review', 'manage_tree']},
@@ -43,7 +43,7 @@ function manifest() {
       presence: 'optional', removal: 'subtree', addChildren: 'none', minChildren: 0,
       maxChildren: null, renamable: true, movable: {reorder: true, reparent: true},
     },
-    sectionTypes: {document: {label: 'Document', content: {kind: 'document'}}},
+    sectionTypes: {document: {label: 'Document', content: {kind: 'document'}, blocks: [], checks: [], review: 'none'}},
     tree: {root: {
       key: 'root', type: 'document', label: 'Root', children: [],
       authoring: {
@@ -230,9 +230,40 @@ describe.skipIf(!TEST_DATABASE_URL)('generic document move prohibition', () => {
     )).resolves.toMatchObject({rows: [{count: historyBefore.rows[0]!.count}]});
 
     const listingPath = `/api/buckets/default/documents?prefix=${encodeURIComponent(`move-policy/${run}/${current.treeId}`)}`;
+    // The gallery listing token is bucket/prefix-scoped and carries no
+    // per-tree grant. It may still list the pinned tree's summary.
     const withoutGrant = await request(listingPath, await token('owner'));
     expect(withoutGrant.status).toBe(200);
-    expect(await withoutGrant.json()).toMatchObject({documents: []});
+    const summaryOnly = await withoutGrant.json() as {
+      documents: Array<{id: string; title: string; nodes?: unknown}>;
+    };
+    expect(summaryOnly.documents.map((document) => document.id)).toEqual([
+      current.treeId,
+    ]);
+    expect(summaryOnly.documents[0]!.title).toBe('No generic moves');
+    expect(summaryOnly.documents[0]).not.toHaveProperty('nodes');
+    expect(summaryOnly.documents.some((document) => document.id === current.contentId)).toBe(false);
+
+    // A token scoped to a section cannot use its bucket role to list the tree.
+    const sectionScoped = await request(
+      listingPath,
+      await token('owner', [
+        grant(current.treeId, 'viewer', {
+          nodeId: current.nodeId,
+          documentId: current.contentId,
+        }),
+      ]),
+    );
+    expect(sectionScoped.status).toBe(200);
+    expect(await sectionScoped.json()).toMatchObject({documents: []});
+
+    // A token whose prefix is outside the requested tree cannot list it.
+    const outOfScope = await request(
+      listingPath,
+      await token('owner', undefined, 'other-prefix/'),
+    );
+    expect(outOfScope.status).toBe(403);
+
     const withRootRead = await request(
       listingPath,
       await token('owner', [grant(current.treeId, 'viewer')]),

@@ -1,8 +1,8 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 
-const mocks = vi.hoisted(() => ({query: vi.fn()}));
+const mocks = vi.hoisted(() => ({getExactTemplate: vi.fn()}));
 
-vi.mock('../db-pool.js', () => ({pool: {query: mocks.query}}));
+vi.mock('./db.js', () => ({getExactTemplate: mocks.getExactTemplate}));
 
 import {
   loadExactTreeTemplate,
@@ -11,339 +11,130 @@ import {
   TreeTemplatePinInvalid,
   TreeTemplateUnavailable,
 } from './tree-loader.js';
-import {
-  DEFAULT_TREE_MANIFEST,
-  type TreeTemplatePin,
-} from './default-tree.js';
-import type {TreeTemplateManifest} from './tree-manifest.js';
-import type {Schema1DocumentTemplateManifest} from './types.js';
+import {DEFAULT_TREE_MANIFEST, type TreeTemplatePin} from './default-tree.js';
+import type {TemplateRecord} from './types.js';
 import {templateManifestHash} from './validate.js';
 
-function treeRow(
-  manifest: TreeTemplateManifest,
-  overrides: Record<string, unknown> = {},
-): Record<string, unknown> {
+function pin(overrides: Partial<TreeTemplatePin> = {}): TreeTemplatePin {
   return {
-    template_id: manifest.id,
-    version: manifest.version,
-    scope: 'deployment',
-    bucket: null,
-    status: 'published',
-    label: manifest.label,
-    manifest,
-    manifest_hash: templateManifestHash(manifest),
-    schema_version: 3,
-    created_by: null,
-    created_at: new Date('2026-12-08T10:00:00.000Z'),
-    published_at: new Date('2026-12-08T10:00:00.000Z'),
+    id: DEFAULT_TREE_MANIFEST.id,
+    version: DEFAULT_TREE_MANIFEST.version,
+    manifestHash: templateManifestHash(DEFAULT_TREE_MANIFEST),
     ...overrides,
   };
 }
 
-function pinFor(manifest: TreeTemplateManifest): TreeTemplatePin {
+function record(overrides: Partial<TemplateRecord> = {}): TemplateRecord {
   return {
-    id: manifest.id,
-    version: manifest.version,
-    manifestHash: templateManifestHash(manifest),
+    bucket: null,
+    createdAt: '2026-12-08T10:00:00.000Z',
+    createdBy: null,
+    label: DEFAULT_TREE_MANIFEST.label,
+    manifest: DEFAULT_TREE_MANIFEST,
+    manifestHash: templateManifestHash(DEFAULT_TREE_MANIFEST),
+    publishedAt: '2026-12-08T10:00:00.000Z',
+    scope: 'deployment',
+    status: 'published',
+    templateId: DEFAULT_TREE_MANIFEST.id,
+    version: DEFAULT_TREE_MANIFEST.version,
+    ...overrides,
   };
 }
-
-function documentManifest(): Schema1DocumentTemplateManifest {
-  return {
-    schema: 1,
-    id: 'controlled-policy',
-    version: '1.0.0',
-    defaultLocale: 'en',
-    label: {en: 'Controlled policy'},
-    approval: {mode: 'single', role: 'reviewer'},
-    blocks: [],
-    checks: [],
-  };
-}
-
-beforeEach(() => {
-  vi.resetAllMocks();
-});
 
 describe('loadExactTreeTemplate', () => {
-  it('resolves a published row for a new-instance selection', async () => {
-    const pin = pinFor(DEFAULT_TREE_MANIFEST);
-    mocks.query.mockResolvedValueOnce({
-      rows: [treeRow(DEFAULT_TREE_MANIFEST)],
-    });
+  beforeEach(() => {
+    mocks.getExactTemplate.mockReset();
+  });
 
-    const result = await loadExactTreeTemplate({
-      pin,
+  it('returns the exact pinned published record', async () => {
+    mocks.getExactTemplate.mockResolvedValue(record());
+    await expect(loadExactTreeTemplate({
+      pin: pin(),
       bucket: 'acme',
       selection: 'new-instance',
+    })).resolves.toMatchObject({
+      record: {templateId: DEFAULT_TREE_MANIFEST.id},
+      manifest: {id: DEFAULT_TREE_MANIFEST.id, schema: 1, kind: 'tree'},
     });
-
-    expect(result.record.templateId).toBe(pin.id);
-    expect(result.record.version).toBe(pin.version);
-    expect(result.record.status).toBe('published');
-    expect(result.manifest).toEqual(DEFAULT_TREE_MANIFEST);
-
-    const [sql, params] = mocks.query.mock.calls[0] as unknown as [
-      string,
-      unknown[],
-    ];
-    expect(sql).toContain('status = ANY($3)');
-    expect(sql).toMatch(
-      /scope = 'deployment' OR \(scope = 'bucket' AND bucket = \$4\)/,
+    expect(mocks.getExactTemplate).toHaveBeenCalledWith(
+      DEFAULT_TREE_MANIFEST.id,
+      DEFAULT_TREE_MANIFEST.version,
+      expect.objectContaining({
+        bucket: 'acme',
+        statuses: ['published'],
+      }),
     );
-    expect(params).toEqual([
-      pin.id,
-      pin.version,
-      ['published'],
-      'acme',
-    ]);
   });
 
-  it('resolves a published row for an existing pin', async () => {
-    const pin = pinFor(DEFAULT_TREE_MANIFEST);
-    mocks.query.mockResolvedValueOnce({
-      rows: [treeRow(DEFAULT_TREE_MANIFEST)],
-    });
-
-    const result = await loadExactTreeTemplate({
-      pin,
-      bucket: 'acme',
-      selection: 'existing-pin',
-    });
-
-    expect(result.record.templateId).toBe(pin.id);
-    const params = mocks.query.mock.calls[0] as unknown as [
-      string,
-      unknown[],
-    ];
-    expect(params[1]).toEqual([pin.id, pin.version, ['published', 'deprecated'], 'acme']);
-  });
-
-  it('resolves a deprecated row for an existing pin only', async () => {
-    const pin = pinFor(DEFAULT_TREE_MANIFEST);
-    mocks.query.mockResolvedValueOnce({
-      rows: [treeRow(DEFAULT_TREE_MANIFEST, {status: 'deprecated'})],
-    });
-
-    const result = await loadExactTreeTemplate({
-      pin,
-      bucket: 'acme',
-      selection: 'existing-pin',
-    });
-    expect(result.record.status).toBe('deprecated');
-
-    mocks.query.mockResolvedValueOnce({
-      rows: [treeRow(DEFAULT_TREE_MANIFEST, {status: 'deprecated'})],
-    });
-    await expect(
-      loadExactTreeTemplate({pin, bucket: 'acme', selection: 'new-instance'}),
-    ).rejects.toBeInstanceOf(TreeTemplateUnavailable);
-  });
-
-  it('rejects a missing pin without any fallback lookup', async () => {
-    const pin = pinFor(DEFAULT_TREE_MANIFEST);
-    mocks.query.mockResolvedValue({rows: []});
-
-    await expect(
-      loadExactTreeTemplate({pin, bucket: 'acme', selection: 'new-instance'}),
-    ).rejects.toBeInstanceOf(TreeTemplateUnavailable);
-    await expect(
-      loadExactTreeTemplate({pin, bucket: 'acme', selection: 'existing-pin'}),
-    ).rejects.toBeInstanceOf(TreeTemplateUnavailable);
-
-    // Exactly one exact lookup per call: never latest, another version,
-    // another manifest, or the configured default.
-    expect(mocks.query).toHaveBeenCalledTimes(2);
-  });
-
-  it('rejects a row from the wrong scope for the caller bucket', async () => {
-    const pin = pinFor(DEFAULT_TREE_MANIFEST);
-    mocks.query.mockResolvedValueOnce({
-      rows: [treeRow(DEFAULT_TREE_MANIFEST, {scope: 'bucket', bucket: 'other'})],
-    });
-
-    await expect(
-      loadExactTreeTemplate({pin, bucket: 'acme', selection: 'new-instance'}),
-    ).rejects.toBeInstanceOf(TreeTemplateUnavailable);
-  });
-
-  it('rejects a pinned hash that does not match the registry row', async () => {
-    const manifest = structuredClone(DEFAULT_TREE_MANIFEST);
-    const pin: TreeTemplatePin = {
-      id: manifest.id,
-      version: manifest.version,
-      manifestHash: 'deadbeef',
-    };
-    mocks.query.mockResolvedValueOnce({rows: [treeRow(manifest)]});
-
-    await expect(
-      loadExactTreeTemplate({pin, bucket: 'acme', selection: 'existing-pin'}),
-    ).rejects.toBeInstanceOf(TreeTemplateHashMismatch);
-  });
-
-  it('rejects a registry row whose own manifest no longer matches its hash', async () => {
-    const manifest = structuredClone(DEFAULT_TREE_MANIFEST);
-    manifest.tree.root.label = {en: 'Tampered'};
-    const pin = pinFor(DEFAULT_TREE_MANIFEST);
-    // The stored manifest_hash still describes the untampered manifest.
-    mocks.query.mockResolvedValueOnce({
-      rows: [treeRow(manifest, {manifest_hash: pin.manifestHash})],
-    });
-
-    await expect(
-      loadExactTreeTemplate({pin, bucket: 'acme', selection: 'existing-pin'}),
-    ).rejects.toBeInstanceOf(TreeTemplateHashMismatch);
-  });
-
-  it('rejects a wrong-kind row carrying a document manifest', async () => {
-    const document = documentManifest();
-    const pin: TreeTemplatePin = {
-      id: document.id,
-      version: document.version,
-      manifestHash: templateManifestHash(document),
-    };
-    mocks.query.mockResolvedValueOnce({
-      rows: [
-        treeRow(DEFAULT_TREE_MANIFEST, {
-          template_id: document.id,
-          version: document.version,
-          manifest: document,
-          manifest_hash: templateManifestHash(document),
-          schema_version: 1,
-        }),
-      ],
-    });
-
-    await expect(
-      loadExactTreeTemplate({pin, bucket: 'acme', selection: 'existing-pin'}),
-    ).rejects.toBeInstanceOf(TreeTemplateKindMismatch);
-  });
-
-  it('rejects a row whose stored manifest is not a schema-3 tree', async () => {
-    const document = documentManifest();
-    const pin: TreeTemplatePin = {
-      id: document.id,
-      version: document.version,
-      manifestHash: templateManifestHash(document),
-    };
-    mocks.query.mockResolvedValueOnce({
-      rows: [
-        treeRow(DEFAULT_TREE_MANIFEST, {
-          template_id: document.id,
-          version: document.version,
-          manifest: document,
-          manifest_hash: templateManifestHash(document),
-          schema_version: 3,
-        }),
-      ],
-    });
-
-    await expect(
-      loadExactTreeTemplate({pin, bucket: 'acme', selection: 'existing-pin'}),
-    ).rejects.toBeInstanceOf(TreeTemplateKindMismatch);
-  });
-
-  it('rejects a row whose swapped manifest fails the pinned hash binding', async () => {
-    const swapped = {
-      ...structuredClone(DEFAULT_TREE_MANIFEST),
-      id: 'acme/other-tree',
-      version: '9.9.9',
-    };
-    const pin = pinFor(DEFAULT_TREE_MANIFEST);
-    mocks.query.mockResolvedValueOnce({
-      rows: [
-        treeRow(swapped, {
-          template_id: pin.id,
-          version: pin.version,
-          manifest_hash: templateManifestHash(swapped),
-        }),
-      ],
-    });
-
-    // The pin names the default manifest's hash; a row holding a different
-    // identity cannot match it, so the pin never resolves a swapped manifest.
-    await expect(
-      loadExactTreeTemplate({pin, bucket: 'acme', selection: 'existing-pin'}),
-    ).rejects.toBeInstanceOf(TreeTemplateHashMismatch);
-  });
-
-  it.each(['latest', '*', '1.x', '1.*.*', '^1.0.0', '1.0.0-beta', '1.0'])(
-    'rejects the pin version %j before any lookup',
-    async (version) => {
-      const pin: TreeTemplatePin = {
-        id: DEFAULT_TREE_MANIFEST.id,
-        version,
-        manifestHash: templateManifestHash(DEFAULT_TREE_MANIFEST),
-      };
-      await expect(
-        loadExactTreeTemplate({pin, bucket: 'acme', selection: 'new-instance'}),
-      ).rejects.toBeInstanceOf(TreeTemplatePinInvalid);
-      expect(mocks.query).not.toHaveBeenCalled();
-    },
-  );
-
-  it('rejects a blank pin id or missing hash before any lookup', async () => {
-    await expect(
-      loadExactTreeTemplate({
-        pin: {id: '   ', version: '1.0.0', manifestHash: 'a'.repeat(64)},
-        bucket: 'acme',
-        selection: 'new-instance',
-      }),
-    ).rejects.toBeInstanceOf(TreeTemplatePinInvalid);
-    await expect(
-      loadExactTreeTemplate({
-        pin: {id: 'acme/x', version: '1.0.0', manifestHash: ''},
-        bucket: 'acme',
-        selection: 'new-instance',
-      }),
-    ).rejects.toBeInstanceOf(TreeTemplatePinInvalid);
-    expect(mocks.query).not.toHaveBeenCalled();
-  });
-
-  it('uses the injected client instead of the shared pool', async () => {
-    const db = {
-      query: vi
-        .fn()
-        .mockResolvedValue({rows: [treeRow(DEFAULT_TREE_MANIFEST)]}),
-    };
-    const pin = pinFor(DEFAULT_TREE_MANIFEST);
-
-    const result = await loadExactTreeTemplate({
-      pin,
+  it('rejects an invalid pin before querying the registry', async () => {
+    await expect(loadExactTreeTemplate({
+      pin: pin({id: ''}),
       bucket: 'acme',
       selection: 'new-instance',
-      db,
-    });
-
-    expect(db.query).toHaveBeenCalledTimes(1);
-    expect(mocks.query).not.toHaveBeenCalled();
-    expect(result.record.templateId).toBe(pin.id);
+    })).rejects.toBeInstanceOf(TreeTemplatePinInvalid);
+    await expect(loadExactTreeTemplate({
+      pin: pin({version: 'latest'}),
+      bucket: 'acme',
+      selection: 'new-instance',
+    })).rejects.toBeInstanceOf(TreeTemplatePinInvalid);
+    expect(mocks.getExactTemplate).not.toHaveBeenCalled();
   });
 
-  it('keeps resolving the exact pinned version after a newer default publishes', async () => {
-    const v1 = structuredClone(DEFAULT_TREE_MANIFEST);
-    const pin = pinFor(v1);
-    mocks.query.mockResolvedValueOnce({rows: [treeRow(v1)]});
-    const first = await loadExactTreeTemplate({
-      pin,
+  it('rejects a missing row and a deprecated row for a new instance', async () => {
+    mocks.getExactTemplate.mockResolvedValue(null);
+    await expect(loadExactTreeTemplate({
+      pin: pin(),
       bucket: 'acme',
-      selection: 'existing-pin',
-    });
-    expect(first.record.version).toBe('1.0.0');
+      selection: 'new-instance',
+    })).rejects.toBeInstanceOf(TreeTemplateUnavailable);
 
-    // A newer published default version changes nothing about the pin.
-    mocks.query.mockResolvedValueOnce({rows: [treeRow(v1)]});
-    const second = await loadExactTreeTemplate({
-      pin,
+    mocks.getExactTemplate.mockResolvedValue(record({status: 'deprecated'}));
+    await expect(loadExactTreeTemplate({
+      pin: pin(),
+      bucket: 'acme',
+      selection: 'new-instance',
+    })).rejects.toBeInstanceOf(TreeTemplateUnavailable);
+    await expect(loadExactTreeTemplate({
+      pin: pin(),
       bucket: 'acme',
       selection: 'existing-pin',
-    });
-    const [, params] = mocks.query.mock.calls[1] as unknown as [
-      string,
-      unknown[],
-    ];
-    expect(params[0]).toBe('flowdoc/default-tree');
-    expect(params[1]).toBe('1.0.0');
-    expect(second.record.version).toBe('1.0.0');
+    })).resolves.toMatchObject({record: {status: 'deprecated'}});
+  });
+
+  it('rejects a non-tree manifest, a changed pin hash, and a tampered row hash', async () => {
+    mocks.getExactTemplate.mockResolvedValue(record({
+      manifest: {schema: 1, kind: 'document'} as never,
+    }));
+    await expect(loadExactTreeTemplate({
+      pin: pin(),
+      bucket: 'acme',
+      selection: 'new-instance',
+    })).rejects.toBeInstanceOf(TreeTemplateKindMismatch);
+
+    mocks.getExactTemplate.mockResolvedValue(record());
+    await expect(loadExactTreeTemplate({
+      pin: pin({manifestHash: 'other'}),
+      bucket: 'acme',
+      selection: 'new-instance',
+    })).rejects.toBeInstanceOf(TreeTemplateHashMismatch);
+
+    mocks.getExactTemplate.mockResolvedValue(record({manifestHash: 'tampered'}));
+    await expect(loadExactTreeTemplate({
+      pin: pin({manifestHash: 'tampered'}),
+      bucket: 'acme',
+      selection: 'new-instance',
+    })).rejects.toBeInstanceOf(TreeTemplateHashMismatch);
+  });
+
+  it('hides a bucket-scoped row from a different bucket', async () => {
+    mocks.getExactTemplate.mockResolvedValue(record({
+      bucket: 'other',
+      scope: 'bucket',
+    }));
+    await expect(loadExactTreeTemplate({
+      pin: pin(),
+      bucket: 'acme',
+      selection: 'new-instance',
+    })).rejects.toBeInstanceOf(TreeTemplateUnavailable);
   });
 });

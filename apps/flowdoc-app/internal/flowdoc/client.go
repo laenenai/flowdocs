@@ -7,6 +7,7 @@ package flowdoc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,11 @@ var ErrNotFound = errors.New("flowdoc: document not found")
 // unknown or expired credentials, or a scope that may not read it. The
 // collaboration endpoint maps it to 403.
 var ErrForbidden = errors.New("flowdoc: document not readable with this token")
+
+// ErrNotTree answers that the API resolved the requested document to
+// something other than a tree. The BFF never mints a tree grant for it;
+// the collaboration endpoint maps it to 403.
+var ErrNotTree = errors.New("flowdoc: document is not a tree")
 
 // requestTimeout bounds one document check, so a hung API cannot hang
 // the browser's collaboration-token request (and with it the editor).
@@ -52,23 +58,36 @@ func ValidDocumentID(documentID string) bool {
 	return documentIDRegexp.MatchString(documentID)
 }
 
-// DocumentChecker answers whether the FlowDoc API accepts token as read
-// access to documentID. Check returns nil when it does, ErrNotFound when
-// the API answers 404, ErrForbidden when it answers 401 or 403, and a
-// descriptive error for every other failure. The narrow interface keeps
-// the collaboration endpoint testable against a fake with no network.
-type DocumentChecker interface {
-	Check(ctx context.Context, token, documentID string) error
+// TreeMetadata is the tree metadata projection the API returns for a
+// tree or for one of its section content documents. ContentDocumentID is
+// null for a request made with the tree id itself, and the content
+// document id when the request named a section document.
+type TreeMetadata struct {
+	ID                string `json:"id"`
+	Bucket            string `json:"bucket"`
+	Key               string `json:"key"`
+	Kind              string `json:"kind"`
+	ContentDocumentID string `json:"contentDocumentId"`
 }
 
-// errInvalidDocumentID answers a Check for a malformed document ID. It
-// is neither ErrNotFound nor ErrForbidden: those describe the API's
-// verdict, and a malformed ID never reaches the API to be judged.
+// TreeMetadataChecker resolves what documentID names: the tree it
+// belongs to and whether it is a tree. Metadata returns ErrNotFound when
+// the API answers 404, ErrForbidden when it answers 401 or 403,
+// ErrNotTree when the resolved document is not a tree, and a descriptive
+// error for every other failure. The narrow interface keeps the
+// endpoints testable against a fake with no network.
+type TreeMetadataChecker interface {
+	Metadata(ctx context.Context, token, documentID string) (TreeMetadata, error)
+}
+
+// errInvalidDocumentID answers a Metadata call for a malformed document
+// ID. It is not one of the API's verdicts: a malformed ID never reaches
+// the API to be judged.
 var errInvalidDocumentID = errors.New("flowdoc: document id must be a UUID")
 
-// APIClient is the production DocumentChecker: it asks the existing Node
-// API's document endpoint. One instance serves every request; it holds
-// no per-request state.
+// APIClient is the production TreeMetadataChecker: it asks the existing
+// Node API's tree metadata endpoint. One instance serves every request;
+// it holds no per-request state.
 type APIClient struct {
 	baseURL    string
 	httpClient *http.Client
@@ -76,7 +95,7 @@ type APIClient struct {
 
 // Compile-time proof that the API client satisfies the interface the
 // collaboration endpoint depends on.
-var _ DocumentChecker = (*APIClient)(nil)
+var _ TreeMetadataChecker = (*APIClient)(nil)
 
 // NewAPIClient returns a client for the FlowDoc API at baseURL. A nil
 // httpClient is replaced with one whose requests time out after five
@@ -94,41 +113,59 @@ func NewAPIClient(baseURL string, httpClient *http.Client) *APIClient {
 	}
 }
 
-// Check asks the API's document endpoint whether token may read
-// documentID: GET {baseURL}/api/documents/{id} with the token as a
-// bearer credential. The document ID is validated first, so the API
-// never sees a malformed one. A 2xx answer means readable — the body is
-// irrelevant, only the status carries the verdict; 404 maps to
-// ErrNotFound; 401 and 403 to ErrForbidden; any other status becomes a
-// descriptive error, because the caller cannot act on a verdict that
-// means neither "missing" nor "refused". Tokens never appear in
-// returned errors: they live in the Authorization header, and header
-// values are not echoed.
-func (c *APIClient) Check(ctx context.Context, token, documentID string) error {
+// maxMetadataBytes bounds the metadata JSON body: the projection is a
+// handful of short fields, so anything larger is a broken upstream, not
+// a payload to buffer.
+const maxMetadataBytes = 64 << 10
+
+// Metadata asks the API's tree metadata endpoint what documentID
+// resolves to: GET {baseURL}/api/documents/{id}/tree/metadata with the
+// token as a bearer credential. The document ID is validated first, so
+// the API never sees a malformed one. A 2xx answer must decode to a
+// tree metadata projection whose kind is "tree"; 404 maps to
+// ErrNotFound, 401 and 403 to ErrForbidden, and any other status to a
+// descriptive error. Tokens never appear in returned errors: they live
+// in the Authorization header, and header values are not echoed.
+func (c *APIClient) Metadata(ctx context.Context, token, documentID string) (TreeMetadata, error) {
 	if !ValidDocumentID(documentID) {
-		return errInvalidDocumentID
+		return TreeMetadata{}, errInvalidDocumentID
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/documents/"+documentID, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/documents/"+documentID+"/tree/metadata", nil)
 	if err != nil {
-		return fmt.Errorf("flowdoc: build document check: %w", err)
+		return TreeMetadata{}, fmt.Errorf("flowdoc: build metadata check: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("flowdoc: document check: %w", err)
+		return TreeMetadata{}, fmt.Errorf("flowdoc: metadata check: %w", err)
 	}
 	defer resp.Body.Close()
-	// The body is drained, bounded, so the connection can be reused;
-	// the verdict is the status alone.
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainBytes))
+
 	switch {
 	case resp.StatusCode >= 200 && resp.StatusCode < 300:
-		return nil
 	case resp.StatusCode == http.StatusNotFound:
-		return ErrNotFound
+		return TreeMetadata{}, ErrNotFound
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return ErrForbidden
+		return TreeMetadata{}, ErrForbidden
 	default:
-		return fmt.Errorf("flowdoc: document check returned status %d", resp.StatusCode)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainBytes))
+		return TreeMetadata{}, fmt.Errorf("flowdoc: metadata check returned status %d", resp.StatusCode)
 	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataBytes+1))
+	if err != nil {
+		return TreeMetadata{}, fmt.Errorf("flowdoc: read tree metadata: %w", err)
+	}
+	if len(body) > maxMetadataBytes {
+		return TreeMetadata{}, errors.New("flowdoc: tree metadata body exceeds 64 KiB")
+	}
+	var metadata TreeMetadata
+	if err := json.Unmarshal(body, &metadata); err != nil {
+		return TreeMetadata{}, fmt.Errorf("flowdoc: decode tree metadata: %w", err)
+	}
+	if metadata.Kind != "tree" {
+		return TreeMetadata{}, ErrNotTree
+	}
+	return metadata, nil
 }

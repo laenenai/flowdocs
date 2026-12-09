@@ -10,46 +10,65 @@ import {
   validateBody,
 } from './model.js';
 
-/** Minimal schema-3 tree: a root, two required children, one optional child. */
+/** Minimal schema-1 tree: two section types, blocks/checks, and placements. */
 function treeManifest() {
   return {
-    schema: 3,
+    schema: 1,
     kind: 'tree',
     id: 'acme/tree',
     version: '1.0.0',
     defaultLocale: 'en',
     label: {en: 'Policy tree'},
     acl: {
-      owner: {label: {en: 'Owner'}, capabilities: ['read', 'edit']},
+      owner: {label: {en: 'Owner'}, capabilities: ['read', 'edit', 'manage_tree']},
+      reviewer: {label: {en: 'Reviewer'}, capabilities: ['read', 'review']},
     },
     authoring: {presence: 'optional'},
     sectionTypes: {
-      document: {label: {en: 'Section'}},
+      overview: {
+        label: {en: 'Overview'},
+        review: 'required',
+        blocks: [
+          {key: 'summary', type: 'paragraph', label: {en: 'Summary'}, required: true},
+          {key: 'notes', type: 'paragraph', label: {en: 'Notes'}, required: false},
+        ],
+        checks: [
+          {id: 'summary-filled', kind: 'block_filled', block: 'summary', message: 'Fill it', severity: 'blocking'},
+        ],
+      },
+      details: {
+        label: {en: 'Details'},
+        review: 'optional',
+        blocks: [{key: 'items', type: 'table', label: {en: 'Items'}, required: true}],
+        checks: [
+          {id: 'items-rows', kind: 'table_min_rows', block: 'items', message: 'One row', severity: 'advisory'},
+        ],
+      },
     },
     tree: {
       root: {
         key: 'root',
-        type: 'document',
+        type: 'overview',
         label: {en: 'Policy tree'},
         authoring: {presence: 'required'},
         children: [
           {
             key: 'summary',
-            type: 'document',
+            type: 'overview',
             label: {en: 'Summary'},
             authoring: {presence: 'required'},
             children: [],
           },
           {
             key: 'controls',
-            type: 'document',
+            type: 'overview',
             label: {en: 'Controls'},
             authoring: {presence: 'required'},
             children: [],
           },
           {
             key: 'notes',
-            type: 'document',
+            type: 'details',
             label: {en: 'Notes'},
             authoring: {presence: 'optional', initial: 'included'},
             children: [],
@@ -60,79 +79,71 @@ function treeManifest() {
   };
 }
 
-/** Minimal schema-2 document: two sections, two blocks, one check. */
-function documentManifest() {
-  return {
-    schema: 2,
-    id: 'acme/policy',
-    version: '2.0.0',
-    defaultLocale: 'en',
-    label: {en: 'Policy'},
-    sections: [
-      {key: 'body', label: {en: 'Body'}},
-      {key: 'annex', label: {en: 'Annex'}},
-    ],
-    blocks: [
-      {key: 'title', type: 'heading', label: {en: 'Title'}, required: true},
-      {key: 'notes', type: 'paragraph', label: {en: 'Notes'}, required: false},
-    ],
-    checks: [{id: 'c1', kind: 'block_present', block: 'title'}],
-  };
-}
-
 describe('summarizeManifest', () => {
-  it('summarizes a schema-3 tree with root-first placements and child counts', () => {
+  it('summarizes a schema-1 tree manifest with section blocks/checks', () => {
     expect(summarizeManifest(treeManifest())).toEqual({
-      schema: 3,
+      schema: 1,
       kind: 'tree',
       id: 'acme/tree',
       version: '1.0.0',
       label: 'Policy tree',
       defaultLocale: 'en',
-      sections: [],
-      blocks: [],
-      checks: 0,
-      sectionTypes: [{key: 'document', label: 'Section'}],
-      roles: [{key: 'owner', label: 'Owner', capabilities: ['read', 'edit']}],
+      sectionTypes: [
+        {
+          key: 'overview',
+          label: 'Overview',
+          review: 'required',
+          blocks: [
+            {key: 'summary', label: 'Summary', type: 'paragraph', required: true},
+            {key: 'notes', label: 'Notes', type: 'paragraph', required: false},
+          ],
+          checks: [
+            {id: 'summary-filled', kind: 'block_filled', block: 'summary', severity: 'blocking'},
+          ],
+        },
+        {
+          key: 'details',
+          label: 'Details',
+          review: 'optional',
+          blocks: [{key: 'items', label: 'Items', type: 'table', required: true}],
+          checks: [
+            {id: 'items-rows', kind: 'table_min_rows', block: 'items', severity: 'advisory'},
+          ],
+        },
+      ],
+      roles: [
+        {key: 'owner', label: 'Owner', capabilities: ['read', 'edit', 'manage_tree']},
+        {key: 'reviewer', label: 'Reviewer', capabilities: ['read', 'review']},
+      ],
       placements: [
-        {key: 'root', label: 'Policy tree', type: 'document', depth: 0, required: true},
-        {key: 'summary', label: 'Summary', type: 'document', depth: 1, required: true},
-        {key: 'controls', label: 'Controls', type: 'document', depth: 1, required: true},
-        {key: 'notes', label: 'Notes', type: 'document', depth: 1, required: false},
+        {key: 'root', label: 'Policy tree', type: 'overview', depth: 0, required: true},
+        {key: 'summary', label: 'Summary', type: 'overview', depth: 1, required: true},
+        {key: 'controls', label: 'Controls', type: 'overview', depth: 1, required: true},
+        {key: 'notes', label: 'Notes', type: 'details', depth: 1, required: false},
       ],
       requiredCount: 2,
       optionalCount: 1,
     });
   });
 
-  it('summarizes a schema-2 document with sections, block counts, and checks', () => {
-    expect(summarizeManifest(documentManifest())).toEqual({
-      schema: 2,
-      kind: 'document',
-      id: 'acme/policy',
-      version: '2.0.0',
-      label: 'Policy',
-      defaultLocale: 'en',
-      sections: [
-        {key: 'body', label: 'Body'},
-        {key: 'annex', label: 'Annex'},
-      ],
-      blocks: [
-        {key: 'title', label: 'Title', type: 'heading', required: true},
-        {key: 'notes', label: 'Notes', type: 'paragraph', required: false},
-      ],
-      checks: 1,
-      sectionTypes: [],
-      roles: [],
-      placements: [],
-      requiredCount: 1,
-      optionalCount: 1,
+  it('treats schema 3 and document manifests as unknown', () => {
+    expect(summarizeManifest({schema: 3, kind: 'tree'})).toMatchObject({
+      schema: null,
+      kind: 'unknown',
+    });
+    expect(summarizeManifest({schema: 2, id: 'acme/policy', blocks: []})).toMatchObject({
+      schema: null,
+      kind: 'unknown',
+    });
+    expect(summarizeManifest({schema: 1, blocks: []})).toMatchObject({
+      schema: null,
+      kind: 'unknown',
     });
   });
 
   it('inherits placement presence from the section type or manifest baseline', () => {
     const summary = summarizeManifest({
-      schema: 3,
+      schema: 1,
       kind: 'tree',
       id: 'acme/chain',
       version: '1.0.0',
@@ -140,8 +151,8 @@ describe('summarizeManifest', () => {
       label: 'Chain',
       authoring: {presence: 'optional'},
       sectionTypes: {
-        document: {label: {en: 'Section'}, authoring: {presence: 'required'}},
-        note: {label: {en: 'Note'}},
+        document: {label: {en: 'Section'}, review: 'required', authoring: {presence: 'required'}},
+        note: {label: {en: 'Note'}, review: 'optional'},
       },
       tree: {
         root: {
@@ -173,9 +184,6 @@ describe('summarizeManifest', () => {
       version: '',
       label: '',
       defaultLocale: null,
-      sections: [],
-      blocks: [],
-      checks: 0,
       sectionTypes: [],
       roles: [],
       placements: [],

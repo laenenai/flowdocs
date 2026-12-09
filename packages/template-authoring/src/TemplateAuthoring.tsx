@@ -17,6 +17,76 @@ import type {
 } from './types.js';
 import {manifestToYaml} from './yaml.js';
 
+/**
+ * The editor opens on a valid schema-1 tree so an author has a working
+ * starting point in the default YAML format. It is ordinary source text:
+ * every edit, validate, convert, and publish path treats it like any other
+ * manifest, and the server re-validates whatever is finally submitted.
+ */
+const STARTER_SOURCE = `schema: 1
+kind: tree
+id: example/policy
+version: 1.0.0
+defaultLocale: en
+label:
+  en: Example policy
+workflow:
+  id: flowdoc/single-review
+  version: 1
+authoring:
+  presence: optional
+  removal: subtree
+  addChildren: any
+  minChildren: 0
+  maxChildren: null
+  renamable: true
+  movable:
+    reorder: true
+    reparent: true
+acl:
+  owner:
+    label:
+      en: Owner
+    capabilities: [read, comment, edit, review, manage_tree]
+sectionTypes:
+  overview:
+    label:
+      en: Overview
+    content:
+      kind: document
+    review: required
+    blocks:
+      - key: summary
+        type: paragraph
+        label:
+          en: Summary
+        required: true
+        instructions:
+          en: Write a short summary of the policy.
+    checks:
+      - id: summary-filled
+        kind: block_filled
+        block: summary
+        message: Fill in the summary before submitting.
+tree:
+  root:
+    key: root
+    type: overview
+    label:
+      en: Example policy
+    authoring:
+      presence: required
+      removal: forbid
+      addChildren: any
+      minChildren: 0
+      maxChildren: null
+      renamable: true
+      movable:
+        reorder: false
+        reparent: false
+    children: []
+`;
+
 type ValidationPhase = 'idle' | 'validating' | 'valid' | 'invalid';
 type PublishPhase = 'idle' | 'confirming' | 'publishing' | 'published';
 type ErrorState =
@@ -55,7 +125,7 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
   const [bucket, setBucket] = useState('');
   const [scope, setScope] = useState<TemplateScope>('bucket');
   const [format, setFormat] = useState<TemplateSourceFormat>('yaml');
-  const [source, setSource] = useState('');
+  const [source, setSource] = useState(STARTER_SOURCE);
   const [validation, setValidation] = useState<ValidationPhase>('idle');
   const [validated, setValidated] = useState<ValidatedManifest | null>(null);
   const [publish, setPublish] = useState<PublishPhase>('idle');

@@ -36,7 +36,11 @@ function updateFrom(base: Uint8Array, append: string): Uint8Array {
 
 function persistenceWith(storedState: Uint8Array | null) {
   const writes: Uint8Array[] = [];
-  const client = {query: vi.fn()} as unknown as PoolClient;
+  // This harness stores non-tree content documents; the invalidation lookup
+  // must simply find no owning tree node and skip the outbox write.
+  const client = {
+    query: vi.fn(async () => ({rows: [], rowCount: 0})),
+  } as unknown as PoolClient;
   const locks = {
     withTransaction: async <T>(_id: string, work: (client: PoolClient) => Promise<T>) => work(client),
     withAgentLock: async <T>(_id: string, work: () => Promise<T>) => work(),

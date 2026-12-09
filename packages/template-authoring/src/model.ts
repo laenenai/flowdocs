@@ -6,20 +6,42 @@ import type {
   TemplateSourceFormat,
 } from './types.js';
 
+/** One block inside a section type. */
+export type ManifestBlockSummary = {
+  key: string;
+  label: string;
+  type: string;
+  required: boolean;
+};
+
+/** One check inside a section type. */
+export type ManifestCheckSummary = {
+  id: string;
+  kind: string;
+  block: string;
+  severity: string;
+};
+
+/** One section type: its review mode and the blocks/checks it owns. */
+export type ManifestSectionTypeSummary = {
+  key: string;
+  label: string;
+  review: string;
+  blocks: ManifestBlockSummary[];
+  checks: ManifestCheckSummary[];
+};
+
 /**
- * A render-ready digest of an authored manifest. Every reader is defensive:
- * the model summarizes whatever the server returned (or half-typed source the
- * author is working toward) and never throws, so the preview can only degrade,
- * never crash.
+ * A render-ready digest of an authored schema-1 tree manifest. Every reader
+ * is defensive: the model summarizes whatever the server returned (or
+ * half-typed source the author is working toward) and never throws, so the
+ * preview can only degrade, never crash.
  */
 export type ManifestSummary = {
-  schema: 1 | 2 | 3 | null;
-  kind: 'document' | 'tree' | 'unknown';
+  schema: 1 | null;
+  kind: 'tree' | 'unknown';
   id: string; version: string; label: string; defaultLocale: string | null;
-  sections: Array<{key: string; label: string}>;
-  blocks: Array<{key: string; label: string; type: string; required: boolean}>;
-  checks: number;
-  sectionTypes: Array<{key: string; label: string}>;
+  sectionTypes: ManifestSectionTypeSummary[];
   roles: Array<{key: string; label: string; capabilities: string[]}>;
   placements: Array<{key: string; label: string; type: string; depth: number; required: boolean | null}>;
   requiredCount: number; optionalCount: number;
@@ -124,23 +146,14 @@ export function describePublishError(error: unknown): string {
   return 'Publishing failed. Check your connection and try again.';
 }
 
-function readSchema(value: unknown): 1 | 2 | 3 | null {
-  return value === 1 || value === 2 || value === 3 ? value : null;
+/** Schema 1 is the only supported manifest. Anything else is unknown. */
+function readSchema(value: unknown): 1 | null {
+  return value === 1 ? 1 : null;
 }
 
-function readSections(value: unknown): ManifestSummary['sections'] {
+function readBlocks(value: unknown): ManifestBlockSummary[] {
   if (!Array.isArray(value)) return [];
-  const sections: ManifestSummary['sections'] = [];
-  for (const entry of value) {
-    if (!isRecord(entry)) continue;
-    sections.push({key: readString(entry.key), label: readLabel(entry.label)});
-  }
-  return sections;
-}
-
-function readBlocks(value: unknown): ManifestSummary['blocks'] {
-  if (!Array.isArray(value)) return [];
-  const blocks: ManifestSummary['blocks'] = [];
+  const blocks: ManifestBlockSummary[] = [];
   for (const entry of value) {
     if (!isRecord(entry)) continue;
     blocks.push({
@@ -153,12 +166,34 @@ function readBlocks(value: unknown): ManifestSummary['blocks'] {
   return blocks;
 }
 
-function readSectionTypes(value: unknown): ManifestSummary['sectionTypes'] {
+function readChecks(value: unknown): ManifestCheckSummary[] {
+  if (!Array.isArray(value)) return [];
+  const checks: ManifestCheckSummary[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    const severity = readString(entry.severity);
+    checks.push({
+      id: readString(entry.id),
+      kind: readString(entry.kind),
+      block: readString(entry.block),
+      severity: severity === '' ? 'blocking' : severity,
+    });
+  }
+  return checks;
+}
+
+function readSectionTypes(value: unknown): ManifestSectionTypeSummary[] {
   if (!isRecord(value)) return [];
-  const sectionTypes: ManifestSummary['sectionTypes'] = [];
+  const sectionTypes: ManifestSectionTypeSummary[] = [];
   for (const [key, entry] of Object.entries(value)) {
     if (!isRecord(entry)) continue;
-    sectionTypes.push({key, label: readLabel(entry.label)});
+    sectionTypes.push({
+      key,
+      label: readLabel(entry.label),
+      review: readString(entry.review),
+      blocks: readBlocks(entry.blocks),
+      checks: readChecks(entry.checks),
+    });
   }
   return sectionTypes;
 }
@@ -238,46 +273,26 @@ function treeCounts(placements: readonly Placement[]): {requiredCount: number; o
   return {requiredCount, optionalCount: considered - requiredCount};
 }
 
-type Block = ManifestSummary['blocks'][number];
-
-function blockCounts(blocks: readonly Block[]): {
-  requiredCount: number;
-  optionalCount: number;
-} {
-  let requiredCount = 0;
-  for (const block of blocks) {
-    if (block.required) requiredCount += 1;
-  }
-  return {requiredCount, optionalCount: blocks.length - requiredCount};
-}
-
 /**
- * Summarize a manifest for preview. Schema 3 is a tree: section types, the
- * ACL role matrix, and the placement outline. Schemas 1 and 2 are documents:
- * sections, blocks with required/optional badges, and the check count.
- * Anything else degrades to `kind: 'unknown'` with whatever is readable.
+ * Summarize a schema-1 tree manifest for preview: section types with their
+ * blocks/checks/review mode, the ACL role matrix, and the placement outline.
+ * Schema 2/3 documents and anything else degrade to `kind: 'unknown'`.
  */
 export function summarizeManifest(manifest: unknown): ManifestSummary {
   const root = isRecord(manifest) ? manifest : {};
   const schema = readSchema(root.schema);
-  const placements = schema === 3 ? readPlacements(root) : [];
-  const blocks = readBlocks(root.blocks);
-  const counts =
-    schema === 3
-      ? treeCounts(placements)
-      : blockCounts(blocks);
+  const isTree = schema === 1 && root.kind === 'tree';
+  const placements = isTree ? readPlacements(root) : [];
+  const counts = treeCounts(placements);
   return {
-    schema,
-    kind: schema === 3 ? 'tree' : schema === null ? 'unknown' : 'document',
+    schema: isTree ? 1 : null,
+    kind: isTree ? 'tree' : 'unknown',
     id: readString(root.id),
     version: readString(root.version),
     label: readLabel(root.label),
     defaultLocale: typeof root.defaultLocale === 'string' ? root.defaultLocale : null,
-    sections: readSections(root.sections),
-    blocks,
-    checks: Array.isArray(root.checks) ? root.checks.length : 0,
-    sectionTypes: readSectionTypes(root.sectionTypes),
-    roles: readRoles(root.acl),
+    sectionTypes: isTree ? readSectionTypes(root.sectionTypes) : [],
+    roles: isTree ? readRoles(root.acl) : [],
     placements,
     requiredCount: counts.requiredCount,
     optionalCount: counts.optionalCount,

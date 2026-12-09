@@ -51,10 +51,6 @@
       "description": "Document lifecycle and Markdown"
     },
     {
-      "name": "FlowDoc",
-      "description": "Versioned ZIP archive export and multipart import"
-    },
-    {
       "name": "Health",
       "description": "Liveness and configuration"
     },
@@ -68,7 +64,7 @@
     },
     {
       "name": "Review",
-      "description": "Requirements checklist and the submit/accept/return lifecycle"
+      "description": "Tree section and aggregate review lifecycle"
     },
     {
       "name": "Templates",
@@ -77,6 +73,10 @@
     {
       "name": "Translations",
       "description": "Cached read-only translation projections"
+    },
+    {
+      "name": "Trees",
+      "description": "Section-owned tree structure, metadata, and templates"
     }
   ],
   "security": [],
@@ -162,39 +162,229 @@
     },
     "/api/privacy/erasures": {
       "post": {
-        "tags": ["Privacy"],
+        "tags": [
+          "Privacy"
+        ],
         "summary": "Request erasure as the unbound tree-wide owner",
         "operationId": "requestErasure",
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["resourceKind", "resourceLocator", "idempotencyKey", "reasonCode"], "properties": {"resourceKind": {"type": "string", "enum": ["tree-content", "comment", "asset", "export", "support-bundle"]}, "resourceLocator": {"type": "string", "maxLength": 300}, "idempotencyKey": {"type": "string", "maxLength": 128}, "reasonCode": {"type": "string", "enum": ["owner-request", "privacy-request", "retention-expiry", "legal-erasure"]}}}}}},
-        "responses": {"202": {"description": "Pending independent approval; includes only erasure and request hashes"}, "400": {"$ref": "#/components/responses/BadRequest"}, "403": {"description": "Owner authority is required"}, "409": {"description": "Idempotent replay conflict"}, "422": {"description": "Invalid bounded reason or resource kind"}}
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "resourceKind",
+                  "resourceLocator",
+                  "idempotencyKey",
+                  "reasonCode"
+                ],
+                "properties": {
+                  "resourceKind": {
+                    "type": "string",
+                    "enum": [
+                      "tree-content",
+                      "comment",
+                      "asset",
+                      "export",
+                      "support-bundle"
+                    ]
+                  },
+                  "resourceLocator": {
+                    "type": "string",
+                    "maxLength": 300
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "reasonCode": {
+                    "type": "string",
+                    "enum": [
+                      "owner-request",
+                      "privacy-request",
+                      "retention-expiry",
+                      "legal-erasure"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Pending independent approval; includes only erasure and request hashes"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "description": "Owner authority is required"
+          },
+          "409": {
+            "description": "Idempotent replay conflict"
+          },
+          "422": {
+            "description": "Invalid bounded reason or resource kind"
+          }
+        }
       }
     },
     "/api/privacy/erasures/{erasureId}/approve": {
       "post": {
-        "tags": ["Privacy"],
+        "tags": [
+          "Privacy"
+        ],
         "summary": "Approve erasure as the independent privacy service",
         "operationId": "approveErasure",
-        "parameters": [{"name": "erasureId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["expectedRequestHash"], "properties": {"expectedRequestHash": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}}}}},
-        "responses": {"200": {"description": "Erasure receipt and verified ledger head; never a target locator"}, "403": {"description": "Independent service approval is required"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"description": "Expected request changed or a legal hold blocks erasure"}}
+        "parameters": [
+          {
+            "name": "erasureId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expectedRequestHash"
+                ],
+                "properties": {
+                  "expectedRequestHash": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Erasure receipt and verified ledger head; never a target locator"
+          },
+          "403": {
+            "description": "Independent service approval is required"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Expected request changed or a legal hold blocks erasure"
+          }
+        }
       }
     },
     "/api/privacy/holds": {
       "post": {
-        "tags": ["Privacy"],
+        "tags": [
+          "Privacy"
+        ],
         "summary": "Create a scoped legal hold (privacy service only)",
         "operationId": "createPrivacyHold",
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["scopeKind", "scopeId", "reasonCode", "authority", "reviewAfter"], "properties": {"scopeKind": {"type": "string", "enum": ["tree", "document", "backup", "log"]}, "scopeId": {"type": "string", "maxLength": 128}, "reasonCode": {"type": "string", "enum": ["litigation", "regulatory-investigation", "preservation-order"]}, "authority": {"type": "string", "maxLength": 128}, "reviewAfter": {"type": "string", "format": "date-time", "description": "At most ninety days in the future"}}}}}},
-        "responses": {"201": {"description": "Hold ID only"}, "403": {"description": "Privacy service required"}, "422": {"description": "Invalid bounded hold or review window"}}
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "scopeKind",
+                  "scopeId",
+                  "reasonCode",
+                  "authority",
+                  "reviewAfter"
+                ],
+                "properties": {
+                  "scopeKind": {
+                    "type": "string",
+                    "enum": [
+                      "tree",
+                      "document",
+                      "backup",
+                      "log"
+                    ]
+                  },
+                  "scopeId": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "reasonCode": {
+                    "type": "string",
+                    "enum": [
+                      "litigation",
+                      "regulatory-investigation",
+                      "preservation-order"
+                    ]
+                  },
+                  "authority": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "reviewAfter": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "At most ninety days in the future"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Hold ID only"
+          },
+          "403": {
+            "description": "Privacy service required"
+          },
+          "422": {
+            "description": "Invalid bounded hold or review window"
+          }
+        }
       }
     },
     "/api/privacy/holds/{holdId}": {
       "delete": {
-        "tags": ["Privacy"],
+        "tags": [
+          "Privacy"
+        ],
         "summary": "Release a legal hold and resume original deadlines (privacy service only)",
         "operationId": "releasePrivacyHold",
-        "parameters": [{"name": "holdId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
-        "responses": {"204": {"description": "Released"}, "403": {"description": "Privacy service required"}, "404": {"$ref": "#/components/responses/NotFound"}}
+        "parameters": [
+          {
+            "name": "holdId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Released"
+          },
+          "403": {
+            "description": "Privacy service required"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
       }
     },
     "/api/dev/token": {
@@ -451,141 +641,6 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/api/documents/{id}/export": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/DocumentId"
-        }
-      ],
-      "get": {
-        "tags": [
-          "FlowDoc"
-        ],
-        "summary": "Export a FlowDoc ZIP archive",
-        "description": "The archive profile requires owner capability; the content profile requires read capability. Responses are never cached.",
-        "operationId": "exportFlowdoc",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "profile",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "enum": [
-                "archive",
-                "content"
-              ],
-              "default": "archive"
-            }
-          },
-          {
-            "name": "includeHistory",
-            "in": "query",
-            "required": false,
-            "description": "Include archived document history. Not valid with the content profile.",
-            "schema": {
-              "type": "boolean",
-              "default": false
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "FlowDoc archive bytes",
-            "headers": {
-              "Content-Disposition": {
-                "schema": {
-                  "type": "string"
-                },
-                "description": "Attachment with a sanitized ASCII filename and an RFC 5987 UTF-8 filename."
-              },
-              "Content-Length": {
-                "schema": {
-                  "type": "integer",
-                  "minimum": 0
-                }
-              },
-              "Cache-Control": {
-                "schema": {
-                  "type": "string",
-                  "const": "no-store"
-                }
-              },
-              "X-Content-Type-Options": {
-                "schema": {
-                  "type": "string",
-                  "const": "nosniff"
-                }
-              },
-              "X-FlowDoc-Format-Version": {
-                "schema": {
-                  "type": "integer",
-                  "const": 1
-                }
-              },
-              "X-FlowDoc-Profile": {
-                "schema": {
-                  "type": "string",
-                  "enum": [
-                    "archive",
-                    "content"
-                  ]
-                }
-              },
-              "X-FlowDoc-Revision": {
-                "schema": {
-                  "type": "string"
-                },
-                "description": "Source revision as a decimal string, or empty when no history revision exists."
-              }
-            },
-            "content": {
-              "application/zip": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/FlowdocTransferError"
-          },
-          "413": {
-            "$ref": "#/components/responses/FlowdocTransferError"
-          },
-          "422": {
-            "$ref": "#/components/responses/FlowdocTransferError"
-          },
-          "429": {
-            "$ref": "#/components/responses/FlowdocRateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/FlowdocTransferError"
-          },
-          "503": {
-            "$ref": "#/components/responses/FlowdocUnavailable"
           }
         }
       }
@@ -1156,18 +1211,66 @@
       }
     },
     "/api/documents/{id}/search": {
-      "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
       "get": {
-        "tags": ["Documents"],
+        "tags": [
+          "Documents"
+        ],
         "summary": "Search document blocks",
         "operationId": "searchDocumentBlocks",
-        "security": [{"bearerAuth": []}],
-        "parameters": [{"name": "q", "in": "query", "required": true, "schema": {"type": "string", "minLength": 1, "maxLength": 200}}],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        ],
         "responses": {
-          "200": {"description": "Up to 100 case-insensitive block-text matches", "content": {"application/json": {"schema": {"type": "object", "required": ["matches"], "properties": {"matches": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/BlockSummary"}}}}}}},
-          "400": {"$ref": "#/components/responses/BadRequest"},
-          "403": {"$ref": "#/components/responses/Forbidden"},
-          "429": {"description": "Shared per-principal/document search budget exhausted"}
+          "200": {
+            "description": "Up to 100 case-insensitive block-text matches",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "matches"
+                  ],
+                  "properties": {
+                    "matches": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "$ref": "#/components/schemas/BlockSummary"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "description": "Shared per-principal/document search budget exhausted"
+          }
         }
       }
     },
@@ -1183,7 +1286,18 @@
         ],
         "summary": "List comment threads",
         "operationId": "listComments",
-        "parameters": [{"name": "cursor", "in": "query", "required": false, "description": "Zero-based cursor returned by the preceding page.", "schema": {"type": "integer", "minimum": 0}}],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Zero-based cursor returned by the preceding page.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
         "security": [
           {
             "bearerAuth": []
@@ -1260,15 +1374,44 @@
         }
       ],
       "get": {
-        "tags": ["Comments"],
+        "tags": [
+          "Comments"
+        ],
         "summary": "List replies to a comment thread",
         "operationId": "listCommentReplies",
-        "parameters": [{"name": "cursor", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 0}}],
-        "security": [{"bearerAuth": []}],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
         "responses": {
-          "200": {"description": "A bounded page of replies", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RepliesResponse"}}}},
-          "400": {"$ref": "#/components/responses/BadRequest"},
-          "403": {"$ref": "#/components/responses/Forbidden"}
+          "200": {
+            "description": "A bounded page of replies",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepliesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
         }
       },
       "post": {
@@ -1972,134 +2115,6 @@
         }
       }
     },
-    "/api/buckets/{bucket}/documents/import": {
-      "post": {
-        "tags": [
-          "FlowDoc"
-        ],
-        "summary": "Import a new document from a FlowDoc archive",
-        "description": "Requires bucket write access and a bucket/prefix-scoped token. Exactly one file part is accepted; replace and merge modes are not supported.",
-        "operationId": "importFlowdoc",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "bucket",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 3,
-              "maxLength": 63
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "description": "Optional actor-scoped import idempotency key.",
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
-            }
-          },
-          {
-            "name": "X-Request-Id",
-            "in": "header",
-            "required": false,
-            "description": "Optional safe request correlation ID. Missing or unsafe values are replaced with a generated UUID.",
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "file"
-                ],
-                "properties": {
-                  "file": {
-                    "type": "string",
-                    "format": "binary",
-                    "description": "One FlowDoc ZIP archive."
-                  },
-                  "key": {
-                    "type": "string",
-                    "description": "Destination key inside the caller's bucket/prefix scope. If omitted, a collision-free key is allocated from the title."
-                  },
-                  "title": {
-                    "type": "string",
-                    "description": "Optional replacement document title."
-                  },
-                  "mode": {
-                    "type": "string",
-                    "enum": [
-                      "new"
-                    ],
-                    "default": "new"
-                  },
-                  "includeHistory": {
-                    "type": "boolean",
-                    "default": true
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Imported document and archive metadata",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FlowdocImportResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/FlowdocTransferError"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/FlowdocTransferError"
-          },
-          "409": {
-            "$ref": "#/components/responses/FlowdocTransferError"
-          },
-          "413": {
-            "$ref": "#/components/responses/FlowdocTransferError"
-          },
-          "422": {
-            "$ref": "#/components/responses/FlowdocTransferError"
-          },
-          "429": {
-            "$ref": "#/components/responses/FlowdocRateLimited"
-          },
-          "500": {
-            "$ref": "#/components/responses/FlowdocTransferError"
-          },
-          "503": {
-            "$ref": "#/components/responses/FlowdocUnavailable"
-          }
-        }
-      }
-    },
     "/api/buckets/{bucket}/documents/lookup": {
       "get": {
         "tags": [
@@ -2451,487 +2466,6 @@
               }
             }
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          }
-        }
-      }
-    },
-    "/api/documents/{id}/requirements": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/DocumentId"
-        }
-      ],
-      "get": {
-        "tags": [
-          "Review"
-        ],
-        "summary": "Read the requirements checklist",
-        "description": "Projects block digests and statuses, checks, blocking comments, and the actions this token may take.",
-        "operationId": "getRequirements",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Requirements projection",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RequirementsProjection"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/api/documents/{id}/blocks/{blockId}/approval": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/DocumentId"
-        },
-        {
-          "$ref": "#/components/parameters/BlockId"
-        }
-      ],
-      "post": {
-        "tags": [
-          "Review"
-        ],
-        "summary": "Record a block decision",
-        "description": "Requires review authority. The document must be submitted, the author cannot approve their own document, and a stale digest is a BlockChanged conflict.",
-        "operationId": "approveBlock",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ApproveBlockRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Recorded sign-off",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Signoff"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "409": {
-            "description": "BlockChanged or InvalidTransition",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/api/documents/{id}/blocks/{blockId}/restore": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/DocumentId"
-        },
-        {
-          "$ref": "#/components/parameters/BlockId"
-        }
-      ],
-      "post": {
-        "tags": [
-          "Review"
-        ],
-        "summary": "Restore a deleted template block",
-        "description": "Requires write authority. Re-seeds the pinned manifest block at its registry position using the original block id. Returns 404 when the block is not tracked and 409 when it is already present or the pinned template is unavailable.",
-        "operationId": "restoreBlock",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Restored block id",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": ["blockId"],
-                  "properties": {
-                    "blockId": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "description": "BlockAlreadyPresent or TemplateUnavailable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/documents/{id}/submit": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/DocumentId"
-        }
-      ],
-      "post": {
-        "tags": [
-          "Review"
-        ],
-        "summary": "Submit a document for review",
-        "description": "Requires write authority. Rejects when required blocks, blocking checks, or blocking comments are not satisfied.",
-        "operationId": "submitDocument",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SubmitDocumentRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Submit event",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/StatusEvent"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "409": {
-            "description": "RequirementsNotMet, InvalidTransition, or DocumentChanged",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/api/documents/{id}/accept": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/DocumentId"
-        }
-      ],
-      "post": {
-        "tags": [
-          "Review"
-        ],
-        "summary": "Accept a submitted document",
-        "description": "Requires review authority. Every required block must be approved at the current digest with no failing blocking checks or open blocking comments.",
-        "operationId": "acceptDocument",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AcceptDocumentRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Accept event with snapshot",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/StatusEvent"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "409": {
-            "description": "NotSubmitted, RequirementsNotMet, or DocumentChanged",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/api/documents/{id}/return": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/DocumentId"
-        }
-      ],
-      "post": {
-        "tags": [
-          "Review"
-        ],
-        "summary": "Return a submitted document",
-        "description": "Requires review authority and a reason.",
-        "operationId": "returnDocument",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReturnDocumentRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Return event",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/StatusEvent"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "409": {
-            "description": "NotSubmitted or DocumentChanged",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/api/documents/{id}/reopen": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/DocumentId"
-        }
-      ],
-      "post": {
-        "tags": [
-          "Review"
-        ],
-        "summary": "Reopen an accepted document",
-        "description": "Requires review authority and a reason; the reopen is audited. Marking a blocking comment after acceptance records the same event automatically.",
-        "operationId": "reopenDocument",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReopenDocumentRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Reopen event",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/StatusEvent"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "409": {
-            "description": "NotSubmitted or InvalidTransition",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/api/documents/{id}/comments/{threadId}/blocking": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/DocumentId"
-        },
-        {
-          "$ref": "#/components/parameters/ThreadId"
-        }
-      ],
-      "post": {
-        "tags": [
-          "Review"
-        ],
-        "summary": "Set or clear a blocking comment",
-        "description": "Requires review authority. Marking a blocker after acceptance reopens the document; resolving or clearing it never restores acceptance.",
-        "operationId": "setCommentBlocking",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SetCommentBlockingRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Updated thread",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ThreadResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2946,254 +2480,34 @@
     },
     "/api/documents/{id}/tree/nodes/{nodeId}": {
       "parameters": [
-        {"$ref": "#/components/parameters/DocumentId"},
-        {"name": "nodeId", "in": "path", "required": true, "schema": {"type": "string"}},
-        {"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^\\\"?tree-[0-9]+\\\"?$"}}
-      ],
-      "patch": {
-        "tags": ["Trees"],
-        "summary": "Rename a section under its current pinned policy",
-        "description": "Requires the unbound tree-wide owner with manage_tree. Only label is patchable; ACL, policy, content, configuration, and roles are never request fields. The operation repeats every policy and graph check under the tree row lock.",
-        "operationId": "renameTreeNode",
-        "security": [{"bearerAuth": []}],
-        "requestBody": {
-          "required": true,
-          "content": {"application/json": {"schema": {
-            "type": "object", "additionalProperties": false, "required": ["label"],
-            "properties": {"label": {"type": "string", "minLength": 1, "maxLength": 256}}
-          }}}
-        },
-        "responses": {
-          "200": {"description": "New treeVersion and the unchanged content identity with its new display label"},
-          "401": {"$ref": "#/components/responses/Unauthorized"},
-          "403": {"$ref": "#/components/responses/Forbidden"},
-          "404": {"$ref": "#/components/responses/NotFound"},
-          "409": {"description": "TreeVersionConflict or TreeRenameDenied; a required/root mutation or current pin failure where applicable"},
-          "422": {"description": "Malformed request or TreeTemplateReferenceInvalid"},
-          "428": {"description": "TreeVersionRequired: If-Match: \"tree-N\" is required"}
-        }
-      },
-      "delete": {
-        "tags": ["Trees"],
-        "summary": "Remove a section using its server-resolved removal policy",
-        "description": "Requires the unbound tree-wide owner with manage_tree. The pinned template alone selects subtree, promote, or forbid; clients cannot select a removal mode. Content documents are retained and ordinary content access remains denied after detachment.",
-        "operationId": "removeTreeNode",
-        "security": [{"bearerAuth": []}],
-        "requestBody": {
-          "required": false,
-          "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {}}}}
-        },
-        "responses": {
-          "200": {"description": "New treeVersion, removal mode, removed/promoted node IDs, and retained content document IDs"},
-          "401": {"$ref": "#/components/responses/Unauthorized"},
-          "403": {"$ref": "#/components/responses/Forbidden"},
-          "404": {"$ref": "#/components/responses/NotFound"},
-          "409": {"description": "TreeVersionConflict, TreeRootMutation, TreeRequiredPlacementViolation, TreeRemoveDenied, TreeChildBoundsViolation, or TreePromoteDenied with removeReason when applicable"},
-          "422": {"description": "Non-empty bodies, authority-bearing fields, or invalid references are rejected"},
-          "428": {"description": "TreeVersionRequired: If-Match: \"tree-N\" is required"}
-        }
-      }
-    },
-    "/api/documents/{id}/tree/nodes": {
-      "parameters": [
-        {"$ref": "#/components/parameters/DocumentId"},
-        {"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^\\\"?tree-[0-9]+\\\"?$"}}
-      ],
-      "post": {
-        "tags": ["Trees"],
-        "summary": "Add an optional section type or omitted static subtree",
-        "description": "Requires the unbound tree-wide owner with manage_tree and a current If-Match version. placementKey: null selects a repeatable type; a non-null key selects an absent optional static placement. Descriptor, ACL, policy, and ownership always come from the exact pin. A custom label is accepted only when effective renamable is true.",
-        "operationId": "addTreeNode",
-        "security": [{"bearerAuth": []}],
-        "requestBody": {
-          "required": true,
-          "content": {"application/json": {"schema": {
-            "type": "object", "additionalProperties": false,
-            "required": ["parentId", "sectionTypeKey", "placementKey", "position"],
-            "properties": {
-              "parentId": {"type": "string"},
-              "sectionTypeKey": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$"},
-              "placementKey": {"type": ["string", "null"], "pattern": "^[a-z][a-z0-9-]{0,63}$"},
-              "position": {"type": "integer", "minimum": 0},
-              "label": {"type": "string", "minLength": 1, "maxLength": 256}
-            }
-          }}}
-        },
-        "responses": {
-          "201": {"description": "New treeVersion, normalized root node, all created descendants, and placementMap for a static subtree"},
-          "401": {"$ref": "#/components/responses/Unauthorized"},
-          "403": {"$ref": "#/components/responses/Forbidden"},
-          "404": {"$ref": "#/components/responses/NotFound"},
-          "409": {"description": "TreeVersionConflict, TreeAddDenied, TreeChildTypeDenied, TreeChildBoundsViolation, TreePlacementConflict, TreeRenameDenied, or TreeTemplateUnavailable"},
-          "422": {"description": "TreeTemplateReferenceInvalid, TreeDepth, or TreeInvalidPosition"},
-          "428": {"description": "TreeVersionRequired: If-Match: \"tree-N\" is required"}
-        }
-      }
-    },
-    "/api/documents/{id}/tree/move": {
-      "parameters": [
-        {"$ref": "#/components/parameters/DocumentId"},
-        {"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^\\\"?tree-[0-9]+\\\"?$"}}
-      ],
-      "post": {
-        "tags": ["Trees"],
-        "summary": "Reorder or reparent a section subtree",
-        "description": "Requires the unbound tree-wide owner with manage_tree. The server distinguishes reorder from reparent using the old and new parents. Same-parent moves require only reorder admission; cross-parent moves also require reparent, target type admission, and all graph/count/depth checks. Positions are evaluated after excluding the moving node and high indexes clamp to the end.",
-        "operationId": "moveTreeNode",
-        "security": [{"bearerAuth": []}],
-        "requestBody": {
-          "required": true,
-          "content": {"application/json": {"schema": {
-            "type": "object", "additionalProperties": false,
-            "required": ["nodeId", "parentId", "position"],
-            "properties": {
-              "nodeId": {"type": "string"},
-              "parentId": {"type": "string"},
-              "position": {"type": "integer", "minimum": 0}
-            }
-          }}}
-        },
-        "responses": {
-          "200": {"description": "TreeVersion, stable content-bearing node, and normalized from/to parent-position pairs; an allowed exact no-op returns the current version without an event"},
-          "401": {"$ref": "#/components/responses/Unauthorized"},
-          "403": {"$ref": "#/components/responses/Forbidden"},
-          "404": {"$ref": "#/components/responses/NotFound"},
-          "409": {"description": "TreeVersionConflict, TreeRootMutation, TreeMoveDenied, TreeChildTypeDenied, TreeChildBoundsViolation, or TreeTemplateUnavailable"},
-          "422": {"description": "TreeCycle, TreeDepth, or TreeInvalidPosition"},
-          "428": {"description": "TreeVersionRequired: If-Match: \"tree-N\" is required"}
-        }
-      }
-    },
-    "/api/documents/{id}/tree/template/preview": {
-      "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
-      "post": {
-        "tags": ["Trees"],
-        "summary": "Preview an exact same-ID template upgrade",
-        "description": "Requires the unbound tree-wide owner. Resolves only a published exact version of the current template ID and returns deterministic operations, content consequences, whole-map policy/capability diffs, conflicts, and planHash. Preview and publication never change the current pin.",
-        "operationId": "previewTreeTemplateUpgrade",
-        "security": [{"bearerAuth": []}],
-        "requestBody": {
-          "required": true,
-          "content": {"application/json": {"schema": {
-            "type": "object", "additionalProperties": false, "required": ["templateVersion"],
-            "properties": {"templateVersion": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"}}
-          }}}
-        },
-        "responses": {
-          "200": {"description": "Exact target pin and deterministic reviewed upgrade plan"},
-          "401": {"$ref": "#/components/responses/Unauthorized"},
-          "403": {"$ref": "#/components/responses/Forbidden"},
-          "404": {"$ref": "#/components/responses/NotFound"},
-          "409": {"description": "TreeTemplateUnavailable or TreeTemplateUpgradeEmpty"}
-        }
-      }
-    },
-    "/api/documents/{id}/tree/template/apply": {
-      "parameters": [
-        {"$ref": "#/components/parameters/DocumentId"},
-        {"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^\\\"?tree-[0-9]+\\\"?$"}}
-      ],
-      "post": {
-        "tags": ["Trees"],
-        "summary": "Apply a reviewed exact same-ID template upgrade",
-        "description": "Requires the unbound tree-wide owner, current If-Match, exact version, and unchanged planHash. The server recomputes under the tree row lock; empty, conflicting, stale, drifted, and cross-ID plans never write. Surviving IDs/content bonds are stable and ACLs are re-derived in whole maps.",
-        "operationId": "applyTreeTemplateUpgrade",
-        "security": [{"bearerAuth": []}],
-        "requestBody": {
-          "required": true,
-          "content": {"application/json": {"schema": {
-            "type": "object", "additionalProperties": false, "required": ["templateVersion", "planHash"],
-            "properties": {
-              "templateVersion": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"},
-              "planHash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
-            }
-          }}}
-        },
-        "responses": {
-          "200": {"description": "New current-policy treeVersion and exact template pin"},
-          "401": {"$ref": "#/components/responses/Unauthorized"},
-          "403": {"$ref": "#/components/responses/Forbidden"},
-          "404": {"$ref": "#/components/responses/NotFound"},
-          "409": {"description": "TreeVersionConflict, TreeTemplateUpgradePlanConflict, TreeTemplateUpgradeConflict, TreeTemplateUpgradeEmpty, or an unavailable pin"},
-          "428": {"description": "TreeVersionRequired: If-Match: \"tree-N\" is required"}
-        }
-      }
-    },
-    "/api/documents/{id}/tree/migration/grants/preview": {
-      "parameters": [{"$ref": "#/components/parameters/DocumentId"}],
-      "post": {
-        "tags": ["Trees"],
-        "summary": "Preview an owner-only migration grant change",
-        "description": "Requires an unbound tree-wide owner grant with manage_tree. Returns the complete recomputed principal diff only to that owner; publication alone never changes the pin.",
-        "operationId": "previewTreeMigrationGrantChange",
-        "security": [{"bearerAuth": []}],
-        "requestBody": {
-          "required": true,
-          "content": {"application/json": {"schema": {
-            "type": "object", "additionalProperties": false, "required": ["target"],
-            "properties": {"target": {"type": "object", "required": ["id", "version"], "properties": {"id": {"type": "string"}, "version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"}}}}
-          }}}
-        },
-        "responses": {
-          "200": {"description": "Exact target, effective-principal diff, and fresh SHA-256 diffHash"},
-          "401": {"$ref": "#/components/responses/Unauthorized"},
-          "403": {"$ref": "#/components/responses/Forbidden"},
-          "404": {"$ref": "#/components/responses/NotFound"},
-          "409": {"description": "The tree is not in owner-only migration review or the target is unsafe"},
-          "503": {"description": "TreeMigrationRequired with Retry-After: 30, or TreeMigrationUnrepresentable requiring service repair"}
-        }
-      }
-    },
-    "/api/documents/{id}/tree/migration/grants/approve": {
-      "parameters": [
-        {"$ref": "#/components/parameters/DocumentId"},
-        {"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^\\\"?tree-[0-9]+\\\"?$"}}
-      ],
-      "post": {
-        "tags": ["Trees"],
-        "summary": "Approve a reviewed migration grant change",
-        "description": "Requires fresh affirmative consent, the current tree version, the unchanged target and diffHash, and an unbound tree-wide owner grant with manage_tree. Recomputes everything under the tree row lock.",
-        "operationId": "approveTreeMigrationGrantChange",
-        "security": [{"bearerAuth": []}],
-        "requestBody": {
-          "required": true,
-          "content": {"application/json": {"schema": {
-            "type": "object", "additionalProperties": false, "required": ["target", "diffHash", "approve"],
-            "properties": {
-              "target": {"type": "object", "required": ["id", "version"], "properties": {"id": {"type": "string"}, "version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"}}},
-              "diffHash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-              "approve": {"type": "boolean", "const": true}
-            }
-          }}}
-        },
-        "responses": {
-          "200": {"description": "New treeVersion and selected exact template pin"},
-          "401": {"$ref": "#/components/responses/Unauthorized"},
-          "403": {"$ref": "#/components/responses/Forbidden"},
-          "404": {"$ref": "#/components/responses/NotFound"},
-          "409": {"description": "TreeVersionConflict, TreeMigrationDiffConflict, or an unsafe target"},
-          "422": {"description": "Affirmative approval or a valid request is required"},
-          "428": {"description": "If-Match is required"},
-          "503": {"description": "TreeMigrationRequired with Retry-After: 30, or TreeMigrationUnrepresentable requiring service repair"}
-        }
-      }
-    },
-    "/api/documents/{id}/blocks/{blockId}/lock": {
-      "parameters": [
         {
           "$ref": "#/components/parameters/DocumentId"
         },
         {
-          "$ref": "#/components/parameters/BlockId"
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "If-Match",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^\\\"?tree-[0-9]+\\\"?$"
+          }
         }
       ],
-      "post": {
+      "patch": {
         "tags": [
-          "Review"
+          "Trees"
         ],
-        "summary": "Unlock or re-lock a read-only block",
-        "description": "Requires document read plus effective edit on the block's live section. Unlocking a block protected by a section override list also requires the base owner or a role named in lockOverrideRoles; re-locking requires only section edit. A request that matches the current state is a no-op with no audit event.",
-        "operationId": "setBlockLock",
+        "summary": "Rename a section under its current pinned policy",
+        "description": "Requires the unbound tree-wide owner with manage_tree. Only label is patchable; ACL, policy, content, configuration, and roles are never request fields. The operation repeats every policy and graph check under the tree row lock.",
+        "operationId": "renameTreeNode",
         "security": [
           {
             "bearerAuth": []
@@ -3204,24 +2518,25 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SetBlockLockRequest"
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Block lock state; the event is absent on a no-op",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BlockLockResult"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "New treeVersion and the unchanged content identity with its new display label"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -3233,24 +2548,1558 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "NotReadonly",
+            "description": "TreeVersionConflict or TreeRenameDenied; a required/root mutation or current pin failure where applicable"
+          },
+          "422": {
+            "description": "Malformed request or TreeTemplateReferenceInvalid"
+          },
+          "428": {
+            "description": "TreeVersionRequired: If-Match: \"tree-N\" is required"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "Remove a section using its server-resolved removal policy",
+        "description": "Requires the unbound tree-wide owner with manage_tree. The pinned template alone selects subtree, promote, or forbid; clients cannot select a removal mode. Content documents are retained and ordinary content access remains denied after detachment.",
+        "operationId": "removeTreeNode",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "New treeVersion, removal mode, removed/promoted node IDs, and retained content document IDs"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "TreeVersionConflict, TreeRootMutation, TreeRequiredPlacementViolation, TreeRemoveDenied, TreeChildBoundsViolation, or TreePromoteDenied with removeReason when applicable"
+          },
+          "422": {
+            "description": "Non-empty bodies, authority-bearing fields, or invalid references are rejected"
+          },
+          "428": {
+            "description": "TreeVersionRequired: If-Match: \"tree-N\" is required"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/nodes": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "name": "If-Match",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^\\\"?tree-[0-9]+\\\"?$"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "Add an optional section type or omitted static subtree",
+        "description": "Requires the unbound tree-wide owner with manage_tree and a current If-Match version. placementKey: null selects a repeatable type; a non-null key selects an absent optional static placement. Descriptor, ACL, policy, and ownership always come from the exact pin. A custom label is accepted only when effective renamable is true.",
+        "operationId": "addTreeNode",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "parentId",
+                  "sectionTypeKey",
+                  "placementKey",
+                  "position"
+                ],
+                "properties": {
+                  "parentId": {
+                    "type": "string"
+                  },
+                  "sectionTypeKey": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{0,63}$"
+                  },
+                  "placementKey": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[a-z][a-z0-9-]{0,63}$"
+                  },
+                  "position": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "New treeVersion, normalized root node, all created descendants, and placementMap for a static subtree"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "TreeVersionConflict, TreeAddDenied, TreeChildTypeDenied, TreeChildBoundsViolation, TreePlacementConflict, TreeRenameDenied, or TreeTemplateUnavailable"
+          },
+          "422": {
+            "description": "TreeTemplateReferenceInvalid, TreeDepth, or TreeInvalidPosition"
+          },
+          "428": {
+            "description": "TreeVersionRequired: If-Match: \"tree-N\" is required"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/move": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "name": "If-Match",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^\\\"?tree-[0-9]+\\\"?$"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "Reorder or reparent a section subtree",
+        "description": "Requires the unbound tree-wide owner with manage_tree. The server distinguishes reorder from reparent using the old and new parents. Same-parent moves require only reorder admission; cross-parent moves also require reparent, target type admission, and all graph/count/depth checks. Positions are evaluated after excluding the moving node and high indexes clamp to the end.",
+        "operationId": "moveTreeNode",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "nodeId",
+                  "parentId",
+                  "position"
+                ],
+                "properties": {
+                  "nodeId": {
+                    "type": "string"
+                  },
+                  "parentId": {
+                    "type": "string"
+                  },
+                  "position": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "TreeVersion, stable content-bearing node, and normalized from/to parent-position pairs; an allowed exact no-op returns the current version without an event"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "TreeVersionConflict, TreeRootMutation, TreeMoveDenied, TreeChildTypeDenied, TreeChildBoundsViolation, or TreeTemplateUnavailable"
+          },
+          "422": {
+            "description": "TreeCycle, TreeDepth, or TreeInvalidPosition"
+          },
+          "428": {
+            "description": "TreeVersionRequired: If-Match: \"tree-N\" is required"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/template/preview": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "Preview an exact same-ID template upgrade",
+        "description": "Requires the unbound tree-wide owner. Resolves only a published exact version of the current template ID and returns deterministic operations, content consequences, whole-map policy/capability diffs, conflicts, and planHash. Preview and publication never change the current pin.",
+        "operationId": "previewTreeTemplateUpgrade",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "templateVersion"
+                ],
+                "properties": {
+                  "templateVersion": {
+                    "type": "string",
+                    "pattern": "^\\d+\\.\\d+\\.\\d+$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact target pin and deterministic reviewed upgrade plan"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "TreeTemplateUnavailable or TreeTemplateUpgradeEmpty"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/template/apply": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "name": "If-Match",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^\\\"?tree-[0-9]+\\\"?$"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "Apply a reviewed exact same-ID template upgrade",
+        "description": "Requires the unbound tree-wide owner, current If-Match, exact version, and unchanged planHash. The server recomputes under the tree row lock; empty, conflicting, stale, drifted, and cross-ID plans never write. Surviving IDs/content bonds are stable and ACLs are re-derived in whole maps.",
+        "operationId": "applyTreeTemplateUpgrade",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "templateVersion",
+                  "planHash"
+                ],
+                "properties": {
+                  "templateVersion": {
+                    "type": "string",
+                    "pattern": "^\\d+\\.\\d+\\.\\d+$"
+                  },
+                  "planHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "New current-policy treeVersion and exact template pin"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "TreeVersionConflict, TreeTemplateUpgradePlanConflict, TreeTemplateUpgradeConflict, TreeTemplateUpgradeEmpty, or an unavailable pin"
+          },
+          "428": {
+            "description": "TreeVersionRequired: If-Match: \"tree-N\" is required"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/migration/grants/preview": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "Preview an owner-only migration grant change",
+        "description": "Requires an unbound tree-wide owner grant with manage_tree. Returns the complete recomputed principal diff only to that owner; publication alone never changes the pin.",
+        "operationId": "previewTreeMigrationGrantChange",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "target"
+                ],
+                "properties": {
+                  "target": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "version"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "version": {
+                        "type": "string",
+                        "pattern": "^\\d+\\.\\d+\\.\\d+$"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact target, effective-principal diff, and fresh SHA-256 diffHash"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The tree is not in owner-only migration review or the target is unsafe"
+          },
+          "503": {
+            "description": "TreeMigrationRequired with Retry-After: 30, or TreeMigrationUnrepresentable requiring service repair"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/migration/grants/approve": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "name": "If-Match",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^\\\"?tree-[0-9]+\\\"?$"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "Approve a reviewed migration grant change",
+        "description": "Requires fresh affirmative consent, the current tree version, the unchanged target and diffHash, and an unbound tree-wide owner grant with manage_tree. Recomputes everything under the tree row lock.",
+        "operationId": "approveTreeMigrationGrantChange",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "target",
+                  "diffHash",
+                  "approve"
+                ],
+                "properties": {
+                  "target": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "version"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "version": {
+                        "type": "string",
+                        "pattern": "^\\d+\\.\\d+\\.\\d+$"
+                      }
+                    }
+                  },
+                  "diffHash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "approve": {
+                    "type": "boolean",
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "New treeVersion and selected exact template pin"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "TreeVersionConflict, TreeMigrationDiffConflict, or an unsafe target"
+          },
+          "422": {
+            "description": "Affirmative approval or a valid request is required"
+          },
+          "428": {
+            "description": "If-Match is required"
+          },
+          "503": {
+            "description": "TreeMigrationRequired with Retry-After: 30, or TreeMigrationUnrepresentable requiring service repair"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/metadata": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "Resolve tree metadata",
+        "description": "Requires a valid bucket/prefix token and never resolves a tree grant. A tree container id returns contentDocumentId null; a section content-document id resolves through document_tree_content to its tree and returns that content id. Non-tree and out-of-scope ids are 404.",
+        "operationId": "getTreeMetadata",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tree metadata",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "bucket",
+                    "key",
+                    "kind",
+                    "contentDocumentId"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "bucket": {
+                      "type": "string"
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "const": "tree"
+                    },
+                    "contentDocumentId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "uuid"
+                    }
+                  }
                 }
               }
             }
           },
-          "422": {
-            "description": "InvalidLock or an invalid reason",
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/requirements": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Review",
+          "Trees"
+        ],
+        "summary": "Read tree review requirements",
+        "description": "Projects only sections the caller may read. An authorized tree with no reviewable sections returns an empty draft projection. Section-bound tokens see only their section and scoped aggregates/events.",
+        "operationId": "getTreeRequirements",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/TreeRequirements"
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/sections/{nodeId}/submit": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Submit a section for review",
+        "description": "Requires effective write on the section plus a matching submission digest. Submitted and accepted sections cannot be submitted again.",
+        "operationId": "submitTreeSection",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expectedDigest"
+                ],
+                "properties": {
+                  "expectedDigest": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The submission digest returned by get_tree_requirements."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TreeSectionRequirement"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "SectionStateConflict, SectionChanged, RequirementsNotMet, or ReviewNotRequired"
+          },
+          "422": {
+            "description": "Invalid or unknown request body field"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/sections/{nodeId}/accept": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Accept a submitted tree section",
+        "description": "Requires review capability. Acceptance binds to the latest immutable submission digest; the submitter and last editor cannot self-approve.",
+        "operationId": "acceptTreeSection",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expectedDigest"
+                ],
+                "properties": {
+                  "expectedDigest": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The submission digest returned by get_tree_requirements."
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TreeSectionRequirement"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden, ReviewDenied, or SelfApproval"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "SectionSubmissionStale, SectionSubmissionMissing, SectionStateConflict, or RequirementsNotMet"
+          },
+          "422": {
+            "description": "Invalid or unknown request body field"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/sections/{nodeId}/return": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Return a submitted tree section",
+        "description": "Requires review capability and a non-empty reason.",
+        "operationId": "returnTreeSection",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expectedDigest",
+                  "reason"
+                ],
+                "properties": {
+                  "expectedDigest": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The submission digest returned by get_tree_requirements."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TreeSectionRequirement"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "SectionSubmissionStale, SectionSubmissionMissing, SectionStateConflict, SectionChanged, RequirementsNotMet, or ReviewNotRequired"
+          },
+          "422": {
+            "description": "ReasonRequired or an invalid/unknown request body field"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/sections/{nodeId}/reopen": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Reopen an accepted tree section",
+        "description": "Requires review capability and a non-empty reason.",
+        "operationId": "reopenTreeSection",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TreeSectionRequirement"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden or ReviewDenied"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "SectionStateConflict or ReviewNotRequired"
+          },
+          "422": {
+            "description": "ReasonRequired or an invalid/unknown request body field"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/sections/{nodeId}/blocks/{blockId}/lock": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "blockId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Lock or unlock a protected section block",
+        "description": "Only readonly blocks are lockable. Locking requires edit authority; unlocking requires manage_tree or a role named in the section type lockOverrideRoles. A lock state change invalidates acceptance and records an audit event.",
+        "operationId": "setTreeBlockLock",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "locked"
+                ],
+                "properties": {
+                  "locked": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TreeSectionRequirement"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden or LockDenied"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "BlockNotLockable"
+          },
+          "422": {
+            "description": "Invalid or unknown request body field"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/accept": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Accept the tree",
+        "description": "Requires manage_tree, a workflow, at least one required section, and every required section accepted with passing blocking checks.",
+        "operationId": "acceptTree",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TreeRequirements"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "ManageTreeRequired"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "RequirementsNotMet or ReviewNotRequired"
+          },
+          "422": {
+            "description": "Invalid or unknown request body field"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/return": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Return the tree",
+        "description": "Requires manage_tree, named required sections, and a non-empty reason.",
+        "operationId": "returnTree",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "nodeIds",
+                  "reason"
+                ],
+                "properties": {
+                  "nodeIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TreeRequirements"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "ManageTreeRequired"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "ReviewNotRequired"
+          },
+          "422": {
+            "description": "TreeReviewSectionInvalid, ReasonRequired, or an invalid/unknown request body field"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/reopen": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Review"
+        ],
+        "summary": "Reopen the tree",
+        "description": "Requires manage_tree and a non-empty reason; only an accepted, non-invalidated tree can be reopened.",
+        "operationId": "reopenTree",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TreeRequirements"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "ManageTreeRequired"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "TreeNotAccepted or ReviewNotRequired"
+          },
+          "422": {
+            "description": "ReasonRequired or an invalid/unknown request body field"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "Read the visible tree snapshot",
+        "operationId": "getTree",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Filtered tree snapshot with an ETag",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/history": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "List tree structure history",
+        "description": "Owner-only structure history; names deleted and hidden nodes. Requires the unbound tree-wide owner.",
+        "operationId": "listTreeHistory",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DocumentId"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "beforeVersion",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tree version summaries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/versions/{version}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "name": "version",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "Read one tree version",
+        "description": "Owner-only frozen snapshot and diff; may expose hidden or deleted nodes.",
+        "operationId": "getTreeVersion",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tree version detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "TreeHistoryExpired"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/tree/restore": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "name": "If-Match",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^\\\"?tree-[0-9]+\\\"?$"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "Restore tree structure from a version",
+        "description": "Owner-only structural restore. Preserves sign-offs/events, re-seeds missing block rows, re-keys missing content block ids, and invalidates changed accepted sections.",
+        "operationId": "restoreTreeVersion",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "version"
+                ],
+                "properties": {
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "New treeVersion and restoredFrom"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "TreeVersionConflict, TreeRestoreContentBondConflict, TreeRestorePolicyConflict, or TreeHistoryExpired"
+          },
+          "422": {
+            "description": "Invalid request body"
+          },
+          "428": {
+            "description": "TreeVersionRequired"
+          }
+        }
+      }
+    },
+    "/api/events": {
+      "get": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "Stream tree events over Server-Sent Events",
+        "description": "One filtered SSE stream per tab. Every listed document is authorized for read before the stream opens; section-bound tokens receive only events they may see. The durable event log makes the connection stateless and resumable.",
+        "operationId": "streamTreeEvents",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "documents",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Comma-separated list of 1–50 document UUIDs to follow."
+          },
+          {
+            "name": "afterEventSeq",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "description": "Opaque resume cursor previously issued by the server (base64url for section-scoped recipients, numeric for tree owners); ignored when Last-Event-ID is present."
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "description": "Opaque resume cursor previously issued by the server (base64url for section-scoped recipients, numeric for tree owners). Standard SSE resume cursor; takes precedence over afterEventSeq."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE stream of filtered tree events and reset snapshots",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequest: missing/duplicate/invalid document ids or cursor"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -3262,7 +4111,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT",
-        "description": "Bucket/prefix-scoped JWT with claims iss, aud, sub, name, color, bucket, prefix, optional doc, optional templateRoles, role (viewer, commenter, editor, reviewer, owner), exp. Reviewer adds the review capability; owner also administers the bucket/prefix. templateRoles maps a pinned template id to named schema-2 role keys; it can only add section grants, and the base role remains a floor."
+        "description": "Bucket/prefix-scoped JWT with claims iss, aud, sub, name, color, bucket, prefix, optional doc, optional treeGrants, role (viewer, commenter, editor, reviewer, owner), exp. treeGrants is the only tree authorization input: each grant names a treeId, bucket, prefix, and role. An unbound grant is tree-wide; a grant bound by documentId or nodeId is scoped to that section. Grants are never inferred from roles, aliases, or wildcards. Reviewer adds the review capability; owner also administers the bucket/prefix."
       },
       "serviceToken": {
         "type": "http",
@@ -3407,56 +4256,6 @@
           }
         }
       },
-      "FlowdocTransferError": {
-        "description": "FlowDoc transfer failure with a stable machine-readable code",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/FlowdocTransferError"
-            }
-          }
-        }
-      },
-      "FlowdocRateLimited": {
-        "description": "The caller exceeded the per-actor FlowDoc transfer quota",
-        "headers": {
-          "Retry-After": {
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 3600
-            },
-            "description": "Seconds until the oldest counted attempt leaves the one-hour quota window."
-          }
-        },
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/FlowdocTransferError"
-            }
-          }
-        }
-      },
-      "FlowdocUnavailable": {
-        "description": "The in-process transfer queue is full or its bounded wait timed out",
-        "headers": {
-          "Retry-After": {
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "const": 5
-            }
-          }
-        },
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/FlowdocTransferError"
-            }
-          }
-        }
-      },
       "InternalError": {
         "description": "Internal server error",
         "content": {
@@ -3469,170 +4268,6 @@
       }
     },
     "schemas": {
-      "FlowdocManifestSummary": {
-        "type": "object",
-        "required": [
-          "format",
-          "formatVersion",
-          "profile",
-          "source",
-          "comments",
-          "history",
-          "warnings"
-        ],
-        "properties": {
-          "format": {
-            "type": "string",
-            "const": "flowdoc"
-          },
-          "formatVersion": {
-            "type": "integer",
-            "const": 1
-          },
-          "profile": {
-            "type": "string",
-            "enum": [
-              "archive",
-              "content"
-            ]
-          },
-          "source": {
-            "type": "object",
-            "required": [
-              "documentId",
-              "bucket",
-              "key",
-              "title",
-              "revision"
-            ],
-            "properties": {
-              "documentId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "bucket": {
-                "type": "string"
-              },
-              "key": {
-                "type": "string"
-              },
-              "title": {
-                "type": "string"
-              },
-              "revision": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              }
-            }
-          },
-          "comments": {
-            "type": "object",
-            "required": [
-              "included",
-              "count"
-            ],
-            "properties": {
-              "included": {
-                "type": "boolean"
-              },
-              "file": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "const": "comments.json"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "count": {
-                "type": "integer",
-                "minimum": 0
-              }
-            }
-          },
-          "history": {
-            "type": "object",
-            "required": [
-              "included",
-              "versions"
-            ],
-            "properties": {
-              "included": {
-                "type": "boolean"
-              },
-              "file": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "const": "history.json"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "versions": {
-                "type": "integer",
-                "minimum": 0
-              }
-            }
-          },
-          "assets": {
-            "type": "array",
-            "items": {
-              "type": "object"
-            }
-          },
-          "warnings": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        }
-      },
-      "FlowdocImportResponse": {
-        "type": "object",
-        "required": [
-          "document",
-          "manifest",
-          "warnings"
-        ],
-        "properties": {
-          "document": {
-            "$ref": "#/components/schemas/DocumentSummary"
-          },
-          "manifest": {
-            "$ref": "#/components/schemas/FlowdocManifestSummary"
-          },
-          "warnings": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        }
-      },
-      "FlowdocTransferError": {
-        "type": "object",
-        "required": [
-          "error",
-          "code"
-        ],
-        "properties": {
-          "error": {
-            "type": "string"
-          },
-          "code": {
-            "type": "string",
-            "description": "Stable FlowDoc or HTTP error code, including InvalidProfileOption, InvalidMultipart, MissingFile, PayloadTooLarge, UnsupportedImportMode, AccessDenied, NoSuchBucket, NoSuchKey, KeyAlreadyExists, RateLimited, ServiceUnavailable, and InternalError."
-          }
-        }
-      },
       "Error": {
         "type": "object",
         "required": [
@@ -4376,7 +5011,10 @@
             "format": "date-time"
           },
           "nextReplyCursor": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "minimum": 0,
             "description": "Cursor for the next 100 replies; present only on paginated thread-list results."
           }
@@ -4384,7 +5022,10 @@
       },
       "ThreadsResponse": {
         "type": "object",
-        "required": ["threads", "nextCursor"],
+        "required": [
+          "threads",
+          "nextCursor"
+        ],
         "properties": {
           "threads": {
             "type": "array",
@@ -4392,15 +5033,36 @@
               "$ref": "#/components/schemas/CommentThread"
             }
           },
-          "nextCursor": {"type": ["integer", "null"], "minimum": 0}
+          "nextCursor": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          }
         }
       },
       "RepliesResponse": {
         "type": "object",
-        "required": ["replies", "nextCursor"],
+        "required": [
+          "replies",
+          "nextCursor"
+        ],
         "properties": {
-          "replies": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/CommentReply"}},
-          "nextCursor": {"type": ["integer", "null"], "minimum": 0}
+          "replies": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/CommentReply"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          }
         }
       },
       "ThreadResponse": {
@@ -4630,13 +5292,13 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "description": "Create the document from this published template."
+            "description": "Published tree template id; required when kind is tree."
           },
           "templateVersion": {
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
-            "description": "Pin a template version; defaults to the latest published version."
+            "description": "Pin an exact tree template version; defaults to the latest published version."
           },
           "locale": {
             "type": "string",
@@ -4662,6 +5324,11 @@
                 "maxLength": 80
               }
             }
+          },
+          "kind": {
+            "type": "string",
+            "const": "tree",
+            "description": "Create a tree instead of a plain document."
           }
         }
       },
@@ -4818,6 +5485,7 @@
           "version",
           "scope",
           "label",
+          "kind",
           "requiredCount",
           "optionalCount"
         ],
@@ -4841,6 +5509,10 @@
           "optionalCount": {
             "type": "integer",
             "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "const": "tree"
           }
         }
       },
@@ -4953,8 +5625,7 @@
           "bucket",
           "status",
           "label",
-          "manifestHash",
-          "schemaVersion"
+          "manifestHash"
         ],
         "properties": {
           "templateId": {
@@ -4977,14 +5648,18 @@
             ]
           },
           "status": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "draft",
+              "published",
+              "deprecated"
+            ]
           },
-          "label": {},
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
           "manifestHash": {
             "type": "string"
-          },
-          "schemaVersion": {
-            "type": "integer"
           }
         }
       },
@@ -5059,15 +5734,12 @@
               }
             }
           },
-          "section": {
-            "type": "string",
-            "description": "Schema 2 only: key of the section this block belongs to."
-          },
           "readonly": {
             "type": "boolean",
-            "description": "Schema 2 only: the block starts locked and needs an explicit unlock."
+            "description": "A protected block starts locked and needs an explicit unlock."
           }
-        }
+        },
+        "description": "One section-owned block: labels, required/readonly flags, and seeded content."
       },
       "TemplateCheck": {
         "type": "object",
@@ -5118,222 +5790,6 @@
           }
         }
       },
-      "TemplateApproval": {
-        "type": "object",
-        "required": [
-          "mode",
-          "role"
-        ],
-        "properties": {
-          "mode": {
-            "type": "string",
-            "enum": [
-              "single"
-            ]
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "reviewer"
-            ]
-          }
-        }
-      },
-      "TemplateSection": {
-        "type": "object",
-        "required": [
-          "key",
-          "label"
-        ],
-        "properties": {
-          "key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9-]{0,63}$",
-            "description": "Stable section key used by blocks and ACL grants."
-          },
-          "label": {
-            "$ref": "#/components/schemas/LocalizedText"
-          },
-          "instructions": {
-            "$ref": "#/components/schemas/LocalizedText"
-          },
-          "lockOverrideRoles": {
-            "type": "array",
-            "description": "Named ACL roles allowed to unlock a readonly block in this section.",
-            "items": {
-              "type": "string"
-            }
-          }
-        }
-      },
-      "TemplateAclRole": {
-        "type": "object",
-        "required": [
-          "label",
-          "sections"
-        ],
-        "properties": {
-          "label": {
-            "$ref": "#/components/schemas/LocalizedText"
-          },
-          "sections": {
-            "type": "object",
-            "description": "Section key to normalized grants. `edit` and `write` are accepted on input; the stored manifest uses read/comment/write/review.",
-            "additionalProperties": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "enum": [
-                  "read",
-                  "comment",
-                  "write",
-                  "review"
-                ]
-              }
-            }
-          }
-        }
-      },
-      "TemplateWorkflowRef": {
-        "type": "object",
-        "required": [
-          "id",
-          "version"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "version": {
-            "type": "integer",
-            "minimum": 1
-          }
-        }
-      },
-      "TemplateManifestSchema1": {
-        "type": "object",
-        "required": [
-          "schema",
-          "id",
-          "version",
-          "defaultLocale",
-          "label",
-          "approval",
-          "blocks",
-          "checks"
-        ],
-        "properties": {
-          "schema": {
-            "type": "integer",
-            "const": 1
-          },
-          "id": {
-            "type": "string"
-          },
-          "version": {
-            "type": "string"
-          },
-          "defaultLocale": {
-            "type": "string"
-          },
-          "label": {
-            "$ref": "#/components/schemas/LocalizedText"
-          },
-          "instructions": {
-            "$ref": "#/components/schemas/LocalizedText"
-          },
-          "approval": {
-            "$ref": "#/components/schemas/TemplateApproval"
-          },
-          "blocks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TemplateBlock"
-            }
-          },
-          "checks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TemplateCheck"
-            }
-          }
-        }
-      },
-      "TemplateManifestSchema2": {
-        "type": "object",
-        "required": [
-          "schema",
-          "id",
-          "version",
-          "defaultLocale",
-          "label",
-          "workflow",
-          "sections",
-          "blocks",
-          "checks"
-        ],
-        "properties": {
-          "schema": {
-            "type": "integer",
-            "const": 2
-          },
-          "id": {
-            "type": "string"
-          },
-          "version": {
-            "type": "string"
-          },
-          "defaultLocale": {
-            "type": "string"
-          },
-          "label": {
-            "$ref": "#/components/schemas/LocalizedText"
-          },
-          "instructions": {
-            "$ref": "#/components/schemas/LocalizedText"
-          },
-          "workflow": {
-            "$ref": "#/components/schemas/TemplateWorkflowRef"
-          },
-          "sections": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 50,
-            "items": {
-              "$ref": "#/components/schemas/TemplateSection"
-            }
-          },
-          "acl": {
-            "type": "object",
-            "additionalProperties": {
-              "$ref": "#/components/schemas/TemplateAclRole"
-            }
-          },
-          "blocks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TemplateBlock"
-            }
-          },
-          "checks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TemplateCheck"
-            }
-          }
-        }
-      },
-      "TemplateManifest": {
-        "description": "Schema 1 is flat; schema 2 adds ordered sections, named ACL roles, a pinned workflow, and block section/readonly fields.",
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/TemplateManifestSchema1"
-          },
-          {
-            "$ref": "#/components/schemas/TemplateManifestSchema2"
-          }
-        ]
-      },
       "TemplateDetail": {
         "type": "object",
         "required": [
@@ -5357,25 +5813,537 @@
             "$ref": "#/components/schemas/LocalizedText"
           },
           "manifest": {
-            "$ref": "#/components/schemas/TemplateManifest"
+            "$ref": "#/components/schemas/TreeTemplateManifest"
           }
         }
       },
-      "RequirementLockEvent": {
+      "CheckResult": {
         "type": "object",
         "required": [
-          "action",
-          "actorName",
-          "reason",
-          "at"
+          "id",
+          "kind",
+          "blockId",
+          "status",
+          "message",
+          "severity",
+          "checkVersion",
+          "evaluatedAt"
         ],
+        "additionalProperties": false,
         "properties": {
-          "action": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "blockId": {
+            "type": "string"
+          },
+          "status": {
             "type": "string",
             "enum": [
-              "lock",
-              "unlock"
+              "pass",
+              "fail",
+              "unknown"
             ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "blocking",
+              "advisory"
+            ]
+          },
+          "checkVersion": {
+            "type": "integer"
+          },
+          "details": {},
+          "evaluatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "TreeCapability": {
+        "type": "string",
+        "enum": [
+          "read",
+          "comment",
+          "edit",
+          "review",
+          "manage_tree"
+        ]
+      },
+      "TreeContentDescriptor": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "document"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "hostType",
+              "hostConfig"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "host"
+              },
+              "hostType": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "hostConfig": {
+                "type": "object"
+              },
+              "hostRoleExpectations": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "read": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "edit": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "TreeWorkflowRef": {
+        "type": "object",
+        "required": [
+          "id",
+          "version"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "TreeAuthoringPolicy": {
+        "type": "object",
+        "required": [
+          "presence",
+          "removal",
+          "addChildren",
+          "minChildren",
+          "maxChildren",
+          "renamable",
+          "movable"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "presence": {
+            "type": "string",
+            "enum": [
+              "required",
+              "optional"
+            ]
+          },
+          "removal": {
+            "type": "string",
+            "enum": [
+              "subtree",
+              "promote",
+              "forbid"
+            ]
+          },
+          "addChildren": {
+            "oneOf": [
+              {
+                "type": "string",
+                "const": "any"
+              },
+              {
+                "type": "string",
+                "const": "none"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "minChildren": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxChildren": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "renamable": {
+            "type": "boolean"
+          },
+          "movable": {
+            "type": "object",
+            "required": [
+              "reorder",
+              "reparent"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "reorder": {
+                "type": "boolean"
+              },
+              "reparent": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "TreePlacementAuthoringPolicy": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "presence": {
+            "type": "string",
+            "enum": [
+              "required",
+              "optional"
+            ]
+          },
+          "removal": {
+            "type": "string",
+            "enum": [
+              "subtree",
+              "promote",
+              "forbid"
+            ]
+          },
+          "addChildren": {
+            "oneOf": [
+              {
+                "type": "string",
+                "const": "any"
+              },
+              {
+                "type": "string",
+                "const": "none"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "minChildren": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxChildren": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "renamable": {
+            "type": "boolean"
+          },
+          "movable": {
+            "type": "object",
+            "required": [
+              "reorder",
+              "reparent"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "reorder": {
+                "type": "boolean"
+              },
+              "reparent": {
+                "type": "boolean"
+              }
+            }
+          },
+          "initial": {
+            "type": "string",
+            "enum": [
+              "included",
+              "omitted"
+            ]
+          }
+        }
+      },
+      "TreeAclRole": {
+        "type": "object",
+        "required": [
+          "label",
+          "capabilities"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreeCapability"
+            }
+          }
+        }
+      },
+      "TreeSectionType": {
+        "type": "object",
+        "required": [
+          "label",
+          "content",
+          "blocks",
+          "checks",
+          "review"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "instructions": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "content": {
+            "$ref": "#/components/schemas/TreeContentDescriptor"
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TemplateBlock"
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TemplateCheck"
+            }
+          },
+          "lockOverrideRoles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "review": {
+            "type": "string",
+            "enum": [
+              "required",
+              "optional",
+              "none"
+            ]
+          },
+          "hostTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "authoring": {
+            "$ref": "#/components/schemas/TreePlacementAuthoringPolicy"
+          },
+          "acl": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/TreeCapability"
+              }
+            }
+          }
+        }
+      },
+      "TreePlacement": {
+        "type": "object",
+        "required": [
+          "key",
+          "type",
+          "label",
+          "children"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,63}$"
+          },
+          "type": {
+            "type": "string"
+          },
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "instructions": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "authoring": {
+            "$ref": "#/components/schemas/TreePlacementAuthoringPolicy"
+          },
+          "acl": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/TreeCapability"
+              }
+            }
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreePlacement"
+            }
+          }
+        }
+      },
+      "TreeTemplateManifest": {
+        "type": "object",
+        "required": [
+          "schema",
+          "kind",
+          "id",
+          "version",
+          "defaultLocale",
+          "label",
+          "acl",
+          "authoring",
+          "sectionTypes",
+          "tree"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "schema": {
+            "type": "integer",
+            "const": 1
+          },
+          "kind": {
+            "type": "string",
+            "const": "tree"
+          },
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "defaultLocale": {
+            "type": "string"
+          },
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "instructions": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "acl": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/TreeAclRole"
+            }
+          },
+          "authoring": {
+            "$ref": "#/components/schemas/TreeAuthoringPolicy"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/TreeWorkflowRef"
+          },
+          "sectionTypes": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/TreeSectionType"
+            }
+          },
+          "tree": {
+            "type": "object",
+            "required": [
+              "root"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "root": {
+                "$ref": "#/components/schemas/TreePlacement"
+              }
+            }
+          }
+        }
+      },
+      "TreeSignoff": {
+        "type": "object",
+        "required": [
+          "seq",
+          "nodeId",
+          "decision",
+          "digest",
+          "workflowId",
+          "workflowVersion",
+          "actorId",
+          "actorName",
+          "reason",
+          "createdAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "seq": {
+            "type": "integer"
+          },
+          "nodeId": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "accept",
+              "return",
+              "reopen"
+            ]
+          },
+          "digest": {
+            "type": "string"
+          },
+          "workflowId": {
+            "type": "string"
+          },
+          "workflowVersion": {
+            "type": "integer"
+          },
+          "actorId": {
+            "type": "string"
           },
           "actorName": {
             "type": "string"
@@ -5386,45 +6354,132 @@
               "null"
             ]
           },
-          "at": {
+          "createdAt": {
             "type": "string",
             "format": "date-time"
           }
         }
       },
-      "RequirementBlock": {
+      "TreeReviewEvent": {
+        "type": "object",
+        "required": [
+          "seq",
+          "nodeIds",
+          "transition",
+          "fromState",
+          "toState",
+          "actorId",
+          "actorName",
+          "reason",
+          "createdAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "seq": {
+            "type": "integer"
+          },
+          "nodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "transition": {
+            "type": "string",
+            "enum": [
+              "submit",
+              "accept",
+              "return",
+              "reopen",
+              "changed",
+              "tree_accept",
+              "tree_return",
+              "tree_reopen"
+            ]
+          },
+          "fromState": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "toState": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actorId": {
+            "type": "string"
+          },
+          "actorName": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "TreeReviewState": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "in_review",
+          "accepted",
+          "returned"
+        ]
+      },
+      "TreeSectionReviewState": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "submitted",
+          "accepted",
+          "returned",
+          "changed"
+        ]
+      },
+      "TreeReviewAction": {
+        "type": "string",
+        "enum": [
+          "open",
+          "submit",
+          "accept",
+          "return",
+          "reopen",
+          "lock",
+          "unlock"
+        ]
+      },
+      "TreeRequirementBlock": {
         "type": "object",
         "required": [
           "blockId",
-          "key",
+          "blockKey",
           "label",
           "blockType",
           "required",
           "present",
-          "status",
-          "instructions",
-          "digest",
-          "stale",
-          "tracked",
-          "submissionMet",
-          "allowedActions",
-          "sectionKey",
           "readonly",
           "locked",
           "canUnlock",
-          "lastLockEvent",
-          "changedSinceAcceptance"
+          "digest",
+          "checks"
         ],
+        "additionalProperties": false,
         "properties": {
           "blockId": {
             "type": "string"
           },
-          "key": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Manifest key, or null for an untracked live block."
+          "blockKey": {
+            "type": "string"
           },
           "label": {
             "$ref": "#/components/schemas/LocalizedText"
@@ -5438,315 +6493,125 @@
           "present": {
             "type": "boolean"
           },
-          "status": {
-            "$ref": "#/components/schemas/BlockReviewStatus"
-          },
-          "instructions": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/LocalizedText"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "digest": {
-            "type": "string",
-            "description": "Current content digest; pass to the approval route."
-          },
-          "stale": {
-            "type": "boolean"
-          },
-          "tracked": {
-            "type": "boolean"
-          },
-          "submissionMet": {
-            "type": "boolean"
-          },
-          "allowedActions": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/RequirementAction"
-            }
-          },
-          "sectionKey": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The block's live section membership; null for a flat document or a block outside a section."
-          },
           "readonly": {
-            "type": "boolean",
-            "description": "Copied from the template; a protected block needs an explicit unlock."
+            "type": "boolean"
           },
           "locked": {
-            "type": "boolean",
-            "description": "The server-owned latest lock state; the event history is the audit."
+            "type": "boolean"
           },
           "canUnlock": {
-            "type": "boolean",
-            "description": "Whether the caller may unlock this block under the section policy."
+            "type": "boolean"
           },
-          "lastLockEvent": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/RequirementLockEvent"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The most recent lock/unlock audit event for this block."
+          "digest": {
+            "type": "string"
           },
-          "changedSinceAcceptance": {
-            "type": "boolean",
-            "description": "True only when the document is accepted and a lock event is newer than the latest acceptance; lock state is outside the content digest."
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckResult"
+            }
           }
         }
       },
-      "RequirementSectionStatus": {
-        "type": "string",
-        "description": "Derived from the section's blocks; never stored as a second truth.",
-        "enum": [
-          "draft",
-          "in_review",
-          "approved",
-          "changes_requested"
-        ]
-      },
-      "SectionCapabilities": {
-        "type": "object",
-        "description": "The capabilities the caller holds on one section; hints only.",
-        "required": [
-          "read",
-          "comment",
-          "write",
-          "review"
-        ],
-        "properties": {
-          "read": {
-            "type": "boolean"
-          },
-          "comment": {
-            "type": "boolean"
-          },
-          "write": {
-            "type": "boolean"
-          },
-          "review": {
-            "type": "boolean"
-          }
-        }
-      },
-      "RequirementSection": {
+      "TreeSectionRequirement": {
         "type": "object",
         "required": [
-          "key",
+          "nodeId",
           "label",
-          "instructions",
-          "ordinal",
-          "status",
-          "capabilities",
-          "canUnlock",
-          "requiredTotal",
-          "requiredMet"
+          "sectionTypeKey",
+          "review",
+          "state",
+          "digest",
+          "blocks",
+          "checks",
+          "latestSignoff",
+          "allowedActions",
+          "requiredMet",
+          "blockingChecksPass"
         ],
+        "additionalProperties": false,
         "properties": {
-          "key": {
+          "nodeId": {
             "type": "string"
           },
           "label": {
             "$ref": "#/components/schemas/LocalizedText"
           },
-          "instructions": {
+          "sectionTypeKey": {
+            "type": "string"
+          },
+          "review": {
+            "type": "string",
+            "enum": [
+              "required",
+              "optional",
+              "none"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/TreeSectionReviewState"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreeRequirementBlock"
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckResult"
+            }
+          },
+          "latestSignoff": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/LocalizedText"
+                "$ref": "#/components/schemas/TreeSignoff"
               },
               {
                 "type": "null"
               }
             ]
           },
-          "ordinal": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "status": {
-            "$ref": "#/components/schemas/RequirementSectionStatus"
-          },
-          "capabilities": {
-            "$ref": "#/components/schemas/SectionCapabilities"
-          },
-          "canUnlock": {
-            "type": "boolean",
-            "description": "True when any protected block in the section is unlockable by the caller."
-          },
-          "requiredTotal": {
-            "type": "integer",
-            "minimum": 0
+          "allowedActions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreeReviewAction"
+            }
           },
           "requiredMet": {
-            "type": "integer",
-            "minimum": 0
-          }
-        }
-      },
-      "PolicyReason": {
-        "type": "object",
-        "description": "A document-level policy hint explaining a denied action.",
-        "required": [
-          "code",
-          "message",
-          "target"
-        ],
-        "properties": {
-          "code": {
-            "type": "string"
+            "type": "boolean"
           },
-          "message": {
-            "type": "string"
-          },
-          "target": {
-            "type": "string",
-            "enum": [
-              "document",
-              "section",
-              "block",
-              "comment"
-            ]
-          },
-          "remediation": {
-            "type": "string"
-          }
-        }
-      },
-      "RequirementSummary": {
-        "type": "object",
-        "required": [
-          "requiredTotal",
-          "requiredMet",
-          "requiredApproved",
-          "blockingComments",
-          "submissionMet"
-        ],
-        "properties": {
-          "requiredTotal": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "requiredMet": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "requiredApproved": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "blockingComments": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "submissionMet": {
+          "blockingChecksPass": {
             "type": "boolean"
           }
         }
       },
-      "CheckResult": {
+      "TreeRequirements": {
         "type": "object",
         "required": [
-          "id",
-          "kind",
-          "blockId",
-          "status",
-          "message",
-          "severity"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "kind": {
-            "type": "string"
-          },
-          "blockId": {
-            "type": "string"
-          },
-          "status": {
-            "$ref": "#/components/schemas/CheckStatus"
-          },
-          "message": {
-            "type": "string"
-          },
-          "severity": {
-            "type": "string",
-            "enum": [
-              "blocking",
-              "advisory"
-            ]
-          }
-        }
-      },
-      "RequirementComment": {
-        "type": "object",
-        "required": [
-          "threadId",
-          "blockId",
-          "blocking",
-          "resolved",
-          "canManageBlocking"
-        ],
-        "properties": {
-          "threadId": {
-            "type": "string"
-          },
-          "blockId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "blocking": {
-            "type": "boolean"
-          },
-          "resolved": {
-            "type": "boolean"
-          },
-          "quote": {
-            "type": "string"
-          },
-          "canManageBlocking": {
-            "type": "boolean",
-            "description": "The caller may mark or clear this thread's blocker."
-          }
-        }
-      },
-      "RequirementsProjection": {
-        "type": "object",
-        "required": [
-          "status",
-          "manifestDigest",
+          "documentId",
+          "treeVersion",
+          "state",
           "template",
-          "summary",
-          "blocks",
-          "checks",
-          "comments",
           "sections",
-          "workflow",
-          "digestVersion",
-          "reasons",
+          "summary",
           "allowedActions",
-          "canManageBlockingComments"
+          "latestEvent"
         ],
+        "additionalProperties": false,
         "properties": {
-          "status": {
-            "$ref": "#/components/schemas/DocumentWorkflowStatus"
+          "documentId": {
+            "type": "string"
           },
-          "manifestDigest": {
-            "type": "string",
-            "description": "Pass to submit, accept, and return."
+          "treeVersion": {
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/TreeReviewState"
           },
           "template": {
             "oneOf": [
@@ -5757,6 +6622,7 @@
                   "version",
                   "label"
                 ],
+                "additionalProperties": false,
                 "properties": {
                   "id": {
                     "type": "string"
@@ -5774,409 +6640,58 @@
               }
             ]
           },
-          "summary": {
-            "$ref": "#/components/schemas/RequirementSummary"
-          },
-          "blocks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/RequirementBlock"
-            }
-          },
-          "checks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CheckResult"
-            }
-          },
-          "comments": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/RequirementComment"
-            }
-          },
           "sections": {
             "type": "array",
-            "description": "Ordered document sections; empty for a flat schema-1 document.",
             "items": {
-              "$ref": "#/components/schemas/RequirementSection"
+              "$ref": "#/components/schemas/TreeSectionRequirement"
             }
           },
-          "workflow": {
-            "description": "The pinned workflow and its projected state; null when untemplated.",
-            "oneOf": [
-              {
-                "type": "object",
-                "required": [
-                  "id",
-                  "version",
-                  "state"
-                ],
-                "properties": {
-                  "id": {
-                    "type": "string"
-                  },
-                  "version": {
-                    "type": "integer",
-                    "minimum": 1
-                  },
-                  "state": {
-                    "$ref": "#/components/schemas/DocumentWorkflowStatus"
-                  }
-                }
+          "summary": {
+            "type": "object",
+            "required": [
+              "requiredTotal",
+              "requiredAccepted",
+              "blockingFailures",
+              "submissionMet",
+              "acceptanceMet"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "requiredTotal": {
+                "type": "integer",
+                "minimum": 0
               },
-              {
-                "type": "null"
+              "requiredAccepted": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "blockingFailures": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "submissionMet": {
+                "type": "boolean"
+              },
+              "acceptanceMet": {
+                "type": "boolean"
               }
-            ]
-          },
-          "digestVersion": {
-            "type": "integer",
-            "description": "The digest canonical form in force: 1 flat, 2 section-aware.",
-            "enum": [
-              1,
-              2
-            ]
-          },
-          "reasons": {
-            "type": "array",
-            "description": "Document-level policy hints and remediations; per-block denials appear as absent actions plus lock flags.",
-            "items": {
-              "$ref": "#/components/schemas/PolicyReason"
             }
           },
           "allowedActions": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/RequirementAction"
+              "$ref": "#/components/schemas/TreeReviewAction"
             }
           },
-          "canManageBlockingComments": {
-            "type": "boolean"
-          }
-        }
-      },
-      "DocumentWorkflowStatus": {
-        "type": "string",
-        "enum": [
-          "draft",
-          "ready",
-          "submitted",
-          "accepted",
-          "returned",
-          "reopened"
-        ]
-      },
-      "BlockReviewStatus": {
-        "type": "string",
-        "enum": [
-          "draft",
-          "approved",
-          "changes_requested",
-          "stale"
-        ]
-      },
-      "CheckStatus": {
-        "type": "string",
-        "enum": [
-          "pass",
-          "fail",
-          "skipped",
-          "pending",
-          "unknown"
-        ]
-      },
-      "RequirementAction": {
-        "type": "string",
-        "enum": [
-          "open",
-          "restore",
-          "approve",
-          "request_changes",
-          "mark_blocking",
-          "unlock",
-          "lock",
-          "submit",
-          "accept",
-          "return",
-          "reopen"
-        ]
-      },
-      "ApproveBlockRequest": {
-        "type": "object",
-        "required": [
-          "decision",
-          "expectedDigest"
-        ],
-        "properties": {
-          "decision": {
-            "type": "string",
-            "enum": [
-              "approved",
-              "changes_requested"
+          "latestEvent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TreeReviewEvent"
+              },
+              {
+                "type": "null"
+              }
             ]
-          },
-          "expectedDigest": {
-            "type": "string",
-            "description": "Block digest from the requirements projection."
-          },
-          "reason": {
-            "type": "string",
-            "description": "Required when decision is changes_requested."
-          }
-        }
-      },
-      "SubmitDocumentRequest": {
-        "type": "object",
-        "required": [
-          "expectedManifestDigest"
-        ],
-        "properties": {
-          "expectedManifestDigest": {
-            "type": "string"
-          }
-        }
-      },
-      "AcceptDocumentRequest": {
-        "type": "object",
-        "required": [
-          "expectedManifestDigest"
-        ],
-        "properties": {
-          "expectedManifestDigest": {
-            "type": "string"
-          },
-          "reason": {
-            "type": "string"
-          }
-        }
-      },
-      "ReturnDocumentRequest": {
-        "type": "object",
-        "required": [
-          "expectedManifestDigest",
-          "reason"
-        ],
-        "properties": {
-          "expectedManifestDigest": {
-            "type": "string"
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1
-          }
-        }
-      },
-      "ReopenDocumentRequest": {
-        "type": "object",
-        "required": [
-          "reason"
-        ],
-        "properties": {
-          "reason": {
-            "type": "string",
-            "minLength": 1
-          }
-        }
-      },
-      "SetCommentBlockingRequest": {
-        "type": "object",
-        "required": [
-          "blocking"
-        ],
-        "properties": {
-          "blocking": {
-            "type": "boolean"
-          },
-          "reason": {
-            "type": "string"
-          }
-        }
-      },
-      "Signoff": {
-        "type": "object",
-        "required": [
-          "id",
-          "documentId",
-          "blockId",
-          "stage",
-          "decision",
-          "reviewerId",
-          "reviewerName",
-          "contentDigest",
-          "templateVersion",
-          "reason",
-          "createdAt"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "documentId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "blockId": {
-            "type": "string"
-          },
-          "stage": {
-            "type": "string"
-          },
-          "decision": {
-            "type": "string",
-            "enum": [
-              "approved",
-              "changes_requested"
-            ]
-          },
-          "reviewerId": {
-            "type": "string"
-          },
-          "reviewerName": {
-            "type": "string"
-          },
-          "contentDigest": {
-            "type": "string"
-          },
-          "templateVersion": {
-            "type": "string"
-          },
-          "reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "createdAt": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
-      },
-      "StatusEvent": {
-        "type": "object",
-        "required": [
-          "id",
-          "documentId",
-          "event",
-          "actorId",
-          "actorName",
-          "reason",
-          "manifestDigest",
-          "snapshot",
-          "createdAt"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "documentId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "event": {
-            "type": "string",
-            "enum": [
-              "submit",
-              "accept",
-              "return",
-              "reopen"
-            ]
-          },
-          "actorId": {
-            "type": "string"
-          },
-          "actorName": {
-            "type": "string"
-          },
-          "reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "manifestDigest": {
-            "type": "string"
-          },
-          "snapshot": {
-            "type": [
-              "object",
-              "null"
-            ],
-            "additionalProperties": true
-          },
-          "createdAt": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
-      },
-      "SetBlockLockRequest": {
-        "type": "object",
-        "required": [
-          "locked"
-        ],
-        "properties": {
-          "locked": {
-            "type": "boolean",
-            "description": "False unlocks; true re-locks."
-          },
-          "reason": {
-            "type": "string",
-            "description": "Optional audit text recorded with a real state change."
-          }
-        }
-      },
-      "BlockLockEvent": {
-        "type": "object",
-        "required": [
-          "action",
-          "actorId",
-          "actorName",
-          "reason",
-          "createdAt"
-        ],
-        "properties": {
-          "action": {
-            "type": "string",
-            "enum": [
-              "unlock",
-              "lock"
-            ]
-          },
-          "actorId": {
-            "type": "string"
-          },
-          "actorName": {
-            "type": "string"
-          },
-          "reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "createdAt": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
-      },
-      "BlockLockResult": {
-        "type": "object",
-        "required": [
-          "blockId",
-          "locked"
-        ],
-        "properties": {
-          "blockId": {
-            "type": "string"
-          },
-          "locked": {
-            "type": "boolean"
-          },
-          "event": {
-            "$ref": "#/components/schemas/BlockLockEvent"
           }
         }
       }
