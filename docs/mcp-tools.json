@@ -2,8 +2,8 @@
   "generatedFrom": "tools/list",
   "tools": [
     {
-      "name": "accept_document",
-      "description": "Accept a submitted document. Requires review authority and the manifest digest from get_requirements; every required block must be approved at the current digest with no failing blocking checks or open blocking comments. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "name": "accept_tree_section",
+      "description": "Accept a submitted tree section at its immutable submission digest. Requires review capability; the submitter and last editor cannot self-approve. A stale submission returns SectionSubmissionStale or SectionSubmissionMissing. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -12,63 +12,25 @@
             "minLength": 1,
             "description": "Document id, as returned by list_documents or create_document."
           },
-          "expectedManifestDigest": {
+          "nodeId": {
             "type": "string",
             "minLength": 1,
-            "description": "Current manifest digest from get_requirements. A stale digest is rejected with a conflict instead of overwriting newer content."
-          },
-          "reason": {
-            "description": "Optional reviewer note recorded with the decision.",
-            "type": "string",
-            "minLength": 1
-          }
-        },
-        "required": [
-          "documentId",
-          "expectedManifestDigest"
-        ],
-        "$schema": "http://json-schema.org/draft-07/schema#"
-      }
-    },
-    {
-      "name": "approve_block",
-      "description": "Record a reviewer decision for one template block at its current digest. Requires review authority and a submitted document; the author cannot approve their own document. Record changes_requested with a reason when the block needs work. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "documentId": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Document id, as returned by list_documents or create_document."
-          },
-          "blockId": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Stable block id, as returned by list_blocks or insert_blocks."
-          },
-          "decision": {
-            "type": "string",
-            "enum": [
-              "approved",
-              "changes_requested"
-            ],
-            "description": "approved accepts the block at its current digest; changes_requested requires a reason."
+            "description": "Tree section node id from get_tree_requirements."
           },
           "expectedDigest": {
             "type": "string",
             "minLength": 1,
-            "description": "Current digest for the block, from get_requirements. A stale digest is rejected with a conflict."
+            "description": "The current submission/acceptance digest from get_tree_requirements."
           },
           "reason": {
-            "description": "Optional reviewer note recorded with the decision.",
+            "description": "Optional audit note recorded with the decision.",
             "type": "string",
             "minLength": 1
           }
         },
         "required": [
           "documentId",
-          "blockId",
-          "decision",
+          "nodeId",
           "expectedDigest"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
@@ -100,8 +62,8 @@
       }
     },
     {
-      "name": "create_document_from_template",
-      "description": "Create a document from a published template version. The server seeds the template blocks, records the template on the document, and applies locale; omitting templateVersion uses the latest published version. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "name": "create_tree",
+      "description": "Create a tree document from a published tree template. Omit templateId/templateVersion to use the blank tree (flowdoc/blank-tree@1.0.0). The server seeds the section structure, content documents, block rows, ACL, and review policy. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -112,52 +74,28 @@
             "maxLength": 63
           },
           "title": {
-            "description": "Optional title; the server falls back to \"Untitled document\".",
-            "type": "string",
-            "minLength": 1
-          },
-          "key": {
-            "description": "Optional document key inside the token prefix.",
-            "type": "string"
-          },
-          "templateId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "description": "Template id, as returned by list_templates. Templates are visible to the caller bucket plus deployment scope."
+            "maxLength": 200,
+            "description": "Tree title."
+          },
+          "templateId": {
+            "default": "flowdoc/blank-tree",
+            "description": "Published tree template id; defaults to flowdoc/blank-tree.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
           },
           "templateVersion": {
-            "description": "Template version to pin. Omit to use the latest published version.",
+            "default": "1.0.0",
+            "description": "Exact tree template version; defaults to 1.0.0.",
             "type": "string",
             "minLength": 1,
             "maxLength": 64
-          },
-          "locale": {
-            "description": "Locale for seeded labels and text; defaults to the template default.",
-            "type": "string",
-            "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$"
-          },
-          "author": {
-            "description": "Service-token deployments only: attribute the new document to this author. Ignored for ordinary tokens.",
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "name": {
-                "type": "string",
-                "minLength": 1
-              }
-            },
-            "required": [
-              "id",
-              "name"
-            ]
           }
         },
         "required": [
-          "templateId"
+          "title"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       }
@@ -187,48 +125,6 @@
       }
     },
     {
-      "name": "export_flowdoc",
-      "description": "Export a document as a .flowdoc archive — a ZIP containing the document's Lexical state and its image assets — and write it to a local file. The content profile omits comments and history (templates and interchange); the archive profile includes comments and optional history (backups). Provide outputPath (its parent directory must exist) or the tool writes a private temp file and returns its path. Archives are plaintext: handle the exported file like any sensitive document. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "documentId": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Document id, as returned by list_documents or create_document."
-          },
-          "profile": {
-            "default": "archive",
-            "description": "Export profile. archive (default) includes comments and optional history; content omits them.",
-            "type": "string",
-            "enum": [
-              "content",
-              "archive"
-            ]
-          },
-          "includeHistory": {
-            "default": false,
-            "description": "Include history versions in the archive (archive profile only).",
-            "type": "boolean"
-          },
-          "outputPath": {
-            "description": "Destination file path; its parent directory must exist. Omit to write a private temp file and return the path.",
-            "type": "string",
-            "minLength": 1
-          },
-          "overwrite": {
-            "default": false,
-            "description": "Atomically replace an existing regular file at outputPath. Default false fails instead of overwriting.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "documentId"
-        ],
-        "$schema": "http://json-schema.org/draft-07/schema#"
-      }
-    },
-    {
       "name": "get_document",
       "description": "Fetch a document's metadata (title and timestamps) by id. Returns a human-readable summary plus the raw JSON. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {
@@ -242,50 +138,6 @@
         },
         "required": [
           "documentId"
-        ],
-        "$schema": "http://json-schema.org/draft-07/schema#"
-      }
-    },
-    {
-      "name": "get_requirements",
-      "description": "Read the checklist projection for a templated document: status, manifest digest and digest version (1 flat, 2 section-aware), ordered sections and their capabilities, per-block digests/statuses/readonly/locked/canUnlock with the latest lock event and changed-since-acceptance flag, the pinned workflow, checks, blocking comments, review reasons, and the actions this token may take. Use the block digests with approve_block and the manifest digest with submit_document, accept_document, and return_document. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "documentId": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Document id, as returned by list_documents or create_document."
-          }
-        },
-        "required": [
-          "documentId"
-        ],
-        "$schema": "http://json-schema.org/draft-07/schema#"
-      }
-    },
-    {
-      "name": "get_template",
-      "description": "Fetch one published template version, including its schema (1 flat or 2 sectioned), manifest blocks and checks, ordered sections with ACL roles, the pinned workflow, read-only block flags, and digest-relevant defaults. Use list_templates to discover ids and versions. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "templateId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "Template id, as returned by list_templates. Templates are visible to the caller bucket plus deployment scope."
-          },
-          "version": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64,
-            "description": "Template version, as returned by list_templates."
-          }
-        },
-        "required": [
-          "templateId",
-          "version"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       }
@@ -315,49 +167,19 @@
       }
     },
     {
-      "name": "import_flowdoc",
-      "description": "Import a local .flowdoc archive — a ZIP containing a Lexical state and image assets — as a new document. Archives exported with the content profile carry no comments or history; archive exports include comments and optional history. Document, asset, and comment ids are remapped on import and block ids are preserved. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "name": "get_tree_requirements",
+      "description": "Read the tree requirements projection: tree state, visible sections with per-block digests/readonly/locked/canUnlock, checks, sign-offs, allowed actions, and the latest scoped event. Use block and section digests with the section review tools. Authorized trees with no reviewable sections return an empty draft projection. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "filePath": {
+          "documentId": {
             "type": "string",
             "minLength": 1,
-            "description": "Path to the local .flowdoc file to import."
-          },
-          "bucket": {
-            "description": "Bucket to import into. Defaults to COLLAB_BUCKET; if neither is provided the import fails before any request.",
-            "type": "string",
-            "minLength": 3,
-            "maxLength": 63
-          },
-          "key": {
-            "description": "Destination key inside the token prefix. Omit to let the server allocate one.",
-            "type": "string",
-            "minLength": 1
-          },
-          "title": {
-            "description": "Optional title override for the new document.",
-            "type": "string",
-            "minLength": 1
-          },
-          "idempotencyKey": {
-            "description": "Optional Idempotency-Key (1-128 characters). Reuse the same value when retrying the same archive to the same destination so a retry returns the same document instead of creating a duplicate; omit it for a non-idempotent import.",
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "mode": {
-            "default": "new",
-            "description": "Import mode; v1 supports \"new\" only.",
-            "type": "string",
-            "enum": [
-              "new"
-            ]
+            "description": "Document id, as returned by list_documents or create_document."
           }
         },
         "required": [
-          "filePath"
+          "documentId"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       }
@@ -456,7 +278,7 @@
     },
     {
       "name": "list_templates",
-      "description": "List the published templates visible to this token: the caller bucket plus deployment-wide templates. Templates supply required blocks, instructions, and checks for a controlled document. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "description": "List the published tree templates visible to this token: the caller bucket plus deployment-wide templates. Templates supply the section tree, required blocks, checks, and review policy. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -548,8 +370,8 @@
       }
     },
     {
-      "name": "reopen_document",
-      "description": "Reopen an accepted document for another review round. Requires review authority and a reason; the reopen is audited. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "name": "reopen_tree_section",
+      "description": "Reopen an accepted tree section for another review round. Requires review capability and a reason; the reopen is audited and invalidates tree acceptance. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -558,14 +380,20 @@
             "minLength": 1,
             "description": "Document id, as returned by list_documents or create_document."
           },
+          "nodeId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Tree section node id from get_tree_requirements."
+          },
           "reason": {
             "type": "string",
             "minLength": 1,
-            "description": "Reviewer note explaining the decision; required."
+            "description": "Reason recorded with the decision; required."
           }
         },
         "required": [
           "documentId",
+          "nodeId",
           "reason"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
@@ -624,8 +452,8 @@
       }
     },
     {
-      "name": "return_document",
-      "description": "Return a submitted document to its author for changes. Requires review authority, the manifest digest from get_requirements, and a reason. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "name": "return_tree_section",
+      "description": "Return a submitted tree section to its author. Requires review capability, the current submission digest, and a reason. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -634,28 +462,34 @@
             "minLength": 1,
             "description": "Document id, as returned by list_documents or create_document."
           },
-          "expectedManifestDigest": {
+          "nodeId": {
             "type": "string",
             "minLength": 1,
-            "description": "Current manifest digest from get_requirements. A stale digest is rejected with a conflict instead of overwriting newer content."
+            "description": "Tree section node id from get_tree_requirements."
+          },
+          "expectedDigest": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The current submission/acceptance digest from get_tree_requirements."
           },
           "reason": {
             "type": "string",
             "minLength": 1,
-            "description": "Reviewer note explaining the decision; required."
+            "description": "Reason recorded with the decision; required."
           }
         },
         "required": [
           "documentId",
-          "expectedManifestDigest",
+          "nodeId",
+          "expectedDigest",
           "reason"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       }
     },
     {
-      "name": "set_block_lock",
-      "description": "Unlock a read-only template block or re-lock it. Requires document read plus effective edit on the block's live section; unlocking a block protected by a section override list also requires the base owner or a role named in lockOverrideRoles. Check readonly, locked, and canUnlock on get_requirements first. A request that matches the current state is a no-op with no audit event. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "name": "set_tree_block_lock",
+      "description": "Lock or unlock a protected tree section block. Locking requires edit authority; unlocking requires manage_tree or a role named in the section type lockOverrideRoles. The response includes canUnlock and refreshed section state; a state change invalidates acceptance and records an audit event. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -663,6 +497,11 @@
             "type": "string",
             "minLength": 1,
             "description": "Document id, as returned by list_documents or create_document."
+          },
+          "nodeId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Tree section node id from get_tree_requirements."
           },
           "blockId": {
             "type": "string",
@@ -674,13 +513,14 @@
             "description": "False unlocks the block; true re-locks it."
           },
           "reason": {
-            "description": "Optional audit note recorded when the lock state actually changes.",
+            "description": "Optional audit note recorded with the decision.",
             "type": "string",
             "minLength": 1
           }
         },
         "required": [
           "documentId",
+          "nodeId",
           "blockId",
           "locked"
         ],
@@ -688,8 +528,8 @@
       }
     },
     {
-      "name": "set_comment_blocking",
-      "description": "Mark or clear a comment thread as blocking. Requires review authority; marking a blocker after acceptance reopens the document, and resolving or clearing it does not restore acceptance. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
+      "name": "submit_tree_section",
+      "description": "Submit one tree section for review. Requires effective write on the section and the current section digest from get_tree_requirements. Submitted or accepted sections cannot be submitted again. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -698,49 +538,21 @@
             "minLength": 1,
             "description": "Document id, as returned by list_documents or create_document."
           },
-          "threadId": {
+          "nodeId": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$",
-            "description": "Comment thread id, as returned by the comments API."
+            "minLength": 1,
+            "description": "Tree section node id from get_tree_requirements."
           },
-          "blocking": {
-            "type": "boolean",
-            "description": "True to make the thread a blocker; false to clear it."
-          },
-          "reason": {
-            "description": "Optional reviewer note recorded with the decision.",
+          "expectedDigest": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "The current submission/acceptance digest from get_tree_requirements."
           }
         },
         "required": [
           "documentId",
-          "threadId",
-          "blocking"
-        ],
-        "$schema": "http://json-schema.org/draft-07/schema#"
-      }
-    },
-    {
-      "name": "submit_document",
-      "description": "Submit a draft, returned, or reopened document for review. Requires write authority and a manifest digest from get_requirements; the server rejects the submit when required blocks, checks, or blocking comments are not satisfied. Block ids are stable across edits, so prefer block-level edits over whole-document replacement. Markdown is CommonMark + GFM (tables, task lists, and strikethrough are supported).",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "documentId": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Document id, as returned by list_documents or create_document."
-          },
-          "expectedManifestDigest": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Current manifest digest from get_requirements. A stale digest is rejected with a conflict instead of overwriting newer content."
-          }
-        },
-        "required": [
-          "documentId",
-          "expectedManifestDigest"
+          "nodeId",
+          "expectedDigest"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       }

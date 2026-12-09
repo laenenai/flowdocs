@@ -1,18 +1,3 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import {
-  lstat,
-  mkdtemp,
-  open,
-  rename,
-  rm,
-  stat,
-  type FileHandle,
-} from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { inflateRawSync } from 'node:zlib';
-
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
@@ -20,49 +5,74 @@ import {
   CollabApiClient,
   type BlockSummary,
   type DocumentSummary,
-  type FlowdocManifestSummary,
   type LocalizedText,
-  type RequirementBlock,
-  type RequirementsProjection,
-  type Signoff,
-  type StatusEvent,
-  type TemplateDetail,
   type TemplateSummary,
   type TranslationSnapshot,
+  type TreeRequirementBlock,
+  type TreeRequirements,
+  type TreeSectionRequirement,
 } from './api.js';
 
-/**
- * One requirement row for the human-readable tool output. Kept as a pure,
- * exported function so the lock/acceptance wording is testable without an HTTP
- * stub.
- */
-export function formatRequirementBlock(
-  block: RequirementBlock,
-  includeLock: boolean,
-): string {
-  const key = block.key === null ? '' : ` key=${block.key}`;
-  const stale = block.stale ? ' stale' : '';
-  const reason =
-    block.latestSignoff?.reason === null ||
-    block.latestSignoff?.reason === undefined
-      ? ''
-      : ` reason=${JSON.stringify(block.latestSignoff.reason)}`;
-  const lastLock =
-    block.lastLockEvent === null
-      ? ''
-      : ` lastLock=${block.lastLockEvent.action} by ${JSON.stringify(
-          block.lastLockEvent.actorName,
-        )}${
-          block.lastLockEvent.reason === null
-            ? ''
-            : ` reason=${JSON.stringify(block.lastLockEvent.reason)}`
-        }`;
-  const lock = includeLock
-    ? ` readonly=${block.readonly} locked=${block.locked}${
-        block.canUnlock ? ' unlock available' : ''
-      }${block.changedSinceAcceptance ? ' changedSinceAcceptance=true' : ''}${lastLock}`
+export function formatTreeRequirementBlock(block: TreeRequirementBlock): string {
+  const lock = block.readonly
+    ? ` readonly=${block.readonly} locked=${block.locked}${block.canUnlock ? ' unlock available' : ''}`
     : '';
-  return `- ${block.blockId}${key} [${block.blockType}] ${block.status}${stale} required=${block.required} present=${block.present} digest=${block.digest}${reason}${lock}`;
+  const checks =
+    block.checks.length === 0
+      ? ''
+      : ` checks=${block.checks
+          .map((check) => `${check.id}:${check.status}`)
+          .join(',')}`;
+  return `- ${block.blockId} key=${block.blockKey} [${block.blockType}] required=${block.required} present=${block.present} digest=${block.digest}${lock}${checks}`;
+}
+
+export function formatTreeSection(section: TreeSectionRequirement): string {
+  const lines = [
+    `- ${section.nodeId} (${section.sectionTypeKey}) state=${section.state} review=${section.review} blocks=${section.blocks.length} requiredMet=${section.requiredMet} blockingChecksPass=${section.blockingChecksPass}`,
+  ];
+  for (const block of section.blocks) lines.push(`  ${formatTreeRequirementBlock(block)}`);
+  for (const check of section.checks) {
+    lines.push(
+      `  check ${check.id} ${check.status} (${check.severity}) block=${check.blockId}: ${check.message}`,
+    );
+  }
+  return lines.join('\n');
+}
+
+export function formatTreeRequirements(requirements: TreeRequirements): string {
+  const lines = [
+    `document: ${requirements.documentId}`,
+    `tree version: ${requirements.treeVersion}`,
+    `state: ${requirements.state}`,
+    `template: ${requirements.template === null ? '(none)' : `${requirements.template.id}@${requirements.template.version}`}`,
+    `required: ${requirements.summary.requiredAccepted}/${requirements.summary.requiredTotal} accepted, blocking failures=${requirements.summary.blockingFailures}`,
+    `allowed actions: ${requirements.allowedActions.length === 0 ? '(none)' : requirements.allowedActions.join(', ')}`,
+  ];
+  if (requirements.sections.length === 0) {
+    lines.push('sections: (none)');
+  } else {
+    lines.push('sections:');
+    for (const section of requirements.sections) {
+      lines.push(formatTreeSection(section));
+    }
+  }
+  const failing = requirements.sections.flatMap((section) =>
+    section.checks.filter(
+      (check) => check.severity === 'blocking' && check.status !== 'pass',
+    ),
+  );
+  if (failing.length > 0) {
+    lines.push('failing blocking checks:');
+    for (const check of failing) {
+      lines.push(`- ${check.id} ${check.status} block=${check.blockId}: ${check.message}`);
+    }
+  }
+  if (requirements.latestEvent !== null) {
+    lines.push(
+      `latest event: ${requirements.latestEvent.transition} by ${requirements.latestEvent.actorName}${requirements.latestEvent.reason === null ? '' : `: ${requirements.latestEvent.reason}`}`,
+    );
+  }
+  return lines.join('\n');
 }
 
 /**
@@ -165,155 +175,6 @@ export function createMcpServer(): McpServer {
     return `- ${template.id}@${template.version} [${template.scope}] ${labelText(template.label)} (required ${template.requiredCount}, optional ${template.optionalCount})`;
   }
 
-  function formatTemplateDetail(template: TemplateDetail): string {
-    const required = template.manifest.blocks.filter(
-      (block) => block.required,
-    ).length;
-    return [
-      `${template.templateId}@${template.version} [${template.scope}] ${labelText(template.label)}`,
-      `default locale: ${template.manifest.defaultLocale}`,
-      `blocks: ${template.manifest.blocks.length} (required ${required}, optional ${template.manifest.blocks.length - required})`,
-      `checks: ${template.manifest.checks.length}`,
-    ].join('\n');
-  }
-
-  function formatSectionCapabilities(
-    capabilities: RequirementsProjection['sections'][number]['capabilities'],
-  ): string {
-    const granted = (
-      ['read', 'comment', 'write', 'review'] as const
-    ).filter((capability) => capabilities[capability]);
-    return granted.length === 0 ? 'none' : granted.join(',');
-  }
-
-  function formatRequirements(projection: RequirementsProjection): string {
-    const summary = projection.summary;
-    const lines = [
-      `status: ${projection.status}`,
-      `manifest digest: ${projection.manifestDigest}`,
-      `digest version: ${projection.digestVersion}`,
-      `workflow: ${
-        projection.workflow === null
-          ? '(none)'
-          : `${projection.workflow.id}@${projection.workflow.version} (${projection.workflow.state})`
-      }`,
-      `template: ${
-        projection.template === null
-          ? 'none'
-          : `${projection.template.id}@${projection.template.version}`
-      }`,
-      `required: ${summary.requiredMet}/${summary.requiredTotal} present, ${summary.requiredApproved} approved`,
-      `blocking comments: ${summary.blockingComments}`,
-      `submission requirements met: ${summary.submissionMet ? 'yes' : 'no'}`,
-      `allowed actions: ${projection.allowedActions.length === 0 ? '(none)' : projection.allowedActions.join(', ')}`,
-      `can manage blocking comments: ${projection.canManageBlockingComments ? 'yes' : 'no'}`,
-      `latest signoff: ${
-        projection.latestSignoff === null
-          ? '(none)'
-          : `${projection.latestSignoff.blockId} ${projection.latestSignoff.decision} by ${projection.latestSignoff.reviewerName} (${projection.latestSignoff.createdAt})${
-              projection.latestSignoff.reason === null
-                ? ''
-                : `: ${projection.latestSignoff.reason}`
-            }`
-      }`,
-      `latest status event: ${
-        projection.latestStatusEvent === null
-          ? '(none)'
-          : `${projection.latestStatusEvent.event} by ${projection.latestStatusEvent.actorName} (${projection.latestStatusEvent.createdAt})${
-              projection.latestStatusEvent.reason === null
-                ? ''
-                : `: ${projection.latestStatusEvent.reason}`
-            }`
-      }`,
-    ];
-    if (projection.reasons.length > 0) {
-      lines.push('reasons:');
-      for (const reason of projection.reasons) {
-        const remediation =
-          reason.remediation === undefined
-            ? ''
-            : ` remediation=${JSON.stringify(reason.remediation)}`;
-        lines.push(
-          `- ${reason.code} (${reason.target}): ${reason.message}${remediation}`,
-        );
-      }
-    }
-    if (projection.sections.length > 0) {
-      lines.push('sections:');
-      for (const section of projection.sections) {
-        lines.push(
-          `- ${labelText(section.label)} (section ${section.key}) ordinal=${section.ordinal} status=${section.status} progress=${section.requiredMet}/${section.requiredTotal} required capabilities=${formatSectionCapabilities(section.capabilities)} canUnlock=${section.canUnlock ? 'yes' : 'no'}`,
-        );
-        if (section.instructions !== null) {
-          lines.push(`  instructions: ${labelText(section.instructions)}`);
-        }
-        const sectionBlocks = projection.blocks.filter(
-          (block) => block.sectionKey === section.key,
-        );
-        if (sectionBlocks.length === 0) {
-          lines.push('  (no blocks)');
-        }
-        for (const block of sectionBlocks) {
-          lines.push(`  ${formatRequirementBlock(block, true)}`);
-        }
-      }
-      const unsectioned = projection.blocks.filter(
-        (block) => block.sectionKey === null,
-      );
-      if (unsectioned.length > 0) {
-        lines.push('blocks outside sections:');
-        for (const block of unsectioned) {
-          lines.push(formatRequirementBlock(block, true));
-        }
-      }
-    } else {
-      lines.push('blocks:');
-      for (const block of projection.blocks) {
-        lines.push(formatRequirementBlock(block, true));
-      }
-    }
-    if (projection.checks.length > 0) {
-      lines.push('checks:');
-      for (const check of projection.checks) {
-        lines.push(
-          `- ${check.id} ${check.status} (${check.severity}) block=${check.blockId}: ${check.message}`,
-        );
-      }
-    }
-    if (projection.comments.length > 0) {
-      lines.push('comments:');
-      for (const comment of projection.comments) {
-        lines.push(
-          `- ${comment.threadId} blocking=${comment.blocking} resolved=${comment.resolved} block=${comment.blockId ?? '(none)'} canManageBlocking=${comment.canManageBlocking}`,
-        );
-      }
-    }
-    return lines.join('\n');
-  }
-
-  function formatSignoff(signoff: Signoff): string {
-    return [
-      `decision: ${signoff.decision}`,
-      `block: ${signoff.blockId}`,
-      `reviewer: ${signoff.reviewerName} (${signoff.reviewerId})`,
-      `content digest: ${signoff.contentDigest}`,
-      `template version: ${signoff.templateVersion}`,
-      `reason: ${signoff.reason ?? '(none)'}`,
-      `recorded: ${signoff.createdAt}`,
-    ].join('\n');
-  }
-
-  function formatStatusEvent(event: StatusEvent): string {
-    return [
-      `event: ${event.event}`,
-      `document: ${event.documentId}`,
-      `actor: ${event.actorName} (${event.actorId})`,
-      `manifest digest: ${event.manifestDigest}`,
-      `reason: ${event.reason ?? '(none)'}`,
-      `recorded: ${event.createdAt}`,
-    ].join('\n');
-  }
-
   const bucketSchema = z
     .string()
     .min(3)
@@ -331,59 +192,32 @@ export function createMcpServer(): McpServer {
       'Template id, as returned by list_templates. Templates are visible to the caller bucket plus deployment scope.',
     );
 
+  const nodeIdSchema = z
+    .string()
+    .min(1)
+    .describe('Tree section node id from get_tree_requirements.');
+
+  const expectedDigestSchema = z
+    .string()
+    .min(1)
+    .describe('The current submission/acceptance digest from get_tree_requirements.');
+
+  const optionalReasonSchema = z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Optional audit note recorded with the decision.');
+
+  const requiredReasonSchema = z
+    .string()
+    .min(1)
+    .describe('Reason recorded with the decision; required.');
+
   const templateVersionSchema = z
     .string()
     .min(1)
     .max(64)
     .describe('Template version, as returned by list_templates.');
-
-  const manifestDigestSchema = z
-    .string()
-    .min(1)
-    .describe(
-      'Current manifest digest from get_requirements. A stale digest is rejected with a conflict instead of overwriting newer content.',
-    );
-
-  const blockDigestSchema = z
-    .string()
-    .min(1)
-    .describe(
-      'Current digest for the block, from get_requirements. A stale digest is rejected with a conflict.',
-    );
-
-  const reviewReasonSchema = z
-    .string()
-    .min(1)
-    .optional()
-    .describe('Optional reviewer note recorded with the decision.');
-
-  const requiredReviewReasonSchema = z
-    .string()
-    .min(1)
-    .describe('Reviewer note explaining the decision; required.');
-
-  const decisionSchema = z
-    .enum(['approved', 'changes_requested'])
-    .describe(
-      'approved accepts the block at its current digest; changes_requested requires a reason.',
-    );
-
-  const threadIdSchema = z
-    .string()
-    .regex(/^[A-Za-z0-9_-]{1,64}$/)
-    .describe('Comment thread id, as returned by the comments API.');
-
-  // FlowDoc import has no single-visible-bucket fallback: unlike the other
-  // bucket-scoped tools it must not probe the API before uploading, so the
-  // description states the real resolution order.
-  const importBucketSchema = z
-    .string()
-    .min(3)
-    .max(63)
-    .optional()
-    .describe(
-      'Bucket to import into. Defaults to COLLAB_BUCKET; if neither is provided the import fails before any request.',
-    );
 
   server.registerTool(
     'list_buckets',
@@ -744,11 +578,11 @@ export function createMcpServer(): McpServer {
   server.registerTool(
     'list_templates',
     {
-      description: `List the published templates visible to this token: the caller bucket plus deployment-wide templates. Templates supply required blocks, instructions, and checks for a controlled document. ${GUIDANCE}`,
+      description: `List the published tree templates visible to this token: the caller bucket plus deployment-wide templates. Templates supply the section tree, required blocks, checks, and review policy. ${GUIDANCE}`,
       inputSchema: {},
     },
     async () => {
-      const templates = await api.listTemplates();
+      const templates = await api.listTreeTemplates();
 
       if (templates.length === 0) {
         return text(
@@ -765,765 +599,126 @@ export function createMcpServer(): McpServer {
   );
 
   server.registerTool(
-    'get_template',
+    'create_tree',
     {
-      description: `Fetch one published template version, including its schema (1 flat or 2 sectioned), manifest blocks and checks, ordered sections with ACL roles, the pinned workflow, read-only block flags, and digest-relevant defaults. Use list_templates to discover ids and versions. ${GUIDANCE}`,
-      inputSchema: {
-        templateId: templateIdSchema,
-        version: templateVersionSchema,
-      },
-    },
-    async ({ templateId, version }) => {
-      const template = await api.getTemplate(templateId, version);
-
-      return text(
-        `${formatTemplateDetail(template)}\n\nJSON:\n${JSON.stringify(template, null, 2)}`,
-      );
-    },
-  );
-
-  server.registerTool(
-    'create_document_from_template',
-    {
-      description: `Create a document from a published template version. The server seeds the template blocks, records the template on the document, and applies locale; omitting templateVersion uses the latest published version. ${GUIDANCE}`,
+      description: `Create a tree document from a published tree template. Omit templateId/templateVersion to use the blank tree (flowdoc/blank-tree@1.0.0). The server seeds the section structure, content documents, block rows, ACL, and review policy. ${GUIDANCE}`,
       inputSchema: {
         bucket: bucketSchema,
-        title: z
-          .string()
-          .min(1)
-          .optional()
-          .describe('Optional title; the server falls back to "Untitled document".'),
-        key: z
-          .string()
-          .optional()
-          .describe('Optional document key inside the token prefix.'),
-        templateId: templateIdSchema,
+        title: z.string().min(1).max(200).describe('Tree title.'),
+        templateId: templateIdSchema
+          .default('flowdoc/blank-tree')
+          .describe('Published tree template id; defaults to flowdoc/blank-tree.'),
         templateVersion: templateVersionSchema
-          .optional()
-          .describe(
-            'Template version to pin. Omit to use the latest published version.',
-          ),
-        locale: z
-          .string()
-          .regex(
-            /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/,
-            'Use a short BCP 47 language tag such as "en" or "ar".',
-          )
-          .optional()
-          .describe('Locale for seeded labels and text; defaults to the template default.'),
-        author: z
-          .object({
-            id: z.string().min(1),
-            name: z.string().min(1),
-          })
-          .optional()
-          .describe(
-            'Service-token deployments only: attribute the new document to this author. Ignored for ordinary tokens.',
-          ),
+          .default('1.0.0')
+          .describe('Exact tree template version; defaults to 1.0.0.'),
       },
     },
-    async ({ bucket, title, key, templateId, templateVersion, locale, author }) => {
-      const document = await api.createDocumentFromTemplate({
+    async ({ bucket, title, templateId, templateVersion }) => {
+      const document = await api.createTree({
         ...(bucket === undefined ? {} : {bucket}),
-        ...(title === undefined ? {} : {title}),
-        ...(key === undefined ? {} : {key}),
+        title,
         templateId,
-        ...(templateVersion === undefined ? {} : {templateVersion}),
-        ...(locale === undefined ? {} : {locale}),
-        ...(author === undefined ? {} : {author}),
+        templateVersion,
       });
-
-      return text(
-        `Created document "${document.title}" from template ${templateId}${templateVersion === undefined ? '' : `@${templateVersion}`} at ${document.address} (id: ${document.id}).\n\nJSON:\n${JSON.stringify(document, null, 2)}`,
-      );
+      return text(`${formatDocument(document)}\n\nJSON:\n${JSON.stringify(document, null, 2)}`);
     },
   );
 
   server.registerTool(
-    'get_requirements',
+    'get_tree_requirements',
     {
-      description: `Read the checklist projection for a templated document: status, manifest digest and digest version (1 flat, 2 section-aware), ordered sections and their capabilities, per-block digests/statuses/readonly/locked/canUnlock with the latest lock event and changed-since-acceptance flag, the pinned workflow, checks, blocking comments, review reasons, and the actions this token may take. Use the block digests with approve_block and the manifest digest with submit_document, accept_document, and return_document. ${GUIDANCE}`,
-      inputSchema: {
-        documentId: documentIdSchema,
-      },
+      description: `Read the tree requirements projection: tree state, visible sections with per-block digests/readonly/locked/canUnlock, checks, sign-offs, allowed actions, and the latest scoped event. Use block and section digests with the section review tools. Authorized trees with no reviewable sections return an empty draft projection. ${GUIDANCE}`,
+      inputSchema: {documentId: documentIdSchema},
     },
     async ({ documentId }) => {
-      const projection = await api.getRequirements(documentId);
-
-      return text(
-        `${formatRequirements(projection)}\n\nJSON:\n${JSON.stringify(projection, null, 2)}`,
-      );
+      const requirements = await api.getTreeRequirements(documentId);
+      return text(`${formatTreeRequirements(requirements)}\n\nJSON:\n${JSON.stringify(requirements, null, 2)}`);
     },
   );
 
   server.registerTool(
-    'approve_block',
+    'submit_tree_section',
     {
-      description: `Record a reviewer decision for one template block at its current digest. Requires review authority and a submitted document; the author cannot approve their own document. Record changes_requested with a reason when the block needs work. ${GUIDANCE}`,
+      description: `Submit one tree section for review. Requires effective write on the section and the current section digest from get_tree_requirements. Submitted or accepted sections cannot be submitted again. ${GUIDANCE}`,
       inputSchema: {
         documentId: documentIdSchema,
+        nodeId: nodeIdSchema,
+        expectedDigest: expectedDigestSchema,
+      },
+    },
+    async ({ documentId, nodeId, expectedDigest }) => {
+      const section = await api.submitTreeSection(documentId, nodeId, expectedDigest);
+      return text(`${formatTreeSection(section)}\n\nJSON:\n${JSON.stringify(section, null, 2)}`);
+    },
+  );
+
+  server.registerTool(
+    'accept_tree_section',
+    {
+      description: `Accept a submitted tree section at its immutable submission digest. Requires review capability; the submitter and last editor cannot self-approve. A stale submission returns SectionSubmissionStale or SectionSubmissionMissing. ${GUIDANCE}`,
+      inputSchema: {
+        documentId: documentIdSchema,
+        nodeId: nodeIdSchema,
+        expectedDigest: expectedDigestSchema,
+        reason: optionalReasonSchema,
+      },
+    },
+    async ({ documentId, nodeId, expectedDigest, reason }) => {
+      const section = await api.acceptTreeSection(documentId, nodeId, expectedDigest, reason);
+      return text(`${formatTreeSection(section)}\n\nJSON:\n${JSON.stringify(section, null, 2)}`);
+    },
+  );
+
+  server.registerTool(
+    'return_tree_section',
+    {
+      description: `Return a submitted tree section to its author. Requires review capability, the current submission digest, and a reason. ${GUIDANCE}`,
+      inputSchema: {
+        documentId: documentIdSchema,
+        nodeId: nodeIdSchema,
+        expectedDigest: expectedDigestSchema,
+        reason: requiredReasonSchema,
+      },
+    },
+    async ({ documentId, nodeId, expectedDigest, reason }) => {
+      const section = await api.returnTreeSection(documentId, nodeId, expectedDigest, reason);
+      return text(`${formatTreeSection(section)}\n\nJSON:\n${JSON.stringify(section, null, 2)}`);
+    },
+  );
+
+  server.registerTool(
+    'reopen_tree_section',
+    {
+      description: `Reopen an accepted tree section for another review round. Requires review capability and a reason; the reopen is audited and invalidates tree acceptance. ${GUIDANCE}`,
+      inputSchema: {
+        documentId: documentIdSchema,
+        nodeId: nodeIdSchema,
+        reason: requiredReasonSchema,
+      },
+    },
+    async ({ documentId, nodeId, reason }) => {
+      const section = await api.reopenTreeSection(documentId, nodeId, reason);
+      return text(`${formatTreeSection(section)}\n\nJSON:\n${JSON.stringify(section, null, 2)}`);
+    },
+  );
+
+  server.registerTool(
+    'set_tree_block_lock',
+    {
+      description: `Lock or unlock a protected tree section block. Locking requires edit authority; unlocking requires manage_tree or a role named in the section type lockOverrideRoles. The response includes canUnlock and refreshed section state; a state change invalidates acceptance and records an audit event. ${GUIDANCE}`,
+      inputSchema: {
+        documentId: documentIdSchema,
+        nodeId: nodeIdSchema,
         blockId: blockIdSchema,
-        decision: decisionSchema,
-        expectedDigest: blockDigestSchema,
-        reason: reviewReasonSchema,
+        locked: z.boolean().describe('False unlocks the block; true re-locks it.'),
+        reason: optionalReasonSchema,
       },
     },
-    async ({ documentId, blockId, decision, expectedDigest, reason }) => {
-      const signoff = await api.approveBlock(documentId, blockId, {
-        decision,
-        expectedDigest,
-        ...(reason === undefined ? {} : {reason}),
-      });
-
-      return text(
-        `Recorded ${signoff.decision} for block ${signoff.blockId}.\n\n${formatSignoff(signoff)}\n\nJSON:\n${JSON.stringify(signoff, null, 2)}`,
-      );
-    },
-  );
-
-  server.registerTool(
-    'submit_document',
-    {
-      description: `Submit a draft, returned, or reopened document for review. Requires write authority and a manifest digest from get_requirements; the server rejects the submit when required blocks, checks, or blocking comments are not satisfied. ${GUIDANCE}`,
-      inputSchema: {
-        documentId: documentIdSchema,
-        expectedManifestDigest: manifestDigestSchema,
-      },
-    },
-    async ({ documentId, expectedManifestDigest }) => {
-      const event = await api.submitDocument(
-        documentId,
-        expectedManifestDigest,
-      );
-
-      return text(
-        `Submitted document ${documentId}.\n\n${formatStatusEvent(event)}\n\nJSON:\n${JSON.stringify(event, null, 2)}`,
-      );
-    },
-  );
-
-  server.registerTool(
-    'accept_document',
-    {
-      description: `Accept a submitted document. Requires review authority and the manifest digest from get_requirements; every required block must be approved at the current digest with no failing blocking checks or open blocking comments. ${GUIDANCE}`,
-      inputSchema: {
-        documentId: documentIdSchema,
-        expectedManifestDigest: manifestDigestSchema,
-        reason: reviewReasonSchema,
-      },
-    },
-    async ({ documentId, expectedManifestDigest, reason }) => {
-      const event = await api.acceptDocument(
-        documentId,
-        expectedManifestDigest,
-        reason,
-      );
-
-      return text(
-        `Accepted document ${documentId}.\n\n${formatStatusEvent(event)}\n\nJSON:\n${JSON.stringify(event, null, 2)}`,
-      );
-    },
-  );
-
-  server.registerTool(
-    'return_document',
-    {
-      description: `Return a submitted document to its author for changes. Requires review authority, the manifest digest from get_requirements, and a reason. ${GUIDANCE}`,
-      inputSchema: {
-        documentId: documentIdSchema,
-        expectedManifestDigest: manifestDigestSchema,
-        reason: requiredReviewReasonSchema,
-      },
-    },
-    async ({ documentId, expectedManifestDigest, reason }) => {
-      const event = await api.returnDocument(
-        documentId,
-        expectedManifestDigest,
-        reason,
-      );
-
-      return text(
-        `Returned document ${documentId}.\n\n${formatStatusEvent(event)}\n\nJSON:\n${JSON.stringify(event, null, 2)}`,
-      );
-    },
-  );
-
-  server.registerTool(
-    'reopen_document',
-    {
-      description: `Reopen an accepted document for another review round. Requires review authority and a reason; the reopen is audited. ${GUIDANCE}`,
-      inputSchema: {
-        documentId: documentIdSchema,
-        reason: requiredReviewReasonSchema,
-      },
-    },
-    async ({ documentId, reason }) => {
-      const event = await api.reopenDocument(documentId, reason);
-
-      return text(
-        `Reopened document ${documentId}.\n\n${formatStatusEvent(event)}\n\nJSON:\n${JSON.stringify(event, null, 2)}`,
-      );
-    },
-  );
-
-  server.registerTool(
-    'set_comment_blocking',
-    {
-      description: `Mark or clear a comment thread as blocking. Requires review authority; marking a blocker after acceptance reopens the document, and resolving or clearing it does not restore acceptance. ${GUIDANCE}`,
-      inputSchema: {
-        documentId: documentIdSchema,
-        threadId: threadIdSchema,
-        blocking: z
-          .boolean()
-          .describe('True to make the thread a blocker; false to clear it.'),
-        reason: reviewReasonSchema,
-      },
-    },
-    async ({ documentId, threadId, blocking, reason }) => {
-      const thread = await api.setCommentBlocking(documentId, threadId, {
-        blocking,
-        ...(reason === undefined ? {} : {reason}),
-      });
-
-      return text(
-        [
-          `Thread ${thread.id} in document ${documentId}`,
-          `blocking: ${thread.blocking ?? blocking}`,
-          `resolved: ${thread.resolved}`,
-          `block: ${thread.blockId ?? '(none)'}`,
-          '',
-          `JSON:\n${JSON.stringify(thread, null, 2)}`,
-        ].join('\n'),
-      );
-    },
-  );
-
-  server.registerTool(
-    'set_block_lock',
-    {
-      description: `Unlock a read-only template block or re-lock it. Requires document read plus effective edit on the block's live section; unlocking a block protected by a section override list also requires the base owner or a role named in lockOverrideRoles. Check readonly, locked, and canUnlock on get_requirements first. A request that matches the current state is a no-op with no audit event. ${GUIDANCE}`,
-      inputSchema: {
-        documentId: documentIdSchema,
-        blockId: blockIdSchema,
-        locked: z
-          .boolean()
-          .describe('False unlocks the block; true re-locks it.'),
-        reason: z
-          .string()
-          .min(1)
-          .optional()
-          .describe(
-            'Optional audit note recorded when the lock state actually changes.',
-          ),
-      },
-    },
-    async ({ documentId, blockId, locked, reason }) => {
-      const result = await api.setBlockLock(
-        documentId,
-        blockId,
-        locked,
-        reason,
-      );
-      const lines = [
-        `Block ${result.blockId} in document ${documentId} is now ${result.locked ? 'locked' : 'unlocked'}.`,
-      ];
-      if (result.event === undefined) {
-        lines.push(
-          'No audit event was written: the block was already in the requested state.',
-        );
-      } else {
-        lines.push(
-          `event: ${result.event.action} by ${result.event.actorName} (${result.event.actorId}) at ${result.event.createdAt}${
-            result.event.reason === null ? '' : `: ${result.event.reason}`
-          }`,
-        );
-      }
-      lines.push(`JSON:\n${JSON.stringify(result, null, 2)}`);
-      return text(lines.join('\n'));
-    },
-  );
-
-  server.registerTool(
-    'export_flowdoc',
-    {
-      description: `Export a document as a .flowdoc archive — a ZIP containing the document's Lexical state and its image assets — and write it to a local file. The content profile omits comments and history (templates and interchange); the archive profile includes comments and optional history (backups). Provide outputPath (its parent directory must exist) or the tool writes a private temp file and returns its path. Archives are plaintext: handle the exported file like any sensitive document. ${GUIDANCE}`,
-      inputSchema: {
-        documentId: documentIdSchema,
-        profile: z
-          .enum(['content', 'archive'])
-          .default('archive')
-          .describe(
-            'Export profile. archive (default) includes comments and optional history; content omits them.',
-          ),
-        includeHistory: z
-          .boolean()
-          .default(false)
-          .describe(
-            'Include history versions in the archive (archive profile only).',
-          ),
-        outputPath: z
-          .string()
-          .min(1)
-          .optional()
-          .describe(
-            'Destination file path; its parent directory must exist. Omit to write a private temp file and return the path.',
-          ),
-        overwrite: z
-          .boolean()
-          .default(false)
-          .describe(
-            'Atomically replace an existing regular file at outputPath. Default false fails instead of overwriting.',
-          ),
-      },
-    },
-    async ({ documentId, profile, includeHistory, outputPath, overwrite }) => {
-      const archive = await api.exportFlowdoc(documentId, {
-        profile,
-        includeHistory,
-      });
-
-      const summary = readFlowdocManifestSummary(archive.bytes);
-      if (summary === null) {
-        throw new Error(
-          'The FlowDoc export did not contain a readable manifest.json; the download may be corrupt or truncated. Nothing was written.',
-        );
-      }
-
-      const absolutePath = await writeFlowdocArchive(archive.bytes, {
-        filename: archive.filename,
-        outputPath:
-          outputPath === undefined ? undefined : path.resolve(outputPath),
-        overwrite,
-      });
-      const sha256 = createHash('sha256').update(archive.bytes).digest('hex');
-
-      return text(
-        [
-          `Exported document ${documentId} to ${absolutePath} (profile: ${archive.profile}, revision: ${archive.revision === null ? 'none' : archive.revision}).`,
-          `path: ${absolutePath}`,
-          `filename: ${archive.filename}`,
-          `size: ${archive.bytes.byteLength} bytes`,
-          `sha256: ${sha256}`,
-          `assets: ${summary.assets}`,
-          `comment threads: ${summary.comments}`,
-          `history versions: ${summary.historyVersions}`,
-          `format version: ${summary.formatVersion}`,
-        ].join('\n'),
-      );
-    },
-  );
-
-  server.registerTool(
-    'import_flowdoc',
-    {
-      description: `Import a local .flowdoc archive — a ZIP containing a Lexical state and image assets — as a new document. Archives exported with the content profile carry no comments or history; archive exports include comments and optional history. Document, asset, and comment ids are remapped on import and block ids are preserved. ${GUIDANCE}`,
-      inputSchema: {
-        filePath: z
-          .string()
-          .min(1)
-          .describe('Path to the local .flowdoc file to import.'),
-        bucket: importBucketSchema,
-        key: z
-          .string()
-          .min(1)
-          .optional()
-          .describe(
-            'Destination key inside the token prefix. Omit to let the server allocate one.',
-          ),
-        title: z
-          .string()
-          .min(1)
-          .optional()
-          .describe('Optional title override for the new document.'),
-        idempotencyKey: z
-          .string()
-          .min(1)
-          .max(128)
-          .optional()
-          .describe(
-            'Optional Idempotency-Key (1-128 characters). Reuse the same value when retrying the same archive to the same destination so a retry returns the same document instead of creating a duplicate; omit it for a non-idempotent import.',
-          ),
-        mode: z
-          .enum(['new'])
-          .default('new')
-          .describe('Import mode; v1 supports "new" only.'),
-      },
-    },
-    async ({ filePath, bucket, key, title, idempotencyKey, mode }) => {
-      const absolutePath = path.resolve(filePath);
-      const bytes = await readFlowdocInput(absolutePath);
-
-      const result = await api.importFlowdoc({
-        bytes,
-        ...(bucket === undefined ? {} : { bucket }),
-        ...(key === undefined ? {} : { key }),
-        ...(title === undefined ? {} : { title }),
-        ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-        mode,
-      });
-
-      const lines = [
-        `Imported ${path.basename(absolutePath)} as a new document (id: ${result.document.id}).`,
-        `address: ${result.document.address}`,
-        `title: ${result.document.title}`,
-        `manifest: profile=${result.manifest.profile}, formatVersion=${result.manifest.formatVersion}, sourceRevision=${result.manifest.sourceRevision === null ? 'none' : result.manifest.sourceRevision}, assets=${result.manifest.assets}, comment threads=${result.manifest.comments}, history versions=${result.manifest.historyVersions}`,
-      ];
-      if (result.warnings.length === 0) {
-        lines.push('warnings: none');
-      } else {
-        lines.push(`warnings (${result.warnings.length}):`);
-        for (const warning of result.warnings) {
-          lines.push(`- ${warning}`);
-        }
-      }
-
-      return text(lines.join('\n'));
+    async ({ documentId, nodeId, blockId, locked, reason }) => {
+      const section = await api.setTreeBlockLock(documentId, nodeId, blockId, locked, reason);
+      return text(`${formatTreeSection(section)}\n\nJSON:\n${JSON.stringify(section, null, 2)}`);
     },
   );
 
   return server;
-}
-
-/** The documented FlowDoc import cap: 100 MiB, enforced before reading. */
-const FLOWDOC_IMPORT_MAX_BYTES = 100 * 1024 * 1024;
-/** The documented manifest.json size cap; protects the summary reader. */
-const MANIFEST_ENTRY_MAX_BYTES = 256 * 1024;
-
-/**
- * Read a local `.flowdoc` file for import. The file is opened with
- * `O_NOFOLLOW`, verified as a regular file with `fstat` on the handle, and
- * capped before a single byte is read; data is then read from that same
- * descriptor so the checks cannot be bypassed by a concurrent swap (TOCTOU).
- */
-async function readFlowdocInput(
-  absolutePath: string,
-): Promise<Uint8Array<ArrayBuffer>> {
-  let handle: FileHandle;
-  try {
-    handle = await open(absolutePath, constants.O_NOFOLLOW);
-  } catch (error) {
-    throw new Error(describeOpenError(absolutePath, error));
-  }
-
-  try {
-    const info = await handle.stat();
-    if (!info.isFile()) {
-      throw new Error(
-        `Cannot import ${absolutePath}: it is not a regular file.`,
-      );
-    }
-    if (info.size > FLOWDOC_IMPORT_MAX_BYTES) {
-      throw new Error(
-        `Cannot import ${absolutePath}: ${info.size} bytes exceeds the 100 MiB FlowDoc import cap.`,
-      );
-    }
-
-    const buffer = Buffer.alloc(info.size);
-    if (info.size > 0) {
-      const { bytesRead } = await handle.read(buffer, 0, info.size, 0);
-      if (bytesRead !== info.size) {
-        throw new Error(
-          `Cannot import ${absolutePath}: the file changed while it was being read.`,
-        );
-      }
-    }
-    return buffer;
-  } finally {
-    await handle.close();
-  }
-}
-
-function describeOpenError(absolutePath: string, error: unknown): string {
-  const code = fsErrorCode(error);
-  if (code === 'ENOENT') {
-    return `Cannot import ${absolutePath}: the file does not exist.`;
-  }
-  if (code === 'ELOOP') {
-    return `Cannot import ${absolutePath}: refusing to follow a symbolic link; pass the real file path.`;
-  }
-  if (code === 'EACCES' || code === 'EPERM') {
-    return `Cannot import ${absolutePath}: permission denied.`;
-  }
-  if (code === 'EISDIR') {
-    return `Cannot import ${absolutePath}: it is a directory.`;
-  }
-  return `Cannot import ${absolutePath}: ${code}.`;
-}
-
-/**
- * Write an exported archive. With an explicit outputPath the parent directory
- * must exist, the target must not be a symlink or other non-regular file, and
- * `overwrite: true` replaces an existing regular file by writing a 0600
- * same-directory staging file and atomically renaming it over the target —
- * the destination is never truncated in place. Without an outputPath the
- * archive goes to a private 0700 temp directory (mkdtemp) as a 0600 file whose
- * path is returned; that user-facing file is intentionally not deleted.
- */
-async function writeFlowdocArchive(
-  bytes: Uint8Array,
-  options: { filename: string; outputPath?: string; overwrite: boolean },
-): Promise<string> {
-  if (options.outputPath === undefined) {
-    const directory = await mkdtemp(path.join(os.tmpdir(), 'flowdoc-'));
-    const target = path.join(directory, options.filename);
-    try {
-      await writePrivateFile(target, bytes);
-    } catch (error) {
-      await rm(directory, { recursive: true, force: true }).catch(
-        () => undefined,
-      );
-      throw new Error(
-        `Could not write the exported archive: ${fsErrorCode(error)}.`,
-      );
-    }
-    return target;
-  }
-
-  const target = options.outputPath;
-  const parent = path.dirname(target);
-  const parentInfo = await stat(parent).catch(() => null);
-  if (parentInfo === null || !parentInfo.isDirectory()) {
-    throw new Error(
-      `Cannot export to ${target}: the parent directory does not exist.`,
-    );
-  }
-
-  const existing = await lstat(target).catch(() => null);
-  if (options.overwrite) {
-    if (existing !== null && !existing.isFile()) {
-      throw new Error(
-        `Cannot export to ${target}: refusing to replace a non-regular file (symlink, directory, or device).`,
-      );
-    }
-    const staging = path.join(
-      parent,
-      `.${path.basename(target)}.flowdoc-tmp-${randomUUID()}`,
-    );
-    try {
-      try {
-        await writePrivateFile(staging, bytes);
-        await rename(staging, target);
-      } finally {
-        await rm(staging, { force: true }).catch(() => undefined);
-      }
-    } catch (error) {
-      throw new Error(
-        `Could not replace ${target}: ${fsErrorCode(error)}.`,
-      );
-    }
-    return target;
-  }
-
-  if (existing !== null) {
-    throw new Error(
-      `Cannot export to ${target}: the file already exists. Pass overwrite: true to replace it.`,
-    );
-  }
-
-  try {
-    await writePrivateFile(target, bytes);
-  } catch (error) {
-    throw new Error(`Could not write ${target}: ${fsErrorCode(error)}.`);
-  }
-  return target;
-}
-
-/** Create (never truncate) a private 0600 file and flush it to disk. */
-async function writePrivateFile(
-  target: string,
-  bytes: Uint8Array,
-): Promise<void> {
-  const handle = await open(target, 'wx', 0o600);
-  try {
-    await handle.writeFile(bytes);
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-}
-
-/**
- * Read the archive's manifest.json entry and reduce it to a summary of
- * counts. Only the central directory is walked and only manifest.json is
- * inflated, with the declared sizes cross-checked against reality: the
- * deflate output is hard-capped at the 256 KiB manifest limit
- * (`maxOutputLength`, so a bomb throws before any large allocation) and the
- * inflated length must equal the declared uncompressed size. The reader
- * returns null (never throws) on anything malformed.
- */
-function readFlowdocManifestSummary(
-  bytes: Uint8Array,
-): FlowdocManifestSummary | null {
-  const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const entry = locateManifestEntry(view);
-  if (entry === null) {
-    return null;
-  }
-
-  const compressed = view.subarray(entry.dataStart, entry.dataEnd);
-  let raw: Buffer;
-  try {
-    raw =
-      entry.compressionMethod === 8
-        ? Buffer.from(
-            inflateRawSync(compressed, {
-              maxOutputLength: MANIFEST_ENTRY_MAX_BYTES,
-            }),
-          )
-        : Buffer.from(compressed);
-  } catch {
-    // Includes ERR_BUFFER_TOO_LARGE when a bomb tries to expand past the cap.
-    return null;
-  }
-  if (raw.length !== entry.uncompressedSize) {
-    return null;
-  }
-  if (raw.length > MANIFEST_ENTRY_MAX_BYTES) {
-    return null;
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw.toString('utf8'));
-  } catch {
-    return null;
-  }
-  if (parsed === null || typeof parsed !== 'object') {
-    return null;
-  }
-  const manifest = parsed as Record<string, unknown>;
-  if (typeof manifest.profile !== 'string' || typeof manifest.formatVersion !== 'number') {
-    return null;
-  }
-
-  const source =
-    manifest.source !== null && typeof manifest.source === 'object'
-      ? (manifest.source as Record<string, unknown>)
-      : {};
-  const comments =
-    manifest.comments !== null && typeof manifest.comments === 'object'
-      ? (manifest.comments as Record<string, unknown>)
-      : {};
-  const history =
-    manifest.history !== null && typeof manifest.history === 'object'
-      ? (manifest.history as Record<string, unknown>)
-      : {};
-
-  return {
-    formatVersion: manifest.formatVersion,
-    profile: manifest.profile,
-    sourceDocumentId: typeof source.documentId === 'string' ? source.documentId : '',
-    sourceRevision: typeof source.revision === 'number' ? source.revision : null,
-    assets: Array.isArray(manifest.assets) ? manifest.assets.length : 0,
-    comments: typeof comments.count === 'number' ? comments.count : 0,
-    historyVersions: typeof history.versions === 'number' ? history.versions : 0,
-  };
-}
-
-type ManifestEntryLocation = {
-  compressionMethod: number;
-  uncompressedSize: number;
-  dataStart: number;
-  dataEnd: number;
-};
-
-/**
- * Locate the manifest.json entry by walking the ZIP central directory
- * (bounds-checked at every step) and resolving its local header. The
- * compressed slice is exactly the declared compressed size, inside the
- * buffer, and impossible size combinations are rejected up front: a stored
- * entry cannot change size, a raw-deflate stream of a manifest at the cap
- * can exceed its input only by stored-block overhead (so a larger declared
- * "compressed" size is padding), and zero-size entries carry no manifest.
- * ZIP64 archives are not needed below the 250 MiB export ceiling.
- */
-function locateManifestEntry(view: Buffer): ManifestEntryLocation | null {
-  if (view.length < 22) {
-    return null;
-  }
-
-  const scanStart = Math.max(0, view.length - 22 - 65_535);
-  let eocd = -1;
-  for (let index = view.length - 22; index >= scanStart; index -= 1) {
-    if (view.readUInt32LE(index) === 0x06054b50) {
-      eocd = index;
-      break;
-    }
-  }
-  if (eocd < 0) {
-    return null;
-  }
-
-  const entryCount = view.readUInt16LE(eocd + 10);
-  let position = view.readUInt32LE(eocd + 16);
-
-  for (let entry = 0; entry < entryCount; entry += 1) {
-    if (position + 46 > view.length) {
-      return null;
-    }
-    if (view.readUInt32LE(position) !== 0x02014b50) {
-      return null;
-    }
-    const compressionMethod = view.readUInt16LE(position + 10);
-    const compressedSize = view.readUInt32LE(position + 20);
-    const uncompressedSize = view.readUInt32LE(position + 24);
-    const nameLength = view.readUInt16LE(position + 28);
-    const extraLength = view.readUInt16LE(position + 30);
-    const commentLength = view.readUInt16LE(position + 32);
-    const localOffset = view.readUInt32LE(position + 42);
-
-    if (position + 46 + nameLength > view.length) {
-      return null;
-    }
-    const name = view.toString('utf8', position + 46, position + 46 + nameLength);
-
-    if (name === 'manifest.json') {
-      if (
-        localOffset + 30 > view.length ||
-        view.readUInt32LE(localOffset) !== 0x04034b50 ||
-        uncompressedSize > MANIFEST_ENTRY_MAX_BYTES ||
-        uncompressedSize === 0 ||
-        (compressionMethod === 0 && compressedSize !== uncompressedSize) ||
-        (compressionMethod === 8 &&
-          (compressedSize === 0 ||
-            compressedSize > MANIFEST_ENTRY_MAX_BYTES + 1024))
-      ) {
-        return null;
-      }
-      const localNameLength = view.readUInt16LE(localOffset + 26);
-      const localExtraLength = view.readUInt16LE(localOffset + 28);
-      const dataStart = localOffset + 30 + localNameLength + localExtraLength;
-      if (dataStart + compressedSize > view.length) {
-        return null;
-      }
-      if (compressionMethod !== 0 && compressionMethod !== 8) {
-        return null;
-      }
-      return {
-        compressionMethod,
-        uncompressedSize,
-        dataStart,
-        dataEnd: dataStart + compressedSize,
-      };
-    }
-
-    position += 46 + nameLength + extraLength + commentLength;
-  }
-  return null;
-}
-
-/**
- * A stable, path-free error token for fs failures: raw fs error messages can
- * embed sensitive temporary paths, so only the code (or error name) is
- * surfaced.
- */
-function fsErrorCode(error: unknown): string {
-  const code = (error as { code?: unknown } | null)?.code;
-  if (typeof code === 'string' && code !== '') {
-    return code;
-  }
-  if (error instanceof Error) {
-    return error.name;
-  }
-  return 'UnknownError';
 }

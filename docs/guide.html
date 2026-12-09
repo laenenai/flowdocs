@@ -5628,7 +5628,7 @@ human integration uses.</p>
 npm run docs:mcp:check  # fail if the committed file is stale
 </code></pre></div>
 <p>The same reference is served at <code>/docs/mcp</code> (rendered) and <code>/mcp-tools.json</code>
-(raw). The manifest currently lists <strong>28 tools</strong>.</p>
+(raw). The manifest currently lists <strong>23 tools</strong>.</p>
 <h2 id="mcp-build-and-run">Build and run<a class="anchor" href="#mcp-build-and-run" aria-label="Link to this section">#</a></h2>
 <div class="code-block"><pre><code class="language-bash">npm run build -w @lexical-collab/mcp
 npm run mcp
@@ -5727,10 +5727,6 @@ tool. The categories are:</p>
 <td>Create an untemplated document.</td>
 </tr>
 <tr>
-<td><code>create_document_from_template</code></td>
-<td>Create a document from a published template id/version and optional locale.</td>
-</tr>
-<tr>
 <td><code>get_document</code></td>
 <td>Document metadata and address.</td>
 </tr>
@@ -5779,7 +5775,7 @@ tool. The categories are:</p>
 <p>Markdown is CommonMark + GFM (tables, task lists, strikethrough). Block ids are
 stable across edits, so prefer block-level operations over whole-document
 replacement. Section wrappers are structural and are never returned as blocks.</p>
-<h3 id="mcp-templates">Templates<a class="anchor" href="#mcp-templates" aria-label="Link to this section">#</a></h3>
+<h3 id="mcp-trees-and-templates">Trees and templates<a class="anchor" href="#mcp-trees-and-templates" aria-label="Link to this section">#</a></h3>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -5789,16 +5785,16 @@ replacement. Section wrappers are structural and are never returned as blocks.</
 </thead>
 <tbody><tr>
 <td><code>list_templates</code></td>
-<td>Visible template summaries.</td>
+<td>Visible tree-template summaries.</td>
 </tr>
 <tr>
-<td><code>get_template</code></td>
-<td>Full manifest for one id/version.</td>
+<td><code>create_tree</code></td>
+<td>Create a tree from a published template; defaults to <code>flowdoc/blank-tree@1.0.0</code>.</td>
 </tr>
 </tbody></table></div>
 <p>Publishing is an operations action (CLI or the authorized HTTP authoring
-route). An agent can inspect templates and create
-documents from them, but cannot publish a new template version over MCP.</p>
+route). An agent can inspect tree templates and create trees from them, but
+cannot publish a new template version over MCP.</p>
 <h3 id="mcp-translation">Translation<a class="anchor" href="#mcp-translation" aria-label="Link to this section">#</a></h3>
 <div class="table-wrap"><table>
 <thead>
@@ -5813,7 +5809,7 @@ documents from them, but cannot publish a new template version over MCP.</p>
 </tr>
 <tr>
 <td><code>get_translation</code></td>
-<td>One cached snapshot; fails when no cache exists.</td>
+<td>One cached snapshot; returns a clear no-translation result when absent.</td>
 </tr>
 <tr>
 <td><code>translate_document</code></td>
@@ -5822,7 +5818,7 @@ documents from them, but cannot publish a new template version over MCP.</p>
 </tbody></table></div>
 <p>Translation is a read-only projection; it does not write a second language into
 the document.</p>
-<h3 id="mcp-review-and-requirements">Review and requirements<a class="anchor" href="#mcp-review-and-requirements" aria-label="Link to this section">#</a></h3>
+<h3 id="mcp-tree-review">Tree review<a class="anchor" href="#mcp-tree-review" aria-label="Link to this section">#</a></h3>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -5831,83 +5827,55 @@ the document.</p>
 </tr>
 </thead>
 <tbody><tr>
-<td><code>get_requirements</code></td>
-<td>The reviewer projection: status, manifest digest, sections, blocks, checks, comments, workflow, allowed actions.</td>
+<td><code>get_tree_requirements</code></td>
+<td>The scoped tree projection: state, visible sections, block digests/lock flags, checks, sign-offs, allowed actions, and the latest scoped event.</td>
 </tr>
 <tr>
-<td><code>approve_block</code></td>
-<td>Record <code>approved</code> or <code>changes_requested</code> for one block at its current digest. Requires review authority and a submitted document; the author cannot approve their own document.</td>
+<td><code>submit_tree_section</code></td>
+<td>Submit one section at its current digest. Requires effective write on that section.</td>
 </tr>
 <tr>
-<td><code>submit_document</code></td>
-<td>Submit with the expected manifest digest. Requires all required blocks, passing blocking checks, and no open blocking comment.</td>
+<td><code>accept_tree_section</code></td>
+<td>Accept a submitted section at its immutable submission digest. Requires review authority; the submitter and last editor cannot self-approve.</td>
 </tr>
 <tr>
-<td><code>accept_document</code></td>
-<td>Accept with the expected manifest digest. Requires every required block approved at the current digest.</td>
+<td><code>return_tree_section</code></td>
+<td>Return a submitted section with a reason.</td>
 </tr>
 <tr>
-<td><code>return_document</code></td>
-<td>Return with a reason.</td>
+<td><code>reopen_tree_section</code></td>
+<td>Reopen an accepted section with a reason.</td>
 </tr>
 <tr>
-<td><code>reopen_document</code></td>
-<td>Reopen an accepted document with a reason.</td>
-</tr>
-<tr>
-<td><code>set_comment_blocking</code></td>
-<td>Mark or clear a comment thread as blocking (requires <code>review</code>).</td>
-</tr>
-<tr>
-<td><code>set_block_lock</code></td>
-<td>Lock or unlock a <code>readonly</code> block. Requires section edit plus owner/override authority.</td>
+<td><code>set_tree_block_lock</code></td>
+<td>Lock or unlock a protected section block. Requires edit to lock; unlock requires <code>manage_tree</code> or a role named in the section&#39;s <code>lockOverrideRoles</code>.</td>
 </tr>
 </tbody></table></div>
 <p>Agent review rules:</p>
 <ul>
-<li>Always call <code>get_requirements</code> before a review action and pass its
-<code>manifestDigest</code> as <code>expectedManifestDigest</code>.</li>
-<li>A stale digest returns a conflict (<code>BlockChanged</code> / <code>DocumentChanged</code>); re-read
-and retry instead of forcing the write.</li>
-<li>The author cannot approve or accept their own document.</li>
-<li>A blocking comment gates submission and acceptance. Clearing it does not
-restore an earlier acceptance; the document must be resubmitted and accepted
-again.</li>
-<li>A locked block must be unlocked through <code>set_block_lock</code> before content tools
-can change it. Lock/unlock events are audited.</li>
+<li>Always call <code>get_tree_requirements</code> before a review action and pass the
+section&#39;s current <code>digest</code> as <code>expectedDigest</code>.</li>
+<li><code>accept_tree_section</code> binds to the latest immutable submission digest. A
+section edited after submission returns <code>SectionSubmissionStale</code>; a missing
+digest returns <code>SectionSubmissionMissing</code>.</li>
+<li>A section in the wrong lifecycle state returns <code>SectionStateConflict</code>.</li>
+<li>The submitter and the last editor cannot accept their own section
+(<code>SelfApproval</code>).</li>
+<li>Section-bound tokens see only their section; tree aggregates and events are
+scoped to the sections the caller can read.</li>
 </ul>
-<h3 id="mcp-import-and-export">Import and export<a class="anchor" href="#mcp-import-and-export" aria-label="Link to this section">#</a></h3>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th>Tool</th>
-<th>Purpose</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>export_flowdoc</code></td>
-<td>Export a <code>.flowdoc</code> archive or content profile.</td>
-</tr>
-<tr>
-<td><code>import_flowdoc</code></td>
-<td>Import a <code>.flowdoc</code> archive into a bucket.</td>
-</tr>
-</tbody></table></div>
-<p>Import always creates a new document (<code>mode=new</code>). Exported archives are
-plaintext ZIPs; handle them as sensitive documents. See
-<a href="#http-api-export-and-import-flowdoc">API — Export and import</a>.</p>
 <h2 id="mcp-example-agent-flow">Example agent flow<a class="anchor" href="#mcp-example-agent-flow" aria-label="Link to this section">#</a></h2>
 <p>A safe review loop:</p>
 <ol>
 <li><code>list_buckets</code> (when <code>COLLAB_BUCKET</code> is unset).</li>
-<li><code>list_documents</code> / <code>get_document</code>.</li>
-<li><code>get_requirements</code> — capture <code>manifestDigest</code> and the block rows.</li>
+<li><code>list_templates</code> and <code>create_tree</code> (or <code>list_documents</code> / <code>get_document</code>).</li>
+<li><code>get_tree_requirements</code> — capture each section&#39;s <code>digest</code>, block rows, lock
+state, and checks.</li>
 <li><code>read_block</code> or <code>read_document</code> for context.</li>
 <li>For content work: <code>replace_block</code> / <code>insert_blocks</code>, then re-read
-<code>get_requirements</code>.</li>
-<li>For review: <code>approve_block</code> for each required block at the current digest,
-then <code>submit_document</code> or <code>accept_document</code> with the current
-<code>manifestDigest</code>.</li>
+<code>get_tree_requirements</code>.</li>
+<li>For review: <code>submit_tree_section</code>, then <code>accept_tree_section</code> or
+<code>return_tree_section</code> as a different authorized reviewer.</li>
 </ol>
 <p>Do not use <code>replace_document</code> when a block edit will do: whole-document
 replacement creates more digest churn and can discard blocks the caller did not
@@ -5938,15 +5906,23 @@ intend to touch.</p>
 </tr>
 <tr>
 <td><code>403 SelfApproval</code></td>
-<td>The token&#39;s actor is the document author; use a different reviewer.</td>
+<td>The token&#39;s actor is the submitter or last editor; use a different reviewer.</td>
 </tr>
 <tr>
-<td><code>409 BlockChanged</code> / <code>DocumentChanged</code></td>
-<td>The document changed after <code>get_requirements</code>; re-read and retry.</td>
+<td><code>409 SectionSubmissionStale</code></td>
+<td>The section changed after submission; re-read requirements and submit again.</td>
 </tr>
 <tr>
-<td><code>409 BlockLocked</code></td>
-<td>Unlock the block with <code>set_block_lock</code> first.</td>
+<td><code>409 SectionSubmissionMissing</code></td>
+<td>The section has no recorded submission digest; submit it again.</td>
+</tr>
+<tr>
+<td><code>409 SectionStateConflict</code></td>
+<td>The section is not in the state the action requires.</td>
+</tr>
+<tr>
+<td><code>409 BlockNotLockable</code></td>
+<td>Only a <code>readonly</code> block can be locked or unlocked.</td>
 </tr>
 </tbody></table></div>
 <p>For local setup, see <a href="#getting-started">Getting started</a>. For API auth, see

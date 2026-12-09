@@ -15,7 +15,7 @@ npm run docs:mcp:check  # fail if the committed file is stale
 ```
 
 The same reference is served at `/docs/mcp` (rendered) and `/mcp-tools.json`
-(raw). The manifest currently lists **28 tools**.
+(raw). The manifest currently lists **23 tools**.
 
 ## Build and run
 
@@ -84,7 +84,6 @@ tool. The categories are:
 | `list_buckets` | Buckets this token can see. |
 | `list_documents` | Bucket-aware listing with `prefix`, `delimiter`, `maxKeys`, and `continuationToken`; groups deeper keys into `commonPrefixes`. |
 | `create_document` | Create an untemplated document. |
-| `create_document_from_template` | Create a document from a published template id/version and optional locale. |
 | `get_document` | Document metadata and address. |
 | `rename_document` | Change the title (owner). |
 
@@ -104,78 +103,65 @@ Markdown is CommonMark + GFM (tables, task lists, strikethrough). Block ids are
 stable across edits, so prefer block-level operations over whole-document
 replacement. Section wrappers are structural and are never returned as blocks.
 
-### Templates
+### Trees and templates
 
 | Tool | Purpose |
 | --- | --- |
-| `list_templates` | Visible template summaries. |
-| `get_template` | Full manifest for one id/version. |
+| `list_templates` | Visible tree-template summaries. |
+| `create_tree` | Create a tree from a published template; defaults to `flowdoc/blank-tree@1.0.0`. |
 
 Publishing is an operations action (CLI or the authorized HTTP authoring
-route). An agent can inspect templates and create
-documents from them, but cannot publish a new template version over MCP.
+route). An agent can inspect tree templates and create trees from them, but
+cannot publish a new template version over MCP.
 
 ### Translation
 
 | Tool | Purpose |
 | --- | --- |
 | `list_translations` | Cached snapshots for a document. |
-| `get_translation` | One cached snapshot; fails when no cache exists. |
+| `get_translation` | One cached snapshot; returns a clear no-translation result when absent. |
 | `translate_document` | Create or refresh a translation. |
 
 Translation is a read-only projection; it does not write a second language into
 the document.
 
-### Review and requirements
+### Tree review
 
 | Tool | Purpose |
 | --- | --- |
-| `get_requirements` | The reviewer projection: status, manifest digest, sections, blocks, checks, comments, workflow, allowed actions. |
-| `approve_block` | Record `approved` or `changes_requested` for one block at its current digest. Requires review authority and a submitted document; the author cannot approve their own document. |
-| `submit_document` | Submit with the expected manifest digest. Requires all required blocks, passing blocking checks, and no open blocking comment. |
-| `accept_document` | Accept with the expected manifest digest. Requires every required block approved at the current digest. |
-| `return_document` | Return with a reason. |
-| `reopen_document` | Reopen an accepted document with a reason. |
-| `set_comment_blocking` | Mark or clear a comment thread as blocking (requires `review`). |
-| `set_block_lock` | Lock or unlock a `readonly` block. Requires section edit plus owner/override authority. |
+| `get_tree_requirements` | The scoped tree projection: state, visible sections, block digests/lock flags, checks, sign-offs, allowed actions, and the latest scoped event. |
+| `submit_tree_section` | Submit one section at its current digest. Requires effective write on that section. |
+| `accept_tree_section` | Accept a submitted section at its immutable submission digest. Requires review authority; the submitter and last editor cannot self-approve. |
+| `return_tree_section` | Return a submitted section with a reason. |
+| `reopen_tree_section` | Reopen an accepted section with a reason. |
+| `set_tree_block_lock` | Lock or unlock a protected section block. Requires edit to lock; unlock requires `manage_tree` or a role named in the section's `lockOverrideRoles`. |
 
 Agent review rules:
 
-- Always call `get_requirements` before a review action and pass its
-  `manifestDigest` as `expectedManifestDigest`.
-- A stale digest returns a conflict (`BlockChanged` / `DocumentChanged`); re-read
-  and retry instead of forcing the write.
-- The author cannot approve or accept their own document.
-- A blocking comment gates submission and acceptance. Clearing it does not
-  restore an earlier acceptance; the document must be resubmitted and accepted
-  again.
-- A locked block must be unlocked through `set_block_lock` before content tools
-  can change it. Lock/unlock events are audited.
-
-### Import and export
-
-| Tool | Purpose |
-| --- | --- |
-| `export_flowdoc` | Export a `.flowdoc` archive or content profile. |
-| `import_flowdoc` | Import a `.flowdoc` archive into a bucket. |
-
-Import always creates a new document (`mode=new`). Exported archives are
-plaintext ZIPs; handle them as sensitive documents. See
-[API — Export and import](http-api.md#export-and-import-flowdoc).
+- Always call `get_tree_requirements` before a review action and pass the
+  section's current `digest` as `expectedDigest`.
+- `accept_tree_section` binds to the latest immutable submission digest. A
+  section edited after submission returns `SectionSubmissionStale`; a missing
+  digest returns `SectionSubmissionMissing`.
+- A section in the wrong lifecycle state returns `SectionStateConflict`.
+- The submitter and the last editor cannot accept their own section
+  (`SelfApproval`).
+- Section-bound tokens see only their section; tree aggregates and events are
+  scoped to the sections the caller can read.
 
 ## Example agent flow
 
 A safe review loop:
 
 1. `list_buckets` (when `COLLAB_BUCKET` is unset).
-2. `list_documents` / `get_document`.
-3. `get_requirements` — capture `manifestDigest` and the block rows.
+2. `list_templates` and `create_tree` (or `list_documents` / `get_document`).
+3. `get_tree_requirements` — capture each section's `digest`, block rows, lock
+   state, and checks.
 4. `read_block` or `read_document` for context.
 5. For content work: `replace_block` / `insert_blocks`, then re-read
-   `get_requirements`.
-6. For review: `approve_block` for each required block at the current digest,
-   then `submit_document` or `accept_document` with the current
-   `manifestDigest`.
+   `get_tree_requirements`.
+6. For review: `submit_tree_section`, then `accept_tree_section` or
+   `return_tree_section` as a different authorized reviewer.
 
 Do not use `replace_document` when a block edit will do: whole-document
 replacement creates more digest churn and can discard blocks the caller did not
@@ -189,9 +175,11 @@ intend to touch.
 | `401` | Missing/invalid `COLLAB_API_TOKEN`; in JWT mode check issuer, audience, scope, and expiry. |
 | “multiple buckets are visible; pass bucket” | Set `COLLAB_BUCKET` or pass `bucket` explicitly. |
 | `404 NoSuchKey` | The document is outside the token's bucket/prefix or does not exist. |
-| `403 SelfApproval` | The token's actor is the document author; use a different reviewer. |
-| `409 BlockChanged` / `DocumentChanged` | The document changed after `get_requirements`; re-read and retry. |
-| `409 BlockLocked` | Unlock the block with `set_block_lock` first. |
+| `403 SelfApproval` | The token's actor is the submitter or last editor; use a different reviewer. |
+| `409 SectionSubmissionStale` | The section changed after submission; re-read requirements and submit again. |
+| `409 SectionSubmissionMissing` | The section has no recorded submission digest; submit it again. |
+| `409 SectionStateConflict` | The section is not in the state the action requires. |
+| `409 BlockNotLockable` | Only a `readonly` block can be locked or unlocked. |
 
 For local setup, see [Getting started](getting-started.md). For API auth, see
 [HTTP API and authentication](http-api.md#authentication-modes).

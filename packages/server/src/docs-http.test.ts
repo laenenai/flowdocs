@@ -55,7 +55,7 @@ describe('API docs routes', () => {
     expect(body.openapi).toBe('/api/openapi.json');
     expect(body.mcp).toBe('/api/docs/mcp');
     expect(body.mcpTools).toBe('/api/mcp-tools.json');
-    expect(body.mcpToolCount).toBe(28);
+    expect(body.mcpToolCount).toBe(23);
     expect(body.health).toBe('/api/health');
   });
 
