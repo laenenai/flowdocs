@@ -1,6 +1,13 @@
 [tools]
 node = "22"
 sqlc = "1.30.0"
+# PDFium-WASM spike toolchain (see docs/superpowers/plans/2026-12-09-pdfium-wasm-spike.md).
+rust = "stable"
+cmake = "4.5"
+ninja = "1.13"
+emsdk = "7.0"
+"cargo:wasm-pack" = "0.15"
+poppler = "26.12"
 
 [tasks.install]
 description = "Install workspace dependencies from the lockfile"

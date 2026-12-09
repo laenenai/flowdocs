@@ -40,6 +40,24 @@ jobs:
 
       - run: mise run ci
 
+  pdfium-wasm:
+    name: pdfium wasm build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          cache: true
+      - run: mise install
+      - run: mise exec -- rustup target add wasm32-unknown-unknown
+      - run: mise exec -- cargo test
+        working-directory: packages/pdfium-wasm
+      - run: mise exec -- wasm-pack build --target web --release --out-dir pkg
+        working-directory: packages/pdfium-wasm
+      - run: test -f pkg/pdfium_wasm_bg.wasm
+        working-directory: packages/pdfium-wasm
+
   parity:
     name: auth parity (JWT + OpenBao + S3)
     runs-on: ubuntu-latest

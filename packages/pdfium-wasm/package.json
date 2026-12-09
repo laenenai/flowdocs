@@ -1,0 +1,15 @@
+{
+  "name": "pdfium-wasm",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PDFium compiled to WebAssembly behind the FlowDoc PDF facade",
+  "type": "module",
+  "files": [
+    "pkg"
+  ],
+  "scripts": {
+    "build": "wasm-pack build --target web --release --out-dir pkg",
+    "test": "cargo test"
+  },
+  "license": "MIT"
+}

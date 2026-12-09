@@ -17,3 +17,7 @@ coverage/
 
 # Local filesystem asset store (STORAGE_PROVIDER=local).
 .data/
+
+# Rust/WASM build output for the PDFium spike.
+packages/pdfium-wasm/target/
+packages/pdfium-wasm/pkg/
