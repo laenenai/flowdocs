@@ -145,11 +145,12 @@ function multiTreeManifest() {
     schema: 1, kind: 'tree', id: TREE_TEMPLATE_ID, version: '1.0.0',
     defaultLocale: 'en', label: {en: 'Current-pin multi-instance tree'},
     acl: {owner: exact(OWNER_CAPABILITIES), editor: exact(['read', 'comment', 'edit']), viewer: exact(['read'])},
+    workflow: {id: 'flowdoc/single-review', version: 1},
     authoring: {
       presence: 'optional', removal: 'subtree', addChildren: 'any', minChildren: 0,
       maxChildren: null, renamable: true, movable: {reorder: true, reparent: true},
     },
-    sectionTypes: {document: {label: {en: 'Section'}, content: {kind: 'document'}, blocks: [], checks: []}},
+    sectionTypes: {document: {label: {en: 'Section'}, content: {kind: 'document'}, blocks: [], checks: [], review: 'required'}},
     tree: {root: {
       key: 'root', type: 'document', label: {en: 'Root'},
       authoring: {
@@ -219,7 +220,14 @@ async function devToken(instance, bucket, role, name, trees = []) {
     body: JSON.stringify({
       bucket, prefix: '', role, name,
       ...(trees.length === 0 ? {} : {
-        treeGrants: trees.map((tree) => ({treeId: tree.documentId, bucket, prefix: '', role})),
+        treeGrants: trees.map((tree) => ({
+          treeId: tree.treeId ?? tree.documentId,
+          bucket,
+          prefix: '',
+          role,
+          ...(tree.nodeId === undefined ? {} : {nodeId: tree.nodeId}),
+          ...(tree.contentDocumentId === undefined ? {} : {documentId: tree.contentDocumentId}),
+        })),
       }),
     }),
   });
@@ -601,6 +609,8 @@ async function seedTree(label, suffix) {
     secondVisibleId,
     hiddenLabel: `Hidden ${suffix}`,
     visibleLabel: `Visible ${suffix}`,
+    visibleContentId: visibleContent.id,
+    secondVisibleContentId: secondVisibleContent.id,
   };
 }
 
@@ -653,6 +663,69 @@ async function restoreTree(instance, input, token) {
     );
   }
   return response.body;
+}
+
+async function renameNode(instance, input, token) {
+  const response = await fetchJson(
+    `${instance.api}/api/documents/${input.documentId}/tree/nodes/${input.nodeId}`,
+    {
+      method: 'PATCH',
+      headers: {
+        ...auth(token),
+        'content-type': 'application/json',
+        'if-match': `"tree-${input.baseVersion}"`,
+      },
+      body: JSON.stringify({label: input.label}),
+    },
+  );
+  if (response.status !== 200) {
+    throw new Error(
+      `RENAME ${instance.name} ${input.nodeId} -> ${response.status} ${JSON.stringify(response.body)}`,
+    );
+  }
+  return response.body;
+}
+
+async function getRequirements(instance, documentId, token) {
+  return api(instance, `/api/documents/${documentId}/tree/requirements`, {
+    headers: auth(token),
+  });
+}
+
+async function reviewTransition(instance, input, token) {
+  const response = await fetchJson(
+    `${instance.api}/api/documents/${input.documentId}/tree/sections/${input.nodeId}/${input.action}`,
+    {
+      method: 'POST',
+      headers: {
+        ...auth(token),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({expectedDigest: input.expectedDigest}),
+    },
+  );
+  if (response.status !== 200) {
+    throw new Error(
+      `REVIEW ${input.action} ${instance.name} ${input.nodeId} -> ${response.status} ${JSON.stringify(response.body)}`,
+    );
+  }
+  return response.body;
+}
+
+function assertSectionSnapshot(snapshot, tree, label) {
+  if (snapshot.scope !== 'section') {
+    throw new Error(`${label}: expected a section snapshot, got ${JSON.stringify(snapshot)}`);
+  }
+  const ids = snapshot.nodes.map((node) => node.id);
+  if (JSON.stringify(ids) !== JSON.stringify([tree.visibleId])) {
+    throw new Error(`${label}: section grant saw ${JSON.stringify(ids)}, expected only the visible node`);
+  }
+  const wire = JSON.stringify(snapshot);
+  for (const forbidden of [tree.rootId, tree.hiddenId, tree.grandId, tree.secondVisibleId, tree.hiddenLabel]) {
+    if (wire.includes(forbidden)) {
+      throw new Error(`${label}: section snapshot leaked ${JSON.stringify(forbidden)}`);
+    }
+  }
 }
 
 function assertVisibleSnapshot(snapshot, tree, label) {
@@ -1214,6 +1287,187 @@ async function main() {
         log(
           'cross-instance restore: ok (server-1 restored, server-2 reads the seed; owner tree.restored, viewer metadata-free invalidation)',
         );
+
+        // 9. A section-scoped grant sees only its own section's structural
+        // events; a sibling rename stays silent and the projection never
+        // grows beyond the bound node.
+        const sectionToken = await devToken(
+          SERVER_3,
+          bucket,
+          'viewer',
+          'Section recipient',
+          [{treeId: treeA.documentId, nodeId: treeA.visibleId, contentDocumentId: treeA.visibleContentId}],
+        );
+        const sectionStream = await openStream(SERVER_3, sectionToken, [treeA.documentId]);
+        try {
+          await renameNode(
+            SERVER_1,
+            {
+              documentId: treeA.documentId,
+              nodeId: treeA.secondVisibleId,
+              label: `Second visible renamed ${runId}`,
+              baseVersion: restored.treeVersion,
+            },
+            restoreToken,
+          );
+          await expectNoDocumentEvent(
+            sectionStream,
+            treeA.documentId,
+            'section sibling rename',
+          );
+          const ownLabel = `Visible section ${runId}`;
+          await renameNode(
+            SERVER_1,
+            {
+              documentId: treeA.documentId,
+              nodeId: treeA.visibleId,
+              label: ownLabel,
+              baseVersion: restored.treeVersion + 1,
+            },
+            restoreToken,
+          );
+          const sectionMessage = await waitForDocument(
+            sectionStream,
+            treeA.documentId,
+            'section own rename',
+            SSE_TIMEOUT_MS,
+          );
+          if (sectionMessage.event !== 'tree.invalidated') {
+            throw new Error(
+              `section grant got ${sectionMessage.event}, expected tree.invalidated: ${JSON.stringify(sectionMessage)}`,
+            );
+          }
+          assertRecipientCursor(sectionMessage);
+          const sectionTree = await loadTree(
+            SERVER_3,
+            treeA.documentId,
+            sectionToken,
+          );
+          assertSectionSnapshot(sectionTree, treeA, 'section grant snapshot');
+          if (!sectionTree.nodes[0].label.includes(ownLabel)) {
+            throw new Error(
+              `section grant snapshot label ${sectionTree.nodes[0].label}, expected ${ownLabel}`,
+            );
+          }
+          log(
+            'section grant: ok (own rename invalidated; sibling rename stayed silent; projection stayed section-scoped)',
+          );
+        } finally {
+          sectionStream.close();
+        }
+
+        // 10. Review transitions cross instances and replay after reconnect.
+        const reviewAuthorToken = await devToken(
+          SERVER_1,
+          bucket,
+          'editor',
+          'Review author',
+          [treeA],
+        );
+        const reviewReviewerToken = await devToken(
+          SERVER_1,
+          bucket,
+          'owner',
+          'Review reviewer',
+          [treeA],
+        );
+        const reviewStreamToken = await devToken(
+          SERVER_2,
+          bucket,
+          'owner',
+          'Review subscriber',
+          [treeA],
+        );
+        const requirements = await getRequirements(
+          SERVER_1,
+          treeA.documentId,
+          reviewAuthorToken,
+        );
+        const visibleRequirement = requirements.sections?.find(
+          (section) => section.nodeId === treeA.visibleId,
+        );
+        if (visibleRequirement === undefined) {
+          throw new Error(
+            `requirements are missing the visible section: ${JSON.stringify(requirements)}`,
+          );
+        }
+        const reviewStream = await openStream(
+          SERVER_2,
+          reviewStreamToken,
+          [treeA.documentId],
+        );
+        let submitMessage;
+        try {
+          await reviewTransition(
+            SERVER_1,
+            {
+              documentId: treeA.documentId,
+              nodeId: treeA.visibleId,
+              action: 'submit',
+              expectedDigest: visibleRequirement.digest,
+            },
+            reviewAuthorToken,
+          );
+          submitMessage = await waitForDocument(
+            reviewStream,
+            treeA.documentId,
+            'review submit event',
+            SSE_TIMEOUT_MS,
+          );
+          if (
+            submitMessage.event === 'tree.invalidated' ||
+            submitMessage.data?.event?.type !== 'tree.changed'
+          ) {
+            throw new Error(
+              `review submit event mismatch: ${JSON.stringify(submitMessage)}`,
+            );
+          }
+          if (!Number.isInteger(submitMessage.id) || submitMessage.id <= 0) {
+            throw new Error(
+              `owner review event id is not an event_seq: ${JSON.stringify(submitMessage.id)}`,
+            );
+          }
+        } finally {
+          reviewStream.close();
+        }
+
+        const reviewReplay = await openStream(
+          SERVER_2,
+          reviewStreamToken,
+          [treeA.documentId],
+          submitMessage.id,
+        );
+        try {
+          await reviewTransition(
+            SERVER_1,
+            {
+              documentId: treeA.documentId,
+              nodeId: treeA.visibleId,
+              action: 'accept',
+              expectedDigest: visibleRequirement.digest,
+            },
+            reviewReviewerToken,
+          );
+          const replayMessage = await waitForDocument(
+            reviewReplay,
+            treeA.documentId,
+            'replayed review accept',
+            SSE_TIMEOUT_MS,
+          );
+          if (
+            replayMessage.event === 'tree.invalidated' ||
+            replayMessage.data?.event?.type !== 'tree.changed'
+          ) {
+            throw new Error(
+              `replayed review event mismatch: ${JSON.stringify(replayMessage)}`,
+            );
+          }
+          log(
+            'review replay: ok (submit crossed instances; accept replayed from Last-Event-ID)',
+          );
+        } finally {
+          reviewReplay.close();
+        }
       } finally {
         ownerStream.close();
       }

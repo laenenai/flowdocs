@@ -99,6 +99,48 @@ async function typeIntoSelectedSection(page, text) {
   await page.waitForTimeout(1_700);
 }
 
+async function selectAllInEditor(page) {
+  const editor = page.locator('.section-editor [contenteditable="true"]').first();
+  await step('waiting for the section editor before selecting text', () =>
+    editor.waitFor({state: 'visible', timeout: 30_000}),
+  );
+  await step('clicking into the section editor', () => editor.click());
+  await step('selecting the section text', () =>
+    page.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a'),
+  );
+}
+
+async function addCommentFromSelection(page, body) {
+  const toolbar = page.getByRole('toolbar', {name: 'Text formatting'});
+  await step('waiting for the floating comment action', () =>
+    toolbar.getByRole('button', {name: 'Add comment'}).waitFor({state: 'visible', timeout: 10_000}),
+  );
+  await step('opening the comment composer', () =>
+    toolbar.getByRole('button', {name: 'Add comment'}).click(),
+  );
+  const dialog = page.getByRole('dialog', {name: 'New comment'});
+  await step('waiting for the inline comment composer', () =>
+    dialog.waitFor({state: 'visible', timeout: 10_000}),
+  );
+  await step('writing the comment body', () => dialog.getByLabel('Comment body').fill(body));
+  await step('submitting the comment', () =>
+    dialog.getByRole('button', {name: 'Add comment'}).click(),
+  );
+  const comments = page.getByRole('complementary', {name: 'Comments'});
+  await step('waiting for the new comment thread', () =>
+    comments.getByText(body, {exact: false}).waitFor({state: 'visible', timeout: 30_000}),
+  );
+  return comments;
+}
+
+async function sectionHistoryRegion(page) {
+  return page.getByRole('region', {name: 'Section history'});
+}
+
+async function treeHistoryRegion(page) {
+  return page.getByRole('region', {name: 'Tree history'});
+}
+
 export async function runTreeProof({
   appUrl = process.env.APP_URL ?? 'http://localhost:5173',
 } = {}) {
@@ -196,6 +238,130 @@ export async function runTreeProof({
     );
     console.log('tree proof: nested section edit persisted the reload');
 
+    // --- Comments are scoped to the selected section ------------------------
+    const commentBody = `comment-${unique}`;
+    const commentReply = `reply-${unique}`;
+    const isolatedRootText = `root-comment-anchor-${unique}`;
+    await selectAllInEditor(page1);
+    const nestedComments = await addCommentFromSelection(page1, commentBody);
+    await step('replying to the section comment', async () => {
+      await nestedComments.getByLabel('Reply to comment').fill(commentReply);
+      await nestedComments.getByRole('button', {name: 'Reply', exact: true}).click();
+      await nestedComments
+        .getByText(commentReply, {exact: false})
+        .waitFor({state: 'visible', timeout: 30_000});
+    });
+    await step('resolving the section comment', async () => {
+      await nestedComments.getByRole('button', {name: 'Resolve', exact: true}).click();
+      await nestedComments
+        .getByRole('button', {name: 'Reopen', exact: true})
+        .waitFor({state: 'visible', timeout: 30_000});
+      await nestedComments
+        .getByText('0 open · 1 total', {exact: false})
+        .waitFor({state: 'visible', timeout: 30_000});
+    });
+    console.log('tree proof: section comment created, replied to, and resolved');
+
+    await step('switching to the root section for comment isolation', () =>
+      page1.getByRole('button', {name: 'Select Root section'}).click(),
+    );
+    await typeIntoSelectedSection(page1, isolatedRootText);
+    await selectAllInEditor(page1);
+    await step('opening a root-section comment composer', async () => {
+      const toolbar = page1.getByRole('toolbar', {name: 'Text formatting'});
+      await toolbar.getByRole('button', {name: 'Add comment'}).waitFor({state: 'visible', timeout: 10_000});
+      await toolbar.getByRole('button', {name: 'Add comment'}).click();
+    });
+    await step('asserting the nested comment does not leak into the root section', async () => {
+      const dialog = page1.getByRole('dialog', {name: 'New comment'});
+      await dialog.waitFor({state: 'visible', timeout: 10_000});
+      const rootComments = page1.getByRole('complementary', {name: 'Comments'});
+      assert.equal(
+        await rootComments.getByText(commentBody, {exact: false}).count(),
+        0,
+        'A comment must not appear in another section',
+      );
+      assert.equal(
+        await rootComments.getByText(commentReply, {exact: false}).count(),
+        0,
+        'A reply must not appear in another section',
+      );
+      await dialog.getByRole('button', {name: 'Cancel'}).click();
+    });
+    await step('closing the root-section comments panel', async () => {
+      const close = page1.getByRole('button', {name: 'Close comments'});
+      if ((await close.count()) > 0) await close.click();
+    });
+    console.log('tree proof: comments do not leak across sections');
+
+    // --- Section content history preview and restore ------------------------
+    await step('selecting the nested section for history', () =>
+      page1.getByRole('button', {name: 'Select Nested section'}).click(),
+    );
+    let sectionHistory;
+    let versionButtons;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      sectionHistory = await sectionHistoryRegion(page1);
+      versionButtons = sectionHistory.locator('.history-list button');
+      try {
+        await versionButtons.first().waitFor({state: 'visible', timeout: 15_000});
+        break;
+      } catch (error) {
+        if (attempt === 2) {
+          throw new Error(
+            `No section history versions were recorded: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+        await page1.reload({waitUntil: 'domcontentloaded'});
+        await page1.getByRole('button', {name: 'Select Nested section'}).waitFor({state: 'visible', timeout: 30_000});
+        await page1.getByRole('button', {name: 'Select Nested section'}).click();
+      }
+    }
+    const versionCount = await versionButtons.count();
+    let restoredPreview = '';
+    let restoreVersionLabel = '';
+    for (let index = versionCount - 1; index >= 0; index -= 1) {
+      await versionButtons.nth(index).click();
+      const preview = sectionHistory.getByLabel('Section version preview');
+      await preview.waitFor({state: 'visible', timeout: 10_000});
+      const previewText = (await preview.locator('pre').innerText()).trim();
+      if (!previewText.includes(marker)) {
+        restoredPreview = previewText;
+        restoreVersionLabel = await versionButtons.nth(index).innerText();
+        break;
+      }
+    }
+    if (restoreVersionLabel === '') {
+      throw new Error('No earlier section version differs from the edited content');
+    }
+    await step('restoring the earlier section version', async () => {
+      await sectionHistory
+        .getByRole('button', {name: /^Restore version/})
+        .click();
+      if (restoredPreview === 'This version is empty.') {
+        await page1.waitForFunction(
+          (needle) => {
+            const editor = document.querySelector('.section-editor');
+            return editor !== null && !editor.textContent.includes(needle);
+          },
+          marker,
+          {timeout: 30_000},
+        );
+      } else {
+        await page1.waitForFunction(
+          (needle) => {
+            const editor = document.querySelector('.section-editor');
+            return editor !== null && editor.textContent.includes(needle);
+          },
+          restoredPreview.slice(0, 40),
+          {timeout: 30_000},
+        );
+      }
+    });
+    console.log(`tree proof: section content restored from ${restoreVersionLabel.trim()}`);
+
     // --- Structured tree: review lifecycle ----------------------------------
     await step('returning to the tree gallery', () =>
       page1.getByRole('link', {name: 'Back to trees'}).click(),
@@ -240,6 +406,16 @@ export async function runTreeProof({
       panel.getByRole('heading', {name: 'Overview'}).waitFor({state: 'visible', timeout: 30_000}),
     );
     console.log(`tree proof: structured tree created at ${structuredUrl}`);
+
+    // Add the optional Details section before review so the accepted tree has
+    // a later structural version; restoring the earlier version after
+    // acceptance must therefore invalidate that acceptance.
+    await step('adding the optional Details section', () =>
+      page1.getByRole('button', {name: 'Add child to Tree'}).click(),
+    );
+    await step('waiting for the Details section', () =>
+      page1.getByRole('button', {name: 'Select Details'}).waitFor({state: 'visible', timeout: 30_000}),
+    );
 
     await step('asserting the failing blocking check disables submit', async () => {
       const overviewRow = sectionRow(page1, 'Overview');
@@ -421,6 +597,65 @@ export async function runTreeProof({
     });
     console.log('tree proof: reviewer accepted every required section; tree accepted');
 
+    // --- Tree structure history: restore invalidates the acceptance ---------
+    await step('returning to the accepted structured tree', () =>
+      page1.goto(structuredUrl, {waitUntil: 'domcontentloaded'}),
+    );
+    await step('waiting for the accepted tree state before restore', () =>
+      reviewPanel(page1)
+        .locator('.review-heading .review-state')
+        .filter({hasText: 'accepted'})
+        .waitFor({state: 'visible', timeout: 30_000}),
+    );
+    const treeHistory = await treeHistoryRegion(page1);
+    const treeVersionButtons = treeHistory.locator('.history-list button');
+    await step('waiting for the tree versions', () =>
+      treeVersionButtons.last().waitFor({state: 'visible', timeout: 30_000}),
+    );
+    assert.ok(
+      (await treeVersionButtons.count()) >= 2,
+      'The accepted tree must have an earlier structural version to restore',
+    );
+    await step('previewing the earlier tree version', async () => {
+      await treeVersionButtons.last().click();
+      const preview = treeHistory.getByLabel('Tree version preview');
+      await preview.waitFor({state: 'visible', timeout: 10_000});
+      const previewText = await preview.innerText();
+      assert.match(previewText, /sections/, 'The tree preview must summarize the restored structure');
+    });
+    await step('restoring the earlier tree version and invalidating acceptance', async () => {
+      await treeHistory
+        .getByRole('button', {name: /^Restore tree version/})
+        .click();
+      await page1.waitForFunction(
+        () => {
+          const state = document.querySelector('.review-heading .review-state');
+          return state !== null && state.textContent.trim() !== 'accepted';
+        },
+        undefined,
+        {timeout: 30_000},
+      );
+      await page1.waitForFunction(
+        () => !document.body.textContent.includes('Select Details'),
+        undefined,
+        {timeout: 30_000},
+      );
+    });
+    await step('asserting the restored structure and invalidated acceptance', async () => {
+      assert.equal(
+        await page1.getByRole('button', {name: 'Select Details'}).count(),
+        0,
+        'Restoring the earlier tree version must remove the later Details section',
+      );
+      assert.notEqual(
+        await treeState(page1),
+        'accepted',
+        'A non-noop tree restore must invalidate the previous acceptance',
+      );
+      await page1.getByRole('button', {name: 'Select Overview'}).waitFor({state: 'visible', timeout: 30_000});
+    });
+    console.log('tree proof: tree restore refreshed the structure and invalidated acceptance');
+
     await step('returning to the gallery after review', () =>
       page1.getByRole('link', {name: 'Back to trees'}).click(),
     );
@@ -474,7 +709,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
       ENCRYPTION_PROVIDER: 'local',
       ENCRYPTION_DEV_KEY: 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=',
       STORAGE_PROVIDER: 'local',
-      FLOWDOC_TOKEN_TTL: '90s',
+      FLOWDOC_TOKEN_TTL: '300s',
       BFF_SIGNING_KEY_FILE: signingKeyFile,
       BFF_ALLOW_EPHEMERAL_KEY: 'true',
     });
