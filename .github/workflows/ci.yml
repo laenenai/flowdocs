@@ -18,10 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      # env.ts fails closed in jwt mode without a host key. Unit tests that
-      # exercise JWT mode set their own variables before importing the module.
+      # Auth comes from Vitest's per-worker issuer; scripts/ci.mjs mints its
+      # own per-run server token. There is no AUTH_MODE or static token.
       NODE_ENV: test
-      AUTH_MODE: dev
       ENCRYPTION_PROVIDER: local
       STORAGE_PROVIDER: local
       TRANSLATION_PROVIDER: mock
