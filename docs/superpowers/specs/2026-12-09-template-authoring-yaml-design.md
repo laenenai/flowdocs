@@ -18,15 +18,23 @@ YAML and JSON.
 - Loading an existing template renders it in the currently selected format
   (`yaml` by default), not always JSON.
 - A conversion action rewrites the source between YAML and JSON.
-- The server remains the only parser and validator; the browser only emits YAML.
+- The server remains the authority for manifest parsing, normalization, and
+  validation; the browser emits YAML for display and conversion. The later
+  CodeMirror editor's syntax/schema tooling parses locally for highlighting
+  and advisory diagnostics only.
 - Both the sandbox and the Go showcase get the behavior through
   `flowdoc-template-authoring`; no app-specific changes.
-- The published package keeps zero runtime dependencies.
+- Keep the YAML work itself dependency-free; the package's overall
+  runtime-dependency posture is set by the later CodeMirror editor design
+  ([`2026-12-09-template-authoring-codemirror-design.md`](2026-12-09-template-authoring-codemirror-design.md)).
+  The YAML behavior described here is unchanged.
 
 ## Non-goals
 
-- Parsing YAML in the browser. YAML→JSON goes through the server's normalized
-  manifest, not a client parser.
+- Using a client parser as the validation or conversion authority. YAML→JSON
+  goes through the server's normalized manifest; the CodeMirror editor's
+  syntax/schema tooling may parse locally for highlighting and advisory
+  diagnostics, but it never gates publish.
 - Preserving comments or the original hand-written source. The registry stores
   only the normalized manifest; the original source is not available.
 - Converting half-typed or unvalidated text. Conversion is from a manifest the
@@ -52,7 +60,9 @@ Dependency decision:
 
 - `yaml@^2.9.1` (the library the server already uses) is added as a
   **devDependency only**, for round-trip tests of the emitter. It is excluded
-  from the published tarball; the package still has zero runtime dependencies.
+  from the published tarball; the package's runtime dependencies are now set
+  by the later CodeMirror editor design
+  ([`2026-12-09-template-authoring-codemirror-design.md`](2026-12-09-template-authoring-codemirror-design.md)).
 - This deliberately relaxes the original design's non-goal "a YAML
   parser/emitter or a code-editor package in the browser bundle". Only a small
   emitter is added; parsing and validation stay server-side. The user approved
@@ -107,8 +117,10 @@ Dependency decision:
   - conversion is disabled before validation;
   - a failed re-validation keeps Publish disabled;
   - the existing stale-load and stale-validation races still pass.
-- Package tests, typecheck, build, and `npm pack --dry-run` (tarball still has no
-  runtime dependency and no `yaml`).
+- Package tests, typecheck, build, and `npm pack --dry-run` (the tarball still
+  has no `yaml`; its runtime dependencies come from the later CodeMirror editor
+  design, see
+  [`2026-12-09-template-authoring-codemirror-design.md`](2026-12-09-template-authoring-codemirror-design.md)).
 - Sandbox and Go showcase suites still pass (shared component change only).
 
 ## Docs and release

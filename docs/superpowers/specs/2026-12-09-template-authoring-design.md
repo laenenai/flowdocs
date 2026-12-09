@@ -52,12 +52,15 @@ the surface is a source editor, not a guided form builder.
 - Authoring host-backed section types. The generic parser uses the deny-all
   host registry, so host sections fail validation just as they do in the CLI.
 - Deployment-scoped publishing from a browser token, including the Go showcase.
-- A YAML parser or a code-editor package in the browser bundle. The server
-  validates and normalizes; the editor is a plain textarea. The emitter half of
-  the original parser/emitter ban is superseded by
-  [`2026-12-09-template-authoring-yaml-design.md`](2026-12-09-template-authoring-yaml-design.md):
-  the package ships a small internal YAML emitter for loading and conversion,
-  while parsing and validation stay server-side.
+- Client-side parsing or validation as the authority. The original
+  parser/emitter/editor ban is superseded: the browser now runs a small
+  internal YAML emitter for loading and conversion
+  ([`2026-12-09-template-authoring-yaml-design.md`](2026-12-09-template-authoring-yaml-design.md))
+  and a CodeMirror 6 source editor whose syntax/schema tooling parses locally
+  for highlighting and advisory diagnostics
+  ([`2026-12-09-template-authoring-codemirror-design.md`](2026-12-09-template-authoring-codemirror-design.md)).
+  Server-side parsing, normalization, and validation remain authoritative and
+  are the only publish gate.
 - Reviving the sandbox app's production auth story. Its authoring page works in
   dev mode and shows a clear 401/403 when a collection token is missing.
 
@@ -371,7 +374,10 @@ Package metadata:
   export remains for bundlers that need it.
 - The `development` export condition lets both Vite apps run against source
   during `dev`; production builds use `dist` and must build the package first.
-- No runtime dependencies. React is a peer; testing libraries are dev-only.
+- Runtime dependencies: the editor ships CodeMirror 6 and its JSON-Schema
+  extension (see
+  [`2026-12-09-template-authoring-codemirror-design.md`](2026-12-09-template-authoring-codemirror-design.md));
+  React remains a peer, and testing libraries stay dev-only.
 - `README.md` documents installation, the `TemplateAuthoringClient` contract,
   the optional HTTP adapter, and the server endpoints.
 
@@ -485,9 +491,14 @@ Top to bottom:
    (`bucket` / `deployment`). Deployment disables the bucket field. The
    sandbox defaults to the first bucket; the showcase passes the BFF's
    configured demo bucket as `initialBucket`.
-3. **Source** — format toggle (YAML / JSON) and a monospace `<textarea>`.
-   `spellCheck={false}`, `autoCapitalize="off"`, labelled, with a character
-   count and the 256 KiB hint.
+3. **Source** — format toggle (YAML / JSON) and a CodeMirror 6 source editor
+   (superseding the original plain textarea; see
+   [`2026-12-09-template-authoring-codemirror-design.md`](2026-12-09-template-authoring-codemirror-design.md)).
+   The editor adds YAML/JSON highlighting, line numbers, folding, search,
+   bracket matching, undo/redo, and advisory schema-aware completion and
+   inline checks. A visible label, the character count, and the 256 KiB hint
+   stay; inline assistance switches off above 128 KiB. Editing still
+   invalidates validation exactly as before.
 4. **Load an existing template** — options from
    `listTemplates(selectedBucket)`; selecting one fetches `getTemplate`, inserts
    its manifest in the currently selected format (YAML by default). It also
@@ -593,7 +604,9 @@ Pure helpers live in `src/model.ts` and are tested without a DOM:
 - Errors echo only the author's own manifest values and the parser's path;
   no stack, environment, or database detail.
 - `Cache-Control: no-store` on both responses.
-- The package has no runtime dependencies and no Go code change.
+- The package ships the CodeMirror editor's runtime dependencies (see
+  [`2026-12-09-template-authoring-codemirror-design.md`](2026-12-09-template-authoring-codemirror-design.md));
+  React remains a peer, and there is no Go code change.
 
 ## Testing
 
@@ -654,8 +667,10 @@ This is a multi-part project delivered as two plans in the same v3 worktree:
 (1) two server routes and their auth rule, a new published React package with
 build/pack/release wiring and tests, sandbox integration, and docs, and (2) a
 small Go-showcase integration that consumes the package. It adds one workspace
-package and lockfile entries, but no external runtime dependency, migration, or
-Go code.
+package and lockfile entries, but no migration or Go code. The package's
+original zero-runtime-dependency posture was later reversed by the CodeMirror
+editor design
+([`2026-12-09-template-authoring-codemirror-design.md`](2026-12-09-template-authoring-codemirror-design.md)).
 
 ## Left to the builder
 
