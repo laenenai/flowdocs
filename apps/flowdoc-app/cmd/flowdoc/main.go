@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/appdb"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/auth"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/config"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/flowdoc"
@@ -59,6 +60,21 @@ func run() error {
 	// boot instead of hanging it.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// The BFF owns a separate app database for people, membership, and
+	// commands. The development stack opts into forward-only migrations;
+	// production starts against an already migrated database by default.
+	if cfg.AppAutoMigrate {
+		if err := appdb.Migrate(ctx, cfg.AppDatabaseURL); err != nil {
+			return fmt.Errorf("migrate app database: %w", err)
+		}
+	}
+	pool, err := appdb.Open(ctx, cfg.AppDatabaseURL, int32(cfg.AppDBMaxConns))
+	if err != nil {
+		return fmt.Errorf("open app database: %w", err)
+	}
+	defer pool.Close()
+	appStore := appdb.NewStore(pool)
 
 	// The signing key: a configured file, or — only when ephemeral
 	// keys are allowed — a key this process generates and forgets.
@@ -117,6 +133,8 @@ func run() error {
 		Checker:    checker,
 		Authorizer: authorizer,
 		APIProxy:   apiProxy,
+		APITokens:  tokens,
+		AppStore:   appStore,
 		Web:        webassets.NewHandler(build),
 	})
 

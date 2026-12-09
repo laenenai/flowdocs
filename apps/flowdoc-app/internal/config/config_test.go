@@ -28,6 +28,9 @@ var allKeys = []string{
 	"BFF_ALLOW_EPHEMERAL_KEY",
 	"API_UPSTREAM",
 	"COLLAB_URL",
+	"APP_DATABASE_URL",
+	"APP_AUTO_MIGRATE",
+	"APP_DB_MAX_CONNS",
 	"BFF_SESSION_TTL",
 	"BFF_COOKIE_NAME",
 	"BFF_SECURE_COOKIES",
@@ -47,6 +50,7 @@ var minimalEnv = map[string]string{
 	"FLOWDOC_AUDIENCE":  "flowdoc",
 	"API_UPSTREAM":      "http://localhost:3000",
 	"COLLAB_URL":        "ws://localhost:1234",
+	"APP_DATABASE_URL":  "postgres://lexical@127.0.0.1:55432/flowdoc_app",
 }
 
 // setEnv pins every variable Load reads to a known state and then applies the
@@ -105,6 +109,43 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.DemoRole != "owner" {
 		t.Errorf("DemoRole = %q, want %q", cfg.DemoRole, "owner")
+	}
+	if cfg.AppAutoMigrate {
+		t.Error("AppAutoMigrate = true, want false")
+	}
+	if cfg.AppDBMaxConns != 4 {
+		t.Errorf("AppDBMaxConns = %d, want 4", cfg.AppDBMaxConns)
+	}
+}
+
+func TestLoadRequiresAppDatabase(t *testing.T) {
+	setEnv(t, minimalEnv)
+	unset(t, "APP_DATABASE_URL")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want an error naming APP_DATABASE_URL")
+	}
+	if !strings.Contains(err.Error(), "APP_DATABASE_URL") {
+		t.Errorf("Load() error = %q, want it to name APP_DATABASE_URL", err)
+	}
+}
+
+func TestLoadRejectsInvalidAppDBMaxConns(t *testing.T) {
+	for _, value := range []string{"0", "many"} {
+		t.Run(value, func(t *testing.T) {
+			env := maps.Clone(minimalEnv)
+			env["APP_DB_MAX_CONNS"] = value
+			setEnv(t, env)
+
+			_, err := Load()
+			if err == nil {
+				t.Fatal("Load() error = nil, want an error naming APP_DB_MAX_CONNS")
+			}
+			if !strings.Contains(err.Error(), "APP_DB_MAX_CONNS") {
+				t.Errorf("Load() error = %q, want it to name APP_DB_MAX_CONNS", err)
+			}
+		})
 	}
 }
 

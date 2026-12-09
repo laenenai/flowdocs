@@ -13,6 +13,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/appdb"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/auth"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/config"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/proxy"
@@ -44,6 +45,22 @@ func (fakeProvider) VerifyIDToken(context.Context, string, string) (*auth.Identi
 // Compile-time proof that the fake satisfies the interface the router
 // mounts.
 var _ auth.Provider = fakeProvider{}
+
+// routerAppStore combines the people/commands fake with a successful bootstrap
+// so the router test can prove requests reach each group of app handlers.
+type routerAppStore struct {
+	peopleCommandStore
+	bootstrapCalls int
+	gotDocumentID  string
+}
+
+func (s *routerAppStore) BootstrapMembership(_ context.Context, documentID string, _ appdb.Person) ([]appdb.Member, bool, error) {
+	s.bootstrapCalls++
+	s.gotDocumentID = documentID
+	return nil, true, nil
+}
+
+var _ appdb.Store = (*routerAppStore)(nil)
 
 // upstreamCounter is a fake FlowDoc API that counts what the proxy
 // forwards, so a test can prove an anonymous request never left the
@@ -293,6 +310,88 @@ func TestRouterMountsTheAuthRoutes(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("GET /bff/collab-token: status = %d, want %d", rec.Code, http.StatusUnauthorized)
 	}
+}
+
+// TestRouterMountsAppRoutes pins the app store handlers to their public
+// paths and proves missing app wiring refuses the request visibly.
+func TestRouterMountsAppRoutes(t *testing.T) {
+	sessions := handlerSessionStore{sess: session.Session{
+		ID: "session-1",
+		Identity: token.Identity{
+			ID: "user-1", Name: "Ada Lovelace", Email: "ada@example.com",
+		},
+		ExpiresAt: time.Now().Add(time.Hour),
+	}}
+	store := &routerAppStore{}
+	store.searchResult = []appdb.Person{{ID: "ada@example.com", Label: "Ada Lovelace", Detail: "Legal"}}
+	store.commandsResult = []appdb.Command{{ID: "insert-date", Label: "Insert date", Template: "{{today}}"}}
+	checker := &accessChecker{}
+	handler := New(config.Config{}, Deps{
+		Sessions: sessions,
+		Checker:  checker,
+		AppStore: store,
+		APITokens: func(context.Context, *http.Request) (string, error) {
+			return "api-token", nil
+		},
+	})
+	do := func(method, target string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, target, nil)
+		r.AddCookie(&http.Cookie{Name: defaultSessionCookieName, Value: "session-1"})
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, r)
+		return rec
+	}
+
+	t.Run("people", func(t *testing.T) {
+		rec := do(http.MethodGet, "/bff/people")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body = %q", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Content-Type"); got != "application/json" {
+			t.Errorf("Content-Type = %q, want application/json", got)
+		}
+		wantBody := `{"people":[{"id":"ada@example.com","label":"Ada Lovelace","detail":"Legal"}]}`
+		if got := rec.Body.String(); got != wantBody {
+			t.Errorf("body = %q, want %q", got, wantBody)
+		}
+	})
+
+	t.Run("commands", func(t *testing.T) {
+		rec := do(http.MethodGet, "/bff/commands")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body = %q", rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Commands []commandResponse `json:"commands"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode commands error = %v, want nil; body = %q", err, rec.Body.String())
+		}
+		if len(body.Commands) != 1 || body.Commands[0].ID != "insert-date" {
+			t.Errorf("commands = %+v, want the fake store's command", body.Commands)
+		}
+	})
+
+	t.Run("bootstrap", func(t *testing.T) {
+		rec := do(http.MethodPost, "/bff/documents/"+accessTestDocumentID+"/members/bootstrap")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body = %q", rec.Code, rec.Body.String())
+		}
+		if store.bootstrapCalls != 1 || store.gotDocumentID != accessTestDocumentID {
+			t.Errorf("bootstrap calls/document = %d/%q, want 1/%q", store.bootstrapCalls, store.gotDocumentID, accessTestDocumentID)
+		}
+		if checker.gotToken != "api-token" || checker.gotDoc != accessTestDocumentID {
+			t.Errorf("checker token/document = %q/%q, want api-token/%q", checker.gotToken, checker.gotDoc, accessTestDocumentID)
+		}
+	})
+
+	t.Run("nil app store", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		New(config.Config{}, Deps{Sessions: sessions}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/bff/people", nil))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("status = %d, want 503; body = %q", rec.Code, rec.Body.String())
+		}
+	})
 }
 
 // TestRouterProxiesAPIUnauthenticated pins the anonymous proxy path
