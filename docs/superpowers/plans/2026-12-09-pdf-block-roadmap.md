@@ -13,8 +13,8 @@ parallel in separate worktrees and merge afterward.
 | 1c | `2026-12-09-pdf-package-surface.md` | Extension injection, `PdfViewer` shell, adapters, renderer factory, public exports, package tests | none | `packages/react/src/pdf`, `packages/react/src/extensions.ts`, `packages/react/src/index.ts`, `packages/react/src/types.ts` |
 | 1d | `2026-12-09-pdf-security-gate.md` | CSP/headers, worker isolation policy, active-content and resource caps, supply-chain checks, threat model, kill switch | none (policy + server/platform files) | `apps/flowdoc-app/internal/httpserver`, `packages/server/src/api.ts` headers, `.github/workflows`, `docs/SECURITY.md`, security scripts |
 | 2 | PDF block, viewer, and text (write after 1a and 1c) | PDF asset path, `PdfNode`, thumbnail, modal viewer, tiles, text layer, find | 1a, 1c | `packages/react/src/pdf`, `packages/server/src/assets*`, `packages/server/src/flowdoc` |
-| 3 | PDF marks, comments, and archive (write after 1b and 2) | `pdf_annotations`, PDF anchors, annotation adapter, unified comments, `annotations.json`, archive | 1b, 2 | `packages/react/src/pdf`, `packages/server/src/pdf*`, migrations |
-| 4 | Go showcase and E2E (write after 1b, 1c, 2) | `/pdf` demo, sample PDF, BFF token branch, integration guide, Playwright Chromium/WebKit E2E, CI | 1b, 1c, 2 | `apps/flowdoc-app`, `scripts/pdf-e2e.mjs`, `docs/pdf-integration.md` |
+| 3 | `2026-12-09-pdf-marks-comments.md` — PDF marks, comments, and archive (write after 1b and 2) | `pdf_annotations`, PDF anchors, annotation adapter, unified comments, `annotations.json`, archive | 1b, 2 | `packages/react/src/pdf`, `packages/server/src/pdf*`, migrations |
+| 4 | `2026-12-09-pdf-go-showcase-e2e.md` — Go showcase and E2E (write after 1b, 1c, 2, 3) | `/pdf` demo, sample PDF, BFF token branch, integration guide, Playwright Chromium/WebKit E2E, CI | 1b, 1c, 2 | `apps/flowdoc-app`, `scripts/pdf-e2e.mjs`, `docs/pdf-integration.md` |
 | 5 | Security release gate closes (after 1d and 4) | Audit events, metrics, SBOM, threat model sign-off, kill switch, performance hardening | 1d, 4 | cross-cutting |
 
 **Gate rules:**
