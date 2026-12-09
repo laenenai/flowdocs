@@ -157,21 +157,22 @@ mod engine {
     extern "C" {
         pub type PdfiumEngine;
 
-        /// Opens a document; returns a nonzero handle or 0 on failure.
-        #[wasm_bindgen(method, js_name = "openDocument")]
-        fn open_document(this: &PdfiumEngine, bytes: &[u8]) -> u32;
+        /// Opens a document; `catch` keeps JavaScript exceptions from escaping
+        /// the facade as untyped errors.
+        #[wasm_bindgen(method, catch, js_name = "openDocument")]
+        fn open_document(this: &PdfiumEngine, bytes: &[u8]) -> Result<u32, JsValue>;
 
         /// Reason for the most recent `openDocument` failure.
-        #[wasm_bindgen(method, js_name = "lastError")]
-        fn last_error(this: &PdfiumEngine) -> String;
+        #[wasm_bindgen(method, catch, js_name = "lastError")]
+        fn last_error(this: &PdfiumEngine) -> Result<String, JsValue>;
 
         /// Page count of the document behind `handle`.
-        #[wasm_bindgen(method, js_name = "pageCount")]
-        fn page_count(this: &PdfiumEngine, handle: u32) -> u32;
+        #[wasm_bindgen(method, catch, js_name = "pageCount")]
+        fn page_count(this: &PdfiumEngine, handle: u32) -> Result<u32, JsValue>;
 
         /// Closes the document behind `handle` and frees its buffer.
-        #[wasm_bindgen(method, js_name = "closeDocument")]
-        fn close_document(this: &PdfiumEngine, handle: u32);
+        #[wasm_bindgen(method, catch, js_name = "closeDocument")]
+        fn close_document(this: &PdfiumEngine, handle: u32) -> Result<(), JsValue>;
     }
 
     thread_local! {
@@ -183,34 +184,54 @@ mod engine {
         ENGINE.with_borrow_mut(|slot| *slot = Some(engine));
     }
 
-    fn with_engine<T>(call: impl FnOnce(&PdfiumEngine) -> T) -> Result<T, PdfError> {
-        let engine = ENGINE.with_borrow(|slot| slot.clone());
-        match engine {
-            Some(engine) => Ok(call(&engine.unchecked_into::<PdfiumEngine>())),
-            None => Err(PdfError::engine_unavailable()),
-        }
+    fn registered_engine() -> Result<PdfiumEngine, PdfError> {
+        let Some(engine) = ENGINE.with_borrow(|slot| slot.clone()) else {
+            return Err(PdfError::engine_unavailable());
+        };
+        Ok(engine.unchecked_into::<PdfiumEngine>())
+    }
+
+    fn js_failure(error: &JsValue) -> PdfError {
+        let detail = error.as_string().unwrap_or_else(|| format!("{error:?}"));
+        PdfError::open_failed(format!(
+            "the PDFium engine threw at the JS boundary: {detail}"
+        ))
     }
 
     /// Loads `bytes` into the engine; `Ok(handle)` or the typed failure.
     pub fn open(bytes: &[u8]) -> Result<u32, PdfError> {
-        with_engine(|engine| {
-            let handle = engine.open_document(bytes);
-            if handle == 0 {
-                Err(PdfError::open_failed(engine.last_error()))
-            } else {
-                Ok(handle)
-            }
-        })?
+        let engine = registered_engine()?;
+        let handle = engine
+            .open_document(bytes)
+            .map_err(|error| js_failure(&error))?;
+        if handle == 0 {
+            // If even error reporting fails, keep the error typed and provide
+            // a useful fallback instead of allowing an exception to escape.
+            let message = engine.last_error().unwrap_or_else(|_| {
+                "the PDFium engine failed without reporting a reason".to_string()
+            });
+            return Err(PdfError::open_failed(message));
+        }
+        Ok(handle)
     }
 
-    /// Page count of the document behind `handle`.
+    /// Page count of the document behind `handle`. A failed query keeps the
+    /// existing return-0 contract and never throws across the JS boundary.
     pub fn pages(handle: u32) -> u32 {
-        with_engine(|engine| engine.page_count(handle)).unwrap_or(0)
+        registered_engine()
+            .and_then(|engine| {
+                engine
+                    .page_count(handle)
+                    .map_err(|error| js_failure(&error))
+            })
+            .unwrap_or(0)
     }
 
-    /// Closes the document behind `handle`.
+    /// Closes the document behind `handle`; Drop must never throw.
     pub fn close(handle: u32) {
-        let _ = with_engine(|engine| engine.close_document(handle));
+        if let Ok(engine) = registered_engine() {
+            let _ = engine.close_document(handle);
+        }
     }
 }
 

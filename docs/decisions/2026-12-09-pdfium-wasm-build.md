@@ -91,13 +91,20 @@ JS viewer → wasm facade (this crate)
                         └─ vendored pdfium.mjs + pdfium.wasm (pinned)
 ```
 
-`js/pdfium-glue.mjs` is the single place that talks to the vendored module.
-Its open/close sequence mirrors the MIT-licensed loader inside
+`js/pdfium-glue.mjs` is the single place that talks to the vendored module
+and is free of Node built-ins. `loadPdfium({wasmBinary})` accepts injected
+bytes; `loadPdfium({url, expectedSha256})` fetches a browser/worker URL and
+verifies it with Web Crypto before initialization. Only the Node test helper
+`test-helpers/load-facade.mjs` reads the vendored binary from disk and injects
+those bytes. Its open/close sequence mirrors the MIT-licensed loader inside
 `@hyzyla/pdfium` (`FPDF_LoadMemDocument` into the engine heap, error mapping
-via `FPDF_GetLastError`, `FPDF_CloseDocument` then `free`). Everything above
-it stays behind the coarse facade contract (`open_document`, `page_count`,
-and the later `page_info`, `render_tile`, `text_page`), so a future engine
-swap only touches the glue.
+via `FPDF_GetLastError`, `FPDF_CloseDocument` then `free`). Allocation and
+PDF engine runtime failures are caught in the adapter, JavaScript boundary
+calls use wasm-bindgen's `catch`, and document-open failures surface as typed
+`OpenFailed` errors rather than escaping JavaScript exceptions. Everything
+above it stays behind the coarse facade contract (`open_document`,
+`page_count`, and the later `page_info`, `render_tile`, `text_page`), so a
+future engine swap only touches the glue.
 
 Known trade-offs:
 

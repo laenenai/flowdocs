@@ -5,7 +5,7 @@
 // Requires the artifacts produced by:
 //   node scripts/pdfium/fetch-pdfium.mjs    (vendored engine, hash-verified)
 //   npm run build -w pdfium-wasm            (wasm-pack output in pkg/)
-import {access} from 'node:fs/promises';
+import {access, readFile} from 'node:fs/promises';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 
@@ -50,7 +50,8 @@ async function createFacade() {
   await facade.default({
     module_or_path: readFileSync(new URL('../pkg/pdfium_wasm_bg.wasm', import.meta.url)),
   });
-  const {createPdfiumEngine} = await import('../js/pdfium-glue.mjs');
-  facade.init_engine(await createPdfiumEngine());
+  const {loadPdfium} = await import('../js/pdfium-glue.mjs');
+  const wasmBinary = await readFile(new URL('../vendor/pdfium/pdfium.wasm', import.meta.url));
+  facade.init_engine(await loadPdfium({wasmBinary}));
   return facade;
 }
