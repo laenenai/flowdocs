@@ -4,7 +4,7 @@ import {cleanup, fireEvent, render, screen, waitFor, within} from '@testing-libr
 
 import {TemplateAuthoring} from './TemplateAuthoring.js';
 import {TemplateAuthoringHttpError} from './errors.js';
-import type {TemplateAuthoringClient, TemplateSummary} from './types.js';
+import type {TemplateAuthoringClient, TemplateSummary, TemplateValidationResult} from './types.js';
 
 // The repo has no @testing-library/jest-dom dependency; register the single
 // DOM matcher these assertions need (the brief writes `toBeDisabled()`
@@ -88,6 +88,34 @@ describe('TemplateAuthoring', () => {
     expect(screen.getByRole('button', {name: 'Publish'})).not.toBeDisabled();
     fireEvent.change(source, {target: {value: `${SOURCE} `}});
     expect(screen.getByRole('button', {name: 'Publish'})).toBeDisabled();
+  });
+
+  it('drops a validation result that resolves after the source changes', async () => {
+    let resolveValidation: ((result: TemplateValidationResult) => void) | undefined;
+    client.validateTemplateSource.mockImplementationOnce(
+      () =>
+        new Promise<TemplateValidationResult>((resolve) => {
+          resolveValidation = resolve;
+        }),
+    );
+    render(<TemplateAuthoring client={client} />);
+    const source = screen.getByLabelText('Manifest source');
+    fireEvent.change(source, {target: {value: SOURCE}});
+    fireEvent.click(screen.getByRole('button', {name: 'Validate'}));
+    expect(resolveValidation).toBeDefined();
+    // Edit while the validation request is still in flight.
+    fireEvent.change(source, {target: {value: `${SOURCE} `}});
+    resolveValidation?.({
+      valid: true,
+      manifest: {schema: 1, id: 'test-policy', version: '1.0.0', label: 'Test policy'},
+      manifestHash: 'abc123',
+    });
+    // The stale request settles (Validate re-enables) but its result is
+    // dropped: no preview appears and Publish stays gated on nothing.
+    await waitFor(() => expect(screen.getByRole('button', {name: 'Validate'})).not.toBeDisabled());
+    expect(screen.getByRole('button', {name: 'Publish'})).toBeDisabled();
+    expect(screen.queryByText('test-policy')).toBeNull();
+    expect(screen.queryByText('abc123')).toBeNull();
   });
 
   it('loads an existing template as JSON', async () => {

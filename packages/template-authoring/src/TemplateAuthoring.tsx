@@ -58,6 +58,8 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
   const [busy, setBusy] = useState(false);
 
   const publishRef = useRef<HTMLButtonElement>(null);
+  /** Bumped whenever the source/format changes; in-flight validation results from an older generation are dropped. */
+  const validateGeneration = useRef(0);
   const bucketId = useId();
   const scopeId = useId();
   const formatId = useId();
@@ -109,6 +111,7 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
 
   /** Editing the source or format invalidates everything derived from it. */
   const invalidate = (): void => {
+    validateGeneration.current += 1;
     setValidation('idle');
     setValidated(null);
     setError(null);
@@ -131,11 +134,16 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
   };
 
   const handleValidate = async (): Promise<void> => {
+    const generation = validateGeneration.current;
     setBusy(true);
     setValidation('validating');
     setError(null);
     try {
       const result = await client.validateTemplateSource(validateBody({source, format}));
+      // The request describes the source/format it was sent with; if either
+      // changed while it was in flight, the result is stale and must not
+      // re-enable Publish for content that was never validated.
+      if (generation !== validateGeneration.current) return;
       if (result.valid) {
         setValidation('valid');
         setValidated({manifest: result.manifest, manifestHash: result.manifestHash});
@@ -145,6 +153,7 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
         setError({kind: 'errors', errors: result.errors});
       }
     } catch (caught) {
+      if (generation !== validateGeneration.current) return;
       setValidation('idle');
       setValidated(null);
       setError({kind: 'message', message: describePublishError(caught)});
