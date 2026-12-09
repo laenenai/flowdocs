@@ -42,8 +42,10 @@ function renderOutline(overrides: Partial<TreeOutlineProps> = {}) {
   const props: TreeOutlineProps = {
     nodes: [],
     rootId: 'root',
-    selectedId: null,
-    onSelect: vi.fn(),
+    activeId: null,
+    visibleId: null,
+    statusByNode: new Map(),
+    onActivate: vi.fn(),
     onAdd: vi.fn(),
     onRename: vi.fn(),
     onMove: vi.fn(),
@@ -55,226 +57,138 @@ function renderOutline(overrides: Partial<TreeOutlineProps> = {}) {
 }
 
 describe('TreeOutline', () => {
-  it('renders root-first order regardless of the nodes array order', () => {
-    const root = node({
-      id: 'root',
-      parentId: null,
-      position: 0,
-      label: 'Tree',
-      authoring: authoring(),
-    });
+  it('renders root-first order and collapses/expands a subtree', () => {
+    const root = node({ id: 'root', parentId: null, position: 0, label: 'Tree', authoring: authoring() });
     const second = node({ id: 'second', parentId: 'root', position: 1, label: 'Second' });
     const first = node({ id: 'first', parentId: 'root', position: 0, label: 'First' });
     renderOutline({ nodes: [second, root, first] });
 
-    const labels = screen.getAllByRole('listitem').map((item) => item.textContent ?? '');
+    const labels = screen.getAllByRole('treeitem').map((item) => item.textContent ?? '');
     expect(labels[0]).toContain('Tree');
     expect(labels[1]).toContain('First');
     expect(labels[2]).toContain('Second');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse Tree' }));
+    expect(screen.queryByText('First')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Tree' }));
+    expect(screen.getByText('First')).toBeTruthy();
   });
 
-  it('selects a node', () => {
+  it('separates the visible row from the active row', () => {
+    const root = node({ id: 'root', parentId: null, position: 0, label: 'Tree', authoring: authoring() });
+    const child = node({ id: 'child', parentId: 'root', position: 0, label: 'Intro' });
+    renderOutline({ nodes: [root, child], activeId: 'root', visibleId: 'child' });
+
+    expect(screen.getByRole('button', { name: 'Select Tree' }).getAttribute('aria-current')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Select Intro' }).getAttribute('aria-current')).toBeNull();
+    expect(screen.getByRole('treeitem', { name: /Intro/ }).className).toContain('is-visible');
+  });
+
+  it('activates a node from the row or Enter', () => {
     const root = node({ id: 'root', parentId: null, position: 0, label: 'Tree', authoring: authoring() });
     const props = renderOutline({ nodes: [root] });
-
-    fireEvent.click(screen.getByRole('button', { name: 'Select Tree' }));
-    expect(props.onSelect).toHaveBeenCalledWith('root');
+    const row = screen.getByRole('button', { name: 'Select Tree' });
+    fireEvent.click(row);
+    expect(props.onActivate).toHaveBeenCalledWith('root');
+    fireEvent.keyDown(row, { key: 'Enter' });
+    expect(props.onActivate).toHaveBeenCalledTimes(2);
   });
 
-  it('adds a child with the server-declared option and next position', () => {
+  it('shows a status chip only when the projection has one', () => {
+    const root = node({ id: 'root', parentId: null, position: 0, label: 'Tree', authoring: authoring() });
+    const child = node({ id: 'child', parentId: 'root', position: 0, label: 'Intro' });
+    renderOutline({
+      nodes: [root, child],
+      statusByNode: new Map([['root', { state: 'accepted', blockingFailures: 0 }], ['child', { state: 'draft', blockingFailures: 2 }]]),
+    });
+    expect(screen.getByText('Accepted')).toBeTruthy();
+    expect(screen.getByText('Draft · 2 blocking')).toBeTruthy();
+  });
+
+  it('puts only server-allowed actions in the row menu', () => {
     const root = node({
-      id: 'root',
-      parentId: null,
-      position: 0,
-      label: 'Tree',
+      id: 'root', parentId: null, position: 0, label: 'Tree',
       authoring: authoring({
         addOptions: [{ sectionTypeKey: 'section', placementKey: null, label: 'Section' }],
-        actions: {
-          addChild: true,
-          rename: false,
-          reorder: false,
-          reparent: false,
-          remove: false,
-          removeReason: 'root',
-        },
+        actions: { addChild: true, rename: true, reorder: false, reparent: false, remove: false, removeReason: 'root' },
+      }),
+    });
+    renderOutline({ nodes: [root] });
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Tree' }));
+    expect(screen.getByRole('button', { name: 'Add child to Tree' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Rename Tree' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Remove Tree' })).toBeNull();
+  });
+
+  it('adds a child from the menu with the next position', () => {
+    const root = node({
+      id: 'root', parentId: null, position: 0, label: 'Tree',
+      authoring: authoring({
+        addOptions: [{ sectionTypeKey: 'section', placementKey: null, label: 'Section' }],
+        actions: { addChild: true, rename: false, reorder: false, reparent: false, remove: false, removeReason: 'root' },
       }),
     });
     const child = node({ id: 'child', parentId: 'root', position: 0, label: 'Intro' });
     const props = renderOutline({ nodes: [root, child] });
-
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Tree' }));
     fireEvent.click(screen.getByRole('button', { name: 'Add child to Tree' }));
     expect(props.onAdd).toHaveBeenCalledWith('root', 'section', null, 1);
   });
 
-  it('renames a node through the inline editor', () => {
+  it('renames from the menu', () => {
     const child = node({
-      id: 'child',
-      parentId: 'root',
-      position: 0,
-      label: 'Intro',
-      authoring: authoring({
-        actions: {
-          addChild: false,
-          rename: true,
-          reorder: false,
-          reparent: false,
-          remove: false,
-          removeReason: null,
-        },
-      }),
+      id: 'child', parentId: 'root', position: 0, label: 'Intro',
+      authoring: authoring({ actions: { addChild: false, rename: true, reorder: false, reparent: false, remove: false, removeReason: null } }),
     });
     const props = renderOutline({ nodes: [child] });
-
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Intro' }));
     fireEvent.click(screen.getByRole('button', { name: 'Rename Intro' }));
-    fireEvent.change(screen.getByLabelText('New name for Intro'), {
-      target: { value: '  Introduction  ' },
-    });
+    fireEvent.change(screen.getByLabelText('New name for Intro'), { target: { value: '  Introduction  ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save name for Intro' }));
-
     expect(props.onRename).toHaveBeenCalledWith('child', 'Introduction');
   });
 
-  it('moves a node up using its parent and previous position', () => {
-    const child = node({
-      id: 'child',
-      parentId: 'root',
-      position: 1,
-      label: 'Intro',
-      authoring: authoring({
-        actions: {
-          addChild: false,
-          rename: false,
-          reorder: true,
-          reparent: false,
-          remove: false,
-          removeReason: null,
-        },
-      }),
-    });
-    const props = renderOutline({ nodes: [child] });
-
-    fireEvent.click(screen.getByRole('button', { name: 'Move Intro up' }));
-    expect(props.onMove).toHaveBeenCalledWith('child', 'root', 0);
-  });
-
-  it('reparents a node through the server-allowed parent and position controls', () => {
-    const root = node({
-      id: 'root',
-      parentId: null,
-      position: 0,
-      label: 'Tree',
-      authoring: authoring({
-        actions: {
-          addChild: false,
-          rename: false,
-          reorder: false,
-          reparent: false,
-          remove: false,
-          removeReason: 'root',
-        },
-      }),
-    });
+  it('moves and reparents from the menu', () => {
+    const root = node({ id: 'root', parentId: null, position: 0, label: 'Tree', authoring: authoring() });
     const intro = node({
-      id: 'intro',
-      parentId: 'root',
-      position: 0,
-      label: 'Intro',
-      authoring: authoring({
-        actions: {
-          addChild: false,
-          rename: false,
-          reorder: false,
-          reparent: true,
-          remove: false,
-          removeReason: null,
-        },
-      }),
+      id: 'intro', parentId: 'root', position: 1, label: 'Intro',
+      authoring: authoring({ actions: { addChild: false, rename: false, reorder: true, reparent: true, remove: false, removeReason: null } }),
     });
-    const details = node({ id: 'details', parentId: 'root', position: 1, label: 'Details' });
+    const details = node({ id: 'details', parentId: 'root', position: 2, label: 'Details' });
     const props = renderOutline({ nodes: [root, intro, details] });
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Intro' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Move Intro up' }));
+    expect(props.onMove).toHaveBeenCalledWith('intro', 'root', 0);
 
-    fireEvent.change(screen.getByLabelText('New parent for Intro'), {
-      target: { value: 'details' },
-    });
-    fireEvent.change(screen.getByLabelText('New position for Intro'), {
-      target: { value: '2' },
-    });
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Intro' }));
+    fireEvent.change(screen.getByLabelText('New parent for Intro'), { target: { value: 'details' } });
+    fireEvent.change(screen.getByLabelText('New position for Intro'), { target: { value: '2' } });
     fireEvent.click(screen.getByRole('button', { name: 'Move Intro to parent' }));
-
-    expect(props.onMove).toHaveBeenCalledWith('intro', 'details', 2);
+    expect(props.onMove).toHaveBeenLastCalledWith('intro', 'details', 2);
   });
 
-  it('does not render reparent controls when the server omits the action', () => {
-    const child = node({
-      id: 'child',
-      parentId: 'root',
-      position: 0,
-      label: 'Intro',
-      authoring: authoring({
-        actions: {
-          addChild: false,
-          rename: false,
-          reorder: false,
-          reparent: false,
-          remove: false,
-          removeReason: null,
-        },
-      }),
-    });
-    renderOutline({ nodes: [child] });
-
-    expect(screen.queryByLabelText('New parent for Intro')).toBeNull();
-    expect(screen.queryByLabelText('New position for Intro')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Move Intro to parent' })).toBeNull();
-  });
-
-  it('removes a node only when the server allows it', () => {
+  it('removes only when allowed', () => {
     const removable = node({
-      id: 'removable',
-      parentId: 'root',
-      position: 0,
-      label: 'Removable',
-      authoring: authoring({
-        actions: {
-          addChild: false,
-          rename: false,
-          reorder: false,
-          reparent: false,
-          remove: true,
-          removeReason: null,
-        },
-      }),
+      id: 'removable', parentId: 'root', position: 0, label: 'Removable',
+      authoring: authoring({ actions: { addChild: false, rename: false, reorder: false, reparent: false, remove: true, removeReason: null } }),
     });
     const fixed = node({
-      id: 'fixed',
-      parentId: 'root',
-      position: 1,
-      label: 'Fixed',
-      authoring: authoring({
-        actions: {
-          addChild: false,
-          rename: false,
-          reorder: false,
-          reparent: false,
-          remove: false,
-          removeReason: 'required',
-        },
-      }),
+      id: 'fixed', parentId: 'root', position: 1, label: 'Fixed',
+      authoring: authoring({ actions: { addChild: false, rename: false, reorder: false, reparent: false, remove: false, removeReason: 'required' } }),
     });
     const props = renderOutline({ nodes: [removable, fixed] });
-
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Removable' }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove Removable' }));
     expect(props.onRemove).toHaveBeenCalledWith('removable');
+    expect(screen.queryByRole('button', { name: 'More actions for Fixed' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Fixed' }));
     expect(screen.queryByRole('button', { name: 'Remove Fixed' })).toBeNull();
   });
 
-  it('renders no authoring actions when the server omits the hint', () => {
-    const child = node({ id: 'child', parentId: 'root', position: 0, label: 'Read only' });
-    renderOutline({ nodes: [child] });
-
-    expect(screen.queryByRole('button', { name: /^Add child/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: /^Rename/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: /^Move/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: /^Remove/ })).toBeNull();
+  it('renders a single section-scoped row without inventing structure', () => {
+    const only = node({ id: 'only', parentId: null, position: 0, label: 'Only section' });
+    renderOutline({ nodes: [only], rootId: 'only' });
+    expect(screen.getAllByRole('treeitem')).toHaveLength(1);
+    expect(screen.getByText('Only section')).toBeTruthy();
   });
 });
