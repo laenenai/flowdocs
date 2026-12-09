@@ -35,8 +35,9 @@ export type PdfProviderValue = {
     signal?: AbortSignal,
   ) => Promise<ArrayBuffer | Blob>;
   /**
-   * Annotation backend for the viewer's annotation tools. Carried for the
-   * later annotation milestone; nothing calls it yet.
+   * Optional host-owned annotation backend forwarded to the viewer. FlowDoc
+   * hosts can use `createHttpPdfAnnotationsAdapter`; other backends implement
+   * the same adapter contract.
    */
   annotations?: PdfAnnotationsAdapter;
   /** Comment threads attached to this document's PDF annotations. */

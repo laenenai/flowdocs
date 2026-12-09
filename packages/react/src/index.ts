@@ -250,6 +250,8 @@ export type {
   PdfAnnotationsAdapter,
 } from './pdf/annotations';
 export {memoryPdfAnnotations, validatePdfAnnotation} from './pdf/annotations';
+export {createHttpPdfAnnotationsAdapter} from './pdf/httpAnnotations';
+export type {HttpPdfAnnotationsAdapterOptions} from './pdf/httpAnnotations';
 export type {
   PdfDocumentHandle,
   PdfRenderer,

@@ -1,0 +1,130 @@
+# FlowDoc PDF annotations HTTP adapter
+
+FlowDoc ships `createHttpPdfAnnotationsAdapter` as an optional implementation
+of `PdfAnnotationsAdapter`. The host application creates the adapter, supplies
+authentication, and decides when to provide it to `PdfViewer` or `PdfProvider`.
+A different backend needs no FlowDoc routes or types: implement the adapter
+contract instead. Annotation bytes, quote text, geometry, and comment bodies
+remain application data; the viewer package never imports server types.
+
+## Construct the adapter
+
+`baseUrl` is the **document-scoped FlowDoc API URL**, including the document id.
+Trailing slashes are accepted. Tokens belong in `Authorization` headers, never
+in the URL.
+
+```ts
+import {
+  createHttpCommentsAdapter,
+  createHttpPdfAnnotationsAdapter,
+} from 'flowdoc';
+
+const documentPath = `/api/documents/${encodeURIComponent(documentId)}`;
+const annotations = createHttpPdfAnnotationsAdapter({
+  baseUrl: `${origin}${documentPath}`,
+  // Can also be a function returning HeadersInit or Promise<HeadersInit>.
+  headers: {Authorization: `Bearer ${accessToken}`},
+});
+
+const comments = createHttpCommentsAdapter({
+  baseUrl: origin,
+  headers: () => Promise.resolve({Authorization: `Bearer ${getAccessToken()}`}),
+});
+```
+
+Pass `annotations` as `PdfViewerProps.annotations` or as
+`PdfProviderValue.annotations`. The viewer calls `list(assetId, signal)` when
+it opens an asset. Because the adapter interface's `update(id, patch)` and
+`delete(id)` omit the asset id while the REST routes are asset-scoped, the HTTP
+adapter remembers associations returned by `list` and `create`; update/delete
+therefore follow a list or create (the normal viewer lifecycle). An update may
+instead include `assetId` in its patch. A successful delete forgets the
+association.
+
+Request and response annotations are validated with the same rules as
+`validatePdfAnnotation`; malformed success responses are rejected rather than
+returned. HTTP failures reject with `CommentsApiError`, which exposes `status`
+and `body`. A caller abort rejects with `signal.reason`. Create bodies are
+validated before any network request, and JSON requests set `Content-Type`
+automatically unless the host supplied it.
+
+## Routes and permissions
+
+All ids in paths are URL-encoded by the adapter. `:id` is the document id,
+`:assetId` is the PDF asset id, and `:annotationId` is the annotation id.
+
+| Method and route | Required permission | Success response |
+| --- | --- | --- |
+| `GET /api/documents/:id/assets/:assetId/annotations` | document `read` | `{annotations: PdfAnnotation[]}` |
+| `POST /api/documents/:id/assets/:assetId/annotations` | document `comment` | `201` and one `PdfAnnotation` |
+| `PATCH /api/documents/:id/assets/:assetId/annotations/:annotationId` | document `comment`, plus author or `write` | one updated `PdfAnnotation` |
+| `DELETE /api/documents/:id/assets/:assetId/annotations/:annotationId` | document `comment`, plus author or `write` | `204`, no body |
+
+A commenter can update or delete their own annotation. Mutating another
+author's annotation also requires document `write`. The server sets `authorId`
+from the authenticated actor on create; a client-supplied value does not
+override it. A document/asset mismatch, a cross-document annotation, or a
+missing/deleted annotation returns `404`, without exposing another document's
+data. Insufficient permission returns `403`. Only PDF assets expose these
+routes, and `page` remains a 0-based page index with geometry in PDF points.
+
+## Attach a comment thread
+
+A PDF thread's `CommentThread.anchor` identifies its annotation independently
+of the thread body:
+
+```ts
+type PdfCommentAnchor = {
+  kind: 'pdf';
+  assetId: string;
+  annotationId: string;
+  page: number; // 0-based; matches PdfAnnotation.page
+};
+```
+
+Create the annotation **first**, wait for the server response, and only then
+create the thread with that response's id and page:
+
+```ts
+const annotation = await annotations.create({
+  assetId,
+  page,
+  kind: 'highlight',
+  geometry: {quads},
+  quote: selectedText,
+  style: {color: '#ffff00'},
+  authorId: currentUser.id,
+});
+
+const thread = await comments.create(documentId, {
+  id: crypto.randomUUID(),
+  quote: '',
+  body: commentBody,
+  author: currentUser,
+  assetId: annotation.assetId,
+  annotationId: annotation.id,
+  page: annotation.page,
+});
+```
+
+If thread creation fails, keep the annotation and surface an error/retry; do
+not silently delete a mark the user can already see. Likewise, deleting an
+annotation does not silently delete its comment thread. Refresh threads after
+the mutation so the viewer receives the resulting `{kind: 'pdf'}` anchor.
+
+## Document export shape
+
+FlowDoc document archives include live annotations in `annotations.json`:
+
+```ts
+{
+  version: 1,
+  annotations: Array<PdfAnnotation & {assetId: string}>,
+}
+```
+
+Each entry retains its id, asset id, page, kind, geometry, quote, style,
+author id, and timestamps. Soft-deleted annotations are omitted. Import
+validates that every asset belongs to the target document; annotation ids are
+preserved for round trips, while duplicate ids and cross-document asset
+references are rejected.

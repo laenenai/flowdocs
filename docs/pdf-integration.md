@@ -56,6 +56,7 @@ PdfViewer, PdfViewerError         // component and its typed error
 PdfRenderer, PdfRendererFactory, PdfDocumentHandle   // engine injection
 PdfAnnotationsAdapter, PdfAnnotation, PdfAnnotationKind, PdfAnnotationGeometry
 memoryPdfAnnotations, validatePdfAnnotation           // demo store + validation
+createHttpPdfAnnotationsAdapter                       // optional FlowDoc REST adapter
 AssetsConfig, AssetSummary                           // pdf hooks live here
 PdfViewerProps, PdfViewerSource, PdfViewerErrorCode
 PdfAssetMetadata, PdfPageInfo, PdfRect, PdfTextChar
@@ -236,6 +237,11 @@ interface PdfAnnotationsAdapter {
   `quote`, plain-object `style` and `geometry`, and finite coordinates.
 - For demos and tests, `memoryPdfAnnotations(seed)` is an in-memory adapter
   that validates like a server should and supports `subscribe`.
+- FlowDoc hosts can use `createHttpPdfAnnotationsAdapter`; see the
+  [PDF annotations HTTP adapter guide](pdf-annotations.md) for its document
+  scope, routes, authorization, comment order, and archive format. It is
+  optional: other hosts keep ownership of annotation persistence and adapter
+  construction.
 
 ## Comments on PDF annotations
 
