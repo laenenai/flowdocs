@@ -1087,6 +1087,22 @@ export function evaluateLicenses(packages, allowlist) {
       continue;
     }
 
+    const disallowed = [
+      ...new Set(leaves.filter((license) => !allowlist.allowed.has(license.toLowerCase()))),
+    ];
+
+    if (blockedRule) {
+      blocking.push({
+        name: pkg.name,
+        version: pkg.version,
+        license: expression,
+        disallowed,
+        uncovered: disallowed,
+        reason: blockedRule.reason,
+      });
+      continue;
+    }
+
     const selection = allowlist.licenseSelections?.find(
       (rule) =>
         rule.package === pkg.name &&
@@ -1130,21 +1146,6 @@ export function evaluateLicenses(packages, allowlist) {
       continue;
     }
 
-    const disallowed = [
-      ...new Set(leaves.filter((license) => !allowlist.allowed.has(license.toLowerCase()))),
-    ];
-
-    if (blockedRule) {
-      blocking.push({
-        name: pkg.name,
-        version: pkg.version,
-        license: expression,
-        disallowed,
-        uncovered: disallowed,
-        reason: blockedRule.reason,
-      });
-      continue;
-    }
 
     if (disallowed.length === 0) {
       allowedCount += 1;

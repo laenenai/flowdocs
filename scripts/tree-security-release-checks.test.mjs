@@ -235,6 +235,34 @@ describe('license selection release gate', () => {
     assert.equal(result.selections[0].selected, 'BSD-3-Clause');
   });
 
+  it('never lets a selection override a blocked package', () => {
+    const allowlist = readAllowlist(writeAllowlistDocument({
+      licenses: ['MIT', 'BSD-3-Clause'],
+      acceptedExceptions: [],
+      licenseSelections: [{
+        package: 'json-schema',
+        version: '0.4.0',
+        expression: '(AFL-2.1 OR BSD-3-Clause)',
+        selected: 'BSD-3-Clause',
+        reason: 'selection must not bypass a block',
+      }],
+      blockedPackages: [{
+        package: 'json-schema',
+        blocking: true,
+        reason: 'test block',
+      }],
+    }));
+    const result = evaluateLicenses([{
+      name: 'json-schema',
+      version: '0.4.0',
+      expression: '(AFL-2.1 OR BSD-3-Clause)',
+      licenseSource: 'package',
+    }], allowlist);
+    assert.equal(result.selections.length, 0);
+    assert.equal(result.blocking.length, 1);
+    assert.match(result.blocking[0].reason, /test block/);
+  });
+
   it('rejects a selection that is not a branch of the expression', () => {
     const allowlist = readAllowlist(writeAllowlistDocument({
       licenses: ['MIT', 'BSD-3-Clause'],
