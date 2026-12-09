@@ -1,0 +1,663 @@
+// @vitest-environment jsdom
+// Viewer contract tests with an injected fake engine: no PDF engine is imported
+// by the shell, while tiling and page topology stay independently testable.
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import {afterEach, describe, expect, it, vi} from 'vitest';
+import {PdfViewer} from './PdfViewer';
+import type {PdfDocumentHandle, PdfRenderer} from './renderer';
+import {readSelectionRange} from './viewer/textLayer';
+import {
+  PdfViewerError,
+  type PdfTextChar,
+  type PdfTextSelection,
+  type PdfViewerSource,
+} from './types';
+import {
+  PdfViewer as entryPdfViewer,
+  PdfViewerError as entryPdfViewerError,
+} from '../index';
+
+afterEach(() => {
+  cleanup();
+});
+
+function fakeHandle(pageCount: number): PdfDocumentHandle {
+  return {
+    pageCount: vi.fn(() => pageCount),
+    pageInfo: vi.fn(async () => ({
+      cropBox: {x: 0, y: 0, w: 612, h: 792},
+      heightPt: 792,
+      mediaBox: {x: 0, y: 0, w: 612, h: 792},
+      rotation: 0,
+      userUnit: 1,
+      widthPt: 612,
+    })),
+    renderTile: vi.fn(async (_page, clip, scale) => {
+      return {
+        width: Math.max(1, Math.round(clip.w * scale)),
+        height: Math.max(1, Math.round(clip.h * scale)),
+        close: vi.fn(),
+      } as unknown as ImageBitmap;
+    }),
+    textPage: vi.fn(async () => []),
+    close: vi.fn(),
+  };
+}
+
+/** Fake engine double that records the bytes it was opened with. */
+function fakeRenderer(options: {
+  pageCount: number;
+}): PdfRenderer & {handle: PdfDocumentHandle} {
+  const handle = fakeHandle(options.pageCount);
+  return {
+    handle,
+    open: vi.fn(async (_bytes: ArrayBuffer | Uint8Array) => handle),
+  };
+}
+
+const source = {assetId: 'asset-1', title: 'Doc', pageCount: 3};
+const emptyBytes = async () => new ArrayBuffer(0);
+
+function textChars(text: string): PdfTextChar[] {
+  return Array.from(text).map((symbol, index) => ({
+    unicode: symbol.codePointAt(0)!,
+    x: 10 + index * 6,
+    y: 40,
+    w: 6,
+    h: 12,
+    size: 12,
+    dir: 0,
+  }));
+}
+
+function renderViewer({
+  renderer = fakeRenderer({pageCount: 3}),
+  loadBytes = emptyBytes,
+  initialPage,
+  onClose = vi.fn(),
+  onPageChange,
+  onError,
+  onSelectionChange,
+  viewerSource = source,
+}: {
+  renderer?: PdfRenderer;
+  loadBytes?: (signal: AbortSignal) => Promise<ArrayBuffer | Blob>;
+  initialPage?: number;
+  onClose?: () => void;
+  onPageChange?: (page: number) => void;
+  onError?: (error: Error) => void;
+  onSelectionChange?: (selection: PdfTextSelection | null) => void;
+  viewerSource?: PdfViewerSource;
+}): ReturnType<typeof render> {
+  return render(
+    <PdfViewer
+      initialPage={initialPage}
+      loadBytes={loadBytes}
+      onClose={onClose}
+      onError={onError}
+      onPageChange={onPageChange}
+      onSelectionChange={onSelectionChange}
+      renderer={renderer}
+      source={viewerSource}
+    />,
+  );
+}
+
+describe('PdfViewer', () => {
+  it('opens, reports page count, and closes on Escape', async () => {
+    const renderer = fakeRenderer({pageCount: 3});
+    const onClose = vi.fn();
+    render(
+      <PdfViewer
+        loadBytes={async () => new ArrayBuffer(0)}
+        onClose={onClose}
+        renderer={renderer}
+        source={{assetId: 'a', title: 'Doc', pageCount: 3}}
+      />,
+    );
+    expect(await screen.findByText('1 / 3')).toBeTruthy();
+    fireEvent.keyDown(document, {key: 'Escape'});
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('renders an accessible modal dialog while the bytes load', () => {
+    const loadBytes = vi.fn(() => new Promise<ArrayBuffer>(() => {}));
+    render(
+      <PdfViewer
+        loadBytes={loadBytes}
+        onClose={vi.fn()}
+        renderer={fakeRenderer({pageCount: 1})}
+        source={{assetId: 'a', title: 'Doc', pageCount: 1}}
+      />,
+    );
+
+    const dialog = screen.getByRole('dialog', {name: 'PDF: Doc'});
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(screen.getByRole('status').textContent).toBe('Loading PDF…');
+    expect(loadBytes).toHaveBeenCalledWith(expect.any(AbortSignal));
+    expect(
+      screen
+        .getByRole('button', {name: 'Previous page'})
+        .hasAttribute('disabled'),
+    ).toBe(true);
+  });
+
+  it('converts Blob bytes and hands them to the renderer', async () => {
+    const renderer = fakeRenderer({pageCount: 2});
+    const loadBytes = vi.fn(
+      async () => new Blob(['%PDF-'], {type: 'application/pdf'}),
+    );
+    renderViewer({renderer, loadBytes});
+
+    expect(await screen.findByText('1 / 2')).toBeTruthy();
+    const open = vi.mocked(renderer.open);
+    expect(open).toHaveBeenCalledTimes(1);
+    const bytes = open.mock.calls[0]?.[0];
+    expect(bytes).toBeInstanceOf(ArrayBuffer);
+    expect(Array.from(new Uint8Array(bytes))).toEqual([37, 80, 68, 70, 45]);
+    expect(loadBytes).toHaveBeenCalledWith(expect.any(AbortSignal));
+  });
+
+  it('aborts byte loading when unmounted before the bytes arrive', () => {
+    const signals: AbortSignal[] = [];
+    const loadBytes = vi.fn(
+      (signal: AbortSignal) =>
+        new Promise<ArrayBuffer>(() => {
+          signals.push(signal);
+        }),
+    );
+    const {unmount} = renderViewer({loadBytes});
+
+    expect(signals).toHaveLength(1);
+    unmount();
+    expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it('does not open the document when unmounted before the bytes arrive', async () => {
+    const renderer = fakeRenderer({pageCount: 2});
+    let resolveBytes!: (bytes: ArrayBuffer) => void;
+    const loadBytes = () =>
+      new Promise<ArrayBuffer>((resolve) => {
+        resolveBytes = resolve;
+      });
+    const {unmount} = renderViewer({renderer, loadBytes});
+
+    unmount();
+    resolveBytes(new ArrayBuffer(0));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(renderer.open).not.toHaveBeenCalled();
+    expect(renderer.handle.close).not.toHaveBeenCalled();
+  });
+
+  it('closes the document handle on unmount', async () => {
+    const renderer = fakeRenderer({pageCount: 2});
+    const {unmount} = renderViewer({renderer});
+
+    expect(await screen.findByText('1 / 2')).toBeTruthy();
+    expect(renderer.handle.close).not.toHaveBeenCalled();
+    unmount();
+    expect(renderer.handle.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the document handle when the page count fails', async () => {
+    const onError = vi.fn();
+    const renderer = fakeRenderer({pageCount: 3});
+    vi.mocked(renderer.handle.pageCount).mockImplementationOnce(() => {
+      throw new Error('page count unavailable');
+    });
+    const {unmount} = renderViewer({renderer, onError});
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('The PDF failed to open.');
+    expect(alert.textContent).toContain('page count unavailable');
+    expect((onError.mock.calls[0]?.[0] as PdfViewerError).code).toBe('open');
+    // The handle never reached the unmount cleanup, so the failure path
+    // itself must close it — exactly once.
+    expect(renderer.handle.close).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(renderer.handle.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a typed error state and reports it when opening fails', async () => {
+    const onClose = vi.fn();
+    const onError = vi.fn();
+    const renderer = fakeRenderer({pageCount: 3});
+    vi.mocked(renderer.open).mockRejectedValueOnce(
+      new Error('document is encrypted'),
+    );
+    renderViewer({renderer, onClose, onError});
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('The PDF failed to open.');
+    expect(alert.textContent).toContain('document is encrypted');
+    expect(onError).toHaveBeenCalledTimes(1);
+    const reported = onError.mock.calls[0]?.[0];
+    expect(reported).toBeInstanceOf(PdfViewerError);
+    expect((reported as PdfViewerError).code).toBe('open');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('classifies byte-loading failures as load errors', async () => {
+    const onError = vi.fn();
+    const loadBytes = vi.fn(async () => {
+      throw new Error('network offline');
+    });
+    renderViewer({loadBytes, onError});
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('The PDF failed to load.');
+    expect(alert.textContent).toContain('network offline');
+    expect((onError.mock.calls[0]?.[0] as PdfViewerError).code).toBe('load');
+  });
+
+  it('requires an injected renderer and reports the no-renderer error', async () => {
+    const loadBytes = vi.fn(async () => new ArrayBuffer(0));
+    const onError = vi.fn();
+    render(
+      <PdfViewer
+        loadBytes={loadBytes}
+        onClose={vi.fn()}
+        onError={onError}
+        source={{assetId: 'a', title: 'Doc', pageCount: 3}}
+      />,
+    );
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(
+      'A PDF renderer is required to display this document.',
+    );
+    expect((onError.mock.calls[0]?.[0] as PdfViewerError).code).toBe(
+      'no-renderer',
+    );
+    expect(loadBytes).not.toHaveBeenCalled();
+  });
+
+  it('shows the empty state for a document with no pages', async () => {
+    const renderer = fakeRenderer({pageCount: 0});
+    renderViewer({renderer});
+
+    expect(
+      await screen.findByText('This document has no pages.'),
+    ).toBeTruthy();
+    expect(renderer.handle.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('navigates pages, disables at the ends, and reports changes', async () => {
+    const onPageChange = vi.fn();
+    renderViewer({initialPage: 2, onPageChange});
+
+    expect(await screen.findByText('2 / 3')).toBeTruthy();
+    const previous = screen.getByRole('button', {name: 'Previous page'});
+    const next = screen.getByRole('button', {name: 'Next page'});
+
+    fireEvent.click(previous);
+    expect(screen.getByText('1 / 3')).toBeTruthy();
+    expect(onPageChange).toHaveBeenCalledTimes(1);
+    expect(onPageChange).toHaveBeenCalledWith(1);
+    expect(previous.hasAttribute('disabled')).toBe(true);
+
+    fireEvent.click(next);
+    fireEvent.click(next);
+    expect(screen.getByText('3 / 3')).toBeTruthy();
+    expect(next.hasAttribute('disabled')).toBe(true);
+    expect(onPageChange).toHaveBeenCalledTimes(3);
+    expect(onPageChange).toHaveBeenLastCalledWith(3);
+  });
+
+  it('clamps the initial page to the document length', async () => {
+    const onPageChange = vi.fn();
+    renderViewer({initialPage: 99, onPageChange});
+
+    expect(await screen.findByText('3 / 3')).toBeTruthy();
+    expect(onPageChange).not.toHaveBeenCalled();
+  });
+
+  it('closes on a backdrop click but not on a panel click', async () => {
+    const onClose = vi.fn();
+    renderViewer({onClose});
+
+    await screen.findByText('1 / 3');
+    fireEvent.click(screen.getByRole('button', {name: 'Next page'}));
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('dialog'));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', {name: 'Close PDF'}));
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('traps Tab focus inside the dialog and starts on the close button', async () => {
+    // Open at page 2 so both navigation buttons are enabled and therefore
+    // part of the focus order, like the lightbox trap this viewer follows.
+    renderViewer({initialPage: 2});
+
+    expect(await screen.findByText('2 / 3')).toBeTruthy();
+    const close = screen.getByRole('button', {name: 'Close PDF'});
+    await waitFor(() => {
+      expect(document.activeElement).toBe(close);
+    });
+
+    fireEvent.keyDown(close, {key: 'Tab'});
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', {name: 'Previous page'}),
+    );
+
+    fireEvent.keyDown(screen.getByRole('button', {name: 'Previous page'}), {
+      key: 'Tab',
+      shiftKey: true,
+    });
+    expect(document.activeElement).toBe(close);
+  });
+
+  it('renders visible pages only with all layers in one transformed container', async () => {
+    const renderer = fakeRenderer({pageCount: 2});
+    renderViewer({renderer});
+
+    expect(await screen.findByText('1 / 2')).toBeTruthy();
+    await waitFor(() => {
+      expect(document.querySelectorAll('canvas[data-pdf-tile]')).toHaveLength(4);
+    });
+    expect(renderer.handle.renderTile).toHaveBeenCalledTimes(4);
+    expect(
+      vi.mocked(renderer.handle.renderTile).mock.calls.every(
+        ([pageIndex]) => pageIndex === 0,
+      ),
+    ).toBe(true);
+    expect(document.querySelector('[data-page="2"]')).toBeNull();
+
+    const world = document.querySelector('.lce-pdf-transform');
+    const page = document.querySelector('[data-page="1"]');
+    expect(world).not.toBeNull();
+    expect(page?.parentElement).toBe(world);
+    for (const layer of ['canvas', 'text', 'annotation']) {
+      expect(page?.querySelector(`.lce-pdf-${layer}-layer`)).not.toBeNull();
+    }
+  });
+
+  it('releases buffers for pages that leave the viewport', async () => {
+    const renderer = fakeRenderer({pageCount: 2});
+    const firstPageBuffers: ImageBitmap[] = [];
+    vi.mocked(renderer.handle.renderTile).mockImplementation(
+      async (pageIndex, clip, scale) => {
+        const buffer = {
+          width: Math.max(1, Math.round(clip.w * scale)),
+          height: Math.max(1, Math.round(clip.h * scale)),
+          close: vi.fn(),
+        } as unknown as ImageBitmap;
+        if (pageIndex === 0) firstPageBuffers.push(buffer);
+        return buffer;
+      },
+    );
+    renderViewer({renderer});
+    await waitFor(() => expect(firstPageBuffers).toHaveLength(4));
+
+    fireEvent.click(screen.getByRole('button', {name: 'Next page'}));
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-page="2"] canvas')).toHaveLength(4);
+    });
+    expect(document.querySelector('[data-page="1"]')).toBeNull();
+    for (const buffer of firstPageBuffers) {
+      expect(buffer.close).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('deduplicates an in-flight tile when settle repeats', async () => {
+    const renderer = fakeRenderer({pageCount: 1});
+    let resolveTile!: (buffer: ImageBitmap) => void;
+    const pending = new Promise<ImageBitmap>((resolve) => {
+      resolveTile = resolve;
+    });
+    vi.mocked(renderer.handle.renderTile).mockImplementationOnce(() => pending);
+    const fixedTopologySource = {
+      ...source,
+      pageCount: 1,
+      metadata: {
+        pageCount: 1,
+        mediaBox: {x: 0, y: 0, w: 612, h: 792},
+        cropBox: {x: 0, y: 0, w: 612, h: 792},
+        rotation: 0,
+        userUnit: 1,
+        topology: {kind: 'tiles', tileSize: 512},
+      },
+    } as PdfViewerSource;
+    const view = renderViewer({renderer, viewerSource: fixedTopologySource});
+    await waitFor(() => expect(renderer.handle.renderTile).toHaveBeenCalledTimes(1));
+    const stage = document.querySelector('.lce-pdf-stage') as HTMLDivElement;
+    stage.setPointerCapture = vi.fn();
+
+    fireEvent.pointerDown(stage, {
+      button: 0,
+      pointerId: 1,
+      clientX: 0,
+      clientY: 0,
+    });
+    fireEvent.pointerUp(stage, {pointerId: 1, clientX: 0, clientY: 0});
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(renderer.handle.renderTile).toHaveBeenCalledTimes(1);
+
+    const buffer = {
+      width: 512,
+      height: 512,
+      close: vi.fn(),
+    } as unknown as ImageBitmap;
+    resolveTile(buffer);
+    await waitFor(() => {
+      expect(document.querySelectorAll('canvas[data-pdf-tile]')).toHaveLength(4);
+    });
+    expect(buffer.close).not.toHaveBeenCalled();
+    view.unmount();
+    expect(buffer.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches a measured slow 512px tile to 256px without interaction', async () => {
+    const renderer = fakeRenderer({pageCount: 1});
+    vi.mocked(renderer.handle.renderTile).mockImplementationOnce(
+      async (_pageIndex, clip, scale) => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 30));
+        return {
+          width: Math.round(clip.w * scale),
+          height: Math.round(clip.h * scale),
+          close: vi.fn(),
+        } as unknown as ImageBitmap;
+      },
+    );
+    renderViewer({renderer});
+
+    await waitFor(() => {
+      expect(
+        vi.mocked(renderer.handle.renderTile).mock.calls.some(
+          ([, clip]) => clip.w === 256,
+        ),
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      expect(document.querySelectorAll('canvas[data-pdf-tile]')).toHaveLength(9);
+    });
+    expect(renderer.handle.renderTile).toHaveBeenCalledTimes(10);
+    expect(renderer.handle.renderTile).toHaveBeenNthCalledWith(
+      2,
+      0,
+      {x: 256, y: 280, w: 256, h: 256},
+      1,
+      0,
+    );
+  });
+
+  it('honors a topology hint with one full-page render and client slicing', async () => {
+    const renderer = fakeRenderer({pageCount: 1});
+    const hintedSource = {
+      ...source,
+      pageCount: 1,
+      metadata: {
+        pageCount: 1,
+        mediaBox: {x: 0, y: 0, w: 612, h: 792},
+        cropBox: {x: 0, y: 0, w: 612, h: 792},
+        rotation: 0,
+        userUnit: 1,
+        topology: {kind: 'full-page-slice'},
+      },
+    } as PdfViewerSource;
+    const {unmount} = render(
+      <PdfViewer
+        loadBytes={emptyBytes}
+        onClose={vi.fn()}
+        renderer={renderer}
+        source={hintedSource}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(document.querySelector('canvas[data-pdf-slice]')).not.toBeNull();
+    });
+    expect(renderer.handle.renderTile).toHaveBeenCalledTimes(1);
+    expect(renderer.handle.renderTile).toHaveBeenCalledWith(
+      0,
+      {x: 0, y: 0, w: 612, h: 792},
+      1,
+      0,
+    );
+    const result = await vi.mocked(renderer.handle.renderTile).mock.results[0]
+      ?.value;
+    unmount();
+    expect(result.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('builds selectable text spans and navigates find matches across pages', async () => {
+    const renderer = fakeRenderer({pageCount: 2});
+    vi.mocked(renderer.handle.textPage).mockImplementation(async (pageIndex) =>
+      textChars(pageIndex === 0 ? 'Hello hello' : 'HELLO'),
+    );
+    renderViewer({renderer});
+
+    expect(await screen.findByText('Hello hello')).toBeTruthy();
+    await waitFor(() => {
+      expect(renderer.handle.textPage).toHaveBeenCalledTimes(2);
+    });
+    const firstSpan = document.querySelector<HTMLElement>(
+      '[data-page="1"] .lce-pdf-text-layer span',
+    );
+    expect(firstSpan?.dataset.charIndex).toBe('0');
+    expect(firstSpan?.style.color).toBe('transparent');
+    expect(firstSpan?.style.userSelect).toBe('text');
+    expect(firstSpan?.style.pointerEvents).toBe('auto');
+    const canvasLayer = document.querySelector<HTMLElement>(
+      '[data-page="1"] .lce-pdf-canvas-layer',
+    );
+    const textLayer = document.querySelector<HTMLElement>(
+      '[data-page="1"] .lce-pdf-text-layer',
+    );
+    expect(Number(textLayer?.style.zIndex)).toBeGreaterThan(
+      Number(canvasLayer?.style.zIndex || 0),
+    );
+
+    fireEvent.change(screen.getByRole('textbox', {name: 'Find in PDF'}), {
+      target: {value: 'hello'},
+    });
+    expect(screen.getByLabelText('Find results').textContent).toBe('1 / 3');
+
+    fireEvent.click(screen.getByRole('button', {name: 'Next match'}));
+    expect(screen.getByLabelText('Find results').textContent).toBe('2 / 3');
+    expect(screen.getByText('1 / 2')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', {name: 'Next match'}));
+    expect(screen.getByLabelText('Find results').textContent).toBe('3 / 3');
+    expect(await screen.findByText('2 / 2')).toBeTruthy();
+    expect(await screen.findByText('HELLO')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', {name: 'Previous match'}));
+    expect(screen.getByLabelText('Find results').textContent).toBe('2 / 3');
+    expect(await screen.findByText('1 / 2')).toBeTruthy();
+  });
+
+  it('reports deduped partial native selections through the callback', async () => {
+    const renderer = fakeRenderer({pageCount: 1});
+    vi.mocked(renderer.handle.textPage).mockResolvedValue(textChars('Hello'));
+    const onSelectionChange = vi.fn();
+    renderViewer({renderer, onSelectionChange});
+
+    const span = await screen.findByText('Hello');
+    const textNode = span.firstChild!;
+    const range = document.createRange();
+    range.setStart(textNode, 1);
+    range.setEnd(textNode, 4);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const stage = span.closest<HTMLElement>('.lce-pdf-stage')!;
+    expect(readSelectionRange(stage)).toEqual({page: 0, start: 1, end: 4});
+    fireEvent.mouseUp(span);
+
+    expect(onSelectionChange).toHaveBeenCalledTimes(1);
+    expect(onSelectionChange).toHaveBeenLastCalledWith({
+      page: 0,
+      start: 1,
+      end: 4,
+    });
+
+    fireEvent.keyUp(span, {key: 'Shift'});
+    expect(onSelectionChange).toHaveBeenCalledTimes(1);
+
+    selection.removeAllRanges();
+    fireEvent(document, new Event('selectionchange'));
+    expect(onSelectionChange).toHaveBeenCalledTimes(2);
+    expect(onSelectionChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it('bounds text extraction and publishes the current page before the rest', async () => {
+    const renderer = fakeRenderer({pageCount: 8});
+    let active = 0;
+    let maximumActive = 0;
+    const pending = new Map<number, () => void>();
+    vi.mocked(renderer.handle.textPage).mockImplementation(
+      (pageIndex) =>
+        new Promise<PdfTextChar[]>((resolve) => {
+          active += 1;
+          maximumActive = Math.max(maximumActive, active);
+          pending.set(pageIndex, () => {
+            active -= 1;
+            pending.delete(pageIndex);
+            resolve(textChars(`Page ${pageIndex + 1}`));
+          });
+        }),
+    );
+    renderViewer({renderer, initialPage: 2});
+
+    await waitFor(() => {
+      expect(renderer.handle.textPage).toHaveBeenCalledTimes(4);
+    });
+    expect(maximumActive).toBe(4);
+    expect(vi.mocked(renderer.handle.textPage).mock.calls[0]?.[0]).toBe(1);
+
+    await act(async () => {
+      pending.get(0)?.();
+      await Promise.resolve();
+    });
+    expect(screen.queryByText('Page 2')).toBeNull();
+
+    await act(async () => {
+      pending.get(1)?.();
+      await Promise.resolve();
+    });
+    expect(await screen.findByText('Page 2')).toBeTruthy();
+    expect(maximumActive).toBeLessThanOrEqual(4);
+  });
+
+  it('exports the viewer contract from the package entry', () => {
+    expect(entryPdfViewer).toBe(PdfViewer);
+    expect(entryPdfViewerError).toBe(PdfViewerError);
+  });
+});

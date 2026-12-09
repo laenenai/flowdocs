@@ -8,6 +8,7 @@ export type {
 export {CollaborativeEditor} from './CollaborativeEditor';
 export {useCollaborationSocket} from './collaborationSocket';
 export type {CollaborationSocket} from './collaborationSocket';
+export {collaborativeEditorExtension, editorTheme} from './extensions';
 export {AssetsProvider, useAssets} from './assets/AssetsContext';
 export type {AssetsProviderProps} from './assets/AssetsContext';
 export {
@@ -228,3 +229,54 @@ export type {
   TranslationSegment,
   TranslationSnapshot,
 } from './translation/types';
+export {PdfViewer} from './pdf/PdfViewer';
+export {PdfViewerError} from './pdf/types';
+export type {
+  PdfAssetMetadata,
+  PdfCommentAnchor,
+  PdfCommentThread,
+  PdfPageInfo,
+  PdfRect,
+  PdfTextChar,
+  PdfTextSelection,
+  PdfViewerErrorCode,
+  PdfViewerProps,
+  PdfViewerSource,
+} from './pdf/types';
+export type {
+  PdfAnnotation,
+  PdfAnnotationGeometry,
+  PdfAnnotationKind,
+  PdfAnnotationsAdapter,
+} from './pdf/annotations';
+export {memoryPdfAnnotations, validatePdfAnnotation} from './pdf/annotations';
+export type {
+  PdfDocumentHandle,
+  PdfRenderer,
+  PdfRendererFactory,
+} from './pdf/renderer';
+export {PdfExtension} from './pdf/PdfExtension';
+export {PdfProvider, usePdf} from './pdf/PdfProvider';
+export type {PdfProviderProps, PdfProviderValue} from './pdf/PdfProvider';
+export {
+  $createPdfNode,
+  $isPdfNode,
+  PDF_NODE_TYPE,
+  PDF_NODE_VERSION,
+  PdfNode,
+  PdfThumbnail,
+} from './pdf/PdfNode';
+export type {
+  PdfNodePayload,
+  PdfThumbnailProps,
+  SerializedPdfNode,
+} from './pdf/PdfNode';
+export {createPdfiumRenderer, PDFIUM_MODULE_ID} from './pdf/pdfiumRenderer';
+export type {
+  CreatePdfiumRendererOptions,
+  PdfiumDocument,
+  PdfiumModule,
+  PdfiumPageInfo,
+  PdfiumRect,
+  PdfiumTextChar,
+} from './pdf/pdfiumRenderer';

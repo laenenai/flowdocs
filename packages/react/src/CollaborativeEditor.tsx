@@ -21,6 +21,7 @@ import {EditablePlugin} from './EditablePlugin';
 import {FindReplacePlugin} from './find/FindReplacePlugin';
 import {FloatingToolbar} from './FloatingToolbar';
 import {AssetsProvider} from './assets/AssetsContext';
+import {PdfProvider} from './pdf/PdfProvider';
 import {
   EMPTY_IMAGE_ANNOTATIONS,
   ImageAnnotationsProvider,
@@ -30,7 +31,7 @@ import {
 import {ImageUploadPlugin} from './assets/ImageUploadPlugin';
 import {HostAnchorProvider} from './anchors/HostAnchorContext';
 import {HostAnchorPlugin} from './anchors/HostAnchorPlugin';
-import {collaborativeEditorExtension} from './extensions';
+import {composeEditorExtension} from './extensions';
 import {PresenceBar} from './PresenceBar';
 import {MentionPlugin} from './mentions/MentionPlugin';
 import {MentionsProvider} from './mentions/MentionsContext';
@@ -749,11 +750,13 @@ function CollaborativeEditorInstance(
     comments,
     debug,
     documentId,
+    extensions,
     mentions,
     onDocumentChange,
     onError,
     onStatusChange,
     placeholder,
+    pdf,
     readOnly = false,
     refreshAccessToken,
     sections,
@@ -762,6 +765,13 @@ function CollaborativeEditorInstance(
   } = props;
   const [imageAnnotations, setImageAnnotations] = useState<ImageAnnotationsValue>(
     EMPTY_IMAGE_ANNOTATIONS,
+  );
+  // The composer rebuilds the editor when the root extension identity
+  // changes, so compose once per `extensions` value; hosts that keep their
+  // array stable keep the same editor across renders.
+  const rootExtension = useMemo(
+    () => composeEditorExtension(extensions),
+    [extensions],
   );
   // A signed, document-scoped token always wins. The dev fallback keeps
   // existing local consumers working when they do not mint a token.
@@ -799,16 +809,17 @@ function CollaborativeEditorInstance(
     <LexicalCollaboration>
       <ImageAnnotationsProvider value={imageAnnotations}>
         <AssetsProvider assets={assets}>
-          <HostAnchorProvider
-            config={anchors}
-            readOnly={readOnly}
-            authorizationGeneration={authorizationGeneration}
-            authorizationToken={accessToken}
-          >
+          <PdfProvider value={pdf}>
+            <HostAnchorProvider
+              config={anchors}
+              readOnly={readOnly}
+              authorizationGeneration={authorizationGeneration}
+              authorizationToken={accessToken}
+            >
             <MentionsProvider config={mentions}>
             <LexicalExtensionComposer
               contentEditable={null}
-              extension={collaborativeEditorExtension}
+              extension={rootExtension}
             >
               <EditablePlugin readOnly={readOnly} />
               <EditorWorkspace
@@ -836,7 +847,8 @@ function CollaborativeEditorInstance(
               />
             </LexicalExtensionComposer>
             </MentionsProvider>
-          </HostAnchorProvider>
+            </HostAnchorProvider>
+          </PdfProvider>
         </AssetsProvider>
       </ImageAnnotationsProvider>
     </LexicalCollaboration>
