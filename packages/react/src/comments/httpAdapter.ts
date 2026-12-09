@@ -1,4 +1,5 @@
 import type {
+  CommentAnchor,
   CommentEvent,
   CommentThread,
   CommentsAdapter,
@@ -7,6 +8,50 @@ import type {
 } from './types';
 
 type HttpCommentThread = CommentThread & {nextReplyCursor?: number | null};
+
+function parseCommentAnchor(value: unknown): CommentAnchor | null {
+  if (value === null || typeof value !== 'object') return null;
+  const anchor = value as {
+    kind?: unknown;
+    assetId?: unknown;
+    x?: unknown;
+    y?: unknown;
+    annotationId?: unknown;
+    page?: unknown;
+  };
+  if (anchor.kind === 'text') return {kind: 'text'};
+  if (
+    anchor.kind === 'image' &&
+    typeof anchor.assetId === 'string' && anchor.assetId.length > 0 &&
+    typeof anchor.x === 'number' && Number.isFinite(anchor.x) &&
+    anchor.x >= 0 && anchor.x <= 1 &&
+    typeof anchor.y === 'number' && Number.isFinite(anchor.y) &&
+    anchor.y >= 0 && anchor.y <= 1
+  ) {
+    return {kind: 'image', assetId: anchor.assetId, x: anchor.x, y: anchor.y};
+  }
+  if (
+    anchor.kind === 'pdf' &&
+    typeof anchor.assetId === 'string' && anchor.assetId.length > 0 &&
+    typeof anchor.annotationId === 'string' && anchor.annotationId.length > 0 &&
+    typeof anchor.page === 'number' && Number.isInteger(anchor.page) && anchor.page >= 0
+  ) {
+    return {
+      kind: 'pdf',
+      assetId: anchor.assetId,
+      annotationId: anchor.annotationId,
+      page: anchor.page,
+    };
+  }
+  return null;
+}
+
+function parseHttpCommentThread(value: unknown): HttpCommentThread | null {
+  if (value === null || typeof value !== 'object') return null;
+  const anchor = parseCommentAnchor((value as {anchor?: unknown}).anchor);
+  if (anchor === null) return null;
+  return {...value, anchor} as HttpCommentThread;
+}
 
 export type HttpCommentsAdapterOptions = {
   /**
@@ -213,7 +258,9 @@ export function createHttpCommentsAdapter(
           signal,
         );
         for (const item of result.threads) {
-          const {nextReplyCursor, ...thread} = item;
+          const parsed = parseHttpCommentThread(item);
+          if (parsed === null) continue;
+          const {nextReplyCursor, ...thread} = parsed;
           pending.push({thread,replyCursor: nextReplyCursor});
         }
         cursor = assertNextCursor(result.nextCursor,cursor);

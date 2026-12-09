@@ -14,7 +14,8 @@ export type CommentReply = {
 
 /**
  * Where a thread is anchored. Text threads use the mark id stored in the
- * Lexical document; image threads point at a normalized position on an image.
+ * Lexical document; image threads point at a normalized position on an image;
+ * PDF threads point at an annotation on a zero-based page.
  */
 export type ImageCommentAnchor = {
   kind: 'image';
@@ -25,7 +26,15 @@ export type ImageCommentAnchor = {
   y: number;
 };
 
-export type CommentAnchor = {kind: 'text'} | ImageCommentAnchor;
+export type PdfCommentAnchor = {
+  kind: 'pdf';
+  assetId: string;
+  annotationId: string;
+  /** Zero-based PDF page index. */
+  page: number;
+};
+
+export type CommentAnchor = {kind: 'text'} | ImageCommentAnchor | PdfCommentAnchor;
 
 export type CommentThread = {
   id: string;
@@ -52,16 +61,19 @@ export function isImageThread(thread: CommentThread): thread is ImageCommentThre
 export type CreateCommentInput = {
   /** The mark id stored in the Lexical document. */
   id: string;
-  /** Empty for image threads. */
+  /** Empty for image and PDF threads. */
   quote: string;
   body: string;
   author: CommentAuthor;
-  /** Present for image threads; x/y must both be supplied with it. */
+  /** Present for image threads with x/y, or PDF threads with annotationId/page. */
   assetId?: string;
   /** Normalized horizontal position in `[0,1]`. */
   x?: number;
   /** Normalized vertical position in `[0,1]`. */
   y?: number;
+  annotationId?: string;
+  /** Zero-based PDF page index. */
+  page?: number;
   /** Optional live block association, validated by the server. */
   blockId?: string;
 };

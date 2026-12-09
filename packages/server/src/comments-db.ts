@@ -44,6 +44,8 @@ type CommentThreadRow = {
   asset_id: string | null;
   asset_x: number | null;
   asset_y: number | null;
+  annotation_id: string | null;
+  page: number | null;
   resolved: boolean;
   block_id: string | null;
   created_at: Date;
@@ -65,6 +67,8 @@ function threadSelect(replyLimit?: number): string {
       t.asset_id,
       t.asset_x,
       t.asset_y,
+      t.annotation_id,
+      t.page,
       t.resolved,
       t.block_id,
       t.created_at,
@@ -119,7 +123,22 @@ function anchorOf(row: CommentThreadRow): CommentAnchor {
       y: Number(row.asset_y),
     };
   }
-  // Columns predate image anchors (or an asset was hard-deleted): keep the
+  if (
+    row.anchor_kind === 'pdf' &&
+    row.asset_id !== null &&
+    row.annotation_id !== null &&
+    row.page !== null &&
+    Number.isInteger(row.page) &&
+    row.page >= 0
+  ) {
+    return {
+      kind: 'pdf',
+      assetId: row.asset_id,
+      annotationId: row.annotation_id,
+      page: row.page,
+    };
+  }
+  // Columns predate image/PDF anchors (or an asset was hard-deleted): keep the
   // thread readable as a legacy text thread.
   return {kind: 'text'};
 }
@@ -334,15 +353,26 @@ export async function createCommentThread(
 ): Promise<CommentThread> {
   try { assertCommentBudget({body: input.body,quote: input.quote}); }
   catch { throw new HttpError(413,'Comment payload exceeds its budget','CommentPayloadTooLarge'); }
-  const isImage = input.assetId !== undefined;
+  const isPdf = input.annotationId !== undefined || input.page !== undefined;
+  const isImage = input.assetId !== undefined && !isPdf;
   if (isImage && (input.x === undefined || input.y === undefined)) {
     throw new Error('Image anchor requires both x and y coordinates');
+  }
+  if (
+    isPdf &&
+    (typeof input.assetId !== 'string' || input.assetId.length === 0 ||
+      typeof input.annotationId !== 'string' || input.annotationId.length === 0)
+  ) {
+    throw new Error('PDF anchor requires assetId and annotationId');
+  }
+  if (isPdf && (!Number.isInteger(input.page) || input.page! < 0)) {
+    throw new Error('PDF anchor page must be a non-negative integer');
   }
   await pool.query(
     `INSERT INTO comment_threads
        (id, document_id, quote, body, author_id, author_name, author_color,
-        anchor_kind, asset_id, asset_x, asset_y, block_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        anchor_kind, asset_id, asset_x, asset_y, annotation_id, page, block_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
     [
       input.id,
       documentId,
@@ -351,10 +381,12 @@ export async function createCommentThread(
       input.author.id,
       input.author.name,
       input.author.color ?? null,
-      isImage ? 'image' : 'text',
-      isImage ? input.assetId : null,
+      isPdf ? 'pdf' : isImage ? 'image' : 'text',
+      isPdf || isImage ? input.assetId : null,
       isImage ? input.x : null,
       isImage ? input.y : null,
+      isPdf ? input.annotationId : null,
+      isPdf ? input.page : null,
       input.blockId ?? null,
     ],
   );

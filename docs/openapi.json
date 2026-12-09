@@ -4834,6 +4834,9 @@
           },
           {
             "$ref": "#/components/schemas/ImageCommentAnchor"
+          },
+          {
+            "$ref": "#/components/schemas/PdfCommentAnchor"
           }
         ]
       },
@@ -4910,6 +4913,33 @@
             "type": "number",
             "minimum": 0,
             "maximum": 1
+          }
+        }
+      },
+      "PdfCommentAnchor": {
+        "type": "object",
+        "required": [
+          "kind",
+          "assetId",
+          "annotationId",
+          "page"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "pdf"
+          },
+          "assetId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "annotationId": {
+            "type": "string"
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based PDF page index."
           }
         }
       },
@@ -5119,12 +5149,21 @@
             "minimum": 0,
             "maximum": 1
           },
+          "annotationId": {
+            "type": "string",
+            "description": "PDF annotation linked to this thread; supply with assetId and page."
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based PDF page index; supply with assetId and annotationId."
+          },
           "blockId": {
             "type": "string",
             "description": "Optional template block association."
           }
         },
-        "description": "Provide quote for a text thread, or assetId with x/y for an image thread."
+        "description": "Provide quote for a text thread, assetId with x/y for an image thread, or assetId with annotationId/page for a PDF thread."
       },
       "CreateReplyRequest": {
         "type": "object",

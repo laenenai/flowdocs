@@ -115,7 +115,8 @@ export type FlowdocCommentReply = {
 
 export type FlowdocCommentAnchor =
   | {kind: 'text'}
-  | {kind: 'image'; assetId: string; x: number; y: number};
+  | {kind: 'image'; assetId: string; x: number; y: number}
+  | {kind: 'pdf'; assetId: string; annotationId: string; page: number};
 
 export type FlowdocCommentThread = {
   id: string;

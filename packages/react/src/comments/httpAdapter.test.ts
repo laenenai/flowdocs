@@ -170,6 +170,43 @@ describe('createHttpCommentsAdapter', () => {
     });
   });
 
+  it('preserves valid PDF anchors and drops malformed anchor fixtures', async () => {
+    const pdfThread = {
+      ...thread,
+      id: 'thread-pdf',
+      quote: 'PDF quote',
+      anchor: {
+        kind: 'pdf',
+        assetId: '33333333-3333-4333-8333-333333333333',
+        annotationId: 'annotation-1',
+        page: 3,
+      },
+    };
+    const malformedPage = {
+      ...pdfThread,
+      id: 'thread-pdf-fractional-page',
+      anchor: {...pdfThread.anchor, page: 1.5},
+    };
+    const missingAnnotation = {
+      ...pdfThread,
+      id: 'thread-pdf-missing-annotation',
+      anchor: {kind: 'pdf', assetId: pdfThread.anchor.assetId, page: 3},
+    };
+    const unknownAnchor = {
+      ...thread,
+      id: 'thread-unknown-anchor',
+      anchor: {kind: 'video', assetId: 'asset-1'},
+    };
+    const adapter = createHttpCommentsAdapter({
+      baseUrl: 'https://comments.example.com',
+      fetch: (async () => json({
+        threads: [thread, pdfThread, malformedPage, missingAnnotation, unknownAnchor],
+      })) as typeof fetch,
+    });
+
+    await expect(adapter.list('doc-1')).resolves.toEqual([thread, pdfThread]);
+  });
+
   it('surfaces API errors with status and message', async () => {
     const adapter = createHttpCommentsAdapter({
       baseUrl: 'https://comments.example.com',
