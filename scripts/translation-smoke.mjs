@@ -1,3 +1,5 @@
+import {mintFromEnvironment} from './lib/token-issuer.mjs';
+
 const BASE = process.env.API_URL ?? 'http://localhost:3000';
 
 // The integration checks below expect the deterministic mock provider. Start
@@ -6,17 +8,13 @@ const BASE = process.env.API_URL ?? 'http://localhost:3000';
 
 let authHeader = {};
 
-async function devToken(documentId) {
-  const response = await fetch(`${BASE}/api/dev/token`, {
-    method: 'POST',
-    headers: {'content-type': 'application/json'},
-    body: JSON.stringify({documentId, role: 'owner', name: 'Translation smoke'}),
+async function smokeToken(documentId) {
+  return mintFromEnvironment({
+    actor: {id: 'Translation smoke', name: 'Translation smoke'},
+    bucket: 'default',
+    documentId,
+    role: 'owner',
   });
-  const body = await response.text();
-  if (!response.ok) {
-    throw new Error(`POST /api/dev/token -> ${response.status} ${body}`);
-  }
-  return JSON.parse(body).token;
 }
 
 function jsonRequest(method, body) {
@@ -78,9 +76,15 @@ function assertSnapshotMatchesBlocks(label, translation, blocks) {
   );
 }
 
+const setupToken = await mintFromEnvironment({
+  actor: {id: 'Translation smoke', name: 'Translation smoke'},
+  bucket: 'default',
+  role: 'owner',
+});
+authHeader = {authorization: `Bearer ${setupToken}`};
 const created = await ok('/api/documents', jsonRequest('POST', {title: 'Translation smoke'}));
 const id = created.id;
-authHeader = {authorization: `Bearer ${await devToken(id)}`};
+authHeader = {authorization: `Bearer ${await smokeToken(id)}`};
 
 try {
   await ok(

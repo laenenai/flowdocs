@@ -123,6 +123,9 @@ import {fileURLToPath} from 'node:url';
 import {HocuspocusProvider} from '@hocuspocus/provider';
 import * as Y from 'yjs';
 
+import {createTokenIssuer} from './lib/token-issuer.mjs';
+import {ownerToken, writeAuthOverride} from './lib/harness-auth.mjs';
+
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 // Fixed project name: isolated from the dev stacks and from the Task 15
@@ -130,6 +133,12 @@ const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const COMPOSE_PROJECT = 'flowdoc-chaos';
 const MULTI_FILE = 'docker-compose.multi.yml';
 const HA_FILE = 'docker-compose.ha.yml';
+const AUTH_OVERRIDE = path.join(ROOT, '.superpowers', `chaos-auth-${process.pid}.yml`);
+
+const issuer = await createTokenIssuer({audience: 'flowdoc-chaos'});
+const setupToken = await ownerToken(issuer);
+writeAuthOverride(AUTH_OVERRIDE, issuer);
+process.once('exit', () => issuer.cleanup());
 // The multi stack fixes its network name in the compose file.
 const MULTI_NETWORK = 'flowdoc-multi';
 
@@ -280,7 +289,8 @@ function runInherit(command, args, options = {}) {
 }
 
 function composeArgs(files, args) {
-  return ['compose', '-p', COMPOSE_PROJECT, ...files.flatMap((f) => ['-f', f]), ...args];
+  const withAuth = files.includes(AUTH_OVERRIDE) ? files : [...files, AUTH_OVERRIDE];
+  return ['compose', '-p', COMPOSE_PROJECT, ...withAuth.flatMap((f) => ['-f', f]), ...args];
 }
 
 function composeCapture(files, args, options = {}) {
@@ -363,21 +373,22 @@ function auth(token) {
   return {authorization: `Bearer ${token}`};
 }
 
-// Dev tokens are signed by the issuing instance's in-memory keypair, so a
-// token only verifies there. Always pass the instance the client will use.
-async function devToken(instance, documentId, role = 'owner', name = 'Chaos') {
-  const body = await api(instance, '/api/dev/token', {
-    method: 'POST',
-    headers: {'content-type': 'application/json'},
-    body: JSON.stringify({documentId, role, name}),
+// Tokens are minted by the harness's per-run issuer; the generated Compose
+// override mounts its public key into every instance. The instance argument is
+// kept so reconnects stay explicit about where the client will dial.
+async function documentToken(instance, documentId, role = 'owner', name = 'Chaos') {
+  return issuer.mint({
+    actor: {id: name, name},
+    bucket: 'default',
+    documentId,
+    role,
   });
-  return body.token;
 }
 
 async function createDocument(instance, title) {
   const document = await api(instance, '/api/documents', {
     method: 'POST',
-    headers: {'content-type': 'application/json'},
+    headers: {authorization: `Bearer ${setupToken}`, 'content-type': 'application/json'},
     body: JSON.stringify({title}),
   });
   if (typeof document?.id !== 'string') {
@@ -547,8 +558,8 @@ function insertMarker(doc, prefix, seq) {
  * A client that fails over to another instance when its socket dies — the
  * client-visible behavior the production ingress (no affinity) provides.
  * The local proof stacks have no ingress, so the harness dials the next
- * instance itself and fetches a fresh token from it (dev tokens are
- * per-instance). Reconnects land on a FRESH Y.Doc so the served state
+ * instance itself and mints a fresh issuer token. Reconnects land on a FRESH
+ * Y.Doc so the served state
  * comes from the fleet, never from this client's own memory.
  */
 class ResilientClient {
@@ -578,7 +589,7 @@ class ResilientClient {
 
   async connect() {
     const instance = this.instance;
-    const token = await devToken(instance, this.documentId, 'owner', this.name);
+    const token = await documentToken(instance, this.documentId, 'owner', this.name);
     const client = connect(instance, this.documentId, token, this.name);
     collectCloses(client, this.closes);
     client.provider.on('close', () => {
@@ -1260,8 +1271,8 @@ async function modeKillInstance() {
   const [S1, S2, S3] = instances;
   const document = await createDocument(S1, `chaos kill-instance ${runId}`);
 
-  const A = connect(S1, document.id, await devToken(S1, document.id, 'owner', 'Alice'));
-  const C = connect(S3, document.id, await devToken(S3, document.id, 'owner', 'Cara'));
+  const A = connect(S1, document.id, await documentToken(S1, document.id, 'owner', 'Alice'));
+  const C = connect(S3, document.id, await documentToken(S3, document.id, 'owner', 'Cara'));
   const B = new ResilientClient({
     instances,
     documentId: document.id,
@@ -1360,7 +1371,7 @@ async function modeKillInstance() {
     disconnect(C);
     B.destroy();
     await sleep(STORE_MAX_DEBOUNCE_MS + 1_500);
-    const D = connect(S1, document.id, await devToken(S1, document.id, 'owner', 'Dora'));
+    const D = connect(S1, document.id, await documentToken(S1, document.id, 'owner', 'Dora'));
     try {
       await waitForSync(D.provider);
       await waitForMarkers(D.doc, 'b', expected, 'cold client after full disconnect');
@@ -1389,8 +1400,8 @@ async function modeDrain() {
   const [S1, S2, S3] = instances;
   const document = await createDocument(S1, `chaos drain ${runId}`);
 
-  const A = connect(S1, document.id, await devToken(S1, document.id, 'owner', 'Alice'));
-  const B = connect(S2, document.id, await devToken(S2, document.id, 'owner', 'Ben'));
+  const A = connect(S1, document.id, await documentToken(S1, document.id, 'owner', 'Alice'));
+  const B = connect(S2, document.id, await documentToken(S2, document.id, 'owner', 'Ben'));
   const bCloses = [];
   collectCloses(B, bCloses);
   try {
@@ -1495,7 +1506,7 @@ async function modeDrain() {
 
     // No edit is lost: a fresh client on server-3 sees every marker,
     // including the late-drain one flushed before the close.
-    const C = connect(S3, document.id, await devToken(S3, document.id, 'owner', 'Cora'));
+    const C = connect(S3, document.id, await documentToken(S3, document.id, 'owner', 'Cora'));
     try {
       await waitForSync(C.provider);
       const expected = [];
@@ -1559,7 +1570,7 @@ async function modeRedisBlackhole() {
   const clients = [];
   const closes = new Map();
   for (const [index, instance] of instances.entries()) {
-    const client = connect(instance, document.id, await devToken(instance, document.id, 'owner', `Peer ${index + 1}`));
+    const client = connect(instance, document.id, await documentToken(instance, document.id, 'owner', `Peer ${index + 1}`));
     const sink = [];
     closes.set(instance.name, sink);
     collectCloses(client, sink);
@@ -1713,19 +1724,18 @@ async function modePartition() {
   const [S1, S2, S3] = instances;
   const document = await createDocument(S1, `chaos partition ${runId}`);
 
-  const A = connect(S1, document.id, await devToken(S1, document.id, 'owner', 'Maja'));
-  const B = connect(S2, document.id, await devToken(S2, document.id, 'owner', 'Bela'));
-  const C = connect(S3, document.id, await devToken(S3, document.id, 'owner', 'Cleo'));
+  const A = connect(S1, document.id, await documentToken(S1, document.id, 'owner', 'Maja'));
+  const B = connect(S2, document.id, await documentToken(S2, document.id, 'owner', 'Bela'));
+  const C = connect(S3, document.id, await documentToken(S3, document.id, 'owner', 'Cleo'));
   const bCloses = [];
   const cCloses = [];
   collectCloses(B, bCloses);
   collectCloses(C, cCloses);
-  // Issued up front: the intruders' tokens must come from the instances
-  // they will dial (dev tokens are per-instance), and those instances are
-  // about to be partitioned.
+  // Issued up front: the intruders' tokens are minted before the instances
+  // they will dial are partitioned.
   const intruderTokens = {
-    'server-2': await devToken(S2, document.id, 'owner', 'Intruder-2'),
-    'server-3': await devToken(S3, document.id, 'owner', 'Intruder-3'),
+    'server-2': await documentToken(S2, document.id, 'owner', 'Intruder-2'),
+    'server-3': await documentToken(S3, document.id, 'owner', 'Intruder-3'),
   };
   const server2 = await containerId('server-2');
   const server3 = await containerId('server-3');
@@ -1836,7 +1846,7 @@ async function modePartition() {
     const majorityResponse = await fetchJson(`${S1.wsHealth}/ws/ready`);
     assert(majorityResponse.body?.ready === true, `majority readiness failed during the partition: ${JSON.stringify(majorityResponse.body)}`);
     insertMarker(A.doc, 'p', 4);
-    const majorityCold = connect(S1, document.id, await devToken(S1, document.id, 'owner', 'MajorityCold'));
+    const majorityCold = connect(S1, document.id, await documentToken(S1, document.id, 'owner', 'MajorityCold'));
     try {
       await waitForSync(majorityCold.provider);
       await waitForMarkers(majorityCold.doc, 'p', [1, 2, 3, 4], 'majority cold client during partition');
@@ -1921,7 +1931,7 @@ async function modePartition() {
     const healedClients = [];
     try {
       for (const instance of [S2, S3]) {
-        const healed = connect(instance, document.id, await devToken(instance, document.id, 'owner', `Healed-${instance.name}`));
+        const healed = connect(instance, document.id, await documentToken(instance, document.id, 'owner', `Healed-${instance.name}`));
         healedClients.push(healed);
         await waitForSync(healed.provider, 30_000);
       }
@@ -2043,8 +2053,8 @@ async function modeRedisFailover() {
 
     const [S1, S2, S3] = instances;
     const document = await createDocument(S1, `chaos redis-failover ${runId}`);
-    const token1 = await devToken(S1, document.id, 'owner', 'Rima');
-    const token2 = await devToken(S2, document.id, 'owner', 'Sven');
+    const token1 = await documentToken(S1, document.id, 'owner', 'Rima');
+    const token2 = await documentToken(S2, document.id, 'owner', 'Sven');
     const A = connect(S1, document.id, token1);
     const B = connect(S2, document.id, token2);
     const closes = new Map([
@@ -2053,7 +2063,7 @@ async function modeRedisFailover() {
     ]);
     collectCloses(A, closes.get(S1.name));
     collectCloses(B, closes.get(S2.name));
-    const readerToken = await devToken(S3, document.id, 'owner', 'Reader');
+    const readerToken = await documentToken(S3, document.id, 'owner', 'Reader');
 
     let readinessHistory = [];
     const pollReadiness = (pollFor) => {
@@ -2387,15 +2397,15 @@ async function modePostgresFailover() {
 
   const [S1, S2, S3] = instances;
   const document = await createDocument(S1, `chaos postgres-failover ${runId}`);
-  const token1 = await devToken(S1, document.id, 'owner', 'Petra');
-  const token2 = await devToken(S2, document.id, 'owner', 'Sam');
+  const token1 = await documentToken(S1, document.id, 'owner', 'Petra');
+  const token2 = await documentToken(S2, document.id, 'owner', 'Sam');
   const A = connect(S1, document.id, token1);
   const B = connect(S2, document.id, token2);
   const aCloses = [];
   const bCloses = [];
   collectCloses(A, aCloses);
   collectCloses(B, bCloses);
-  const readerToken = await devToken(S3, document.id, 'owner', 'Reader');
+  const readerToken = await documentToken(S3, document.id, 'owner', 'Reader');
   const logsSince = new Date(Date.now() - 5_000).toISOString();
 
   try {
@@ -2726,11 +2736,11 @@ async function modeOpenBaoDown() {
 
   const [S1, S2, S3] = instances;
   const document = await createDocument(S1, `chaos openbao-down ${runId}`);
-  const token1 = await devToken(S1, document.id, 'owner', 'Opa');
-  const token2 = await devToken(S2, document.id, 'owner', 'Bao');
+  const token1 = await documentToken(S1, document.id, 'owner', 'Opa');
+  const token2 = await documentToken(S2, document.id, 'owner', 'Bao');
   const A = connect(S1, document.id, token1);
   const B = connect(S2, document.id, token2);
-  const token3 = await devToken(S3, document.id, 'owner', 'Cold');
+  const token3 = await documentToken(S3, document.id, 'owner', 'Cold');
   const logsSince = new Date(Date.now() - 5_000).toISOString();
 
   try {
@@ -2885,8 +2895,8 @@ async function modeS3Down() {
   const [S1, S2, S3] = instances;
 
   const document = await createDocument(S1, `chaos s3-down ${runId}`);
-  const token1 = await devToken(S1, document.id, 'owner', 'Sigrid');
-  const token2 = await devToken(S2, document.id, 'owner', 'Tomas');
+  const token1 = await documentToken(S1, document.id, 'owner', 'Sigrid');
+  const token2 = await documentToken(S2, document.id, 'owner', 'Tomas');
   const upload = await uploadAsset(S1, document.id, token1);
   assert(upload.status === 201, `asset upload failed before the outage: ${JSON.stringify(upload.body)}`);
   const assetId = upload.body?.asset?.id;
@@ -2966,7 +2976,7 @@ async function modeS3Down() {
     );
     ok('asset operations recovered after the restart');
     await waitForMarkers(B.doc, 's', [4], 'B after storage restart');
-    const C = connect(S3, document.id, await devToken(S3, document.id, 'owner', 'Cold'));
+    const C = connect(S3, document.id, await documentToken(S3, document.id, 'owner', 'Cold'));
     try {
       await waitForSync(C.provider, 20_000);
       await waitForMarkers(C.doc, 's', [1, 2, 3, 4], 'cold client after storage outage');

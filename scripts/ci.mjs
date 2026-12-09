@@ -18,7 +18,6 @@ const env = {
   // A clean checkout has no .env. Use the same safe test defaults as the
   // GitHub workflow so `mise run ci` is reproducible from any worktree.
   NODE_ENV: process.env.NODE_ENV ?? 'test',
-  AUTH_MODE: process.env.AUTH_MODE ?? 'dev',
   ENCRYPTION_PROVIDER: process.env.ENCRYPTION_PROVIDER ?? 'local',
   // Deterministic test-only key for disposable CI data, never a deployment secret.
   ENCRYPTION_DEV_KEY:

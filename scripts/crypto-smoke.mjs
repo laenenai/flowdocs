@@ -6,6 +6,8 @@
  */
 import pg from 'pg';
 
+import {mintFromEnvironment} from './lib/token-issuer.mjs';
+
 const BASE = process.env.API_URL ?? 'http://localhost:3000';
 const DATABASE_URL =
   process.env.DATABASE_URL ??
@@ -28,13 +30,13 @@ async function request(path, options = {}) {
   return body ? JSON.parse(body) : null;
 }
 
-async function devToken(documentId, role, name) {
-  const result = await request('/api/dev/token', {
-    method: 'POST',
-    headers: {'content-type': 'application/json'},
-    body: JSON.stringify({documentId, role, name}),
+async function smokeToken(documentId, role, name) {
+  return mintFromEnvironment({
+    actor: {id: name, name},
+    bucket: 'default',
+    documentId,
+    role,
   });
-  return result.token;
 }
 
 async function waitFor(label, read, predicate, timeoutMs = 10000) {
@@ -62,13 +64,18 @@ await client.connect();
 let documentId;
 let token;
 try {
+  const setupToken = await mintFromEnvironment({
+    actor: {id: 'Crypto smoke', name: 'Crypto smoke'},
+    bucket: 'default',
+    role: 'owner',
+  });
   const created = await request('/api/documents', {
     method: 'POST',
-    headers: {'content-type': 'application/json'},
+    headers: {...auth(setupToken), 'content-type': 'application/json'},
     body: JSON.stringify({title: 'Crypto smoke'}),
   });
   documentId = created.id;
-  token = await devToken(documentId, 'owner', 'Crypto smoke');
+  token = await smokeToken(documentId, 'owner', 'Crypto smoke');
 
   await request(`/api/documents/${documentId}/markdown`, {
     method: 'PUT',

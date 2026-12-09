@@ -1,20 +1,18 @@
+import {mintFromEnvironment} from './lib/token-issuer.mjs';
+
 const BASE = process.env.API_URL ?? 'http://localhost:3000';
 
 function auth(token) {
   return {authorization: `Bearer ${token}`};
 }
 
-async function devToken(documentId, role, name) {
-  const response = await fetch(`${BASE}/api/dev/token`, {
-    method: 'POST',
-    headers: {'content-type': 'application/json'},
-    body: JSON.stringify({documentId, role, name}),
+async function smokeToken(documentId, role, name) {
+  return mintFromEnvironment({
+    actor: {id: name, name},
+    bucket: 'default',
+    documentId,
+    role,
   });
-  const body = await response.text();
-  if (!response.ok) {
-    throw new Error(`POST /api/dev/token -> ${response.status} ${body}`);
-  }
-  return JSON.parse(body).token;
 }
 
 async function request(path, options = {}) {
@@ -39,14 +37,19 @@ async function waitFor(label, read, predicate, timeoutMs = 10000) {
   throw new Error(`${label} timed out; last value: ${JSON.stringify(last)}`);
 }
 
+const aliceSetupToken = await mintFromEnvironment({
+  actor: {id: 'Alice', name: 'Alice'},
+  bucket: 'default',
+  role: 'owner',
+});
 const created = await request('/api/documents', {
   method: 'POST',
-  headers: {'content-type': 'application/json'},
+  headers: {...auth(aliceSetupToken), 'content-type': 'application/json'},
   body: JSON.stringify({ title: 'History smoke' }),
 });
 const id = created.id;
-const aliceToken = await devToken(id, 'owner', 'Alice');
-const bobToken = await devToken(id, 'editor', 'Bob');
+const aliceToken = await smokeToken(id, 'owner', 'Alice');
+const bobToken = await smokeToken(id, 'editor', 'Bob');
 
 try {
   const initial = await request(`/api/documents/${id}/history`, {
@@ -55,8 +58,8 @@ try {
   if (initial.versions.length !== 1 || initial.versions[0].summary !== 'Document created') {
     throw new Error(`Unexpected initial history: ${JSON.stringify(initial)}`);
   }
-  if (initial.versions[0].actor.name !== 'Dev User') {
-    throw new Error('Initial version was not attributed to the dev creator');
+  if (initial.versions[0].actor.name !== 'Alice') {
+    throw new Error('Initial version was not attributed to Alice');
   }
   console.log('initial version + actor: ok');
 

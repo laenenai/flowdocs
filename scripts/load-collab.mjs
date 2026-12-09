@@ -80,10 +80,25 @@ import {
   workerData,
 } from 'node:worker_threads';
 
+import {createTokenIssuer} from './lib/token-issuer.mjs';
+import {ownerToken, writeAuthOverride} from './lib/harness-auth.mjs';
+
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const COMPOSE_PROJECT = 'flowdoc-load';
 const COMPOSE_FILE = 'docker-compose.multi.yml';
+const AUTH_OVERRIDE = path.join(ROOT, '.superpowers', `load-collab-auth-${process.pid}.yml`);
 const SHARED_MAP = 'paragraphs';
+
+// Worker threads import this same module; only the main thread owns the
+// Compose override and the signing issuer handed to its workers.
+let issuer;
+let setupToken;
+if (isMainThread) {
+  issuer = await createTokenIssuer({audience: 'flowdoc-load'});
+  setupToken = await ownerToken(issuer);
+  writeAuthOverride(AUTH_OVERRIDE, issuer);
+  process.once('exit', () => issuer.cleanup());
+}
 
 const TARGET_CLIENTS = Number(process.env.LOAD_CLIENTS ?? 500);
 const TARGET_HOT_DOC_CLIENTS = Number(process.env.LOAD_HOT_DOC_CLIENTS ?? 50);
@@ -207,7 +222,7 @@ function runInherit(command, args, options = {}) {
 function composeInherit(args, options = {}) {
   return runInherit(
     'docker',
-    ['compose', '-p', COMPOSE_PROJECT, '-f', COMPOSE_FILE, ...args],
+    ['compose', '-p', COMPOSE_PROJECT, '-f', COMPOSE_FILE, '-f', AUTH_OVERRIDE, ...args],
     options,
   );
 }
@@ -248,7 +263,7 @@ function runCapture(command, args, options = {}) {
 async function composeCaptureOk(args, options = {}) {
   const result = await runCapture(
     'docker',
-    ['compose', '-p', COMPOSE_PROJECT, '-f', COMPOSE_FILE, ...args],
+    ['compose', '-p', COMPOSE_PROJECT, '-f', COMPOSE_FILE, '-f', AUTH_OVERRIDE, ...args],
     options,
   );
   if (result.code !== 0) {
@@ -359,10 +374,13 @@ async function runWorker() {
     hotDocClients,
     totalClients,
     rampMs,
+    auth,
   } = workerData;
 
   const {HocuspocusProvider} = await import('@hocuspocus/provider');
   const Y = await import('yjs');
+  const workerIssuer = await createTokenIssuer(auth);
+  process.once('exit', () => workerIssuer.cleanup());
 
   const port = parentPort;
   const clients = [];
@@ -524,17 +542,15 @@ async function runWorker() {
   async function connectClient(globalIndex) {
     const spec = specFor(globalIndex);
     const specInstance = spec.instance;
-    const tokenResponse = await fetchJson(`${specInstance.api}/api/dev/token`, {
-      method: 'POST',
-      headers: {'content-type': 'application/json'},
-      body: JSON.stringify({
+    let token;
+    try {
+      token = await workerIssuer.mint({
+        actor: {id: `w${workerIndex}c${globalIndex}`, name: `Load ${globalIndex}`},
+        bucket: 'default',
         documentId: spec.documentId,
         role: 'owner',
-        name: `w${workerIndex}c${globalIndex}`,
-      }),
-      timeoutMs: 15_000,
-    }).catch((error) => ({ok: false, error: String(error)}));
-    if (!tokenResponse.ok) {
+      });
+    } catch {
       stats.connectFailures += 1;
       return;
     }
@@ -543,7 +559,7 @@ async function runWorker() {
       url: specInstance.ws,
       name: spec.documentId,
       document: doc,
-      token: tokenResponse.body.token,
+      token,
     });
     const client = {
       doc,
@@ -748,7 +764,7 @@ async function orchestrate() {
   const creator = INSTANCES[0];
   const hotDocument = await api(creator, '/api/documents', {
     method: 'POST',
-    headers: {'content-type': 'application/json'},
+    headers: {authorization: `Bearer ${setupToken}`, 'content-type': 'application/json'},
     body: JSON.stringify({title: `load hot ${runId}`}),
   });
   const otherDocumentIds = [];
@@ -759,7 +775,7 @@ async function orchestrate() {
   for (let i = 0; i < otherDocCount; i += 1) {
     const document = await api(creator, '/api/documents', {
       method: 'POST',
-      headers: {'content-type': 'application/json'},
+      headers: {authorization: `Bearer ${setupToken}`, 'content-type': 'application/json'},
       body: JSON.stringify({title: `load doc ${i} ${runId}`}),
     });
     otherDocumentIds.push(document.id);
@@ -801,6 +817,11 @@ async function orchestrate() {
         hotDocClients: TARGET_HOT_DOC_CLIENTS,
         totalClients: TARGET_CLIENTS,
         rampMs,
+        auth: {
+          issuer: issuer.issuer,
+          audience: issuer.audience,
+          privateKeyFile: issuer.privateKeyFile,
+        },
       },
     });
     worker.on('message', (message) => {

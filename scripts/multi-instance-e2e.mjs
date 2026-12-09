@@ -3,7 +3,7 @@
  * Multi-instance functional proof harness (Task 15).
  *
  * Brings up the three-instance FlowDoc stack from docker-compose.multi.yml
- * (Postgres + Redis + server-1/2/3, AUTH_MODE=dev), then drives the
+ * (Postgres + Redis + server-1/2/3, per-run JWT issuer), then drives the
  * functional matrix against the instances directly. This stack deliberately
  * has no ingress, so every no-affinity claim is asserted against a named
  * instance:
@@ -32,11 +32,10 @@
  *                                per-document version_seq, across two
  *                                writer instances.
  *
- * Dev tokens are per-instance: AUTH_MODE=dev signs with an Ed25519 keypair
- * that lives in the process memory, so a token only verifies on the
- * instance that issued it. Every client therefore requests its token from
- * the instance it connects to — the shared Postgres makes the document
- * visible to all three.
+ * Tokens are minted once by this harness with a per-run Ed25519 issuer; the
+ * generated Compose override mounts its public key into all three instances,
+ * so any token verifies everywhere. The shared Postgres still makes the
+ * document itself visible to all three.
  *
  * The script is itself the test: `npm run test:multi` starts the stack,
  * prints one `ok` line per proof, and always tears the stack down in
@@ -45,12 +44,16 @@
  */
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
+import {rmSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import process from 'node:process';
 
 import {HocuspocusProvider} from '@hocuspocus/provider';
 import * as Y from 'yjs';
+
+import {createTokenIssuer} from './lib/token-issuer.mjs';
+import {ownerToken, writeAuthOverride} from './lib/harness-auth.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -59,7 +62,14 @@ const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 // what `up` created.
 const COMPOSE_PROJECT = 'flowdoc-multi-e2e';
 const COMPOSE_FILE = 'docker-compose.multi.yml';
-const COMPOSE = ['compose', '-p', COMPOSE_PROJECT, '-f', COMPOSE_FILE];
+const AUTH_OVERRIDE = path.join(ROOT, '.superpowers', `multi-instance-auth-${process.pid}.yml`);
+const COMPOSE = ['compose', '-p', COMPOSE_PROJECT, '-f', COMPOSE_FILE, '-f', AUTH_OVERRIDE];
+
+// One per-run issuer: every instance verifies the same public key, so a
+// token minted here works on any instance (and the harness never calls the
+// removed dev-token route).
+const issuer = await createTokenIssuer({audience: 'flowdoc-multi'});
+const setupToken = await ownerToken(issuer);
 
 // The published host-port triples from docker-compose.multi.yml. The API,
 // collaboration WebSocket, and WS health listeners are addressed directly:
@@ -210,24 +220,20 @@ function auth(token) {
   return {authorization: `Bearer ${token}`};
 }
 
-/**
- * Dev tokens are signed by the issuing instance's in-memory keypair, so
- * they only verify there. Always pass the instance the client will connect
- * to (or whose API it will call).
- */
-async function devToken(instance, documentId, role = 'owner', name = 'Multi e2e') {
-  const body = await api(instance, '/api/dev/token', {
-    method: 'POST',
-    headers: {'content-type': 'application/json'},
-    body: JSON.stringify({documentId, role, name}),
+/** Mints a document token with the per-run issuer (valid on every instance). */
+async function documentToken(instance, documentId, role = 'owner', name = 'Multi e2e') {
+  return issuer.mint({
+    actor: {id: name, name},
+    bucket: 'default',
+    documentId,
+    role,
   });
-  return body.token;
 }
 
 async function createDocument(instance, title) {
   const document = await api(instance, '/api/documents', {
     method: 'POST',
-    headers: {'content-type': 'application/json'},
+    headers: {...auth(setupToken), 'content-type': 'application/json'},
     body: JSON.stringify({title}),
   });
   if (typeof document?.id !== 'string') {
@@ -370,6 +376,7 @@ async function history(instance, documentId, token) {
 
 async function startStack() {
   log(`# stack: docker compose project "${COMPOSE_PROJECT}"`);
+  writeAuthOverride(AUTH_OVERRIDE, issuer);
 
   // Best-effort cleanup of a previous crashed run of THIS project (it holds
   // the published host ports). A missing project exits 0 anyway.
@@ -429,6 +436,8 @@ async function teardown() {
   } catch {
     // Best effort: teardown must not mask the test result.
   }
+  issuer.cleanup();
+  rmSync(AUTH_OVERRIDE, {force: true});
 }
 
 process.once('SIGINT', () => {
@@ -447,8 +456,8 @@ async function proveCrossInstanceSync() {
     SERVER_1,
     `Multi-instance e2e sync ${runId}`,
   );
-  const tokenA = await devToken(SERVER_1, document.id, 'owner', 'Alice');
-  const tokenB = await devToken(SERVER_2, document.id, 'owner', 'Bob');
+  const tokenA = await documentToken(SERVER_1, document.id, 'owner', 'Alice');
+  const tokenB = await documentToken(SERVER_2, document.id, 'owner', 'Bob');
 
   // A burst of five rapid edits on server-1: one client, several Yjs
   // transactions, all inside one coalescing window.
@@ -501,7 +510,7 @@ async function proveCrossInstanceSync() {
   // Both writers are gone: every room unloads and the debounced stores
   // flush, so server-3 must load the document from Postgres alone.
   await sleep(ROOM_UNLOAD_DELAY_MS);
-  const tokenC = await devToken(SERVER_3, document.id, 'owner', 'Reconnector');
+  const tokenC = await documentToken(SERVER_3, document.id, 'owner', 'Reconnector');
   const c = connect(SERVER_3, document.id, tokenC);
   try {
     const served = await syncAndCapture(c.provider, c.doc);
@@ -530,9 +539,9 @@ async function proveInitialPeerSyncAndEviction() {
   // All tokens are fetched up front so nothing delays the edit->connect
   // window below. The late joiner's token must be issued BEFORE the delete,
   // because the dev-token route 404s for a document that no longer exists.
-  const tokenA = await devToken(SERVER_1, document.id, 'owner', 'Peer A');
-  const tokenB = await devToken(SERVER_2, document.id, 'owner', 'Peer B');
-  const tokenC = await devToken(SERVER_3, document.id, 'owner', 'Late joiner');
+  const tokenA = await documentToken(SERVER_1, document.id, 'owner', 'Peer A');
+  const tokenB = await documentToken(SERVER_2, document.id, 'owner', 'Peer B');
+  const tokenC = await documentToken(SERVER_3, document.id, 'owner', 'Late joiner');
 
   const opened = [];
   try {
@@ -617,25 +626,21 @@ async function proveInitialPeerSyncAndEviction() {
     );
     log(`new connection rejected: ok (${JSON.stringify(reason)})`);
 
-    // Cross-instance visibility of the delete through the API: another
-    // instance must not issue tokens for, read, or serve the document.
-    const tokenResponse = await fetchJson(`${SERVER_2.api}/api/dev/token`, {
-      method: 'POST',
-      headers: {'content-type': 'application/json'},
-      body: JSON.stringify({documentId: document.id, role: 'owner'}),
+    // Cross-instance visibility of the delete through the API: a still-valid
+    // signed document token must not make another instance serve the document.
+    const deletedToken = await issuer.mint({
+      actor: {id: 'After delete', name: 'After delete'},
+      bucket: 'default', documentId: document.id, role: 'owner',
     });
-    if (tokenResponse.status !== 404) {
-      throw new Error(
-        `server-2 still issues tokens for the deleted document: ${tokenResponse.status} ${JSON.stringify(tokenResponse.body)}`,
-      );
-    }
-    const readResponse = await fetchJson(`${SERVER_2.api}/api/documents/${document.id}`);
+    const readResponse = await fetchJson(`${SERVER_2.api}/api/documents/${document.id}`, {
+      headers: auth(deletedToken),
+    });
     if (readResponse.status !== 404) {
       throw new Error(
         `server-2 still serves the deleted document: ${readResponse.status} ${JSON.stringify(readResponse.body)}`,
       );
     }
-    log('deleted everywhere: ok (server-2 token issuance and document read both 404)');
+    log('deleted everywhere: ok (server-2 document read 404)');
   } finally {
     for (const client of opened.reverse()) {
       disconnect(client);
@@ -665,9 +670,9 @@ async function proveHistory() {
     SERVER_1,
     `Multi-instance e2e history ${runId}`,
   );
-  const tokenH1 = await devToken(SERVER_1, document.id, 'owner', 'Hx One');
-  const tokenH2 = await devToken(SERVER_2, document.id, 'owner', 'Hx Two');
-  const tokenReader = await devToken(SERVER_3, document.id, 'owner', 'Reader');
+  const tokenH1 = await documentToken(SERVER_1, document.id, 'owner', 'Hx One');
+  const tokenH2 = await documentToken(SERVER_2, document.id, 'owner', 'Hx Two');
+  const tokenReader = await documentToken(SERVER_3, document.id, 'owner', 'Reader');
   const read = () => history(SERVER_3, document.id, tokenReader);
 
   const h1 = connect(SERVER_1, document.id, tokenH1);

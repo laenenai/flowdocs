@@ -3,7 +3,7 @@
  * Document-tree multi-instance SSE proof.
  *
  * Brings up the existing three-instance FlowDoc stack (Postgres + Redis +
- * server-1/2/3, AUTH_MODE=dev), seeds two trees directly into Postgres, then
+ * server-1/2/3, per-run JWT issuer), seeds two trees directly into Postgres, then
  * proves:
  *
  *   1. one SSE stream on server-2 carries moves for two documents made on
@@ -22,16 +22,20 @@
  *   8. restoring the baseline propagates the old structure to all instances,
  *      with owner-only restore details on SSE.
  *
- * Dev tokens are signed per instance, so a token is always requested from the
- * instance that will verify it. The SSE reader is a small fetch/SSE parser:
+ * The per-run issuer signs every token; the generated Compose override mounts
+ * its public key into all instances. The SSE reader is a small fetch/SSE parser:
  * comments (`: ready`) are used as the subscription barrier.
  */
 import {spawn} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {mkdir, writeFile} from 'node:fs/promises';
+import {rmSync} from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+
+import {createTokenIssuer} from './lib/token-issuer.mjs';
+import {ownerToken, writeAuthOverride} from './lib/harness-auth.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -39,7 +43,11 @@ const COMPOSE_PROJECT = 'flowdoc-tree-e2e';
 const COMPOSE_FILE = 'docker-compose.multi.yml';
 const PORT_BASE = Number(process.env.TREE_E2E_PORT_BASE ?? 43_000);
 const PORT_OVERRIDE = path.join(ROOT, '.superpowers', `tree-multi-ports-${PORT_BASE}.yml`);
-const COMPOSE = ['compose', '-p', COMPOSE_PROJECT, '-f', COMPOSE_FILE, '-f', PORT_OVERRIDE];
+const AUTH_OVERRIDE = path.join(ROOT, '.superpowers', `tree-multi-auth-${process.pid}.yml`);
+const COMPOSE = ['compose', '-p', COMPOSE_PROJECT, '-f', COMPOSE_FILE, '-f', PORT_OVERRIDE, '-f', AUTH_OVERRIDE];
+
+const issuer = await createTokenIssuer({audience: 'flowdoc-tree-multi'});
+const setupToken = await ownerToken(issuer);
 
 const INSTANCES = [
   {name: 'server-1', api: `http://127.0.0.1:${PORT_BASE + 1}`},
@@ -54,14 +62,7 @@ const CLOSE_TIMEOUT_MS = 20_000;
 
 const runId = `${new Date().toISOString()} ${randomUUID().slice(0, 8)}`;
 let shuttingDown = false;
-// The dev mint endpoint enforces 10 mints/minute per client key. This proof
-// mints a handful of per-instance/per-role tokens, so present each mint as a
-// distinct synthetic client; the limiter itself stays enforced. Harness-only.
-let mintClients = 0;
-function nextMintClient() {
-  mintClients += 1;
-  return `10.${(mintClients >>> 16) & 0xff}.${(mintClients >>> 8) & 0xff}.${mintClients & 0xff}`;
-}
+
 
 function log(line) {
   console.log(line);
@@ -213,25 +214,24 @@ function auth(token) {
   return {authorization: `Bearer ${token}`};
 }
 
-async function devToken(instance, bucket, role, name, trees = []) {
-  const body = await api(instance, '/api/dev/token', {
-    method: 'POST',
-    headers: {'content-type': 'application/json', 'x-forwarded-for': nextMintClient()},
-    body: JSON.stringify({
-      bucket, prefix: '', role, name,
-      ...(trees.length === 0 ? {} : {
-        treeGrants: trees.map((tree) => ({
-          treeId: tree.treeId ?? tree.documentId,
-          bucket,
-          prefix: '',
-          role,
-          ...(tree.nodeId === undefined ? {} : {nodeId: tree.nodeId}),
-          ...(tree.contentDocumentId === undefined ? {} : {documentId: tree.contentDocumentId}),
-        })),
-      }),
+async function documentToken(instance, bucket, role, name, trees = []) {
+  return issuer.mint({
+    actor: {id: name, name},
+    bucket, prefix: '', role,
+    ...(trees.length === 0 ? {} : {
+      treeGrants: trees.map((tree) => ({
+        treeId: tree.treeId ?? tree.documentId,
+        bucket,
+        prefix: '',
+        role,
+        ...(tree.nodeId === undefined ? {} : {nodeId: tree.nodeId}),
+        ...(tree.contentDocumentId === undefined ? {} : {documentId: tree.contentDocumentId}),
+      })),
     }),
   });
-  return body.token;
+}
+    }),
+  });
 }
 
 async function waitFor(label, read, predicate, timeoutMs) {
@@ -262,7 +262,8 @@ async function waitFor(label, read, predicate, timeoutMs) {
 async function startStack() {
   log(`# tree multi-instance e2e ${runId}`);
   await mkdir(path.dirname(PORT_OVERRIDE), {recursive: true});
-  // Publish only on host loopback: the dev-auth instances are intentionally
+  writeAuthOverride(AUTH_OVERRIDE, issuer);
+  // Publish only on host loopback: the proof instances are intentionally
   // isolated to this machine, and the in-container listeners bind 0.0.0.0
   // (docker-compose.multi.yml) so the published ports actually forward.
   await writeFile(PORT_OVERRIDE, `services:\n${[1, 2, 3].map((n) => `  server-${n}:\n    ports: !override\n      - "127.0.0.1:${PORT_BASE + n}:3000"\n      - "127.0.0.1:${PORT_BASE + 132 + n * 2}:1234"\n      - "127.0.0.1:${PORT_BASE + 232 + n * 2}:1235"`).join('\n')}\n`);
@@ -310,6 +311,8 @@ async function teardown() {
   } catch {
     // Best effort.
   }
+  issuer.cleanup();
+  rmSync(AUTH_OVERRIDE, {force: true});
 }
 
 process.once('SIGINT', () => {
@@ -526,15 +529,14 @@ async function expectNoDocumentEvent(stream, documentId, label, timeoutMs = 400)
 // ---------------------------------------------------------------------------
 
 async function createDocument(title) {
-  const document = {
-    id: randomUUID(),
-    bucket: 'default',
-    key: `trees/${runId}/${randomUUID()}`,
-    title,
-  };
-  await sql(`INSERT INTO documents (id, bucket, key, title)
-    VALUES (${literal(document.id)}, ${literal(document.bucket)},
-      ${literal(document.key)}, ${literal(document.title)})`);
+  const document = await api(SERVER_1, '/api/documents', {
+    method: 'POST',
+    headers: {authorization: `Bearer ${setupToken}`, 'content-type': 'application/json'},
+    body: JSON.stringify({title}),
+  });
+  if (typeof document?.id !== 'string') {
+    throw new Error(`Create returned no id: ${JSON.stringify(document)}`);
+  }
   return document;
 }
 
@@ -903,7 +905,7 @@ async function main() {
     }
   }
 
-  const viewerToken = await devToken(
+  const viewerToken = await documentToken(
     SERVER_2,
     bucket,
     'viewer',
@@ -1011,7 +1013,7 @@ async function main() {
       baseVersion: ownerA.treeVersion + 2,
     });
 
-    const tokenAfterStop = await devToken(
+    const tokenAfterStop = await documentToken(
       SERVER_3,
       bucket,
       'viewer',
@@ -1126,7 +1128,7 @@ async function main() {
         READY_TIMEOUT_MS,
       );
 
-      const historyToken = await devToken(
+      const historyToken = await documentToken(
         SERVER_3,
         bucket,
         'owner',
@@ -1202,14 +1204,14 @@ async function main() {
 
       // 8. Restore on server-1, read on server-2, and keep both roles' open
       // streams on different instances to prove the projection and delivery.
-      const restoreToken = await devToken(
+      const restoreToken = await documentToken(
         SERVER_1,
         bucket,
         'owner',
         'Tree restore owner',
         [treeA],
       );
-      const ownerToken = await devToken(
+      const ownerToken = await documentToken(
         SERVER_2,
         bucket,
         'owner',
@@ -1291,7 +1293,7 @@ async function main() {
         // 9. A section-scoped grant sees only its own section's structural
         // events; a sibling rename stays silent and the projection never
         // grows beyond the bound node.
-        const sectionToken = await devToken(
+        const sectionToken = await documentToken(
           SERVER_3,
           bucket,
           'viewer',
@@ -1357,21 +1359,21 @@ async function main() {
         }
 
         // 10. Review transitions cross instances and replay after reconnect.
-        const reviewAuthorToken = await devToken(
+        const reviewAuthorToken = await documentToken(
           SERVER_1,
           bucket,
           'editor',
           'Review author',
           [treeA],
         );
-        const reviewReviewerToken = await devToken(
+        const reviewReviewerToken = await documentToken(
           SERVER_1,
           bucket,
           'owner',
           'Review reviewer',
           [treeA],
         );
-        const reviewStreamToken = await devToken(
+        const reviewStreamToken = await documentToken(
           SERVER_2,
           bucket,
           'owner',
