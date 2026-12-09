@@ -73,44 +73,64 @@ async function installSseObservation(context) {
         contentType: response.headers.get('content-type') ?? '',
         chunks: [],
       }) - 1;
-      const tee = response.clone();
-      void (async () => {
-        if (tee.body === null) throw new Error('comments event response had no body to tee');
-        const reader = tee.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        for (;;) {
-          const {done, value} = await reader.read();
-          if (done) break;
-          const chunk = decoder.decode(value, {stream: true});
-          state.requests[requestIndex].chunks.push(chunk);
-          buffer += chunk;
-          let separator = buffer.indexOf('\n\n');
-          while (separator !== -1) {
-            const frame = buffer.slice(0, separator);
-            buffer = buffer.slice(separator + 2);
-            const lines = frame.split('\n');
-            const eventName = lines.find((line) => line.startsWith('event:'))?.slice(6).trim();
-            const data = lines
-              .filter((line) => line.startsWith('data:'))
-              .map((line) => line.slice(5).trimStart())
-              .join('\n');
-            if (eventName === 'comments' && data !== '') {
-              state.events.push({
-                ...JSON.parse(data),
-                requestIndex,
-                observedAt: Date.now(),
-              });
+      if (response.body === null) {
+        state.errors.push({requestIndex, error: 'comments event response had no body to tee'});
+        return response;
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      const body = new ReadableStream({
+        async pull(controller) {
+          try {
+            const {done, value} = await reader.read();
+            if (done) {
+              controller.close();
+              return;
             }
-            separator = buffer.indexOf('\n\n');
+            const chunk = decoder.decode(value, {stream: true});
+            state.requests[requestIndex].chunks.push(chunk);
+            buffer += chunk;
+            let separator = buffer.indexOf('\n\n');
+            while (separator !== -1) {
+              const frame = buffer.slice(0, separator);
+              buffer = buffer.slice(separator + 2);
+              const lines = frame.split('\n');
+              const eventName = lines.find((line) => line.startsWith('event:'))?.slice(6).trim();
+              const data = lines
+                .filter((line) => line.startsWith('data:'))
+                .map((line) => line.slice(5).trimStart())
+                .join('\n');
+              if (eventName === 'comments' && data !== '') {
+                state.events.push({
+                  ...JSON.parse(data),
+                  requestIndex,
+                  observedAt: Date.now(),
+                  // Atomic causality snapshot: this runs before the app gets
+                  // the event bytes, so a pin cannot win a Node polling race.
+                  pinAlreadyVisible:
+                    document.querySelector('[data-pdf-thread-pin]')?.getClientRects().length > 0,
+                });
+              }
+              separator = buffer.indexOf('\n\n');
+            }
+            // Record every frame before releasing the identical bytes to the
+            // app, so clone-side scheduling cannot make SSE lag behind its pin.
+            controller.enqueue(value);
+          } catch (error) {
+            state.errors.push({requestIndex, error: String(error)});
+            controller.error(error);
           }
-        }
-      })().catch((error) => {
-        state.errors.push({requestIndex, error: String(error)});
+        },
+        cancel(reason) {
+          return reader.cancel(reason);
+        },
       });
-      // The application receives the untouched original response/body. Only
-      // the browser-created clone is consumed by this observation tap.
-      return response;
+      return new Response(body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
     };
   });
 }
@@ -187,10 +207,31 @@ async function selectPdfText(page, expected, nativeExpected) {
 async function proveClipboard(page, expectedSelection, expectedClipboardText) {
   const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
   await page.evaluate(() => {
+    const savedRange = window.getSelection()?.getRangeAt(0).cloneRange() ?? null;
+    if (savedRange === null) throw new Error('No PDF selection to preserve across the sentinel copy');
+    window.__pdfE2ECopyRange = savedRange;
+    const sentinel = document.createElement('textarea');
+    sentinel.id = 'pdf-e2e-sentinel-source';
+    sentinel.value = 'pdf-e2e-sentinel';
+    sentinel.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:2147483647';
+    document.body.append(sentinel);
+    sentinel.focus();
+    sentinel.select();
+  });
+  // A native sentinel copy detects a no-op selection copy that would otherwise
+  // reuse the previous clipboard value. The expected selection is never seeded.
+  await page.keyboard.press(`${modifier}+c`);
+  await page.evaluate(() => {
+    document.querySelector('#pdf-e2e-sentinel-source')?.remove();
     const textLayer = document.querySelector('[data-page="1"] .lce-pdf-text-layer');
     if (textLayer === null) throw new Error('Missing page 1 text layer for native copy');
     textLayer.tabIndex = -1;
     textLayer.focus({preventScroll: true});
+    const selection = window.getSelection();
+    if (selection === null) throw new Error('window.getSelection() returned null before native copy');
+    selection.removeAllRanges();
+    selection.addRange(window.__pdfE2ECopyRange);
+    delete window.__pdfE2ECopyRange;
     window.__pdfE2ECopyProof = {
       eventSeen: false,
       eventText: null,
@@ -235,13 +276,18 @@ async function proveClipboard(page, expectedSelection, expectedClipboardText) {
   // CRLF assertion separate, and assert the independently pasted clipboard
   // representation exactly rather than normalizing the received value.
   assert.ok(proof.pastedText?.length > 0, 'native keyboard paste returned an empty payload');
+  assert.notEqual(
+    proof.pastedText,
+    'pdf-e2e-sentinel',
+    'native selection copy must replace the sentinel clipboard rather than reusing it',
+  );
   assert.equal(
     proof.pastedText,
     expectedClipboardText,
     'native keyboard copy/paste must independently return the expected clipboard text',
   );
   return {
-    method: `native keyboard ${modifier}+c / ${modifier}+v paste`,
+    method: `native keyboard sentinel/selection ${modifier}+c / ${modifier}+v paste`,
     copyEventText: proof.eventText,
   };
 }
@@ -443,6 +489,12 @@ async function runPdfProof(browserName, appUrl) {
     await step('re-selecting text for the highlight', () =>
       selectPdfText(first, PDF_SAMPLE_FIRST_PARAGRAPH, nativeParagraph),
     );
+    const secondPin = second.locator('[data-pdf-thread-pin]');
+    assert.equal(
+      await secondPin.count(),
+      0,
+      'fresh second context must not have a thread pin before highlight creation',
+    );
     const liveStarted = Date.now();
     await step('clicking the highlight tool', () =>
       first.getByRole('button', {name: 'Highlight', exact: true}).click(),
@@ -459,11 +511,9 @@ async function runPdfProof(browserName, appUrl) {
     const annotationId = await first.locator('[data-annotation-id]').first()
       .getAttribute('data-annotation-id');
     assert.ok(annotationId, 'the new highlight must expose its annotation id for SSE correlation');
-    const secondPin = second.locator('[data-pdf-thread-pin]');
-    await step('waiting under 2 s for the second context live thread pin', () =>
-      secondPin.waitFor({state: 'visible', timeout: SSE_TIMEOUT}),
-    );
-    await step('observing the annotation creation event on the real comments SSE stream', async () => {
+    // Causality order matters: observe the frame before admitting any DOM pin.
+    // The annotation adapter re-lists only on this subscription, never polling.
+    await step('observing the annotation creation event before the live pin', async () => {
       await second.waitForFunction((expectedAnnotationId) => {
         const state = window.__pdfSse;
         return state.events.some((event) => {
@@ -473,6 +523,13 @@ async function runPdfProof(browserName, appUrl) {
         });
       }, annotationId, {timeout: Math.max(1, SSE_TIMEOUT - (Date.now() - liveStarted))});
     });
+    await step('waiting for the pin after its observed SSE event', () =>
+      secondPin.waitFor({
+        state: 'visible',
+        timeout: Math.max(1, SSE_TIMEOUT - (Date.now() - liveStarted)),
+      }),
+    );
+    const pinVisibleAt = Date.now();
     const sseProof = await second.evaluate((expectedAnnotationId) => {
       const state = window.__pdfSse;
       const event = state.events.find(
@@ -482,6 +539,8 @@ async function runPdfProof(browserName, appUrl) {
       return {
         annotationId: event.annotationId,
         kind: event.kind,
+        observedAt: event.observedAt,
+        pinAlreadyVisible: event.pinAlreadyVisible,
         requestCount: state.requests.length,
         status: request.status,
         contentType: request.contentType,
@@ -493,6 +552,15 @@ async function runPdfProof(browserName, appUrl) {
     assert.match(sseProof.contentType, /text\/event-stream/);
     assert.ok(sseProof.chunkCount > 0);
     assert.equal(sseProof.errorCount, 0, `SSE tee errors: ${JSON.stringify(sseProof)}`);
+    assert.equal(
+      sseProof.pinAlreadyVisible,
+      false,
+      'the atomic SSE-frame snapshot found a pin already visible before its bytes reached the app',
+    );
+    assert.ok(
+      sseProof.observedAt <= pinVisibleAt,
+      `SSE event ${sseProof.observedAt} must precede pin ${pinVisibleAt}`,
+    );
     await secondPin.click();
     const secondPanel = second.getByRole('complementary', {name: 'PDF comment threads'});
     await secondPanel.locator('blockquote').filter({hasText: 'This synthetic report'}).waitFor({
@@ -503,9 +571,11 @@ async function runPdfProof(browserName, appUrl) {
     assert.ok(liveElapsed < SSE_TIMEOUT, `live thread took ${liveElapsed}ms, not under 2 s`);
     console.log(
       `${browserName}: second context received the live thread in ${liveElapsed}ms; ` +
-      `fetch-clone SSE proof HTTP ${sseProof.status} ${sseProof.contentType}, ` +
+      `fetch-tee SSE proof HTTP ${sseProof.status} ${sseProof.contentType}, ` +
       `${sseProof.chunkCount} chunks, annotationId=${sseProof.annotationId}, ` +
-      `streams=${sseProof.requestCount}`,
+      `streams=${sseProof.requestCount}, pinBeforeEvent=${sseProof.pinAlreadyVisible}, ` +
+      `eventAt=${sseProof.observedAt}, pinAt=${pinVisibleAt}, ` +
+      `Δ=${pinVisibleAt - sseProof.observedAt}ms`,
     );
 
     await step('adding a comment reply', async () => {
