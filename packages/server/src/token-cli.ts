@@ -391,7 +391,6 @@ export async function runTokenCli(
     },
     bucket,
     prefix: options.prefix,
-    prefix: options.prefix,
     role: options.role,
     ...(options.document === undefined ? {} : {documentId: options.document}),
     ...(Object.keys(options.templateRoles).length === 0
