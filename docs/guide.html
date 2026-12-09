@@ -1039,8 +1039,8 @@ the editor as <code>documentId</code>.</p>
 <a href="#http-api">HTTP API and authentication</a>.</p>
 <h2 id="getting-started-6-publish-your-first-template">6. Publish your first template<a class="anchor" href="#getting-started-6-publish-your-first-template" aria-label="Link to this section">#</a></h2>
 <p>Templates are authored as YAML (or JSON), validated, and published as immutable
-versions. Publishing is an operations/CLI action; the HTTP API only lists and
-inspects templates.</p>
+versions. Publishing is available through the operations CLI or the authorized
+HTTP authoring route (<code>POST /api/templates</code>).</p>
 <p>Validate without touching the database:</p>
 <div class="code-block"><pre><code class="language-bash">npm run templates:validate -- templates/vendor-policy/1.0.0.yaml
 </code></pre></div>
@@ -1709,8 +1709,8 @@ accepted document (or reopened after a digest change)
 </code></pre></div>
 <ul>
 <li><strong>Validate</strong> never touches the database.</li>
-<li><strong>Publish</strong> is an operations/CLI action. The HTTP API only lists and inspects
-templates.</li>
+<li><strong>Publish</strong> is available through the operations CLI and the authorized HTTP
+authoring route.</li>
 <li><strong>Create</strong> copies the manifest positions into <code>document_blocks</code> with fresh
 stable block ids and seeds the initial Yjs state.</li>
 <li><strong>Edit</strong> never changes the template. The document is pinned to its version.</li>
@@ -2305,6 +2305,45 @@ block. The accepted status is then no longer trustworthy without review.</p>
 limitation: the current lock is enforced by REST/agent paths and the editor, not
 by removing sealed content from Yjs (ADR 0018 is accepted but not implemented).</p>
 <h2 id="templates-publishing-and-authoring">Publishing and authoring<a class="anchor" href="#templates-publishing-and-authoring" aria-label="Link to this section">#</a></h2>
+<h3 id="templates-http-authoring">HTTP authoring<a class="anchor" href="#templates-http-authoring" aria-label="Link to this section">#</a></h3>
+<p><code>POST /api/templates/validate</code> accepts raw source and returns a validation
+result without touching the database:</p>
+<div class="code-block"><pre><code class="language-ts">type TemplateSourceRequest = {
+  source: string; // at most 256 KiB in UTF-8
+  format: &#39;yaml&#39; | &#39;json&#39;;
+};
+
+type TemplateValidationResponse =
+  | {valid: true; manifest: TemplateManifest; manifestHash: string}
+  | {valid: false; errors: Array&lt;{path: string; message: string}&gt;};
+</code></pre></div>
+<p><code>POST /api/templates</code> accepts the same source fields plus a scope. <code>bucket</code> is
+required for bucket scope and must be absent for deployment scope:</p>
+<div class="code-block"><pre><code class="language-ts">type TemplatePublishRequest = TemplateSourceRequest &amp; {
+  scope: &#39;bucket&#39; | &#39;deployment&#39;;
+  bucket?: string;
+};
+
+type PublishedTemplate = {
+  templateId: string;
+  version: string;
+  scope: &#39;bucket&#39; | &#39;deployment&#39;;
+  bucket: string | null;
+  status: string;
+  label: LocalizedText;
+  manifestHash: string;
+  schemaVersion: number;
+};
+</code></pre></div>
+<p>A successful publish returns <code>201 PublishedTemplate</code>; invalid source returns
+<code>422 TemplateInvalid</code> with <code>details.errors</code>. Reusing an id/version with
+different content returns <code>409 TemplateVersionExists</code>, while a scope, bucket,
+or lifecycle conflict returns <code>409 TemplateVersionConflict</code>.</p>
+<p>Deployment-wide publishing requires an administrator. Bucket publishing
+requires either an administrator or an owner whose grant covers the entire
+same-named bucket: its prefix must be empty and it must not be narrowed to a
+document. Editors cannot publish. The server derives <code>createdBy</code> from the verified
+actor and never accepts it from the request body.</p>
 <h3 id="templates-commands">Commands<a class="anchor" href="#templates-commands" aria-label="Link to this section">#</a></h3>
 <p>Validate only (no database connection):</p>
 <div class="code-block"><pre><code class="language-bash">npm run templates:validate -- templates/vendor-policy/1.0.0.yaml
@@ -3766,9 +3805,9 @@ deeper keys into <code>commonPrefixes</code>), <code>max-keys</code> (1–1000, 
 </tbody></table></div>
 <p><code>DocumentSummary</code> is <code>{id, bucket, key, address, title, createdAt, updatedAt}</code>.</p>
 <h2 id="http-api-templates">Templates<a class="anchor" href="#http-api-templates" aria-label="Link to this section">#</a></h2>
-<p>Publishing is a CLI operation (<code>npm run templates:publish</code>), not an HTTP route.
-The HTTP surface lists and inspects published templates and creates documents
-from them.</p>
+<p>The HTTP surface validates raw template source, publishes it, lists and
+inspects published templates, and creates documents from them. The CLI
+(<code>npm run templates:publish</code>) remains as the service/ops path.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -3778,6 +3817,16 @@ from them.</p>
 </tr>
 </thead>
 <tbody><tr>
+<td>POST</td>
+<td><code>/api/templates/validate</code></td>
+<td>Lint raw YAML/JSON without database writes; <code>200</code> with <code>{valid, …}</code>.</td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/api/templates</code></td>
+<td>Publish source; administrator or bucket-wide owner; <code>201 PublishedTemplate</code>.</td>
+</tr>
+<tr>
 <td>GET</td>
 <td><code>/api/templates?bucket=</code></td>
 <td>Visible template summaries. Deployment templates are always included.</td>
@@ -4453,9 +4502,12 @@ no-op.</p>
 <h2 id="api-reference-templates">Templates<a class="anchor" href="#api-reference-templates" aria-label="Link to this section">#</a></h2>
 <p>A template is a published manifest of required blocks, instructions, and
 checks. Creating from a template seeds those blocks with stable block ids and
-records the template id/version on the document. Publishing stays on the
-service/ops path (<code>npm run templates:publish</code>); the HTTP surface only lists
-and inspects templates visible to the caller.</p>
+records the template id/version on the document. <code>POST /api/templates/validate</code>
+lints raw YAML or JSON without touching the database, and <code>POST /api/templates</code>
+revalidates and publishes it. Publishing requires an administrator, except
+that a bucket-wide owner (empty prefix and no document narrowing) may publish
+to its own bucket; deployment-wide publishing always requires an administrator.
+The service/ops CLI path (<code>npm run templates:publish</code>) remains available.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -4466,6 +4518,18 @@ and inspects templates visible to the caller.</p>
 </tr>
 </thead>
 <tbody><tr>
+<td>POST</td>
+<td><code>/api/templates</code></td>
+<td><code>{ source, format, scope, bucket? }</code></td>
+<td><code>201 PublishedTemplate</code></td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/api/templates/validate</code></td>
+<td><code>{ source, format }</code></td>
+<td><code>TemplateValidationResponse</code></td>
+</tr>
+<tr>
 <td>GET</td>
 <td><code>/api/templates</code></td>
 <td><code>?bucket=</code> optional</td>
@@ -5732,7 +5796,8 @@ replacement. Section wrappers are structural and are never returned as blocks.</
 <td>Full manifest for one id/version.</td>
 </tr>
 </tbody></table></div>
-<p>Publishing remains a CLI operation. An agent can inspect templates and create
+<p>Publishing is an operations action (CLI or the authorized HTTP authoring
+route). An agent can inspect templates and create
 documents from them, but cannot publish a new template version over MCP.</p>
 <h3 id="mcp-translation">Translation<a class="anchor" href="#mcp-translation" aria-label="Link to this section">#</a></h3>
 <div class="table-wrap"><table>

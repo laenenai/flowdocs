@@ -114,6 +114,16 @@ describe('DocumentsPage list', () => {
     expect(listDocumentsMock).toHaveBeenCalledTimes(1);
   });
 
+  it('links to the template authoring page', () => {
+    listDocumentsMock.mockResolvedValue([]);
+
+    renderDocumentsPage();
+
+    expect(
+      screen.getByRole('link', { name: 'New template' }).getAttribute('href'),
+    ).toBe('/templates/new');
+  });
+
   it('shows a loading state before the list arrives', () => {
     listDocumentsMock.mockImplementation(
       () => new Promise<DocumentSummary[]>(() => {}),

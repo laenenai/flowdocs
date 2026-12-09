@@ -111,7 +111,8 @@ replacement. Section wrappers are structural and are never returned as blocks.
 | `list_templates` | Visible template summaries. |
 | `get_template` | Full manifest for one id/version. |
 
-Publishing remains a CLI operation. An agent can inspect templates and create
+Publishing is an operations action (CLI or the authorized HTTP authoring
+route). An agent can inspect templates and create
 documents from them, but cannot publish a new template version over MCP.
 
 ### Translation

@@ -175,12 +175,14 @@ deeper keys into `commonPrefixes`), `max-keys` (1–1000, default 100),
 
 ## Templates
 
-Publishing is a CLI operation (`npm run templates:publish`), not an HTTP route.
-The HTTP surface lists and inspects published templates and creates documents
-from them.
+The HTTP surface validates raw template source, publishes it, lists and
+inspects published templates, and creates documents from them. The CLI
+(`npm run templates:publish`) remains as the service/ops path.
 
 | Method | Path | Notes |
 | --- | --- | --- |
+| POST | `/api/templates/validate` | Lint raw YAML/JSON without database writes; `200` with `{valid, …}`. |
+| POST | `/api/templates` | Publish source; administrator or bucket-wide owner; `201 PublishedTemplate`. |
 | GET | `/api/templates?bucket=` | Visible template summaries. Deployment templates are always included. |
 | GET | `/api/templates/:id/versions/:version` | Full manifest detail. |
 | POST | `/api/buckets/:bucket/documents` | Create from `templateId`, optional `templateVersion` and `locale`. |

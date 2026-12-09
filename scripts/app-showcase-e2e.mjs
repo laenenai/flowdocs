@@ -1,9 +1,12 @@
 #!/usr/bin/env node
-// Playwright proof for the Phase 1 showcase flow. The template gallery creates
-// a document from the published Vendor policy template, the editor renders it
-// as a sectioned document with its requirements panel, and the finance
-// section's content syncs live to a second tab and survives a reload.
-// scripts/app-e2e.mjs runs this after the two-tab proofs.
+// Playwright proof for the showcase flow. The authoring page first publishes
+// a new schema-1 template through the real BFF (validate, confirm, publish),
+// the template gallery then instantiates it and its Summary block renders in
+// the requirements panel. The gallery also creates a document from the
+// published Vendor policy template, the editor renders it as a sectioned
+// document, and the finance section's content syncs live to a second tab and
+// survives a reload. scripts/app-e2e.mjs runs this after the two-tab proofs.
+import assert from 'node:assert/strict';
 import path from 'node:path';
 import process from 'node:process';
 import {fileURLToPath} from 'node:url';
@@ -36,6 +39,7 @@ export async function runShowcaseProof({
 } = {}) {
   const unique = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const documentTitle = `phase1-${unique}`;
+  const authoredTitle = `authored-${unique}`;
   const marker = `showcase-marker-${unique}`;
   let browser;
   let page1;
@@ -48,6 +52,114 @@ export async function runShowcaseProof({
 
     await step('signing in with Dex', () => signIn(page1, appUrl));
     console.log('showcase: Dex login passed');
+
+    // Author a fresh schema-1 template through the real authoring page: the
+    // page's client talks to the BFF with the session cookie, and the BFF
+    // swaps in the minted API token for validate and publish.
+    const templateId = `showcase-${unique}`;
+    const templateLabel = `Showcase ${unique}`;
+    const templateSource = JSON.stringify({
+      schema: 1,
+      id: templateId,
+      version: '1.0.0',
+      defaultLocale: 'en',
+      label: {en: templateLabel},
+      approval: {mode: 'single', role: 'reviewer'},
+      blocks: [
+        {key: 'summary', type: 'paragraph', label: {en: 'Summary'}, required: true, instructions: {en: 'Write a summary.'}},
+      ],
+      checks: [],
+    }, null, 2);
+
+    await step('opening the template authoring page', () =>
+      page1.getByRole('link', {name: 'New template'}).click(),
+    );
+    await step('waiting for the authoring source field', () =>
+      page1.getByLabel('Manifest source').waitFor({state: 'visible', timeout: 30_000}),
+    );
+    await step('selecting JSON format', () =>
+      page1.getByLabel('Format').selectOption('json'),
+    );
+    await step('entering the template source', () =>
+      page1.getByLabel('Manifest source').fill(templateSource),
+    );
+    await step('validating the template', () =>
+      page1.getByRole('button', {name: 'Validate'}).click(),
+    );
+    await step('waiting for the valid preview', () =>
+      page1.getByText(templateId).first().waitFor({state: 'visible', timeout: 30_000}),
+    );
+    await step('opening publish confirmation', () =>
+      page1.getByRole('button', {name: 'Publish'}).click(),
+    );
+    await step('confirming publish', () =>
+      page1.getByRole('dialog', {name: 'Publish template'})
+        .getByRole('button', {name: 'Confirm publish'})
+        .click(),
+    );
+    await step('waiting for the publish success', async () => {
+      const publishResult = page1.getByRole('status', {name: 'Publish result'});
+      await publishResult.waitFor({state: 'visible', timeout: 30_000});
+      assert.ok(
+        (await publishResult.innerText()).includes(`Published ${templateId}@1.0.0`),
+        'Publish result did not contain the published template id and version',
+      );
+    });
+    console.log(`showcase: template "${templateId}" published through the BFF`);
+    await step('returning to the documents page', () =>
+      page1.getByRole('button', {name: 'Continue'}).click(),
+    );
+
+    // The freshly published template is instantiable like any other card:
+    // the gallery lists it beside the deployment templates, and a document
+    // created from it carries the Summary block requirement.
+    await step('opening the template gallery for the authored template', () =>
+      page1.getByRole('button', {name: 'New from template'}).click(),
+    );
+    const authoredGallery = page1.getByRole('dialog', {name: 'New from template'});
+    const authoredCard = authoredGallery.getByRole('button', {name: templateLabel});
+    await step('waiting for the authored template card', () =>
+      authoredCard.waitFor({state: 'visible', timeout: 30_000}),
+    );
+    await authoredCard.click();
+    console.log('showcase: gallery opened and the authored template selected');
+
+    const authoredTitleField = page1.locator('#template-document-title');
+    await step('waiting for the authored create form', () =>
+      authoredTitleField.waitFor({state: 'visible', timeout: 30_000}),
+    );
+    await authoredTitleField.fill(authoredTitle);
+    await step('selecting the English locale for the authored document', () =>
+      page1.locator('#template-document-locale').selectOption('en'),
+    );
+    await step('creating the document from the authored template', () =>
+      page1.getByRole('button', {name: 'Create document'}).click(),
+    );
+    await step('waiting for the authored document URL', () =>
+      page1.waitForURL(/\/doc\//, {timeout: 30_000}),
+    );
+    console.log(`showcase: document "${authoredTitle}" created at ${page1.url()}`);
+
+    const authoredPanel = page1.getByRole('complementary', {name: 'Document requirements'});
+    await step('waiting for the authored document requirements panel', () =>
+      authoredPanel.waitFor({state: 'visible', timeout: 30_000}),
+    );
+    await step('waiting for the authored template in the panel', () =>
+      authoredPanel
+        .locator('.requirements-template', {hasText: templateLabel})
+        .first()
+        .waitFor({state: 'visible', timeout: 30_000}),
+    );
+    await step('waiting for the Summary block', () =>
+      authoredPanel
+        .locator('.requirements-block-label', {hasText: 'Summary'})
+        .first()
+        .waitFor({state: 'visible', timeout: 30_000}),
+    );
+    console.log('showcase: authored document renders the Summary block');
+    await step('navigating back to the documents page', () =>
+      page1.getByRole('link', {name: 'Back to documents'}).click(),
+    );
 
     // Open the gallery and pick the deployment-published Vendor policy card.
     await step('opening the template gallery', () =>

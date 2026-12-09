@@ -2240,6 +2240,87 @@
       }
     },
     "/api/templates": {
+      "post": {
+        "tags": [
+          "Templates"
+        ],
+        "summary": "Publish template source",
+        "description": "Revalidates raw YAML or JSON source and publishes the normalized manifest. Deployment scope requires an administrator; bucket scope additionally permits a bucket-wide owner of the same bucket.",
+        "operationId": "publishTemplate",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TemplatePublishRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Published template",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishedTemplate"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidBucketName: the bucket name is malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "TemplateVersionExists or TemplateVersionConflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Malformed publish request, TemplateBucketRequired when bucket scope omits bucket, or TemplateInvalid with details.errors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "TooManyRequests: authoring rate limit exhausted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
       "get": {
         "tags": [
           "Templates"
@@ -2271,6 +2352,69 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/templates/validate": {
+      "post": {
+        "tags": [
+          "Templates"
+        ],
+        "summary": "Validate template source",
+        "description": "Parses and lints author-supplied template source without touching the database. A completed lint always answers 200; invalid source yields valid=false with path-qualified errors, and 422 is reserved for a malformed request body.",
+        "operationId": "validateTemplateSource",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TemplateSourceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Validation result: valid true with the normalized manifest and hash, or valid false with path-qualified errors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateValidationResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "description": "SourceRequired, InvalidSourceFormat, SourceTooLarge, or InvalidBody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "TooManyRequests: authoring rate limit exhausted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -4711,6 +4855,136 @@
             "items": {
               "$ref": "#/components/schemas/TemplateSummary"
             }
+          }
+        }
+      },
+      "TemplateSourceFormat": {
+        "type": "string",
+        "enum": [
+          "yaml",
+          "json"
+        ]
+      },
+      "TemplateSourceRequest": {
+        "type": "object",
+        "required": [
+          "source",
+          "format"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "maxLength is measured in JSON Schema code units; the server enforces a separate 256 KiB limit in UTF-8 bytes.",
+            "maxLength": 262144
+          },
+          "format": {
+            "$ref": "#/components/schemas/TemplateSourceFormat"
+          }
+        }
+      },
+      "TemplatePublishRequest": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TemplateSourceRequest"
+          },
+          {
+            "type": "object",
+            "required": [
+              "scope"
+            ],
+            "properties": {
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "bucket",
+                  "deployment"
+                ]
+              },
+              "bucket": {
+                "type": "string",
+                "description": "Required for bucket scope, forbidden for deployment, and must match the token bucket for a non-admin owner."
+              }
+            }
+          }
+        ]
+      },
+      "TemplateSourceError": {
+        "type": "object",
+        "required": [
+          "path",
+          "message"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "TemplateValidationResponse": {
+        "type": "object",
+        "required": [
+          "valid"
+        ],
+        "properties": {
+          "valid": {
+            "type": "boolean"
+          },
+          "manifest": {},
+          "manifestHash": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TemplateSourceError"
+            }
+          }
+        }
+      },
+      "PublishedTemplate": {
+        "type": "object",
+        "required": [
+          "templateId",
+          "version",
+          "scope",
+          "bucket",
+          "status",
+          "label",
+          "manifestHash",
+          "schemaVersion"
+        ],
+        "properties": {
+          "templateId": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "bucket",
+              "deployment"
+            ]
+          },
+          "bucket": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "label": {},
+          "manifestHash": {
+            "type": "string"
+          },
+          "schemaVersion": {
+            "type": "integer"
           }
         }
       },

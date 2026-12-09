@@ -163,12 +163,17 @@ no-op.
 
 A template is a published manifest of required blocks, instructions, and
 checks. Creating from a template seeds those blocks with stable block ids and
-records the template id/version on the document. Publishing stays on the
-service/ops path (`npm run templates:publish`); the HTTP surface only lists
-and inspects templates visible to the caller.
+records the template id/version on the document. `POST /api/templates/validate`
+lints raw YAML or JSON without touching the database, and `POST /api/templates`
+revalidates and publishes it. Publishing requires an administrator, except
+that a bucket-wide owner (empty prefix and no document narrowing) may publish
+to its own bucket; deployment-wide publishing always requires an administrator.
+The service/ops CLI path (`npm run templates:publish`) remains available.
 
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
+| POST | `/api/templates` | `{ source, format, scope, bucket? }` | `201 PublishedTemplate` |
+| POST | `/api/templates/validate` | `{ source, format }` | `TemplateValidationResponse` |
 | GET | `/api/templates` | `?bucket=` optional | `{ templates: TemplateSummary[] }` |
 | GET | `/api/templates/:id/versions/:version` | – | `TemplateDetail` |
 | POST | `/api/buckets/:bucket/documents` | `{ title?, key?, templateId, templateVersion?, locale?, author? }` | `201 DocumentSummary` |

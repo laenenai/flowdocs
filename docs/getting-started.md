@@ -237,8 +237,8 @@ With a scoped token, send `Authorization: Bearer <token>`. See
 ## 6. Publish your first template
 
 Templates are authored as YAML (or JSON), validated, and published as immutable
-versions. Publishing is an operations/CLI action; the HTTP API only lists and
-inspects templates.
+versions. Publishing is available through the operations CLI or the authorized
+HTTP authoring route (`POST /api/templates`).
 
 Validate without touching the database:
 

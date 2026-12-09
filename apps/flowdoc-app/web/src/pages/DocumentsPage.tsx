@@ -113,6 +113,9 @@ export function DocumentsPage() {
           >
             New from template
           </button>
+          <Link className="button" to="/templates/new">
+            New template
+          </Link>
         </div>
       </div>
 
