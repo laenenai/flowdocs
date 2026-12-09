@@ -148,14 +148,45 @@ branch; the BFF/SPA round has not started.
 - **Outbox atomicity.** An injected outbox write failure proves the content
   bytes and history row roll back together and no invalidation row appears.
 
+### BFF/listing follow-up (2026-12-09)
+
+| Gate | Result |
+| --- | --- |
+| Focused Go (`go test ./internal/httpserver`) | **PASS** |
+| Full Go suite | **PASS** — all `apps/flowdoc-app` packages |
+| Full server suite (fresh DB) | **PASS** — 142 files / 1700 tests, 0 failed, 0 skipped |
+| `@flowdoc/app-web` tests | **PASS** — 17 files / 125 tests |
+| `@flowdoc/app-web` typecheck / build | **PASS** |
+| `node scripts/app-tree-e2e.mjs` | **PASS** — gallery reload listing and two-tab review SSE assertions |
+| Root typecheck / build | **PASS** |
+| `git diff --check` | **PASS** |
+
+- **SSE grants through the BFF.** The token source now recognizes
+  `/api/events?documents=…`, verifies each unique document with its own
+  viewer-scoped metadata call, and mints one token carrying an independent
+  tree-wide grant per resolved tree. It dedupes documents/trees, rejects more
+  than the eight-grant limit before any metadata call, ignores client-supplied
+  grants, and refuses the whole stream when any document is non-tree, unknown,
+  out of scope, or unverifiable. Event tokens are not cached.
+- **Go regressions.** Tests cover per-tree grants with per-document viewer
+  credentials, duplicate collapse, mixed good/bad documents, >8 rejection,
+  non-tree/unknown/forbidden/outage verdicts, forged `treeGrants`, and the
+  empty/absent parameter edge.
+- **Gallery visibility.** A bucket/prefix-scoped `read` token may now list a
+  pinned tree's summary without a per-tree grant. Section-scoped grants and
+  out-of-scope prefixes remain excluded, and content/section data is never
+  part of the summary. Opening the tree still mints a verified grant.
+- **Browser proof.** `app-tree-e2e` reloads the gallery and asserts the created
+  tree is still listed, and asserts the author tab updates the Overview state to
+  accepted when the second identity accepts it, without a reload (BFF-proxied
+  review SSE).
+
 ### Remaining for the BFF/SPA round
 
-- Mint/verify canonical SSE grants for section recipients and wire them through
-  the BFF; the server now fails closed but section-recipient SSE is not yet a
-  product surface.
-- Gallery/listing, comments/history affordances, and the expanded browser
-  proofs (two-tab review, multi-instance review replay, restore/erasure) against
-  the new event stream.
+- Comments and history UI. The server/history reads and their pagination are
+  covered, but the SPA has no comments or version-history surfaces yet.
+- Expanded proofs beyond the single-tree author/reviewer flow: multi-instance
+  review replay, restore/erasure, and section-recipient SSE grants.
 
 ## Proof/fixture migration
 

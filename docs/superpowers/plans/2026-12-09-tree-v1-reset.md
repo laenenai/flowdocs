@@ -2273,3 +2273,21 @@ Verification is recorded in
   test commits shared-version review rows first.
 - An injected outbox write failure proves content bytes and the history row are
   in one transaction and roll back together.
+
+### BFF/listing follow-up
+
+- The BFF token source handles `/api/events?documents=…`: it verifies each
+  unique document through the tree metadata endpoint with its own viewer
+  credential, mints one token with independent tree-wide grants (deduped, at
+  most eight), ignores client-supplied grants, fails the whole stream closed on
+  any non-tree/unknown/out-of-scope/upstream verdict, and never caches the
+  event token.
+- Collection listing now lets bucket/prefix-scoped `read` claims see a pinned
+  tree's summary without a per-tree grant. Section-scoped grants and
+  out-of-scope prefixes stay hidden; summaries never include content or section
+  data. Opening a tree still requires the verified grant.
+- `app-tree-e2e` now reloads the gallery and asserts created trees remain
+  listed, and proves the author tab receives the reviewer's accept through the
+  BFF-proxied SSE stream while both tabs remain open.
+- Comments/history UI and the wider multi-instance/restore/erasure proofs remain
+  for the next round.
