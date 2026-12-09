@@ -1,4 +1,5 @@
 import type {CommentThread} from '../comments/types';
+import type {PdfAnnotationsAdapter} from './annotations';
 import type {PdfRenderer} from './renderer';
 
 /**
@@ -119,6 +120,11 @@ export type PdfViewerProps = {
    * interpret them yet.
    */
   threads?: PdfCommentThread[];
+  /**
+   * Annotation backend for the viewer's annotation tools. The shell
+   * accepts it for the same later milestone; it never calls it yet.
+   */
+  annotations?: PdfAnnotationsAdapter;
   /** Whether this user may annotate; kept for the later annotation tools. */
   canAnnotate?: boolean;
   /**

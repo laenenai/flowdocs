@@ -1,10 +1,18 @@
 // @vitest-environment jsdom
 // Lazy-loading proof for the PDF surface: a normal editor render — the base
 // bundle, no `PdfExtension`, a document with no `lce-pdf` nodes — must not
-// import any module under `packages/react/src/pdf/`, the only place the
-// package could reach a PDF engine from, and must not fetch any PDFium/WASM
-// resource. The shell injects the engine through the `renderer` prop, so
-// hosts decide when (and whether) the WASM engine is ever downloaded.
+// import any module under `packages/react/src/pdf/` that can reach a PDF
+// engine — the only place the package could reach one from — and must not
+// fetch any PDFium/WASM resource. The shell injects the engine through the
+// `renderer` prop, so hosts decide when (and whether) the WASM engine is
+// ever downloaded.
+//
+// One deliberate exception: `pdf/PdfProvider`, which the editor render path
+// does import to wrap its tree. It is a React context module whose only PDF
+// imports are types (`import type` is erased at build time), so it cannot
+// reach the engine and is not in the mock list below. Every module that can
+// reach the engine — or that would execute PDF code — is mocked, and the
+// render must leave the load set empty.
 //
 // Why not `performance.getEntriesByType('resource')`? A probe against this
 // jsdom environment showed the list stays empty even after a real dynamic

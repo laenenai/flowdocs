@@ -21,6 +21,7 @@ import {EditablePlugin} from './EditablePlugin';
 import {FindReplacePlugin} from './find/FindReplacePlugin';
 import {FloatingToolbar} from './FloatingToolbar';
 import {AssetsProvider} from './assets/AssetsContext';
+import {PdfProvider} from './pdf/PdfProvider';
 import {
   EMPTY_IMAGE_ANNOTATIONS,
   ImageAnnotationsProvider,
@@ -755,6 +756,7 @@ function CollaborativeEditorInstance(
     onError,
     onStatusChange,
     placeholder,
+    pdf,
     readOnly = false,
     refreshAccessToken,
     sections,
@@ -807,12 +809,13 @@ function CollaborativeEditorInstance(
     <LexicalCollaboration>
       <ImageAnnotationsProvider value={imageAnnotations}>
         <AssetsProvider assets={assets}>
-          <HostAnchorProvider
-            config={anchors}
-            readOnly={readOnly}
-            authorizationGeneration={authorizationGeneration}
-            authorizationToken={accessToken}
-          >
+          <PdfProvider value={pdf}>
+            <HostAnchorProvider
+              config={anchors}
+              readOnly={readOnly}
+              authorizationGeneration={authorizationGeneration}
+              authorizationToken={accessToken}
+            >
             <MentionsProvider config={mentions}>
             <LexicalExtensionComposer
               contentEditable={null}
@@ -844,7 +847,8 @@ function CollaborativeEditorInstance(
               />
             </LexicalExtensionComposer>
             </MentionsProvider>
-          </HostAnchorProvider>
+            </HostAnchorProvider>
+          </PdfProvider>
         </AssetsProvider>
       </ImageAnnotationsProvider>
     </LexicalCollaboration>

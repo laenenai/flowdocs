@@ -10,13 +10,17 @@ import {
   type Spread,
 } from 'lexical';
 import {
+  useCallback,
   useEffect,
+  useRef,
   useState,
   type JSX,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import {useAssets} from '../assets/AssetsContext';
 import type {AssetsConfig} from '../assets/types';
+import {loadRenderedPdfThumbnail, usePdf} from './PdfProvider';
+import {PdfViewer} from './PdfViewer';
 
 /** The collaborative document's node type string for a PDF block. */
 export const PDF_NODE_TYPE = 'lce-pdf';
@@ -110,6 +114,19 @@ function pdfFallbackLabel(title: string, pageCount: number | null): string {
   return `${title} (PDF${pages})`;
 }
 
+/**
+ * Accessible name of the block's open button: it states the action, so a
+ * screen reader hears "Open Contract, PDF, 2 pages" before activating the
+ * viewer. Enter and Space trigger it through native button semantics.
+ */
+function pdfOpenLabel(title: string, pageCount: number | null): string {
+  const pages = pageCount !== null ? `, ${pageCount} pages` : '';
+  if (title === '') {
+    return `Open PDF document${pages}`;
+  }
+  return `Open ${title}, PDF${pages}`;
+}
+
 type PdfThumbnailState =
   | {status: 'loading'}
   | {status: 'loaded'; url: string}
@@ -134,12 +151,21 @@ export type PdfThumbnailProps = {
 
 /**
  * Renders the PDF block's cover: the host's page-1 thumbnail when
- * `assets.pdf.loadThumbnail` is available, and a file icon plus the stored
- * title otherwise — including when no asset adapter exists or a load fails,
- * so a document containing PDF blocks never breaks the editor. Bytes are
- * fetched through an abortable signal and exposed as one short-lived object
- * URL that is revoked on unmount or reload, mirroring `AssetImage`. No PDF
- * engine is imported here.
+ * `assets.pdf.loadThumbnail` is available, and — when a PDF provider is
+ * wired — a page 1 rendered once through the injected renderer at cover
+ * scale, cached by asset id. Without either, or when a load fails, the file
+ * icon plus the stored title is the permanent fallback, so a document
+ * containing PDF blocks never breaks the editor. Bytes are fetched through
+ * an abortable signal and exposed as one short-lived object URL that is
+ * revoked on unmount or reload, mirroring `AssetImage`; the renderer path
+ * releases the document handle and bitmap as soon as the image exists. No
+ * PDF engine is imported here.
+ *
+ * When a provider value exists the cover is also the block's open button:
+ * clicking it (or Enter/Space) mounts the modal `PdfViewer` with the
+ * provider's renderer and byte loader, and focus returns to the block when
+ * the viewer closes. Without one the cover stays inert — selection only —
+ * which keeps zero-configuration behaviour unchanged.
  */
 export function PdfThumbnail({
   assetId,
@@ -151,29 +177,41 @@ export function PdfThumbnail({
   nodeKey,
 }: PdfThumbnailProps): JSX.Element {
   const assets = useAssets();
+  const pdf = usePdf();
   const [isSelected, setSelected] = useLexicalNodeSelection(nodeKey);
   const [state, setState] = useState<PdfThumbnailState>(() =>
-    readPdfThumbnailLoader(assets) === undefined
+    readPdfThumbnailLoader(assets) === undefined && pdf === null
       ? {status: 'unavailable'}
       : {status: 'loading'},
   );
+  const [viewerOpen, setViewerOpen] = useState(false);
+  const openButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     const loadThumbnail = readPdfThumbnailLoader(assets);
-    if (loadThumbnail === undefined) {
-      setState({status: 'unavailable'});
-      return;
-    }
-
     const controller = new AbortController();
     let objectUrl: string | null = null;
     let cancelled = false;
+
+    let load: () => Promise<Blob>;
+    if (loadThumbnail !== undefined) {
+      load = () => loadThumbnail(assetId, controller.signal);
+    } else if (pdf !== null) {
+      // No host hook: render page 1 once through the injected renderer at
+      // cover scale; the provider caches it by asset id, so sibling blocks
+      // and re-mounts never re-render it. The render is async — the editor
+      // never waits on bytes or an engine.
+      load = () => loadRenderedPdfThumbnail(pdf, assetId, thumbnailVersion);
+    } else {
+      setState({status: 'unavailable'});
+      return;
+    }
 
     setState({status: 'loading'});
 
     void (async () => {
       try {
-        const blob = await loadThumbnail(assetId, controller.signal);
+        const blob = await load();
         if (cancelled) {
           return;
         }
@@ -202,7 +240,39 @@ export function PdfThumbnail({
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [assets, assetId, thumbnailVersion]);
+  }, [assets, pdf, assetId, thumbnailVersion]);
+
+  // Return focus to the block when the viewer closes: unmounting the
+  // portal moves focus to <body>, and the reader should continue from the
+  // block they opened.
+  useEffect(() => {
+    if (!viewerOpen) {
+      return;
+    }
+    return () => {
+      openButtonRef.current?.focus();
+    };
+  }, [viewerOpen]);
+
+  // Stable across block re-renders: selection changes while the viewer is
+  // open must not reload the document, and the viewer keeps its `loadBytes`
+  // identity contract.
+  const loadViewerBytes = useCallback(
+    (signal: AbortSignal): Promise<ArrayBuffer | Blob> => {
+      if (pdf === null) {
+        return Promise.reject(new Error('No PDF provider is available.'));
+      }
+      return pdf.loadBytes(assetId, signal);
+    },
+    [pdf, assetId],
+  );
+
+  const openViewer = (event: ReactMouseEvent<HTMLElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setSelected(true);
+    setViewerOpen(true);
+  };
 
   const select = (event: ReactMouseEvent<HTMLElement>) => {
     event.preventDefault();
@@ -249,9 +319,38 @@ export function PdfThumbnail({
     );
   }
 
+  const canOpenViewer = pdf !== null;
+
   return (
-    <span className="lce-pdf-frame" contentEditable={false} onClick={select}>
-      {content}
+    <span
+      className="lce-pdf-frame"
+      contentEditable={false}
+      onClick={canOpenViewer ? undefined : select}
+    >
+      {canOpenViewer ? (
+        <button
+          aria-label={pdfOpenLabel(title, pageCount)}
+          className="lce-pdf-open"
+          onClick={openViewer}
+          ref={openButtonRef}
+          type="button"
+        >
+          {content}
+        </button>
+      ) : (
+        content
+      )}
+      {canOpenViewer && viewerOpen ? (
+        <PdfViewer
+          annotations={pdf.annotations}
+          canAnnotate={pdf.canAnnotate}
+          loadBytes={loadViewerBytes}
+          onClose={() => setViewerOpen(false)}
+          renderer={pdf.renderer}
+          source={{assetId, pageCount, title}}
+          threads={pdf.comments}
+        />
+      ) : null}
     </span>
   );
 }

@@ -255,6 +255,8 @@ export type {
   PdfRendererFactory,
 } from './pdf/renderer';
 export {PdfExtension} from './pdf/PdfExtension';
+export {PdfProvider, usePdf} from './pdf/PdfProvider';
+export type {PdfProviderProps, PdfProviderValue} from './pdf/PdfProvider';
 export {
   $createPdfNode,
   $isPdfNode,

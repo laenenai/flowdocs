@@ -64,6 +64,11 @@ function toViewerError(code: 'load' | 'open', error: unknown): PdfViewerError {
  * extraction, and annotation rendering are later milestones. Bytes are
  * fetched through an abortable signal and the document handle is closed
  * when the viewer unmounts or opening fails.
+ *
+ * `PdfNode` mounts this with the values from `CollaborativeEditor`'s `pdf`
+ * provider: the renderer and byte loader open the document, while the
+ * threads, annotation adapter, and `canAnnotate` flag are carried for the
+ * later annotation tools.
  */
 export function PdfViewer({
   source,

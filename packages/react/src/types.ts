@@ -1,6 +1,7 @@
 import type {AnyLexicalExtension} from 'lexical';
 import type {CommentsConfig} from './comments/types';
 import type {AssetsConfig} from './assets/types';
+import type {PdfProviderValue} from './pdf/PdfProvider';
 import type {CommandsConfig} from './commands/types';
 import type {MentionsConfig} from './mentions/types';
 import type {HostAnchorConfig} from './anchors/types';
@@ -83,6 +84,17 @@ export type CollaborativeEditorProps = {
    * existing image nodes as unavailable placeholders.
    */
   assets?: AssetsConfig;
+  /**
+   * Optional PDF engine wiring for PDF blocks (`PdfProviderValue`). When
+   * set, the editor renders its PDF blocks as openable covers — the cover
+   * uses the host's `assets.pdf.loadThumbnail` hook or, without one, page 1
+   * rendered once through the injected renderer — and clicking a block
+   * opens the modal `PdfViewer` with these values. Omit it to keep PDF
+   * blocks as inert covers: no renderer is then ever constructed and no
+   * engine downloaded, exactly like today. Keep the value stable (module
+   * scope or `useMemo`); a new identity re-renders every PDF cover.
+   */
+  pdf?: PdfProviderValue;
   /**
    * Optional host anchor integration. When set, the editor shows “Insert
    * anchor” and “Insert anchor block” actions and renders host components for
