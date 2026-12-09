@@ -1,0 +1,352 @@
+package appdb
+
+import (
+	"context"
+	"errors"
+	"os"
+	"reflect"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const testDocumentID = "3f6b27dd-9db4-4a39-a60a-e2d4d1d2f252"
+
+func TestStoreSearchPeople(t *testing.T) {
+	store, pool := newTestStore(t)
+	insertPerson(t, pool, "ada@flowdoc.local", "Ada Lovelace", "Legal advisor", 20)
+	insertPerson(t, pool, "legal@flowdoc.local", "Legal Counsel", "Contracts", 30)
+	insertPerson(t, pool, "finance@flowdoc.local", "Finance Reviewer", "Budgets", 40)
+
+	people, err := store.SearchPeople(context.Background(), "legal", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPeople(t, people, []Person{
+		{ID: "ada@flowdoc.local", Label: "Ada Lovelace", Detail: "Legal advisor"},
+		{ID: "legal@flowdoc.local", Label: "Legal Counsel", Detail: "Contracts"},
+	})
+
+	people, err = store.SearchPeople(context.Background(), "legal", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPeople(t, people, []Person{
+		{ID: "ada@flowdoc.local", Label: "Ada Lovelace", Detail: "Legal advisor"},
+	})
+}
+
+func TestStoreBootstrapMembership(t *testing.T) {
+	store, pool := newTestStore(t)
+	insertPerson(t, pool, "owner@flowdoc.local", "Old Owner Name", "Seeded detail", 10)
+	caller := Person{ID: "owner@flowdoc.local", Label: "Owner Name"}
+	ctx := context.Background()
+
+	members, canManage, err := store.BootstrapMembership(ctx, testDocumentID, caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !canManage {
+		t.Fatal("first bootstrap canManage = false, want true")
+	}
+	assertMembers(t, members, []Member{{
+		PersonID: caller.ID,
+		Label:    "Owner Name",
+		Detail:   "Seeded detail",
+		Role:     "owner",
+	}})
+	if members[0].AddedAt.IsZero() {
+		t.Fatal("owner AddedAt is zero")
+	}
+
+	members, canManage, err = store.BootstrapMembership(ctx, testDocumentID, caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !canManage || len(members) != 1 {
+		t.Fatalf("repeated bootstrap returned %d members, canManage %v; want one owner, true", len(members), canManage)
+	}
+
+	members, canManage, err = store.BootstrapMembership(ctx, testDocumentID, Person{
+		ID:    "visitor@flowdoc.local",
+		Label: "Visitor",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canManage {
+		t.Fatal("second person's canManage = true, want false")
+	}
+	if len(members) != 1 || members[0].PersonID != caller.ID {
+		t.Fatalf("second bootstrap changed members: %#v", members)
+	}
+	role, ok, err := store.GetMemberRole(ctx, testDocumentID, "visitor@flowdoc.local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok || role != "" {
+		t.Fatalf("visitor role = %q, %v; want absent", role, ok)
+	}
+}
+
+func TestStoreGetMemberRole(t *testing.T) {
+	store, pool := newTestStore(t)
+	ctx := context.Background()
+	bootstrapOwner(t, store, pool)
+	insertPerson(t, pool, "member@flowdoc.local", "Member", "Engineering", 20)
+	if _, err := store.AddMember(ctx, testDocumentID, "owner@flowdoc.local", "member@flowdoc.local"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name     string
+		personID string
+		wantRole string
+		wantOK   bool
+	}{
+		{name: "owner", personID: "owner@flowdoc.local", wantRole: "owner", wantOK: true},
+		{name: "member", personID: "member@flowdoc.local", wantRole: "member", wantOK: true},
+		{name: "absent", personID: "absent@flowdoc.local"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			role, ok, err := store.GetMemberRole(ctx, testDocumentID, test.personID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if role != test.wantRole || ok != test.wantOK {
+				t.Fatalf("GetMemberRole() = %q, %v; want %q, %v", role, ok, test.wantRole, test.wantOK)
+			}
+		})
+	}
+}
+
+func TestStoreSearchMembers(t *testing.T) {
+	store, pool := newTestStore(t)
+	ctx := context.Background()
+	bootstrapOwner(t, store, pool)
+	insertPerson(t, pool, "member@flowdoc.local", "Member", "Legal member", 20)
+	insertPerson(t, pool, "outsider@flowdoc.local", "Outsider", "Legal outsider", 30)
+	if _, err := store.AddMember(ctx, testDocumentID, "owner@flowdoc.local", "member@flowdoc.local"); err != nil {
+		t.Fatal(err)
+	}
+
+	people, err := store.SearchMembers(ctx, testDocumentID, "legal", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPeople(t, people, []Person{
+		{ID: "member@flowdoc.local", Label: "Member", Detail: "Legal member"},
+	})
+
+	people, err = store.SearchMembers(ctx, testDocumentID, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPeople(t, people, []Person{
+		{ID: "owner@flowdoc.local", Label: "Owner", Detail: "Management"},
+		{ID: "member@flowdoc.local", Label: "Member", Detail: "Legal member"},
+	})
+}
+
+func TestStoreAddMember(t *testing.T) {
+	store, pool := newTestStore(t)
+	ctx := context.Background()
+	bootstrapOwner(t, store, pool)
+	insertPerson(t, pool, "member@flowdoc.local", "Member", "Engineering", 20)
+	insertPerson(t, pool, "other@flowdoc.local", "Other", "Product", 30)
+
+	member, err := store.AddMember(ctx, testDocumentID, "owner@flowdoc.local", "member@flowdoc.local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if member.PersonID != "member@flowdoc.local" || member.Label != "Member" || member.Detail != "Engineering" || member.Role != "member" {
+		t.Fatalf("AddMember() = %#v", member)
+	}
+	if member.AddedAt.IsZero() {
+		t.Fatal("added member AddedAt is zero")
+	}
+
+	_, err = store.AddMember(ctx, testDocumentID, "owner@flowdoc.local", "member@flowdoc.local")
+	requireErrorIs(t, err, ErrAlreadyMember)
+	_, err = store.AddMember(ctx, testDocumentID, "owner@flowdoc.local", "unknown@flowdoc.local")
+	requireErrorIs(t, err, ErrPersonNotFound)
+	_, err = store.AddMember(ctx, testDocumentID, "member@flowdoc.local", "other@flowdoc.local")
+	requireErrorIs(t, err, ErrNotOwner)
+
+	members, err := store.ListMembers(ctx, testDocumentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertMembers(t, members, []Member{
+		{PersonID: "owner@flowdoc.local", Label: "Owner", Detail: "Management", Role: "owner"},
+		{PersonID: "member@flowdoc.local", Label: "Member", Detail: "Engineering", Role: "member"},
+	})
+}
+
+func TestStoreRemoveMember(t *testing.T) {
+	store, pool := newTestStore(t)
+	ctx := context.Background()
+	bootstrapOwner(t, store, pool)
+	insertPerson(t, pool, "member@flowdoc.local", "Member", "Engineering", 20)
+	insertPerson(t, pool, "other@flowdoc.local", "Other", "Product", 30)
+	for _, personID := range []string{"member@flowdoc.local", "other@flowdoc.local"} {
+		if _, err := store.AddMember(ctx, testDocumentID, "owner@flowdoc.local", personID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	err := store.RemoveMember(ctx, testDocumentID, "member@flowdoc.local", "other@flowdoc.local")
+	requireErrorIs(t, err, ErrNotOwner)
+	err = store.RemoveMember(ctx, testDocumentID, "owner@flowdoc.local", "owner@flowdoc.local")
+	requireErrorIs(t, err, ErrLastOwner)
+	err = store.RemoveMember(ctx, testDocumentID, "owner@flowdoc.local", "absent@flowdoc.local")
+	requireErrorIs(t, err, ErrMemberNotFound)
+
+	if err := store.RemoveMember(ctx, testDocumentID, "owner@flowdoc.local", "member@flowdoc.local"); err != nil {
+		t.Fatal(err)
+	}
+	role, ok, err := store.GetMemberRole(ctx, testDocumentID, "member@flowdoc.local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok || role != "" {
+		t.Fatalf("removed member role = %q, %v; want absent", role, ok)
+	}
+}
+
+func TestStoreListCommands(t *testing.T) {
+	store, pool := newTestStore(t)
+	insertCommand(t, pool, "disabled", "Disabled", "Hidden", []string{"hidden"}, "disabled", 1, false)
+	insertCommand(t, pool, "insert-user", "Insert user", "Current user", []string{"user", "name"}, "{{user}}", 20, true)
+	insertCommand(t, pool, "insert-date", "Insert date", "Today", []string{"date", "today"}, "{{today}}", 10, true)
+
+	commands, err := store.ListCommands(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Command{
+		{ID: "insert-date", Label: "Insert date", Hint: "Today", Keywords: []string{"date", "today"}, Template: "{{today}}"},
+		{ID: "insert-user", Label: "Insert user", Hint: "Current user", Keywords: []string{"user", "name"}, Template: "{{user}}"},
+	}
+	if !reflect.DeepEqual(commands, want) {
+		t.Fatalf("ListCommands() = %#v, want %#v", commands, want)
+	}
+}
+
+func TestStoreUpsertPerson(t *testing.T) {
+	store, pool := newTestStore(t)
+	ctx := context.Background()
+	insertPerson(t, pool, "ada@flowdoc.local", "Ada Lovelace", "Seeded detail", 10)
+
+	person, err := store.UpsertPerson(ctx, Person{ID: "ada@flowdoc.local", Label: "Ada Updated"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPerson(t, person, Person{ID: "ada@flowdoc.local", Label: "Ada Updated", Detail: "Seeded detail"})
+
+	person, err = store.UpsertPerson(ctx, Person{ID: "new@flowdoc.local", Label: "New Person", Detail: "Research"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPerson(t, person, Person{ID: "new@flowdoc.local", Label: "New Person", Detail: "Research"})
+
+	people, err := store.SearchPeople(ctx, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPeople(t, people, []Person{
+		{ID: "new@flowdoc.local", Label: "New Person", Detail: "Research"},
+		{ID: "ada@flowdoc.local", Label: "Ada Updated", Detail: "Seeded detail"},
+	})
+}
+
+func newTestStore(t *testing.T) (Store, *pgxpool.Pool) {
+	t.Helper()
+	databaseURL := os.Getenv("APP_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("APP_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	if err := Migrate(ctx, databaseURL); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := Open(ctx, databaseURL, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, "TRUNCATE document_members, commands, people"); err != nil {
+		t.Fatal(err)
+	}
+	return NewStore(pool), pool
+}
+
+func bootstrapOwner(t *testing.T, store Store, pool *pgxpool.Pool) {
+	t.Helper()
+	insertPerson(t, pool, "owner@flowdoc.local", "Owner", "Management", 10)
+	_, canManage, err := store.BootstrapMembership(context.Background(), testDocumentID, Person{
+		ID:    "owner@flowdoc.local",
+		Label: "Owner",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !canManage {
+		t.Fatal("bootstrap owner canManage = false")
+	}
+}
+
+func insertPerson(t *testing.T, pool *pgxpool.Pool, id, label, detail string, sortOrder int32) {
+	t.Helper()
+	_, err := pool.Exec(context.Background(), `
+		INSERT INTO people (id, label, detail, sort_order)
+		VALUES ($1, $2, $3, $4)
+	`, id, label, detail, sortOrder)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func insertCommand(t *testing.T, pool *pgxpool.Pool, id, label, hint string, keywords []string, template string, sortOrder int32, enabled bool) {
+	t.Helper()
+	_, err := pool.Exec(context.Background(), `
+		INSERT INTO commands (id, label, hint, keywords, kind, template, sort_order, enabled)
+		VALUES ($1, $2, $3, $4, 'insert_text', $5, $6, $7)
+	`, id, label, hint, keywords, template, sortOrder, enabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertPeople(t *testing.T, got, want []Person) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("people = %#v, want %#v", got, want)
+	}
+}
+
+func assertPerson(t *testing.T, got, want Person) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("person = %#v, want %#v", got, want)
+	}
+}
+
+func assertMembers(t *testing.T, got, want []Member) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("members = %#v, want %#v", got, want)
+	}
+	for i := range want {
+		if got[i].PersonID != want[i].PersonID || got[i].Label != want[i].Label || got[i].Detail != want[i].Detail || got[i].Role != want[i].Role {
+			t.Fatalf("member %d = %#v, want %#v", i, got[i], want[i])
+		}
+	}
+}
+
+func requireErrorIs(t *testing.T, err, target error) {
+	t.Helper()
+	if !errors.Is(err, target) {
+		t.Fatalf("error = %v, want errors.Is(_, %v)", err, target)
+	}
+}
