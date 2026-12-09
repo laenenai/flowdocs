@@ -24,6 +24,21 @@ describe('findMatches', () => {
     },
   );
 
+  it.each(['Σ', 'σ'])(
+    'normalizes final and medial sigma for query %s',
+    (query) => {
+      expect(findMatches(['ΟΣ'], query)).toEqual([
+        {page: 0, start: 1, end: 2},
+      ]);
+    },
+  );
+
+  it('matches a sigma-containing prefix regardless of its context', () => {
+    expect(findMatches(['ΟΣΑ'], 'ΟΣ')).toEqual([
+      {page: 0, start: 0, end: 2},
+    ]);
+  });
+
   it('maps an expanding lowercase character back to the original range', () => {
     expect(findMatches(['İ'], 'İ')).toEqual([{page: 0, start: 0, end: 1}]);
   });

@@ -42,11 +42,12 @@ function foldText(text: string): FoldedText {
   }
   // Whole-string folding preserves context such as Greek final sigma. If its
   // length differs, per-symbol offsets cannot safely align, so use the fallback.
+  const foldedText =
+    wholeStringFold.length === fallbackFold.length
+      ? wholeStringFold
+      : fallbackFold;
   return {
-    text:
-      wholeStringFold.length === fallbackFold.length
-        ? wholeStringFold
-        : fallbackFold,
+    text: foldedText.replaceAll('ς', 'σ'),
     startOffsets,
     endOffsets,
   };
@@ -55,7 +56,7 @@ function foldText(text: string): FoldedText {
 /** Case-insensitive, non-overlapping literal search in page reading order. */
 export function findMatches(pages: string[], query: string): FindMatch[] {
   if (query.length === 0) return [];
-  const needle = query.toLowerCase();
+  const needle = query.toLowerCase().replaceAll('ς', 'σ');
   if (needle.length === 0) return [];
   const matches: FindMatch[] = [];
   for (const [page, text] of pages.entries()) {
