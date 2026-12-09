@@ -1,0 +1,293 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useEffect } from 'react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { TreePage } from './TreePage';
+import {
+  addTreeNode,
+  getTree,
+  moveTreeNode,
+  removeTreeNode,
+  renameTreeNode,
+  type TreeAuthoringHint,
+  type TreeNode,
+  type TreeSnapshot,
+} from '../api/trees';
+
+const editorCapture = vi.hoisted(() => ({
+  mounts: [] as string[],
+  unmounts: [] as string[],
+  props: [] as Array<{ documentId: string; contentDocumentId: string; readOnly: boolean }>,
+}));
+
+vi.mock('../components/SectionEditor', () => ({
+  SectionEditor: (props: {
+    documentId: string;
+    contentDocumentId: string;
+    readOnly: boolean;
+  }) => {
+    editorCapture.props.push(props);
+    useEffect(() => {
+      editorCapture.mounts.push(props.contentDocumentId);
+      return () => {
+        editorCapture.unmounts.push(props.contentDocumentId);
+      };
+    }, [props.contentDocumentId]);
+    return <div data-testid="section-editor" data-content={props.contentDocumentId} />;
+  },
+}));
+
+vi.mock('../api/trees', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/trees')>();
+  return {
+    ...actual,
+    getTree: vi.fn(),
+    addTreeNode: vi.fn(),
+    renameTreeNode: vi.fn(),
+    moveTreeNode: vi.fn(),
+    removeTreeNode: vi.fn(),
+  };
+});
+
+const getTreeMock = vi.mocked(getTree);
+const addTreeNodeMock = vi.mocked(addTreeNode);
+const renameTreeNodeMock = vi.mocked(renameTreeNode);
+const moveTreeNodeMock = vi.mocked(moveTreeNode);
+const removeTreeNodeMock = vi.mocked(removeTreeNode);
+
+const TREE_ID = '2db7472e-f902-41de-b547-ea52df68cb7d';
+const NODE_A = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+const NODE_B = 'b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e';
+const CONTENT_A = '11111111-1111-4111-8111-111111111111';
+const CONTENT_B = '22222222-2222-4222-8222-222222222222';
+
+function authoring(overrides: Partial<TreeAuthoringHint> = {}): TreeAuthoringHint {
+  return {
+    presence: 'optional',
+    removal: 'subtree',
+    addChildren: { mode: 'none', sectionTypeKeys: [] },
+    minChildren: 0,
+    maxChildren: null,
+    renamable: true,
+    movable: { reorder: true, reparent: true },
+    addOptions: [],
+    actions: {
+      addChild: false,
+      rename: true,
+      reorder: true,
+      reparent: true,
+      remove: true,
+      removeReason: null,
+    },
+    ...overrides,
+  };
+}
+
+function node(overrides: Partial<TreeNode> & Pick<TreeNode, 'id' | 'parentId' | 'position' | 'label'>): TreeNode {
+  return {
+    kind: 'section',
+    contentDocumentId: `content-${overrides.id}`,
+    sectionTypeKey: 'section',
+    capabilities: { read: true, comment: true, edit: true, review: true, manage_tree: true },
+    authoring: authoring(),
+    ...overrides,
+  };
+}
+
+const snapshot: TreeSnapshot = {
+  documentId: TREE_ID,
+  treeVersion: 7,
+  rootId: TREE_ID,
+  nodes: [
+    node({
+      id: TREE_ID,
+      parentId: null,
+      position: 0,
+      label: 'Tree',
+      contentDocumentId: null,
+      authoring: authoring({
+        addOptions: [{ sectionTypeKey: 'section', placementKey: null, label: 'Section' }],
+        actions: {
+          addChild: true,
+          rename: true,
+          reorder: false,
+          reparent: false,
+          remove: false,
+          removeReason: 'root',
+        },
+      }),
+    }),
+    node({
+      id: NODE_A,
+      parentId: TREE_ID,
+      position: 0,
+      label: 'Intro',
+      contentDocumentId: CONTENT_A,
+      authoring: authoring({
+        addOptions: [{ sectionTypeKey: 'section', placementKey: null, label: 'Section' }],
+        actions: {
+          addChild: true,
+          rename: true,
+          reorder: true,
+          reparent: true,
+          remove: true,
+          removeReason: null,
+        },
+      }),
+    }),
+    node({
+      id: NODE_B,
+      parentId: TREE_ID,
+      position: 1,
+      label: 'Details',
+      contentDocumentId: CONTENT_B,
+      authoring: authoring(),
+    }),
+  ],
+};
+
+function renderTree() {
+  return render(
+    <MemoryRouter initialEntries={[`/doc/${TREE_ID}`]}>
+      <Routes>
+        <Route path="/doc/:id" element={<TreePage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(() => {
+  editorCapture.mounts = [];
+  editorCapture.unmounts = [];
+  editorCapture.props = [];
+  getTreeMock.mockReset();
+  addTreeNodeMock.mockReset();
+  renameTreeNodeMock.mockReset();
+  moveTreeNodeMock.mockReset();
+  removeTreeNodeMock.mockReset();
+  getTreeMock.mockResolvedValue(snapshot);
+  addTreeNodeMock.mockResolvedValue({ treeVersion: 8, node: snapshot.nodes[1]! });
+  renameTreeNodeMock.mockResolvedValue({ treeVersion: 8, node: snapshot.nodes[1]! });
+  moveTreeNodeMock.mockResolvedValue({ treeVersion: 8 });
+  removeTreeNodeMock.mockResolvedValue({ treeVersion: 8, removedNodeIds: [NODE_A] });
+});
+
+afterEach(cleanup);
+
+describe('TreePage', () => {
+  it('loads the tree and shows the outline', async () => {
+    renderTree();
+    expect(await screen.findByRole('button', { name: 'Select Intro' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Select Details' })).toBeTruthy();
+    expect(getTreeMock).toHaveBeenCalledWith(TREE_ID);
+  });
+
+  it('adds a root section at the next root position', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add section' }));
+
+    await waitFor(() =>
+      expect(addTreeNodeMock).toHaveBeenCalledWith(
+        TREE_ID,
+        {
+          parentId: TREE_ID,
+          sectionTypeKey: 'section',
+          placementKey: null,
+          position: 2,
+        },
+        7,
+      ),
+    );
+    await waitFor(() => expect(getTreeMock).toHaveBeenCalledTimes(2));
+  });
+
+  it('adds a child under the selected node', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add child to Intro' }));
+
+    await waitFor(() =>
+      expect(addTreeNodeMock).toHaveBeenCalledWith(
+        TREE_ID,
+        {
+          parentId: NODE_A,
+          sectionTypeKey: 'section',
+          placementKey: null,
+          position: 0,
+        },
+        7,
+      ),
+    );
+  });
+
+  it('renames a node with the current tree version', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Rename Intro' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rename Intro' }));
+    fireEvent.change(screen.getByLabelText('New name for Intro'), {
+      target: { value: 'Overview' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save name for Intro' }));
+
+    await waitFor(() =>
+      expect(renameTreeNodeMock).toHaveBeenCalledWith(TREE_ID, NODE_A, 'Overview', 7),
+    );
+  });
+
+  it('moves a node up', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Move Details up' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Move Details up' }));
+
+    await waitFor(() =>
+      expect(moveTreeNodeMock).toHaveBeenCalledWith(TREE_ID, NODE_B, TREE_ID, 0, 7),
+    );
+  });
+
+  it('removes a node', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Remove Intro' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Intro' }));
+
+    await waitFor(() =>
+      expect(removeTreeNodeMock).toHaveBeenCalledWith(TREE_ID, NODE_A, 7),
+    );
+  });
+
+  it('mounts one section editor at a time for the selected content document', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('section-editor').getAttribute('data-content')).toBe(CONTENT_A),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Details' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('section-editor').getAttribute('data-content')).toBe(CONTENT_B),
+    );
+
+    expect(screen.getAllByTestId('section-editor')).toHaveLength(1);
+    expect(editorCapture.unmounts).toContain(CONTENT_A);
+    expect(editorCapture.mounts).toContain(CONTENT_B);
+  });
+
+  it('does not mount an editor for the tree container', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select Tree' }));
+
+    expect(screen.queryByTestId('section-editor')).toBeNull();
+    expect(screen.getByText(/select a section/i)).toBeTruthy();
+  });
+});
