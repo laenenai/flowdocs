@@ -13,7 +13,7 @@ const dotenv = serverRequire('dotenv');
 const DEFAULT_TTL_SECONDS = 300;
 const MAX_TTL_SECONDS = 900;
 const DEFAULT_ISSUER = 'http://localhost:8088';
-const DEFAULT_AUDIENCE = 'flowdoc';
+const DEFAULT_AUDIENCE = 'lexical-collab';
 const DOCUMENT_ROLES = new Set(['viewer', 'commenter', 'editor', 'reviewer', 'owner']);
 
 function assertTtl(ttlSeconds) {

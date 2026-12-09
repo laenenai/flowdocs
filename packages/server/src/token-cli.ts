@@ -14,7 +14,7 @@ import type {DocumentRole} from './auth-types.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const DEFAULT_TTL_SECONDS = 300;
 const MAX_TTL_SECONDS = 900;
-const DEFAULT_AUDIENCE = 'flowdoc';
+const DEFAULT_AUDIENCE = 'lexical-collab';
 const DOCUMENT_ROLES: readonly DocumentRole[] = [
   'viewer',
   'commenter',
@@ -355,7 +355,24 @@ export async function runTokenCli(
   if (options.name === undefined || options.name.trim() === '') {
     throw new Error('--name is required');
   }
-  if (options.bucket === undefined || options.bucket.trim() === '') {
+  if (options.document !== undefined && options.document.trim() === '') {
+    throw new Error('--document must not be empty');
+  }
+  if (options.document !== undefined) {
+    // The CLI has no document source of truth, so it cannot prove that an
+    // explicit bucket/prefix matches the document. Reject the combination
+    // instead of silently minting a token with a broader or unusable scope.
+    if (options.bucket !== undefined) {
+      throw new Error(
+        '--document cannot be combined with --bucket: the document bucket cannot be verified without a document source',
+      );
+    }
+    if (options.prefix !== '') {
+      throw new Error(
+        '--document cannot be combined with --prefix: the document prefix cannot be verified without a document source',
+      );
+    }
+  } else if (options.bucket === undefined || options.bucket.trim() === '') {
     throw new Error('--bucket is required');
   }
   if (issuer === undefined || issuer.trim() === '') {
@@ -365,13 +382,15 @@ export async function runTokenCli(
   const privateKey = loadPrivateKey(resolveSigningKeyFile(options, env));
   const subject = options.subject ?? defaultSubject(options.name);
   const now = deps.now?.() ?? Date.now();
+  const bucket = options.document === undefined ? options.bucket! : 'default';
   const input = {
     actor: {
       id: subject,
       name: options.name,
       ...(options.color === undefined ? {} : {color: options.color}),
     },
-    bucket: options.bucket,
+    bucket,
+    prefix: options.prefix,
     prefix: options.prefix,
     role: options.role,
     ...(options.document === undefined ? {} : {documentId: options.document}),
