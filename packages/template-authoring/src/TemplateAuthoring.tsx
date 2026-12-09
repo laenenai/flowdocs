@@ -366,96 +366,145 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
 
   return (
     <div className="fta-authoring">
-      <header className="fta-header">
-        <h1>Template authoring</h1>
-        <p>Validate and publish an immutable template version from YAML or JSON source.</p>
-      </header>
+      <aside className="fta-rail">
+        <header className="fta-header">
+          <h1>Template authoring</h1>
+          <p>Validate and publish an immutable template version from YAML or JSON source.</p>
+        </header>
 
-      {publish === 'published' && published !== null ? (
-        <div
-          className="fta-published"
-          role="status"
-          aria-live="polite"
-          aria-label="Publish result"
-        >
-          <p className="fta-published-text">
-            Published {published.templateId}@{published.version}
-          </p>
-          <p>Scope: {published.scope}</p>
-          <p>Manifest hash: <code>{published.manifestHash}</code></p>
-          {onPublished !== undefined ? (
-            <button
-              type="button"
-              className="fta-button fta-button-primary"
-              onClick={() => onPublished(published)}
+        {publish === 'published' && published !== null ? (
+          <div
+            className="fta-published"
+            role="status"
+            aria-live="polite"
+            aria-label="Publish result"
+          >
+            <p className="fta-published-text">
+              Published {published.templateId}@{published.version}
+            </p>
+            <p>Scope: {published.scope}</p>
+            <p>Manifest hash: <code>{published.manifestHash}</code></p>
+            {onPublished !== undefined ? (
+              <button
+                type="button"
+                className="fta-button fta-button-primary"
+                onClick={() => onPublished(published)}
+              >
+                Continue
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div className="fta-row">
+          <div className="fta-field">
+            <label htmlFor={bucketId}>Bucket</label>
+            <select
+              id={bucketId}
+              value={bucket}
+              onChange={(event) => setBucket(event.currentTarget.value)}
+              disabled={scope === 'deployment'}
             >
-              Continue
+              {buckets.length === 0 ? <option value="">No buckets yet</option> : null}
+              {buckets.map((entry) => (
+                <option key={entry.name} value={entry.name}>
+                  {entry.displayName ?? entry.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="fta-field">
+            <label htmlFor={scopeId}>Scope</label>
+            <select
+              id={scopeId}
+              value={scope}
+              onChange={(event) => setScope(event.currentTarget.value as TemplateScope)}
+            >
+              <option value="bucket">Bucket</option>
+              <option value="deployment">Deployment</option>
+            </select>
+          </div>
+          <div className="fta-field">
+            <label htmlFor={formatId}>Format</label>
+            <select id={formatId} value={format} onChange={handleFormatChange}>
+              <option value="yaml">YAML</option>
+              <option value="json">JSON</option>
+            </select>
+          </div>
+          <div className="fta-field fta-field-wide">
+            <label htmlFor={loadId}>Load an existing template</label>
+            <select
+              id={loadId}
+              key={loadKey}
+              value=""
+              onChange={(event) => void handleLoadExisting(event.currentTarget.value)}
+              disabled={loading || publishing}
+            >
+              <option value="">
+                {templates.length === 0 ? 'No saved templates' : 'Choose a template'}
+              </option>
+              {templates.map((entry) => (
+                <option
+                  key={loadOptionValue(entry.id, entry.version)}
+                  value={loadOptionValue(entry.id, entry.version)}
+                >
+                  {loadOptionLabel(entry)}
+                </option>
+              ))}
+            </select>
+            <p className="fta-hint">After loading an existing template, change its id and version before publishing.</p>
+          </div>
+        </div>
+
+        {missingBucket ? (
+          <p className="fta-hint">Select a bucket before publishing a bucket template.</p>
+        ) : null}
+
+        <div className="fta-actions">
+          <button
+            type="button"
+            className="fta-button"
+            onClick={() => void handleValidate()}
+            disabled={validating || publishing}
+          >
+            Validate
+          </button>
+          <button
+            ref={publishRef}
+            type="button"
+            className="fta-button fta-button-primary"
+            onClick={handlePublishOpen}
+            disabled={validating || loading || publishing || validation !== 'valid' || missingBucket}
+          >
+            Publish
+          </button>
+          <button
+            type="button"
+            className="fta-button"
+            onClick={handleConvert}
+            disabled={validating || loading || publishing || validation !== 'valid'}
+            title={validation === 'valid' ? undefined : 'Validate the source before converting.'}
+          >
+            {format === 'yaml' ? 'Convert to JSON' : 'Convert to YAML'}
+          </button>
+          {onBack !== undefined ? (
+            <button type="button" className="fta-button fta-button-ghost" onClick={onBack}>
+              Back
             </button>
           ) : null}
         </div>
-      ) : null}
 
-      <div className="fta-row">
-        <div className="fta-field">
-          <label htmlFor={bucketId}>Bucket</label>
-          <select
-            id={bucketId}
-            value={bucket}
-            onChange={(event) => setBucket(event.currentTarget.value)}
-            disabled={scope === 'deployment'}
-          >
-            {buckets.length === 0 ? <option value="">No buckets yet</option> : null}
-            {buckets.map((entry) => (
-              <option key={entry.name} value={entry.name}>
-                {entry.displayName ?? entry.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="fta-field">
-          <label htmlFor={scopeId}>Scope</label>
-          <select
-            id={scopeId}
-            value={scope}
-            onChange={(event) => setScope(event.currentTarget.value as TemplateScope)}
-          >
-            <option value="bucket">Bucket</option>
-            <option value="deployment">Deployment</option>
-          </select>
-        </div>
-        <div className="fta-field">
-          <label htmlFor={formatId}>Format</label>
-          <select id={formatId} value={format} onChange={handleFormatChange}>
-            <option value="yaml">YAML</option>
-            <option value="json">JSON</option>
-          </select>
-        </div>
-        <div className="fta-field fta-field-wide">
-          <label htmlFor={loadId}>Load an existing template</label>
-          <select
-            id={loadId}
-            key={loadKey}
-            value=""
-            onChange={(event) => void handleLoadExisting(event.currentTarget.value)}
-            disabled={loading || publishing}
-          >
-            <option value="">
-              {templates.length === 0 ? 'No saved templates' : 'Choose a template'}
-            </option>
-            {templates.map((entry) => (
-              <option
-                key={loadOptionValue(entry.id, entry.version)}
-                value={loadOptionValue(entry.id, entry.version)}
-              >
-                {loadOptionLabel(entry)}
-              </option>
-            ))}
-          </select>
-          <p className="fta-hint">After loading an existing template, change its id and version before publishing.</p>
-        </div>
-      </div>
+        {dialogOpen ? null : errorAlert}
 
-      <div className="fta-field">
+        {validation === 'valid' && validated !== null ? (
+          <div role="status" aria-live="polite" aria-label="Validation result">
+            <p>Template source is valid.</p>
+            <ManifestPreview manifest={validated.manifest} manifestHash={validated.manifestHash} />
+          </div>
+        ) : null}
+      </aside>
+
+      <section className="fta-editor-pane">
         <label id={sourceLabelId}>Manifest source</label>
         <SourceEditor
           value={source}
@@ -472,54 +521,7 @@ export function TemplateAuthoring({client, initialBucket, onBack, onPublished}: 
             ? 'Inline suggestions and checks are advisory; Validate is authoritative.'
             : 'Inline suggestions are off for large sources.'}
         </p>
-      </div>
-
-      {missingBucket ? (
-        <p className="fta-hint">Select a bucket before publishing a bucket template.</p>
-      ) : null}
-
-      <div className="fta-actions">
-        <button
-          type="button"
-          className="fta-button"
-          onClick={() => void handleValidate()}
-          disabled={validating || publishing}
-        >
-          Validate
-        </button>
-        <button
-          ref={publishRef}
-          type="button"
-          className="fta-button fta-button-primary"
-          onClick={handlePublishOpen}
-          disabled={validating || loading || publishing || validation !== 'valid' || missingBucket}
-        >
-          Publish
-        </button>
-        <button
-          type="button"
-          className="fta-button"
-          onClick={handleConvert}
-          disabled={validating || loading || publishing || validation !== 'valid'}
-          title={validation === 'valid' ? undefined : 'Validate the source before converting.'}
-        >
-          {format === 'yaml' ? 'Convert to JSON' : 'Convert to YAML'}
-        </button>
-        {onBack !== undefined ? (
-          <button type="button" className="fta-button fta-button-ghost" onClick={onBack}>
-            Back
-          </button>
-        ) : null}
-      </div>
-
-      {dialogOpen ? null : errorAlert}
-
-      {validation === 'valid' && validated !== null ? (
-        <div role="status" aria-live="polite" aria-label="Validation result">
-          <p>Template source is valid.</p>
-          <ManifestPreview manifest={validated.manifest} manifestHash={validated.manifestHash} />
-        </div>
-      ) : null}
+      </section>
 
       {dialogOpen ? (
         <PublishDialog

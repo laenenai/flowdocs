@@ -149,6 +149,16 @@ describe('TemplateAuthoring', () => {
     expect(source.value).not.toContain('schema: 3');
   });
 
+  it('keeps the controls in a rail beside the editor', () => {
+    render(<TemplateAuthoring client={client} />);
+    const rail = screen.getByRole('complementary');
+    expect(within(rail).getByLabelText('Bucket')).toBeTruthy();
+    expect(within(rail).getByRole('button', {name: 'Validate'})).toBeTruthy();
+    expect(within(rail).getByRole('button', {name: 'Publish'})).toBeTruthy();
+    expect(within(rail).queryByLabelText('Manifest source')).toBeNull();
+    expect(screen.getByLabelText('Manifest source')).toBeTruthy();
+  });
+
   it('shows a path-qualified error and disables Publish', async () => {
     client.validateTemplateSource.mockResolvedValueOnce({valid: false, errors: [{path: '$.version', message: 'bad version'}]});
     render(<TemplateAuthoring client={client} />);
