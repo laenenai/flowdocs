@@ -3976,6 +3976,56 @@
         }
       }
     },
+    "/api/content-events": {
+      "get": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "Stream content-change wake-ups over Server-Sent Events",
+        "description": "One transient SSE stream per tab for the section content documents on screen. Every listed document is authorized for read before the stream opens. Each message names only the changed content document, so the reader refetches that preview. A reconnect resyncs every mounted preview. This stream is not a replay log.",
+        "operationId": "streamContentEvents",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "documents",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Comma-separated list of 1–50 content document UUIDs to follow."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE stream of content-change wake-ups",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequest: missing or invalid document ids"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/api/events": {
       "get": {
         "tags": [
