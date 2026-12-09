@@ -6,7 +6,7 @@ import type {AddressInfo} from 'node:net';
 import express from 'express';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
-import {signDevToken} from '../auth-dev.js';
+import {mintTestToken} from '../test-auth.test-helpers.js';
 import {pool} from '../db.js';
 import {HttpError} from '../types.js';
 import {MemoryTreeEventBus} from './event-bus.js';
@@ -93,10 +93,11 @@ async function tokenFor(
   bucket = 'default',
   name: string = role,
 ): Promise<string> {
-  return `Bearer ${await signDevToken({
+  return `Bearer ${await mintTestToken({
+    actor: {id: name, name},
     bucket,
+    prefix: '',
     role,
-    name,
     treeGrants: [{treeId, bucket, prefix: '', role}],
   })}`;
 }
@@ -107,10 +108,11 @@ async function tokenPair(
   grantRole: 'owner' | 'editor' | 'reviewer' | 'viewer',
   name: string,
 ): Promise<string> {
-  return `Bearer ${await signDevToken({
+  return `Bearer ${await mintTestToken({
+    actor: {id: name, name},
     bucket: 'default',
+    prefix: '',
     role: topRole,
-    name,
     treeGrants: [{treeId, bucket: 'default', prefix: '', role: grantRole}],
   })}`;
 }

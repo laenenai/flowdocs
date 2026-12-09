@@ -3,7 +3,7 @@
   "info": {
     "title": "FlowDoc Collaboration API",
     "version": "0.1.0",
-    "description": "HTTP API for the FlowDoc collaborative document server. Document content routes require a bucket/prefix-scoped JWT in JWT mode; bucket administration and cross-bucket moves use the service token. Hocuspocus WebSocket synchronization is documented separately and is not part of this HTTP contract.",
+    "description": "HTTP API for the FlowDoc collaborative document server. Application data and document routes require a verified JWT; document content routes require a bucket/prefix-scoped document token, while bucket administration and cross-bucket moves require a short-lived service-admin JWT. Operational endpoints are intentionally unauthenticated exceptions: GET /api/health, GET /api/ready, GET /metrics, and the OpenAPI/discovery surfaces (/openapi.json, /docs, /api). Hocuspocus WebSocket synchronization is documented separately and is not part of this HTTP contract.",
     "license": {
       "name": "Proprietary"
     },
@@ -29,10 +29,6 @@
     {
       "name": "Assets",
       "description": "Encrypted image upload and authenticated proxy"
-    },
-    {
-      "name": "Auth",
-      "description": "Development token helper"
     },
     {
       "name": "Blocks",
@@ -131,28 +127,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReadinessResult"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/auth/config": {
-      "get": {
-        "tags": [
-          "Auth"
-        ],
-        "summary": "Public auth mode",
-        "description": "Non-secret configuration used by the sandbox to decide whether to request a development token.",
-        "operationId": "getAuthConfig",
-        "responses": {
-          "200": {
-            "description": "Current auth mode",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AuthConfig"
                 }
               }
             }
@@ -387,44 +361,6 @@
         }
       }
     },
-    "/api/dev/token": {
-      "post": {
-        "tags": [
-          "Auth"
-        ],
-        "summary": "Mint a development token",
-        "description": "Available only when AUTH_MODE=dev. Production must use a host-minted JWT.",
-        "operationId": "createDevToken",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DevTokenRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Signed development token",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DevTokenResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
     "/api/documents": {
       "get": {
         "tags": [
@@ -433,6 +369,9 @@
         "summary": "List documents (deprecated alias)",
         "operationId": "listDocuments",
         "security": [
+          {
+            "bearerAuth": []
+          },
           {
             "serviceToken": []
           }
@@ -461,6 +400,9 @@
         "summary": "Create a document (deprecated alias)",
         "operationId": "createDocument",
         "security": [
+          {
+            "bearerAuth": []
+          },
           {
             "serviceToken": []
           }
@@ -493,7 +435,7 @@
             "$ref": "#/components/responses/Unauthorized"
           }
         },
-        "description": "Deprecated: use POST /api/buckets/{bucket}/documents. Uses the token bucket/prefix; the service token or dev wildcard may pass ?bucket=."
+        "description": "Deprecated: use POST /api/buckets/{bucket}/documents. Uses the token bucket/prefix; a service-admin JWT may pass ?bucket=."
       }
     },
     "/api/documents/{id}": {
@@ -4116,7 +4058,8 @@
       "serviceToken": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Host service token: bucket administration and cross-bucket moves only. It is not accepted by document content routes or Hocuspocus."
+        "bearerFormat": "JWT",
+        "description": "Service JWT. With service + admin claims (owner role) it administers buckets and cross-bucket moves. A service JWT that carries a concrete bucket, prefix, and role is also a normal scoped credential and may access document/collaboration resources within that scope; document routes enforce the same scope and capability checks as any other JWT."
       }
     },
     "parameters": {
@@ -4325,68 +4268,6 @@
           }
         }
       },
-      "AuthConfig": {
-        "type": "object",
-        "required": [
-          "mode"
-        ],
-        "properties": {
-          "mode": {
-            "type": "string",
-            "enum": [
-              "dev",
-              "jwt"
-            ]
-          }
-        }
-      },
-      "DevTokenRequest": {
-        "type": "object",
-        "required": [
-          "role"
-        ],
-        "properties": {
-          "documentId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "bucket": {
-            "type": "string",
-            "minLength": 3,
-            "maxLength": 63
-          },
-          "prefix": {
-            "type": "string",
-            "description": "Empty or ends with \"/\"."
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "viewer",
-              "commenter",
-              "editor",
-              "owner"
-            ]
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 80
-          }
-        },
-        "description": "Provide documentId OR bucket (with optional prefix), never both. Available only when AUTH_MODE=dev."
-      },
-      "DevTokenResponse": {
-        "type": "object",
-        "required": [
-          "token"
-        ],
-        "properties": {
-          "token": {
-            "type": "string"
-          }
-        }
-      },
       "DocumentRole": {
         "type": "string",
         "enum": [
@@ -4489,7 +4370,7 @@
           },
           "author": {
             "type": "object",
-            "description": "Required when a service token creates from a template; the recorded document author.",
+            "description": "Required when a service-admin JWT creates from a template; the recorded document author.",
             "required": [
               "id",
               "name"
@@ -5307,7 +5188,7 @@
           },
           "author": {
             "type": "object",
-            "description": "Required when a service token creates from a template; the recorded document author.",
+            "description": "Required when a service-admin JWT creates from a template; the recorded document author.",
             "required": [
               "id",
               "name"

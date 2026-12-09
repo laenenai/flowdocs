@@ -8,6 +8,7 @@ import * as Y from 'yjs';
 import {createApi} from './api.js';
 import {assertStorageConfigured} from './assets.js';
 import {assertClaimsAccess} from './auth.js';
+import {assertAuthVerifierConfigured} from './auth-request.js';
 import {
   startCollaborationServer,
   storeCollaborationHistoryRevision,
@@ -60,6 +61,7 @@ import {
   createPostgresHealthMonitor,
   type PostgresHealth,
 } from './postgres-health.js';
+import {createAuthVerifierProbe} from './auth-readiness.js';
 import {createReadiness} from './readiness.js';
 import {buildRedisConfig} from './redis-extension.js';
 import {createHeartbeatTransport} from './redis-heartbeat-transport.js';
@@ -109,6 +111,7 @@ export async function main(): Promise<void> {
   // Fail closed before accepting traffic if the configured key provider or
   // object storage is invalid (for example local providers in production).
   assertEncryptionConfigured();
+  await assertAuthVerifierConfigured();
   // Production requires a canonical, stable 32-byte base64url privacy key;
   // development derives only from the existing local development key.
   privacyHmac('tree-privacy-startup-check');
@@ -495,6 +498,10 @@ export async function main(): Promise<void> {
     // on dead pooled connections.
     postgres: async () => postgresMonitor.isHealthy(),
     databaseRoles: hasRestrictedRuntimeDatabaseRole,
+    authVerifier: createAuthVerifierProbe({
+      jwksUrl: env.AUTH_JWKS_URL,
+      publicKeyFile: env.AUTH_PUBLIC_KEY_FILE,
+    }),
     migrations: async () => {
       const status = await getMigrationStatus({
         connectionString: env.DATABASE_URL,

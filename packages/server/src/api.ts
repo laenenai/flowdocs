@@ -28,25 +28,13 @@ import {
   setCommentResolved,
 } from './comments-db.js';
 import {
-  getAuthMode,
   hasCapability,
-  isDocumentRole,
   requireBucketAdmin,
   requireDocumentAccess,
   resolveScopeAccess,
-  type DocumentRole,
   type RequestScope,
 } from './auth.js';
-import {signDevToken} from './auth-dev.js';
-import {
-  type TreeGrant,
-} from './auth-types.js';
-import {
-  assertNoLegacyTreeGrantAliases,
-  parseNodeRoleGrants,
-  parseTreeGrants,
-  toTreeClaims as selectTreeClaims,
-} from './tree/claims.js';
+import {toTreeClaims as selectTreeClaims} from './tree/claims.js';
 import {
   assertBucketExists,
   createBucket,
@@ -69,7 +57,6 @@ import {
   slugify,
   validateBucketName,
   validateKey,
-  validateTokenPrefix,
 } from './scope.js';
 import {mountApiDocs} from './docs.js';
 import {env} from './env.js';
@@ -476,56 +463,6 @@ function requireCommentId(value: string): string {
   return value;
 }
 
-function readDocumentRole(value: unknown): DocumentRole {
-  if (!isDocumentRole(value)) {
-    throw new HttpError(
-      400,
-      'role must be one of viewer, commenter, editor, reviewer, owner',
-    );
-  }
-  return value;
-}
-
-function readOptionalName(value: unknown): string | undefined {
-  if (value === undefined || value === null) {
-    return undefined;
-  }
-  if (typeof value !== 'string') {
-    throw new HttpError(400, 'name must be a string');
-  }
-  const name = value.trim();
-  if (name === '' || name.length > 80) {
-    throw new HttpError(400, 'name must be 1-80 characters');
-  }
-  return name;
-}
-
-function assertCanonicalDevGrantClaims(body: unknown): void {
-  try {
-    assertNoLegacyTreeGrantAliases(body);
-  } catch {
-    throw new HttpError(400, 'Legacy scoped-tree grant aliases are not supported');
-  }
-}
-
-function readOptionalTreeGrants(value: unknown): TreeGrant[] | undefined {
-  try {
-    return parseTreeGrants(value);
-  } catch {
-    throw new HttpError(400, 'Invalid canonical treeGrants');
-  }
-}
-
-function readOptionalNodeRoles(
-  value: unknown,
-): Record<string, string[]> | undefined {
-  try {
-    return parseNodeRoleGrants(value);
-  } catch {
-    throw new HttpError(400, 'Invalid nodeRoles');
-  }
-}
-
 function readOptionalTemplateId(value: unknown): string | undefined {
   if (value === undefined || value === null || value === '') {
     return undefined;
@@ -577,7 +514,7 @@ function readOptionalLocale(value: unknown): string | undefined {
 }
 
 /**
- * A service-token template create happens on behalf of a person. The actor is
+ * A service-account template create happens on behalf of a person. The actor is
  * recorded because the self-approval check would otherwise compare against
  * the synthetic service account.
  */
@@ -585,7 +522,7 @@ function readServiceAuthor(value: unknown): {id: string; name: string} {
   if (typeof value !== 'object' || value === null) {
     throw new HttpError(
       422,
-      'author is required when creating from a template with the service token',
+      'author is required when creating from a template with the service account',
       'AuthorRequired',
     );
   }
@@ -665,9 +602,6 @@ export function createApi(
   // Duration tracking runs before the body parser too, so parse time is
   // included and parse errors are recorded (as `unmatched` routes).
   app.use(httpRequestMetrics);
-  // Dev minting has a tighter envelope than ordinary JSON. Registering it
-  // first makes body-parser skip this route in the generic 1 MiB parser below.
-  if (getAuthMode() === 'dev') app.use('/api/dev/token', express.json({limit: '16kb'}));
   app.use(express.json({limit: '1mb'}));
 
   // Operational metrics. Intentionally unauthenticated: the endpoint is
@@ -926,84 +860,6 @@ export function createApi(
     }),
   );
 
-  app.get(
-    '/api/auth/config',
-    asyncRoute(async (_req, res) => {
-      // Public, non-secret configuration used by the sandbox to decide
-      // whether it should request a dev token.
-      res.json({mode: getAuthMode()});
-    }),
-  );
-
-  if (getAuthMode() === 'dev') {
-    app.post(
-      '/api/dev/token',
-      asyncRoute(async (req, res) => {
-        assertCanonicalDevGrantClaims(req.body);
-        const role = readDocumentRole(req.body?.role);
-        const name = readOptionalName(req.body?.name);
-        const treeGrants = readOptionalTreeGrants(req.body?.treeGrants);
-        const nodeRoles = readOptionalNodeRoles(req.body?.nodeRoles);
-        const hasDocument = req.body?.documentId !== undefined;
-        const hasScope =
-          req.body?.bucket !== undefined || req.body?.prefix !== undefined;
-        if (hasDocument && hasScope) {
-          throw new HttpError(
-            400,
-            'Provide either documentId or bucket/prefix, not both',
-          );
-        }
-
-        if (hasDocument) {
-          const documentId = requireUuid(req.body.documentId);
-          const location = await getDocumentLocation(documentId);
-          if (location === null) {
-            throw new HttpError(404, 'Document not found', 'NoSuchKey');
-          }
-          const slash = location.key.lastIndexOf('/');
-          const prefix = slash === -1 ? '' : location.key.slice(0, slash + 1);
-          const token = await signDevToken({
-            bucket: location.bucket,
-            documentId,
-            name,
-            prefix,
-            role,
-            ...(treeGrants === undefined ? {} : {treeGrants}),
-            ...(nodeRoles === undefined ? {} : {nodeRoles}),
-          });
-          const allowed = await sharedRateLimiter().take({
-            bucket: 'mint', principal: requestClientKey(req), limit: 10,
-          });
-          if (!allowed) throw new HttpError(429, 'Too many requests', 'TooManyRequests');
-          res.json({token});
-          return;
-        }
-
-        if (req.body?.bucket === undefined) {
-          throw new HttpError(
-            400,
-            'Provide documentId or bucket/prefix',
-          );
-        }
-        const bucket = validateBucketName(req.body.bucket);
-        const prefix = validateTokenPrefix(req.body?.prefix ?? '');
-        const token = await signDevToken({
-          bucket,
-          name,
-          prefix,
-          role,
-          ...(treeGrants === undefined ? {} : {treeGrants}),
-          ...(nodeRoles === undefined ? {} : {nodeRoles}),
-        });
-        const allowed = await sharedRateLimiter().take({
-          bucket: 'mint', principal: requestClientKey(req), limit: 10,
-        });
-        if (!allowed) throw new HttpError(429, 'Too many requests', 'TooManyRequests');
-        res.json({token});
-      }),
-    );
-  }
-
   // Canonical bucket surface -------------------------------------------------
 
   app.get(
@@ -1111,8 +967,8 @@ export function createApi(
   );
 
   // Deprecated flat aliases. They use the caller's scope and never cross a
-  // bucket on their own; `?bucket=` is only meaningful for the service token
-  // or the dev wildcard.
+  // bucket on their own; `?bucket=` is only meaningful for a service admin
+  // token.
   if (!env.AUTH_DISABLE_COLLECTION_ROUTES) {
     app.get(
       '/api/documents',

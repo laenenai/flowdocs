@@ -18,10 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      # env.ts fails closed in jwt mode without a host key. Unit tests that
-      # exercise JWT mode set their own variables before importing the module.
+      # Auth comes from Vitest's per-worker issuer; scripts/ci.mjs mints its
+      # own per-run server token. There is no AUTH_MODE or static token.
       NODE_ENV: test
-      AUTH_MODE: dev
       ENCRYPTION_PROVIDER: local
       STORAGE_PROVIDER: local
       TRANSLATION_PROVIDER: mock
@@ -40,3 +39,16 @@ jobs:
             npm-${{ runner.os }}-
 
       - run: mise run ci
+
+  parity:
+    name: auth parity (JWT + OpenBao + S3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          cache: true
+      - run: npm ci
+      - run: npm run build -w @lexical-collab/server
+      - run: mise run ci:parity

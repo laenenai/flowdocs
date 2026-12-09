@@ -21,11 +21,11 @@ Use GitHub Actions with mise:
   requests.
 - `mise run ci` is
   `npm ci && npm run docs:mcp:check && npm run typecheck && npm run test && npm run build`.
-- CI sets `NODE_ENV=test`, `AUTH_MODE=dev`, local encryption/storage, and the
-  mock translation provider. The database CI script supplies the same safe
+- CI sets `NODE_ENV=test`, local encryption/storage, and the mock translation
+  provider. Auth comes from Vitest's per-worker JWT issuer; there is no auth
+  mode or static service token. The database CI script supplies the same safe
   defaults itself, so `mise run ci` works from a clean worktree with no local
-  `.env`. Tests that exercise JWT mode set their own variables before
-  importing the module.
+  `.env`.
 - The root `pretypecheck` script builds `flowdoc` so the web
   workspace can resolve its types on a clean checkout.
 - Unit CI does not run Docker-backed E2E; `npm run e2e` remains the local and

@@ -1,9 +1,5 @@
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import type {Server} from 'node:http';
-import {tmpdir} from 'node:os';
-import path from 'node:path';
 
-import {exportSPKI, generateKeyPair, SignJWT} from 'jose';
 import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 
 import {
@@ -11,6 +7,7 @@ import {
   AssetTooLargeError,
   UnsupportedImageError,
 } from './assets.js';
+import {adminToken, mintTestToken} from './test-auth.test-helpers.js';
 
 const mocks = vi.hoisted(() => {
   const document = (id: string) => ({
@@ -233,38 +230,18 @@ vi.mock('./translation.js', () => ({
   translateDocument: mocks.translateDocument,
 }));
 
-const ISSUER = 'https://app.example.test';
-const AUDIENCE = 'lexical-collab';
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_DOCUMENT_ID = '22222222-2222-4222-8222-222222222222';
 const ASSET_ID = '33333333-3333-4333-8333-333333333333';
 const OTHER_ASSET_ID = '44444444-4444-4444-8444-444444444444';
-const SERVICE_TOKEN = 'test-service-token';
 
 let api: typeof import('./api.js');
 let HttpError: typeof import('./types.js').HttpError;
-let privateKey: CryptoKey;
-let tempDir: string;
 let httpServer: Server;
 let baseUrl: string;
 
 beforeAll(async () => {
-  const keyPair = await generateKeyPair('EdDSA', {
-    crv: 'Ed25519',
-    extractable: true,
-  });
-  privateKey = keyPair.privateKey;
-
-  tempDir = await mkdtemp(path.join(tmpdir(), 'lexical-api-auth-test-'));
-  const keyFile = path.join(tempDir, 'public.pem');
-  await writeFile(keyFile, await exportSPKI(keyPair.publicKey), 'utf8');
-
   process.env.NODE_ENV = 'test';
-  process.env.AUTH_MODE = 'jwt';
-  process.env.AUTH_ISSUER = ISSUER;
-  process.env.AUTH_AUDIENCE = AUDIENCE;
-  process.env.AUTH_PUBLIC_KEY_FILE = keyFile;
-  process.env.AUTH_SERVICE_TOKEN = SERVICE_TOKEN;
   delete process.env.AUTH_DISABLE_COLLECTION_ROUTES;
 
   vi.resetModules();
@@ -299,30 +276,19 @@ afterAll(async () => {
   await new Promise<void>((resolve, reject) => {
     httpServer.close((error) => (error ? reject(error) : resolve()));
   });
-  await rm(tempDir, {force: true, recursive: true});
 });
 
 async function token(
   role: 'viewer' | 'commenter' | 'editor' | 'owner',
   documentId = DOCUMENT_ID,
 ): Promise<string> {
-  const now = Math.floor(Date.now() / 1000);
-  return new SignJWT({
+  return mintTestToken({
+    actor: {id: 'user_123', name: 'Ada Lovelace', color: '#2563eb'},
     bucket: 'acme',
-    color: '#2563eb',
-    doc: documentId,
-    name: 'Ada Lovelace',
+    documentId,
     prefix: 'contracts/',
     role,
-  })
-    .setProtectedHeader({alg: 'EdDSA', typ: 'JWT'})
-    .setSubject('user_123')
-    .setIssuer(ISSUER)
-    .setAudience(AUDIENCE)
-    .setIssuedAt(now)
-    .setNotBefore(now - 1)
-    .setExpirationTime(now + 60)
-    .sign(privateKey);
+  });
 }
 
 function request(
@@ -364,9 +330,9 @@ describe('real HTTP auth boundaries', () => {
     expect((await response.json()).code).toBe('NoSuchKey');
   });
 
-  it('rejects the service token on document content routes', async () => {
+  it('rejects a non-JWT service credential on document content routes', async () => {
     const response = await request(`/api/documents/${DOCUMENT_ID}`, {
-      headers: bearer(SERVICE_TOKEN),
+      headers: bearer('test-service-token'),
     });
     expect(response.status).toBe(401);
   });
@@ -379,7 +345,7 @@ describe('real HTTP auth boundaries', () => {
     expect((await response.json()).id).toBe(DOCUMENT_ID);
   });
 
-  it('requires the service token for collection routes', async () => {
+  it('requires a service admin JWT for collection routes', async () => {
     const missing = await request('/api/documents');
     expect(missing.status).toBe(401);
 
@@ -389,7 +355,7 @@ describe('real HTTP auth boundaries', () => {
     expect(wrong.status).toBe(401);
 
     const accepted = await request('/api/documents', {
-      headers: bearer(SERVICE_TOKEN),
+      headers: bearer(await adminToken({bucket: 'default'})),
     });
     expect(accepted.status).toBe(200);
     expect(await accepted.json()).toEqual({documents: []});
@@ -423,6 +389,40 @@ describe('real HTTP auth boundaries', () => {
       DOCUMENT_ID,
       '# yes',
       {color: '#2563eb', id: 'user_123', name: 'Ada Lovelace'},
+    );
+  });
+
+  it('attributes a REST markdown mutation to the verified token actor', async () => {
+    mocks.importDocumentMarkdown.mockClear();
+    const attributed = await mintTestToken({
+      actor: {color: '#123456', id: 'user_999', name: 'Grace Hopper'},
+      bucket: 'acme',
+      documentId: DOCUMENT_ID,
+      prefix: 'contracts/',
+      role: 'editor',
+    });
+    const response = await request(`/api/documents/${DOCUMENT_ID}/markdown`, {
+      body: JSON.stringify({markdown: '# attributed'}),
+      headers: {
+        ...bearer(attributed),
+        'content-type': 'application/json',
+        'x-actor-id': 'mallory',
+        'x-actor-name': 'Mallory',
+      },
+      method: 'PUT',
+    });
+    expect(response.status).toBe(200);
+    expect(mocks.importDocumentMarkdown).toHaveBeenCalledWith(
+      expect.anything(),
+      DOCUMENT_ID,
+      '# attributed',
+      {color: '#123456', id: 'user_999', name: 'Grace Hopper'},
+    );
+    expect(mocks.importDocumentMarkdown).not.toHaveBeenCalledWith(
+      expect.anything(),
+      DOCUMENT_ID,
+      '# attributed',
+      {id: 'service-account', name: 'Service'},
     );
   });
 

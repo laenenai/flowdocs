@@ -59,7 +59,6 @@ function bucketScope() {
     prefix: '',
     role: 'owner' as const,
     service: false,
-    wildcard: false,
   };
 }
 

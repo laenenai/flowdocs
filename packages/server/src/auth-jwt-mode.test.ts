@@ -1,14 +1,11 @@
 import {spawnSync} from 'node:child_process';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import path from 'node:path';
+import {readFile} from 'node:fs/promises';
 
 import type {Request} from 'express';
 import {OutgoingMessage} from '@hocuspocus/server';
-import {exportSPKI, generateKeyPair, SignJWT} from 'jose';
+import {importPKCS8, SignJWT} from 'jose';
 import * as Y from 'yjs';
 import {
-  afterAll,
   beforeAll,
   describe,
   expect,
@@ -21,6 +18,7 @@ import type {
   Capability,
   DocumentRole,
 } from './auth-types.js';
+import {mintTestToken, testAuthEnv} from './test-auth.test-helpers.js';
 
 // Authorization helpers call documentExists after the token and capability
 // checks. Mock it so these tests stay focused on security boundaries and do
@@ -36,46 +34,32 @@ vi.mock('./db.js', () => ({
   updateDocumentState: vi.fn(async () => undefined),
 }));
 
-const ISSUER = 'https://app.example.test';
-const AUDIENCE = 'lexical-collab';
+const TEST_ENV = testAuthEnv();
+const ISSUER = TEST_ENV.AUTH_ISSUER!;
+const AUDIENCE = TEST_ENV.AUTH_AUDIENCE!;
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_DOCUMENT_ID = '22222222-2222-4222-8222-222222222222';
-const SERVICE_TOKEN = 'test-service-token';
 
 let auth: typeof import('./auth.js');
 let authRequest: typeof import('./auth-request.js');
 let collab: typeof import('./collab.js');
 let privateKey: CryptoKey;
-let tempDir: string;
 let keyFile: string;
 
 beforeAll(async () => {
-  const keyPair = await generateKeyPair('EdDSA', {
-    crv: 'Ed25519',
-    extractable: true,
-  });
-  privateKey = keyPair.privateKey;
-
-  tempDir = await mkdtemp(path.join(tmpdir(), 'lexical-auth-test-'));
-  keyFile = path.join(tempDir, 'public.pem');
-  await writeFile(keyFile, await exportSPKI(keyPair.publicKey), 'utf8');
+  privateKey = await importPKCS8(
+    await readFile(TEST_ENV.TEST_AUTH_PRIVATE_KEY_FILE!, 'utf8'),
+    'Ed25519',
+  );
+  keyFile = TEST_ENV.AUTH_PUBLIC_KEY_FILE!;
 
   process.env.NODE_ENV = 'test';
-  process.env.AUTH_MODE = 'jwt';
-  process.env.AUTH_ISSUER = ISSUER;
-  process.env.AUTH_AUDIENCE = AUDIENCE;
-  process.env.AUTH_PUBLIC_KEY_FILE = keyFile;
-  process.env.AUTH_SERVICE_TOKEN = SERVICE_TOKEN;
   delete process.env.AUTH_DISABLE_COLLECTION_ROUTES;
 
   vi.resetModules();
   auth = await import('./auth.js');
   authRequest = await import('./auth-request.js');
   collab = await import('./collab.js');
-});
-
-afterAll(async () => {
-  await rm(tempDir, {force: true, recursive: true});
 });
 
 type TokenOverrides = {
@@ -165,6 +149,31 @@ function unsignedToken(): string {
     role: 'editor',
     sub: 'user_123',
   })}.`;
+}
+
+async function signWithTimes({
+  iatOffset,
+  expOffset,
+}: {
+  iatOffset: number;
+  expOffset: number;
+}): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({
+    bucket: 'acme',
+    color: '#2563eb',
+    doc: DOCUMENT_ID,
+    name: 'Ada Lovelace',
+    prefix: 'contracts/',
+    role: 'editor',
+  })
+    .setProtectedHeader({alg: 'EdDSA', typ: 'JWT'})
+    .setSubject('user_123')
+    .setIssuer(ISSUER)
+    .setAudience(AUDIENCE)
+    .setIssuedAt(now + iatOffset)
+    .setExpirationTime(now + expOffset)
+    .sign(privateKey);
 }
 
 async function hmacToken(): Promise<string> {
@@ -277,6 +286,19 @@ describe('JWT-mode REST boundaries', () => {
     );
   });
 
+  it('rejects a token expired beyond the 5-second skew and accepts one inside it', async () => {
+    await expect(
+      authRequest.verifyAccessToken(
+        await signWithTimes({iatOffset: -20, expOffset: -10}),
+      ),
+    ).rejects.toThrow('Invalid or expired');
+    await expect(
+      authRequest.verifyAccessToken(
+        await signWithTimes({iatOffset: -20, expOffset: -2}),
+      ),
+    ).resolves.toMatchObject({role: 'editor'});
+  });
+
   it('returns 404 for document A on document B (no cross-bucket probing)', async () => {
     const token = await signToken({documentId: DOCUMENT_ID});
     await expectStatus(
@@ -301,10 +323,10 @@ describe('JWT-mode REST boundaries', () => {
     );
   });
 
-  it('rejects the service token on document content routes', async () => {
+  it('rejects a non-JWT service credential on document content routes', async () => {
     await expectStatus(
       auth.requireDocumentAccess(
-        fakeRequest(`Bearer ${SERVICE_TOKEN}`),
+        fakeRequest('Bearer test-service-token'),
         DOCUMENT_ID,
         'read',
       ),
@@ -383,22 +405,29 @@ describe('JWT-mode REST boundaries', () => {
   });
 });
 
-describe('JWT-mode collection service token', () => {
-  it('accepts the configured service token', async () => {
+describe('JWT-mode collection service admin token', () => {
+  it('accepts a service admin JWT', async () => {
+    const token = await mintTestToken({
+      actor: {id: 'service-account', name: 'Service'},
+      bucket: 'default',
+      role: 'owner',
+      service: true,
+      admin: true,
+    });
     const actor = await auth.requireCollectionAccess(
-      fakeRequest(`Bearer ${SERVICE_TOKEN}`),
+      fakeRequest(`Bearer ${token}`),
     );
     expect(actor.id).toBe('service-account');
   });
 
-  it('rejects a wrong service token with 401', async () => {
+  it('rejects a wrong service credential with 401', async () => {
     await expectStatus(
       auth.requireCollectionAccess(fakeRequest('Bearer wrong-token')),
       401,
     );
   });
 
-  it('rejects a missing/empty service token with 401', async () => {
+  it('rejects a missing/empty service credential with 401', async () => {
     await expectStatus(auth.requireCollectionAccess(fakeRequest()), 401);
     await expectStatus(
       auth.requireCollectionAccess(fakeRequest('Bearer ')),
@@ -600,11 +629,11 @@ describe('Hocuspocus authorization', () => {
     ).rejects.toThrow('Document not found');
   });
 
-  it('rejects the service token on Hocuspocus', async () => {
+  it('rejects a non-JWT service credential on Hocuspocus', async () => {
     await expect(
       collab.authorizeCollaborationConnection(
         DOCUMENT_ID,
-        SERVICE_TOKEN,
+        'test-service-token',
         {readOnly: false},
         async () => locationOf(),
       ),
@@ -791,7 +820,6 @@ describe('production startup boundaries', () => {
     return {
       AUTH_AUDIENCE: AUDIENCE,
       AUTH_ISSUER: ISSUER,
-      AUTH_MODE: 'jwt',
       AUTH_PUBLIC_KEY_FILE: keyFile,
       NODE_ENV: 'test',
     };
@@ -815,29 +843,26 @@ describe('production startup boundaries', () => {
     );
   });
 
-  it('rejects AUTH_MODE=dev in production', () => {
+  it('rejects AUTH_MODE in production under the removed-variable contract', () => {
     const result = runEnv({
       ...baseEnv(),
       AUTH_MODE: 'dev',
       NODE_ENV: 'production',
     });
     expect(result.status).not.toBe(0);
-    expect(String(result.stderr)).toContain(
-      'AUTH_MODE=dev is not allowed when NODE_ENV=production',
-    );
+    expect(String(result.stderr)).toContain('AUTH_MODE was removed');
   });
 
-  it('rejects jwt mode without AUTH_SERVICE_TOKEN', () => {
+  it('allows jwt mode without AUTH_SERVICE_TOKEN', () => {
+    // Service administration is a short-lived JWT claim; the static service
+    // token is no longer a startup requirement.
     const result = runEnv({
       ...baseEnv(),
       AUTH_DISABLE_COLLECTION_ROUTES: '',
       AUTH_JWKS_URL: '',
       AUTH_SERVICE_TOKEN: '',
     });
-    expect(result.status).not.toBe(0);
-    expect(String(result.stderr)).toContain(
-      'AUTH_SERVICE_TOKEN is required when AUTH_MODE=jwt',
-    );
+    expect(result.status).toBe(0);
   });
 
   it('allows jwt mode without a service token when collection routes are disabled', () => {

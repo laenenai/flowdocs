@@ -8,16 +8,14 @@
 // answers 429. If a path is NOT wired to the limiter, it keeps answering
 // 401 forever and this suite fails.
 
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import type {Server} from 'node:http';
-import {tmpdir} from 'node:os';
-import path from 'node:path';
 import {createHmac} from 'node:crypto';
 
 import {createSharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limit.js';
 
-import {exportSPKI, generateKeyPair, SignJWT} from 'jose';
 import {afterAll, afterEach, beforeAll, describe, expect, it, vi} from 'vitest';
+
+import {mintTestToken} from './test-auth.test-helpers.js';
 
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -26,36 +24,20 @@ const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111';
 const MAX_ATTEMPTS = 15;
 
 let api: typeof import('./api.js');
-let tempDir: string;
-let privateKey: CryptoKey;
 
 const servers: Server[] = [];
 
 beforeAll(async () => {
-  const keyPair = await generateKeyPair('EdDSA', {
-    crv: 'Ed25519',
-    extractable: true,
-  });
-
-  privateKey = keyPair.privateKey;
-  tempDir = await mkdtemp(path.join(tmpdir(), 'lexical-expensive-limits-'));
-  const keyFile = path.join(tempDir, 'public.pem');
-  await writeFile(keyFile, await exportSPKI(keyPair.publicKey), 'utf8');
-
   process.env.NODE_ENV = 'test';
-  process.env.AUTH_MODE = 'jwt';
-  process.env.AUTH_ISSUER = 'https://app.example.test';
-  process.env.AUTH_AUDIENCE = 'lexical-collab';
-  process.env.AUTH_PUBLIC_KEY_FILE = keyFile;
-  process.env.AUTH_SERVICE_TOKEN = 'test-service-token';
   delete process.env.AUTH_DISABLE_COLLECTION_ROUTES;
 
   vi.resetModules();
   api = await import('./api.js');
 });
 
-afterAll(async () => {
-  await rm(tempDir, {force: true, recursive: true});
+afterAll(() => {
+  // Each server is closed by afterEach; this hook documents that no shared
+  // auth fixture needs teardown.
 });
 
 /** A fresh `createApi` app over real HTTP, with its own fresh buckets. */
@@ -122,16 +104,10 @@ describe('expensive-endpoint limiter wiring', () => {
 
   it('shares comment and search budgets across two real HTTP serving instances in production mode',async () => {
     const previousEnvironment = process.env.NODE_ENV;
-    const now = Math.floor(Date.now()/1000);
-    const documentToken = await new SignJWT({bucket: 'acme',prefix: 'contracts/',doc: DOCUMENT_ID,role: 'viewer',name: 'Limit Test'})
-      .setProtectedHeader({alg: 'EdDSA',typ: 'JWT'})
-      .setSubject('shared-limit-principal')
-      .setIssuer('https://app.example.test')
-      .setAudience('lexical-collab')
-      .setIssuedAt(now)
-      .setNotBefore(now-1)
-      .setExpirationTime(now+60)
-      .sign(privateKey);
+    const documentToken = await mintTestToken({
+      actor: {id: 'shared-limit-principal', name: 'Limit Test'},
+      bucket: 'acme', prefix: 'contracts/', documentId: DOCUMENT_ID, role: 'viewer',
+    });
     const authorization = `Bearer ${documentToken}`;
     const counts = new Map<string,number>();
     const deps = {

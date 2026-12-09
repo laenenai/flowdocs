@@ -3,15 +3,14 @@ import {readFile} from 'node:fs/promises';
 import {createRemoteJWKSet, importSPKI} from 'jose';
 import type {Request} from 'express';
 
-import {DEV_ACTOR, getDevKeyPair} from './auth-dev.js';
 import {createJwtVerifier, type AccessTokenVerifier} from './auth-jwt.js';
-import type {AccessClaims, Actor, DocumentRole} from './auth-types.js';
+import type {AccessClaims, Actor} from './auth-types.js';
 import {env} from './env.js';
 import {HttpError} from './types.js';
 
 // Identity-based marker: only the exact objects created by
-// internalOperationContext are trusted. A verified token or dev wildcard actor
-// is a plain object, so no claim or clone can forge membership.
+// internalOperationContext are trusted. A verified token actor is a plain
+// object, so no claim or clone can forge membership.
 const INTERNAL_OPERATION_CONTEXTS = new WeakSet<object>();
 const INTERNAL_OPERATION_ACTORS = new WeakSet<object>();
 
@@ -59,27 +58,7 @@ export function extractBearerToken(req: Request): string | null {
   return token ? token : null;
 }
 
-export function wildcardClaims(role: DocumentRole = 'owner'): AccessClaims {
-  return {
-    // Dev wildcard connections are normal client connections: their actor is a
-    // plain claim actor and must revalidate like any other admission.
-    actor: {...DEV_ACTOR},
-    bucket: '',
-    prefix: '',
-    role,
-    wildcard: true,
-  };
-}
-
 async function buildVerifier(): Promise<AccessTokenVerifier> {
-  if (env.AUTH_MODE === 'dev') {
-    const {publicKey} = await getDevKeyPair();
-    return createJwtVerifier({
-      audience: env.AUTH_AUDIENCE,
-      issuer: env.AUTH_ISSUER,
-      key: publicKey,
-    });
-  }
   if (env.AUTH_JWKS_URL !== '') {
     return createJwtVerifier({
       audience: env.AUTH_AUDIENCE,
@@ -87,16 +66,26 @@ async function buildVerifier(): Promise<AccessTokenVerifier> {
       key: createRemoteJWKSet(new URL(env.AUTH_JWKS_URL)),
     });
   }
-  if (env.AUTH_PUBLIC_KEY_FILE !== '') {
-    const pem = await readFile(env.AUTH_PUBLIC_KEY_FILE, 'utf8');
-    const publicKey = await importSPKI(pem, 'Ed25519');
-    return createJwtVerifier({
-      audience: env.AUTH_AUDIENCE,
-      issuer: env.AUTH_ISSUER,
-      key: publicKey,
-    });
+  const pem = await readFile(env.AUTH_PUBLIC_KEY_FILE, 'utf8');
+  const publicKey = await importSPKI(pem, 'Ed25519');
+  return createJwtVerifier({
+    audience: env.AUTH_AUDIENCE,
+    issuer: env.AUTH_ISSUER,
+    key: publicKey,
+  });
+}
+
+/**
+ * Startup assertion for key-file mode: read and parse the configured key now
+ * so a missing, unreadable, or non-Ed25519 key fails before any listener
+ * opens. JWKS mode returns immediately; readiness probes reachability.
+ */
+export async function assertAuthVerifierConfigured(): Promise<void> {
+  if (env.AUTH_JWKS_URL !== '') {
+    return;
   }
-  throw new Error('No JWT verification key configured');
+  const pem = await readFile(env.AUTH_PUBLIC_KEY_FILE, 'utf8');
+  await importSPKI(pem, 'Ed25519');
 }
 
 let verifierPromise: Promise<AccessTokenVerifier> | null = null;
@@ -124,7 +113,6 @@ export async function verifyRequestTokenOrThrow(token: string): Promise<AccessCl
 /** Authenticates a REST request; resource authorization is deliberately separate. */
 export async function authenticateRequest(req: Request): Promise<AccessClaims> {
   const token = extractBearerToken(req);
-  if (env.AUTH_MODE === 'dev' && token === null) return wildcardClaims();
   if (token === null) throw new HttpError(401, 'Authentication required');
   return verifyRequestTokenOrThrow(token);
 }

@@ -55,6 +55,8 @@ export function createReadiness(input: {
   postgres: () => Promise<boolean>;
   redis: () => Promise<boolean>;
   migrations: () => Promise<boolean>;
+  /** Real token-verifier reachability: key-file parse or JWKS fetch. */
+  authVerifier?: () => Promise<boolean>;
   /** Production proves the API uses only runtime membership, never operator/retention escalation. */
   databaseRoles?: () => Promise<boolean>;
   defaultTreeTemplate?: () => Promise<boolean>;
@@ -73,6 +75,10 @@ export function createReadiness(input: {
   };
   const postgres = probe('postgres', input.postgres);
   const migrations = probe('migrations', input.migrations);
+  const authVerifier =
+    input.authVerifier === undefined
+      ? null
+      : probe('authVerifier', input.authVerifier);
   const redis = probe('redis', input.redis);
   const databaseRoles = input.databaseRoles === undefined ? null : probe('databaseRoles',input.databaseRoles);
   const defaultTreeTemplate =
@@ -111,6 +117,10 @@ export function createReadiness(input: {
 
   const apiChecks = [draining, postgres, migrations];
   const websocketChecks = [draining, postgres, migrations, redis];
+  if (authVerifier !== null) {
+    apiChecks.push(authVerifier);
+    websocketChecks.push(authVerifier);
+  }
   if (databaseRoles !== null) {
     apiChecks.push(databaseRoles);
     websocketChecks.push(databaseRoles);

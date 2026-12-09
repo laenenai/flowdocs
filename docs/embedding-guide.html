@@ -442,9 +442,9 @@
       <h2>Quick start</h2>
       <p>Start Postgres, the API, and the web app from the repository:</p>
 <pre><code>npm install
-npm run db:up
+mise run up
 npm run db:migrate
-npm run dev
+mise run dev
 </code></pre>
       <p>
         Schema changes live in <code>migrations/</code>. Dev/test auto-applies
@@ -455,9 +455,10 @@ npm run dev
         migrations.
       </p>
       <p>
-        The sandbox runs on <code>http://localhost:5173</code> with the API on
-        <code>:3000</code> and Hocuspocus on <code>:1234</code>. For a
-        production-like run with real OpenBao and SeaweedFS:
+        The local stack runs on <code>http://localhost:5173</code> with the
+        API on <code>:3000</code> and Hocuspocus on <code>:1234</code>. Dex is
+        the local issuer; the BFF mints short-lived JWTs from the Dex login.
+        For a production-like run with real OpenBao and SeaweedFS:
       </p>
 <pre><code>npm run e2e
 # or bring up the isolated infrastructure only:
@@ -506,14 +507,16 @@ npm run e2e:infra:up
         <code>contracts/</code> never matches <code>contracts-secret/</code>.
         Document ids outside the scope return 404. Moving a document requires
         the token to contain both source and destination; crossing buckets
-        uses the server-side service token, and a successful move closes live
+        requires a service-admin JWT, and a successful move closes live
         collaborations so clients reconnect and re-authenticate.
       </p>
       <p>
-        Listing and creation use the bucket routes described below. The
-        service token is a bucket-administration credential for collection
-        routes and cross-bucket moves; it is not a document-content or
-        Hocuspocus credential.
+        Listing and creation use the bucket routes described below and accept
+        any scoped JWT with the required capability. A service-admin JWT adds
+        bucket administration and cross-bucket moves. A service JWT with a
+        concrete bucket, prefix, and role is also a normal scoped credential
+        for document and collaboration access; every route still enforces the
+        token's scope and capability.
       </p>
       <table>
         <thead><tr><th>Capability</th><th>Viewer</th><th>Commenter</th><th>Editor</th><th>Owner</th></tr></thead>
@@ -525,20 +528,21 @@ npm run e2e:infra:up
         </tbody>
       </table>
       <p>Server configuration:</p>
-<pre><code>AUTH_MODE=jwt
-AUTH_ISSUER=https://your-app.example
+<pre><code>AUTH_ISSUER=https://your-app.example
 AUTH_AUDIENCE=lexical-collab
 AUTH_JWKS_URL=https://your-app.example/.well-known/jwks.json
-# or AUTH_PUBLIC_KEY_FILE=/run/secrets/lexical-public.pem
-AUTH_SERVICE_TOKEN=&lt;long-random-service-token&gt;
+# Or exactly one of: AUTH_PUBLIC_KEY_FILE=/run/secrets/lexical-public.pem
 # Set true only if collection create/list is handled elsewhere.
 AUTH_DISABLE_COLLECTION_ROUTES=false
 </code></pre>
       <div class="callout warn">
-        <strong>Never ship dev auth</strong>
-        <code>AUTH_MODE=dev</code> grants unauthenticated owner access and is
-        refused when <code>NODE_ENV=production</code>. It exists only for the
-        sandbox.
+        <strong>Least privilege</strong>
+        There is no static service token. Collection create/list accepts a
+        scoped JWT; bucket administration and cross-bucket moves use a
+        short-lived service-admin JWT minted with
+        <code>mise run token -- --service --admin</code>. Prefer document-scoped
+        tokens for content. Every request must carry a JWT; the server refuses
+        to boot with removed dev settings.
       </div>
     </section>
 
@@ -569,8 +573,8 @@ AUTH_DISABLE_COLLECTION_ROUTES=false
         <code>404</code>, not <code>403</code>, so a token cannot enumerate
         another bucket. Buckets are provisioned by the host or an
         administrator; <code>POST /api/buckets</code> and
-        <code>DELETE /api/buckets/:bucket</code> require the service token.
-        The dev sandbox uses <code>default</code>.
+        <code>DELETE /api/buckets/:bucket</code> require a service-admin JWT.
+        The initial bucket is <code>default</code>.
       </p>
       <div class="callout info">
         <strong>MCP</strong>
@@ -980,7 +984,7 @@ Authorization: Bearer &lt;user session&gt;
     <section id="security">
       <h2>Security checklist</h2>
       <ul>
-        <li><span class="tag danger">Required</span> Run <code>NODE_ENV=production</code>, <code>AUTH_MODE=jwt</code>, <code>ENCRYPTION_PROVIDER=openbao</code>, and <code>STORAGE_PROVIDER=s3</code>.</li>
+        <li><span class="tag danger">Required</span> Run <code>NODE_ENV=production</code> with <code>AUTH_ISSUER</code>, <code>AUTH_AUDIENCE</code>, and exactly one of <code>AUTH_JWKS_URL</code>/<code>AUTH_PUBLIC_KEY_FILE</code>, plus <code>ENCRYPTION_PROVIDER=openbao</code> and <code>STORAGE_PROVIDER=s3</code>.</li>
         <li><span class="tag danger">Required</span> Require HTTPS for OpenBao and terminate TLS in front of the API and WebSocket.</li>
         <li><span class="tag danger">Required</span> Verify JWT signature, issuer, audience, expiry, <code>bucket</code>, <code>prefix</code>, role, and the optional <code>doc</code> binding. Never trust <code>X-Actor-*</code> headers in JWT mode.</li>
         <li><span class="tag danger">Required</span> Treat the bucket/prefix as a security boundary. Apply it on every document route and the Hocuspocus handshake; never let a request parameter widen it.</li>
@@ -1070,7 +1074,7 @@ Authorization: Bearer &lt;user session&gt;
         <tbody>
           <tr><td>401 on every document route</td><td>Missing/expired JWT, wrong audience/issuer, or an invalid signature.</td></tr>
           <tr><td>404 on a document you expect</td><td>The document id is outside the token's bucket/prefix, or the key is missing. The server intentionally returns 404 to prevent bucket enumeration.</td></tr>
-          <tr><td>403 on list/create/move</td><td>The request bucket, prefix, or destination is outside the token scope; cross-bucket moves need the service token.</td></tr>
+          <tr><td>403 on list/create/move</td><td>The request bucket, prefix, or destination is outside the token scope; cross-bucket moves need a service-admin JWT.</td></tr>
           <tr><td>409 on create or move</td><td>The destination <code>(bucket, key)</code> already exists. Choose another key.</td></tr>
           <tr><td>Server refuses to start after an upgrade</td><td>Migrations are pending or drifted. Run <code>npm run db:migrate</code>, then <code>npm run db:migrate:status</code>.</td></tr>
           <tr><td>Editor connects but is read-only</td><td>The token role is viewer/commenter. Check the role claim and the capability matrix.</td></tr>

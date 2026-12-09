@@ -13,6 +13,13 @@ export type TreeRoomInvalidator = {
     eventSeq: number;
   }): void;
   assertUpdateAllowed(connectionId: string, now?: number): void;
+  /**
+   * Store authorization is server-side durability, not a client write: it
+   * must not require a live admission (the last client has usually already
+   * disconnected) or an unexpired token. It still refuses a paused or stale
+   * tree generation so an obsolete room cannot overwrite newer content.
+   */
+  assertStoreAllowed(treeId: string, eventSeq: number): void;
   invalidateTree(treeId: string, eventSeq: number): Promise<void>;
   reconcileNow(): Promise<void>;
   close(): void;
@@ -146,6 +153,14 @@ export function createTreeRoomInvalidator(deps: {
       const head = durableHeads.get(admission.treeId);
       if (admission.treeId !== '' && head !== undefined && admission.eventSeq < head) {
         admission.open = false;
+        throw generationError();
+      }
+    },
+
+    assertStoreAllowed(treeId, eventSeq) {
+      if (paused) throw pausedError();
+      const head = durableHeads.get(treeId);
+      if (treeId !== '' && head !== undefined && eventSeq < head) {
         throw generationError();
       }
     },

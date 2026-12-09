@@ -1,13 +1,9 @@
-import {createHash, timingSafeEqual} from 'node:crypto';
-
 import type {Request} from 'express';
 
-import {DEV_ACTOR} from './auth-dev.js';
 import {
   extractBearerToken,
   verifyAccessToken,
   verifyRequestTokenOrThrow,
-  wildcardClaims,
 } from './auth-request.js';
 import type {
   AccessClaims,
@@ -16,7 +12,6 @@ import type {
   DocumentRole,
 } from './auth-types.js';
 import {getDocumentLocation} from './db.js';
-import {env} from './env.js';
 import {inScope, type DocumentAddress} from './scope.js';
 import {requireTreeContentAccess} from './tree/content-access.js';
 import {AccessDeniedError, HttpError, NoSuchKeyError} from './types.js';
@@ -41,19 +36,6 @@ export const SERVICE_ACTOR: Actor = {
   name: 'Service',
   color: '#475569',
 };
-
-export function getDevUser(): Actor {
-  // A dev user is a normal client identity, not a server-created operation.
-  return {...DEV_ACTOR};
-}
-
-export function getAuthMode(): 'dev' | 'jwt' {
-  return env.AUTH_MODE;
-}
-
-export function isDevAuthMode(): boolean {
-  return env.AUTH_MODE === 'dev';
-}
 
 const CAPABILITIES: Record<DocumentRole, readonly Capability[]> = {
   viewer: ['read'],
@@ -85,7 +67,7 @@ export function assertClaimsAccess(
   ) {
     throw new HttpError(401, 'Invalid or expired access token');
   }
-  if (claims.wildcard !== true && !inScope(claims, location)) {
+  if (!inScope(claims, location)) {
     throw new NoSuchKeyError();
   }
   if (!hasCapability(claims.role, capability)) {
@@ -93,24 +75,8 @@ export function assertClaimsAccess(
   }
 }
 
-function hashToken(value: string): Buffer {
-  return createHash('sha256').update(value, 'utf8').digest();
-}
-
 /**
- * Constant-time-ish comparison: both values are hashed to a fixed length
- * before `timingSafeEqual`, so token length is not compared byte by byte.
- */
-function serviceTokensMatch(provided: string | null, expected: string): boolean {
-  if (provided === null || expected === '') {
-    return false;
-  }
-  return timingSafeEqual(hashToken(provided), hashToken(expected));
-}
-
-/**
- * Authenticates a Hocuspocus connection. Dev mode accepts a missing token and
- * uses the owner wildcard; JWT mode always requires a valid token. A `doc`
+ * Authenticates a Hocuspocus connection. A token is always required. A `doc`
  * claim must match the room; scope-only tokens are checked against the
  * document's current address by `authorizeCollaborationConnection`.
  */
@@ -119,19 +85,15 @@ export async function authenticateConnection(
   token: string | undefined,
 ): Promise<AccessClaims> {
   const bearer = typeof token === 'string' ? token.trim() : '';
+  if (bearer === '') {
+    throw new Error('Authentication required');
+  }
 
   let claims: AccessClaims;
-  if (env.AUTH_MODE === 'dev' && bearer === '') {
-    claims = wildcardClaims();
-  } else {
-    if (bearer === '') {
-      throw new Error('Authentication required');
-    }
-    try {
-      claims = await verifyAccessToken(bearer);
-    } catch {
-      throw new Error('Invalid or expired access token');
-    }
+  try {
+    claims = await verifyAccessToken(bearer);
+  } catch {
+    throw new Error('Invalid or expired access token');
   }
 
   if (
@@ -165,7 +127,6 @@ export type RequestScope = {
   prefix: string;
   role: DocumentRole;
   documentId?: string;
-  wildcard: boolean;
   service: boolean;
   admin: boolean;
   /** Full verified claims retained for recipient-bound collection filtering. */
@@ -173,9 +134,9 @@ export type RequestScope = {
 };
 
 /**
- * Resolves the scope for collection routes and moves. The service token and
- * the dev wildcard are administrators; a JWT uses its own bucket and prefix
- * and can never widen them with a request parameter.
+ * Resolves the scope for collection routes and moves. A token is always
+ * required; a JWT uses its own bucket and prefix and can never widen them with
+ * a request parameter.
  */
 export async function resolveScopeAccess(
   req: Request,
@@ -183,38 +144,25 @@ export async function resolveScopeAccess(
 ): Promise<RequestScope> {
   const token = extractBearerToken(req);
 
-  if (token !== null && serviceTokensMatch(token, env.AUTH_SERVICE_TOKEN)) {
-    return {
-      actor: {...SERVICE_ACTOR},
-      admin: true,
-      bucket: requestedBucket ?? 'default',
-      prefix: '',
-      role: 'owner',
-      service: true,
-      wildcard: false,
-    };
-  }
-
-  if (env.AUTH_MODE === 'dev' && token === null) {
-    return {
-      actor: getDevUser(),
-      admin: true,
-      bucket: requestedBucket ?? 'default',
-      prefix: '',
-      role: 'owner',
-      service: false,
-      wildcard: true,
-      claims: wildcardClaims(),
-    };
-  }
-
   if (token === null) {
     throw new HttpError(401, 'Authentication required');
   }
 
   const claims = await verifyRequestTokenOrThrow(token);
-  if (claims.wildcard === true) {
-    throw new HttpError(401, 'Invalid or expired access token');
+  if (claims.admin === true) {
+    // A service admin token is bucket-administrative but not document-narrowed:
+    // it may name the bucket it acts on. The independent privacy administrator
+    // is the same verified service + admin claim combination enforced by
+    // tree/privacy-routes.ts; ordinary owner tokens never qualify.
+    return {
+      actor: claims.actor,
+      admin: true,
+      bucket: requestedBucket ?? claims.bucket,
+      prefix: '',
+      role: claims.role,
+      service: claims.service === true,
+      claims,
+    };
   }
   if (claims.documentId !== undefined) {
     throw new AccessDeniedError(
@@ -234,8 +182,7 @@ export async function resolveScopeAccess(
     bucket: claims.bucket,
     prefix: claims.prefix,
     role: claims.role,
-    service: false,
-    wildcard: false,
+    service: claims.service === true,
     claims,
   };
 }
@@ -248,11 +195,13 @@ export async function requireCollectionAccess(req: Request): Promise<Actor> {
   return (await resolveScopeAccess(req)).actor;
 }
 
-/** Bucket administration is the service token or the dev wildcard only. */
+/** Bucket administration is a service-account token with the admin claim. */
 export async function requireBucketAdmin(req: Request): Promise<RequestScope> {
   const scope = await resolveScopeAccess(req);
   if (!scope.admin) {
-    throw new AccessDeniedError('Bucket administration requires the service token');
+    throw new AccessDeniedError(
+      'Bucket administration requires a service-account token with the admin claim.',
+    );
   }
   return scope;
 }

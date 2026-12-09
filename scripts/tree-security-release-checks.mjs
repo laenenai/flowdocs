@@ -25,10 +25,12 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import {createHash} from 'node:crypto';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const ALLOWLIST_FILE = path.join(ROOT, 'scripts/security-license-allowlist.json');
+const MANIFEST_ALLOWLIST_FILE = path.join(ROOT, 'scripts/security-release-manifest.json');
 /**
  * Root and workspace dependency manifests plus every conventional lockfile.
  * Git pathspecs are used so committed branch changes are compared against the
@@ -176,6 +178,46 @@ export function readAllowlist(filePath = ALLOWLIST_FILE) {
     });
   }
 
+  if (
+    parsed.licenseSelections !== undefined &&
+    !Array.isArray(parsed.licenseSelections)
+  ) {
+    throw new Error(
+      'scripts/security-license-allowlist.json "licenseSelections" must be an array',
+    );
+  }
+
+  const licenseSelections = [];
+  for (const [index, entry] of (parsed.licenseSelections ?? []).entries()) {
+    if (!entry || typeof entry !== 'object') {
+      throw new Error(`licenseSelections[${index}] must be an object`);
+    }
+    for (const field of ['package', 'expression', 'selected', 'reason']) {
+      if (typeof entry[field] !== 'string' || entry[field].trim() === '') {
+        throw new Error(`licenseSelections[${index}] must include a non-empty ${field}`);
+      }
+    }
+    if (
+      entry.version !== undefined &&
+      (typeof entry.version !== 'string' || entry.version.trim() === '')
+    ) {
+      throw new Error(`licenseSelections[${index}] version must be a non-empty string`);
+    }
+    const selected = entry.selected.trim();
+    if (!licenses.some((license) => license.toLowerCase() === selected.toLowerCase())) {
+      throw new Error(
+        `licenseSelections[${index}] selected license ${selected} is not in the allowlist`,
+      );
+    }
+    licenseSelections.push({
+      package: entry.package.trim(),
+      version: entry.version?.trim() ?? null,
+      expression: entry.expression.trim(),
+      selected,
+      reason: entry.reason.trim(),
+    });
+  }
+
   if (parsed.blockedPackages !== undefined && !Array.isArray(parsed.blockedPackages)) {
     throw new Error(
       'scripts/security-license-allowlist.json "blockedPackages" must be an array',
@@ -227,6 +269,7 @@ export function readAllowlist(filePath = ALLOWLIST_FILE) {
     licenses,
     allowed: new Set(licenses.map((license) => license.toLowerCase())),
     acceptedExceptions,
+    licenseSelections,
     blockedPackages,
   };
 }
@@ -315,6 +358,53 @@ function changedManifestFiles(root, baseRef) {
     .filter(Boolean);
 }
 
+function fileSha256(root, relativePath) {
+  return createHash('sha256')
+    .update(readFileSync(path.join(root, relativePath)))
+    .digest('hex');
+}
+
+/**
+ * Reads the explicit, reviewed list of intentional manifest deltas. Each entry
+ * names one manifest/lockfile and the exact SHA-256 it must have. Any other
+ * delta fails the gate, and editing an allowlisted file without updating its
+ * hash also fails, so this cannot silently accept new dependency changes.
+ */
+export function readManifestAllowlist(filePath = MANIFEST_ALLOWLIST_FILE) {
+  if (!existsSync(filePath)) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+  } catch (error) {
+    const code = error && typeof error === 'object' ? error.code : undefined;
+    throw new Error(`cannot read scripts/security-release-manifest.json${code ? ` (${code})` : ''}`);
+  }
+  if (!parsed || !Array.isArray(parsed.intentionalChanges)) {
+    throw new Error('scripts/security-release-manifest.json must contain an "intentionalChanges" array');
+  }
+  const entries = [];
+  for (const [index, entry] of parsed.intentionalChanges.entries()) {
+    if (!entry || typeof entry !== 'object') {
+      throw new Error(`intentionalChanges[${index}] must be an object`);
+    }
+    if (typeof entry.file !== 'string' || entry.file.trim() === '') {
+      throw new Error(`intentionalChanges[${index}] must name a file`);
+    }
+    if (typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256.trim())) {
+      throw new Error(`intentionalChanges[${index}] sha256 must be 64 lowercase hex characters`);
+    }
+    if (typeof entry.reason !== 'string' || entry.reason.trim() === '') {
+      throw new Error(`intentionalChanges[${index}] must include a reason`);
+    }
+    entries.push({
+      file: entry.file.trim(),
+      sha256: entry.sha256.trim(),
+      reason: entry.reason.trim(),
+    });
+  }
+  return entries;
+}
+
 /**
  * Fails when a dependency manifest or lockfile differs from the release base,
  * whether the change is committed on the branch or still in the working tree.
@@ -373,11 +463,46 @@ export function checkManifests(options = {}) {
     const working = statusLines
       .map((line) => line.slice(3).replace(/^"|"$/g, ''));
     const names = [...new Set([...committed, ...working])];
-    result.detail = `${(names.length > 0 ? names : MANIFEST_PATTERNS).join(', ')} changed relative to ${safeLabel(base.source, 60)}`;
+    let allowlist;
+    try {
+      allowlist = readManifestAllowlist(
+        options.manifestAllowlist ?? path.join(root, 'scripts/security-release-manifest.json'),
+      );
+    } catch (error) {
+      result.detail = error instanceof Error ? error.message : String(error);
+      return result;
+    }
+    const reviewed = new Map(allowlist.map((entry) => [entry.file, entry]));
+    const unexpected = [];
+    const stale = [];
+    for (const name of names) {
+      const entry = reviewed.get(name);
+      if (entry === undefined) {
+        unexpected.push(name);
+        continue;
+      }
+      const actual = fileSha256(root, name);
+      if (actual !== entry.sha256) {
+        stale.push(`${name} (expected ${entry.sha256}, got ${actual})`);
+      }
+    }
+    if (unexpected.length > 0 || stale.length > 0) {
+      const details = [];
+      if (unexpected.length > 0) details.push(`unreviewed: ${unexpected.join(', ')}`);
+      if (stale.length > 0) details.push(`hash mismatch: ${stale.join('; ')}`);
+      result.detail = `${details.join('; ')} relative to ${safeLabel(base.source, 60)}`;
+      return result;
+    }
+    result.ok = true;
+    result.allowlisted = names.map((file) => {
+      const entry = reviewed.get(file);
+      return {file, reason: entry.reason};
+    });
     return result;
   }
 
   result.ok = true;
+  result.allowlisted = [];
   return result;
 }
 
@@ -913,6 +1038,7 @@ function collectInstalledPackages() {
 
 export function evaluateLicenses(packages, allowlist) {
   const accepted = [];
+  const selections = [];
   const blocking = [];
   const metadataWarnings = [];
   const requiredNotices = [];
@@ -976,6 +1102,50 @@ export function evaluateLicenses(packages, allowlist) {
       });
       continue;
     }
+
+    const selection = allowlist.licenseSelections?.find(
+      (rule) =>
+        rule.package === pkg.name &&
+        (rule.version === null || rule.version === pkg.version) &&
+        rule.expression.replace(/\s+/g, ' ') === expression.replace(/\s+/g, ' '),
+    );
+    if (selection) {
+      const selectedLeaf = leaves.find(
+        (license) => license.toLowerCase() === selection.selected.toLowerCase(),
+      );
+      if (selectedLeaf === undefined) {
+        blocking.push({
+          name: pkg.name,
+          version: pkg.version,
+          license: expression,
+          disallowed: [selection.selected],
+          uncovered: [selection.selected],
+          reason: `selected license ${selection.selected} is not one of the expression branches`,
+        });
+        continue;
+      }
+      if (!allowlist.allowed.has(selection.selected.toLowerCase())) {
+        blocking.push({
+          name: pkg.name,
+          version: pkg.version,
+          license: expression,
+          disallowed: [selection.selected],
+          uncovered: [selection.selected],
+          reason: `selected license ${selection.selected} is not in the allowlist`,
+        });
+        continue;
+      }
+      allowedCount += 1;
+      selections.push({
+        name: pkg.name,
+        version: pkg.version,
+        license: expression,
+        selected: selection.selected,
+        reason: selection.reason,
+      });
+      continue;
+    }
+
 
     if (disallowed.length === 0) {
       allowedCount += 1;
@@ -1055,6 +1225,7 @@ export function evaluateLicenses(packages, allowlist) {
     checked: packages.length,
     allowedCount,
     accepted,
+    selections,
     blocking,
     metadataWarnings,
     requiredNotices,
@@ -1128,6 +1299,20 @@ function printLicenses(inventory, licenseResult) {
   }
   console.log(`  ${details.join('; ')}`);
   console.log(`  strict allowlist: ${licenseResult.allowedCount} package(s)`);
+
+  if (licenseResult.selections.length > 0) {
+    console.log(
+      `  explicit license selections: ${licenseResult.selections.length} package(s)`,
+    );
+    for (const entry of licenseResult.selections) {
+      const name = safePackageName(entry.name);
+      const version = safeLabel(entry.version, 80);
+      const license = safeLabel(entry.license, 200);
+      const selected = safeLabel(entry.selected, 80);
+      const reason = safeLabel(entry.reason, 200);
+      console.log(`    ${name}@${version}: ${license} -> ${selected} [${reason}]`);
+    }
+  }
 
   if (licenseResult.accepted.length > 0) {
     console.log(
@@ -1219,9 +1404,18 @@ function main() {
   console.log('Manifests');
   const manifests = checkManifests();
   if (manifests.ok) {
-    console.log(
-      `  OK: dependency manifests and lockfiles are unchanged from ${safeLabel(manifests.baseSource, 60)}`,
-    );
+    if (manifests.allowlisted.length === 0) {
+      console.log(
+        `  OK: dependency manifests and lockfiles are unchanged from ${safeLabel(manifests.baseSource, 60)}`,
+      );
+    } else {
+      console.log(
+        `  OK: ${manifests.allowlisted.length} reviewed intentional manifest delta(s) verified against ${safeLabel(manifests.baseSource, 60)}`,
+      );
+      for (const entry of manifests.allowlisted) {
+        console.log(`    ${safeLabel(entry.file, 120)}: ${safeLabel(entry.reason, 200)}`);
+      }
+    }
   } else {
     console.log(`  FAIL: ${manifests.detail}`);
   }
@@ -1267,7 +1461,7 @@ function main() {
   if (!notices.ok) failures.push('missing third-party notices');
 
   const summary = [
-    `manifests ${manifests.ok ? 'unchanged' : 'changed'}`,
+    `manifests ${manifests.ok ? (manifests.allowlisted.length > 0 ? 'reviewed' : 'unchanged') : 'changed'}`,
     audit.counts
       ? `${audit.counts.high + audit.counts.critical} high/critical vulnerabilities`
       : 'npm audit unavailable',

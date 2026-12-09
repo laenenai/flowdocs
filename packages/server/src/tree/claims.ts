@@ -305,12 +305,6 @@ export function toTreeClaims(
   claims: AccessClaims,
   resource: TreeResource,
 ): TreeClaims | null {
-  if (claims.wildcard === true) {
-    // Dev-only wildcard claims are constructed internally after access checks;
-    // JWT verification can never create this marker.
-    return {role: 'owner', scope: 'tree-wide', binding: {}};
-  }
-
   if (
     claims.documentId !== undefined &&
     resource.documentId !== undefined &&
@@ -384,7 +378,6 @@ export function hasCanonicalTreeGrant(
   claims: AccessClaims,
   resource: Pick<TreeResource, 'treeId' | 'bucket' | 'key'>,
 ): boolean {
-  if (claims.wildcard === true) return true;
   let grants: TreeGrant[] | undefined;
   try {
     grants = parseTreeGrants(claims.treeGrants);

@@ -2,22 +2,19 @@
 /**
  * Multi-instance security proof harness (Task 17).
  *
- * Boots the three-instance FlowDoc stack from docker-compose.multi.yml — but
- * in PRODUCTION AUTH MODE (AUTH_MODE=jwt), with the signing key held by this
- * harness — and exercises the authorization matrix against two named
- * instances (server-1, server-2). A third instance (server-3) serves cold
- * loads. Every denial is asserted to be IDENTICAL on both instances, and no
- * denied response may leak another document's body.
+ * Boots the three-instance FlowDoc stack from docker-compose.multi.yml — with
+ * a per-run Ed25519 issuer whose public key is mounted into the containers —
+ * and exercises the authorization matrix against two named instances
+ * (server-1, server-2). A third instance (server-3) serves cold loads. Every
+ * denial is asserted to be IDENTICAL on both instances, and no denied
+ * response may leak another document's body.
  *
- * Why AUTH_MODE=jwt instead of the dev-token flow the Task 15/16 harnesses
- * use: dev tokens are signed by a per-process in-memory keypair, so a
- * harness can never mint an expired, forged, wrong-audience, or
- * wrong-issuer credential against them. JWT mode is also the production
- * contract (`AUTH_MODE=jwt` in every deployment artifact), so this harness
- * proves the real verification path: the public key is mounted into the
- * containers via AUTH_PUBLIC_KEY_FILE, the harness holds the private key
- * and mints every token — valid ones (positive controls, so the denials can
- * never pass vacuously) and deliberately bad ones:
+ * The issuer lets the harness mint every credential the matrix needs: valid
+ * tokens (positive controls, so the denials can never pass vacuously) and
+ * deliberately bad ones — expired, forged, wrong-audience, and wrong-issuer.
+ * This proves the real verification path; the public key is mounted into the
+ * containers via AUTH_PUBLIC_KEY_FILE and the private key never leaves the
+ * harness. Deliberately bad shapes:
  *
  *   - wrong document  — a `doc`-bound token for document A on room B;
  *   - wrong bucket    — a bucket-scoped token for bucket alpha on a
@@ -34,7 +31,7 @@
  *   - replayed token  — see the interpretation note below;
  *   - cross-bucket move — a scoped owner token moving its document into
  *                       another bucket (403) and an editor token attempting
- *                       a move at all (403), plus a service-token control
+ *                       a move at all (403), plus a service-admin JWT control
  *                       proving moves work, and that a real move really does
  *                       pull the document out of the old token's scope;
  *   - deleted document — a still-validly-signed token replayed after the
@@ -81,7 +78,7 @@
  * pass). It needs docker, curl, and openssl on the host.
  */
 import {spawn} from 'node:child_process';
-import {generateKeyPairSync, randomUUID} from 'node:crypto';
+import {createPrivateKey, generateKeyPairSync, randomUUID} from 'node:crypto';
 import {
   mkdtempSync,
   readFileSync,
@@ -97,6 +94,9 @@ import {fileURLToPath} from 'node:url';
 import {HocuspocusProvider} from '@hocuspocus/provider';
 import {SignJWT} from 'jose';
 import * as Y from 'yjs';
+
+import {allocateFreePorts} from './lib/free-ports.mjs';
+import {createTokenIssuer} from './lib/token-issuer.mjs';
 
 // The harness's own HTTPS/WSS client must accept the drill's self-signed
 // ingress certificate (see the header). Set before the first TLS use.
@@ -121,9 +121,9 @@ const [SERVER_1, SERVER_2, SERVER_3] = INSTANCES;
 // The matrix runs against these two; every denial must be identical on both.
 const MATRIX_INSTANCES = [SERVER_1, SERVER_2];
 
-const INGRESS_HTTP = 'http://127.0.0.1:8080';
-const INGRESS_HTTPS = 'https://127.0.0.1:8443';
-const INGRESS_WSS = 'wss://127.0.0.1:8444';
+let INGRESS_HTTP = 'http://127.0.0.1:8080';
+let INGRESS_HTTPS = 'https://127.0.0.1:8443';
+let INGRESS_WSS = 'wss://127.0.0.1:8444';
 
 const READY_TIMEOUT_MS = 60_000;
 const SYNC_TIMEOUT_MS = 15_000;
@@ -136,7 +136,24 @@ const PERSIST_WINDOW_MS = 6_000;
 const ROOM_UNLOAD_DELAY_MS = 2_500;
 
 const SHARED_TEXT = 'security';
-const HOST_PORTS = [3001, 3002, 3003, 1234, 1235, 1236, 1237, 1238, 1239, 8080, 8443, 8444];
+let HOST_PORTS = [];
+
+async function allocateStackPorts() {
+  HOST_PORTS = await allocateFreePorts(12);
+  const [api1, api2, api3, ws1, wsHealth1, ws2, wsHealth2, ws3, wsHealth3, http, https, wss] = HOST_PORTS;
+  INSTANCES[0].api = `http://127.0.0.1:${api1}`;
+  INSTANCES[0].ws = `ws://127.0.0.1:${ws1}`;
+  INSTANCES[0].wsHealth = `http://127.0.0.1:${wsHealth1}`;
+  INSTANCES[1].api = `http://127.0.0.1:${api2}`;
+  INSTANCES[1].ws = `ws://127.0.0.1:${ws2}`;
+  INSTANCES[1].wsHealth = `http://127.0.0.1:${wsHealth2}`;
+  INSTANCES[2].api = `http://127.0.0.1:${api3}`;
+  INSTANCES[2].ws = `ws://127.0.0.1:${ws3}`;
+  INSTANCES[2].wsHealth = `http://127.0.0.1:${wsHealth3}`;
+  INGRESS_HTTP = `http://127.0.0.1:${http}`;
+  INGRESS_HTTPS = `https://127.0.0.1:${https}`;
+  INGRESS_WSS = `wss://127.0.0.1:${wss}`;
+}
 
 const runId = `${new Date().toISOString()} ${randomUUID().slice(0, 8)}`;
 const providers = new Set();
@@ -302,15 +319,19 @@ async function api(instance, pathname, options = {}) {
 // Token minting — the harness is the identity provider for the drill.
 // ---------------------------------------------------------------------------
 
-const {publicKey, privateKey} = generateKeyPairSync('ed25519');
-// The SPKI PEM is what the containers mount (AUTH_PUBLIC_KEY_FILE); the
-// private key stays in this process as a Node KeyObject, which jose's
-// SignJWT accepts directly. It never leaves the harness.
-const publicKeyPem = publicKey.export({type: 'spki', format: 'pem'});
+// The per-run issuer is the harness's identity provider. Its SPKI PEM is what
+// the containers mount (AUTH_PUBLIC_KEY_FILE); the private key stays in the
+// issuer temp directory and is loaded only for the extra claim shapes these
+// drills need. It never leaves the harness.
+const issuer = await createTokenIssuer({
+  issuer: AUTH_ISSUER,
+  audience: AUTH_AUDIENCE,
+});
+const publicKeyPem = readFileSync(issuer.publicKeyFile, 'utf8');
 // A second, unrelated keypair — the forged-signature source.
 const forgedPair = generateKeyPairSync('ed25519');
 
-const signingKey = privateKey;
+const signingKey = createPrivateKey(readFileSync(issuer.privateKeyFile));
 const forgedSigningKey = forgedPair.privateKey;
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -325,7 +346,7 @@ async function mintToken(claims, options = {}) {
     audience = AUTH_AUDIENCE,
     issuer = AUTH_ISSUER,
     key = signingKey,
-    expiresIn = 3600,
+    expiresIn = 900,
   } = options;
   return new SignJWT({
     bucket: claims.bucket,
@@ -334,6 +355,8 @@ async function mintToken(claims, options = {}) {
     name: claims.name ?? 'Security Check',
     prefix: claims.prefix ?? '',
     role: claims.role,
+    ...(claims.service === true ? {service: true} : {}),
+    ...(claims.admin === true ? {admin: true} : {}),
   })
     .setProtectedHeader({alg: 'EdDSA', typ: 'JWT'})
     .setSubject(claims.subject ?? `sec-${randomUUID()}`)
@@ -446,25 +469,36 @@ async function generateIngressCert() {
   writeFileSync(bundlePath, Buffer.concat([cert, key]));
 }
 
-async function writeOverrideFiles(serviceToken) {
+async function writeOverrideFiles() {
   writeFileSync(path.join(tmpDir, 'jwt-public.pem'), publicKeyPem);
   writeFileSync(path.join(tmpDir, 'haproxy.cfg'), deriveIngressConfig());
   await generateIngressCert();
 
-  const serverEnv = (name) => `
+  const serverHostPorts = {
+    'server-1': { api: HOST_PORTS[0], ws: HOST_PORTS[3], health: HOST_PORTS[4] },
+    'server-2': { api: HOST_PORTS[1], ws: HOST_PORTS[5], health: HOST_PORTS[6] },
+    'server-3': { api: HOST_PORTS[2], ws: HOST_PORTS[7], health: HOST_PORTS[8] },
+  };
+  const serverEnv = (name) => {
+    const ports = serverHostPorts[name];
+    return `
   ${name}:
     environment:
-      AUTH_MODE: jwt
       AUTH_ISSUER: "${AUTH_ISSUER}"
       AUTH_AUDIENCE: "${AUTH_AUDIENCE}"
       AUTH_PUBLIC_KEY_FILE: /secrets/jwt-public.pem
-      AUTH_SERVICE_TOKEN: "${serviceToken}"
+      API_BIND_HOST: "0.0.0.0"
+      COLLAB_BIND_HOST: "0.0.0.0"
+    ports: !override
+      - "127.0.0.1:${ports.api}:3000"
+      - "127.0.0.1:${ports.ws}:1234"
+      - "127.0.0.1:${ports.health}:1235"
     volumes:
       - ${path.join(tmpDir, 'jwt-public.pem')}:/secrets/jwt-public.pem:ro`;
+  };
   const override = `# Runtime-generated by scripts/security-multi-instance.mjs — never commit.
-# JWT-mode production contract: the app verifies access tokens against the
-# harness's public key; AUTH_SERVICE_TOKEN is the deployment credential the
-# harness uses to create the drill's buckets and documents (admin).
+# The app verifies access tokens against this harness's per-run public key;
+# bucket/document setup and the cross-bucket move use a service admin JWT.
 services:${serverEnv('server-1')}${serverEnv('server-2')}${serverEnv('server-3')}
   ingress:
     image: haproxy:3.5-alpine
@@ -487,9 +521,9 @@ services:${serverEnv('server-1')}${serverEnv('server-2')}${serverEnv('server-3')
         tmpfs:
           mode: 0777
     ports:
-      - "8080:80"
-      - "8443:443"
-      - "8444:444"
+      - "127.0.0.1:${HOST_PORTS[9]}:80"
+      - "127.0.0.1:${HOST_PORTS[10]}:443"
+      - "127.0.0.1:${HOST_PORTS[11]}:444"
 `;
   writeFileSync(path.join(tmpDir, 'jwt-compose.override.yml'), override);
 }
@@ -581,6 +615,7 @@ async function teardown() {
       // Already torn down by its own flow.
     }
   }
+  issuer.cleanup();
   if (stackUp || tmpDir) {
     try {
       await compose(['down', '-v', '--remove-orphans'], {stdio: 'ignore'});
@@ -797,9 +832,13 @@ async function expectWsDeniedBoth(label, documentId, token) {
 async function main() {
   await preflightTools();
   tmpDir = realpathSync(mkdtempSync(path.join(realpathSync(os.tmpdir()), 'flowdoc-security-')));
-  const serviceToken = `svc-${randomUUID()}`;
+  const serviceToken = await mintToken({
+    bucket: 'default', role: 'owner', service: true, admin: true,
+    name: 'Security Service',
+  });
 
-  await writeOverrideFiles(serviceToken);
+  await allocateStackPorts();
+  await writeOverrideFiles();
   await startStack();
 
   // -- Setup: buckets, documents, markers --------------------------------
@@ -813,21 +852,27 @@ async function main() {
     });
   }
 
+  // This matrix proves authentication and ACL semantics, not the tree model.
+  // Seed legacy (non-tree) rows directly: API creation is tree-only now, and
+  // a tree container has no single collaboration body to edit/cold-load.
   const createDoc = async (bucket, key, title) => {
-    const body = await api(SERVER_1, `/api/buckets/${bucket}/documents`, {
-      method: 'POST',
-      headers: {...auth(serviceToken), 'content-type': 'application/json'},
-      body: JSON.stringify({title, key}),
-    });
-    if (typeof body?.id !== 'string') {
-      fail(`service-token document create in ${bucket} returned no id: ${JSON.stringify(body)}`);
-    }
-    return body;
+    const document = {id: randomUUID(), bucket, key, title};
+    await compose(
+      [
+        'exec', '-T', 'db', 'psql', '-U', 'lexical', '-d', 'lexical',
+        '-c', `INSERT INTO documents (id, bucket, key, title) VALUES ('${document.id}', '${bucket}', '${key}', '${title}');`,
+      ],
+      {stdio: 'ignore'},
+    );
+    return document;
   };
 
   const docA = await createDoc(alpha, 'security/doc-a', 'Security matrix A');
   const docB = await createDoc(beta, 'security/doc-b', 'Security matrix B');
   const docD = await createDoc(alpha, 'security/doc-d', 'Security matrix D (deleted)');
+  // The generic move control uses a legacy (non-tree) document so the
+  // service-admin move path is still exercised; tree containers deliberately
+  // cannot be relocated by the generic document endpoint.
   const docM = await createDoc(alpha, 'security/doc-m', 'Security matrix M (moved)');
 
   const markerA = `SEC-A-${randomUUID().slice(0, 8)}`;
@@ -842,13 +887,16 @@ async function main() {
   const editorDocA = await mintToken({bucket: alpha, documentId: docA.id, role: 'editor', name: 'Editor A'});
   const ownerDocB = await mintToken({bucket: beta, documentId: docB.id, role: 'owner', name: 'Owner B'});
   const ownerDocD = await mintToken({bucket: alpha, documentId: docD.id, role: 'owner', name: 'Owner D'});
+  const serviceAlphaToken = await mintToken({
+    bucket: alpha, role: 'owner', service: true, admin: true, name: 'Security Service Alpha',
+  });
   const alphaOwner = await mintToken({bucket: alpha, role: 'owner', name: 'Alpha Owner'});
   const alphaEditor = await mintToken({bucket: alpha, role: 'editor', name: 'Alpha Editor'});
   const alphaPrefix = await mintToken({bucket: alpha, prefix: 'security/', role: 'owner', name: 'Alpha Prefix'});
   const alphaWrongPrefix = await mintToken({bucket: alpha, prefix: 'denied/', role: 'owner', name: 'Alpha Wrong Prefix'});
   const expiredDocA = await mintToken(
     {bucket: alpha, documentId: docA.id, role: 'owner', name: 'Expired'},
-    {now: nowSeconds() - 7200, expiresIn: 7140}, // expired ~60s ago
+    {now: nowSeconds() - 120, expiresIn: 60}, // expired ~60s ago, inside 900s
   );
   const forgedDocA = await mintToken(
     {bucket: alpha, documentId: docA.id, role: 'owner', name: 'Forged'},
@@ -863,20 +911,14 @@ async function main() {
     {issuer: 'https://attacker.invalid'},
   );
 
-  // -- Production auth contract ------------------------------------------
-  for (const instance of MATRIX_INSTANCES) {
-    const config = await api(instance, '/api/auth/config');
-    if (config?.mode !== 'jwt') {
-      fail(`${instance.name} reports auth mode ${JSON.stringify(config?.mode)} — the security stack must run AUTH_MODE=jwt`);
-    }
-  }
-  ok('both instances run the production auth mode (AUTH_MODE=jwt)');
+  // -- Removed dev routes --------------------------------------------------
   await expectRestBoth(
-    'dev token minting route is absent in jwt mode',
+    'dev token minting route is absent',
     '/api/dev/token',
     jsonRequest('POST', null, {documentId: docA.id}),
     {status: 404, record: false},
   );
+  ok('the removed dev token route answers 404 on both instances');
 
   // -- Positive controls (so no denial can pass vacuously) ----------------
   const seederA = connect(SERVER_1, docA.id, ownerDocA);
@@ -1023,7 +1065,7 @@ async function main() {
   }
   const moved = await fetchJson(`${SERVER_1.api}/api/documents/${docM.id}/move`, {
     method: 'POST',
-    headers: {...auth(serviceToken), 'content-type': 'application/json'},
+    headers: {...auth(serviceAlphaToken), 'content-type': 'application/json'},
     body: JSON.stringify({bucket: beta, key: 'security/doc-m'}),
   });
   if (moved.status !== 200 || moved.body?.bucket !== beta) {
@@ -1038,7 +1080,7 @@ async function main() {
     }
     recordDenialBody(`post-move scope check [${instance.name}]`, out.bodyText);
   }
-  ok(`move control: the service token moved docM ${alpha} -> ${beta}; the alpha scope now gets 404 on both instances`);
+  ok(`move control: the service admin JWT moved docM ${alpha} -> ${beta}; the alpha scope now gets 404 on both instances`);
 
   // -- WebSocket authorization matrix (identical on both instances) -------
   log('# --- WebSocket authorization matrix ---');

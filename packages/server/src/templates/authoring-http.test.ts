@@ -19,7 +19,6 @@ const scope = (overrides = {}) => ({
   role: 'owner' as const,
   admin: false,
   service: false,
-  wildcard: false,
   ...overrides,
 });
 

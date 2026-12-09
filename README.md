@@ -124,27 +124,29 @@ FlowDoc API and collaboration server. Dex provides OIDC identity; the BFF owns
 the browser session and mints short-lived bucket-scoped tokens for `/api` and
 document-scoped tokens for Hocuspocus.
 
-Prerequisites are Node.js 22/npm 10, Go 1.27, Docker with Compose, the showcase
-Postgres at `127.0.0.1:55432` (database `flowdoc_showcase`), and Redis at
-`127.0.0.1:6379`. The app command checks Postgres and Redis but deliberately
-does **not** start the Compose `db` or `redis` services. It starts the shared
-Dex sidecar itself. Prepare the normal `.env` for settings such as the local
-encryption key, then create the app overrides:
+Prerequisites are Node.js 22/npm 10, Go 1.27, and Docker with Compose. The
+local development stack is production-shaped: Postgres 16 on
+`127.0.0.1:5434`, Redis on `6379`, Dex on `5556`, OpenBao on `8201`, and
+SeaweedFS S3 on `8333`. `mise run up` starts those services, waits for health,
+and writes the scoped `./.data/openbao-token` used by the API. It does not
+start the Node API, Go BFF, or SPA.
 
 ```bash
 mise install                 # or install Node 22 yourself
-cp .env.example .env         # set ENCRYPTION_DEV_KEY for local encryption
+mise run up                  # Postgres, Redis, Dex, OpenBao, SeaweedFS
 cp .env.app.example .env.app # local only; scripts auto-copy it if omitted
-mise run app:dev
+mise run dev                 # up + Node API, Go BFF, and Vite
 ```
 
-Without `mise`, use `npm run app:dev`. Startup checks dependencies, waits for
-Dex discovery on `localhost:5556`, runs migrations, and starts the Node API,
-Go BFF, and app Vite server. Development defaults to ports `3000`, `1234`,
-`1235`, `8088`, and `5173`; the `APP_API_PORT`, `APP_COLLAB_PORT`,
-`APP_WS_HEALTH_PORT`, `APP_BFF_PORT`, and `APP_WEB_PORT` environment variables
-derive a different set when needed. Put those overrides in `.env.app` so
-`mise run app:dev` picks them up without an inline environment:
+`mise run dev` runs `mise run up` and then the app stack. For dependencies that
+are already running, `mise run app:dev` (or `npm run app:dev`) starts only the
+host processes: it checks Postgres, Redis, Dex discovery, OpenBao, and S3,
+fails with `mise run up` guidance if one is missing, runs migrations, then
+starts the Node API, Go BFF, and app Vite server. Development defaults to ports
+`3000`, `1234`, `1235`, `8088`, and `5173`; the `APP_API_PORT`,
+`APP_COLLAB_PORT`, `APP_WS_HEALTH_PORT`, `APP_BFF_PORT`, and `APP_WEB_PORT`
+environment variables derive a different set when needed. Put those overrides
+in `.env.app` so `mise run app:dev` picks them up without an inline environment:
 
 ```dotenv
 # .env.app — optional, when the defaults are already in use
@@ -294,18 +296,17 @@ The load harness accepts `LOAD_CLIENTS`, `LOAD_RAMP_SECONDS`,
 [multi-instance operations runbook](docs/runbooks/multi-instance-operations.md).
 
 The multi-instance proof stack sets `API_BIND_HOST=0.0.0.0`,
-`COLLAB_BIND_HOST=0.0.0.0`, and the isolated-stack-only
-`ALLOW_UNSAFE_PUBLIC_DEV_AUTH=true`. Without those, dev auth makes each server
-listen only on loopback *inside* its container, so Docker's published-port
-proxy accepts a host connection and resets it even though `/api/ready` works
-in-container. The two tree proofs
+`COLLAB_BIND_HOST=0.0.0.0`, and a per-run JWT issuer override
+(`AUTH_ISSUER`, `AUTH_AUDIENCE`, and the generated public key). Without the
+explicit binds each server listens only on loopback *inside* its container, so
+Docker's published-port proxy accepts a host connection and resets it even
+though `/api/ready` works in-container. The two tree proofs
 (`scripts/tree-collaboration-security-e2e.mjs` and
 `scripts/tree-multi-instance-e2e.mjs`) publish their ports on `127.0.0.1` only,
 and the base `docker-compose.multi.yml` also binds its host port mappings to
 loopback. A remote/multi-host run must supply its own explicit port override
-instead of loosening the checked-in stack. The containment override never
-applies to production, which uses `AUTH_MODE=jwt` and binds `0.0.0.0` by
-default.
+instead of loosening the checked-in stack. The loopback default never applies
+to the container profile, which sets `0.0.0.0` explicitly.
 
 `npm run e2e` is self-contained. It starts an isolated Docker Compose project
 (`lexical-e2e`) with Postgres on `5435`, OpenBao on `8201`, and SeaweedFS S3 on
@@ -616,16 +617,13 @@ history entry, so the previous content is never lost.
 
 History uses the same actor identity as editing:
 
-- In the default `AUTH_MODE=jwt`, the host backend mints a short-lived JWT
-  scoped to a bucket, a folder prefix, a role, and optionally one document.
-  The server verifies the signature, issuer, audience, expiry, and role, and
-  takes the actor id, name, and colour from the verified claims — `X-Actor-*`
-  headers are ignored, and a token for one document cannot open another.
-- In `AUTH_MODE=dev` (local development only; refused in production) identity is
-  self-asserted: the dev client mints a short-lived dev token from a self-chosen
-  name and role via `POST /api/dev/token`, MCP sends `COLLAB_ACTOR_ID`,
-  `COLLAB_ACTOR_NAME`, and `COLLAB_ACTOR_COLOR` as `X-Actor-*` headers, and
-  requests without a token fall back to the built-in dev user.
+Every mutation is attributed from verified JWT claims. The host backend mints
+a short-lived JWT scoped to a bucket, a folder prefix, a role, and optionally
+one document. The server verifies the signature, issuer, audience, expiry, and
+role, and takes the actor id, name, and colour from the verified claims —
+`X-Actor-*` headers are ignored, and a token for one document cannot open
+another. The local stack uses Dex as the issuer; the BFF mints the same token
+shape from the Dex login.
 
 ![History drawer with actor attribution and Markdown preview](docs/screenshots/history.png)
 
@@ -703,7 +701,7 @@ npm run db:migrate
 
 Migration 0017 adds a hash-chained insert-only security ledger. Grants, migration, policy/ACL changes, retention, holds, and erasure append ID/hash-only records; ordinary authoring remains in the transactional activity store. Production configures `FLOWDOC_RUNTIME_DATABASE_URL` for the API and `FLOWDOC_RETENTION_DATABASE_URL` for controlled approval/worker operations; migration-table grants are provisioned by 0017 and LOGIN membership by `scripts/provision-tree-role-membership.sql`. Readiness rejects an administrator/shared-role API pool, and the worker verifies its retention-only role. Development fallback to `DATABASE_URL` logs an explicit warning. `/api/ready` includes the verified ledger head and `retentionControl` mode. Owner erasure requests (`POST /api/privacy/erasures`) require independent administrator approval (`POST /api/privacy/erasures/:erasureId/approve`). Holds are service-only (`POST /api/privacy/holds`, `DELETE /api/privacy/holds/:holdId`). Receipt responses include only receipt and ledger-head hashes, never target locators, text, host configuration, signatures, or tokens. The pinned template remains the only ACL source: there are no per-tree or per-site overrides.
 
-Production requires a stable canonical base64url 32-byte `TREE_PRIVACY_HMAC_KEY`. Dev auth is loopback-only by bind and socket peer checks; production never exposes the dev-token route or fallback. Dev minting is limited to 16 KiB and 10 tokens/minute/peer. Shared write/comment/search/Replace-All limits use expiring Redis HMAC keys per principal/document.
+Production requires a stable canonical base64url 32-byte `TREE_PRIVACY_HMAC_KEY`. Every request is admitted only through verified JWT claims; there is no tokenless fallback or dev-token route. Shared write/comment/search/Replace-All limits use expiring Redis HMAC keys per principal/document.
 
 `GET /api/documents/:id/search` enforces the declared budgets: a normalized 512-byte query, a 2 MiB scan, a 1 MiB projected JSON result, and a cooperative two-second deadline that yields between scan chunks. Over-budget query/scan and a lone oversized match return closed `SearchQueryTooLarge`/`SearchScanTooLarge`/`SearchResultTooLarge` errors (413); a deadline overrun returns `SearchTimeout` (503). The response keeps its `{matches}` shape and 100-match cap; a result that would exceed 1 MiB is truncated at the last whole match rather than returning a misleading partial block.
 
@@ -713,12 +711,11 @@ The full contract is in [`docs/API.md`](docs/API.md); the OpenAPI document is
 served at `/openapi.json`, Swagger UI at `/docs`, and `GET /api` returns a
 discovery document. The short version:
 
-- Auth is on by default. In `AUTH_MODE=jwt` the server verifies a host-minted
-  token (JWKS URL or public key file) whose claims scope it to one `bucket`,
-  one folder-boundary `prefix`, an optional single `doc`, and a role —
-  `viewer`, `commenter`, `editor`, `reviewer`, or `owner`. `AUTH_MODE=dev` is local
-development: `POST /api/dev/token` mints the same shape of token, and tokenless
-  requests fall back to the dev user.
+- Auth is always on. The server verifies a host-minted token (exactly one of
+  `AUTH_JWKS_URL` or `AUTH_PUBLIC_KEY_FILE`) whose claims scope it to one
+  `bucket`, one folder-boundary `prefix`, an optional single `doc`, and a role
+  — `viewer`, `commenter`, `editor`, `reviewer`, or `owner`. The local stack
+  uses Dex through the BFF; there is no tokenless fallback.
 - Errors are deliberate: `401` for missing or invalid credentials,
   `403 AccessDenied` for explicit out-of-scope or over-capability requests,
   `404 NoSuchKey` for out-of-scope document ids so scopes cannot be
@@ -742,8 +739,11 @@ development: `POST /api/dev/token` mints the same shape of token, and tokenless
   ACL; a section-scoped grant binds one node and its content document.
 - `POST /api/documents/:id/move` requires `owner` on the source and a token
   covering both source and destination; crossing buckets additionally
-  requires `AUTH_SERVICE_TOKEN`, which also administers buckets but is never
-  a document-content or Hocuspocus credential.
+  requires a short-lived service-admin JWT, which also administers buckets.
+  A service JWT with a concrete bucket/prefix/role remains a normal scoped
+  credential for document and collaboration access, subject to the usual
+  checks. Mint an admin token with
+  `mise run token -- --service --admin`.
 - Health and readiness: `GET /api/health` (liveness), `GET /api/ready`
   (Postgres, migrations, Redis heartbeat, and drain state), and the
   Hocuspocus `GET /ws/ready` probe. A fenced or draining instance reports
@@ -821,7 +821,17 @@ docker compose --profile full up --build
 This starts Postgres, Redis, and the server. The Go app SPA still runs with
 `npm run app:dev` so it keeps hot reload. The runtime image is a production
 image (`NODE_ENV=production`), so the `server` service needs the production JWT,
-OpenBao, and S3 settings; use `npm run dev` for the local-capability path. The
+OpenBao, and S3 settings, for example:
+
+```bash
+AUTH_ISSUER=https://sso.example.com \
+AUTH_AUDIENCE=flowdoc \
+AUTH_JWKS_URL=https://sso.example.com/.well-known/jwks.json \
+docker compose --profile full up --build
+```
+
+Set exactly one of `AUTH_JWKS_URL`/`AUTH_PUBLIC_KEY_FILE`. Use `npm run dev`
+for the local-capability path. The
 runtime image includes `migrations/`; run
 `docker compose exec server node packages/server/dist/migrate-cli.js up`
 before a production rollout, or set `AUTO_MIGRATE=true` on the server service.
@@ -913,8 +923,8 @@ lints the VM/Nomad artifacts. See the
   some editor chrome still use a visually LTR layout.
 - Translation targets are read-only projections. Live mode refreshes on source
   edits, but editing the target language requires the Phase 3 conflict policy.
-- Self-asserted identity exists only in `AUTH_MODE=dev`; JWT mode takes the
-  actor and role from verified claims.
+- The actor and role always come from verified JWT claims; there is no
+  self-asserted identity path.
 - Access tokens are verified when a collaboration connection is established,
   not continuously. A live socket can outlast the JWT, while REST calls start
   returning `401` at `exp`. In-place refresh is implemented: pass a

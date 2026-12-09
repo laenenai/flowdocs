@@ -1,17 +1,19 @@
 // Production-config boot validation for the shipped Nomad API job (review
 // C3): HCL parsing alone cannot prove the job's environment passes the
-// application's own production validation, and it could not — the job
-// shipped AUTH_MODE=jwt with neither AUTH_SERVICE_TOKEN nor
-// AUTH_DISABLE_COLLECTION_ROUTES, which env.ts refuses at boot.
+// application's own production validation.
+//
+// JWT-only auth contract: the shipped manifest no longer renders AUTH_MODE or
+// AUTH_SERVICE_TOKEN (env.ts refuses both), sets explicit container binds,
+// and configures issuer/audience plus exactly one key source. Service
+// administration is a short-lived JWT claim minted with `mise run token`.
 //
 // This test extracts the environment the job would render (the `env {}`
 // block plus the OpenBao template stanza, with dummy values substituted
 // for secrets), boots the REAL src/env.ts under NODE_ENV=production with
-// it, and asserts the validation passes — plus the negative proof: the
-// same environment minus AUTH_SERVICE_TOKEN must be refused, exactly the
-// defect the review found. It also pins the review's deployment findings:
-// verify-full Postgres TLS with a rendered CA (I7) and the /ws/ready
-// readiness check on the collaboration service registration (I5).
+// it, and asserts the validation passes. It also pins the review's
+// deployment findings: verify-full Postgres TLS with a rendered CA (I7) and
+// the /ws/ready readiness check on the collaboration service registration
+// (I5).
 
 import {readFileSync} from 'node:fs';
 import path from 'node:path';
@@ -88,7 +90,6 @@ function renderedEnvironment(hcl: string): Record<string, string> {
       '?uselibpqcompat=true&sslmode=verify-full&sslrootcert=/secrets/postgres-ca.pem',
     INSTANCE_ID: 'alloc-dummy',
     INSTANCE_DC: 'dc1',
-    AUTH_SERVICE_TOKEN: 'dummy-service-token',
     REDIS_PASSWORD: 'dummy',
     REDIS_SENTINEL_PASSWORD: 'dummy',
     OPENBAO_TOKEN: 'dummy',
@@ -118,6 +119,13 @@ function productionProcessEnv(hcl: string): NodeJS.ProcessEnv {
     ENCRYPTION_ALLOW_LEGACY_PLAINTEXT: 'false',
     OPENBAO_ALLOW_HTTP: 'false',
     API_DOCS_ENABLED: 'true',
+    // The manifest configures AUTH_JWKS_URL, so the other key source and the
+    // removed dev variables must be absent even when the test process has
+    // them in its ambient environment.
+    AUTH_PUBLIC_KEY_FILE: '',
+    AUTH_MODE: '',
+    AUTH_SERVICE_TOKEN: '',
+    ALLOW_UNSAFE_PUBLIC_DEV_AUTH: '',
   };
 }
 
@@ -132,16 +140,24 @@ afterAll(() => {
 });
 
 describe('the shipped Nomad API job', () => {
-  it('renders a jwt service token for the collection routes (review C3)', () => {
+  it('renders no removed dev-auth variables and sets explicit container binds', () => {
+    const envBlock = envBlockEntries(JOB);
     const template = templateEnvEntries(JOB);
-    expect(
-      template,
-      'AUTH_MODE=jwt without AUTH_SERVICE_TOKEN or ' +
-        'AUTH_DISABLE_COLLECTION_ROUTES=true is refused by env.ts at boot — ' +
-        'the job must render the token from OpenBao or opt out explicitly',
-    ).toHaveProperty('AUTH_SERVICE_TOKEN');
-    expect(template.AUTH_SERVICE_TOKEN).toContain('kv/data/flowdoc/auth');
-    expect(envBlockEntries(JOB).AUTH_MODE).toBe('jwt');
+    for (const key of [
+      'AUTH_MODE',
+      'AUTH_SERVICE_TOKEN',
+      'ALLOW_UNSAFE_PUBLIC_DEV_AUTH',
+    ]) {
+      expect(envBlock).not.toHaveProperty(key);
+      expect(template).not.toHaveProperty(key);
+    }
+    expect(envBlock.API_BIND_HOST).toBe('0.0.0.0');
+    expect(envBlock.COLLAB_BIND_HOST).toBe('0.0.0.0');
+    expect(envBlock.AUTH_ISSUER).toBe('https://sso.example.com');
+    expect(envBlock.AUTH_AUDIENCE).toBe('flowdoc');
+    expect(envBlock.AUTH_JWKS_URL).toBe(
+      'https://sso.example.com/.well-known/jwks.json',
+    );
   });
 
   it('demands verify-full postgres TLS with the rendered cluster CA (review I7)', () => {
@@ -173,8 +189,10 @@ describe('the shipped Nomad API job', () => {
     Object.assign(process.env, productionProcessEnv(JOB));
     const {env} = await import('./env.js');
     expect(env.NODE_ENV).toBe('production');
-    expect(env.AUTH_MODE).toBe('jwt');
-    expect(env.AUTH_SERVICE_TOKEN).toBe('dummy-service-token');
+    expect('AUTH_MODE' in env).toBe(false);
+    expect('AUTH_SERVICE_TOKEN' in env).toBe(false);
+    expect(env.API_BIND_HOST).toBe('0.0.0.0');
+    expect(env.COLLAB_BIND_HOST).toBe('0.0.0.0');
     expect(env.AUTO_MIGRATE).toBe(false);
     expect(env.ALLOW_PENDING_MIGRATIONS).toBe(false);
     expect(env.ENCRYPTION_PROVIDER).toBe('openbao');
@@ -183,16 +201,18 @@ describe('the shipped Nomad API job', () => {
     expect(env.DB_POOL_MAX).toBe(20);
   });
 
-  it('refuses the pre-fix job shape: jwt mode without a service token fails validation', async () => {
-    // The negative proof: the same rendered environment minus the service
-    // token (the shape the job shipped before review C3) must be refused
-    // by the application itself, so HCL syntax checks can never pass it.
-    const broken = productionProcessEnv(JOB);
-    broken.AUTH_SERVICE_TOKEN = '';
-    delete process.env.AUTH_SERVICE_TOKEN;
-    Object.assign(process.env, broken);
+  it('refuses a reintroduced AUTH_MODE even in production', async () => {
+    Object.assign(process.env, {
+      ...productionProcessEnv(JOB),
+      AUTH_MODE: 'jwt',
+    });
     vi.resetModules();
-    await expect(import('./env.js')).rejects.toThrow(/AUTH_SERVICE_TOKEN/);
+    try {
+      await expect(import('./env.js')).rejects.toThrow('AUTH_MODE was removed');
+    } finally {
+      delete process.env.AUTH_MODE;
+      vi.resetModules();
+    }
   });
 
   it('refuses the pre-fix TLS shape: sslmode=require is not accepted as the production form', async () => {

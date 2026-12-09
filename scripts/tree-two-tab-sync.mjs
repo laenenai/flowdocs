@@ -15,6 +15,7 @@ import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
 
 import {ROOT, startAppStack, stopAll} from './app-stack.mjs';
+import {startIsolatedAppStack} from './lib/isolated-app-stack.mjs';
 import {signIn} from './app-browser.mjs';
 
 const MARKER = `sync-${Date.now().toString(36)}-${Math.random()
@@ -33,13 +34,29 @@ async function step(description, action) {
 
 export async function runTreeTwoTabSync({
   appUrl = process.env.APP_URL ?? 'http://localhost:5173',
+  collabPort = Number(process.env.APP_COLLAB_PORT ?? '1234'),
 } = {}) {
   const browser = await chromium.launch({headless: true});
   const context = await browser.newContext();
   let first;
   let second;
+  const sockets = new Map();
+  function track(page, label) {
+    const state = {live: new Set(), seen: []};
+    sockets.set(label, state);
+    page.on('websocket', (socket) => {
+      if (!socket.url().includes(`:${collabPort}`)) return;
+      state.seen.push(socket.url());
+      state.live.add(socket);
+      socket.on('close', () => state.live.delete(socket));
+    });
+  }
   try {
     first = await context.newPage();
+    // Attach before navigation: the tree page opens its collaboration socket
+    // as soon as the editor mounts, which can be before the proof reaches the
+    // outline assertions below.
+    track(first, 'tab1');
     await step('signing in', () => signIn(first, appUrl));
     const title = `sync-${Date.now().toString(36)}`;
     await step('waiting for the tree gallery', () =>
@@ -66,19 +83,6 @@ export async function runTreeTwoTabSync({
     const selectedLabel = (
       await first.locator('.tree-outline-select[aria-current="true"] .tree-outline-label').innerText()
     ).trim();
-
-    const sockets = new Map();
-    function track(page, label) {
-      const state = {live: new Set(), seen: []};
-      sockets.set(label, state);
-      page.on('websocket', (socket) => {
-        if (!socket.url().includes(':1234')) return;
-        state.seen.push(socket.url());
-        state.live.add(socket);
-        socket.on('close', () => state.live.delete(socket));
-      });
-    }
-    track(first, 'tab1');
 
     second = await context.newPage();
     track(second, 'tab2');
@@ -149,7 +153,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   fs.rmSync(signingKeyFile, {force: true});
   let stack;
   try {
-    stack = await startAppStack({
+    const startStack = process.env.APP_ISOLATED === '1'
+      ? startIsolatedAppStack
+      : startAppStack;
+    stack = await startStack({
       APP_API_PORT: process.env.APP_API_PORT ?? '3000',
       APP_COLLAB_PORT: process.env.APP_COLLAB_PORT ?? '1234',
       APP_WS_HEALTH_PORT: process.env.APP_WS_HEALTH_PORT ?? '1235',
@@ -166,12 +173,13 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
       BFF_SIGNING_KEY_FILE: signingKeyFile,
       BFF_ALLOW_EPHEMERAL_KEY: 'true',
     });
-    await runTreeTwoTabSync({appUrl: stack.appUrl});
+    await runTreeTwoTabSync({appUrl: stack.appUrl, collabPort: stack.collabPort});
   } catch (error) {
     process.exitCode = 1;
     console.error(`tree two-tab sync: failed — ${error instanceof Error ? error.message : String(error)}`);
   } finally {
     await stopAll();
+    await stack?.stopIsolated?.();
     fs.rmSync(signingKeyFile, {force: true});
   }
 }

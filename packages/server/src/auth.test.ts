@@ -1,7 +1,9 @@
+import './test-auth-setup.test-helpers.js';
+
 import {generateKeyPair, SignJWT} from 'jose';
 import {beforeAll, describe, expect, it} from 'vitest';
 
-import {signDevToken} from './auth-dev.js';
+import {mintTestToken} from './test-auth.test-helpers.js';
 import {
   AccessTokenError,
   createJwtVerifier,
@@ -16,7 +18,6 @@ import {
   internalOperationContext,
   isInternalOperationActor,
   isInternalOperationContext,
-  wildcardClaims,
 } from './auth-request.js';
 import type {Capability, DocumentRole} from './auth-types.js';
 
@@ -399,28 +400,23 @@ describe('role capability matrix', () => {
   }
 });
 
-describe('dev tokens', () => {
+describe('test-issued tokens', () => {
   it('round-trips a document token with bucket and prefix', async () => {
-    const token = await signDevToken({
-      bucket: 'acme',
-      documentId: DOCUMENT_ID,
-      name: 'Alice',
-      prefix: 'contracts/',
-      role: 'commenter',
+    const token = await mintTestToken({
+      actor: {id: 'dev:alice', name: 'Alice'},
+      bucket: 'acme', documentId: DOCUMENT_ID, prefix: 'contracts/', role: 'commenter',
     });
-
     const claims = await verifyAccessToken(token);
-    expect(claims.bucket).toBe('acme');
-    expect(claims.prefix).toBe('contracts/');
-    expect(claims.documentId).toBe(DOCUMENT_ID);
-    expect(claims.role).toBe('commenter');
-    expect(claims.actor.name).toBe('Alice');
+    expect(claims).toMatchObject({
+      bucket: 'acme', prefix: 'contracts/', documentId: DOCUMENT_ID,
+      role: 'commenter', actor: {name: 'Alice'},
+    });
   });
 
   it('round-trips a scope token without a document claim', async () => {
-    const token = await signDevToken({
+    const token = await mintTestToken({
+      actor: {id: 'dev:alice', name: 'Alice'},
       bucket: 'acme',
-      name: 'Alice',
       prefix: 'contracts/',
       role: 'editor',
     });
@@ -441,7 +437,9 @@ describe('dev tokens', () => {
         nodeId: 'node-overview',
       },
     ];
-    const token = await signDevToken({bucket: 'acme', role: 'owner', treeGrants});
+    const token = await mintTestToken({
+      bucket: 'acme', role: 'owner', treeGrants, expiresInSeconds: 900,
+    });
     const payload = JSON.parse(
       Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8'),
     ) as {exp: number; iat: number};
@@ -452,7 +450,7 @@ describe('dev tokens', () => {
 
   it('refuses to sign grants or legacy node roles that production rejects', async () => {
     await expect(
-      signDevToken({
+      mintTestToken({
         bucket: 'acme',
         role: 'owner',
         treeGrants: [
@@ -465,33 +463,28 @@ describe('dev tokens', () => {
           },
         ],
       }),
-    ).rejects.toThrow('Invalid tree grants');
+    ).rejects.toThrow('Reserved tree owner requires an unbound tree-wide grant');
     await expect(
-      signDevToken({
+      mintTestToken({
         bucket: 'acme',
         role: 'viewer',
         nodeRoles: {'node-overview': ['owner']},
       }),
-    ).rejects.toThrow('Invalid node roles');
+    ).rejects.toThrow('Invalid or reserved role in nodeRoles');
   });
 });
 
 describe('internal operation marker', () => {
-  it('does not mark verified token or wildcard actors as internal', async () => {
-    const token = await signDevToken({
+  it('does not mark verified token actors as internal', async () => {
+    const token = await mintTestToken({
+      actor: {id: 'dev:alice', name: 'Alice'},
       bucket: 'acme',
       role: 'editor',
-      name: 'Alice',
     });
     const claims = await verifyAccessToken(token);
     expect(isInternalOperationContext(claims)).toBe(false);
     expect(isInternalOperationContext({user: claims.actor})).toBe(false);
     expect(isInternalOperationActor(claims.actor)).toBe(false);
-
-    const wildcard = wildcardClaims();
-    expect(isInternalOperationContext(wildcard)).toBe(false);
-    expect(isInternalOperationContext({user: wildcard.actor})).toBe(false);
-    expect(isInternalOperationActor(wildcard.actor)).toBe(false);
   });
 
   it('marks only the exact context object created by the server helper', () => {

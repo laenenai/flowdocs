@@ -6,6 +6,7 @@ import {issueOpaqueSubscriptionCursor} from './tree/recipient-events.js';
 
 type OpenApiDocument = {
   openapi: string;
+  info: {description: string};
   paths: Record<string, Record<string, unknown>>;
   components: {schemas: Record<string, unknown>};
   tags: Array<{name: string}>;
@@ -233,6 +234,15 @@ describe('OpenAPI document', () => {
     expect(description).not.toContain('templateRoles');
     expect(description).not.toMatch(/schema[- ]?2/i);
     expect(description).not.toContain('role inference');
+  });
+
+  it('limits the global JWT statement to data routes and lists operational exceptions', async () => {
+    const document = await readDocument();
+    expect(document.info.description).toContain('Application data and document routes require a verified JWT');
+    expect(document.info.description).not.toContain('Every request must carry a verified JWT');
+    for (const exception of ['/api/health', '/api/ready', '/metrics', '/openapi.json', '/docs']) {
+      expect(document.info.description).toContain(exception);
+    }
   });
 
   it('documents tree requirements, section review, locks, tree review, and metadata', async () => {

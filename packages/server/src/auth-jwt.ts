@@ -84,10 +84,51 @@ function readScopeString(
   return value;
 }
 
+/**
+ * Reads a boolean authorization flag. Absent is allowed; present-but-not-boolean
+ * (including `null` or a stringified `"true"`) is an invalid token.
+ */
+function readOptionalBoolean(
+  payload: Record<string, unknown>,
+  name: string,
+): boolean | undefined {
+  const value = payload[name];
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'boolean') {
+    throw new AccessTokenError();
+  }
+  return value;
+}
+
+/**
+ * Rejects auth claims removed with dev mode and malformed privilege flags.
+ * A legacy `wildcard` claim must never be accepted; `service`/`admin` must be
+ * booleans, and `admin` requires `service`.
+ */
+export function assertNoLegacyAuthClaims(
+  payload: Record<string, unknown>,
+): void {
+  if (payload.wildcard !== undefined) {
+    throw new AccessTokenError();
+  }
+  for (const name of ['service', 'admin'] as const) {
+    const value = payload[name];
+    if (value !== undefined && typeof value !== 'boolean') {
+      throw new AccessTokenError();
+    }
+  }
+  if (payload.admin === true && payload.service !== true) {
+    throw new AccessTokenError();
+  }
+}
+
 function toAccessClaims(
   payload: Record<string, unknown>,
   clockToleranceSeconds: number,
 ): AccessClaims {
+  assertNoLegacyAuthClaims(payload);
   // `jwtVerify` validates iss/aud/exp/nbf and the signature. Our contract also
   // requires these scope and identity claims. Fail closed when any of them are
   // missing or malformed; there is no compatibility window for flat tokens.
@@ -137,6 +178,17 @@ function toAccessClaims(
     throw new AccessTokenError();
   }
 
+  // Service administration extends collection scope, never independent privacy
+  // approval: an admin token must also be a service token and own its bucket.
+  const service = readOptionalBoolean(payload, 'service');
+  const admin = readOptionalBoolean(payload, 'admin');
+  if (admin === true && service !== true) {
+    throw new AccessTokenError();
+  }
+  if (admin === true && role !== 'owner') {
+    throw new AccessTokenError();
+  }
+
   const color = readOptionalString(payload, 'color', 50);
   const actor: Actor = {
     id,
@@ -163,6 +215,8 @@ function toAccessClaims(
     expiresAt: payload.exp * 1000,
     prefix,
     role: role as DocumentRole,
+    ...(service === true ? {service: true} : {}),
+    ...(admin === true ? {admin: true} : {}),
     ...(treeGrants === undefined ? {} : {treeGrants}),
     ...(nodeRoles === undefined ? {} : {nodeRoles}),
   };

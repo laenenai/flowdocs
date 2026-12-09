@@ -1,12 +1,13 @@
 import {TEST_DATABASE_URL} from '../flowdoc/postgres-integration-env.js';
+import '../test-auth-setup.test-helpers.js';
 
 import {randomUUID} from 'node:crypto';
 import express from 'express';
 import type {AddressInfo} from 'node:net';
 import {afterAll, describe, expect, it} from 'vitest';
 
-import {signDevToken} from '../auth-dev.js';
 import type {AccessClaims} from '../auth-types.js';
+import {adminToken, mintTestToken} from '../test-auth.test-helpers.js';
 import {pool,retentionPool} from '../db-pool.js';
 import {HttpError} from '../types.js';
 import {mountPrivacyRoutes} from './privacy-routes.js';
@@ -62,7 +63,10 @@ async function fixture(): Promise<{treeId: string; contentId: string; claims: Ac
     actor: {id: 'owner-person', name: 'Owner'}, bucket: 'default', prefix: '', role: 'owner',
     treeGrants: [{treeId, bucket: 'default', prefix: '', role: 'owner'}],
   };
-  const token = await signDevToken({bucket: 'default', role: 'owner', name: 'Owner', treeGrants: claims.treeGrants});
+  const token = await mintTestToken({
+    actor: {id: 'dev:Owner', name: 'Owner'},
+    bucket: 'default', role: 'owner', treeGrants: claims.treeGrants,
+  });
   // Keep the independently asserted actor identity aligned with requestErasure's fixture.
   claims.actor.id = 'dev:Owner';
   return {treeId, contentId, claims, token};
@@ -75,7 +79,12 @@ describe.skipIf(!TEST_DATABASE_URL)('privacy routes and independent erasure cont
     const {treeId, contentId, claims, token} = await fixture();
     const server = app();
     const body = {resourceKind: 'tree-content', resourceLocator: contentId, idempotencyKey: randomUUID(), reasonCode: 'owner-request'};
-    const nonOwnerToken = await signDevToken({bucket: 'default',role: 'viewer',name: 'Viewer',treeGrants: [{treeId,bucket: 'default',prefix: '',role: 'viewer'}]});
+    const nonOwnerToken = await mintTestToken({
+      actor: {id: 'dev:Viewer', name: 'Viewer'},
+      bucket: 'default', role: 'viewer',
+      treeGrants: [{treeId, bucket: 'default', prefix: '', role: 'viewer'}],
+    });
+    const admin = await adminToken();
     const missingOwner = await request(server).post('/api/privacy/erasures').set('Authorization',`Bearer ${nonOwnerToken}`).send(body);
     expect(missingOwner.status,JSON.stringify(missingOwner.body)).toBe(403);
     const created = await request(server).post('/api/privacy/erasures').set('Authorization', `Bearer ${token}`).send(body);
@@ -86,10 +95,10 @@ describe.skipIf(!TEST_DATABASE_URL)('privacy routes and independent erasure cont
     const requestHash = created.body.requestHash as string;
     const replay = await request(server).post('/api/privacy/erasures').set('Authorization', `Bearer ${token}`).send(body);
     expect(replay.body.erasureId).toBe(erasureId);
-    const wrongHash = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).send({expectedRequestHash: '0'.repeat(64)});
+    const wrongHash = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).set('Authorization', `Bearer ${admin}`).send({expectedRequestHash: '0'.repeat(64)});
     expect(wrongHash.status).toBe(409);
     expect((await pool.query('SELECT 1 FROM documents WHERE id=$1', [contentId])).rowCount).toBe(1);
-    const approved = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).send({expectedRequestHash: requestHash});
+    const approved = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).set('Authorization', `Bearer ${admin}`).send({expectedRequestHash: requestHash});
     expect(approved.status).toBe(200);
     expect(approved.body.receiptHash).toMatch(/^[a-f0-9]{64}$/);
     expect(approved.body.ledgerHeadHash).toMatch(/^[a-f0-9]{64}$/);
@@ -97,7 +106,7 @@ describe.skipIf(!TEST_DATABASE_URL)('privacy routes and independent erasure cont
     expect((await pool.query('SELECT 1 FROM documents WHERE id=$1', [contentId])).rowCount).toBe(0);
     const tombstone = await pool.query('SELECT locator_hash, receipt_hash FROM tree_tombstones WHERE document_id=$1', [contentId]);
     expect(tombstone.rows[0]?.receipt_hash).toBe(approved.body.receiptHash);
-    const approvedReplay = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).send({expectedRequestHash: requestHash});
+    const approvedReplay = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).set('Authorization', `Bearer ${admin}`).send({expectedRequestHash: requestHash});
     expect(approvedReplay.body.receiptHash).toBe(approved.body.receiptHash);
     const completedRequestReplay = await request(server).post('/api/privacy/erasures').set('Authorization', `Bearer ${token}`).send(body);
     expect(completedRequestReplay.body.status).toBe('complete');
@@ -113,6 +122,7 @@ describe.skipIf(!TEST_DATABASE_URL)('privacy routes and independent erasure cont
     const owner = await fixture();
     const victim = await fixture();
     const server = app();
+    const admin = await adminToken();
     const threadId = randomUUID();
     const replyId = randomUUID();
     let erasureId: string | undefined;
@@ -125,7 +135,7 @@ describe.skipIf(!TEST_DATABASE_URL)('privacy routes and independent erasure cont
         resourceKind: 'comment',resourceLocator: `${owner.contentId}/${threadId}`,idempotencyKey: randomUUID(),reasonCode: 'owner-request',
       });
       erasureId = created.body.erasureId;
-      const approved = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).send({expectedRequestHash: created.body.requestHash});
+      const approved = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).set('Authorization', `Bearer ${admin}`).send({expectedRequestHash: created.body.requestHash});
       expect(approved.status).toBe(409);
       expect(approved.body.code).toBe('ErasureResourceOwnershipMismatch');
       expect((await pool.query('SELECT 1 FROM comment_replies WHERE id=$1',[replyId])).rowCount).toBe(1);
@@ -143,6 +153,7 @@ describe.skipIf(!TEST_DATABASE_URL)('privacy routes and independent erasure cont
     const owner = await fixture();
     const victim = await fixture();
     const server = app();
+    const admin = await adminToken();
     const assetId = randomUUID();
     let erasureId: string | undefined;
     try {
@@ -156,7 +167,7 @@ describe.skipIf(!TEST_DATABASE_URL)('privacy routes and independent erasure cont
         resourceKind: 'asset',resourceLocator: `${owner.contentId}/${assetId}`,idempotencyKey: randomUUID(),reasonCode: 'owner-request',
       });
       erasureId = created.body.erasureId;
-      const approved = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).send({expectedRequestHash: created.body.requestHash});
+      const approved = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).set('Authorization', `Bearer ${admin}`).send({expectedRequestHash: created.body.requestHash});
       expect(approved.status).toBe(409);
       expect(approved.body.code).toBe('ErasureResourceOwnershipMismatch');
       expect((await pool.query('SELECT 1 FROM document_asset_variants WHERE asset_id=$1',[assetId])).rowCount).toBe(1);
@@ -172,6 +183,7 @@ describe.skipIf(!TEST_DATABASE_URL)('privacy routes and independent erasure cont
   it('honors the target hold and deletes the registered export artifact on approval', async () => {
     const owner = await fixture();
     const server = app();
+    const admin = await adminToken();
     const copyId = `export-${'e'.repeat(64)}`;
     let erasureId: string | undefined;
     let holdId: string | undefined;
@@ -185,14 +197,14 @@ describe.skipIf(!TEST_DATABASE_URL)('privacy routes and independent erasure cont
         resourceKind: 'export',resourceLocator: copyId,idempotencyKey: randomUUID(),reasonCode: 'owner-request',
       });
       erasureId = created.body.erasureId;
-      const blocked = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).send({expectedRequestHash: created.body.requestHash});
+      const blocked = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).set('Authorization', `Bearer ${admin}`).send({expectedRequestHash: created.body.requestHash});
       expect(blocked.status).toBe(409);
       expect(blocked.body.code).toBe('PrivacyLegalHold');
       expect((await pool.query('SELECT 1 FROM tree_artifact_copies WHERE id=$1',[copyId])).rowCount).toBe(1);
       expect((await pool.query('SELECT 1 FROM tree_tombstones WHERE locator_hash=(SELECT locator_hash FROM tree_erasure_requests WHERE id=$1)',[erasureId])).rowCount).toBe(0);
       await releaseLegalHold({holdId,administrator: {id: 'hold-service',name: 'Hold service'}});
       holdId = undefined;
-      const approved = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).send({expectedRequestHash: created.body.requestHash});
+      const approved = await request(server).post(`/api/privacy/erasures/${erasureId}/approve`).set('Authorization', `Bearer ${admin}`).send({expectedRequestHash: created.body.requestHash});
       expect(approved.status).toBe(200);
       expect((await pool.query('SELECT 1 FROM tree_artifact_copies WHERE id=$1',[copyId])).rowCount).toBe(0);
       const tombstone = await pool.query('SELECT receipt_hash FROM tree_tombstones WHERE locator_hash=(SELECT locator_hash FROM tree_erasure_requests WHERE id=$1)',[erasureId]);
@@ -211,12 +223,13 @@ describe.skipIf(!TEST_DATABASE_URL)('privacy routes and independent erasure cont
   it('rejects actor-only dual-role, bad locator/reason/replay, and service-only hold validation', async () => {
     const {treeId,contentId,token} = await fixture();
     const server = app();
+    const admin = await adminToken();
     const badOwner = await request(server).post('/api/privacy/erasures').set('Authorization', `Bearer ${token}`).send({resourceKind: 'tree-content', resourceLocator: contentId, idempotencyKey: randomUUID(), reasonCode: 'because-i-said-so'});
     expect(badOwner.status).toBe(422);
     const badLocator = await request(server).post('/api/privacy/erasures').set('Authorization', `Bearer ${token}`).send({resourceKind: 'tree-content', resourceLocator: 'secret text', idempotencyKey: randomUUID(), reasonCode: 'owner-request'});
     expect(badLocator.status).toBe(400);
     expect(JSON.stringify(badLocator.body)).not.toContain('secret text');
-    const tooFar = await request(server).post('/api/privacy/holds').send({scopeKind: 'document', scopeId: contentId, reasonCode: 'litigation', authority: 'court', reviewAfter: new Date(Date.now() + 91 * 86400000).toISOString()});
+    const tooFar = await request(server).post('/api/privacy/holds').set('Authorization', `Bearer ${admin}`).send({scopeKind: 'document', scopeId: contentId, reasonCode: 'litigation', authority: 'court', reviewAfter: new Date(Date.now() + 91 * 86400000).toISOString()});
     expect(tooFar.status).toBe(422);
     expect(JSON.stringify(tooFar.body)).not.toContain(contentId);
     await deleteTreeFixtures([treeId,contentId]);

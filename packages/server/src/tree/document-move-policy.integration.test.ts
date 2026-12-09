@@ -1,4 +1,5 @@
 import {TEST_DATABASE_URL} from '../flowdoc/postgres-integration-env.js';
+import '../test-auth-setup.test-helpers.js';
 
 import {randomUUID} from 'node:crypto';
 import type {AddressInfo} from 'node:net';
@@ -7,7 +8,7 @@ import type http from 'node:http';
 import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 
 import {createApi} from '../api.js';
-import {signDevToken} from '../auth-dev.js';
+import {mintTestToken} from '../test-auth.test-helpers.js';
 import type {DocumentRole, TreeGrant} from '../auth-types.js';
 import {createDocumentRecord, pool} from '../db.js';
 import {createInitialState} from '../seed.js';
@@ -56,7 +57,7 @@ function manifest() {
 }
 
 async function token(role: DocumentRole, treeGrants?: TreeGrant[], prefix = '') {
-  return signDevToken({bucket: 'default', prefix, role, treeGrants});
+  return mintTestToken({bucket: 'default', prefix, role, treeGrants});
 }
 
 async function request(path: string, access: string, body?: unknown) {
@@ -125,7 +126,7 @@ async function assertNoDestinationAuthority(
   );
   expect(lookup.status).toBe(404);
   const slash = destination.lastIndexOf('/');
-  const reconnectToken = await signDevToken({
+  const reconnectToken = await mintTestToken({
     bucket: 'default', prefix: slash === -1 ? '' : destination.slice(0, slash + 1),
     documentId: sourceId, role: 'owner', treeGrants: [grant(treeId, 'owner')],
   });

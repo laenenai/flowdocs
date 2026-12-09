@@ -42,7 +42,6 @@ cp .env.example .env
 For local development, edit `.env` and set **at minimum**:
 
 ```dotenv
-AUTH_MODE=dev
 ENCRYPTION_PROVIDER=local
 ENCRYPTION_DEV_KEY=<base64 32-byte key>
 TRANSLATION_PROVIDER=mock
@@ -54,11 +53,15 @@ Generate the key with:
 openssl rand -base64 32
 ```
 
+The Node API always verifies JWTs. `mise run dev` wires Dex as the local
+issuer: it sets `AUTH_ISSUER`, `AUTH_AUDIENCE`, and
+`AUTH_JWKS_URL=http://localhost:8088/.well-known/jwks.json` for the API and
+starts the Go BFF, which mints short-lived tokens from the Dex session. If you
+run the API by itself, set those three variables explicitly (or
+`AUTH_PUBLIC_KEY_FILE` instead of `AUTH_JWKS_URL`, never both).
+
 Why these values:
 
-- `AUTH_MODE=dev` lets the local API run without a host JWT issuer.
-  Dev mode is refused when `NODE_ENV=production`; production must use
-  `AUTH_MODE=jwt`.
 - `ENCRYPTION_PROVIDER=local` uses a development-only AES-256-GCM master key.
   It is refused in production; production must use OpenBao.
 - `ENCRYPTION_DEV_KEY` must decode to exactly 32 bytes. A missing or malformed
@@ -154,7 +157,8 @@ curl -s http://localhost:3000/api/health
 `/api/health` is a pure liveness check; it does not touch dependencies, so a
 restart is never masked by a healthy process. Readiness is separate:
 
-- `/api/ready` covers Postgres, migrations, and drain state.
+- `/api/ready` covers Postgres, migrations, auth-verifier reachability, and
+  drain state.
 - `/ws/ready` (on `WS_HEALTH_PORT`) additionally requires the Redis heartbeat,
   because live rooms cannot be hosted without fan-out.
 
@@ -163,35 +167,11 @@ curl -s http://localhost:3000/api/ready
 curl -s http://localhost:1235/ws/ready
 ```
 
-### Real app alternative: Dex + Go BFF
-
-The real app uses the same API, Hocuspocus, Postgres, and Redis services but
-puts a Go backend-for-frontend between the browser and FlowDoc. The browser
-uses same-origin `/bff/*` and `/api/*` requests. The BFF performs the OIDC code
-flow with Dex, stores the session server-side, proxies REST requests with a
-server-minted token, and issues per-document collaboration tokens. The Node
-server verifies those tokens against the BFF's
-`/.well-known/jwks.json` endpoint.
-
-For this workspace, start the showcase Postgres at `127.0.0.1:55432` (database
-`flowdoc_showcase`) and Redis at `127.0.0.1:6379` first. Unlike `mise run dev`,
-the real-app command does not start the Compose `db`/`redis` services. Go 1.27
-and Docker are required; Node 22/npm 10 remain required for the API and SPA.
-
-```bash
-cp .env.example .env         # if not already created above
-cp .env.app.example .env.app # scripts also auto-copy this when missing
-mise run app:dev             # fallback: npm run app:dev
-```
-
-The command checks Postgres/Redis, starts Dex with the Compose `app` profile,
-waits up to 30 seconds for discovery, migrates the database, and starts the API,
-BFF, and Vite. Open <http://localhost:5173> and sign in with either dev-only
-account: `demo@flowdoc.local` / `flowdoc-demo` or `ada@flowdoc.local` /
-`flowdoc-ada`. Both get the same demo bucket and role. Use a separate browser
-profile or incognito window to hold two sessions at once. Dex is at
-<http://localhost:5556/dex> and the BFF at <http://localhost:8088>. Ctrl+C stops
-the three app process trees but leaves the shared Dex container running.
+Sign in with either local account: `demo@flowdoc.local` / `flowdoc-demo` or
+`ada@flowdoc.local` / `flowdoc-ada`. Both get the same demo bucket and role.
+Use a separate browser profile or incognito window to hold two sessions at
+once. Ctrl+C stops the app process trees but leaves the shared dependencies
+running.
 
 The server publishes its built-in schema-1 tree templates at deployment scope
 once migrations finish. From the tree gallery, create a blank tree or the
@@ -211,15 +191,17 @@ API and Hocuspocus; the Go app SPA is the only browser client and runs with
 3. Add a section, then open the same tree URL in a second browser window to see
    live text, presence, and remote cursors.
 
-The Go app gets short-lived collaboration tokens from the BFF. In `AUTH_MODE=dev`,
-requests without a token fall back to the built-in dev user.
+The Go app gets short-lived collaboration tokens from the BFF. Every request
+must present a verified JWT; there is no tokenless fallback.
 
 ### Through the API
 
-In dev mode with the wildcard fallback:
+Mint a short-lived owner token, then use it as a bearer credential:
 
 ```bash
+TOKEN=$(mise run token -- --bucket default --role owner)
 curl -s http://localhost:3000/api/buckets/default/documents \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"title":"My first tree","kind":"tree"}' | jq .
 ```
@@ -269,7 +251,9 @@ Now create a tree from it. In the Go app, choose the template in the gallery; or
 call the canonical bucket route:
 
 ```bash
+TOKEN=$(mise run token -- --bucket default --role owner)
 curl -s http://localhost:3000/api/buckets/default/documents \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{
     "title": "Quarterly plan",
@@ -325,9 +309,9 @@ The editor owns the Y.Doc, Hocuspocus provider, awareness, cursors, toolbar,
 presence, and optional comments/translation. It does **not** create documents,
 mint tokens, own routing, or fetch a document list.
 
-For local development in `AUTH_MODE=dev`, `accessToken` may be omitted and the
-server falls back to a dev actor. Production hosts must mint a short-lived,
-document-scoped JWT and pass it as `accessToken`.
+Hosts must mint a short-lived, document-scoped JWT and pass it as
+`accessToken`. There is no tokenless fallback; the local app obtains these
+tokens from the Go BFF after the Dex login.
 
 The full prop table and feature guide is [Editor guide](editor.md).
 

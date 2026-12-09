@@ -47,10 +47,12 @@ export type AccessClaims = {
   treeGrants?: TreeGrant[];
   /** Pre-cutover named node roles. Schema-3 tree resolution never reads these. */
   nodeRoles?: Record<string, string[]>;
-  /** Token expiry as epoch milliseconds; absent for dev wildcard access. */
+  /** Token expiry as epoch milliseconds. */
   expiresAt?: number;
-  /** Internal dev-mode wildcard; never produced by JWT verification. */
-  wildcard?: true;
+  /** Short-lived service-account token; never grants privacy administration alone. */
+  service?: true;
+  /** Service-account administration flag; requires `service` and the owner role. */
+  admin?: true;
 };
 
 export function isDocumentRole(value: unknown): value is DocumentRole {

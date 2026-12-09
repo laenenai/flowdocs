@@ -2,7 +2,7 @@ import type {Hocuspocus} from '@hocuspocus/server';
 import type {PoolClient} from 'pg';
 import * as Y from 'yjs';
 
-import {getDevUser, type Actor} from './auth.js';
+import type {Actor} from './auth.js';
 import {internalOperationContext} from './auth-request.js';
 import {
   DocumentLockTimeoutError,
@@ -94,7 +94,7 @@ export async function withLiveDocument<T>(
   hocuspocus: Hocuspocus,
   documentId: string,
   fn: (ctx: LiveContext) => T | Promise<T>,
-  actor: Actor = getDevUser(),
+  actor: Actor,
   skipHistory = false,
 ): Promise<T> {
   const connection = await hocuspocus.openDirectConnection(

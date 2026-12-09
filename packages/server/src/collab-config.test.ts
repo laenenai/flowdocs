@@ -1,3 +1,5 @@
+import './test-auth-setup.test-helpers.js';
+
 // Unit coverage for the Hocuspocus wiring: the server is named after the
 // instance, the Redis extension is registered before the Database
 // extension, onChange filters redis-origin updates out of history, and the
@@ -29,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   trackAdmission: vi.fn(),
   releaseConnection: vi.fn(),
   assertUpdateAllowed: vi.fn(),
+  assertStoreAllowed: vi.fn(),
 }));
 
 // The real module is loaded so shouldRecordHistory/buildRedisConfig stay
@@ -60,7 +63,7 @@ vi.mock('./markdown.js', () => ({
 }));
 
 
-import {signDevToken} from './auth-dev.js';
+import {mintTestToken} from './test-auth.test-helpers.js';
 import {
   buildCollaborationServerConfiguration,
   internalOperationContext,
@@ -88,6 +91,7 @@ function treeRooms(): TreeRoomInvalidator {
     trackAdmission: mocks.trackAdmission,
     releaseConnection: mocks.releaseConnection,
     assertUpdateAllowed: mocks.assertUpdateAllowed,
+    assertStoreAllowed: mocks.assertStoreAllowed,
     invalidateTree: vi.fn(),
     reconcileNow: vi.fn(),
     close: vi.fn(),
@@ -454,12 +458,13 @@ describe('collaboration server configuration', () => {
     expect(mocks.releaseConnection).toHaveBeenCalledWith('connection-old');
 
     context.treeEventSeq = 5;
-    mocks.authorizeCurrentTreeContent
-      .mockResolvedValueOnce({
-        treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 5,
-      })
-      .mockResolvedValueOnce({
-        treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 6,
+    // The admission may be released, but the store is still allowed at the
+    // generation the room was admitted with; if the tree advances before the
+    // commit, beforeCommit must reject it.
+    mocks.assertStoreAllowed
+      .mockImplementationOnce(() => undefined)
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('generation'), {code: 'TreeGenerationChanged'});
       });
     await databaseExtension(server).configuration.store({
       documentName: 'doc-1', lastContext: context, state: Buffer.from([0, 0]),
@@ -467,6 +472,7 @@ describe('collaboration server configuration', () => {
     expect(mocks.storeDocumentRevision).toHaveBeenCalledOnce();
     const storeInput = mocks.storeDocumentRevision.mock.calls[0]![0];
     await expect(storeInput.beforeCommit()).rejects.toMatchObject({code: 'TreeGenerationChanged'});
+    expect(mocks.assertStoreAllowed).toHaveBeenCalledTimes(2);
   });
 
   it('closes instead of rejecting a claim-free history change on the live server', async () => {
@@ -513,8 +519,8 @@ describe('collaboration server configuration', () => {
     await storeCollaborationHistoryRevision({documentId: 'doc-1', state: new Uint8Array([0, 0]), instanceId: 'server-test'});
     const storeInput = mocks.storeDocumentRevision.mock.calls[0]![0];
     expect(storeInput.beforeCommit).toEqual(expect.any(Function));
-    mocks.authorizeCurrentTreeContent.mockResolvedValue({
-      treeId: 'tree-1', treeClaims: {role: 'owner'}, capabilities: new Set(['edit']), eventSeq: 6,
+    mocks.assertStoreAllowed.mockImplementation(() => {
+      throw Object.assign(new Error('generation'), {code: 'TreeGenerationChanged'});
     });
     await expect(storeInput.beforeCommit()).rejects.toMatchObject({code: 'TreeGenerationChanged'});
   });
@@ -774,13 +780,17 @@ describe('collaboration token sync', () => {
     const server = buildServer();
     const connection = {context: {}, readOnly: true};
     const connectionConfig = {readOnly: true};
+    const token = await mintTestToken({
+      bucket: 'default',
+      documentId: documentName,
+      role: 'owner',
+    });
 
     const context = await server.configuration.onTokenSync!({
       connection,
       connectionConfig,
       documentName,
-      // Dev mode accepts an empty token as the wildcard owner.
-      token: '',
+      token,
     } as never);
 
     expect(connectionConfig.readOnly).toBe(false);
@@ -791,7 +801,7 @@ describe('collaboration token sync', () => {
 
   it('applies a read-only refreshed token to the live connection', async () => {
     const server = buildServer();
-    const token = await signDevToken({
+    const token = await mintTestToken({
       bucket: 'default',
       documentId: documentName,
       role: 'viewer',

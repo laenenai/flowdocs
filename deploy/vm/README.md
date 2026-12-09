@@ -51,11 +51,18 @@ Production contract — the application refuses to boot otherwise:
 
 ```bash
 NODE_ENV=production
-AUTH_MODE=jwt                    # dev mode is refused in production
 AUTO_MIGRATE=false               # migrations are an explicit deploy step
 ALLOW_PENDING_MIGRATIONS=false
 ENCRYPTION_PROVIDER=openbao      # local keys are refused in production
 STORAGE_PROVIDER=s3              # local assets are refused in production
+API_BIND_HOST=0.0.0.0            # loopback is the process default
+COLLAB_BIND_HOST=0.0.0.0
+# The server always verifies JWTs: issuer + audience plus exactly one of
+# AUTH_JWKS_URL / AUTH_PUBLIC_KEY_FILE. The retired dev-mode settings are
+# refused at boot.
+AUTH_ISSUER=https://sso.example.com
+AUTH_AUDIENCE=flowdoc
+AUTH_JWKS_URL=https://sso.example.com/.well-known/jwks.json
 ```
 
 Multi-instance configuration:
@@ -83,9 +90,9 @@ REDIS_TLS_CA_FILE=/etc/flowdoc/redis-ca.pem
 # encrypts — it does not verify the server — and must never be shipped
 # outside a disposable lab cluster.
 DATABASE_URL='postgres://flowdoc_runtime:<password>@postgres-primary:5432/flowdoc?uselibpqcompat=true&sslmode=verify-full&sslrootcert=/etc/flowdoc/postgres-ca.pem'
-AUTH_SERVICE_TOKEN=<JWT service token from OpenBao (kv/data/flowdoc/auth)>  # required
-                                    # for collection routes under AUTH_MODE=jwt,
-                                    # or set AUTH_DISABLE_COLLECTION_ROUTES=true
+# Collection create/list requires a service-admin JWT, minted with
+# `mise run token -- --service --admin`; there is no static service token.
+# Or set AUTH_DISABLE_COLLECTION_ROUTES=true.
 DB_POOL_MAX=20                   # keep 3 * DB_POOL_MAX well under max_connections
 MAX_WS_CONNECTIONS=2000
 DRAIN_DELAY_MS=30000             # ingress removal window after readiness flips

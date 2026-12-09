@@ -252,11 +252,26 @@ async function revalidateCollaborationContext(
   context: unknown,
   capability: Capability,
   treeRooms?: TreeRoomInvalidator,
+  mode: 'update' | 'store' = 'update',
 ): Promise<void> {
   const details = context !== null && typeof context === 'object'
     ? context as {access?: AccessClaims; connectionId?: string; treeId?: string; treeEventSeq?: number}
     : {};
   const access = details.access;
+  // A store is server-side durability of content that was already authorized
+  // when it entered the room. The last client usually disconnected (and its
+  // admission was released) before the debounced/unload store runs, and a
+  // viewer's read-only token must not block durability. Refuse only a paused
+  // or stale tree generation; a plain document is always safe to persist.
+  if (mode === 'store') {
+    if (access === undefined && isInternalOperationContext(context)) return;
+    if (access === undefined) throw new Error('Authentication required');
+    treeRooms?.assertStoreAllowed(details.treeId ?? '', details.treeEventSeq ?? 0);
+    if ((await getDocumentLocation(documentName)) === null) {
+      throw new Error('Document not found');
+    }
+    return;
+  }
   // Authenticated contexts always revalidate, even though their verified actor
   // may also be forwarded into trusted direct work. Only claim-free contexts
   // may use the explicit internal-operation marker.
@@ -320,6 +335,7 @@ export async function storeCollaborationHistoryRevision(input: StoreRevisionInpu
             entry.context,
             'write',
             entry.treeRooms,
+            'store',
           );
         }
       },
@@ -582,17 +598,6 @@ export function buildCollaborationServerConfiguration(
     // the subsequent crossws/ws handshake short-circuit on its
     // readable/writable check, so nothing is written to it.
     async onUpgrade({socket}) {
-      if (env.AUTH_MODE === 'dev' && !env.ALLOW_UNSAFE_PUBLIC_DEV_AUTH) {
-        const peer = socket.remoteAddress ?? '';
-        // A real TCP peer is always present. Bare configuration probes may
-        // omit it; their admission gate assertion remains authoritative.
-        if (peer !== '' && !(peer === '::1' || peer.startsWith('127.') || peer.startsWith('::ffff:127.'))) {
-          // A public/proxy peer is never promoted into dev trust by headers.
-          socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-          socket.destroy();
-          return;
-        }
-      }
       const dependencyAdmission = options.gate?.admit();
       const admission = dependencyAdmission !== undefined && !dependencyAdmission.ok
         ? dependencyAdmission
@@ -769,7 +774,7 @@ export function buildCollaborationServerConfiguration(
       'hocuspocus:store',
       'write',
       async ({documentName, lastContext}) => {
-        await revalidateCollaborationContext(documentName, lastContext, 'write', options.treeRooms);
+        await revalidateCollaborationContext(documentName, lastContext, 'write', options.treeRooms, 'store');
       },
       () => undefined,
     ),
@@ -859,7 +864,7 @@ export function buildCollaborationServerConfiguration(
           'hocuspocus:store',
           'write',
           async ({documentName, lastContext}) => {
-            await revalidateCollaborationContext(documentName, lastContext, 'write', options.treeRooms);
+            await revalidateCollaborationContext(documentName, lastContext, 'write', options.treeRooms, 'store');
           },
           async ({documentName, state, lastContext}) => {
             await storeDocumentRevision({
@@ -871,6 +876,7 @@ export function buildCollaborationServerConfiguration(
                 lastContext,
                 'write',
                 options.treeRooms,
+                'store',
               ),
             });
           },

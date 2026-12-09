@@ -28,7 +28,7 @@ If your bundler needs an explicit entry, import `flowdoc/styles.css`.
 | `documentId` | `string` | yes | — | Hocuspocus room name. Use the FlowDoc document UUID. |
 | `collabUrl` | `string` | yes | — | WebSocket URL of the Hocuspocus server, for example `ws://localhost:1234` or `wss://collab.example.com`. |
 | `user` | `CollaborativeUser` | yes | — | `{id?, name, color}`. `id` is the stable actor id for history attribution and defaults to `name`. `color` drives the presence chip and remote cursor. |
-| `accessToken` | `string` | no | dev fallback | Signed document-scoped JWT sent to Hocuspocus as the provider token. Production hosts must supply it. In `AUTH_MODE=dev` an omitted token falls back to the dev actor. A changed value is sent over the live connection. |
+| `accessToken` | `string` | yes | — | Signed document-scoped JWT sent to Hocuspocus as the provider token. The server rejects a connection without it. A changed value is sent over the live connection. |
 | `refreshAccessToken` | `() => Promise<string \| null \| undefined>` | no | — | Called when the server rejects the collaboration token (expired or revoked). Return a freshly minted JWT; the editor re-authenticates over the live connection without recreating the provider or resyncing the document. Retries are bounded. |
 | `placeholder` | `string` | no | `"Start writing…"` | Shown while the document is empty. |
 | `className` | `string` | no | — | Extra class name(s) on the package's outer element. |
@@ -65,8 +65,9 @@ treats that close as an authentication failure, shows `unauthorized`, restarts
 the sync handshake after the next successful authentication, and retries within
 the same bound instead of leaving the badge at `connecting`. Hosts should still
 refresh proactively; the Go app SPA re-mints its short-lived token before expiry
-minutes. If no `refreshAccessToken` callback is supplied, a reconnect after
-expiry fails until the host supplies a new `accessToken`.
+minutes. The BFF caps issued token lifetime at five minutes. If no
+`refreshAccessToken` callback is supplied, a reconnect after expiry fails until
+the host supplies a new `accessToken`.
 
 While the token is rejected, the connection badge reports `unauthorized`
 (“Authentication failed”) even if the socket is still open and retrying. See

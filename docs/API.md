@@ -17,19 +17,20 @@ response; `npm run docs:mcp` regenerates them and
 `npm run docs:mcp:check` fails if they drift.
 
 All responses are JSON unless noted. Errors are `{ "error": "message", "code"?: string }`
-with a 4xx/5xx status. Document routes require `Authorization: Bearer <jwt>` in
-JWT mode. A token is scoped to one `bucket`, one folder-boundary `prefix`, and
-one role (`viewer`, `commenter`, `editor`, `reviewer`, `owner`); it may
-additionally carry an optional `doc` claim narrowing it to one document and an
-optional `treeGrants` claim naming verified tree grants. Capabilities are
-enforced by the server and by Hocuspocus, not just the UI. In `AUTH_MODE=dev`
-the local client mints a short-lived token from `POST /api/dev/token` and uses
-the same paths.
+with a 4xx/5xx status. Every request requires `Authorization: Bearer <jwt>`. A
+token is scoped to one `bucket`, one folder-boundary `prefix`, and one role
+(`viewer`, `commenter`, `editor`, `reviewer`, `owner`); it may additionally
+carry an optional `doc` claim narrowing it to one document and an optional
+`treeGrants` claim naming verified tree grants. Capabilities are enforced by
+the server and by Hocuspocus, not just the UI.
 
-Actor headers (`X-Actor-*`) are ignored when a verified JWT is present; the
-actor always comes from the token claims. `AUTH_SERVICE_TOKEN` administers
-buckets and performs cross-bucket moves; it is never accepted by document
-content routes or Hocuspocus. Dev mode without a token is a local wildcard.
+Actor headers (`X-Actor-*`) are ignored; the actor always comes from the token
+claims. A short-lived service-admin JWT (`service` + `admin` claims) administers
+buckets and performs cross-bucket moves. A service JWT with a concrete bucket,
+prefix, and role is also a normal scoped credential for document and
+collaboration access, subject to the same scope/capability checks. Prefer a
+document-scoped token for content. Mint an admin token with
+`mise run token -- --service --admin`. There is no tokenless fallback.
 
 ## Addresses and scopes
 
@@ -46,15 +47,15 @@ Token containment is `scope.bucket === document.bucket &&
 Out-of-scope document ids and lookups return `404 NoSuchKey`; explicit
 out-of-scope list/create/move requests return `403 AccessDenied`.
 
-`POST /api/dev/token` accepts either `{documentId, role}` or
-`{bucket, prefix?, role}` (never both). A document token is narrowed by `doc`
-and uses the document key's parent folder as its prefix.
+A document token is narrowed by `doc` and uses the document key's parent folder
+as its prefix.
 
-## Actor attribution (MVP)
+## Actor attribution
 
-In `AUTH_MODE=dev`, requests without a token fall back to the dev user. MCP
-reads `COLLAB_ACTOR_ID`, `COLLAB_ACTOR_NAME`, and `COLLAB_ACTOR_COLOR`.
-Production integrations must mint a document-scoped JWT instead.
+The actor and role come from the verified JWT. MCP and other clients must send
+`Authorization: Bearer <jwt>`; identity headers are never trusted. Mint a
+document-scoped token for the operation, or a short-lived service-admin JWT for
+bucket administration.
 
 ## Buckets
 
@@ -69,10 +70,10 @@ Production integrations must mint a document-scoped JWT instead.
 | GET | `/api/buckets/:bucket/documents/lookup?key=…` | – | `DocumentSummary` |
 
 `GET /api/buckets` is the discovery route. A scoped token sees only its own
-bucket (or `[]` if the bucket row is missing); the service token and dev
-wildcard see every bucket. Bucket creation/deletion requires the service token
-or dev wildcard. Deleting `default` is forbidden and deleting a non-empty
-bucket returns `409 BucketNotEmpty`.
+bucket (or `[]` if the bucket row is missing); a service-admin JWT sees every
+bucket. Bucket creation/deletion requires a service-admin JWT. Deleting
+`default` is forbidden and deleting a non-empty bucket returns
+`409 BucketNotEmpty`.
 
 Listing parameters:
 
@@ -149,13 +150,13 @@ restore ACLs. Deleting a tree container returns `409 TreeContainerDeleteNotSuppo
 `DocumentSummary` is `{id, bucket, key, address, title, kind: 'tree', createdAt, updatedAt}`; every created document is a tree container.
 
 The flat collection routes are deprecated single-bucket aliases. A scope token
-uses its own bucket and prefix; the service token or dev wildcard uses
-`default` unless `?bucket=` is supplied. They never cross a bucket on their
-own and keep the `{ documents }` shape with `sort=updated` order.
+uses its own bucket and prefix; a service-admin JWT uses `default` unless
+`?bucket=` is supplied. They never cross a bucket on their own and keep the
+`{ documents }` shape with `sort=updated` order.
 
 Move requires `owner` on the source document and a scope token with no `doc`
 claim. The token must contain both source and destination; crossing buckets
-requires the service token. Destination collision is `409 KeyAlreadyExists`,
+requires a service-admin JWT. Destination collision is `409 KeyAlreadyExists`,
 and a successful move is audited in `document_moves` and closes all live
 Hocuspocus connections for the document. Moving to the same address is a
 no-op.
@@ -183,8 +184,8 @@ The service/ops CLI path (`npm run templates:publish`) remains available.
 
 The caller's token selects the bucket scope; deployment-wide templates are
 always included. A `bucket` query may name another bucket only for the service
-token or dev wildcard; an ordinary token naming a different bucket is rejected
-with `403 AccessDenied`. A template outside the caller scope returns
+token or a service-admin JWT; an ordinary token naming a different bucket is
+rejected with `403 AccessDenied`. A template outside the caller scope returns
 `404 TemplateNotFound`. Creation is tree-only: an unqualified request pins the
 deployment default (the blank tree unless configured otherwise).
 

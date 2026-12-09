@@ -1,0 +1,14 @@
+{
+  "intentionalChanges": [
+    {
+      "file": "package.json",
+      "sha256": "dbb1034d25c83a35c943478d7681ea3564b6b91bf24894126282209a76376ea1",
+      "reason": "JWT-only local onboarding: the root dev script starts the full Dex/BFF/SPA stack; no other root manifest field changes."
+    },
+    {
+      "file": "packages/server/package.json",
+      "sha256": "5c3fc7f499a8370f7f6788be3c32890c1f797dff49ac5288f637b01f1d4d915a",
+      "reason": "JWT-only token CLI: expose the flowdoc-token bin for the built dist/token-cli.js; dependencies are unchanged."
+    }
+  ]
+}

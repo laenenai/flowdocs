@@ -11,8 +11,12 @@ import {spawn} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {mkdir, writeFile} from 'node:fs/promises';
+import {rmSync} from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+
+import {createTokenIssuer} from './lib/token-issuer.mjs';
+import {ownerToken, writeAuthOverride} from './lib/harness-auth.mjs';
 
 import {AuthMessageType, writeAuthentication} from '@hocuspocus/common';
 // The raw client implements its own tiny sync/auth barrier below.
@@ -23,7 +27,11 @@ import * as Y from 'yjs';
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const PORT_BASE = Number(process.env.TREE_E2E_PORT_BASE ?? 43_000);
 const PORT_OVERRIDE = path.join(ROOT, '.superpowers', `tree-security-ports-${PORT_BASE}.yml`);
-const COMPOSE = ['compose', '-p', 'flowdoc-tree-e2e', '-f', 'docker-compose.multi.yml', '-f', PORT_OVERRIDE];
+const AUTH_OVERRIDE = path.join(ROOT, '.superpowers', `tree-security-auth-${process.pid}.yml`);
+const COMPOSE = ['compose', '-p', 'flowdoc-tree-e2e', '-f', 'docker-compose.multi.yml', '-f', PORT_OVERRIDE, '-f', AUTH_OVERRIDE];
+
+const issuer = await createTokenIssuer({audience: 'flowdoc-tree-security'});
+const setupToken = await ownerToken(issuer);
 const INSTANCES = [
   {name: 'server-1', api: `http://127.0.0.1:${PORT_BASE + 1}`, ws: `ws://127.0.0.1:${PORT_BASE + 134}`},
   {name: 'server-2', api: `http://127.0.0.1:${PORT_BASE + 2}`, ws: `ws://127.0.0.1:${PORT_BASE + 136}`},
@@ -33,17 +41,7 @@ const LIMIT_256K = 262_144;
 const LIMIT_16M = 16 * 1024 * 1024;
 const tokens = new Set();
 let shuttingDown = false;
-// The dev mint endpoint enforces 10 mints/minute per client key (the first
-// X-Forwarded-For hop, or the socket address). This proof legitimately mints
-// several tokens per scenario (one per room and one per mutation), so give
-// each mint its own synthetic client key. The limiter stays fully enforced;
-// this only models the distinct callers an ingress would present. It is
-// harness-only and does not alter the token or any assertion.
-let mintClients = 0;
-function nextMintClient() {
-  mintClients += 1;
-  return `10.${(mintClients >>> 16) & 0xff}.${(mintClients >>> 8) & 0xff}.${mintClients & 0xff}`;
-}
+
 
 function log(line) { console.log(line); }
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
@@ -141,17 +139,15 @@ async function waitFor(label, read, predicate = Boolean, timeoutMs = 30_000) {
   }
   throw new Error(`${label} failed: ${error ?? JSON.stringify(last)}`);
 }
-async function devToken(instance, treeId, role = 'owner', documentId) {
-  const body = await api(instance, '/api/dev/token', {
-    method: 'POST',
-    headers: {'content-type': 'application/json', 'x-forwarded-for': nextMintClient()},
-    body: JSON.stringify({
-      bucket: 'default', prefix: '', role, name: 'Security proof',
-      treeGrants: [{treeId, bucket: 'default', prefix: '', role}],
-    }),
+async function documentToken(instance, treeId, role = 'owner', documentId) {
+  const token = await issuer.mint({
+    actor: {id: 'Security proof', name: 'Security proof'},
+    bucket: 'default', prefix: '', role,
+    ...(documentId === undefined ? {} : {documentId}),
+    treeGrants: [{treeId, bucket: 'default', prefix: '', role}],
   });
-  tokens.add(body.token);
-  return body.token;
+  tokens.add(token);
+  return token;
 }
 async function apiWithTree(instance, tree, token, method, pathname, version, body) {
   return api(instance, pathname, {
@@ -165,7 +161,7 @@ async function apiWithTree(instance, tree, token, method, pathname, version, bod
   });
 }
 async function currentTree(instance, tree) {
-  const token = await devToken(instance, tree.documentId);
+  const token = await documentToken(instance, tree.documentId);
   return apiWithTree(instance, tree, token, 'GET', `/api/documents/${tree.documentId}/tree`);
 }
 
@@ -311,7 +307,7 @@ class RawRoom {
 import {writeVarString, writeVarUint} from 'lib0/encoding';
 
 async function openRoom(instance, tree, documentId, state) {
-  const token = await devToken(instance, tree.documentId, 'owner', documentId);
+  const token = await documentToken(instance, tree.documentId, 'owner', documentId);
   const room = new RawRoom(instance, documentId, token, state);
   await room.authenticated();
   await room.sync();
@@ -450,25 +446,25 @@ async function storedRoomState(documentId) {
 }
 
 async function proveMutationFences(tree) {
-  const token1 = await devToken(ONE, tree.documentId);
+  const token1 = await documentToken(ONE, tree.documentId);
   await expectMutationCloses(tree, 'rename', () =>
     apiWithTree(ONE, tree, token1, 'PATCH', `/api/documents/${tree.documentId}/tree/nodes/${tree.rootId}`, 1, {label: 'Renamed security root'}));
-  const token2 = await devToken(ONE, tree.documentId);
+  const token2 = await documentToken(ONE, tree.documentId);
   await expectMutationCloses(tree, 'reorder/reparent', () =>
     apiWithTree(ONE, tree, token2, 'POST', `/api/documents/${tree.documentId}/tree/move`, 2,
       {nodeId: tree.firstId, parentId: tree.rootId, position: 1}));
-  const token3 = await devToken(ONE, tree.documentId);
+  const token3 = await documentToken(ONE, tree.documentId);
   const added = await expectMutationCloses(tree, 'add/content-bond creation', () =>
     apiWithTree(ONE, tree, token3, 'POST', `/api/documents/${tree.documentId}/tree/nodes`, 3,
       {parentId: tree.rootId, sectionTypeKey: 'details', placementKey: null, position: 2, label: 'Temporary child'}));
-  const token4 = await devToken(ONE, tree.documentId);
+  const token4 = await documentToken(ONE, tree.documentId);
   await expectMutationCloses(tree, 'subtree remove/detach', () =>
     apiWithTree(ONE, tree, token4, 'DELETE', `/api/documents/${tree.documentId}/tree/nodes/${added.node.id}`, 4, {}));
-  const token5 = await devToken(ONE, tree.documentId);
+  const token5 = await documentToken(ONE, tree.documentId);
   await expectMutationCloses(tree, 'restore/reattach', () =>
     apiWithTree(ONE, tree, token5, 'POST', `/api/documents/${tree.documentId}/tree/restore`, 5,
       {version: 4}));
-  const token6 = await devToken(ONE, tree.documentId);
+  const token6 = await documentToken(ONE, tree.documentId);
   const plan = await expectMutationCloses(tree, 'template apply', async (current) => {
     const preview = await apiWithTree(ONE, tree, token6, 'POST', `/api/documents/${tree.documentId}/tree/template/preview`, undefined,
       {templateVersion: '1.1.0'});
@@ -487,7 +483,7 @@ async function proveDroppedWakeupRecovery(tree) {
   const pids = await sqlValue("SELECT string_agg(pid::text, ',') FROM pg_stat_activity WHERE datname = 'lexical' AND query = 'LISTEN document_tree'");
   if (pids !== '') await sql(`SELECT pg_terminate_backend(pid::int) FROM unnest(string_to_array(${literal(pids)}, ',')) AS pid`);
   await Promise.all(rooms.map((room) => room.waitClosed(20_000)));
-  const token = await devToken(ONE, tree.documentId);
+  const token = await documentToken(ONE, tree.documentId);
   await apiWithTree(ONE, tree, token, 'PATCH', `/api/documents/${tree.documentId}/tree/nodes/${tree.rootId}`, current.treeVersion,
     {label: 'Mutation while wake-ups were dropped'});
   const started = Date.now();
@@ -512,7 +508,7 @@ async function proveDroppedWakeupRecovery(tree) {
   log('dropped Redis subscription: rooms closed, admission paused, heartbeat/reconciliation recovered');
 
   const databasePair = await openPair(tree);
-  const deniedToken = await devToken(TWO, tree.documentId, 'owner', tree.rootContentId);
+  const deniedToken = await documentToken(TWO, tree.documentId, 'owner', tree.rootContentId);
   // Detach rather than stop Postgres: the harness database intentionally uses
   // tmpfs, while a real network outage must preserve durable state for the
   // subsequent reconciliation proof.
@@ -550,7 +546,7 @@ async function proveStaleDebouncedStore(tree) {
   // Prepare authorization and the expected tree version before the edit. No
   // token mint or read RTT is allowed to consume the one-second debounce.
   const current = await currentTree(TWO, tree);
-  const token = await devToken(TWO, tree.documentId);
+  const token = await documentToken(TWO, tree.documentId);
   const baselineRevision = await storedRevision(tree.rootContentId);
   const baselineHistorySeq = await storedHistorySeq(tree.rootContentId);
   const staleMarker = `stale-pre-revocation-${randomUUID()}`;
@@ -935,7 +931,7 @@ async function proveWireAndDocumentLimits(tree) {
   observer.close();
   log('post-merge 16 MiB + 1: isolated rejection, no live/broadcast/history/cache/index/revision/debounced commit');
 
-  const resumed = new RawRoom(ONE, tree.rootContentId, await devToken(ONE, tree.documentId, 'owner', tree.rootContentId), room.state());
+  const resumed = new RawRoom(ONE, tree.rootContentId, await documentToken(ONE, tree.documentId, 'owner', tree.rootContentId), room.state());
   await resumed.authenticated();
   await resumed.sendUpdate(finalUpdate);
   const exactState = resumed.state();
@@ -956,12 +952,17 @@ async function proveWireAndDocumentLimits(tree) {
 async function startStack() {
   log('# collaboration security e2e (two real instances)');
   await mkdir(path.dirname(PORT_OVERRIDE), {recursive: true});
-  // Publish only on host loopback: the dev-auth instances are intentionally
+  writeAuthOverride(AUTH_OVERRIDE, issuer);
+  // Publish only on host loopback: the proof instances are intentionally
   // isolated to this machine, and the in-container listeners bind 0.0.0.0
   // (docker-compose.multi.yml) so the published ports actually forward.
   await writeFile(PORT_OVERRIDE, `services:\n${[1, 2, 3].map((n) => `  server-${n}:\n    ports: !override\n      - "127.0.0.1:${PORT_BASE + n}:3000"\n      - "127.0.0.1:${PORT_BASE + 132 + n * 2}:1234"\n      - "127.0.0.1:${PORT_BASE + 232 + n * 2}:1235"`).join('\n')}\n`);
   await compose(['down', '-v', '--remove-orphans']).catch(() => undefined);
   await compose(['up', '-d', '--build', '--wait', '--wait-timeout', '300']);
+  process.once('exit', () => {
+    issuer.cleanup();
+    rmSync(AUTH_OVERRIDE, {force: true});
+  });
   for (const instance of INSTANCES) {
     await waitFor(`${instance.name} ready`, () => fetchJson(`${instance.api}/api/ready`),
       (result) => result.ok && result.body?.ready === true, 60_000);

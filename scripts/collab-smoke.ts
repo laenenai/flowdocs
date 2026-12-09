@@ -1,6 +1,9 @@
 import {HocuspocusProvider} from '@hocuspocus/provider';
 import * as Y from 'yjs';
 
+import {unwrapCreatedDocument} from './lib/document-create.mjs';
+import {mintFromEnvironment} from './lib/token-issuer.mjs';
+
 const API_URL = process.env.COLLAB_API_URL ?? 'http://localhost:3000';
 const WS_URL = process.env.COLLAB_WS_URL ?? 'ws://localhost:1234';
 
@@ -30,29 +33,32 @@ function connect(documentId: string, token?: string) {
   return {doc, provider};
 }
 
-async function devToken(documentId: string, role = 'owner', name = 'Collab smoke') {
-  const response = await fetch(`${API_URL}/api/dev/token`, {
-    method: 'POST',
-    headers: {'content-type': 'application/json'},
-    body: JSON.stringify({documentId, role, name}),
+async function smokeToken(documentId: string, role = 'owner', name = 'Collab smoke') {
+  return mintFromEnvironment({
+    actor: {id: name, name},
+    bucket: 'default',
+    documentId,
+    role,
   });
-  if (!response.ok) {
-    throw new Error(`Dev token failed: ${response.status}`);
-  }
-  return ((await response.json()) as {token: string}).token;
 }
 
 async function main() {
+  const setupToken = await mintFromEnvironment({
+    actor: {id: 'collab-smoke', name: 'Collab smoke'},
+    bucket: 'default',
+    role: 'owner',
+  });
   const created = await fetch(`${API_URL}/api/documents`, {
     method: 'POST',
-    headers: {'content-type': 'application/json'},
+    headers: {authorization: `Bearer ${setupToken}`, 'content-type': 'application/json'},
     body: JSON.stringify({title: 'Collab smoke'}),
   });
   if (!created.ok) {
     throw new Error(`Create failed: ${created.status}`);
   }
-  const document = (await created.json()) as {id: string};
-  const token = await devToken(document.id);
+  const createdBody = (await created.json()) as {document: {id: string}};
+  const document = createdBody.document;
+  const token = await smokeToken(document.id);
 
   const a = connect(document.id, token);
   const b = connect(document.id, token);
@@ -103,18 +109,17 @@ async function main() {
   );
   console.log('unknown document rejected: ok');
 
-  // The dev-token route rejects unknown documents (404), so a wrong-document
-  // token has to be minted for a second real document.
+  // A wrong-document token has to be minted for a second real document.
   const otherResponse = await fetch(`${API_URL}/api/documents`, {
     method: 'POST',
-    headers: {'content-type': 'application/json'},
+    headers: {authorization: `Bearer ${setupToken}`, 'content-type': 'application/json'},
     body: JSON.stringify({title: 'Collab smoke (other)'}),
   });
   if (!otherResponse.ok) {
     throw new Error(`Create failed: ${otherResponse.status}`);
   }
-  const otherDocument = (await otherResponse.json()) as {id: string};
-  const wrongDocumentToken = await devToken(otherDocument.id);
+  const otherDocument = unwrapCreatedDocument(await otherResponse.json());
+  const wrongDocumentToken = await smokeToken(otherDocument.id);
   await expectRejected(
     document.id,
     wrongDocumentToken,
@@ -123,7 +128,7 @@ async function main() {
   console.log('wrong-document token rejected: ok');
 
   for (const role of ['viewer', 'commenter'] as const) {
-    const readOnlyToken = await devToken(document.id, role, role);
+    const readOnlyToken = await smokeToken(document.id, role, role);
     const owner = connect(document.id, token);
     const readOnly = connect(document.id, readOnlyToken);
     await Promise.all([waitForSync(owner.provider), waitForSync(readOnly.provider)]);

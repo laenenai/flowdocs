@@ -4,7 +4,8 @@ import type {PoolClient} from 'pg';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import * as Y from 'yjs';
 
-import {getDevUser} from './auth.js';
+const TEST_ACTOR = {id: 'test-user', name: 'Test User', color: '#64748b'};
+
 import {
   DocumentLockTimeoutError,
   withAgentDocumentLock,
@@ -124,7 +125,7 @@ describe('agent document writes', () => {
   it('runs the write inside the postgres agent lock', async () => {
     const hocuspocus = fakeHocuspocusWithEmptyDoc();
 
-    await importDocumentMarkdown(hocuspocus, 'doc-1', '# hello', getDevUser());
+    await importDocumentMarkdown(hocuspocus, 'doc-1', '# hello', TEST_ACTOR);
 
     expect(withAgentDocumentLock).toHaveBeenCalledWith(
       'doc-1',
@@ -148,7 +149,7 @@ describe('agent document writes', () => {
       hocuspocus,
       'doc-1',
       EMPTY_EDITOR_STATE,
-      getDevUser(),
+      TEST_ACTOR,
     );
 
     expect(withAgentDocumentLock).toHaveBeenCalledWith(
@@ -173,7 +174,7 @@ describe('agent document writes', () => {
     vi.mocked(readStoredState).mockResolvedValue(persistedStateAheadOfRoom());
 
     await expect(
-      importDocumentMarkdown(hocuspocus, 'doc-1', '# hello', getDevUser()),
+      importDocumentMarkdown(hocuspocus, 'doc-1', '# hello', TEST_ACTOR),
     ).rejects.toMatchObject({status: 503, code: 'DocumentSyncPending'});
 
     const connection = hocuspocus.connections[0];
@@ -199,7 +200,7 @@ describe('agent document writes', () => {
     );
 
     await expect(
-      importDocumentMarkdown(hocuspocus, 'doc-1', '# hello', getDevUser()),
+      importDocumentMarkdown(hocuspocus, 'doc-1', '# hello', TEST_ACTOR),
     ).rejects.toMatchObject({
       status: 503,
       code: 'DocumentLockTimeout',

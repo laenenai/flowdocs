@@ -9,8 +9,9 @@ grep -q '/ws/ready' deploy/haproxy/haproxy.cfg
 # Structural production-config guards (the full proof — booting the real
 # env validation with the rendered environment — lives in
 # packages/server/src/nomad-production-config.test.ts):
-#   * jwt mode must render a service token or opt out of collection routes
-#     (env.ts refuses the job at boot otherwise);
+#   * the API job must render issuer/audience plus exactly one key source,
+#     and must not render AUTH_MODE, AUTH_SERVICE_TOKEN, or the removed
+#     unsafe flag (env.ts refuses the job at boot otherwise);
 #   * the production DATABASE_URL must verify the server certificate
 #     (sslmode=verify-full + the rendered cluster CA), never rely on
 #     encryption-only sslmode=require;
@@ -19,7 +20,17 @@ grep -q '/ws/ready' deploy/haproxy/haproxy.cfg
 #     collaboration is fenced);
 #   * the ingress must set X-Forwarded-For (trusted replacement) or the
 #     per-instance limiter keys every client to the proxy's address.
-grep -q 'AUTH_SERVICE_TOKEN=' deploy/nomad/flowdoc-api.nomad.hcl
+! grep -qE 'AUTH_MODE|AUTH_SERVICE_TOKEN|ALLOW_UNSAFE_PUBLIC_DEV_AUTH' deploy/nomad/flowdoc-api.nomad.hcl
+grep -q 'AUTH_ISSUER' deploy/nomad/flowdoc-api.nomad.hcl
+grep -q 'AUTH_AUDIENCE' deploy/nomad/flowdoc-api.nomad.hcl
+jwks_sources=$(grep -cE '^[[:space:]]*AUTH_JWKS_URL[[:space:]]*=[[:space:]]*"[^"]+"' deploy/nomad/flowdoc-api.nomad.hcl || true)
+public_key_sources=$(grep -cE '^[[:space:]]*AUTH_PUBLIC_KEY_FILE[[:space:]]*=[[:space:]]*"[^"]+"' deploy/nomad/flowdoc-api.nomad.hcl || true)
+if [ "$((jwks_sources + public_key_sources))" -ne 1 ]; then
+  echo "deploy/nomad/flowdoc-api.nomad.hcl must set exactly one of AUTH_JWKS_URL or AUTH_PUBLIC_KEY_FILE" >&2
+  exit 1
+fi
+grep -q 'API_BIND_HOST.*0.0.0.0' deploy/nomad/flowdoc-api.nomad.hcl
+grep -q 'COLLAB_BIND_HOST.*0.0.0.0' deploy/nomad/flowdoc-api.nomad.hcl
 grep -q 'sslmode=verify-full&sslrootcert=' deploy/nomad/flowdoc-api.nomad.hcl
 # Migration job TLS hardening (review I7 remediation): the DDL-owner
 # connection must verify the server certificate with the same rendered

@@ -4,6 +4,7 @@ import {fileURLToPath} from 'node:url';
 
 import {config as loadEnv} from 'dotenv';
 
+import {resolveRepoFile} from './config-paths.js';
 import {readFlowdocLimits} from './flowdoc/limits.js';
 import {readDefaultTreeTemplate} from './templates/default-tree.js';
 
@@ -47,17 +48,6 @@ function readBool(name: string, fallback: boolean): boolean {
   throw new Error(`${name} must be "true" or "false"`);
 }
 
-function readAuthMode(): 'dev' | 'jwt' {
-  const raw = process.env.AUTH_MODE?.trim();
-  // Fail closed: JWT is the only implicit mode. Dev must be explicitly opted
-  // into with AUTH_MODE=dev (and is forbidden in production below).
-  const mode = raw || 'jwt';
-  if (mode !== 'dev' && mode !== 'jwt') {
-    throw new Error('AUTH_MODE must be "dev" or "jwt"');
-  }
-  return mode;
-}
-
 function readEncryptionProvider(nodeEnv: string): 'local' | 'openbao' {
   const raw = process.env.ENCRYPTION_PROVIDER?.trim();
   // Production defaults to the managed key service. Local keys are a
@@ -91,21 +81,34 @@ function readStorageProvider(nodeEnv: string): 'local' | 's3' {
 }
 
 const NODE_ENV = process.env.NODE_ENV ?? 'development';
-const AUTH_MODE = readAuthMode();
-const ALLOW_UNSAFE_PUBLIC_DEV_AUTH = readBool('ALLOW_UNSAFE_PUBLIC_DEV_AUTH', false);
-if (ALLOW_UNSAFE_PUBLIC_DEV_AUTH && NODE_ENV === 'production') {
-  throw new Error('ALLOW_UNSAFE_PUBLIC_DEV_AUTH is never allowed in production');
+
+/**
+ * Refuse every removed dev-auth setting, including a no-op AUTH_MODE=jwt.
+ * A blank/whitespace value counts as unset.
+ */
+function refuseRemovedAuthEnvironment(): void {
+  if ((process.env.AUTH_MODE ?? '').trim() !== '') {
+    throw new Error(
+      'AUTH_MODE was removed; the server always verifies JWTs. Remove AUTH_MODE and set AUTH_ISSUER/AUTH_AUDIENCE plus AUTH_JWKS_URL or AUTH_PUBLIC_KEY_FILE.',
+    );
+  }
+  if (readBool('ALLOW_UNSAFE_PUBLIC_DEV_AUTH', false)) {
+    throw new Error(
+      'ALLOW_UNSAFE_PUBLIC_DEV_AUTH no longer has any effect; remove it.',
+    );
+  }
+  if ((process.env.AUTH_SERVICE_TOKEN ?? '').trim() !== '') {
+    throw new Error(
+      'AUTH_SERVICE_TOKEN was replaced by short-lived service JWTs; remove it and mint a service token with `mise run token -- --service`.',
+    );
+  }
 }
-export function isLoopbackBindHost(value: string): boolean {
-  const host = value.trim().toLowerCase();
-  return host === 'localhost' || host === '::1' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host);
-}
-const API_BIND_HOST = process.env.API_BIND_HOST?.trim() || (AUTH_MODE === 'dev' ? '127.0.0.1' : '0.0.0.0');
-const COLLAB_BIND_HOST = process.env.COLLAB_BIND_HOST?.trim() || (AUTH_MODE === 'dev' ? '127.0.0.1' : '0.0.0.0');
-if (AUTH_MODE === 'dev' && !ALLOW_UNSAFE_PUBLIC_DEV_AUTH &&
-  (!isLoopbackBindHost(API_BIND_HOST) || !isLoopbackBindHost(COLLAB_BIND_HOST))) {
-  throw new Error('Dev authentication is loopback-only; set ALLOW_UNSAFE_PUBLIC_DEV_AUTH=true only for an explicitly isolated development deployment');
-}
+refuseRemovedAuthEnvironment();
+
+// Loopback is the safe default in every environment; container and production
+// deployments set 0.0.0.0 explicitly (see the deployment contract).
+const API_BIND_HOST = process.env.API_BIND_HOST?.trim() || '127.0.0.1';
+const COLLAB_BIND_HOST = process.env.COLLAB_BIND_HOST?.trim() || '127.0.0.1';
 
 // Dev and test convenience: apply pending migrations before listening.
 // Production defaults to an explicit migration step and fails fast otherwise.
@@ -117,12 +120,6 @@ const ALLOW_PENDING_MIGRATIONS = readBool(
 if (ALLOW_PENDING_MIGRATIONS && NODE_ENV === 'production') {
   throw new Error(
     'ALLOW_PENDING_MIGRATIONS is not allowed when NODE_ENV=production; run npm run db:migrate',
-  );
-}
-
-if (AUTH_MODE === 'dev' && NODE_ENV === 'production') {
-  throw new Error(
-    'AUTH_MODE=dev is not allowed when NODE_ENV=production; use AUTH_MODE=jwt',
   );
 }
 
@@ -192,24 +189,19 @@ const API_DOCS_ENABLED = readBool('API_DOCS_ENABLED', true);
 
 const AUTH_JWKS_URL = process.env.AUTH_JWKS_URL?.trim() ?? '';
 const AUTH_PUBLIC_KEY_FILE = process.env.AUTH_PUBLIC_KEY_FILE?.trim() ?? '';
-const AUTH_SERVICE_TOKEN = process.env.AUTH_SERVICE_TOKEN?.trim() ?? '';
 const AUTH_DISABLE_COLLECTION_ROUTES =
   process.env.AUTH_DISABLE_COLLECTION_ROUTES?.trim() === 'true';
 
-if (AUTH_MODE === 'jwt') {
-  if (!process.env.AUTH_ISSUER?.trim()) {
-    throw new Error('AUTH_ISSUER is required when AUTH_MODE=jwt');
-  }
-  if (!AUTH_JWKS_URL && !AUTH_PUBLIC_KEY_FILE) {
-    throw new Error(
-      'AUTH_JWKS_URL or AUTH_PUBLIC_KEY_FILE is required when AUTH_MODE=jwt',
-    );
-  }
-  if (!AUTH_SERVICE_TOKEN && !AUTH_DISABLE_COLLECTION_ROUTES) {
-    throw new Error(
-      'AUTH_SERVICE_TOKEN is required when AUTH_MODE=jwt; set AUTH_DISABLE_COLLECTION_ROUTES=true to expose document routes without collection create/list',
-    );
-  }
+if (!process.env.AUTH_ISSUER?.trim()) {
+  throw new Error('AUTH_ISSUER is required');
+}
+if (AUTH_JWKS_URL !== '' && AUTH_PUBLIC_KEY_FILE !== '') {
+  throw new Error(
+    'AUTH_JWKS_URL and AUTH_PUBLIC_KEY_FILE are mutually exclusive; set exactly one.',
+  );
+}
+if (AUTH_JWKS_URL === '' && AUTH_PUBLIC_KEY_FILE === '') {
+  throw new Error('AUTH_JWKS_URL or AUTH_PUBLIC_KEY_FILE is required.');
 }
 
 const API_PORT = readInt('API_PORT', 3000);
@@ -294,6 +286,16 @@ const DEFAULT_TREE_TEMPLATE = readDefaultTreeTemplate(
   process.env.FLOWDOC_DEFAULT_TREE_TEMPLATE,
 );
 
+// Local environments document `.data/openbao-token`, but npm workspace scripts
+// run the server with cwd=packages/server while the app stack writes the token
+// at the repo root. Resolve relative token paths against the repo root so every
+// entry point reads the file `openbao-init-dev` wrote.
+const OPENBAO_TOKEN_FILE_VALUE = process.env.OPENBAO_TOKEN_FILE?.trim() ?? '';
+const OPENBAO_TOKEN_FILE =
+  OPENBAO_TOKEN_FILE_VALUE === ''
+    ? ''
+    : resolveRepoFile(OPENBAO_TOKEN_FILE_VALUE);
+
 export const env = {
   NODE_ENV,
   DATABASE_URL:
@@ -303,7 +305,6 @@ export const env = {
   COLLAB_PORT,
   API_BIND_HOST,
   COLLAB_BIND_HOST,
-  ALLOW_UNSAFE_PUBLIC_DEV_AUTH,
   TREE_PRIVACY_HMAC_KEY: process.env.TREE_PRIVACY_HMAC_KEY?.trim() ?? '',
   TREE_RETENTION_PURGE_ENABLED: readBool('TREE_RETENTION_PURGE_ENABLED', false),
   TREE_RETENTION_SIGNOFF: process.env.TREE_RETENTION_SIGNOFF?.trim() ?? '',
@@ -339,14 +340,12 @@ export const env = {
   TRANSLATION_API_KEY: process.env.TRANSLATION_API_KEY ?? '',
   TRANSLATION_TIMEOUT_MS: readInt('TRANSLATION_TIMEOUT_MS', 15000),
   API_DOCS_ENABLED,
-  AUTH_MODE,
   AUTH_ISSUER:
     process.env.AUTH_ISSUER?.trim() || 'http://localhost:3000',
   AUTH_AUDIENCE:
     process.env.AUTH_AUDIENCE?.trim() || 'lexical-collab',
   AUTH_JWKS_URL,
   AUTH_PUBLIC_KEY_FILE,
-  AUTH_SERVICE_TOKEN,
   AUTH_DISABLE_COLLECTION_ROUTES,
   AUTO_MIGRATE,
   ALLOW_PENDING_MIGRATIONS,
@@ -355,7 +354,7 @@ export const env = {
   ENCRYPTION_DEV_KEY: process.env.ENCRYPTION_DEV_KEY?.trim() ?? '',
   ENCRYPTION_ALLOW_LEGACY_PLAINTEXT,
   OPENBAO_ADDR: process.env.OPENBAO_ADDR?.trim() ?? '',
-  OPENBAO_TOKEN_FILE: process.env.OPENBAO_TOKEN_FILE?.trim() ?? '',
+  OPENBAO_TOKEN_FILE,
   OPENBAO_TOKEN: process.env.OPENBAO_TOKEN?.trim() ?? '',
   OPENBAO_ALLOW_HTTP,
   OPENBAO_TRANSIT_MOUNT:

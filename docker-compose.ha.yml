@@ -27,8 +27,10 @@
 # which environment produced each result.
 #
 # Differences from the production contract, on purpose:
-#   - AUTH_MODE=dev, local dev encryption key, local asset storage (chaos
-#     assertions are about correctness under failure, not authz);
+#   - the chaos harness injects a per-run JWT issuer through a generated
+#     Compose override, alongside a local dev encryption key and local asset
+#     storage (chaos assertions are about correctness under failure, not
+#     authz);
 #   - no Redis TLS/ACL here: Sentinel reconfiguration (REPLICAOF) needs
 #     administrative commands that the production application user must
 #     never hold. The production ACL is deploy/redis/acl.txt.
@@ -47,7 +49,8 @@ networks:
     name: flowdoc-ha
 
 x-ha-server-env: &ha-server-env
-  # Local test stack: AUTH_MODE=dev is refused under NODE_ENV=production.
+  # Local test stack: the chaos harness's JWT override supplies the issuer
+  # and mounts its public PEM at /run/flowdoc-auth/public.pem.
   NODE_ENV: development
   # Spilo bootstraps the `postgres` database and the `postgres` superuser;
   # pg-lb fronts whichever Patroni node is currently primary.
@@ -56,7 +59,8 @@ x-ha-server-env: &ha-server-env
   # REDIS_URL, exactly like production. REDIS_NAME is required with it.
   REDIS_SENTINELS: sentinel-1:26379,sentinel-2:26379,sentinel-3:26379
   REDIS_NAME: mymaster
-  AUTH_MODE: dev
+  API_BIND_HOST: "0.0.0.0"
+  COLLAB_BIND_HOST: "0.0.0.0"
   AUTO_MIGRATE: "true"
   ENCRYPTION_PROVIDER: local
   ENCRYPTION_DEV_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
@@ -320,9 +324,9 @@ services:
       <<: *ha-server-env
       INSTANCE_ID: server-1
     ports:
-      - "3001:3000"
-      - "1234:1234"
-      - "1235:1235"
+      - "127.0.0.1:3001:3000"
+      - "127.0.0.1:1234:1234"
+      - "127.0.0.1:1235:1235"
     depends_on: *ha-server-depends
     # Boot races with Patroni's first leader election are expected on a
     # cold start; retry like a real scheduler would.
@@ -334,9 +338,9 @@ services:
       <<: *ha-server-env
       INSTANCE_ID: server-2
     ports:
-      - "3002:3000"
-      - "1236:1234"
-      - "1237:1235"
+      - "127.0.0.1:3002:3000"
+      - "127.0.0.1:1236:1234"
+      - "127.0.0.1:1237:1235"
     depends_on: *ha-server-depends
     restart: unless-stopped
 
@@ -346,8 +350,8 @@ services:
       <<: *ha-server-env
       INSTANCE_ID: server-3
     ports:
-      - "3003:3000"
-      - "1238:1234"
-      - "1239:1235"
+      - "127.0.0.1:3003:3000"
+      - "127.0.0.1:1238:1234"
+      - "127.0.0.1:1239:1235"
     depends_on: *ha-server-depends
     restart: unless-stopped

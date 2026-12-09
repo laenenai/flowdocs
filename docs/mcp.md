@@ -51,15 +51,11 @@ only needs the HTTP API to be reachable.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `COLLAB_API_URL` | `http://localhost:3000` | FlowDoc HTTP API origin. |
-| `COLLAB_API_TOKEN` | unset | Bearer token. In production this must be a scoped JWT. In dev mode it may be omitted. |
+| `COLLAB_API_TOKEN` | required | Bearer JWT. Mint one with `mise run token`; startup fails without it. |
 | `COLLAB_BUCKET` | unset | Default bucket for bucket-scoped tools. If unset, the tools use the only visible bucket or require an explicit `bucket` argument. |
-| `COLLAB_ACTOR_ID` | unset | Dev-mode actor id sent as `X-Actor-Id`. |
-| `COLLAB_ACTOR_NAME` | unset | Dev-mode actor name sent as `X-Actor-Name`. |
-| `COLLAB_ACTOR_COLOR` | unset | Dev-mode actor color sent as `X-Actor-Color`. |
 
-`X-Actor-*` headers are ignored when a verified JWT is present. Production must
-mint a scoped JWT and set `COLLAB_API_TOKEN`; the actor then comes from the
-verified claims.
+`X-Actor-*` headers are never trusted. The actor and role come from the verified
+JWT claims.
 
 ### Bucket selection
 

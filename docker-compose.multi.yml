@@ -15,10 +15,10 @@
 #   server-2:  API 3002 | WS 1236 | WS health 1237
 #   server-3:  API 3003 | WS 1238 | WS health 1239
 #
-# The checked-in mappings bind 127.0.0.1: this is a local dev/proof stack with
-# dev auth, and the harnesses connect from the same machine. A remote or
-# multi-host run must add an explicit port override (as the tree proof scripts
-# do with their generated `!override` files) instead of loosening this stack.
+# The checked-in mappings bind 127.0.0.1: this is a local JWT proof stack and
+# the harnesses connect from the same machine. A remote or multi-host run must
+# add an explicit port override (as the tree proof scripts do with their
+# generated `!override` files) instead of loosening this stack.
 #
 # There is deliberately no ingress in this stack: the e2e harness hits the
 # instances directly, so the no-affinity routing claims (client B on
@@ -26,10 +26,12 @@
 # are asserted against the instances, not against a load balancer. The
 # production ingress lives in deploy/haproxy/haproxy.cfg.
 #
-# This is a local development/proof stack: AUTH_MODE=dev, a local dev
-# encryption key, and local asset storage. Production deployments (see
-# deploy/vm/README.md) run AUTH_MODE=jwt, ENCRYPTION_PROVIDER=openbao,
-# STORAGE_PROVIDER=s3, AUTO_MIGRATE=false.
+# This is a local development/proof stack: a harness-generated Compose
+# override supplies the per-run JWT issuer (mounting its public PEM at
+# /run/flowdoc-auth/public.pem), a local dev encryption key, and local asset
+# storage. Production deployments (see deploy/vm/README.md) run with an
+# OpenBao-backed encryption key, S3 storage, AUTO_MIGRATE=false, and their
+# own JWT issuer.
 #
 # Usage:
 #   docker compose -f docker-compose.multi.yml up -d --wait
@@ -45,25 +47,20 @@ networks:
     name: flowdoc-multi
 
 x-server-env: &server-env
-  # The image sets NODE_ENV=production, which refuses AUTH_MODE=dev; this
-  # is a local test stack, so pin the development environment explicitly.
+  # The image sets NODE_ENV=production; this local test stack pins the
+  # development environment explicitly for its local providers.
   NODE_ENV: development
   DATABASE_URL: postgres://lexical:lexical@db:5432/lexical
   # Same Redis for every instance — the cross-instance transport.
   REDIS_URL: redis://redis:6379
-  # Local stack only; production requires AUTH_MODE=jwt.
-  AUTH_MODE: dev
+  # Auth is supplied by the harness-generated Compose override. It sets
+  # AUTH_ISSUER, AUTH_AUDIENCE, and AUTH_PUBLIC_KEY_FILE and bind-mounts the
+  # per-run public PEM at /run/flowdoc-auth/public.pem. Running this file
+  # alone cannot boot the app: JWT verification is mandatory.
+  #
   # The harnesses reach each instance through its published host port and
-  # through the shared Docker network. In dev auth mode the server otherwise
-  # binds the API and collaboration listeners to loopback *inside* the
-  # container (see packages/server/src/env.ts), so Docker's published-port
-  # proxy accepts the host connection and immediately resets it: the in-
-  # container probe works but no host/peer client can connect. Bind the
-  # listeners to the container interface and acknowledge the explicit
-  # containment override that dev auth requires for a non-loopback bind.
-  # This stack is an isolated local proof stack, never a production
-  # deployment (production uses AUTH_MODE=jwt and defaults to 0.0.0.0).
-  ALLOW_UNSAFE_PUBLIC_DEV_AUTH: "true"
+  # through the shared Docker network, so the listeners bind the container
+  # interface rather than loopback.
   API_BIND_HOST: "0.0.0.0"
   COLLAB_BIND_HOST: "0.0.0.0"
   # Local stack convenience: races between the three instances are

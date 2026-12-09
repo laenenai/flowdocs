@@ -11,15 +11,11 @@ the OpenAPI surface. MCP tools are documented in the [MCP guide](mcp.md).
 
 Base URL for local development: `http://localhost:3000`.
 
-## Authentication modes
-
-`AUTH_MODE` defaults to **`jwt`**. Dev mode must be explicitly opted into and is
-refused when `NODE_ENV=production`.
-
-### JWT mode (production)
+## Authentication
 
 REST uses `Authorization: Bearer <jwt>`. Hocuspocus uses the provider `token`
-option (the editor's `accessToken` prop).
+option (the editor's `accessToken` prop). Every request must carry a verified
+JWT; there is no tokenless or dev-mode fallback.
 
 The host backend mints a short-lived token scoped to one bucket, one
 folder-boundary prefix, and one base role. It may optionally narrow to one
@@ -69,57 +65,32 @@ is also sent in place). See
 JWT configuration:
 
 ```dotenv
-AUTH_MODE=jwt
 AUTH_ISSUER=https://app.example.com
 AUTH_AUDIENCE=lexical-collab
 AUTH_JWKS_URL=https://app.example.com/.well-known/jwks.json
-# or AUTH_PUBLIC_KEY_FILE=/path/to/public.pem
-AUTH_SERVICE_TOKEN=<long-random-service-token>
+# or exactly one of: AUTH_PUBLIC_KEY_FILE=/path/to/public.pem
 AUTH_DISABLE_COLLECTION_ROUTES=false
 ```
 
-`AUTH_ISSUER` is required. One of `AUTH_JWKS_URL` or `AUTH_PUBLIC_KEY_FILE` is
-required. `AUTH_SERVICE_TOKEN` is required unless collection routes are disabled
-with `AUTH_DISABLE_COLLECTION_ROUTES=true`.
+`AUTH_ISSUER` is required, and exactly one of `AUTH_JWKS_URL` or
+`AUTH_PUBLIC_KEY_FILE` must be set. The retired dev-auth variables fail startup
+instead of being ignored.
 
-`AUTH_SERVICE_TOKEN` is the system/admin credential for bucket administration
-and cross-bucket moves only. It is **not** accepted by document content routes
-or Hocuspocus.
+Bucket administration and cross-bucket moves use a short-lived service-admin
+JWT (`service` + `admin` claims). A service JWT with a concrete bucket, prefix,
+and role is also a normal scoped credential for document and collaboration
+access, subject to the usual checks. Mint an admin token with
+`mise run token -- --service --admin`.
 
-### Dev mode (local only)
-
-```dotenv
-AUTH_MODE=dev
-```
-
-`POST /api/dev/token` signs a real short-lived Ed25519 JWT with an in-memory
-keypair. Tokens expire after one hour. The keypair is never persisted;
-restarting the server invalidates all dev tokens.
-
-Request either a document token or a bucket/prefix token — never both:
-
-```json
-{"documentId": "2e9fd023-7bee-4270-a2b2-18d630b7b041", "role": "editor", "name": "Ada"}
-```
-
-```json
-{"bucket": "default", "prefix": "contracts/", "role": "editor", "name": "Ada"}
-```
-
-A document request may also carry `treeGrants`; each grant names a verified
-`treeId`, `bucket`, `prefix`, and `role`. The response is `{token}`.
-
-Requests without a token fall back to the built-in dev actor. MCP can send
-`COLLAB_ACTOR_ID`, `COLLAB_ACTOR_NAME`, and `COLLAB_ACTOR_COLOR` as
-`X-Actor-*` headers in dev mode.
+MCP and API-only clients must mint a document-scoped JWT with
+`mise run token`; identity headers are never trusted.
 
 ### Discovery and docs
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/health` | Pure liveness; `{ok: true}` without dependency checks. |
-| GET | `/api/ready` | Readiness for API traffic: Postgres, migrations, and drain state. |
-| GET | `/api/auth/config` | Public auth mode; `{mode: "dev" \| "jwt"}`. |
+| GET | `/api/ready` | Readiness for API traffic: Postgres, migrations, auth-verifier reachability, and drain state. |
 | GET | `/api` | API discovery document. |
 | GET | `/openapi.json`, `/api/openapi.json` | OpenAPI 3.1 document. |
 | GET | `/docs`, `/api/docs` | Swagger UI. |
@@ -199,8 +170,8 @@ publishes (administrator, or a bucket-wide owner for its own bucket). The CLI
 Creation returns `{document, treeVersion, rootId, template, placementMap}`.
 An unqualified create pins the deployment default. A template outside the
 caller scope returns `404 TemplateNotFound`; an ordinary token naming another
-bucket returns `403 AccessDenied`. Full shapes:
-[API — Templates](API.md#templates).
+bucket returns `403 AccessDenied`, while a service-admin JWT may inspect another
+bucket. Full shapes: [API — Templates](API.md#templates).
 
 ## Tree authoring and metadata
 

@@ -19,9 +19,13 @@
  */
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
+import {rmSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import process from 'node:process';
+
+import {createTokenIssuer} from './lib/token-issuer.mjs';
+import {ownerToken, writeAuthOverride} from './lib/harness-auth.mjs';
 
 import {
   HocuspocusProvider,
@@ -33,7 +37,11 @@ const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 const COMPOSE_PROJECT = 'flowdoc-tree-socket-e2e';
 const COMPOSE_FILE = 'docker-compose.multi.yml';
-const COMPOSE = ['compose', '-p', COMPOSE_PROJECT, '-f', COMPOSE_FILE];
+const AUTH_OVERRIDE = path.join(ROOT, '.superpowers', `tree-socket-auth-${process.pid}.yml`);
+const COMPOSE = ['compose', '-p', COMPOSE_PROJECT, '-f', COMPOSE_FILE, '-f', AUTH_OVERRIDE];
+
+const issuer = await createTokenIssuer({audience: 'flowdoc-tree-socket'});
+const setupToken = await ownerToken(issuer);
 const SERVER_1 = {
   name: 'server-1',
   api: 'http://127.0.0.1:3001',
@@ -122,6 +130,7 @@ async function waitFor(label, read, predicate, timeoutMs) {
 
 async function startStack() {
   log(`# shared-socket spike ${runId}`);
+  writeAuthOverride(AUTH_OVERRIDE, issuer);
   try {
     await compose(['down', '-v', '--remove-orphans'], {stdio: 'ignore'});
   } catch {
@@ -155,6 +164,8 @@ async function teardown() {
   } catch {
     // Best effort.
   }
+  issuer.cleanup();
+  rmSync(AUTH_OVERRIDE, {force: true});
 }
 
 process.once('SIGINT', () => {
@@ -165,24 +176,23 @@ process.once('SIGTERM', () => {
 });
 
 async function createDocument(title) {
-  const document = await api(SERVER_1, '/api/documents', {
+  const created = await api(SERVER_1, '/api/documents', {
     method: 'POST',
-    headers: {'content-type': 'application/json'},
+    headers: {authorization: `Bearer ${setupToken}`, 'content-type': 'application/json'},
     body: JSON.stringify({title}),
   });
+  const document = created?.document;
   if (typeof document?.id !== 'string') {
     throw new Error(`Create returned no id: ${JSON.stringify(document)}`);
   }
   return document;
 }
 
-async function devToken(documentId, name) {
-  const body = await api(SERVER_1, '/api/dev/token', {
-    method: 'POST',
-    headers: {'content-type': 'application/json'},
-    body: JSON.stringify({documentId, role: 'owner', name}),
+async function documentToken(documentId, name) {
+  return issuer.mint({
+    actor: {id: name, name},
+    bucket: 'default', documentId, role: 'owner',
   });
-  return body.token;
 }
 
 function waitForSync(provider, timeoutMs = SYNC_TIMEOUT_MS) {
@@ -233,8 +243,8 @@ async function main() {
 
   const documentA = await createDocument(`Shared socket A ${runId}`);
   const documentB = await createDocument(`Shared socket B ${runId}`);
-  const tokenA = await devToken(documentA.id, 'Socket A');
-  const tokenB = await devToken(documentB.id, 'Socket B');
+  const tokenA = await documentToken(documentA.id, 'Socket A');
+  const tokenB = await documentToken(documentB.id, 'Socket B');
 
   // Count real sockets, not provider objects. Hocuspocus reads the global
   // WebSocket when it creates a connection, so this wrapper sees every one.

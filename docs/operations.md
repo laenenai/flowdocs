@@ -35,13 +35,17 @@ live in [`packages/server/src/env.ts`](../packages/server/src/env.ts).
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `AUTH_MODE` | `jwt` | `dev` must be explicit and is refused in production. |
-| `AUTH_ISSUER` | required in JWT mode | Expected `iss`. |
+| `AUTH_ISSUER` | required | Expected `iss`; blank fails startup. |
 | `AUTH_AUDIENCE` | `lexical-collab` | Expected `aud`. |
-| `AUTH_JWKS_URL` | unset | JWKS endpoint; one of this or `AUTH_PUBLIC_KEY_FILE` is required in JWT mode. |
+| `AUTH_JWKS_URL` | unset | JWKS endpoint; set exactly one of this or `AUTH_PUBLIC_KEY_FILE`. |
 | `AUTH_PUBLIC_KEY_FILE` | unset | PEM public key file. |
-| `AUTH_SERVICE_TOKEN` | unset | Admin/service credential for buckets and cross-bucket moves; required in JWT mode unless collection routes are disabled. |
 | `AUTH_DISABLE_COLLECTION_ROUTES` | `false` | Disable the deprecated flat `/api/documents` collection aliases. |
+
+The retired dev-auth variables (mode, static service token, and unsafe flag)
+are removed settings and fail startup if left set; the error names the
+replacement. Bucket administration and cross-bucket moves use a short-lived
+service-admin JWT minted with `mise run token -- --service --admin`; there is no
+static service credential.
 
 ### Real app: Dex and the Go BFF
 
@@ -86,13 +90,13 @@ The managed app startup adds `--force-recreate` so Dex reloads its mounted OIDC
 client configuration. The checked-in client accepts callbacks on 5173, 5273,
 and 8088.
 
-The Node API uses `AUTH_MODE=jwt`, `AUTH_ISSUER=http://localhost:8088`,
+The Node API uses `AUTH_ISSUER=http://localhost:8088`,
 `AUTH_AUDIENCE=flowdoc`, and
 `AUTH_JWKS_URL=http://localhost:8088/.well-known/jwks.json`. It lazily resolves
-new signing keys from the BFF. `AUTH_SERVICE_TOKEN=dev-service-token` is a
-**development-only placeholder** required to keep the flat `/api/documents`
-list/create routes enabled; the BFF never sends it and instead mints scoped
-user tokens. Set a real independent service credential outside this demo.
+new signing keys from the BFF and includes JWKS reachability in readiness. The
+BFF never sends a static service credential; it mints scoped user tokens. For
+API-only administration, mint a short-lived service-admin JWT with
+`mise run token -- --service --admin`.
 
 The BFF environment is:
 
@@ -185,14 +189,16 @@ store together, as described below.
 
 Startup fails closed when:
 
-- `AUTH_MODE=dev` and `NODE_ENV=production`.
+- Any retired dev-auth variable is present (the message names it and the
+  replacement).
+- Both or neither of `AUTH_JWKS_URL`/`AUTH_PUBLIC_KEY_FILE`, or a blank
+  `AUTH_ISSUER`.
 - `ALLOW_PENDING_MIGRATIONS=true` in production.
 - `ENCRYPTION_PROVIDER=local` in production.
 - `ENCRYPTION_ALLOW_LEGACY_PLAINTEXT=true` in production.
 - `OPENBAO_ALLOW_HTTP=true` in production.
 - `STORAGE_PROVIDER=local` in production.
-- JWT mode lacks `AUTH_ISSUER`, a verification key, or a service token (unless
-  collection routes are disabled).
+- JWT mode lacks `AUTH_ISSUER` or exactly one verification key source.
 - S3 mode lacks the bucket or credentials.
 - The local encryption key does not decode to exactly 32 bytes.
 
@@ -272,9 +278,8 @@ DC is sized for the whole load.
 | Endpoint | Behaviour |
 | --- | --- |
 | `GET /api/health` | Pure liveness: returns `{ok: true}` without touching dependencies. |
-| `GET /api/ready` | Readiness for API traffic: Postgres, migrations, and drain state. |
+| `GET /api/ready` | Readiness for API traffic: Postgres, migrations, auth-verifier reachability, and drain state. |
 | `GET /ws/ready` (WS health port) | Readiness for new WebSocket rooms: the API checks plus Redis heartbeat and fence recovery. |
-| `GET /api/auth/config` | Public auth mode. |
 
 `/api/health` is deliberately dependency-free so a restart is not masked by a
 healthy process. `/api/ready` fails while Postgres, migrations, or drain state
