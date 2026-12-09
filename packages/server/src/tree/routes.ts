@@ -11,6 +11,7 @@ import {HttpError} from '../types.js';
 import {getDocumentLocation} from '../db.js';
 import type {TreeHostRegistry} from '../templates/tree-manifest.js';
 import {brandTreeRouteHandler} from './route-coverage.js';
+import {requireTreeMetadataAccess} from './content-access.js';
 import {toTreeClaims as selectCurrentTreeClaims, isReservedTreeOwner} from './claims.js';
 import type {TreeEventBus} from './event-bus.js';
 import {listTreeHistory, loadTreeVersionDetail} from './history.js';
@@ -170,6 +171,22 @@ export function mountTreeRoutes(
   app: express.Express,
   deps: {bus: TreeEventBus; hostRegistry?: TreeHostRegistry},
 ): void {
+  app.get(
+    '/api/documents/:id/tree/metadata',
+    asyncRoute(async (req, res) => {
+      const documentId = requireUuid(pathParam(req, 'id'));
+      const metadata = await requireTreeMetadataAccess(req, documentId);
+      res.json({
+        id: metadata.treeId,
+        bucket: metadata.bucket,
+        key: metadata.key,
+        kind: 'tree',
+        contentDocumentId:
+          metadata.treeId === documentId ? null : documentId,
+      });
+    }),
+  );
+
   mountTreeAuthoringRoutes(app, deps);
 
   app.get(

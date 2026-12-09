@@ -49,8 +49,9 @@ export async function invalidateSectionAcceptance(
 
 /**
  * Marks the tree's acceptance as invalid. `accepted_at` stays as evidence;
- * only a new tree accept clears `acceptance_invalidated_at`. Structural
- * changes stamp the field even when the tree itself was never accepted, so a
+ * only a new tree accept clears `acceptance_invalidated_at`. An ordinary
+ * content change only invalidates a tree that was actually accepted; a
+ * structural change passed with `force` also stamps a never-accepted tree so a
  * later derivation cannot drift back to `accepted` after sections were
  * re-seeded.
  */
@@ -61,13 +62,15 @@ export async function invalidateTreeAcceptance(
     actor: Actor;
     reason: string;
     nodeIds?: string[];
+    force?: boolean;
   },
 ): Promise<void> {
   await client.query(
     `UPDATE document_trees
         SET acceptance_invalidated_at = now(), updated_at = now()
       WHERE document_id = $1
-        AND acceptance_invalidated_at IS NULL`,
+        AND acceptance_invalidated_at IS NULL
+        ${input.force === true ? '' : 'AND accepted_at IS NOT NULL'}`,
     [input.documentId],
   );
 }

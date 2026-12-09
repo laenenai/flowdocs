@@ -480,6 +480,7 @@ export async function applyTreeTemplate(input: AuthoringInput & {
         documentId: input.documentId,
         actor: input.actor,
         reason: 'Template upgraded',
+        force: true,
       });
     }
     await client.query(

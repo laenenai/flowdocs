@@ -389,6 +389,7 @@ export async function restoreTreeVersion(input: RestoreTreeInput): Promise<Resto
       documentId: input.documentId,
       actor: input.actor,
       reason: 'Tree restored',
+      force: true,
     });
 
     const snapshot = buildTreeSnapshot(appliedRows, {

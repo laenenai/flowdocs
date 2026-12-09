@@ -84,6 +84,7 @@ import {instantiateTree} from './tree/instantiate.js';
 import {mountTreeEventStream} from './tree/event-stream.js';
 import type {TreeEventHub} from './tree/event-hub.js';
 import {mountTreeRoutes} from './tree/routes.js';
+import {mountTreeReviewRoutes} from './tree/review-routes.js';
 import {mountPrivacyRoutes} from './tree/privacy-routes.js';
 import {sharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limit.js';
 import {boundedDocumentSearch, boundedSearchQuery} from './search.js';
@@ -1667,6 +1668,7 @@ export function createApi(
 
   mountTemplateRoutes(app, hocuspocus);
   mountTreeRoutes(app, {bus: treeBus});
+  mountTreeReviewRoutes(app, {bus: treeBus});
   mountPrivacyRoutes(app);
   if (options.treeHub !== undefined) {
     mountTreeEventStream(app, {hub: options.treeHub});

@@ -340,3 +340,50 @@ export async function requireTreeContentAccess(
     throw error;
   }
 }
+
+/**
+ * Metadata-only tree access: verifies the token scope against the addressed
+ * document and resolves the owning tree, but never resolves tree grants. A
+ * content-document id resolves through `document_tree_content` to its tree.
+ */
+export async function requireTreeMetadataAccess(
+  req: Request,
+  documentId: string,
+): Promise<{
+  claims: AccessClaims;
+  treeId: string;
+  bucket: string;
+  key: string;
+}> {
+  const claims = await authenticateRequest(req);
+  const location = await getDocumentLocation(documentId);
+  if (location === null) throw new NoSuchKeyError();
+  assertClaimsAccess(claims, location, 'read');
+
+  const direct = await pool.query<{tree_id: string; bucket: string; key: string}>(
+    `SELECT t.document_id AS tree_id, d.bucket, d.key
+       FROM document_trees t
+       JOIN documents d ON d.id = t.document_id
+      WHERE t.document_id = $1`,
+    [documentId],
+  );
+  const row = direct.rows[0] ?? (await pool.query<{
+    tree_id: string;
+    bucket: string;
+    key: string;
+  }>(
+    `SELECT t.document_id AS tree_id, d.bucket, d.key
+       FROM document_tree_content c
+       JOIN document_trees t ON t.document_id = c.tree_document_id
+       JOIN documents d ON d.id = t.document_id
+      WHERE c.content_document_id = $1`,
+    [documentId],
+  )).rows[0];
+  if (row === undefined) throw new NoSuchKeyError();
+  return {
+    claims,
+    treeId: row.tree_id,
+    bucket: row.bucket,
+    key: row.key,
+  };
+}
