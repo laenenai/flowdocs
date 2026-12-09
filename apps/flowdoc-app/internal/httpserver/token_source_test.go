@@ -796,3 +796,62 @@ func TestTokenSourceEventEdgeCases(t *testing.T) {
 		t.Errorf("treeGrants = %+v, want none without a documents parameter", claims.TreeGrants)
 	}
 }
+
+// TestTokenSourceEventGrantForASectionContentDocument pins the section path:
+// metadata resolves the content document to its owning tree, and the grant
+// names that tree rather than the content document.
+func TestTokenSourceEventGrantForASectionContentDocument(t *testing.T) {
+	const contentID = "123e4567-e89b-42d3-a456-426614174003"
+	f := newTokenSourceFixture(t)
+	checker := &mapMetadataChecker{metadata: map[string]flowdoc.TreeMetadata{
+		contentID: {
+			ID: testDocumentID, Bucket: "default", Key: "trees/spec", Kind: "tree",
+			ContentDocumentID: contentID,
+		},
+	}}
+	source := NewSessionTokenSource(f.sessions, f.issuer, checker, f.authorizer, "", "default", token.RoleOwner, nil)
+	got, err := source(context.Background(), f.eventsRequest("documents="+contentID))
+	if err != nil {
+		t.Fatalf("source error = %v, want nil", err)
+	}
+	claims := verifyToken(t, f, got)
+	if len(claims.TreeGrants) != 1 || claims.TreeGrants[0].TreeID != testDocumentID {
+		t.Errorf("treeGrants = %+v, want the owning tree %s", claims.TreeGrants, testDocumentID)
+	}
+}
+
+// TestTokenSourceEventGrantFailsClosedForASectionOutsideScope pins that a
+// section content document resolving to a tree outside the configured bucket
+// refuses the whole tab stream; the authorizer never widens it.
+func TestTokenSourceEventGrantFailsClosedForASectionOutsideScope(t *testing.T) {
+	const contentID = "123e4567-e89b-42d3-a456-426614174004"
+	f := newTokenSourceFixture(t)
+	checker := &mapMetadataChecker{metadata: map[string]flowdoc.TreeMetadata{
+		contentID: {
+			ID: testDocumentID, Bucket: "acme", Key: "trees/spec", Kind: "tree",
+			ContentDocumentID: contentID,
+		},
+	}}
+	source := NewSessionTokenSource(f.sessions, f.issuer, checker, f.authorizer, "", "default", token.RoleOwner, nil)
+	got, err := source(context.Background(), f.eventsRequest("documents="+contentID))
+	if got != "" {
+		t.Errorf("token = %q, want no token", got)
+	}
+	if !errors.Is(err, proxy.ErrForbidden) {
+		t.Errorf("error = %v, want proxy.ErrForbidden", err)
+	}
+	// A normal tree in the same stream does not rescue the out-of-scope
+	// section: the tab stream is all-or-nothing.
+	inScope := &mapMetadataChecker{metadata: map[string]flowdoc.TreeMetadata{
+		testDocumentID: eventTreeMetadata(testDocumentID),
+		contentID: {
+			ID: testDocumentID, Bucket: "acme", Key: "trees/spec", Kind: "tree",
+			ContentDocumentID: contentID,
+		},
+	}}
+	mixedSource := NewSessionTokenSource(f.sessions, f.issuer, inScope, f.authorizer, "", "default", token.RoleOwner, nil)
+	mixed, mixedErr := mixedSource(context.Background(), f.eventsRequest("documents="+testDocumentID+","+contentID))
+	if mixed != "" || !errors.Is(mixedErr, proxy.ErrForbidden) {
+		t.Errorf("mixed stream: token/error = %q/%v, want empty/proxy.ErrForbidden", mixed, mixedErr)
+	}
+}
