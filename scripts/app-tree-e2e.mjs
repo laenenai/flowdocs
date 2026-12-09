@@ -114,6 +114,29 @@ async function typeIntoSection(page, section, text) {
   await page.waitForTimeout(1_700);
 }
 
+/**
+ * Inserts a long paragraph as one text event, the way a paste arrives. Typing
+ * a ~1000-character filler keystroke-by-keystroke is unrealistic and exceeds
+ * the server's per-document write budget, which closes the collaboration
+ * connection mid-proof.
+ */
+async function insertTextIntoSection(page, section, text, needle) {
+  const editor = section.locator('.section-editor [contenteditable="true"]').first();
+  await editor.waitFor({state: 'visible', timeout: 30_000});
+  await section
+    .locator('.lce-connection--connected')
+    .first()
+    .waitFor({state: 'visible', timeout: 30_000});
+  await page.waitForTimeout(1_000);
+  await editor.click();
+  await page.keyboard.insertText(text);
+  await section
+    .locator('.section-editor', {hasText: needle})
+    .first()
+    .waitFor({state: 'visible', timeout: 10_000});
+  await page.waitForTimeout(1_700);
+}
+
 async function selectAllInSection(page, section) {
   const editor = section.locator('.section-editor [contenteditable="true"]').first();
   await editor.waitFor({state: 'visible', timeout: 30_000});
@@ -621,10 +644,11 @@ export async function runTreeProof({
     await step('selecting the Overview section', () =>
       page1.getByRole('button', {name: 'Select Overview'}).click(),
     );
-    await typeIntoSection(
+    await insertTextIntoSection(
       page1,
       sectionFor(page1, 'Overview'),
       `${longFiller} ${summary}`,
+      summary,
     );
 
     await step('selecting the root Tree section', () =>
