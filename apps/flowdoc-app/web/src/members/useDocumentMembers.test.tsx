@@ -6,6 +6,7 @@ import {
   addMember,
   bootstrapMembers,
   removeMember,
+  type DocumentMembers,
   type Member,
 } from '../api/app';
 import { useDocumentMembers } from './useDocumentMembers';
@@ -180,5 +181,86 @@ describe('useDocumentMembers', () => {
     expect(result.current.members).toEqual([owner, reviewer]);
     expect(result.current.canManage).toBe(false);
     expect(result.current.error).toBeNull();
+  });
+
+  it('ignores an add that completes after the document changes', async () => {
+    const addedToA: Member = {
+      ...reviewer,
+      id: 'henry@example.test',
+      label: 'Henry Shell',
+    };
+    bootstrapMock
+      .mockResolvedValueOnce({ members: [owner], canManage: true })
+      .mockResolvedValueOnce({ members: [reviewer], canManage: false });
+    let resolveAdd!: (member: Member) => void;
+    addMemberMock.mockImplementationOnce(
+      () =>
+        new Promise<Member>((resolve) => {
+          resolveAdd = resolve;
+        }),
+    );
+
+    const { result, rerender } = renderHook(
+      ({ documentId }) => useDocumentMembers(documentId, owner.id),
+      { initialProps: { documentId: 'doc-a' } },
+    );
+    await flush();
+
+    let pendingAdd!: Promise<void>;
+    act(() => {
+      pendingAdd = result.current.add(addedToA.id);
+    });
+    rerender({ documentId: 'doc-b' });
+    await flush();
+    expect(result.current.members).toEqual([reviewer]);
+    expect(result.current.canManage).toBe(false);
+
+    await act(async () => {
+      resolveAdd(addedToA);
+      await pendingAdd;
+    });
+
+    expect(result.current.members).toEqual([reviewer]);
+    expect(result.current.canManage).toBe(false);
+  });
+
+  it('surfaces malformed bootstrap bodies without crashing member rendering', async () => {
+    bootstrapMock.mockResolvedValueOnce({
+      members: null,
+      canManage: true,
+    } as unknown as DocumentMembers);
+
+    const { result } = renderHook(() =>
+      useDocumentMembers('doc-1', owner.id),
+    );
+    await flush();
+
+    expect(result.current).toMatchObject({
+      members: [],
+      canManage: false,
+      isMember: false,
+      loading: false,
+      error: 'The server returned an invalid member list.',
+    });
+  });
+
+  it('clears management state when the current member removes themselves', async () => {
+    bootstrapMock.mockResolvedValueOnce({
+      members: [owner, reviewer],
+      canManage: true,
+    });
+    removeMemberMock.mockResolvedValueOnce(undefined);
+    const { result } = renderHook(() =>
+      useDocumentMembers('doc-1', owner.id),
+    );
+    await flush();
+
+    await act(async () => {
+      await result.current.remove(owner.id);
+    });
+
+    expect(result.current.members).toEqual([reviewer]);
+    expect(result.current.isMember).toBe(false);
+    expect(result.current.canManage).toBe(false);
   });
 });

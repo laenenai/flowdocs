@@ -108,4 +108,40 @@ describe('useMentionCandidates', () => {
     expect(result.current.notAMember).toBe(false);
     expect(result.current.config).toBe(initialConfig);
   });
+
+  it('ignores a previous document search that completes with 403', async () => {
+    let rejectSearch!: (cause: unknown) => void;
+    searchMock.mockImplementationOnce(
+      () =>
+        new Promise<Person[]>((_, reject) => {
+          rejectSearch = reject;
+        }),
+    );
+    const { result, rerender } = renderHook(
+      ({ documentId }) => useMentionCandidates(documentId, true),
+      { initialProps: { documentId: 'doc-a' } },
+    );
+    const configA = result.current.config;
+    if (!configA) {
+      throw new Error('expected a config for doc-a');
+    }
+
+    let pendingSearch!: Promise<MentionCandidate[]>;
+    act(() => {
+      pendingSearch = Promise.resolve(configA.search('Ada'));
+    });
+    rerender({ documentId: 'doc-b' });
+    expect(result.current.config).toBeDefined();
+
+    let candidates: MentionCandidate[] | undefined;
+    await act(async () => {
+      rejectSearch(new ApiError(403, { error: 'NotAMember' }));
+      candidates = await pendingSearch;
+    });
+
+    expect(candidates).toEqual([]);
+    expect(result.current.notAMember).toBe(false);
+    expect(result.current.error).toBeNull();
+    expect(result.current.config).toBeDefined();
+  });
 });

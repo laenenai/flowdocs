@@ -3,6 +3,7 @@ import {
   addMember,
   bootstrapMembers,
   removeMember,
+  type DocumentMembers,
   type Member,
 } from '../api/app';
 
@@ -19,6 +20,35 @@ export type UseDocumentMembersResult = {
 
 function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
+}
+
+function isValidMember(value: unknown): value is Member {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const member = value as Record<string, unknown>;
+  return (
+    typeof member.id === 'string' &&
+    typeof member.label === 'string' &&
+    typeof member.detail === 'string' &&
+    (member.role === 'owner' || member.role === 'member') &&
+    typeof member.addedAt === 'string'
+  );
+}
+
+function validateDocumentMembers(value: unknown): DocumentMembers {
+  if (typeof value !== 'object' || value === null) {
+    throw new Error('The server returned an invalid member list.');
+  }
+  const { members, canManage } = value as Record<string, unknown>;
+  if (
+    !Array.isArray(members) ||
+    !members.every(isValidMember) ||
+    typeof canManage !== 'boolean'
+  ) {
+    throw new Error('The server returned an invalid member list.');
+  }
+  return { members, canManage };
 }
 
 export function useDocumentMembers(
@@ -46,7 +76,9 @@ export function useDocumentMembers(
     setError(null);
 
     try {
-      const next = await bootstrapMembers(documentId);
+      const next = validateDocumentMembers(
+        await bootstrapMembers(documentId),
+      );
       if (mountedRef.current && requestRef.current === requestId) {
         setMembers(next.members);
         setCanManage(next.canManage);
@@ -75,14 +107,15 @@ export function useDocumentMembers(
 
   const add = useCallback(
     async (personId: string): Promise<void> => {
+      const requestId = requestRef.current;
       try {
         const member = await addMember(documentId, personId);
-        if (mountedRef.current) {
+        if (mountedRef.current && requestRef.current === requestId) {
           setMembers((current) => [...current, member]);
           setError(null);
         }
       } catch (cause) {
-        if (mountedRef.current) {
+        if (mountedRef.current && requestRef.current === requestId) {
           setError(errorMessage(cause));
         }
       }
@@ -92,21 +125,25 @@ export function useDocumentMembers(
 
   const remove = useCallback(
     async (personId: string): Promise<void> => {
+      const requestId = requestRef.current;
       try {
         await removeMember(documentId, personId);
-        if (mountedRef.current) {
+        if (mountedRef.current && requestRef.current === requestId) {
           setMembers((current) =>
             current.filter((member) => member.id !== personId),
           );
+          if (personId === currentPersonId) {
+            setCanManage(false);
+          }
           setError(null);
         }
       } catch (cause) {
-        if (mountedRef.current) {
+        if (mountedRef.current && requestRef.current === requestId) {
           setError(errorMessage(cause));
         }
       }
     },
-    [documentId],
+    [currentPersonId, documentId],
   );
 
   return {

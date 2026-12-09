@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MentionsConfig } from 'flowdoc';
 import { ApiError } from '../api/client';
 import { searchMentionCandidates } from '../api/app';
@@ -19,6 +19,22 @@ export function useMentionCandidates(
 ): UseMentionCandidatesResult {
   const [notAMember, setNotAMember] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const documentRef = useRef(documentId);
+  const generationRef = useRef(0);
+
+  if (documentRef.current !== documentId) {
+    documentRef.current = documentId;
+    generationRef.current += 1;
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      generationRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     setNotAMember(false);
@@ -27,17 +43,22 @@ export function useMentionCandidates(
 
   const search = useCallback(
     async (query: string, signal?: AbortSignal) => {
+      const generation = generationRef.current;
       try {
         const people = await searchMentionCandidates(documentId, query, signal);
-        setNotAMember(false);
-        setError(null);
+        if (mountedRef.current && generationRef.current === generation) {
+          setNotAMember(false);
+          setError(null);
+        }
         return people;
       } catch (cause) {
-        if (cause instanceof ApiError && cause.status === 403) {
-          setNotAMember(true);
-          setError(null);
-        } else {
-          setError(errorMessage(cause));
+        if (mountedRef.current && generationRef.current === generation) {
+          if (cause instanceof ApiError && cause.status === 403) {
+            setNotAMember(true);
+            setError(null);
+          } else {
+            setError(errorMessage(cause));
+          }
         }
         return [];
       }
