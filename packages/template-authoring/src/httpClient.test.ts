@@ -111,6 +111,15 @@ describe('createHttpTemplateAuthoringClient', () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe('https://api.test/api/templates');
   });
 
+  it('defaults credentials to same-origin when unset', async () => {
+    const plainClient = createHttpTemplateAuthoringClient({fetch: fetchMock});
+    fetchMock.mockResolvedValueOnce(jsonResponse({templates: []}));
+    await plainClient.listTemplates();
+    expect(fetchMock).toHaveBeenCalledWith('/api/templates', expect.objectContaining({
+      credentials: 'same-origin',
+    }));
+  });
+
   it('turns a network failure into a status 0 typed error', async () => {
     fetchMock.mockRejectedValueOnce(new Error('boom'));
     const error = await client.listBuckets().then(

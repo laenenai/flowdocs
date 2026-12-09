@@ -43,7 +43,7 @@ export function createHttpTemplateAuthoringClient(
   const baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const customHeaders = options.headers;
-  const credentials = options.credentials;
+  const credentials = options.credentials ?? 'same-origin';
 
   async function requestJson<T>(path: string, init: RequestInitLike): Promise<T> {
     const headers = new Headers(customHeaders?.());
@@ -56,7 +56,7 @@ export function createHttpTemplateAuthoringClient(
         method: init.method,
         headers,
         ...(init.body !== undefined ? {body: init.body} : {}),
-        ...(credentials !== undefined ? {credentials} : {}),
+        credentials,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
