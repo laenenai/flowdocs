@@ -4,6 +4,7 @@ import {fileURLToPath} from 'node:url';
 
 import {config as loadEnv} from 'dotenv';
 
+import {resolveRepoFile} from './config-paths.js';
 import {readFlowdocLimits} from './flowdoc/limits.js';
 import {readDefaultTreeTemplate} from './templates/default-tree.js';
 
@@ -294,6 +295,16 @@ const DEFAULT_TREE_TEMPLATE = readDefaultTreeTemplate(
   process.env.FLOWDOC_DEFAULT_TREE_TEMPLATE,
 );
 
+// Local environments document `.data/openbao-token`, but npm workspace scripts
+// run the server with cwd=packages/server while the app stack writes the token
+// at the repo root. Resolve relative token paths against the repo root so every
+// entry point reads the file `openbao-init-dev` wrote.
+const OPENBAO_TOKEN_FILE_VALUE = process.env.OPENBAO_TOKEN_FILE?.trim() ?? '';
+const OPENBAO_TOKEN_FILE =
+  OPENBAO_TOKEN_FILE_VALUE === ''
+    ? ''
+    : resolveRepoFile(OPENBAO_TOKEN_FILE_VALUE);
+
 export const env = {
   NODE_ENV,
   DATABASE_URL:
@@ -355,7 +366,7 @@ export const env = {
   ENCRYPTION_DEV_KEY: process.env.ENCRYPTION_DEV_KEY?.trim() ?? '',
   ENCRYPTION_ALLOW_LEGACY_PLAINTEXT,
   OPENBAO_ADDR: process.env.OPENBAO_ADDR?.trim() ?? '',
-  OPENBAO_TOKEN_FILE: process.env.OPENBAO_TOKEN_FILE?.trim() ?? '',
+  OPENBAO_TOKEN_FILE,
   OPENBAO_TOKEN: process.env.OPENBAO_TOKEN?.trim() ?? '',
   OPENBAO_ALLOW_HTTP,
   OPENBAO_TRANSIT_MOUNT:
