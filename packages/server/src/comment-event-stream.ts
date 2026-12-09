@@ -4,6 +4,7 @@ import type express from 'express';
 import {requireDocumentAccess} from './auth.js';
 import type {CommentEventSource} from './comment-events.js';
 import {HttpError} from './types.js';
+import {brandTreeRouteHandler} from './tree/route-coverage.js';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -15,14 +16,12 @@ const DEFAULT_HEARTBEAT_MS = 25_000;
 function asyncRoute(
   handler: (req: Request, res: Response) => Promise<void>,
 ): RequestHandler {
-  // Not brandTreeRouteHandler (yet): the route is registered in
-  // TREE_ROUTE_COVERAGE together with its auth-map and OpenAPI entries, and
-  // a brand on an unlisted route would reject every request. Once listed,
-  // wrap the handler exactly like the content stream so readiness keeps
-  // certifying the wrapper.
-  return (req, res, next) => {
+  // Branded like every other document route: the wrapper default-denies a
+  // request whose route is missing from TREE_ROUTE_COVERAGE, and readiness
+  // certifies the wrapper's presence on the live router.
+  return brandTreeRouteHandler((req, res, next) => {
     void handler(req, res).catch(next);
-  };
+  });
 }
 
 function pathParam(req: Request, name: string): string {
@@ -64,8 +63,8 @@ export function mountCommentEventStream(
   app.get(
     '/api/documents/:id/comments/events',
     asyncRoute(async (req, res) => {
-      const documentId = requireUuid(pathParam(req, 'id'));
-      const access = await requireDocumentAccess(req, documentId, 'read');
+      const id = requireUuid(pathParam(req, 'id'));
+      const access = await requireDocumentAccess(req, id, 'read');
 
       res.status(200);
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -99,7 +98,7 @@ export function mountCommentEventStream(
       };
       res.on('close', cleanup);
 
-      unsubscribe = deps.source.subscribe(documentId, (event) => {
+      unsubscribe = deps.source.subscribe(id, (event) => {
         if (res.writableEnded || res.destroyed) return;
         if (!res.write(`event: comments\ndata: ${JSON.stringify(event)}\n\n`)) {
           // A slow client is disconnected, not buffered without bound; it

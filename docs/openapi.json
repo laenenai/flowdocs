@@ -1306,6 +1306,50 @@
         }
       }
     },
+    "/api/documents/{id}/comments/events": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Comments"
+        ],
+        "summary": "Stream comment-change events over Server-Sent Events",
+        "description": "One SSE stream per open comments surface. The document is authorized for read before the stream opens; a denial is the comments API's JSON error. Each message is an identifier-only comment change event, so the client refetches through the comments API. Heartbeats arrive every 25 seconds; the stream closes on token expiry or slow-client backpressure. This stream is not a replay log.",
+        "operationId": "streamCommentEvents",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE stream of identifier-only comment change events",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/api/documents/{id}/comments/{threadId}/replies": {
       "parameters": [
         {
@@ -4792,6 +4836,41 @@
             "$ref": "#/components/schemas/ImageCommentAnchor"
           }
         ]
+      },
+      "CommentEvent": {
+        "type": "object",
+        "description": "Identifier-only comment change event carried on the comments SSE stream (event: comments). Never carries comment bodies or authors; listeners refetch the thread through the comments API.",
+        "required": [
+          "documentId",
+          "threadId",
+          "kind",
+          "at"
+        ],
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "created",
+              "updated",
+              "deleted"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "annotationId": {
+            "type": "string",
+            "description": "Reserved for the annotation viewer."
+          }
+        }
       },
       "TextCommentAnchor": {
         "type": "object",

@@ -486,6 +486,30 @@ describe('route capability matrix', () => {
       }
     }
   });
+
+  it('admits viewer and commenter tokens to the comments event stream', async () => {
+    // The comments SSE route is a read surface, so the least-privileged
+    // roles must pass its full document-access check. Binding the route and
+    // id on the request engages assertRequestTreeAuthorization — the same
+    // inventory gate the production handler runs behind — so the case also
+    // proves the route is listed with the read capability.
+    for (const role of ['viewer', 'commenter'] as const) {
+      const token = await signToken({role});
+      const request = {
+        headers: {authorization: `Bearer ${token}`},
+        method: 'GET',
+        baseUrl: '',
+        route: {path: '/api/documents/:id/comments/events'},
+        params: {id: DOCUMENT_ID},
+      } as unknown as Request;
+      const claims = await auth.requireDocumentAccess(
+        request,
+        DOCUMENT_ID,
+        'read',
+      );
+      expect(claims.role).toBe(role);
+    }
+  });
 });
 
 describe('api.ts route capability audit', () => {
@@ -513,6 +537,7 @@ describe('api.ts route capability audit', () => {
       ['GET /api/documents/:id/search', 'read'],
       ['GET /api/documents/:id/comments', 'read'],
       ['POST /api/documents/:id/comments', 'comment'],
+      ['GET /api/documents/:id/comments/events', 'read'],
       ['GET /api/documents/:id/comments/:threadId/replies', 'read'],
       ['POST /api/documents/:id/comments/:threadId/replies', 'comment'],
       ['PATCH /api/documents/:id/comments/:threadId', 'comment'],
@@ -523,19 +548,28 @@ describe('api.ts route capability audit', () => {
       ['POST /api/documents/:id/move', 'owner'],
     ]);
 
-    const source = await readFile(new URL('./api.ts', import.meta.url), 'utf8');
-    const matches = [
-      ...source.matchAll(
-        /app\.(get|post|put|patch|delete)\(\s*'(\/api\/documents\/:id[^']*)'/g,
+    // The comments SSE route is registered by mountCommentEventStream in
+    // comment-event-stream.ts, not inline in api.ts, so the audit reads both
+    // sources to keep certifying every /api/documents/:id route.
+    const sources = await Promise.all(
+      ['./api.ts', './comment-event-stream.ts'].map((file) =>
+        readFile(new URL(file, import.meta.url), 'utf8'),
       ),
-    ];
-    const routes = matches.map((match, index) => {
-      const start = match.index ?? 0;
-      const end = matches[index + 1]?.index ?? source.length;
-      return {
-        block: source.slice(start, end),
-        key: `${match[1]!.toUpperCase()} ${match[2]!}`,
-      };
+    );
+    const routes = sources.flatMap((source) => {
+      const matches = [
+        ...source.matchAll(
+          /app\.(get|post|put|patch|delete)\(\s*'(\/api\/documents\/:id[^']*)'/g,
+        ),
+      ];
+      return matches.map((match, index) => {
+        const start = match.index ?? 0;
+        const end = matches[index + 1]?.index ?? source.length;
+        return {
+          block: source.slice(start, end),
+          key: `${match[1]!.toUpperCase()} ${match[2]!}`,
+        };
+      });
     });
 
     const found = new Set(routes.map((route) => route.key));

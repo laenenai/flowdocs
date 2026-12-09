@@ -30,6 +30,7 @@ describe('OpenAPI document', () => {
     const sources = await Promise.all(
       [
         './api.ts',
+        './comment-event-stream.ts',
         './templates/routes.ts',
         './tree/routes.ts',
         './tree/authoring-routes.ts',
@@ -136,6 +137,49 @@ describe('OpenAPI document', () => {
     for (const status of ['400', '401', '403']) {
       expect(operation?.responses?.[status], status).toBeDefined();
     }
+  });
+
+  it('documents the comments SSE event stream', async () => {
+    const document = await readDocument();
+    const operation = document.paths[
+      '/api/documents/{id}/comments/events'
+    ]?.get as
+      | {
+          security?: Array<Record<string, unknown>>;
+          responses?: Record<
+            string,
+            {content?: Record<string, unknown>}
+          >;
+        }
+      | undefined;
+
+    expect(
+      operation,
+      'GET /api/documents/{id}/comments/events',
+    ).toBeDefined();
+    expect(operation?.security).toEqual([{bearerAuth: []}]);
+    expect(
+      operation?.responses?.['200']?.content,
+    ).toHaveProperty('text/event-stream');
+    for (const status of ['400', '401', '403', '404']) {
+      expect(operation?.responses?.[status], status).toBeDefined();
+    }
+
+    const event = document.components.schemas.CommentEvent as {
+      required?: string[];
+      properties?: Record<string, {type?: string; enum?: string[]}>;
+    };
+    expect(event, 'CommentEvent schema').toBeDefined();
+    expect(event.required).toEqual(['documentId', 'threadId', 'kind', 'at']);
+    expect(event.properties?.kind?.enum).toEqual([
+      'created',
+      'updated',
+      'deleted',
+    ]);
+    // Identifier-only (plan ruling R1): the wire event never carries a body
+    // or an author; listeners refetch through the comments API.
+    expect(event.properties).not.toHaveProperty('body');
+    expect(event.properties).not.toHaveProperty('author');
   });
 
   it('accepts server-issued opaque section cursors for the SSE resume parameters', async () => {
