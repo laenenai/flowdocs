@@ -110,7 +110,7 @@ export function privacyHmac(value: string): string {
   return createHmac('sha256',key).update(value).digest('hex');
 }
 
-export type ArtifactCopyKind = 'snapshot' | 'version' | 'comment' | 'reply' | 'asset' | 'rendition' | 'translation' | 'descriptor' | 'anchor' | 'search' | 'cache' | 'export' | 'staging' | 'support' | 'backup' | 'log' | 'metric';
+export type ArtifactCopyKind = 'snapshot' | 'version' | 'comment' | 'reply' | 'asset' | 'rendition' | 'translation' | 'descriptor' | 'anchor' | 'search' | 'cache' | 'export' | 'staging' | 'support' | 'backup' | 'log' | 'metric' | 'signoff' | 'review-event';
 
 /** Register only bounded identifiers; artifact bytes remain in their owning store. */
 export async function registerTreeArtifactCopy(input: {

@@ -161,7 +161,7 @@ ALTER TABLE tree_retention_receipts ADD CONSTRAINT tree_retention_receipts_class
 CREATE TABLE IF NOT EXISTS tree_artifact_copies (
   id text PRIMARY KEY,
   copy_kind text NOT NULL CHECK (copy_kind IN
-    ('snapshot','version','comment','reply','asset','rendition','translation','descriptor','anchor','search','cache','export','staging','support','backup','log','metric')),
+    ('snapshot','version','comment','reply','asset','rendition','translation','descriptor','anchor','search','cache','export','staging','support','backup','log','metric','signoff','review-event')),
   target_document_id text,
   tree_document_id text,
   owner_artifact_id text,
@@ -171,6 +171,9 @@ CREATE TABLE IF NOT EXISTS tree_artifact_copies (
   created_at timestamptz NOT NULL DEFAULT now(),
   removed_at timestamptz
 );
+ALTER TABLE tree_artifact_copies DROP CONSTRAINT IF EXISTS tree_artifact_copies_copy_kind_check;
+ALTER TABLE tree_artifact_copies ADD CONSTRAINT tree_artifact_copies_copy_kind_check CHECK (copy_kind IN
+  ('snapshot','version','comment','reply','asset','rendition','translation','descriptor','anchor','search','cache','export','staging','support','backup','log','metric','signoff','review-event'));
 CREATE INDEX IF NOT EXISTS tree_artifact_retention_idx ON tree_artifact_copies(retention_class,created_at) WHERE available;
 CREATE INDEX IF NOT EXISTS tree_artifact_target_idx ON tree_artifact_copies(target_document_id) WHERE available;
 
@@ -182,7 +185,7 @@ CREATE OR REPLACE FUNCTION tree_register_artifact(
 DECLARE v_tree text;
 BEGIN
   IF p_id IS NULL OR length(p_id) < 1 OR length(p_id) > 512 OR p_owner_artifact_id IS NOT NULL AND length(p_owner_artifact_id) > 512
-     OR p_copy_kind NOT IN ('snapshot','version','comment','reply','asset','rendition','translation','descriptor','anchor','search','cache','export','staging','support','backup','log','metric')
+     OR p_copy_kind NOT IN ('snapshot','version','comment','reply','asset','rendition','translation','descriptor','anchor','search','cache','export','staging','support','backup','log','metric','signoff','review-event')
      OR p_retention_class NOT IN ('content','activity','logs','metrics','backups','support')
      OR p_target_document_id IS NOT NULL AND p_target_document_id !~ '^[A-Za-z0-9_-]{1,200}$'
      OR p_blocks_content IS NULL OR p_created_at IS NULL THEN
@@ -190,6 +193,9 @@ BEGIN
   END IF;
   IF p_target_document_id IS NOT NULL THEN
     SELECT c.tree_document_id INTO v_tree FROM document_tree_content c WHERE c.content_document_id=p_target_document_id;
+    IF v_tree IS NULL AND EXISTS(SELECT 1 FROM document_trees t WHERE t.document_id=p_target_document_id) THEN
+      v_tree := p_target_document_id;
+    END IF;
   END IF;
   INSERT INTO tree_artifact_copies(id,copy_kind,target_document_id,tree_document_id,owner_artifact_id,
     retention_class,blocks_content,available,created_at,removed_at)
@@ -437,6 +443,10 @@ BEGIN
       IF new.document_id IS NOT NULL THEN
         PERFORM tree_register_artifact('staging:'||new.id,'staging',new.document_id,'content',new.id,true,new.created_at);
       END IF;
+    WHEN 'tree_section_signoffs' THEN
+      PERFORM tree_register_artifact('signoff:'||new.seq,'signoff',new.tree_document_id,'activity',new.tree_document_id||':'||new.seq,false,new.created_at);
+    WHEN 'tree_review_events' THEN
+      PERFORM tree_register_artifact('review-event:'||new.seq,'review-event',new.tree_document_id,'activity',new.tree_document_id||':'||new.seq,false,new.created_at);
     ELSE
       RAISE EXCEPTION 'unsupported artifact trigger table';
   END CASE;
@@ -455,6 +465,8 @@ BEGIN
     WHEN 'document_assets' THEN v_ids := ARRAY['asset:'||old.id];
     WHEN 'document_asset_variants' THEN v_ids := ARRAY['rendition:'||old.asset_id||':'||old.variant];
     WHEN 'document_translations' THEN v_ids := ARRAY['translation:'||old.document_id||':'||old.language];
+    WHEN 'tree_section_signoffs' THEN v_ids := ARRAY['signoff:'||old.seq];
+    WHEN 'tree_review_events' THEN v_ids := ARRAY['review-event:'||old.seq];
     ELSE RAISE EXCEPTION 'unsupported artifact delete trigger table';
   END CASE;
   UPDATE tree_artifact_copies SET available=false,removed_at=now() WHERE id=ANY(v_ids) AND available;
@@ -480,12 +492,14 @@ DO $artifact_triggers$
 DECLARE table_name text;
 BEGIN
   FOREACH table_name IN ARRAY ARRAY['document_versions','comment_threads','comment_replies',
-    'document_assets','document_asset_variants','document_translations','flowdoc_imports'] LOOP
+    'document_assets','document_asset_variants','document_translations','flowdoc_imports',
+    'tree_section_signoffs','tree_review_events'] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS tree_artifact_insert ON %I',table_name);
     EXECUTE format('CREATE TRIGGER tree_artifact_insert AFTER INSERT ON %I FOR EACH ROW EXECUTE FUNCTION tree_artifact_row_insert()',table_name);
   END LOOP;
   FOREACH table_name IN ARRAY ARRAY['document_versions','comment_threads','comment_replies',
-    'document_assets','document_asset_variants','document_translations'] LOOP
+    'document_assets','document_asset_variants','document_translations',
+    'tree_section_signoffs','tree_review_events'] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS tree_artifact_delete ON %I',table_name);
     EXECUTE format('CREATE TRIGGER tree_artifact_delete AFTER DELETE ON %I FOR EACH ROW EXECUTE FUNCTION tree_artifact_row_delete()',table_name);
   END LOOP;
@@ -512,6 +526,10 @@ SELECT tree_register_artifact('snapshot:'||s.document_id||':'||s.tree_version||'
   'snapshot',n.value->>'contentDocumentId','activity',s.document_id||':'||s.tree_version,true,s.created_at)
   FROM document_tree_snapshots s CROSS JOIN LATERAL jsonb_array_elements(coalesce(s.snapshot->'nodes','[]'::jsonb)) n(value)
   WHERE n.value->>'contentDocumentId' IS NOT NULL;
+SELECT tree_register_artifact('signoff:'||seq,'signoff',tree_document_id,'activity',tree_document_id||':'||seq,false,created_at)
+  FROM tree_section_signoffs;
+SELECT tree_register_artifact('review-event:'||seq,'review-event',tree_document_id,'activity',tree_document_id||':'||seq,false,created_at)
+  FROM tree_review_events;
 
 -- External copies always block detached-content destruction until their own
 -- retention class retires them, including rows registered before this fix.
@@ -598,6 +616,12 @@ BEGIN
     WHEN 'snapshot' THEN
       DELETE FROM document_tree_snapshots WHERE document_id=split_part(v_copy.owner_artifact_id,':',1)
         AND tree_version::text=split_part(v_copy.owner_artifact_id,':',2);
+    WHEN 'signoff' THEN
+      DELETE FROM tree_section_signoffs WHERE tree_document_id=v_copy.tree_document_id
+        AND seq::text=split_part(v_copy.owner_artifact_id,':',2);
+    WHEN 'review-event' THEN
+      DELETE FROM tree_review_events WHERE tree_document_id=v_copy.tree_document_id
+        AND seq::text=split_part(v_copy.owner_artifact_id,':',2);
     ELSE NULL;
   END CASE;
   UPDATE tree_artifact_copies SET available=false,removed_at=p_now WHERE id=p_id;
