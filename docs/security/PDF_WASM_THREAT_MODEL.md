@@ -269,13 +269,18 @@ the route uses
 `express.raw({type: '*/*', limit: Math.max(env.ASSET_MAX_BYTES, PDF_MAX_BYTES)})`
 in `packages/server/src/api.ts` — and each pipeline enforces its own typed
 cap after the byte sniff: `ASSET_MAX_BYTES` for images, `PDF_MAX_BYTES` for
-PDFs.
+PDFs. A PDF that cannot be parsed (bad xref, truncated body, encrypted with a
+secret the server lacks) fails the upload with the typed `415` and is never
+stored; `width`/`height` come from page 1 of a successfully parsed document,
+and 612×792 is used only when page 1 parses but its box data is unreadable or
+degenerate.
 
 **Verification:** a stream-bomb fixture (small file, huge decoded stream) and an
 object-bomb fixture assert `PdfError { code: "LimitExceeded" }`, worker
-replacement, and a visible error; the upload metadata parser test asserts a
-deadline and a clean fallback to 612×792 when parsing fails; the service health
-endpoint stays green during the test.
+replacement, and a visible error; the upload metadata parser test asserts the
+parse deadline, the typed `415` rejection of malformed bytes with no stored
+asset, and the 612×792 fallback only for an unreadable/degenerate page-1 box;
+the service health endpoint stays green during the test.
 
 ### TH-07 Huge pages
 
@@ -307,17 +312,23 @@ mistaken for the document.
 **Control:** Upload checks the `%PDF-` magic, a plausible trailer/EOF, version,
 and the encryption flag; `Content-Type` is never trusted. The upload path
 branches before `processImage`, so `sharp` never inspects PDF bytes; the
-non-rendering metadata parser is bounded by page and time limits. A metadata
-parse failure still stores the asset with the 612×792 fallback and the block
-renders a file icon (spec). The worker converts every load failure to
+non-rendering metadata parser is bounded by page and time limits. A PDF that
+fails to parse fails the upload with the typed `415` (`MalformedPdfError` →
+`Unsupported or malformed PDF`) and is never stored. For a successfully parsed
+document, `width`/`height` come from page 1; 612×792 is used only when the
+page-1 box data is unreadable or degenerate, and that stored asset renders as a
+file icon (spec). The worker converts every load failure to
 `OpenFailed`; a partial page render is discarded, never shown. Encrypted/password
 PDFs are rejected as `EncryptedUnsupported` in v1 — there is no password entry or
 storage.
 
 **Verification:** fixtures truncated at several offsets, a missing-EOF file, a
 bad-xref file, a `%PDF-` polyglot, and an encrypted file; upload tests assert the
-magic/flag checks; worker tests assert typed errors and no hang under the open
-deadline; the E2E asserts the document still opens with a file icon.
+magic/flag checks, the typed `415` with no stored asset for the unparseable
+fixtures, and the 612×792 fallback only for a parsed document with an
+unreadable/degenerate page-1 box; worker tests assert typed errors and no hang
+under the open deadline; the E2E asserts the document still opens with a file
+icon.
 
 ### TH-09 WASM module tampering
 
