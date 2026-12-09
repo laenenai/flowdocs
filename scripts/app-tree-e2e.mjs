@@ -472,13 +472,13 @@ export async function runTreeProof({
     await step('submitting the Overview section', () => submitOverview.click());
     await step('waiting for the submitted Overview actions', () =>
       sectionRow(page1, 'Overview')
-        .getByRole('button', {name: 'Accept Overview'})
+        .getByRole('button', {name: 'Return Overview'})
         .waitFor({state: 'visible', timeout: 30_000}),
     );
     await step('submitting the root Tree section', () => submitTree.click());
     await step('waiting for the submitted Tree actions', () =>
       sectionRow(page1, 'Tree')
-        .getByRole('button', {name: 'Accept Tree'})
+        .getByRole('button', {name: 'Return Tree'})
         .waitFor({state: 'visible', timeout: 30_000}),
     );
     await step('asserting the tree is in review', async () => {
@@ -512,31 +512,28 @@ export async function runTreeProof({
     );
     await step('waiting for the re-submitted Overview actions', () =>
       sectionRow(page1, 'Overview')
-        .getByRole('button', {name: 'Accept Overview'})
+        .getByRole('button', {name: 'Return Overview'})
         .waitFor({state: 'visible', timeout: 30_000}),
     );
     await step('asserting the tree is in review again', async () => {
       assert.equal(await treeState(page1), 'in_review', 'The tree should return to in_review after resubmit');
     });
 
-    await step('attempting a self-accept as the submitting owner', async () => {
-      await sectionRow(page1, 'Overview')
-        .getByRole('button', {name: 'Accept Overview'})
-        .click();
-      await reviewPanel(page1)
-        .getByRole('alert')
-        .filter({hasText: 'refused this review action'})
-        .waitFor({state: 'visible', timeout: 30_000});
-    });
-    await step('asserting the self-accept left the section submitted', async () => {
+    await step('asserting the submitter is not offered Accept', async () => {
       assert.equal(
-        await sectionState(page1, 'Overview'),
-        'submitted',
-        'The section must remain submitted after a refused self-accept',
+        await sectionRow(page1, 'Overview').getByRole('button', {name: 'Accept Overview'}).count(),
+        0,
+        'The submitter must not be offered Accept',
       );
-      assert.notEqual(await treeState(page1), 'accepted', 'A refused self-accept must not accept the tree');
+      assert.equal(
+        await sectionRow(page1, 'Overview').getByRole('button', {name: 'Return Overview'}).count(),
+        1,
+        'The submitter must retain Return',
+      );
+      assert.equal(await sectionState(page1, 'Overview'), 'submitted');
+      assert.notEqual(await treeState(page1), 'accepted');
     });
-    console.log('tree proof: self-accept rejected');
+    console.log('tree proof: self-accept not projected for the submitter');
 
     // --- A second identity accepts the required sections --------------------
     adaContext = await browser.newContext();
@@ -588,14 +585,19 @@ export async function runTreeProof({
         .filter({hasText: 'accepted'})
         .waitFor({state: 'visible', timeout: 30_000}),
     );
+    await step('accepting the tree explicitly', () =>
+      reviewPanel(adaPage)
+        .getByRole('button', {name: 'Accept tree'})
+        .click(),
+    );
     await step('asserting the tree is accepted after every required section', async () => {
       await reviewPanel(adaPage)
         .locator('.review-heading .review-state')
         .filter({hasText: 'accepted'})
         .waitFor({state: 'visible', timeout: 30_000});
-      assert.equal(await treeState(adaPage), 'accepted', 'The tree should be accepted once every required section is accepted');
+      assert.equal(await treeState(adaPage), 'accepted', 'The tree should be accepted after explicit tree approval');
     });
-    console.log('tree proof: reviewer accepted every required section; tree accepted');
+    console.log('tree proof: reviewer accepted every required section and the tree');
 
     // --- Tree structure history: restore invalidates the acceptance ---------
     await step('returning to the accepted structured tree', () =>
