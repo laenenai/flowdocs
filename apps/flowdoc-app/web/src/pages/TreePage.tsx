@@ -249,36 +249,12 @@ export function TreePage() {
     () => sectionOrdered.map(({ node }) => node.id),
     [sectionOrdered],
   );
-  const contentDocumentIds = useMemo(
-    () => [
-      ...new Set(
-        sectionOrdered
-          .map(({ node }) => node.contentDocumentId)
-          .filter((id): id is string => id !== null),
-      ),
-    ],
-    [sectionOrdered],
-  );
   const bumpContentRevision = useCallback((documentId: string): void => {
     setContentRevisions((current) => ({
       ...current,
       [documentId]: (current[documentId] ?? 0) + 1,
     }));
   }, []);
-  const resyncContentRevisions = useCallback((): void => {
-    setContentRevisions((current) => {
-      const next = { ...current };
-      for (const documentId of contentDocumentIds) {
-        next[documentId] = (next[documentId] ?? 0) + 1;
-      }
-      return next;
-    });
-  }, [contentDocumentIds]);
-  useContentEvents(
-    contentDocumentIds,
-    bumpContentRevision,
-    resyncContentRevisions,
-  );
   const focusedNode = useMemo(
     () => snapshot?.nodes.find((node) => node.id === focusedId) ?? null,
     [focusedId, snapshot],
@@ -368,6 +344,33 @@ export function TreePage() {
     if (focusedId !== null) live.add(focusedId);
     return live;
   }, [focusedId, near.nearIds]);
+  // Preview events are bounded by the viewport, not the document: only the
+  // non-live sections near the reader have a preview worth refreshing. Live
+  // editors track changes through Hocuspocus and never need this stream.
+  const previewDocumentIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const { node } of sectionOrdered) {
+      if (node.contentDocumentId === null) continue;
+      if (liveNodeIds.has(node.id) && liveEligible(node)) continue;
+      if (!near.nearIds.has(node.id)) continue;
+      ids.add(node.contentDocumentId);
+    }
+    return [...ids];
+  }, [liveNodeIds, near.nearIds, sectionOrdered]);
+  const resyncPreviewRevisions = useCallback((): void => {
+    setContentRevisions((current) => {
+      const next = { ...current };
+      for (const documentId of previewDocumentIds) {
+        next[documentId] = (next[documentId] ?? 0) + 1;
+      }
+      return next;
+    });
+  }, [previewDocumentIds]);
+  useContentEvents(
+    previewDocumentIds,
+    bumpContentRevision,
+    resyncPreviewRevisions,
+  );
 
   async function runMutation(operation: () => Promise<unknown>, nextActive?: string): Promise<void> {
     if (busy) return;

@@ -13,9 +13,43 @@ vi.mock('../api/preview', async (importOriginal) => {
 
 const loadMock = vi.mocked(loadSectionPreview);
 
+class FakeIntersectionObserver {
+  static instances: FakeIntersectionObserver[] = [];
+  readonly elements: Element[] = [];
+  private readonly callback: IntersectionObserverCallback;
+
+  constructor(callback: IntersectionObserverCallback) {
+    this.callback = callback;
+    FakeIntersectionObserver.instances.push(this);
+  }
+
+  observe(element: Element): void {
+    this.elements.push(element);
+  }
+
+  unobserve(): void {}
+
+  disconnect(): void {}
+
+  takeRecords(): IntersectionObserverEntry[] {
+    return [];
+  }
+
+  emit(intersecting: boolean): void {
+    this.callback(
+      this.elements.map(
+        (target) =>
+          ({ target, isIntersecting: intersecting }) as IntersectionObserverEntry,
+      ),
+      this as unknown as IntersectionObserver,
+    );
+  }
+}
+
 describe('SectionPreview', () => {
   beforeEach(() => {
     loadMock.mockReset();
+    FakeIntersectionObserver.instances = [];
   });
 
   afterEach(cleanup);
@@ -110,32 +144,6 @@ describe('SectionPreview', () => {
   });
 
   it('does not fetch until the section is near the viewport', async () => {
-    const observers: FakeIntersectionObserver[] = [];
-    class FakeIntersectionObserver {
-      readonly elements: Element[] = [];
-      private readonly callback: IntersectionObserverCallback;
-      constructor(callback: IntersectionObserverCallback) {
-        this.callback = callback;
-        observers.push(this);
-      }
-      observe(element: Element): void {
-        this.elements.push(element);
-      }
-      unobserve(): void {}
-      disconnect(): void {}
-      takeRecords(): IntersectionObserverEntry[] {
-        return [];
-      }
-      emit(intersecting: boolean): void {
-        this.callback(
-          this.elements.map(
-            (target) =>
-              ({ target, isIntersecting: intersecting }) as IntersectionObserverEntry,
-          ),
-          this as unknown as IntersectionObserver,
-        );
-      }
-    }
     vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver);
     try {
       loadMock.mockResolvedValue('Lazy body');
@@ -149,10 +157,29 @@ describe('SectionPreview', () => {
       expect(screen.getByText('Loading section…')).toBeTruthy();
 
       await act(async () => {
-        observers[0]!.emit(true);
+        FakeIntersectionObserver.instances[0]!.emit(true);
       });
       expect(await screen.findByText('Lazy body')).toBeTruthy();
       expect(loadMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('refetches when the section re-enters the viewport', async () => {
+    vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver);
+    try {
+      loadMock.mockResolvedValueOnce('First').mockResolvedValueOnce('Second');
+      render(<SectionPreview contentDocumentId="content-1" />);
+      const observer = FakeIntersectionObserver.instances[0]!;
+
+      await act(async () => observer.emit(true));
+      expect(await screen.findByText('First')).toBeTruthy();
+
+      await act(async () => observer.emit(false));
+      await act(async () => observer.emit(true));
+      expect(await screen.findByText('Second')).toBeTruthy();
+      expect(loadMock).toHaveBeenCalledTimes(2);
     } finally {
       vi.unstubAllGlobals();
     }

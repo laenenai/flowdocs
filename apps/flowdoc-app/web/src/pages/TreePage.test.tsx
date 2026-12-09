@@ -555,6 +555,58 @@ describe('TreePage', () => {
     await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
   });
 
+  it('subscribes only to near previews and bumps only the changed preview', async () => {
+    getTreeMock.mockResolvedValue({
+      ...snapshot,
+      nodes: snapshot.nodes.map((entry) =>
+        entry.id === NODE_B
+          ? { ...entry, capabilities: { ...entry.capabilities!, edit: false, comment: false } }
+          : entry,
+      ),
+    });
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    await waitFor(() => expect(contentEventsCapture.ids).toEqual([CONTENT_B]));
+    const preview = () => screen.getByTestId('section-preview');
+    expect(preview().getAttribute('data-revision')).toBe('0');
+
+    await act(async () => {
+      contentEventsCapture.onChanged?.(CONTENT_B);
+    });
+    expect(preview().getAttribute('data-revision')).toBe('1');
+
+    // A is live, so it never receives a preview event and never remounts.
+    expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(1);
+  });
+
+  it('drops a far preview from the content-event subscription', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(contentEventsCapture.ids).toEqual([])); // both are live
+
+    // Make B a preview, then move it far away.
+    getTreeMock.mockResolvedValue({
+      ...snapshot,
+      nodes: snapshot.nodes.map((entry) =>
+        entry.id === NODE_B
+          ? { ...entry, capabilities: { ...entry.capabilities!, edit: false, comment: false } }
+          : entry,
+      ),
+    });
+    await act(async () => {
+      eventsCapture.onEvent?.({ type: 'tree.changed' });
+    });
+    await waitFor(() => expect(contentEventsCapture.ids).toEqual([CONTENT_B]));
+
+    await act(async () => {
+      observerFor('100% 0px').emit([
+        { target: sectionElement(NODE_B), top: 900, intersecting: false },
+      ]);
+    });
+    await waitFor(() => expect(contentEventsCapture.ids).toEqual([]));
+  });
+
   it('keeps the focused section mounted when it leaves the viewport', async () => {
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });

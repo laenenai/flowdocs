@@ -34,8 +34,8 @@ export function SectionPreview({
   const [retry, setRetry] = useState(0);
   // Off-screen previews do not fetch: the markdown endpoint opens a live room
   // and has a small per-second budget. A generous margin loads a section just
-  // before it scrolls into view.
-  const [visible, setVisible] = useState(
+  // before it scrolls into view and refetches when it comes back.
+  const [near, setNear] = useState(
     () => typeof IntersectionObserver === 'undefined',
   );
   // The same root is rendered in every state so the visibility observer keeps
@@ -45,27 +45,29 @@ export function SectionPreview({
   const renderedDocumentId = useRef<string | null>(null);
   const hasRendered = useRef(false);
 
+  // Observe the persistent root for the component's lifetime. The observer is
+  // never disconnected after the first intersection, so a section that scrolls
+  // away and back refetches on re-entry.
   useEffect(() => {
-    if (visible || typeof IntersectionObserver === 'undefined') return undefined;
+    if (typeof IntersectionObserver === 'undefined') return undefined;
     const element = rootRef.current;
     if (element === null) return undefined;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
-        setVisible(true);
-        observer.disconnect();
+        const entry = entries[0];
+        if (entry !== undefined) setNear(entry.isIntersecting);
       },
       { rootMargin: '600px 0px' },
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [visible]);
+  }, []);
 
   useEffect(() => {
-    if (!visible) return;
-    // A pause refresh (revision bump) must not blank the section the reader is
-    // already looking at. Only a new content document or the first load shows
-    // the loading placeholder.
+    if (!near) return undefined;
+    // A pause refresh (revision bump) or a re-entry must not blank the section
+    // the reader is already looking at. Only a new content document or the
+    // first load shows the loading placeholder.
     const keepContent =
       renderedDocumentId.current === contentDocumentId && hasRendered.current;
     const controller = new AbortController();
@@ -91,9 +93,13 @@ export function SectionPreview({
         setState({ status: 'error', message: previewError(error) });
       });
     return () => controller.abort();
-  }, [contentDocumentId, retry, revision, visible]);
+  }, [contentDocumentId, near, retry, revision]);
 
-  if (!visible || state.status === 'loading' || state.status === 'idle') {
+  if (
+    (!near && !hasRendered.current) ||
+    state.status === 'loading' ||
+    state.status === 'idle'
+  ) {
     return (
       <div
         ref={rootRef}

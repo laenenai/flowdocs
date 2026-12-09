@@ -113,4 +113,22 @@ describe('useContentEvents', () => {
     render(<Harness ids={[]} onChanged={vi.fn()} />);
     expect(FakeEventSource.instances).toHaveLength(0);
   });
+
+  it('debounces document-list changes instead of reconnecting per id', () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(<Harness ids={['a']} onChanged={vi.fn()} />);
+      expect(FakeEventSource.instances).toHaveLength(1);
+
+      rerender(<Harness ids={['a', 'b']} onChanged={vi.fn()} />);
+      act(() => vi.advanceTimersByTime(399));
+      expect(FakeEventSource.instances).toHaveLength(1);
+
+      act(() => vi.advanceTimersByTime(1));
+      expect(FakeEventSource.instances).toHaveLength(2);
+      expect(FakeEventSource.instances[1]!.url).toContain('documents=a%2Cb');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

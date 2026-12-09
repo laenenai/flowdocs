@@ -22,9 +22,19 @@ export function useContentEvents(
   const openedOnce = useRef(false);
 
   const idsKey = [...new Set(documentIds)].sort().join(',');
+  // Scrolling swaps the near previews constantly; debounce the reconnect so a
+  // burst of id changes does not tear down the stream per section. The initial
+  // key connects immediately because the state starts equal to the first key.
+  const [stableIdsKey, setStableIdsKey] = useState(idsKey);
 
   useEffect(() => {
-    const documents = idsKey === '' ? [] : idsKey.split(',');
+    if (idsKey === stableIdsKey) return undefined;
+    const timer = window.setTimeout(() => setStableIdsKey(idsKey), 400);
+    return () => window.clearTimeout(timer);
+  }, [idsKey, stableIdsKey]);
+
+  useEffect(() => {
+    const documents = stableIdsKey === '' ? [] : stableIdsKey.split(',');
     if (documents.length === 0) {
       setStatus('closed');
       return undefined;
@@ -84,7 +94,7 @@ export function useContentEvents(
       source = null;
       setStatus('closed');
     };
-  }, [idsKey]);
+  }, [stableIdsKey]);
 
   return { status };
 }
