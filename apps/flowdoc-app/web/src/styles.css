@@ -230,6 +230,31 @@ code {
   padding: 38px 24px 72px;
 }
 
+/* Authoring uses the viewport height below the header: controls in a rail,
+   the source editor filling the rest. The basis is a definite 0px (not the
+   `flex: 1` percentage basis) so the page's height stays definite even
+   though the app shell is min-height-only; otherwise the editor's content
+   would size the shell and the document would scroll. */
+.page-authoring {
+  display: flex;
+  flex: 1 1 0px;
+  flex-direction: column;
+  min-height: 0;
+  max-width: 1400px;
+  padding-bottom: 24px;
+}
+
+.page-authoring > .fta-authoring {
+  flex: 1;
+  min-height: 0;
+}
+
+@media (max-width: 60rem) {
+  .page-authoring {
+    flex: none;
+  }
+}
+
 .page-heading {
   display: flex;
   align-items: flex-end;
