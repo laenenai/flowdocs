@@ -16,18 +16,16 @@ import {
 import type {TreeClaims} from './claims.js';
 import {setSectionBlockLock} from './section-locks.js';
 
-const viewerClaims: TreeClaims = {
-  role: 'viewer',
-  scope: 'tree-wide',
-  binding: {},
-};
-
 const harness = createReviewHarness('section-locks');
 
 beforeAll(async () => {
   if (!TEST_DATABASE_URL) return;
   await harness.setup((id) => {
     const manifest = reviewManifest(id);
+    manifest.acl.locksmith = {
+      label: 'Locksmith',
+      capabilities: ['read', 'comment', 'edit'],
+    };
     manifest.sectionTypes.overview!.blocks.push({
       key: 'policy',
       type: 'paragraph',
@@ -36,7 +34,7 @@ beforeAll(async () => {
       readonly: true,
       initialText: 'Fixed policy text.',
     });
-    manifest.sectionTypes.overview!.lockOverrideRoles = ['editor'];
+    manifest.sectionTypes.overview!.lockOverrideRoles = ['locksmith'];
     return manifest;
   });
 });
@@ -71,6 +69,17 @@ function lockInput(
     blockId,
     actor,
     claims,
+  };
+}
+
+function namedLocksmithClaims(tree: {
+  overviewNodeId: string;
+}): TreeClaims {
+  return {
+    role: 'viewer',
+    scope: 'tree-wide',
+    binding: {},
+    nodeRoles: {[tree.overviewNodeId]: ['locksmith']},
   };
 }
 
@@ -132,13 +141,13 @@ describe.skipIf(!TEST_DATABASE_URL)('tree section block locks', () => {
 
     await expect(
       setSectionBlockLock({
-        ...lockInput(tree, blockId, viewerClaims, reviewEditor),
+        ...lockInput(tree, blockId, authorClaims, reviewEditor),
         locked: false,
       }),
     ).rejects.toMatchObject({status: 403});
   });
 
-  it('allows unlock to a role named in lockOverrideRoles', async () => {
+  it('allows unlock to a custom role named in lockOverrideRoles', async () => {
     const tree = await harness.newTree();
     await harness.setSummary(tree, 'Ready for review');
     await harness.accept(tree);
@@ -149,12 +158,15 @@ describe.skipIf(!TEST_DATABASE_URL)('tree section block locks', () => {
     );
 
     const unlocked = await setSectionBlockLock({
-      ...lockInput(tree, blockId, authorClaims, reviewEditor),
+      ...lockInput(tree, blockId, namedLocksmithClaims(tree), reviewEditor),
       locked: false,
     });
     expect(
       unlocked.blocks.find((block) => block.blockId === blockId)?.locked,
     ).toBe(false);
+    expect(
+      unlocked.blocks.find((block) => block.blockId === blockId)?.canUnlock,
+    ).toBe(true);
   });
 
   it('rejects a lock on a non-readonly block or an unknown block', async () => {

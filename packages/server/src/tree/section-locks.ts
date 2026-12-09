@@ -2,6 +2,7 @@ import type {Actor} from '../auth-types.js';
 import {HttpError} from '../types.js';
 import type {TreeClaims} from './claims.js';
 import {
+  hasLockOverrideRole,
   loadReviewTree,
   loadSectionRequirement,
   resolveNodeCapabilities,
@@ -97,8 +98,11 @@ export async function setSectionBlockLock(input: {
         throw lockDenied();
       }
     } else {
-      const overrideRole =
-        sectionType.lockOverrideRoles?.includes(input.claims.role) ?? false;
+      const overrideRole = hasLockOverrideRole(
+        input.claims,
+        input.nodeId,
+        sectionType,
+      );
       if (!capabilities.has('manage_tree') && !overrideRole) {
         throw lockDenied();
       }

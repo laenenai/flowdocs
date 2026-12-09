@@ -390,6 +390,19 @@ function signoffsForNode(tree: ReviewTree, nodeId: string): TreeSignoff[] {
   return tree.signoffs.filter((signoff) => signoff.nodeId === nodeId);
 }
 
+/** Whether the caller holds a section override role by base or bound-node grant. */
+export function hasLockOverrideRole(
+  claims: TreeClaims,
+  nodeId: string,
+  sectionType: TreeSectionType,
+): boolean {
+  const roles = new Set<string>([claims.role]);
+  for (const role of claims.nodeRoles?.[nodeId] ?? []) roles.add(role);
+  return (
+    sectionType.lockOverrideRoles?.some((role) => roles.has(role)) ?? false
+  );
+}
+
 function sectionTypeOf(
   tree: ReviewTree,
   node: TreeNodeRow,
@@ -505,7 +518,7 @@ export async function loadSectionRequirement(
       : resolveNodeCapabilities(tree, nodeId, access.claims);
   const roleCanOverrideLock =
     access !== undefined &&
-    (sectionType.lockOverrideRoles?.includes(access.claims.role) ?? false);
+    hasLockOverrideRole(access.claims, nodeId, sectionType);
   const mayUnlockLock =
     capabilities?.has('manage_tree') === true || roleCanOverrideLock;
   const blocks: TreeRequirementBlock[] = node.blocks.map((block) => {

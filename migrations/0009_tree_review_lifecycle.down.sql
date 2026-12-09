@@ -18,12 +18,12 @@ DECLARE table_name text;
 BEGIN
   FOREACH table_name IN ARRAY ARRAY['document_versions','comment_threads','comment_replies',
     'document_assets','document_asset_variants','document_translations','flowdoc_imports',
-    'tree_section_signoffs','tree_review_events'] LOOP
+    'tree_section_signoffs','tree_review_events','tree_section_block_lock_events'] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS tree_artifact_insert ON %I',table_name);
   END LOOP;
   FOREACH table_name IN ARRAY ARRAY['document_versions','comment_threads','comment_replies',
     'document_assets','document_asset_variants','document_translations',
-    'tree_section_signoffs','tree_review_events'] LOOP
+    'tree_section_signoffs','tree_review_events','tree_section_block_lock_events'] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS tree_artifact_delete ON %I',table_name);
   END LOOP;
 END
