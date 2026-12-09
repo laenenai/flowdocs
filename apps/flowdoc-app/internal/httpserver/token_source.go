@@ -13,6 +13,7 @@ package httpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -44,13 +45,13 @@ var documentAPIPath = regexp.MustCompile(`^/api/documents/([^/]+)(?:/|$)`)
 // The token rules:
 //
 //   - a request whose path addresses one document (/api/documents/<uuid>
-//     or a descendant) is checked against the metadata API first. When
-//     the document resolves to a tree, the token carries a tree-wide
-//     grant for that tree; the token's doc remains the requested
-//     document, so a section content id works. When it does not (a
-//     non-tree, or a metadata verdict the BFF cannot use), the token is
-//     the ordinary bucket-wide token and tree authority is denied: the
-//     API still enforces its own read check. Document-addressed tokens
+//     or a descendant) is checked against the metadata API first. It is
+//     minted only when the document resolves to a verified tree and the
+//     authorizer grants it; the token carries a tree-wide grant for that
+//     tree and its doc remains the requested document, so a section
+//     content id works. A missing document answers 404, a non-tree or a
+//     refused grant answers 403, and a metadata outage answers 502 — no
+//     token is minted in any of those cases. Document-addressed tokens
 //     are not cached, because their grant is per tree.
 //   - every other request reuses the session's cached token while it
 //     outlives the reuse window; otherwise it signs a bucket-wide token
@@ -133,8 +134,10 @@ func documentAPIID(path string) string {
 // mintDocumentToken verifies the requested document and mints its token.
 // The metadata check uses a viewer credential with no tree grant; the
 // final grant comes only from the verified metadata and the authorizer.
-// A metadata verdict that is not a usable tree falls back to the
-// ordinary bucket-wide token, which never carries tree authority.
+// Every failure is fail-closed: no token is returned, and the wrapped
+// proxy sentinel tells the proxy whether the verdict was 403, 404, or a
+// 502 metadata outage. The proxy never falls back to an ordinary bucket
+// token for a document-addressed request.
 func mintDocumentToken(ctx context.Context, issuer *token.Issuer, checker flowdoc.TreeMetadataChecker, authorizer auth.TreeAuthorizer, identity token.Identity, bucket, role, documentID string) (string, error) {
 	metadataToken, _, err := issuer.Sign(identity, token.Scope{
 		Bucket:     bucket,
@@ -146,33 +149,30 @@ func mintDocumentToken(ctx context.Context, issuer *token.Issuer, checker flowdo
 		return "", fmt.Errorf("mint metadata token: %w", err)
 	}
 	metadata, err := checker.Metadata(ctx, metadataToken, documentID)
-	if err == nil {
-		grant, grantErr := authorizer.TreeGrant(ctx, identity, metadata)
-		if grantErr == nil {
-			minted, _, signErr := issuer.Sign(identity, token.Scope{
-				Bucket:     grant.Bucket,
-				Prefix:     grant.Prefix,
-				Role:       grant.Role,
-				DocumentID: documentID,
-				TreeGrants: []token.TreeGrant{grant},
-			})
-			if signErr != nil {
-				return "", fmt.Errorf("mint tree api token: %w", signErr)
-			}
-			return minted, nil
+	if err != nil {
+		switch {
+		case errors.Is(err, flowdoc.ErrNotFound):
+			return "", fmt.Errorf("document metadata: %w: %w", proxy.ErrNotFound, err)
+		case errors.Is(err, flowdoc.ErrForbidden), errors.Is(err, flowdoc.ErrNotTree):
+			return "", fmt.Errorf("document metadata: %w: %w", proxy.ErrForbidden, err)
+		default:
+			return "", fmt.Errorf("document metadata: %w: %w", proxy.ErrUpstream, err)
 		}
 	}
 
-	// Not a tree, or no usable metadata: the ordinary token still serves
-	// non-tree document reads, while tree authority stays absent.
+	grant, err := authorizer.TreeGrant(ctx, identity, metadata)
+	if err != nil {
+		return "", fmt.Errorf("authorize tree: %w: %w", proxy.ErrForbidden, err)
+	}
 	minted, _, err := issuer.Sign(identity, token.Scope{
-		Bucket:     bucket,
-		Prefix:     "",
-		Role:       role,
+		Bucket:     grant.Bucket,
+		Prefix:     grant.Prefix,
+		Role:       grant.Role,
 		DocumentID: documentID,
+		TreeGrants: []token.TreeGrant{grant},
 	})
 	if err != nil {
-		return "", fmt.Errorf("mint api token: %w", err)
+		return "", fmt.Errorf("mint tree api token: %w", err)
 	}
 	return minted, nil
 }

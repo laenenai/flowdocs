@@ -541,26 +541,53 @@ func TestTokenSourceSendsNoTreeGrantForTemplatePath(t *testing.T) {
 	}
 }
 
-// TestTokenSourceFallsBackForNonTreeDocument pins the fail-closed
-// fallback: when the metadata API does not resolve a tree, the token is
-// the ordinary bucket token with no tree grant, so tree authority stays
-// absent while ordinary document reads still work.
-func TestTokenSourceFallsBackForNonTreeDocument(t *testing.T) {
+// TestTokenSourceFailsClosedForDocumentVerdicts pins the fail-closed
+// rule: a document-addressed request never falls back to an ordinary
+// bucket token. A missing/refused/non-tree verdict answers its proxy
+// sentinel, a metadata outage answers ErrUpstream, and no token is
+// returned in any case.
+func TestTokenSourceFailsClosedForDocumentVerdicts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want error
+	}{
+		"missing document": {flowdoc.ErrNotFound, proxy.ErrNotFound},
+		"refused document": {flowdoc.ErrForbidden, proxy.ErrForbidden},
+		"non-tree":         {flowdoc.ErrNotTree, proxy.ErrForbidden},
+		"metadata outage":  {errors.New("connection reset by peer"), proxy.ErrUpstream},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTokenSourceFixture(t)
+			f.checker.err = tc.err
+			source := f.source("default", token.RoleOwner)
+
+			r := httptest.NewRequest(http.MethodGet, "/api/documents/"+testDocumentID, nil)
+			r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+			got, err := source(context.Background(), r)
+			if got != "" {
+				t.Errorf("token = %q, want no token", got)
+			}
+			if !errors.Is(err, tc.want) {
+				t.Errorf("error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestTokenSourceFailsClosedWhenAuthorizerRefuses pins the other half of
+// the fail-closed rule: verified metadata that the authorizer refuses
+// yields no token and the 403 sentinel, never a broader owner token.
+func TestTokenSourceFailsClosedWhenAuthorizerRefuses(t *testing.T) {
 	f := newTokenSourceFixture(t)
-	f.checker.err = flowdoc.ErrNotFound
-	source := f.source("default", token.RoleOwner)
+	source := NewSessionTokenSource(f.sessions, f.issuer, f.checker, refusingAuthorizer{}, "", "default", token.RoleOwner, nil)
 
 	r := httptest.NewRequest(http.MethodGet, "/api/documents/"+testDocumentID, nil)
 	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
 	got, err := source(context.Background(), r)
-	if err != nil {
-		t.Fatalf("source error = %v, want nil", err)
+	if got != "" {
+		t.Errorf("token = %q, want no token", got)
 	}
-	claims := verifyToken(t, f, got)
-	if len(claims.TreeGrants) != 0 {
-		t.Errorf("treeGrants = %+v, want none for a non-tree document", claims.TreeGrants)
-	}
-	if claims.Doc != testDocumentID {
-		t.Errorf("doc = %q, want the requested document", claims.Doc)
+	if !errors.Is(err, proxy.ErrForbidden) {
+		t.Errorf("error = %v, want proxy.ErrForbidden", err)
 	}
 }
