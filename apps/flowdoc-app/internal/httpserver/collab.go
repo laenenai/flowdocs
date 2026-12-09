@@ -11,6 +11,7 @@ package httpserver
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -68,14 +69,17 @@ var _ http.Handler = collabHandler{}
 
 // ServeHTTP answers GET /bff/collab-token?documentId=<uuid> with
 // {"token":"...","expiresAt":"RFC3339"} for a live session whose
-// document the FlowDoc API resolves to a tree in scope. The flow, with
-// the status each failure answers:
+// document the FlowDoc API resolves to a tree in scope. The optional
+// scope=tree selects the page-level token: no document binding, and a
+// top-level prefix covering the tree's content documents. The flow,
+// with the status each failure answers:
 //
 //   - any method but GET: 405 — the endpoint only reads state, it
 //     mints nothing the browser could carry back.
 //   - a missing or malformed documentId: 400, before the cookie or the
 //     session is looked at — the request names no document the API
 //     would accept, so no session needs proving.
+//   - a scope other than empty or "tree": 400, for the same reason.
 //   - a missing session cookie, an unknown or expired session, or a
 //     session the endpoint's own clock considers past ExpiresAt: 401.
 //     All three answer identically, so the browser learns nothing about
@@ -109,6 +113,16 @@ func (h collabHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	documentID := r.URL.Query().Get("documentId")
 	if !flowdoc.ValidDocumentID(documentID) {
 		http.Error(w, "invalid documentId", http.StatusBadRequest)
+		return
+	}
+
+	// The scope selects the token's shape. Empty keeps the per-document
+	// token; "tree" mints the page-level token for a whole tree. An
+	// unknown scope is a malformed request and is refused before the
+	// session or the API is touched.
+	scope := r.URL.Query().Get("scope")
+	if scope != "" && scope != "tree" {
+		http.Error(w, "invalid scope", http.StatusBadRequest)
 		return
 	}
 
@@ -163,11 +177,24 @@ func (h collabHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The final token names the requested document (tree or content) and
 	// carries the verified grant. The top-level bucket/prefix/role mirror
 	// the grant; tree authority comes only from treeGrants.
+	//
+	// A tree-scoped token drops the document binding and narrows its
+	// top-level prefix to the tree's content namespace, so one token can
+	// open several section content documents in the same tree. The
+	// grant's own prefix is bucket-wide (often ""), so it must never
+	// become the top-level scope: a no-doc token would then admit
+	// unrelated rooms.
+	documentBinding := documentID
+	topLevelPrefix := grant.Prefix
+	if scope == "tree" {
+		documentBinding = ""
+		topLevelPrefix = fmt.Sprintf(".flowdoc-tree/%s/", metadata.ID)
+	}
 	minted, expiresAt, err := h.issuer.Sign(sess.Identity, token.Scope{
 		Bucket:     grant.Bucket,
-		Prefix:     grant.Prefix,
+		Prefix:     topLevelPrefix,
 		Role:       grant.Role,
-		DocumentID: documentID,
+		DocumentID: documentBinding,
 		TreeGrants: []token.TreeGrant{grant},
 	})
 	if err != nil {
