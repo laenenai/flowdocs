@@ -4,7 +4,7 @@
 //
 // The token payload is a wire contract with the existing Node server (see
 // packages/server/src/auth-jwt.ts): top-level `sub`, `name`, `bucket`,
-// `prefix`, `role`, optional `color`, `doc`, and `templateRoles`, plus the
+// `prefix`, `role`, optional `color`, `doc`, and `treeGrants`, plus the
 // registered `iss`, `aud`, `iat`, `nbf`, and `exp` claims. The server fails
 // closed on anything malformed, so this package validates before signing
 // and never emits an empty optional claim.

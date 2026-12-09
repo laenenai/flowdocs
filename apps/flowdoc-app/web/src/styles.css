@@ -1,7 +1,7 @@
 /* FlowDoc app chrome. The shared editor's own styles come from
    flowdoc/styles.css (imported in main.tsx before this sheet); everything
    here is the shell, pages, and the buttons/inputs around the editor. The
-   tokens and component looks mirror the legacy sandbox (apps/web). */
+   tokens and component looks mirror the legacy editor. */
 
 :root {
   color-scheme: light;

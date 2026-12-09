@@ -11,9 +11,9 @@ repository root.
 | Node.js **22 or newer** | The workspace declares `"engines": {"node": ">=22"}`. |
 | npm 10+ | Workspaces, `npm run <script> -- <args>`, and lockfile installs. |
 | Docker with Compose | The local Postgres 16 container and the real app's Dex sidecar. You can use your own Postgres instead. |
-| Go **1.27** | Building and running the real app's Go BFF. Not needed for the sandbox alone. |
+| Go **1.27** | Building and running the real app's Go BFF. Not needed for API-only development. |
 | `openssl` | Generating a local 32-byte encryption key. |
-| A modern browser | The sandbox and editor are browser-only. |
+| A modern browser | The Go app SPA and editor are browser-only. |
 
 Node 22 is also available through [mise](https://mise.jdx.dev/) using the
 checked-in `mise.toml`.
@@ -24,14 +24,13 @@ checked-in `mise.toml`.
 npm install
 ```
 
-The repository is an npm workspace with five packages:
+The repository is an npm workspace with four packages:
 
 | Path | Package | Role |
 | --- | --- | --- |
 | `packages/server` | `@lexical-collab/server` | REST API, Hocuspocus WebSocket server, Postgres persistence |
 | `packages/react` | `flowdoc` | Reusable `<CollaborativeEditor>` and related components |
 | `packages/mcp` | `@lexical-collab/mcp` | stdio MCP server backed by the HTTP API |
-| `apps/web` | `@lexical-collab/web` | Vite sandbox that consumes the React package |
 | `apps/flowdoc-app/web` | `@flowdoc/app-web` | Real Vite/React application; its Go BFF lives in the parent directory |
 
 ## 2. Create the local environment
@@ -57,7 +56,7 @@ openssl rand -base64 32
 
 Why these values:
 
-- `AUTH_MODE=dev` lets the sandbox and local API run without a host JWT issuer.
+- `AUTH_MODE=dev` lets the local API run without a host JWT issuer.
   Dev mode is refused when `NODE_ENV=production`; production must use
   `AUTH_MODE=jwt`.
 - `ENCRYPTION_PROVIDER=local` uses a development-only AES-256-GCM master key.
@@ -125,18 +124,17 @@ Full details: [Operations — migrations](operations.md#migrations).
 npm run dev
 ```
 
-This starts the API and the Vite sandbox together. With `mise`, `mise run dev`
-starts the dependencies first and then does the same thing. You can also run
-the processes separately:
+This starts the API and Hocuspocus. With `mise`, `mise run dev` starts the
+dependencies first and then does the same thing. Run the Go app SPA separately:
 
 ```bash
-npm run dev:server   # API + Hocuspocus
-npm run dev:web      # Vite only
+npm run dev:server   # API + Hocuspocus only
+npm run app:dev      # Dex + API + Go BFF + SPA
 ```
 
 | Service | URL / port |
 | --- | --- |
-| Sandbox | <http://localhost:5173> |
+| Go app SPA (`app:dev`) | <http://localhost:5173> |
 | REST API | <http://localhost:3000> |
 | Swagger UI | <http://localhost:3000/docs> |
 | OpenAPI document | <http://localhost:3000/openapi.json> |
@@ -195,27 +193,26 @@ profile or incognito window to hold two sessions at once. Dex is at
 <http://localhost:5556/dex> and the BFF at <http://localhost:8088>. Ctrl+C stops
 the three app process trees but leaves the shared Dex container running.
 
-The app start also publishes the bundled Vendor policy template
-(`templates/vendor-policy/1.0.0.yaml`) at deployment scope once migrations
-finish. The app's Documents page therefore has **New from template**, which
-offers the sectioned vendor-policy document in the gallery.
+The server publishes its built-in schema-1 tree templates at deployment scope
+once migrations finish. From the tree gallery, create a blank tree or the
+structured starter with required overview and optional details sections.
 
 The BFF intentionally uses an in-memory session store. Restarting it invalidates
-existing sessions and requires signing in again. The sandbox path (`npm run
-dev`) remains available, but stop its Vite server before using the real app (or
-vice versa), since both default to port 5173.
+existing sessions and requires signing in again. `npm run dev` starts only the
+API and Hocuspocus; the Go app SPA is the only browser client and runs with
+`npm run app:dev`.
 
 ## 5. Create your first document
 
-### In the sandbox
+### In the Go app
 
-1. Open <http://localhost:5173>.
-2. Create a new document from the document list.
-3. Open the same document URL in a second browser window to see live text,
-   presence, and remote cursors.
+1. Open <http://localhost:5173> and sign in.
+2. Create a blank tree or a structured tree from the gallery.
+3. Add a section, then open the same tree URL in a second browser window to see
+   live text, presence, and remote cursors.
 
-The sandbox mints a short-lived dev token through `POST /api/dev/token`. In
-`AUTH_MODE=dev`, requests without a token fall back to the built-in dev user.
+The Go app gets short-lived collaboration tokens from the BFF. In `AUTH_MODE=dev`,
+requests without a token fall back to the built-in dev user.
 
 ### Through the API
 
@@ -224,12 +221,12 @@ In dev mode with the wildcard fallback:
 ```bash
 curl -s http://localhost:3000/api/buckets/default/documents \
   -H 'Content-Type: application/json' \
-  -d '{"title":"My first document"}' | jq .
+  -d '{"title":"My first tree","kind":"tree"}' | jq .
 ```
 
-The response is a `DocumentSummary` with an `id`, `bucket`, `key`, `address`,
-`title`, and timestamps. The `id` is also the Hocuspocus room name you pass to
-the editor as `documentId`.
+The response contains `{document, treeVersion, rootId, template, placementMap}`.
+The tree `id` is the container id; each section node has its own
+`contentDocumentId`, which is the Hocuspocus room name for that section.
 
 With a scoped token, send `Authorization: Bearer <token>`. See
 [HTTP API and authentication](http-api.md).
@@ -243,66 +240,54 @@ HTTP authoring route (`POST /api/templates`).
 Validate without touching the database:
 
 ```bash
-npm run templates:validate -- templates/vendor-policy/1.0.0.yaml
+npm run templates:validate -- templates/tree-starter/1.0.0.yaml
 ```
 
 Publish the example as a deployment-wide template:
 
 ```bash
-npm run templates:publish -- templates/vendor-policy/1.0.0.yaml --scope deployment
+npm run templates:publish -- templates/tree-starter/1.0.0.yaml --scope deployment
 ```
 
 Or publish it only into a bucket:
 
 ```bash
-npm run templates:publish -- templates/vendor-policy/1.0.0.yaml --scope bucket --bucket default
+npm run templates:publish -- templates/tree-starter/1.0.0.yaml --scope bucket --bucket default
 ```
 
 Expected output is the template identity and scope, for example:
 
 ```text
-vendor-policy 1.0.0 deployment
+flowdoc/tree-starter 1.0.0 deployment
 ```
 
 Publishing is idempotent for an identical manifest and rejected if the same
 `id@version` is republished with different content. To change a template,
 publish a new version.
 
-Now create a document from it. In the sandbox, open **Templates** and choose
-**Create document**; or call the canonical bucket route:
+Now create a tree from it. In the Go app, choose the template in the gallery; or
+call the canonical bucket route:
 
 ```bash
 curl -s http://localhost:3000/api/buckets/default/documents \
   -H 'Content-Type: application/json' \
   -d '{
-    "title": "Vendor review",
-    "templateId": "vendor-policy",
+    "title": "Quarterly plan",
+    "kind": "tree",
+    "templateId": "flowdoc/tree-starter",
     "templateVersion": "1.0.0",
     "locale": "en"
   }' | jq .
 ```
 
-Omit `templateVersion` to pin the latest published version. Omit `locale` to
-use the template's `defaultLocale`. The manifest also supports Arabic:
-
-```bash
-curl -s http://localhost:3000/api/buckets/default/documents \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "title": "مراجعة المورد",
-    "templateId": "vendor-policy",
-    "templateVersion": "1.0.0",
-    "locale": "ar"
-  }'
-```
-
-The template reference explains every field and both schema versions:
-[Template reference](templates.md).
+`templateVersion` is an exact pin, never `latest`. Omit `locale` to use the
+template's `defaultLocale`. The tree template reference explains every field:
+[Tree template reference](templates.md).
 
 ## 7. Embed the editor
 
 The `flowdoc` package is not published to npm at this revision. Use it from the
-workspace (as `apps/web` does), or pack/publish it with
+workspace (as the Go app SPA does), or pack/publish it with
 [the release runbook](runbooks/release-packages.md):
 
 ```bash

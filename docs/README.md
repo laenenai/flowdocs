@@ -2,13 +2,13 @@
 
 FlowDoc is a standalone collaboration server, a reusable React editor, and a
 stdio MCP server that let people and agents work on the same documents. These
-guides take you from a clean checkout to a published template, an embedded
-editor, and a production deployment.
+guides take you from a clean checkout to a published tree template, an
+embedded editor, and a production deployment.
 
 If you are new to FlowDoc, stop reading this page and open
 [Getting started](getting-started.md). It is a complete copy-paste path: install,
-start Postgres, run migrations, open the sandbox, create a document, publish a
-template, and embed the editor.
+start Postgres, run migrations, start the API and Go app, create a tree,
+publish a template, and embed the editor.
 
 Prefer one page? Open the generated [guide.html](guide.html), or serve the
 `docs/` directory directly. The Markdown files here remain the source of truth;
@@ -20,15 +20,15 @@ verifies it is current.
 | Guide | What it answers |
 | --- | --- |
 | [Getting started](getting-started.md) | Install, configure, migrate, run, create the first document, publish the first template, embed the editor. |
-| [Concepts and architecture](concepts.md) | What a document and a template are; schema 1 vs schema 2; how Yjs, Hocuspocus, and Postgres fit together; digests, acceptance, roles, capabilities, and locks. |
+| [Concepts and architecture](concepts.md) | What a tree, section, and template are; how Yjs, Hocuspocus, and Postgres fit together; digests, review, roles, capabilities, and locks. |
 | [Editor guide](editor.md) | Every `CollaborativeEditor` prop and every shipped writing feature, including policy behaviour when a section is read-only or a block is locked. |
-| [Template reference](templates.md) | Every manifest field, constraint, and default; checks; workflow; locks; publishing; instantiation; annotated examples. |
+| [Tree template reference](templates.md) | Every schema-1 tree manifest field, section type, block, check, authoring policy, placement, and publish path. |
 
 ## Reference and operations
 
 | Guide | What it answers |
 | --- | --- |
-| [HTTP API and authentication](http-api.md) | Endpoint map, dev vs JWT auth, buckets and prefixes, documents, comments, history, export/import, translation, assets, templates. Links to the full contract. |
+| [HTTP API and authentication](http-api.md) | Endpoint map, dev vs JWT auth, buckets and prefixes, tree creation and authoring, review, events, comments, history, translation, and assets. Links to the full contract. |
 | [MCP guide](mcp.md) | Build and configure the stdio server, actor identity, bucket selection, and tool categories. Links to the generated tool reference. |
 | [Operations](operations.md) | Environment variables, migrations, deployment shape, storage and encryption, backups, health, shutdown, and multi-instance status. |
 | [Security and encryption](SECURITY.md) | Threat model, JWT verification, key management, asset encryption, and production guardrails. |
@@ -45,7 +45,6 @@ verifies it is current.
 | [Architecture decision records](adr/README.md) | The durable “why” behind the platform. |
 | [Platform strategy](PLATFORM.md) | Roadmap and professional-release criteria. |
 | [Translation design](TRANSLATION.md) | Translation architecture, Arabic checklist, and phased plan. |
-| [FlowDoc import/export runbook](runbooks/flowdoc-import-export.md) | Backup, restore, quotas, limits, and incident procedures. |
 | [Package release runbook](runbooks/release-packages.md) | Publishing `flowdoc`, the server, and the MCP package. |
 | [MVP decision log](DECISION_LOG.md) | Chronological narrative behind the ADRs. |
 | [Feature specifications](superpowers/specs/) | Implementation-level designs for editor features. |
@@ -58,11 +57,11 @@ guides are verified against:
 
 | Area | Source |
 | --- | --- |
-| Template shape and defaults | [`packages/server/src/templates/types.ts`](../packages/server/src/templates/types.ts), [`validate.ts`](../packages/server/src/templates/validate.ts) |
+| Tree template shape | [`packages/server/src/templates/tree-manifest.ts`](../packages/server/src/templates/tree-manifest.ts), [`types.ts`](../packages/server/src/templates/types.ts) |
 | YAML authoring rules | [`packages/server/src/templates/authoring.ts`](../packages/server/src/templates/authoring.ts) |
-| Template example | [`templates/vendor-policy/1.0.0.yaml`](../templates/vendor-policy/1.0.0.yaml) |
-| Checks and digest | [`checks.ts`](../packages/server/src/templates/checks.ts), [`digest.ts`](../packages/server/src/templates/digest.ts) |
-| Capabilities and locks | [`policy.ts`](../packages/server/src/templates/policy.ts), [`lock.ts`](../packages/server/src/templates/lock.ts) |
+| Template example | [`templates/tree-starter/1.0.0.yaml`](../templates/tree-starter/1.0.0.yaml) |
+| Checks and digests | [`tree/section-checks.ts`](../packages/server/src/tree/section-checks.ts), [`tree/section-digest.ts`](../packages/server/src/tree/section-digest.ts) |
+| Capabilities and locks | [`tree/tree-policy.ts`](../packages/server/src/templates/tree-policy.ts), [`tree/section-locks.ts`](../packages/server/src/tree/section-locks.ts) |
 | Editor props and exports | [`packages/react/src/types.ts`](../packages/react/src/types.ts), [`index.ts`](../packages/react/src/index.ts) |
 | HTTP routes | [`docs/API.md`](API.md), [`packages/server/src/api.ts`](../packages/server/src/api.ts), [`templates/routes.ts`](../packages/server/src/templates/routes.ts) |
 | Environment defaults | [`.env.example`](../.env.example), [`packages/server/src/env.ts`](../packages/server/src/env.ts) |
@@ -75,9 +74,9 @@ guides are verified against:
 | --- | --- |
 | Run FlowDoc locally | [Getting started](getting-started.md) |
 | Understand the document model | [Concepts](concepts.md) |
-| Author a schema-2 template | [Template reference](templates.md) |
-| Validate or publish a template | [Publishing and authoring](templates.md#publishing-and-authoring) |
-| Create a document from a template | [Instantiation](templates.md#instantiation) |
+| Author a schema-1 tree template | [Tree template reference](templates.md) |
+| Validate or publish a template | [Publishing and validating](templates.md#publishing-and-validating) |
+| Create a tree from a template | [Creating a tree](templates.md#creating-a-tree) |
 | Embed the editor in React | [Editor guide](editor.md) |
 | Turn on comments, mentions, assets, or anchors | [Editor features](editor.md#features) |
 | Call the HTTP API | [HTTP API and authentication](http-api.md) |
@@ -111,8 +110,8 @@ build step because `guide.html` is checked in.
 - Paths are relative to the repository root unless stated otherwise.
 - Commands use the root `package.json` scripts. Run them from the repository
   root.
-- “Schema 2” means a template with `schema: 2`; “schema 1” means the original
-  flat template format.
+- “Tree template” means a `schema: 1`, `kind: tree` manifest. The retired
+  document-template format is not accepted.
 - Generated files are labelled **generated**. Regenerate them with
   `npm run docs:mcp`; verify with `npm run docs:mcp:check`.
 - Feature specifications under `docs/superpowers/` describe designs. This

@@ -340,7 +340,7 @@
       <div class="group">Operate</div>
       <a href="#anchor-backend">Anchor backend contract</a>
       <a href="#security">Security checklist</a>
-      <a href="#templates-backups">Templates &amp; backups</a>
+      <a href="#tree-templates">Tree templates &amp; backups</a>
       <a href="#operations">Operations</a>
       <a href="#troubleshooting">Troubleshooting</a>
     </nav>
@@ -996,47 +996,35 @@ Authorization: Bearer &lt;user session&gt;
       </ul>
     </section>
 
-    <section id="templates-backups">
-      <h2>Templates and backups (.flowdoc)</h2>
+    <section id="tree-templates">
+      <h2>Tree templates and backups</h2>
       <p>
-        A <code>.flowdoc</code> archive carries Lexical editor state rather than
-        a lossy Markdown rendering. Use HTTP export/import directly, or the MCP
-        <code>export_flowdoc</code> and <code>import_flowdoc</code> tools in a
-        local agent workflow.
+        A FlowDoc template is a schema-1 <code>kind: tree</code> manifest: it
+        declares section types (blocks, checks, review mode), ACL roles,
+        authoring policy, and the initial placement graph. Publish it with the
+        CLI or <code>POST /api/templates</code>; create a tree with
+        <code>POST /api/documents</code> and a <code>templateId</code>/
+        <code>templateVersion</code> pin.
       </p>
-      <table>
-        <thead><tr><th>Profile</th><th>Use</th><th>Included</th></tr></thead>
-        <tbody>
-          <tr><td><code>content</code></td><td>Starter documents, templates, and interchange</td><td>Document and referenced images. Comment marks and threads are removed; history is never included. Export requires document read access.</td></tr>
-          <tr><td><code>archive</code></td><td>Backup and portability</td><td>Document, all live images, and comments. History is opt-in with <code>includeHistory=true</code>. Export requires document owner access.</td></tr>
-        </tbody>
-      </table>
       <p>
-        Import supports <code>mode=new</code>: it rotates document, asset,
-        comment-thread, and reply ids while preserving block ids and remapping
-        references. Re-issue document-scoped tokens and bookmarks after a
-        restore. In-place <code>replace</code> is planned for v1.1, not shipped.
+        Trees keep the exact pin. Structure changes come from the server's
+        per-node authoring policy and advance the optimistic
+        <code>treeVersion</code>; every version stores an immutable snapshot and
+        audit event. Section review is digest-bound and recorded as append-only
+        sign-offs.
       </p>
-      <div class="callout danger">
-        <strong>Exported archives are plaintext</strong>
-        The ZIP, Lexical JSON, and image bytes have no encryption at rest once
-        exported. Server-side OpenBao/S3 protections do not travel with the
-        file. Use approved encrypted storage, restrictive permissions, DLP,
-        and secure deletion; export responses use no-store, attachment, and
-        nosniff headers but remain plaintext downloads.
-      </div>
-      <div class="callout warn">
-        <strong>Host anchor refs remain opaque</strong>
-        FlowDoc preserves an anchor's type, ref, label, and display mode, but it
-        does not resolve the ref or export the referenced host record. Your host
-        backend still owns rendering, authorization, and referential integrity.
-        Never treat the ref as a URL or put credentials/personal data in it.
+      <div class="callout ok">
+        <strong>Back up the authoritative stores</strong>
+        Back up Postgres and the asset store together, with the same encryption
+        key material. There is no public archive import/export route in the tree
+        v1 surface.
       </div>
       <p>
-        Container fields, limits, errors, and quotas are in
-        <a href="API.md#flowdoc-export-and-import">the API contract</a>. Restore,
-        staging cleanup, retention, RPO/RTO, and incident steps are in the
-        <a href="runbooks/flowdoc-import-export.md">operator runbook</a>.
+        Manifest fields and publish steps are in the
+        <a href="templates.md">tree template reference</a>; request/response
+        shapes and review transitions are in
+        <a href="API.md#templates">the API contract</a>. Operational backup and
+        recovery steps are in <a href="operations.md">Operations</a>.
       </p>
     </section>
 

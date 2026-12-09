@@ -2,8 +2,7 @@
 
 This page covers configuration, database migrations, deployment shape, storage,
 encryption, backups, health, shutdown, and verification. The security design is
-in [Security and encryption](SECURITY.md); the complete import/export procedure
-is in the [operator runbook](runbooks/flowdoc-import-export.md).
+in [Security and encryption](SECURITY.md).
 
 ## Environment variables
 
@@ -123,7 +122,7 @@ The BFF has `/healthz` for liveness and `/.well-known/jwks.json` for the public
 verification key. Browser REST and collaboration credentials are never supplied
 by the caller: the session cookie authenticates the BFF, which exchanges it for
 a scoped token. Sessions and in-flight OIDC logins are memory-only, so a BFF
-restart requires a fresh Dex login. This is deliberate in the showcase, not
+restart requires a fresh Dex login. This is deliberate in the demo app, not
 seamless recovery or a durable-session design.
 
 Use `mise run app:dev` (fallback `npm run app:dev`) for Vite development, and
@@ -131,13 +130,11 @@ Use `mise run app:dev` (fallback `npm run app:dev`) for Vite development, and
 `embedspa` build tag. The temporary `internal/webassets/dist` copy is removed
 after building and must not be committed.
 
-The app stack publishes `templates/vendor-policy/1.0.0.yaml` at deployment
-scope on start, immediately after `npm run db:migrate`. Publishing is
-idempotent for an identical manifest (`ON CONFLICT DO NOTHING`), and
-deployment-scoped templates are visible to every bucket's gallery. A publish
-failure is non-fatal: the stack logs a `[stack] template publish failed`
-warning and still starts, leaving the gallery empty with a hint to run
-`npm run templates:publish` from the repository root.
+The server publishes its built-in schema-1 tree templates at deployment scope
+on start, immediately after migrations. Publishing is idempotent for an
+identical manifest, and deployment-scoped templates are visible to every
+bucket's gallery. Publish additional templates with
+`npm run templates:publish` or `POST /api/templates`.
 
 ### Encryption
 
@@ -181,10 +178,8 @@ warning and still starts, leaving the gallery empty with a hint to run
 | `TRANSLATION_TIMEOUT_MS` | `15000` | Provider timeout. |
 | `ANCHOR_EXPORT_REFS` | `false` | Export host-anchor refs as `[label](anchor:<type>:<ref>)` instead of label-only Markdown. |
 
-`.flowdoc` import/export limits (`FLOWDOC_*`) are documented in
-[API — Limits](API.md#limits-idempotency-and-quotas) and the
-[import/export runbook](runbooks/flowdoc-import-export.md#configuration-and-capacity-d3).
-They are positive integers read at startup; restart after changing them.
+There is no public archive import/export route. Back up the database and asset
+store together, as described below.
 
 ### Production guardrails
 
@@ -374,35 +369,13 @@ Back up:
 Test restoration into an isolated environment. A database restore without the
 matching key material is not a restore.
 
-### Document-level portability
+### Document-level backup
 
-`.flowdoc` archives are the document-level backup/interchange format:
+The supported document-level recovery path is a Postgres backup plus the
+matching asset-store backup, restored together with the same encryption key
+material. The retired document-template/archive surface is not available in the
+tree v1 API.
 
-- `profile=archive` requires document `owner`, includes comments and optionally
-  history, and is the backup profile.
-- `profile=content` requires `read`, strips comment mark ids, and is the
-  template/interchange profile.
-- Exported archives are **plaintext ZIPs**. Encryption at rest does not protect
-  the downloaded file. Store them only in approved encrypted storage.
-- Import always creates a new document with new document/asset/comment/reply
-  ids. Block ids are preserved and references are remapped.
-- Import is quota-limited and idempotent with `Idempotency-Key`; see the
-  [runbook](runbooks/flowdoc-import-export.md).
-
-`includeHistory=true` with a `content` export is `400 InvalidProfileOption`.
-Archive exports are owner-only even when history is omitted because they include
-bulk comment and asset egress.
-
-Run the quarterly restore drill from the runbook:
-
-```bash
-COLLAB_API_URL=http://127.0.0.1:3000 AUTH_MODE=dev \
-  node scripts/flowdoc-smoke.mjs --drill
-```
-
-Use a disposable database. The drill creates, exports, deletes, imports, and
-verifies content, comments, and image bytes, then cleans up. It consumes the dev
-actor's import/export quota.
 
 ## Verification
 
@@ -479,9 +452,9 @@ does not ship a metrics endpoint at this revision. Monitor:
 - process restarts and startup errors,
 - Postgres connection and migration status,
 - Hocuspocus connection counts and reconnect rate (from your proxy or logs),
-- import/export `429`/`503` rates and `Retry-After`,
+- tree mutation and review `409`/`429`/`503` rates and `Retry-After`,
 - OpenBao and S3 errors,
 - disk usage for `.data/assets` when using local storage.
 
 Use structured log collection from the container/platform; do not log tokens,
-authorization headers, archive contents, or decrypted asset bytes.
+authorization headers, archived content, or decrypted asset bytes.

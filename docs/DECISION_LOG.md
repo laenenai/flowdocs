@@ -18,7 +18,7 @@ reusable React editor, an MCP server for agents, and a sandbox app.
 - `packages/server` — standalone HTTP + Hocuspocus server
 - `packages/react` — reusable `<CollaborativeEditor>`
 - `packages/mcp` — stdio MCP server for agents
-- `apps/web` — sandbox consumer
+- `apps/flowdoc-app/web` — Go app SPA client (the former `apps/web` sandbox was retired in the tree v1 reset)
 
 **Why:** The user explicitly wants the server and editor reused by other
 projects, plus agents through MCP. A single app would have made the component
@@ -357,9 +357,9 @@ owner-gated and both transfer directions are audited.
 
 **Trade-off:** v1 builds ZIPs in memory under explicit import/export resource
 limits. History is opt-in because it dominates size; documents above the export
-ceiling cannot be backed up until streaming export lands. Operational restore,
-retention, quota, and recovery procedures live in
-[`docs/runbooks/flowdoc-import-export.md`](runbooks/flowdoc-import-export.md).
+ceiling cannot be backed up until streaming export lands. The public archive
+surface and its operator runbook were retired in the tree v1 reset;
+database/asset backup guidance now lives in [Operations](operations.md).
 
 ## D21. Multi-instance: shared rooms with Redis fan-out, Postgres as the write authority
 
