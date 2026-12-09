@@ -267,11 +267,12 @@ export async function runTreeProof({
     console.log('tree proof: nested section edited');
 
     await step('reloading the blank tree', async () => {
+      const beforeReload = collabSockets.length;
       await page1.reload({waitUntil: 'domcontentloaded'});
       // A reload destroys the old document without emitting a WebSocket close
-      // event to Playwright, so drop its sockets rather than counting them as
-      // still open; only the new document's connection is relevant.
-      collabSockets.length = 0;
+      // event to Playwright, so drop only the sockets tracked before it; any
+      // socket already delivered for the new document must stay counted.
+      collabSockets.splice(0, beforeReload);
     });
     await step('waiting for the nested section after reload', () =>
       page1.getByRole('button', {name: 'Select Nested section'}).waitFor({state: 'visible', timeout: 30_000}),
