@@ -142,10 +142,10 @@ export type TemplateManifest = DocumentTemplateManifest | TreeTemplateManifest;
 export function assertDocumentTemplateManifest(
   manifest: TemplateManifest,
 ): DocumentTemplateManifest {
-  if (manifest.schema === 3) {
-    throw new Error('Schema-3 tree manifests are not document templates');
+  if ('kind' in manifest && manifest.kind === 'tree') {
+    throw new Error('Tree manifests are not document templates');
   }
-  return manifest;
+  return manifest as DocumentTemplateManifest;
 }
 
 export type WorkflowAction = 'submit' | 'accept' | 'return' | 'reopen';

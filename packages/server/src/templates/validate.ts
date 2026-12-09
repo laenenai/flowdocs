@@ -1077,7 +1077,7 @@ function lintPolicy(manifest: Schema2DocumentTemplateManifest): void {
  * reference, and read-only seeds, then runs the policy lint.
  */
 export function parseTemplateManifest(input: {
-  schema: 3;
+  schema: 1;
   kind: 'tree';
 }): TreeTemplateManifest;
 export function parseTemplateManifest(input: {
@@ -1092,7 +1092,7 @@ export function parseTemplateManifest(input: unknown): TemplateManifest {
     fail(ROOT_PATH, 'manifest must be an object');
   }
 
-  if (input.schema === 3) {
+  if (input.kind === 'tree' || input.schema === 3) {
     return parseTreeTemplateManifest(input);
   }
   if (input.schema !== 1 && input.schema !== 2) {
