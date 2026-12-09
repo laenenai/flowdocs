@@ -7,7 +7,8 @@
 // A request that names one document is different: standalone PDF paths first
 // consult app-DB membership, and all other document IDs resolve through the
 // API's metadata endpoint. Trees receive their canonical tree-wide grant;
-// standalone members receive a document-narrowed viewer or commenter token.
+// standalone members receive the least document-narrowed role for the method
+// and path: viewer, commenter, or editor only for asset writes.
 // Neither grant is read from the request.
 
 package httpserver
@@ -44,6 +45,9 @@ var documentAPIPath = regexp.MustCompile(`^/api/documents/([^/]+)(?:/|$)`)
 // never enter this fallback.
 var standalonePdfAPIPath = regexp.MustCompile(`^/api/documents/([^/]+)/(?:assets|comments|annotations)(?:/|$)`)
 
+var standaloneAssetsAPIPath = regexp.MustCompile(`^/api/documents/[^/]+/assets(?:/|$)`)
+var standaloneAssetAnnotationsAPIPath = regexp.MustCompile(`^/api/documents/[^/]+/assets/[^/]+/annotations(?:/|$)`)
+
 // commentsEventsPath matches the comments SSE stream — the one
 // document-addressed read that needs no verified tree, because the
 // stream carries only change signals and the server's own document
@@ -72,8 +76,9 @@ const maxContentEventDocuments = 50
 //
 //   - an asset/comment/annotation path first looks up its document and the
 //     session person's membership in the app DB. An existing standalone PDF
-//     mints locally: GET/HEAD carries viewer, POST/PATCH/DELETE commenter,
-//     and a non-member gets 404 without an upstream metadata call. A local
+//     mints locally: GET/HEAD carries viewer, comment/annotation mutations
+//     commenter, and other asset mutations editor (the least write role).
+//     A non-member gets 404 without an upstream metadata call. A local
 //     store outage answers 502. A missing PDF row falls through to tree
 //     metadata, so trees and tree content documents keep their grants and
 //     unknown IDs keep their 404 behavior.
@@ -143,7 +148,7 @@ func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, checker
 				return "", err
 			}
 			if access.DocumentExists {
-				return mintStandalonePdfToken(issuer, sess.Identity, bucket, documentID, http.MethodGet, access.Member)
+				return mintStandalonePdfToken(issuer, sess.Identity, bucket, documentID, r.URL.Path, http.MethodGet, access.Member)
 			}
 			return mintCommentsEventsToken(issuer, sess.Identity, bucket, documentID)
 		}
@@ -154,7 +159,7 @@ func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, checker
 				return "", err
 			}
 			if access.DocumentExists {
-				return mintStandalonePdfToken(issuer, sess.Identity, bucket, documentID, r.Method, access.Member)
+				return mintStandalonePdfToken(issuer, sess.Identity, bucket, documentID, r.URL.Path, r.Method, access.Member)
 			}
 		}
 
@@ -331,9 +336,9 @@ func localPdfDocumentAccess(ctx context.Context, store appdb.PdfDocumentStore, i
 }
 
 // mintStandalonePdfToken narrows the token to this document and the least role
-// the method needs. Existing PDFs hidden from non-members use the same 404 as
-// unknown documents, so the local membership check is not an existence oracle.
-func mintStandalonePdfToken(issuer *token.Issuer, identity token.Identity, bucket, documentID, method string, member bool) (string, error) {
+// its method and path need. Existing PDFs hidden from non-members use the
+// same 404 as unknown documents, so the local membership check is not an oracle.
+func mintStandalonePdfToken(issuer *token.Issuer, identity token.Identity, bucket, documentID, path, method string, member bool) (string, error) {
 	if !member {
 		return "", fmt.Errorf("standalone pdf document: %w", proxy.ErrNotFound)
 	}
@@ -342,7 +347,16 @@ func mintStandalonePdfToken(issuer *token.Issuer, identity token.Identity, bucke
 	case http.MethodGet, http.MethodHead:
 		role = token.RoleViewer
 	case http.MethodPost, http.MethodPatch, http.MethodDelete:
-		role = token.RoleCommenter
+		switch {
+		case standaloneAssetAnnotationsAPIPath.MatchString(path):
+			role = token.RoleCommenter
+		case standaloneAssetsAPIPath.MatchString(path):
+			// Editor is the least role carrying the Node API's write
+			// capability, required for asset upload and deletion.
+			role = token.RoleEditor
+		default:
+			role = token.RoleCommenter
+		}
 	default:
 		return "", fmt.Errorf("standalone pdf document method: %w", proxy.ErrForbidden)
 	}

@@ -998,9 +998,13 @@ func TestTokenSourceStandalonePdfRoleMatrix(t *testing.T) {
 		path   string
 		role   string
 	}{
-		{name: "GET assets", method: http.MethodGet, path: "/assets", role: token.RoleViewer},
-		{name: "HEAD assets", method: http.MethodHead, path: "/assets/pdf", role: token.RoleViewer},
-		{name: "POST annotations", method: http.MethodPost, path: "/annotations", role: token.RoleCommenter},
+		{name: "GET assets never gets write", method: http.MethodGet, path: "/assets", role: token.RoleViewer},
+		{name: "HEAD assets never gets write", method: http.MethodHead, path: "/assets/pdf", role: token.RoleViewer},
+		{name: "GET asset annotations", method: http.MethodGet, path: "/assets/pdf/annotations", role: token.RoleViewer},
+		{name: "POST asset upload", method: http.MethodPost, path: "/assets", role: token.RoleEditor},
+		{name: "DELETE asset", method: http.MethodDelete, path: "/assets/pdf", role: token.RoleEditor},
+		{name: "POST asset annotation", method: http.MethodPost, path: "/assets/pdf/annotations", role: token.RoleCommenter},
+		{name: "POST comment", method: http.MethodPost, path: "/comments", role: token.RoleCommenter},
 		{name: "PATCH comments", method: http.MethodPatch, path: "/comments/thread-1", role: token.RoleCommenter},
 		{name: "DELETE asset annotation", method: http.MethodDelete, path: "/assets/pdf/annotations/annotation-1", role: token.RoleCommenter},
 	} {
@@ -1041,6 +1045,25 @@ func TestTokenSourceStandalonePdfRoleMatrix(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestTokenSourceStandaloneUnknownMethodIsForbidden prevents an unsupported
+// method from inheriting either comment or asset-write capability.
+func TestTokenSourceStandaloneUnknownMethodIsForbidden(t *testing.T) {
+	f := newTokenSourceFixture(t)
+	store := newPdfDocumentStoreFake()
+	store.add(pdfTestDocumentID, "ada@example.com", "member", "Standalone", time.Now())
+	f.pdfStore = store
+	r := httptest.NewRequest(http.MethodPut, "/api/documents/"+pdfTestDocumentID+"/assets", nil)
+	r.AddCookie(&http.Cookie{Name: "flowdoc_sid", Value: f.session.ID})
+
+	got, err := f.source("default", token.RoleOwner)(context.Background(), r)
+	if got != "" || !errors.Is(err, proxy.ErrForbidden) {
+		t.Errorf("token/error = %q/%v, want empty/proxy.ErrForbidden", got, err)
+	}
+	if f.checker.calls != 0 {
+		t.Errorf("metadata calls = %d, want zero after local method refusal", f.checker.calls)
 	}
 }
 
