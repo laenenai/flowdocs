@@ -5,7 +5,6 @@ import {
   type TemplateBlock,
   type TemplateCheck,
 } from './types.js';
-import {resolveWorkflow} from './workflow.js';
 
 export type TreeCapability =
   | 'read'
@@ -31,7 +30,7 @@ export type TreePlacementAuthoringPolicy = Partial<TreeAuthoringPolicy> & {
 export type TreeSectionReview = 'required' | 'optional' | 'none';
 
 export type TreeContentDescriptor =
-  | {kind: 'document'; template?: {id: string; version: string}}
+  | {kind: 'document'}
   | {
       kind: 'host';
       hostType: string;
@@ -48,10 +47,10 @@ export type TreeSectionType = {
   label: LocalizedText;
   instructions?: LocalizedText;
   content: TreeContentDescriptor;
-  blocks?: TemplateBlock[];
-  checks?: TemplateCheck[];
+  blocks: TemplateBlock[];
+  checks: TemplateCheck[];
   lockOverrideRoles?: string[];
-  review?: TreeSectionReview;
+  review: TreeSectionReview;
   hostTypes?: string[];
   authoring?: Partial<TreeAuthoringPolicy>;
   /** A complete same-manifest capability map, never a grant delta. */
@@ -63,8 +62,6 @@ export type TreePlacement = {
   type: string;
   label: LocalizedText;
   instructions?: LocalizedText;
-  /** Retained for the not-yet-deleted schema-3 stack; the v1 parser rejects it. */
-  content?: TreeContentDescriptor;
   authoring?: TreePlacementAuthoringPolicy;
   acl?: Record<string, TreeCapability[]>;
   children: TreePlacement[];
@@ -73,8 +70,7 @@ export type TreePlacement = {
 export type TreeWorkflowRef = {id: string; version: number};
 
 export type TreeTemplateManifest = {
-  /** Widened while the schema-3 stack is still present; the parser emits 1. */
-  schema: 1 | 3;
+  schema: 1;
   kind: 'tree';
   id: string;
   version: string;
@@ -85,8 +81,6 @@ export type TreeTemplateManifest = {
   authoring: TreeAuthoringPolicy;
   workflow?: TreeWorkflowRef;
   sectionTypes: Record<string, TreeSectionType>;
-  /** Retained for the not-yet-deleted schema-3 stack; the v1 parser rejects it. */
-  legacyMigration?: {rootPlacement: string; sectionType: string};
   tree: {root: TreePlacement};
 };
 
@@ -449,7 +443,7 @@ function parseWorkflow(value: unknown): TreeWorkflowRef {
     fail(childPath(path, 'version'), 'workflow.version must be a positive integer');
   }
   const version = value.version;
-  if (resolveWorkflow(id, version) === null) {
+  if (id !== 'flowdoc/single-review' || version !== 1) {
     fail(path, `unknown workflow "${id}" version ${version}`);
   }
   return {id, version};

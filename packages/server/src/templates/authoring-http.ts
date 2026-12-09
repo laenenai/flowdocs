@@ -5,8 +5,9 @@ import {validateBucketName} from '../scope.js';
 import {HttpError} from '../types.js';
 import {loadTemplateSource} from './authoring.js';
 import {TemplateValidationError} from './types.js';
-import type {TemplateManifest, TemplateScope} from './types.js';
-import {parseTemplateManifest} from './validate.js';
+import type {TemplateScope} from './types.js';
+import type {TreeTemplateManifest} from './tree-manifest.js';
+import {parseTreeTemplateManifest} from './tree-manifest.js';
 
 /** Raw authored source is capped so one request cannot buffer unbounded input. */
 export const TEMPLATE_SOURCE_MAX_BYTES = 256 * 1024;
@@ -106,9 +107,9 @@ export function canPublishTemplates(
 export function parseTemplateSource(
   source: string,
   format: TemplateSourceFormat,
-): TemplateManifest {
+): TreeTemplateManifest {
   const filename = format === 'json' ? 'template.json' : 'template.yaml';
-  return parseTemplateManifest(loadTemplateSource(source, filename));
+  return parseTreeTemplateManifest(loadTemplateSource(source, filename));
 }
 
 /**

@@ -11,11 +11,9 @@ import type {
   CreateCommentReplyInput,
   CreateCommentThreadInput,
   DeleteCommentThreadInput,
-  SetCommentBlockingInput,
   SetCommentResolvedInput,
 } from './comments-types.js';
 import type {FlowdocCommentThread} from './flowdoc/types.js';
-import {recordBlockingCommentReopen} from './templates/reviews.js';
 import {HttpError} from './types.js';
 import {assertCommentBudget,createPage,INPUT_BUDGETS,runWithinWorkBudget} from './input-budgets.js';
 
@@ -41,9 +39,6 @@ type CommentThreadRow = {
   asset_y: number | null;
   resolved: boolean;
   block_id: string | null;
-  blocking: boolean;
-  blocking_marked_by: string | null;
-  blocking_marked_at: Date | null;
   created_at: Date;
   updated_at: Date;
   replies: CommentReplyJson[];
@@ -65,9 +60,6 @@ function threadSelect(replyLimit?: number): string {
       t.asset_y,
       t.resolved,
       t.block_id,
-      t.blocking,
-      t.blocking_marked_by,
-      t.blocking_marked_at,
       t.created_at,
       t.updated_at,
       COALESCE(
@@ -144,12 +136,6 @@ function toThread(row: CommentThreadRow): CommentThread {
     author: authorOf(row.author_id, row.author_name, row.author_color),
     anchor: anchorOf(row),
     blockId: row.block_id ?? null,
-    blocking: row.blocking ?? false,
-    blockingMarkedBy: row.blocking_marked_by ?? null,
-    blockingMarkedAt:
-      row.blocking_marked_at === null || row.blocking_marked_at === undefined
-        ? null
-        : new Date(row.blocking_marked_at).toISOString(),
     resolved: row.resolved,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
@@ -391,7 +377,6 @@ export async function setCommentResolved({
   threadId,
   resolved,
   actor,
-  canClearBlocking,
 }: SetCommentResolvedInput): Promise<CommentThread | null> {
   const client = await pool.connect();
   try {
@@ -400,156 +385,23 @@ export async function setCommentResolved({
       'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
       [documentId],
     );
-    const existing = await client.query<{blocking: boolean}>(
-      `SELECT blocking
-         FROM comment_threads
+    const existing = await client.query(
+      `SELECT id FROM comment_threads
         WHERE document_id = $1 AND id = $2
         FOR UPDATE`,
       [documentId, threadId],
     );
-    const row = existing.rows[0];
-    if (row === undefined) {
+    if (existing.rows[0] === undefined) {
       await client.query('ROLLBACK');
       return null;
     }
-
-    if (resolved && row.blocking && !canClearBlocking) {
-      throw new HttpError(
-        403,
-        'Resolving a blocking comment requires review access',
-      );
-    }
-
-    if (resolved && row.blocking) {
-      await client.query(
-        `UPDATE comment_threads
-            SET resolved = true,
-                blocking = false,
-                blocking_marked_by = $3,
-                blocking_marked_at = now(),
-                updated_at = now()
-          WHERE document_id = $1 AND id = $2`,
-        [documentId, threadId, actor.id],
-      );
-      await client.query(
-        `INSERT INTO comment_blocking_events
-           (id, document_id, thread_id, blocking, actor_id, actor_name, reason)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [
-          randomUUID(),
-          documentId,
-          threadId,
-          false,
-          actor.id,
-          actor.name,
-          'resolved',
-        ],
-      );
-    } else {
-      await client.query(
-        `UPDATE comment_threads
-            SET resolved = $3, updated_at = now()
-          WHERE document_id = $1 AND id = $2`,
-        [documentId, threadId, resolved],
-      );
-    }
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
-  return getCommentThread(documentId, threadId);
-}
-
-function normalizedEventReason(reason: string | undefined): string | null {
-  if (reason === undefined) {
-    return null;
-  }
-  const trimmed = reason.trim();
-  return trimmed === '' ? null : trimmed;
-}
-
-/**
- * Set or clear a thread's blocking assertion. Every action appends a row to
- * `comment_blocking_events`; the columns on `comment_threads` are only the
- * latest-value cache. Marking a thread blocking after acceptance appends a
- * sticky `reopen` event in the same transaction; clearing or resolving the
- * thread never undoes it.
- */
-export async function setCommentBlocking({
-  documentId,
-  threadId,
-  blocking,
-  actor,
-  reason,
-  claims,
-}: SetCommentBlockingInput): Promise<CommentThread | null> {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    // Serialize with accept and with concurrent blocking marks: the document
-    // row is the lock both paths take before reading comments/status events.
     await client.query(
-      'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
-      [documentId],
-    );
-    const existing = await client.query<{resolved: boolean}>(
-      `SELECT resolved
-         FROM comment_threads
-        WHERE document_id = $1 AND id = $2
-        FOR UPDATE`,
-      [documentId, threadId],
-    );
-    const row = existing.rows[0];
-    if (row === undefined) {
-      await client.query('ROLLBACK');
-      return null;
-    }
-    if (blocking && row.resolved) {
-      throw new HttpError(
-        409,
-        'A resolved thread cannot be marked blocking; un-resolve it first',
-        'ThreadResolved',
-      );
-    }
-    const result = await client.query(
       `UPDATE comment_threads
-          SET blocking = $3,
-              blocking_marked_by = $4,
-              blocking_marked_at = now(),
-              updated_at = now()
+          SET resolved = $3, updated_at = now()
         WHERE document_id = $1 AND id = $2`,
-      [documentId, threadId, blocking, actor.id],
+      [documentId, threadId, resolved],
     );
-    if (result.rowCount !== 1) {
-      await client.query('ROLLBACK');
-      return null;
-    }
-    await client.query(
-      `INSERT INTO comment_blocking_events
-         (id, document_id, thread_id, blocking, actor_id, actor_name, reason)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [
-        randomUUID(),
-        documentId,
-        threadId,
-        blocking,
-        actor.id,
-        actor.name,
-        normalizedEventReason(reason),
-      ],
-    );
-    if (blocking) {
-      await recordBlockingCommentReopen(client, {
-        documentId,
-        threadId,
-        actor,
-        reason,
-        claims,
-      });
-    }
+    void actor;
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');
@@ -569,8 +421,6 @@ export async function setCommentBlocking({
 export async function deleteCommentThread({
   documentId,
   threadId,
-  actor,
-  canDeleteBlocking,
 }: DeleteCommentThreadInput): Promise<boolean> {
   const client = await pool.connect();
   try {
@@ -579,43 +429,15 @@ export async function deleteCommentThread({
       'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
       [documentId],
     );
-    const existing = await client.query<{
-      blocking: boolean;
-      resolved: boolean;
-    }>(
-      `SELECT blocking, resolved
-         FROM comment_threads
+    const existing = await client.query(
+      `SELECT id FROM comment_threads
         WHERE document_id = $1 AND id = $2
         FOR UPDATE`,
       [documentId, threadId],
     );
-    const row = existing.rows[0];
-    if (row === undefined) {
+    if (existing.rows[0] === undefined) {
       await client.query('ROLLBACK');
       return false;
-    }
-    const openBlocker = row.blocking && !row.resolved;
-    if (openBlocker && !canDeleteBlocking) {
-      throw new HttpError(
-        403,
-        'Deleting a blocking comment requires review access',
-      );
-    }
-    if (openBlocker) {
-      await client.query(
-        `INSERT INTO comment_blocking_events
-           (id, document_id, thread_id, blocking, actor_id, actor_name, reason)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [
-          randomUUID(),
-          documentId,
-          threadId,
-          false,
-          actor.id,
-          actor.name,
-          'thread deleted',
-        ],
-      );
     }
     await client.query(
       'DELETE FROM comment_threads WHERE document_id = $1 AND id = $2',

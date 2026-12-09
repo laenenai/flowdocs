@@ -1,6 +1,6 @@
 import {createHmac, randomUUID} from 'node:crypto';
 import {Redis} from 'ioredis';
-import {afterAll, describe, expect, it} from 'vitest';
+import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 
 import {createSharedRateLimiter,sharedRateLimiter} from './distributed-rate-limit.js';
 
@@ -23,7 +23,13 @@ const deps = {increment, hmac: (value: string) => createHmac('sha256', secret).u
 const redisAvailable = await redis.connect().then(() => true).catch(() => false);
 
 describe.skipIf(!redisAvailable)('shared fixed-window abuse limits', () => {
+  beforeAll(() => {
+    vi.useFakeTimers({toFake: ['Date']});
+    vi.setSystemTime(new Date('2026-01-01T00:00:30Z'));
+  });
+
   afterAll(async () => {
+    vi.useRealTimers();
     if (!redisAvailable) {
       redis.disconnect();
       return;

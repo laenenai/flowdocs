@@ -115,11 +115,8 @@ const mocks = vi.hoisted(() => {
       title,
     })),
     replaceBlockMarkdown: vi.fn(),
-    requireBlockAccess: vi.fn(),
-    requireThreadAccess: vi.fn(),
     restoreDocumentFromJSON: vi.fn(async () => new Uint8Array()),
     setCommentResolved: vi.fn(),
-    threadAllows: vi.fn(async () => false),
     translateDocument: vi.fn(),
     updateDocumentState: vi.fn(async () => undefined),
     uploadAsset: vi.fn(async (documentId: string) => ({
@@ -204,12 +201,6 @@ vi.mock('./comments-db.js', () => ({
   setCommentResolved: mocks.setCommentResolved,
 }));
 
-vi.mock('./templates/access.js', () => ({
-  requireBlockAccess: mocks.requireBlockAccess,
-  requireThreadAccess: mocks.requireThreadAccess,
-  threadAllows: mocks.threadAllows,
-}));
-
 vi.mock('./history-db.js', () => ({
   getVersion: mocks.getVersion,
   listVersions: mocks.listVersions,
@@ -288,37 +279,6 @@ beforeAll(async () => {
     prefix: 'contracts/',
     role: 'commenter' as const,
   };
-  mocks.requireBlockAccess.mockImplementation(
-    async (
-      _req: unknown,
-      _hocuspocus: unknown,
-      documentId: string,
-      blockId: string,
-    ) => ({
-      blockId,
-      claims: accessClaims,
-      documentId,
-      locked: false,
-      readonly: false,
-      sectionKey: 'finance',
-    }),
-  );
-  mocks.requireThreadAccess.mockImplementation(
-    async (
-      _req: unknown,
-      _hocuspocus: unknown,
-      documentId: string,
-      threadId: string,
-    ) => ({
-      blockId: threadId === 'thread-1' ? '' : threadId,
-      claims: accessClaims,
-      documentId,
-      locked: false,
-      readonly: false,
-      sectionKey: threadId === 'thread-1' ? null : 'finance',
-    }),
-  );
-
   const app = api.createApi(
     {} as never,
     {} as never,
@@ -345,7 +305,6 @@ afterAll(async () => {
 async function token(
   role: 'viewer' | 'commenter' | 'editor' | 'owner',
   documentId = DOCUMENT_ID,
-  templateRoles?: Record<string, string[]>,
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({
@@ -355,7 +314,6 @@ async function token(
     name: 'Ada Lovelace',
     prefix: 'contracts/',
     role,
-    ...(templateRoles === undefined ? {} : {templateRoles}),
   })
     .setProtectedHeader({alg: 'EdDSA', typ: 'JWT'})
     .setSubject('user_123')
@@ -469,11 +427,7 @@ describe('real HTTP auth boundaries', () => {
   });
 
   it('keeps whole-document writes on the base write capability', async () => {
-    const sectionEditor = await token(
-      'commenter',
-      DOCUMENT_ID,
-      {'controlled-policy': ['finance-reviewer']},
-    );
+    const sectionEditor = await token('commenter', DOCUMENT_ID);
     mocks.importDocumentMarkdown.mockClear();
 
     const response = await request(
@@ -490,122 +444,6 @@ describe('real HTTP auth boundaries', () => {
 
     expect(response.status).toBe(403);
     expect(mocks.importDocumentMarkdown).not.toHaveBeenCalled();
-  });
-
-  it('routes block markdown writes through the block access helper', async () => {
-    mocks.requireBlockAccess.mockClear();
-    mocks.replaceBlockMarkdown.mockClear();
-
-    const response = await request(
-      `/api/documents/${DOCUMENT_ID}/blocks/block-purpose/markdown`,
-      {
-        body: JSON.stringify({markdown: 'New purpose'}),
-        headers: {
-          ...bearer(await token('commenter')),
-          'content-type': 'application/json',
-        },
-        method: 'PUT',
-      },
-    );
-
-    expect(response.status).toBe(200);
-    expect(mocks.requireBlockAccess).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      DOCUMENT_ID,
-      'block-purpose',
-      'write',
-    );
-    expect(mocks.replaceBlockMarkdown).toHaveBeenCalledWith(
-      expect.anything(),
-      DOCUMENT_ID,
-      'block-purpose',
-      'New purpose',
-      {color: '#2563eb', id: 'user_123', name: 'Ada Lovelace'},
-    );
-  });
-
-  it('maps a section denial and a locked block on content routes', async () => {
-    mocks.requireBlockAccess.mockRejectedValueOnce(
-      new HttpError(403, 'You cannot edit this block.', 'WriteDenied'),
-    );
-    const denied = await request(
-      `/api/documents/${DOCUMENT_ID}/blocks/block-jurisdiction/markdown`,
-      {
-        body: JSON.stringify({markdown: 'nope'}),
-        headers: {
-          ...bearer(await token('commenter')),
-          'content-type': 'application/json',
-        },
-        method: 'PUT',
-      },
-    );
-    expect(denied.status).toBe(403);
-    await expect(denied.json()).resolves.toMatchObject({code: 'WriteDenied'});
-
-    mocks.requireBlockAccess.mockRejectedValueOnce(
-      new HttpError(409, 'This block is locked.', 'BlockLocked'),
-    );
-    const locked = await request(
-      `/api/documents/${DOCUMENT_ID}/blocks/block-locked/markdown`,
-      {
-        body: JSON.stringify({markdown: 'nope'}),
-        headers: {
-          ...bearer(await token('owner')),
-          'content-type': 'application/json',
-        },
-        method: 'PUT',
-      },
-    );
-    expect(locked.status).toBe(409);
-    await expect(locked.json()).resolves.toMatchObject({code: 'BlockLocked'});
-  });
-
-  it('checks the target block before appending after it', async () => {
-    mocks.requireBlockAccess.mockClear();
-    mocks.insertBlocks.mockClear();
-
-    const response = await request(`/api/documents/${DOCUMENT_ID}/blocks`, {
-      body: JSON.stringify({
-        afterBlockId: 'block-purpose',
-        markdown: 'A new paragraph',
-      }),
-      headers: {
-        ...bearer(await token('commenter')),
-        'content-type': 'application/json',
-      },
-      method: 'POST',
-    });
-
-    expect(response.status).toBe(201);
-    expect(mocks.requireBlockAccess).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      DOCUMENT_ID,
-      'block-purpose',
-      'write',
-    );
-  });
-
-  it('checks the block before deleting it', async () => {
-    mocks.requireBlockAccess.mockClear();
-
-    const response = await request(
-      `/api/documents/${DOCUMENT_ID}/blocks/block-purpose`,
-      {
-        headers: bearer(await token('commenter')),
-        method: 'DELETE',
-      },
-    );
-
-    expect(response.status).toBe(204);
-    expect(mocks.requireBlockAccess).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      DOCUMENT_ID,
-      'block-purpose',
-      'write',
-    );
   });
 
   it('requires commenter capability for comments and attributes the claim actor', async () => {
@@ -717,138 +555,6 @@ describe('real HTTP auth boundaries', () => {
     );
     expect(mocks.createCommentThread.mock.calls[0]?.[1]).not.toHaveProperty(
       'assetId',
-    );
-  });
-
-  it('cannot recreate a blocker by un-resolving a thread as a commenter', async () => {
-    mocks.setCommentResolved.mockClear();
-    mocks.setCommentResolved.mockResolvedValueOnce({
-      anchor: {kind: 'text'},
-      author: {id: 'user_123', name: 'Ada Lovelace'},
-      blockId: null,
-      blocking: false,
-      blockingMarkedAt: null,
-      blockingMarkedBy: null,
-      body: 'Resolved earlier',
-      createdAt: '2026-01-01T00:00:00.000Z',
-      documentId: DOCUMENT_ID,
-      id: 'thread-1',
-      quote: 'Resolved earlier',
-      replies: [],
-      resolved: false,
-      updatedAt: '2026-01-01T00:00:00.000Z',
-    });
-
-    const response = await request(
-      `/api/documents/${DOCUMENT_ID}/comments/thread-1`,
-      {
-        body: JSON.stringify({resolved: false}),
-        headers: {
-          ...bearer(await token('commenter')),
-          'content-type': 'application/json',
-        },
-        method: 'PATCH',
-      },
-    );
-
-    expect(response.status).toBe(200);
-    expect((await response.json()).thread.blocking).toBe(false);
-    expect(mocks.setCommentResolved).toHaveBeenCalledWith({
-      documentId: DOCUMENT_ID,
-      threadId: 'thread-1',
-      resolved: false,
-      actor: {color: '#2563eb', id: 'user_123', name: 'Ada Lovelace'},
-      canClearBlocking: false,
-    });
-  });
-
-  it('grants clear-blocking authority only with review capability', async () => {
-    mocks.setCommentResolved.mockClear();
-    mocks.threadAllows
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(true);
-    mocks.setCommentResolved.mockResolvedValue({
-      anchor: {kind: 'text'},
-      author: {id: 'user_123', name: 'Ada Lovelace'},
-      blockId: null,
-      blocking: false,
-      blockingMarkedAt: null,
-      blockingMarkedBy: 'user_123',
-      body: 'Resolved',
-      createdAt: '2026-01-01T00:00:00.000Z',
-      documentId: DOCUMENT_ID,
-      id: 'thread-1',
-      quote: 'Resolved',
-      replies: [],
-      resolved: true,
-      updatedAt: '2026-01-01T00:00:00.000Z',
-    });
-
-    const commenter = await request(
-      `/api/documents/${DOCUMENT_ID}/comments/thread-1`,
-      {
-        body: JSON.stringify({resolved: true}),
-        headers: {
-          ...bearer(await token('commenter')),
-          'content-type': 'application/json',
-        },
-        method: 'PATCH',
-      },
-    );
-    expect(commenter.status).toBe(200);
-    expect(mocks.setCommentResolved).toHaveBeenLastCalledWith(
-      expect.objectContaining({canClearBlocking: false}),
-    );
-
-    const owner = await request(
-      `/api/documents/${DOCUMENT_ID}/comments/thread-1`,
-      {
-        body: JSON.stringify({resolved: true}),
-        headers: {
-          ...bearer(await token('owner')),
-          'content-type': 'application/json',
-        },
-        method: 'PATCH',
-      },
-    );
-    expect(owner.status).toBe(200);
-    expect(mocks.setCommentResolved).toHaveBeenLastCalledWith(
-      expect.objectContaining({canClearBlocking: true}),
-    );
-  });
-
-  it('grants delete-blocking authority only with review capability', async () => {
-    mocks.deleteCommentThread.mockClear();
-    mocks.threadAllows
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(true);
-    mocks.deleteCommentThread.mockResolvedValue(true);
-
-    const commenter = await request(
-      `/api/documents/${DOCUMENT_ID}/comments/thread-1`,
-      {
-        headers: bearer(await token('commenter')),
-        method: 'DELETE',
-      },
-    );
-    expect(commenter.status).toBe(204);
-    expect(mocks.deleteCommentThread).toHaveBeenLastCalledWith({
-      documentId: DOCUMENT_ID,
-      threadId: 'thread-1',
-      actor: {color: '#2563eb', id: 'user_123', name: 'Ada Lovelace'},
-      canDeleteBlocking: false,
-    });
-
-    const owner = await request(
-      `/api/documents/${DOCUMENT_ID}/comments/thread-1`,
-      {
-        headers: bearer(await token('owner')),
-        method: 'DELETE',
-      },
-    );
-    expect(owner.status).toBe(204);
-    expect(mocks.deleteCommentThread).toHaveBeenLastCalledWith(
-      expect.objectContaining({canDeleteBlocking: true}),
     );
   });
 

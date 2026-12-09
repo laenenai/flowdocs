@@ -13,7 +13,6 @@ import {
   listTemplates,
   publishTemplate,
 } from './db.js';
-import type {TemplateManifest} from './types.js';
 import type {TreeTemplateManifest} from './tree-manifest.js';
 import {templateManifestHash} from './validate.js';
 
@@ -134,7 +133,7 @@ describe('publishTemplate', () => {
   });
 
   it('rejects a schema 3 manifest before touching the database', async () => {
-    const document = {schema: 3, kind: 'tree'} as unknown as TemplateManifest;
+    const document = {schema: 3, kind: 'tree'} as unknown as TreeTemplateManifest;
     await expect(
       publishTemplate({manifest: document, scope: 'deployment'}),
     ).rejects.toThrow(/schema 1 kind tree/);
@@ -142,7 +141,7 @@ describe('publishTemplate', () => {
   });
 
   it('rejects a document template before touching the database', async () => {
-    const document = {schema: 1, blocks: [], checks: []} as unknown as TemplateManifest;
+    const document = {schema: 1, blocks: [], checks: []} as unknown as TreeTemplateManifest;
     await expect(
       publishTemplate({manifest: document, scope: 'deployment'}),
     ).rejects.toThrow(/schema 1 kind tree/);

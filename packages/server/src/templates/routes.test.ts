@@ -391,7 +391,7 @@ describe('POST /api/templates', () => {
 
   it('returns 422 with details.errors for invalid source and never publishes', async () => {
     const response = await post('/api/templates', {
-      source: '{"schema":1,"id":"x"}',
+      source: '{"schema":1,"kind":"tree","id":"x"}',
       format: 'json',
       scope: 'bucket',
       bucket: 'acme',
@@ -422,7 +422,7 @@ describe('POST /api/templates/validate', () => {
 
   it('returns 200 with a path-qualified error for invalid source', async () => {
     const response = await post('/api/templates/validate', {
-      source: '{"schema":1,"id":"x"}',
+      source: '{"schema":1,"kind":"tree","id":"x"}',
       format: 'json',
     });
     expect(response.status).toBe(200);

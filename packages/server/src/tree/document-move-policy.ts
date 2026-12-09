@@ -35,13 +35,12 @@ type TreeRow = {
   template_id: string | null;
   template_version: string | null;
   template_manifest_hash: string | null;
-  migration_state: string | null;
 };
 
 async function treeState(documentId: string): Promise<(TreeRow & {pin: TreeTemplatePin | null}) | null> {
   const result = await pool.query<TreeRow>(
     `SELECT d.bucket, d.key, t.template_id, t.template_version,
-            t.template_manifest_hash, t.migration_state
+            t.template_manifest_hash
        FROM document_trees t
        JOIN documents d ON d.id = t.document_id
       WHERE t.document_id = $1`,
@@ -63,12 +62,7 @@ async function treeState(documentId: string): Promise<(TreeRow & {pin: TreeTempl
 
 async function assertTreeWideOwner(documentId: string, claims: AccessClaims): Promise<void> {
   const state = await treeState(documentId);
-  if (
-    state === null ||
-    (state.migration_state !== null && state.migration_state !== 'complete')
-  ) {
-    throw new TreeForbidden();
-  }
+  if (state === null) throw new TreeForbidden();
   const selected = toTreeClaims(claims, {
     treeId: documentId, bucket: state.bucket, key: state.key,
   });

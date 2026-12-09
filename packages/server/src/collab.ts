@@ -56,9 +56,6 @@ import {
 } from './tree/connection-invalidator.js';
 import {listTreeContentDocumentIds, loadTreeEventHead} from './tree/tree-db.js';
 import type {Capability} from './auth-types.js';
-import {effectiveCapabilities} from './templates/policy.js';
-import {assertDocumentTemplateManifest, type DocumentTemplateManifest} from './templates/types.js';
-import {parseTemplateManifest} from './templates/validate.js';
 import {HttpError, type DocumentLocation} from './types.js';
 
 const liveCollaborationServers = new Set<Hocuspocus>();
@@ -192,7 +189,7 @@ export type ConnectionReadOnlyConfig = {
 /** The template a document is pinned to, resolved to its validated manifest. */
 export type PinnedTemplate = {
   templateId: string;
-  manifest: DocumentTemplateManifest;
+  manifest: unknown;
 };
 
 /** Test seam: load the document's pinned template, or `null` if unavailable. */
@@ -232,18 +229,7 @@ export async function loadPinnedTemplate(
   ) {
     return null;
   }
-  try {
-    return {
-      manifest: assertDocumentTemplateManifest(
-        parseTemplateManifest(row.manifest),
-      ),
-      templateId: row.template_id,
-    };
-  } catch {
-    // An unsupported schema or malformed stored manifest is not a reason to
-    // grant write access.
-    return null;
-  }
+  return {manifest: row.manifest, templateId: row.template_id};
 }
 
 /**
@@ -258,36 +244,24 @@ export async function loadPinnedTemplate(
 export async function canEditAnySection(
   documentId: string,
   claims: AccessClaims,
-  loadTemplate: PinnedTemplateLoader = loadPinnedTemplate,
+  _loadTemplate: PinnedTemplateLoader = loadPinnedTemplate,
 ): Promise<boolean> {
   if (hasCapability(claims.role, 'write')) {
     return true;
   }
-
-  let pinned: PinnedTemplate | null;
+  const location = await getDocumentLocation(documentId);
+  if (location === null) return false;
   try {
-    pinned = await loadTemplate(documentId);
+    const access = await authorizeCurrentTreeContent({
+      claims,
+      documentId,
+      location,
+      capability: 'write',
+    });
+    return access !== null && access.capabilities.has('edit');
   } catch {
     return false;
   }
-  if (pinned === null) {
-    return false;
-  }
-
-  for (const section of pinned.manifest.sections ?? []) {
-    const capabilities = effectiveCapabilities({
-      actorId: claims.actor.id,
-      claims,
-      createdBy: null,
-      manifest: pinned.manifest,
-      sectionKey: section.key,
-      templateId: pinned.templateId,
-    });
-    if (capabilities.write) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /**

@@ -12,7 +12,6 @@ import {HttpError, NoSuchKeyError} from '../types.js';
 import {TREE_CONTENT_KEY_PREFIX} from '../bucket-listing.js';
 import {toTreeClaims, type TreeClaims as SelectedTreeClaims} from './claims.js';
 import {assertRequestTreeAuthorization} from './route-coverage.js';
-import {assertTreeMigrationReady, setTreeMigrationErrorHeaders} from './migration-gate.js';
 import {loadTreeEventHead, loadTreeRows} from './tree-db.js';
 import {filterTree, resolveNodeCapabilities} from './visibility.js';
 import {isTreeContentErased} from './activity-store.js';
@@ -55,7 +54,6 @@ type TreeClassification = {
   nodeId: string | null;
   retained: boolean;
   pin: TreeTemplatePin | null;
-  migrationState: string | null;
 };
 
 type ClassificationRow = {
@@ -67,7 +65,6 @@ type ClassificationRow = {
   template_id: string | null;
   template_version: string | null;
   template_manifest_hash: string | null;
-  migration_state: string | null;
 };
 
 /** Current attachment plus the permanent retained-content marker, if any. */
@@ -79,8 +76,7 @@ export async function classifyTreeContentDocument(
     const result = await pool.query<ClassificationRow>(
       `SELECT t.document_id AS tree_id, d.bucket, d.key, n.id AS node_id,
               (n.id IS NULL) AS retained,
-              t.template_id, t.template_version, t.template_manifest_hash,
-              t.migration_state
+              t.template_id, t.template_version, t.template_manifest_hash
          FROM document_tree_content c
          JOIN document_trees t ON t.document_id = c.tree_document_id
          JOIN documents d ON d.id = t.document_id
@@ -107,8 +103,7 @@ export async function classifyTreeContentDocument(
     const legacy = await pool.query<ClassificationRow>(
       `SELECT t.document_id AS tree_id, d.bucket, d.key, n.id AS node_id,
               false AS retained,
-              t.template_id, t.template_version, t.template_manifest_hash,
-              t.migration_state
+              t.template_id, t.template_version, t.template_manifest_hash
          FROM document_nodes n
          JOIN document_trees t ON t.document_id = n.document_id
          JOIN documents d ON d.id = t.document_id
@@ -140,7 +135,6 @@ function classification(row: ClassificationRow): TreeClassification {
     key: row.key,
     nodeId: row.node_id,
     retained: row.retained,
-    migrationState: row.migration_state,
     pin: partial ? null : {
       id: row.template_id!,
       version: row.template_version!,
@@ -204,10 +198,6 @@ async function authorizeAttachedContent(input: {
   ) {
     throw new TreeForbidden();
   }
-  if (current.migrationState !== null || current.pin !== null) {
-    await assertTreeMigrationReady(current.treeId);
-  }
-
   const rows = await loadTreeRows(current.treeId);
   const target = rows.find(
     (row) => row.id === current.nodeId && row.contentDocumentId === input.documentId,
@@ -327,12 +317,7 @@ export async function requireTreeContentCapability(
   const location = await getDocumentLocation(documentId);
   if (location === null) throw new NoSuchKeyError();
   assertClaimsAccess(claims, location, 'read');
-  try {
-    await authorizeCurrentTreeContent({claims, documentId, location, capability});
-  } catch (error) {
-    setTreeMigrationErrorHeaders(error, (name, value) => req.res?.setHeader(name, value));
-    throw error;
-  }
+  await authorizeCurrentTreeContent({claims, documentId, location, capability});
 }
 
 /** The sole REST content-authorization path used by requireDocumentAccess. */
@@ -349,11 +334,9 @@ export async function requireTreeContentAccess(
     const location = await getDocumentLocation(documentId);
     if (location === null) throw new NoSuchKeyError();
     assertClaimsAccess(claims, location, capability);
-    const treeAccess = await authorizeCurrentTreeContent({claims, documentId, location, capability});
-    if (treeAccess === null) await assertTreeMigrationReady(documentId);
+    await authorizeCurrentTreeContent({claims, documentId, location, capability});
     return claims;
   } catch (error) {
-    setTreeMigrationErrorHeaders(error, (name, value) => req.res?.setHeader(name, value));
     throw error;
   }
 }

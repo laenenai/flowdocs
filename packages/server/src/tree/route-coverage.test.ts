@@ -35,14 +35,6 @@ describe('versioned tree authorizer coverage', () => {
         capability: 'tree-control',
       });
     }
-    for (const action of ['preview', 'approve']) {
-      expect(TREE_ROUTE_COVERAGE).toContainEqual({
-        method: 'POST',
-        path: `/api/documents/:id/tree/migration/grants/${action}`,
-        documentIdFrom: 'id',
-        capability: 'tree-control',
-      });
-    }
     for (const [method, path] of [
       ['POST', '/api/privacy/erasures'],
       ['POST', '/api/privacy/erasures/:erasureId/approve'],

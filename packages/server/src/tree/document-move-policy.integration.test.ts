@@ -32,7 +32,7 @@ let baseUrl = '';
 
 function manifest() {
   return parseTreeTemplateManifest({
-    schema: 3, kind: 'tree', id: `test/move-policy-${run}`, version: '1.0.0',
+    schema: 1, kind: 'tree', id: `test/move-policy-${run}`, version: '1.0.0',
     defaultLocale: 'en', label: 'Move policy',
     acl: {
       owner: {label: 'Owner', capabilities: ['read', 'comment', 'edit', 'review', 'manage_tree']},
@@ -43,7 +43,7 @@ function manifest() {
       presence: 'optional', removal: 'subtree', addChildren: 'none', minChildren: 0,
       maxChildren: null, renamable: true, movable: {reorder: true, reparent: true},
     },
-    sectionTypes: {document: {label: 'Document', content: {kind: 'document'}}},
+    sectionTypes: {document: {label: 'Document', content: {kind: 'document'}, blocks: [], checks: [], review: 'none'}},
     tree: {root: {
       key: 'root', type: 'document', label: 'Root', children: [],
       authoring: {

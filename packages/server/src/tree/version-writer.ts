@@ -67,14 +67,15 @@ export async function buildCurrentTreeSnapshot(
       }
     }
   }
+  if (template === undefined || manifest === undefined) {
+    throw new Error('A tree snapshot requires its exact pinned template');
+  }
   const rows = await loadTreeRows(documentId, client);
-  return template === undefined
-    ? buildTreeSnapshot(rows)
-    : buildTreeSnapshot(rows, {
-        source: current?.source ?? 'mutation',
-        template,
-        manifest: manifest!,
-      });
+  return buildTreeSnapshot(rows, {
+    source: current?.source ?? 'mutation',
+    template,
+    manifest,
+  });
 }
 
 async function insertTreeSnapshot(
@@ -87,13 +88,7 @@ async function insertTreeSnapshot(
     actor?: Actor;
   },
 ): Promise<void> {
-  // Older callers may still supply the interim shape. Re-resolve the live pin
-  // and graph so every newly written templated row, including migration review,
-  // crosses one fail-closed schema-2 boundary without trusting stored ACLs.
-  const snapshot = input.snapshot.schema === 1
-    ? await buildCurrentTreeSnapshot(client, input.documentId, {source: input.source})
-    : input.snapshot;
-  validateTreeSnapshot(snapshot);
+  validateTreeSnapshot(input.snapshot);
   await client.query(
     `INSERT INTO document_tree_snapshots
         (document_id, tree_version, source, snapshot, actor_id, actor_name)
@@ -103,7 +98,7 @@ async function insertTreeSnapshot(
       input.documentId,
       input.treeVersion,
       input.source,
-      JSON.stringify(snapshot),
+      JSON.stringify(input.snapshot),
       input.actor?.id ?? null,
       input.actor?.name ?? null,
     ],
@@ -138,7 +133,7 @@ export async function ensureTreeSnapshot(
   client: PoolClient,
   input: {documentId: string; treeVersion: number},
 ): Promise<TreeSnapshotState> {
-  return writeCurrentTreeSnapshot(client, {...input, source: 'backfill'});
+  return writeCurrentTreeSnapshot(client, {...input, source: 'mutation'});
 }
 
 /**

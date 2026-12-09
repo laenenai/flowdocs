@@ -28,7 +28,6 @@ import {
 import {templateManifestHash} from './validate.js';
 import type {
   LocalizedText,
-  TemplateManifest,
   TemplateRecord,
   TemplateScope,
 } from './types.js';
@@ -80,8 +79,8 @@ function treePlacementCounts(
   return {requiredCount, optionalCount};
 }
 
-function isTreeManifest(manifest: TemplateManifest): manifest is TreeTemplateManifest {
-  return 'kind' in manifest && manifest.kind === 'tree';
+function isTreeManifest(manifest: TreeTemplateManifest): manifest is TreeTemplateManifest {
+  return manifest.kind === 'tree';
 }
 
 function summarize(record: TemplateRecord): TemplateSummary {
@@ -98,7 +97,7 @@ function summarize(record: TemplateRecord): TemplateSummary {
   };
 }
 
-function requireTreeSource(source: string, format: 'json' | 'yaml'): TemplateManifest {
+function requireTreeSource(source: string, format: 'json' | 'yaml'): TreeTemplateManifest {
   const manifest = parseTemplateSource(source, format);
   if (!isTreeManifest(manifest)) {
     throw new HttpError(422, 'Only schema 1 kind tree templates are supported', 'TemplateInvalid');
@@ -146,7 +145,7 @@ export function mountTemplateRoutes(
           'TemplatePublishForbidden',
         );
       }
-      let manifest: TemplateManifest;
+      let manifest: TreeTemplateManifest;
       try {
         manifest = requireTreeSource(request.source, request.format);
       } catch (error) {

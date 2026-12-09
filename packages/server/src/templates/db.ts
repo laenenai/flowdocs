@@ -3,11 +3,11 @@ import type {PoolClient} from 'pg';
 import {pool} from '../db-pool.js';
 import type {
   LocalizedText,
-  TemplateManifest,
   TemplateRecord,
   TemplateScope,
   TemplateStatus,
 } from './types.js';
+import type {TreeTemplateManifest} from './tree-manifest.js';
 import {templateManifestHash} from './validate.js';
 
 /** Anything that can run a query: the shared pool or a transaction client. */
@@ -84,7 +84,7 @@ function toRecord(row: TemplateRow): TemplateRecord {
     bucket: row.bucket,
     status: row.status as TemplateStatus,
     label: row.label as LocalizedText,
-    manifest: row.manifest as TemplateManifest,
+    manifest: row.manifest as TreeTemplateManifest,
     manifestHash: row.manifest_hash,
     createdBy: row.created_by,
     createdAt: toIsoString(row.created_at),
@@ -94,7 +94,7 @@ function toRecord(row: TemplateRow): TemplateRecord {
 }
 
 export type PublishTemplateInput = {
-  manifest: TemplateManifest;
+  manifest: TreeTemplateManifest;
   scope: TemplateScope;
   bucket?: string | null;
   createdBy?: string | null;

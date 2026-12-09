@@ -2,11 +2,9 @@ import {jwtVerify, type JWTVerifyGetKey} from 'jose';
 
 import {
   isDocumentRole,
-  parseTemplateRoleGrants,
   type AccessClaims,
   type Actor,
   type DocumentRole,
-  type TemplateRoleGrants,
   type TreeGrant,
 } from './auth-types.js';
 import {
@@ -146,12 +144,10 @@ function toAccessClaims(
     ...(color !== undefined ? {color} : {}),
   };
 
-  let templateRoles: TemplateRoleGrants | undefined;
   let treeGrants: TreeGrant[] | undefined;
   let nodeRoles: Record<string, string[]> | undefined;
   try {
     assertNoLegacyTreeGrantAliases(payload);
-    templateRoles = parseTemplateRoleGrants(payload.templateRoles);
     treeGrants = parseTreeGrants(payload.treeGrants);
     nodeRoles = parseNodeRoleGrants(payload.nodeRoles);
   } catch {
@@ -167,7 +163,6 @@ function toAccessClaims(
     expiresAt: payload.exp * 1000,
     prefix,
     role: role as DocumentRole,
-    ...(templateRoles === undefined ? {} : {templateRoles}),
     ...(treeGrants === undefined ? {} : {treeGrants}),
     ...(nodeRoles === undefined ? {} : {nodeRoles}),
   };

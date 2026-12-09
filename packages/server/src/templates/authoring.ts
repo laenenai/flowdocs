@@ -154,7 +154,7 @@ function sourceBytes(text: string): number {
 }
 
 function looksLikeTreeJson(text: string): boolean {
-  return /["']schema["']\s*:\s*3(?:\s*[,}])/.test(text);
+  return /["']schema["']\s*:\s*1(?:\s*[,}])/.test(text);
 }
 
 function isTreeYamlDocument(contents: unknown): boolean {
@@ -164,20 +164,20 @@ function isTreeYamlDocument(contents: unknown): boolean {
       isScalar(pair.key) &&
       pair.key.value === 'schema' &&
       isScalar(pair.value) &&
-      pair.value.value === 3,
+      pair.value.value === 1,
   );
 }
 
 function assertTreeSourceSize(text: string): void {
   if (sourceBytes(text) > MAX_TREE_SOURCE_BYTES) {
-    fail(ROOT_PATH, 'schema-3 source exceeds 262144 normalized UTF-8 bytes');
+    fail(ROOT_PATH, 'schema-1 source exceeds 262144 normalized UTF-8 bytes');
   }
 }
 
 /** Depth counts nested YAML maps/sequences, with the document root at depth 1. */
 function assertTreeYamlDepth(node: unknown, path: string, depth = 1): void {
   if (depth > MAX_TREE_YAML_DEPTH) {
-    fail(path, `schema-3 YAML exceeds depth ${MAX_TREE_YAML_DEPTH}`);
+    fail(path, `schema-1 YAML exceeds depth ${MAX_TREE_YAML_DEPTH}`);
   }
   if (isMap(node)) {
     for (const pair of node.items) {
@@ -243,7 +243,7 @@ function parseJson(text: string, filename: string): unknown {
   if (looksLikeTreeJson(text)) assertTreeSourceSize(text);
   try {
     const value = JSON.parse(text) as unknown;
-    if (isPlainObject(value) && value.schema === 3) assertTreeSourceSize(text);
+    if (isPlainObject(value) && value.schema === 1) assertTreeSourceSize(text);
     return value;
   } catch (error) {
     fail(

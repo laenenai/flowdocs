@@ -19,6 +19,7 @@ import {prepareDatabase} from './migrations-startup.js';
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL?.trim() ?? '';
 const RUN_DB_TESTS = TEST_DATABASE_URL !== '';
 const describeDb = RUN_DB_TESTS ? describe : describe.skip;
+const itDb = (name: string, fn: () => unknown, timeout = 30_000) => it(name, fn, timeout);
 
 const MIGRATIONS_DIR = new URL('../../../migrations', import.meta.url).pathname;
 
@@ -62,7 +63,8 @@ function options(harness: SchemaHarness, migrationsDir = MIGRATIONS_DIR) {
 }
 
 describeDb('migration runner', () => {
-  it('applies from empty and is idempotent', async () => {
+
+  itDb('applies from empty and is idempotent', async () => {
     const harness = await createSchema();
     try {
       const first = await runMigrations(options(harness));
@@ -81,7 +83,7 @@ describeDb('migration runner', () => {
     }
   });
 
-  it('refuses checksum drift for an applied migration', async () => {
+  itDb('refuses checksum drift for an applied migration', async () => {
     const harness = await createSchema();
     try {
       await runMigrations(options(harness));
@@ -101,7 +103,7 @@ describeDb('migration runner', () => {
     }
   });
 
-  it('serializes concurrent runners with an advisory lock', async () => {
+  itDb('serializes concurrent runners with an advisory lock', async () => {
     const harness = await createSchema();
     try {
       const [first, second] = await Promise.all([
@@ -117,7 +119,7 @@ describeDb('migration runner', () => {
     }
   });
 
-  it('allows CREATE INDEX CONCURRENTLY only with the no-transaction directive', async () => {
+  itDb('allows CREATE INDEX CONCURRENTLY only with the no-transaction directive', async () => {
     const harness = await createSchema();
     const dir = await mkdtemp(path.join(tmpdir(), 'flowdoc-migrations-'));
     try {
@@ -140,7 +142,7 @@ describeDb('migration runner', () => {
     }
   });
 
-  it('rejects CREATE INDEX CONCURRENTLY inside the default transaction', async () => {
+  itDb('rejects CREATE INDEX CONCURRENTLY inside the default transaction', async () => {
     const harness = await createSchema();
     const dir = await mkdtemp(path.join(tmpdir(), 'flowdoc-migrations-'));
     try {
@@ -163,7 +165,7 @@ describeDb('migration runner', () => {
     }
   });
 
-  it('rolls back migrations at or above a number', async () => {
+  itDb('rolls back migrations at or above a number', async () => {
     const harness = await createSchema();
     try {
       await runMigrations(options(harness));
@@ -194,7 +196,7 @@ describeDb('migration runner', () => {
     }
   });
 
-  it('applies the tree v1 baseline with no document-template columns', async () => {
+  itDb('applies the tree v1 baseline with no document-template columns', async () => {
     const harness = await createSchema();
     try {
       await runMigrations(options(harness));
@@ -219,7 +221,7 @@ describeDb('migration runner', () => {
     }
   });
 
-  it('creates the tree v1 tables without document-template tables', async () => {
+  itDb('creates the tree v1 tables without document-template tables', async () => {
     const harness = await createSchema();
     try {
       await runMigrations(options(harness));
@@ -272,7 +274,7 @@ describeDb('migration runner', () => {
     }
   });
 
-  it('creates a numbered migration scaffold', async () => {
+  itDb('creates a numbered migration scaffold', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'flowdoc-create-'));
     try {
       await writeFile(path.join(dir, '0001_baseline.sql'), '', 'utf8');
@@ -283,7 +285,7 @@ describeDb('migration runner', () => {
     }
   });
 
-  it('checks AUTO_MIGRATE startup behavior', async () => {
+  itDb('checks AUTO_MIGRATE startup behavior', async () => {
     const harness = await createSchema();
     try {
       await expect(
@@ -329,18 +331,18 @@ describe('audit retention cutoff migration', () => {
     'utf8',
   );
 
-  it('creates an idempotent index led by the retention cutoff', () => {
+  itDb('creates an idempotent index led by the retention cutoff', () => {
     expect(up).toContain('CREATE INDEX IF NOT EXISTS flowdoc_transfers_created_at_idx');
     expect(up).toContain('ON flowdoc_transfers (created_at)');
   });
 
-  it('drops the index idempotently on rollback', () => {
+  itDb('drops the index idempotently on rollback', () => {
     expect(down).toContain('DROP INDEX IF EXISTS flowdoc_transfers_created_at_idx');
   });
 });
 
 describe('SQL statement splitter', () => {
-  it('keeps semicolons inside strings, comments, and dollar quotes', () => {
+  itDb('keeps semicolons inside strings, comments, and dollar quotes', () => {
     const sql = [
       "INSERT INTO t VALUES ('a;b');",
       '-- a ; comment',
@@ -365,7 +367,7 @@ describeDb('migration cleanup', () => {
     // No shared state: every test drops its own schema.
   });
 
-  it('has no leaked test schemas', async () => {
+  itDb('has no leaked test schemas', async () => {
     const client = new Client({connectionString: TEST_DATABASE_URL});
     await client.connect();
     try {

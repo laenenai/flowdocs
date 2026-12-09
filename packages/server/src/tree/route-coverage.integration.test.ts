@@ -31,8 +31,6 @@ describe('actual Express route and hook coverage', () => {
       ...hocuspocusTreeCoverage(),
     ];
     expect(actual.some((entry) => entry.path === '/api/documents/:id/move')).toBe(true);
-    expect(actual.some((entry) => entry.path === '/api/documents/:id/export')).toBe(true);
-    expect(actual.some((entry) => entry.path === '/api/buckets/:bucket/documents/import')).toBe(true);
     expect(() => assertTreeAuthorizerCoverage(actual)).not.toThrow();
   });
 

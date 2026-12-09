@@ -208,13 +208,6 @@ export const BLANK_TREE_MANIFEST: TreeTemplateManifest =
 export const DEFAULT_TREE_MANIFEST: TreeTemplateManifest =
   parseTreeTemplateManifest(structuredClone(RAW_DEFAULT_TREE_MANIFEST));
 
-/**
- * Deprecated aliases kept only while the schema-3 migration stack still
- * compiles. Task 6 deletes both the stack and these exports.
- */
-export const OWNER_ONLY_MIGRATION_TREE = BLANK_TREE;
-export const OWNER_ONLY_MIGRATION_TREE_MANIFEST = BLANK_TREE_MANIFEST;
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return (
     typeof value === 'object' &&
@@ -280,8 +273,6 @@ export function readDefaultTreeTemplate(value?: string): TreeTemplateRef {
 export async function ensureBuiltInTreeTemplates(): Promise<{
   blankTree: TemplateRecord;
   defaultTree: TemplateRecord;
-  /** @deprecated Compatibility for the schema-3 migration stack deleted in Task 6. */
-  ownerOnlyMigrationTree: TemplateRecord;
 }> {
   const {publishTemplate, TemplateVersionExists} = await import('./db.js');
   const verifyBuiltInRow = (
@@ -309,7 +300,7 @@ export async function ensureBuiltInTreeTemplates(): Promise<{
     scope: 'deployment',
   });
   verifyBuiltInRow(DEFAULT_TREE_MANIFEST, defaultTree);
-  return {blankTree, defaultTree, ownerOnlyMigrationTree: blankTree};
+  return {blankTree, defaultTree};
 }
 
 /** The configured default is not a usable exact published tree template. */

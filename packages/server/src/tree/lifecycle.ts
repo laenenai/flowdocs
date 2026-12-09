@@ -125,7 +125,6 @@ export async function runTreeRetention(input: {
               AND NOT EXISTS(SELECT 1 FROM tree_artifact_copies a WHERE a.target_document_id=c.content_document_id
                 AND a.available AND a.blocks_content
                 AND a.copy_kind IN (${EXTERNAL_BLOCKING_COPY_SQL}))
-              AND coalesce(t.migration_state,'complete') NOT IN ('pending','running')
               AND NOT EXISTS(SELECT 1 FROM tree_legal_holds h WHERE h.released_at IS NULL
                 AND ((h.scope_kind='document' AND h.scope_id=c.content_document_id)
                   OR (h.scope_kind='tree' AND h.scope_id=c.tree_document_id)

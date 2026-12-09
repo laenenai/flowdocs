@@ -185,16 +185,6 @@ const ALWAYS_DOCUMENT_ROUTES: TreeRouteCoverageEntry[] = [
   document('GET', '/api/documents/:id/history', 'read'),
   document('GET', '/api/documents/:id/history/:versionId', 'read'),
   document('POST', '/api/documents/:id/history/:versionId/restore', 'write'),
-  document('GET', '/api/documents/:id/export', 'read'),
-  document('GET', '/api/documents/:id/requirements', 'read'),
-  document('POST', '/api/documents/:id/blocks/:blockId/lock', 'write'),
-  document('POST', '/api/documents/:id/blocks/:blockId/approval', 'review'),
-  document('POST', '/api/documents/:id/blocks/:blockId/restore', 'write'),
-  document('POST', '/api/documents/:id/submit', 'write'),
-  document('POST', '/api/documents/:id/accept', 'review'),
-  document('POST', '/api/documents/:id/return', 'review'),
-  document('POST', '/api/documents/:id/reopen', 'review'),
-  document('POST', '/api/documents/:id/comments/:threadId/blocking', 'review'),
   document('GET', '/api/documents/:id/tree', 'read'),
   document('POST', '/api/documents/:id/tree/nodes', 'tree-control'),
   document('PATCH', '/api/documents/:id/tree/nodes/:nodeId', 'tree-control'),
@@ -205,8 +195,6 @@ const ALWAYS_DOCUMENT_ROUTES: TreeRouteCoverageEntry[] = [
   document('POST', '/api/documents/:id/tree/restore', 'owner'),
   document('POST', '/api/documents/:id/tree/template/preview', 'tree-control'),
   document('POST', '/api/documents/:id/tree/template/apply', 'tree-control'),
-  document('POST', '/api/documents/:id/tree/migration/grants/preview', 'tree-control'),
-  document('POST', '/api/documents/:id/tree/migration/grants/approve', 'tree-control'),
   document('GET', '/api/events', 'read'),
 ];
 
@@ -222,7 +210,6 @@ const ALWAYS_COLLECTION_ROUTES: TreeRouteCoverageEntry[] = [
   collection('POST', '/api/buckets/:bucket/documents'),
   collection('GET', '/api/buckets/:bucket'),
   collection('DELETE', '/api/buckets/:bucket'),
-  collection('POST', '/api/buckets/:bucket/documents/import'),
   collection('GET', '/api/templates'),
   collection('POST', '/api/templates'),
   collection('GET', '/api/templates/:id/versions/:version'),
@@ -442,13 +429,9 @@ export function assertRequestTreeAuthorization(
   const nestedPolicyPaths = new Set([
     'PUT /api/documents/:id/blocks/:blockId/markdown',
     'DELETE /api/documents/:id/blocks/:blockId',
-    'POST /api/documents/:id/blocks/:blockId/restore',
-    'POST /api/documents/:id/blocks/:blockId/lock',
-    'POST /api/documents/:id/blocks/:blockId/approval',
     'POST /api/documents/:id/comments/:threadId/replies',
     'PATCH /api/documents/:id/comments/:threadId',
     'DELETE /api/documents/:id/comments/:threadId',
-    'POST /api/documents/:id/comments/:threadId/blocking',
   ]);
   const nestedAssociation =
     (req.method === 'POST' && path === '/api/documents/:id/blocks' && req.body?.afterBlockId) ||
@@ -460,7 +443,6 @@ export function assertRequestTreeAuthorization(
     entry.capability === 'tree-control' ||
     entry.capability === capability ||
     baseReadForNamedPolicy ||
-    (entry.path === '/api/documents/:id/export' &&
-      (capability === 'read' || capability === 'owner'));
+    false;
   if (!allowed) throw new TreeAuthorizerCoverageIncomplete();
 }

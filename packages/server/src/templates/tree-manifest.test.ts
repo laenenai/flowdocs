@@ -11,7 +11,6 @@ import {
 import {TemplateValidationError} from './types.js';
 import {
   canonicalJson,
-  parseTemplateManifest,
   templateManifestHash,
 } from './validate.js';
 
@@ -270,15 +269,13 @@ describe('schema 1 tree manifests', () => {
     delete missingKind.kind;
     expectPath(missingKind, '$.kind');
     expectPath({...input(), schema: 2}, '$.schema');
-    expect(() => parseTemplateManifest({...input(), schema: 3})).toThrow(
+    expect(() => parseTreeTemplateManifest({...input(), schema: 3})).toThrow(
       /schema must be 1/,
     );
   });
 
-  it('validates the same tree shape through parseTemplateManifest', () => {
-    const manifest = parseTemplateManifest(input());
-    expect(manifest.schema).toBe(1);
-    expect('kind' in manifest ? manifest.kind : undefined).toBe('tree');
+  it('rejects malformed input at an authored path', () => {
+    expectPath({...input(), id: ''}, '$.id');
   });
 
   it('rejects duplicate placement keys, unknown types, and unreachable types', () => {

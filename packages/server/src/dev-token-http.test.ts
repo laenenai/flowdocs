@@ -101,33 +101,6 @@ describe('POST /api/dev/token', () => {
     expect(payload.doc).toBeUndefined();
   });
 
-  it('includes host-signed template roles for section grants', async () => {
-    const response = await mint({
-      bucket: 'acme',
-      prefix: 'contracts/',
-      role: 'commenter',
-      templateRoles: {'controlled-policy': ['finance-reviewer']},
-    });
-    expect(response.status).toBe(200);
-    const {token} = (await response.json()) as {token: string};
-    const payload = JSON.parse(
-      Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8'),
-    ) as Record<string, unknown>;
-    expect(payload.templateRoles).toEqual({
-      'controlled-policy': ['finance-reviewer'],
-    });
-  });
-
-  it('rejects malformed template roles', async () => {
-    const response = await mint({
-      bucket: 'acme',
-      prefix: 'contracts/',
-      role: 'commenter',
-      templateRoles: {'controlled-policy': ['Finance Reviewer']},
-    });
-    expect(response.status).toBe(400);
-  });
-
   it('mints canonical tree grants without changing the document role', async () => {
     const treeGrants = [
       {

@@ -143,9 +143,8 @@ export async function loadExactTreeTemplate(input: {
   }
   const stored: unknown = record.manifest;
   if (
-    record.schemaVersion !== 3 ||
     !isPlainObject(stored) ||
-    stored.schema !== 3 ||
+    stored.schema !== 1 ||
     stored.kind !== 'tree'
   ) {
     throw new TreeTemplateKindMismatch(

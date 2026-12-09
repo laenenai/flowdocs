@@ -81,7 +81,6 @@ import {env} from './env.js';
 import type {HistoryRecorder} from './history.js';
 import {createSharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limit.js';
 import {getInstanceState} from './instance.js';
-import type {TreeTemplateManifest} from './templates/tree-manifest.js';
 import type {AccessClaims} from './auth-types.js';
 import type {TreeRoomInvalidator} from './tree/connection-invalidator.js';
 
@@ -342,23 +341,6 @@ describe('collaboration server configuration', () => {
     await expect(databaseExtension(server).configuration.store({documentName: 'doc-1', lastContext: {user: {}}, state: Buffer.from([1])} as never)).rejects.toThrow('Authentication required');
     expect(history.record).not.toHaveBeenCalled();
     expect(mocks.storeDocumentRevision).not.toHaveBeenCalled();
-  });
-
-  it('does not admit schema-3 manifests to document-template collaboration policy', async () => {
-    const tree = {schema: 3, kind: 'tree'} as TreeTemplateManifest;
-    if (false) {
-      // @ts-expect-error A pinned document policy may contain only schema 1/2.
-      const invalid: PinnedTemplate = {templateId: 'acme/tree', manifest: tree};
-      void invalid;
-    }
-    const claims = {
-      actor: {id: 'u1', name: 'User', color: '#000000'},
-      role: 'viewer',
-    } as AccessClaims;
-    const loader = async () =>
-      ({templateId: 'acme/tree', manifest: tree}) as unknown as PinnedTemplate;
-
-    await expect(canEditAnySection('doc-1', claims, loader)).resolves.toBe(false);
   });
 
   it('rejects hostile raw Yjs bytes before decode and bounds transport allocation', async () => {
