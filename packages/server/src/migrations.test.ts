@@ -209,13 +209,26 @@ describeDb('migration runner', () => {
         'schema_version',
       );
       await harness.client.query(`SET search_path TO "${harness.schema}"`);
-      await expect(
+      const insert = (id: string, manifest: string) =>
         harness.client.query(
           `INSERT INTO templates (template_id, version, scope, status, label, manifest, manifest_hash)
-           VALUES ('x', '1.0.0', 'deployment', 'published', '{}'::jsonb,
-                   '{"schema":3,"kind":"tree"}'::jsonb, 'h')`,
-        ),
-      ).rejects.toThrow(/templates_manifest_v1_check/);
+           VALUES ($1, '1.0.0', 'deployment', 'published', '{}'::jsonb,
+                   $2::jsonb, 'h')`,
+          [id, manifest],
+        );
+      for (const [index, manifest] of [
+        '{}',
+        '{"schema":1}',
+        '{"kind":"tree"}',
+        '{"schema":3,"kind":"tree"}',
+      ].entries()) {
+        await expect(insert(`invalid-${index}`, manifest)).rejects.toThrow(
+          /templates_manifest_v1_check/,
+        );
+      }
+      await expect(
+        insert('valid-tree', '{"schema":1,"kind":"tree"}'),
+      ).resolves.toBeDefined();
     } finally {
       await dropSchema(harness);
     }
