@@ -82,6 +82,7 @@ Those are separate plans. The interfaces here are the foundation they consume.
 - `packages/server/src/api.ts` — add the canonical read route.
 - `packages/server/src/api-auth-http.test.ts` — route behavior and authorization test.
 - `packages/server/src/auth-jwt-mode.test.ts` — route capability audit entry.
+- `packages/server/src/tree/route-coverage.ts` — runtime default-deny route coverage entry.
 - `docs/openapi.json` — path and schema for the endpoint.
 - `package.json` — build canonical before typecheck/build.
 - `packages/server/package.json` — depend on `flowdoc-canonical`.
@@ -1336,6 +1337,7 @@ git commit -m "feat(canonical): project the live document with a byte cap"
 - Modify: `packages/server/src/api.ts`
 - Modify: `packages/server/src/api-auth-http.test.ts`
 - Modify: `packages/server/src/auth-jwt-mode.test.ts`
+- Modify: `packages/server/src/tree/route-coverage.ts`
 - Modify: `docs/openapi.json`
 
 **Interfaces:**
@@ -1471,13 +1473,21 @@ it('returns the canonical document to a reader', async () => {
 
 Add a second test that a token for `DOCUMENT_ID` receives 404 when requesting `OTHER_DOCUMENT_ID` canonical.
 
-- [ ] **Step 6: Add the route to the capability audit**
+- [ ] **Step 6: Add the route to the capability audit and runtime route coverage**
 
 In `packages/server/src/auth-jwt-mode.test.ts`, add:
 
 ```ts
 ['GET /api/documents/:id/canonical', 'read'],
 ```
+
+In `packages/server/src/tree/route-coverage.ts`, add the same route to `ALWAYS_DOCUMENT_ROUTES`:
+
+```ts
+document('GET', '/api/documents/:id/canonical', 'read'),
+```
+
+Both are required: the capability audit checks the route's auth wrapper, and the runtime route-coverage table is the default-deny gate for document routes.
 
 - [ ] **Step 7: Document the endpoint in `docs/openapi.json`**
 
@@ -1552,6 +1562,7 @@ Run:
 npm test -w @lexical-collab/server -- src/canonical/assets.test.ts
 npm test -w @lexical-collab/server -- src/api-auth-http.test.ts
 npm test -w @lexical-collab/server -- src/auth-jwt-mode.test.ts
+npm test -w @lexical-collab/server -- src/tree/route-coverage.test.ts
 npm test -w @lexical-collab/server -- src/openapi.test.ts
 ```
 
@@ -1560,7 +1571,7 @@ Expected: PASS.
 - [ ] **Step 9: Commit**
 
 ```bash
-git add packages/server/src/canonical/assets.ts packages/server/src/canonical/index.ts packages/server/src/canonical/assets.test.ts packages/server/src/api.ts packages/server/src/api-auth-http.test.ts packages/server/src/auth-jwt-mode.test.ts docs/openapi.json
+git add packages/server/src/canonical/assets.ts packages/server/src/canonical/index.ts packages/server/src/canonical/assets.test.ts packages/server/src/api.ts packages/server/src/api-auth-http.test.ts packages/server/src/auth-jwt-mode.test.ts packages/server/src/tree/route-coverage.ts docs/openapi.json
 git commit -m "feat(canonical): expose an authorized canonical read endpoint"
 ```
 
