@@ -594,6 +594,7 @@ export function TreePage() {
                   />
                 ) : (
                   <SectionPreview
+                    key={`${node.contentDocumentId}:${snapshot.treeVersion}`}
                     contentDocumentId={node.contentDocumentId}
                     active={false}
                     canActivate={activatable}
