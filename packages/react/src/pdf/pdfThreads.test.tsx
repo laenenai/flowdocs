@@ -181,6 +181,7 @@ async function openThread(threadId = 'thread-pdf'): Promise<void> {
 
 afterEach(() => {
   cleanup();
+  window.getSelection()?.removeAllRanges();
 });
 
 describe('PDF comment threads', () => {
@@ -234,6 +235,7 @@ describe('PDF comment threads', () => {
     const onReplyThread = vi.fn(async () => undefined);
     renderViewer({
       annotations: fakeAnnotations([seedAnnotation()]),
+      canAnnotate: true,
       onOpenThread,
       onReplyThread,
       threads: [pdfThread({body: '<img src=x onerror=alert(1)>'})],
@@ -252,6 +254,65 @@ describe('PDF comment threads', () => {
     await waitFor(() => {
       expect(onReplyThread).toHaveBeenCalledWith('thread-pdf', 'Second reply');
     });
+  });
+
+  it('keeps thread text readable and selectable without mutations for read-only viewers', async () => {
+    const onOpenThread = vi.fn();
+    const onReplyThread = vi.fn(async () => undefined);
+    const onResolveThread = vi.fn(async () => undefined);
+    const onDeleteThread = vi.fn(async () => undefined);
+    renderViewer({
+      annotations: fakeAnnotations([seedAnnotation()]),
+      canAnnotate: false,
+      onDeleteThread,
+      onOpenThread,
+      onReplyThread,
+      onResolveThread,
+      threads: [pdfThread()],
+    });
+
+    await openThread();
+    expect(await screen.findByText('Thread body')).toBeTruthy();
+    expect(screen.getByText('First reply')).toBeTruthy();
+    expect(onOpenThread).toHaveBeenCalledWith('thread-pdf');
+    expect(
+      screen.queryByRole('textbox', {name: 'Reply to PDF thread'}),
+    ).toBeNull();
+    expect(screen.queryByRole('button', {name: 'Reply'})).toBeNull();
+    expect(
+      screen.queryByRole('button', {name: /^(Resolve thread|Reopen thread)$/}),
+    ).toBeNull();
+    expect(screen.queryByRole('button', {name: 'Delete thread'})).toBeNull();
+
+    const section = screen.getByText('Thread body').closest('section')!;
+    const range = document.createRange();
+    range.selectNodeContents(section);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    expect(selection.toString()).toContain('Thread body');
+    expect(selection.toString()).toContain('First reply');
+  });
+
+  it('shows every thread mutation control when annotation permission is granted', async () => {
+    renderViewer({
+      annotations: fakeAnnotations([seedAnnotation()]),
+      canAnnotate: true,
+      onDeleteThread: vi.fn(async () => undefined),
+      onReplyThread: vi.fn(async () => undefined),
+      onResolveThread: vi.fn(async () => undefined),
+      threads: [pdfThread()],
+    });
+
+    await openThread();
+    expect(await screen.findByText('Thread body')).toBeTruthy();
+    expect(screen.getByText('First reply')).toBeTruthy();
+    expect(
+      screen.getByRole('textbox', {name: 'Reply to PDF thread'}),
+    ).toBeTruthy();
+    expect(screen.getByRole('button', {name: 'Reply'})).toBeTruthy();
+    expect(screen.getByRole('button', {name: 'Resolve thread'})).toBeTruthy();
+    expect(screen.getByRole('button', {name: 'Delete thread'})).toBeTruthy();
   });
 
   it('routes each badge to the matching thread quote, body, and replies', async () => {
@@ -307,6 +368,7 @@ describe('PDF comment threads', () => {
     const onResolveThread = vi.fn(async () => undefined);
     renderViewer({
       annotations: fakeAnnotations([seedAnnotation()]),
+      canAnnotate: true,
       onResolveThread,
       threads: [pdfThread()],
     });
@@ -322,6 +384,7 @@ describe('PDF comment threads', () => {
     const onResolveThread = vi.fn(async () => undefined);
     renderViewer({
       annotations: fakeAnnotations([seedAnnotation()]),
+      canAnnotate: true,
       onResolveThread,
       threads: [pdfThread({resolved: true})],
     });
@@ -447,6 +510,7 @@ describe('PDF comment threads', () => {
     });
     renderViewer({
       annotations: fakeAnnotations([seedAnnotation()]),
+      canAnnotate: true,
       onDeleteThread,
       onError,
       onReplyThread,

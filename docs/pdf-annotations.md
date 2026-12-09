@@ -58,6 +58,17 @@ headers or invoking `fetch`. Create bodies are validated before any network
 request, and JSON requests set `Content-Type` automatically unless the host
 supplied it.
 
+## Refresh and liveness
+
+The FlowDoc HTTP annotation adapter does not implement `subscribe`. Bare
+annotation marks refresh when the viewer opens an asset, including on
+open/reload; this adapter does not provide live annotation synchronization. A
+host-provided adapter may implement `subscribe` to refresh marks when its
+backend reports changes.
+
+Comments are live through the separate comments SSE path. That stream updates
+comment threads, but it does not make bare annotation marks live.
+
 ## Routes and permissions
 
 All ids in paths are URL-encoded by the adapter. `:id` is the document id,

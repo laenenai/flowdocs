@@ -1315,7 +1315,7 @@ export function PdfViewer({
                       ))}
                     </ul>
                   ) : null}
-                  {onResolveThread !== undefined ? (
+                  {canAnnotate && onResolveThread !== undefined ? (
                     <button
                       className="lce-pdf-button"
                       onClick={() =>
@@ -1328,7 +1328,7 @@ export function PdfViewer({
                       {thread.resolved ? 'Reopen thread' : 'Resolve thread'}
                     </button>
                   ) : null}
-                  {onDeleteThread !== undefined ? (
+                  {canAnnotate && onDeleteThread !== undefined ? (
                     <button
                       className="lce-pdf-button"
                       onClick={() =>
@@ -1341,7 +1341,7 @@ export function PdfViewer({
                       Delete thread
                     </button>
                   ) : null}
-                  {onReplyThread !== undefined ? (
+                  {canAnnotate && onReplyThread !== undefined ? (
                     <form
                       onSubmit={(event) => {
                         event.preventDefault();
