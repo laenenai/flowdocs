@@ -1,5 +1,6 @@
 [tools]
 node = "22"
+sqlc = "1.30.0"
 
 [tasks.install]
 description = "Install workspace dependencies from the lockfile"
@@ -96,3 +97,7 @@ run = "cd apps/flowdoc-app && go test ./... && cd ../.. && npm test -w @flowdoc/
 [tasks."app:e2e"]
 description = "Run the Dex login + tree authoring/review proof"
 run = "node scripts/app-tree-e2e.mjs"
+
+[tasks."app:sqlc"]
+description = "Generate the app database queries"
+run = "cd apps/flowdoc-app && sqlc generate"
