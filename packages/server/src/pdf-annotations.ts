@@ -48,7 +48,7 @@ const KINDS: ReadonlySet<string> = new Set([
 const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 // Match the archive durability rules, including allowed tabs and newlines.
 const NUL_C1_RE = /[\u0000\u0080-\u009f]/u;
-const BODY_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000d\u000e-\u001f]/u;
+const BODY_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u;
 
 function invalid(message: string): never {
   throw new HttpError(400, message, 'PdfAnnotationInvalid');

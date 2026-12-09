@@ -100,6 +100,19 @@ describe('annotations.json hardening', () => {
     }
     expectInvalidAnnotations(file);
   });
+
+  it('accepts CRLF, LF, and tab in an annotation quote', () => {
+    const file = validFile();
+    const quote = 'first line\r\nsecond line\nthird\tcolumn';
+    file.annotations[0]!.quote = quote;
+    expect(validate(file).annotations[0]!.quote).toBe(quote);
+  });
+
+  it('still rejects other control characters in an annotation quote', () => {
+    const file = validFile();
+    file.annotations[0]!.quote = 'unsafe\u0001quote';
+    expectInvalidAnnotations(file);
+  });
 });
 
 describe('content-profile annotation rejection', () => {

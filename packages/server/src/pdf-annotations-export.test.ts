@@ -278,6 +278,47 @@ describe.skipIf(!TEST_DATABASE_URL)('PDF annotation document archives', () => {
     }
   });
 
+  it('round-trips CRLF, LF, and tab in annotation quotes', async () => {
+    const fixture = await makeFixture();
+    try {
+      const quote = 'first line\r\nsecond line\nthird\tcolumn';
+      const source = await createPdfAnnotation(
+        fixture.documentId,
+        fixture.assetId,
+        actor.id,
+        {
+          page: 0,
+          kind: 'highlight',
+          geometry: {quads: [{x: 10, y: 20, w: 80, h: 12}]},
+          quote,
+          style: {color: '#ffff00'},
+        },
+      );
+      const exported = await exportFixture(fixture);
+      const file = await annotationsEntry(exported.bytes);
+      expect(file.annotations).toHaveLength(1);
+      expect(file.annotations[0]!.quote).toBe(quote);
+
+      const imported = await importArchive(fixture, exported.bytes);
+      const assets = await pool.query<{id: string}>(
+        'SELECT id FROM document_assets WHERE document_id = $1',
+        [imported.document.id],
+      );
+      const annotations = await listPdfAnnotations(
+        imported.document.id,
+        assets.rows[0]!.id,
+      );
+      expect(annotations).toHaveLength(1);
+      expect(annotations[0]!.quote).toBe(quote);
+      expect(annotations[0]!.id).not.toBe(source.id);
+    } finally {
+      await pool.query('DELETE FROM flowdoc_transfers WHERE actor_id = $1', [actor.id]);
+      await pool.query('DELETE FROM flowdoc_imports WHERE actor_id = $1', [actor.id]);
+      await pool.query('DELETE FROM documents WHERE bucket = $1', [fixture.bucket]);
+      await pool.query('DELETE FROM buckets WHERE name = $1', [fixture.bucket]);
+    }
+  });
+
   it('rejects a manifest annotation count that differs from annotations.json without a partial write', async () => {
     const fixture = await makeFixture();
     try {

@@ -308,6 +308,28 @@ describe.skipIf(!TEST_DATABASE_URL)('PDF annotation HTTP routes', () => {
     });
   });
 
+  it('accepts CRLF, LF, and tab in quotes on create and patch', async () => {
+    await withFixture(async (fixture) => {
+      const createdQuote = 'created first\r\nsecond\nthird\tcolumn';
+      const created = await createAnnotation(fixture, validBody({quote: createdQuote}));
+      expect(created.status).toBe(201);
+      const annotation = (await created.json()) as Annotation;
+      expect(annotation.quote).toBe(createdQuote);
+
+      const patchedQuote = 'patched first\r\nsecond\nthird\tcolumn';
+      const patched = await request(
+        'PATCH',
+        annotationPath(fixture, annotation.id),
+        'commenter',
+        fixture.documentId,
+        {quote: patchedQuote},
+      );
+      expect(patched.status).toBe(200);
+      await expect(patched.json()).resolves.toMatchObject({quote: patchedQuote});
+      expect((await listAnnotations(fixture))[0]?.quote).toBe(patchedQuote);
+    });
+  });
+
   it.each([
     ['non-finite quad', validBody({geometry: {quads: [{x: Number.NaN, y: 0, w: 1, h: 1}]}}), 400],
     ['unknown kind', validBody({kind: 'squiggle'}), 400],

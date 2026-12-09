@@ -39,7 +39,7 @@ const KINDS: ReadonlySet<string> = new Set([
 ]);
 const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const NUL_C1_RE = /[\u0000\u0080-\u009f]/u;
-const BODY_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000d\u000e-\u001f]/u;
+const BODY_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/u;
 const MAX_AUTHOR_ID_CHARS = 200;
 const ANNOTATION_KEYS = [
