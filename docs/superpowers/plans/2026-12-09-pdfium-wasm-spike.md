@@ -6,7 +6,7 @@
 
 **Architecture:** A Rust crate in `packages/pdfium-wasm/` wraps PDFium behind a coarse, buffer-in/buffer-out facade and builds with `wasm-pack`. A Node harness drives that module against a generated corpus, compares renders to poppler reference images, records timings and memory, and produces a written go/no-go report.
 
-**Tech Stack:** Rust, `wasm-bindgen`, `wasm-pack`, PDFium WASM, Node 22, Vitest, `sharp`, `pdf-lib`, LibreOffice (`soffice`), poppler (`pdftoppm`/`pdftotext`, dev-only), Playwright WebKit.
+**Tech Stack:** mise-managed Rust, `wasm-bindgen`, `wasm-pack`, `emsdk`, `cmake`, `ninja`, and poppler; PDFium WASM, Node 22, Vitest, `sharp`, `pdf-lib`, LibreOffice (`soffice`), Playwright WebKit.
 
 **Spec:** `docs/superpowers/specs/2026-12-09-flowdoc-pdf-block-design.md`
 
@@ -18,6 +18,7 @@
 - The Rust facade is coarse: `open_document`, `page_count`, `page_info`, `render_tile`, `text_page`. No per-glyph or per-frame calls.
 - Desktop Chrome, Firefox, and Safari are launch targets; iPad is measured here but not launch-blocking.
 - Every task ends with a commit.
+- All build tools are pinned in `mise.toml`; CI uses the existing `jdx/mise-action` and `mise exec`. No brew or global `cargo install` for these tools.
 
 ## Review Focus
 
@@ -43,9 +44,20 @@
 - Produces: `packages/pdfium-wasm` is an npm workspace package named `pdfium-wasm` with scripts `build` and `test`.
 - Produces: `facade_version() -> &'static str` returning `env!("CARGO_PKG_VERSION")`.
 
-- [ ] **Step 1: Install and pin the toolchain**
+- [ ] **Step 1: Add and install the toolchain through mise**
 
-Run `rustup default stable`, `rustup target add wasm32-unknown-unknown`, and `cargo install wasm-pack --locked`. Record the exact `rustc --version` in `mise.toml` as `rust = "<exact version>"` and add `wasm-pack` to the tool list or document the `cargo install` in the package README.
+Add to `mise.toml` under `[tools]`:
+
+```toml
+rust = "stable"
+cmake = "4.5"
+ninja = "1.13"
+emsdk = "7.0"
+"cargo:wasm-pack" = "0.15"
+poppler = "26.12"
+```
+
+Run `mise install`, then `mise exec -- rustup target add wasm32-unknown-unknown`. Verify `mise exec -- rustc --version`, `mise exec -- wasm-pack --version`, `mise exec -- emcc --version`, and `mise exec -- cmake --version`. If a listed version is unavailable, use the nearest version `mise ls-remote` reports and record it. Do not install these with brew or global cargo.
 
 - [ ] **Step 2: Write the failing native test**
 
@@ -80,7 +92,7 @@ Expected: native test PASS; `packages/pdfium-wasm/pkg/pdfium_wasm_bg.wasm` exist
 
 - [ ] **Step 6: Add CI and ignores**
 
-Add a CI job that installs Rust, adds the wasm target, runs `cargo test`, and runs `wasm-pack build`. Add `packages/pdfium-wasm/target/` and `packages/pdfium-wasm/pkg/` to `.gitignore`.
+Add a CI job that runs `mise install`, `mise exec -- rustup target add wasm32-unknown-unknown`, `mise exec -- cargo test`, and `mise exec -- wasm-pack build`. Add `packages/pdfium-wasm/target/` and `packages/pdfium-wasm/pkg/` to `.gitignore`.
 
 - [ ] **Step 7: Commit**
 
@@ -187,7 +199,7 @@ Expected: FAIL because the helper and binding do not exist.
 
 - [ ] **Step 3: Acquire and pin PDFium**
 
-Evaluate `@hyzyla/pdfium` first; if it exposes render and text APIs, fetch it, pin the exact version and SHA-256, and record the license in `docs/decisions/2026-12-09-pdfium-wasm-build.md`. If it does not, install Emscripten and build PDFium from a pinned revision; record the revision and build flags. `scripts/pdfium/fetch-pdfium.mjs` must verify the SHA-256 and write a provenance JSON.
+Evaluate `@hyzyla/pdfium` first; if it exposes render and text APIs, fetch it, pin the exact version and SHA-256, and record the license in `docs/decisions/2026-12-09-pdfium-wasm-build.md`. If it does not, build PDFium from a pinned revision with the mise-managed `emsdk` (`mise exec -- emcc --version` must succeed); record the revision and build flags. `scripts/pdfium/fetch-pdfium.mjs` must verify the SHA-256 and write a provenance JSON.
 
 - [ ] **Step 4: Implement `PdfDocument::open` and `page_count`**
 
