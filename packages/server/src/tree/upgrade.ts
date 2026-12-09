@@ -8,7 +8,7 @@ import {pool} from '../db-pool.js';
 import {operationalError} from '../observability.js';
 import {insertVersionAt} from '../history-db.js';
 import {createInitialState} from '../seed.js';
-import {buildSectionContent} from './section-content.js';
+import {buildSectionContent, type SectionSeedBlock} from './section-content.js';
 import {getExactTemplate, type Queryable} from '../templates/db.js';
 import type {TreeTemplatePin} from '../templates/default-tree.js';
 import type {TreeContentBond} from '../templates/tree-compile.js';
@@ -302,9 +302,10 @@ async function createAdditionDocuments(
   client: PoolClient,
   input: AuthoringInput & {templateVersion: string; planHash: string},
   prepared: Awaited<ReturnType<typeof prepare>>,
-  finalRows: readonly TreeNodeRow[],
-): Promise<void> {
+  finalRows: TreeNodeRow[],
+): Promise<Map<string, SectionSeedBlock[]>> {
   const currentIds = new Set(prepared.rows.map((row) => row.id));
+  const seeded = new Map<string, SectionSeedBlock[]>();
   for (const node of finalRows) {
     if (currentIds.has(node.id) || node.content?.kind !== 'document' || node.contentDocumentId === null) continue;
     const sectionType = prepared.target.manifest.sectionTypes[node.sectionTypeKey!]!;
@@ -325,7 +326,10 @@ async function createAdditionDocuments(
       `INSERT INTO document_tree_content (content_document_id, tree_document_id) VALUES ($1, $2)`,
       [node.contentDocumentId, input.documentId],
     );
+    node.blocks = built.blocks;
+    seeded.set(node.id, built.blocks);
   }
+  return seeded;
 }
 
 export async function applyTreeTemplate(input: AuthoringInput & {
@@ -363,7 +367,7 @@ export async function applyTreeTemplate(input: AuthoringInput & {
       await client.query(`DELETE FROM document_nodes WHERE document_id = $1 AND id = ANY($2::text[])`, [input.documentId, removedIds]);
     }
     await client.query(`UPDATE document_nodes SET position = position + 1000000 WHERE document_id = $1`, [input.documentId]);
-    await createAdditionDocuments(client, input, prepared, finalRows);
+    const seededBlocks = await createAdditionDocuments(client, input, prepared, finalRows);
     for (const node of finalRows) {
       await client.query(
         `INSERT INTO document_nodes
@@ -378,6 +382,22 @@ export async function applyTreeTemplate(input: AuthoringInput & {
           node.contentDocumentId, JSON.stringify(node.content), node.placementKey,
           node.sectionTypeKey, JSON.stringify(node.acl)],
       );
+      for (const block of seededBlocks.get(node.id) ?? []) {
+        await client.query(
+          `INSERT INTO tree_section_blocks
+             (tree_document_id, node_id, block_id, block_key, block_type, ordinal,
+              required, readonly, locked, label, instructions, placement,
+              section_type_key)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13)`,
+          [
+            input.documentId, node.id, block.blockId, block.blockKey, block.blockType,
+            block.ordinal, block.required, block.readonly, block.locked,
+            JSON.stringify(block.label),
+            block.instructions === null ? null : JSON.stringify(block.instructions),
+            node.placementKey, node.sectionTypeKey,
+          ],
+        );
+      }
     }
     await client.query(
       `UPDATE document_trees SET template_id = $2, template_version = $3, template_manifest_hash = $4

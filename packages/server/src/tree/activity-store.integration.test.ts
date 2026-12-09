@@ -136,12 +136,11 @@ describe.skipIf(!TEST_DATABASE_URL)('actual database roles and tamper-evident ac
   it('verifies the whole chain, exposes its head, and fails closed on payload tamper and gaps', async () => {
     const admin = await pool.connect();
     try {
-      const before = await admin.query<{seq: string | number; entry_hash: string}>(
-        'SELECT seq, entry_hash FROM tree_security_ledger ORDER BY seq DESC LIMIT 1',
-      );
-      const beforeSeq = before.rows[0]!.seq;
-      const beforeHash = before.rows[0]!.entry_hash;
       await admin.query('BEGIN');
+      // No other writer may append while this test proves rollback restored
+      // the exact frozen head.
+      await admin.query('LOCK TABLE tree_security_ledger IN ACCESS EXCLUSIVE MODE');
+      await admin.query('SAVEPOINT baseline');
       await admin.query(`SELECT tree_security_ledger_touch_activity(
         'privacy.correction', NULL, NULL, 'actor-id',
         '{"correctionId":"correction-id","previousEntryHash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}'::jsonb)`);
@@ -152,29 +151,18 @@ describe.skipIf(!TEST_DATABASE_URL)('actual database roles and tamper-evident ac
         'SELECT seq FROM tree_security_ledger ORDER BY seq DESC LIMIT 1',
       );
       const seq = touched.rows[0]!.seq;
-      // Explicit superuser fixture bypass tests the verifier independently of
-      // the trigger/privilege defence; rollback restores the trigger and row.
       await admin.query('ALTER TABLE tree_security_ledger DISABLE TRIGGER tree_security_ledger_insert_only');
       await admin.query('UPDATE tree_security_ledger SET payload = $2 WHERE seq = $1', [seq, '{"requestHash":"cccc"}']);
       await expect(assertCurrentTombstoneLedger(admin)).rejects.toThrow(/chain|hash|ledger/i);
-      await admin.query('ROLLBACK');
-      const restoredRow = await admin.query<{entry_hash: string}>(
-        'SELECT entry_hash FROM tree_security_ledger WHERE seq = $1',
-        [beforeSeq],
-      );
-      expect(restoredRow.rows[0]?.entry_hash).toBe(beforeHash);
+      await admin.query('ROLLBACK TO SAVEPOINT baseline');
+      const restored = await verifiedTombstoneLedgerHead(admin);
 
-      await admin.query('BEGIN');
+      await admin.query('SAVEPOINT before_gap');
       await admin.query('ALTER TABLE tree_security_ledger DISABLE TRIGGER tree_security_ledger_insert_only');
       await admin.query('DELETE FROM tree_security_ledger WHERE seq = (SELECT max(seq) FROM tree_security_ledger)');
       await expect(assertCurrentTombstoneLedger(admin)).rejects.toThrow(/gap|head|ledger/i);
-      await admin.query('ROLLBACK');
-      const restoredGapRow = await admin.query<{entry_hash: string}>(
-        'SELECT entry_hash FROM tree_security_ledger WHERE seq = $1',
-        [beforeSeq],
-      );
-      expect(restoredGapRow.rows[0]?.entry_hash).toBe(beforeHash);
-      expect(await verifiedTombstoneLedgerHead(admin)).toMatch(/^[a-f0-9]{64}$/);
+      await admin.query('ROLLBACK TO SAVEPOINT before_gap');
+      expect(await verifiedTombstoneLedgerHead(admin)).toBe(restored);
     } finally {
       await admin.query('ROLLBACK').catch(() => undefined);
       admin.release();
