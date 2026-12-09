@@ -283,8 +283,12 @@ entries resolve through indirect objects. Conventional object streams and xref
 streams pass through the same bounded single-Flate path. Inventory is one
 left-to-right pass with no raw-candidate/suffix re-scan. True forward `/Length`
 uses one provisional `endstream`/`endobj` boundary and validates it after the
-forward scalar is inventoried; disagreement, duplicates, missing references, and
-non-number scalars fail closed. Tokenization is hard-budgeted at 200,000 object
+forward scalar is inventoried. Every indirect `/Length`, including one already
+resolved backward during the scan, is retained and revalidated after the complete
+object inventory. Later redefinitions are ambiguous whether they repeat, change,
+or replace the scalar with a non-number; those definitions, missing references,
+and any disagreement with the actual stream boundary fail closed. Tokenization
+is hard-budgeted at 200,000 object
 definitions, 100,000 streams, 1,000,000 tokens, 64 MiB of scan-work units, and
 container nesting depth 64. Budget excess becomes `OpenFailed`; an unexpected
 JavaScript stack/depth `RangeError` is normalized to the same typed boundary. A
@@ -797,7 +801,7 @@ with the corpus; see the spec's "Corpus and provenance".
 
 ### Task 5 active-content and cap evidence (2026-12-10)
 
-Generate the 22 committed synthetic fixtures and their hash/provenance record:
+Generate the 25 committed synthetic fixtures and their hash/provenance record:
 
 ```bash
 node packages/pdfium-wasm/test-fixtures/security/generate.mjs
@@ -823,6 +827,7 @@ license, byte counts, and SHA-256 values are in
 | `indirect-length.pdf` | Valid backward indirect scalar `/Length` resolves; the real page opens and renders. |
 | `forward-indirect-length.pdf` | Scalar object follows the stream; valid rebuilt xref offsets open and render after boundary validation. |
 | `duplicate-length-reference.pdf` | Two objects claim one `/Length` number; ambiguity fails closed. |
+| `backward-length-redefined-{same,different,non-number}.pdf` | Later redefinitions of an already-resolved backward `/Length`, with same/different/non-number values, all fail post-inventory ambiguity checks before engine open. |
 | `non-number-length-reference.pdf` | Indirect `/Length` resolves to a literal string and fails closed. |
 | `missing-length-reference.pdf` | Indirect `/Length` targets an absent object and fails closed. |
 | `deep-nesting.pdf` | Four thousand arrays trigger the depth-64 guard before PDFium. |
@@ -841,7 +846,7 @@ filesystem effects. The embedded payload is checked against all facade outputs.
 JavaScript/XFA globals observe only the Node host realm and are supplementary;
 the build/artifact checks above are the primary no-script evidence. XFA/action
 spies require every listed export to exist and be wrapped. URI activation remains
-a browser case. A separate determinism test regenerates all 22 committed PDFs plus
+a browser case. A separate determinism test regenerates all 25 committed PDFs plus
 provenance under the recorded Node/zlib runtime and byte-compares every file.
 The 15 MiB worst case is synthesized in memory by the active-content test; the
 separate `--include-worst-case` generator option can materialize identical bytes
@@ -871,8 +876,8 @@ mise run pdf:probe
 
 Observed outputs after the review fix: the build assertion prints
 `pdf_enable_v8=false; pdf_enable_xfa=false` and verifies both artifact hashes;
-the focused security file passes 25/25 and regeneration passes 1/1; `mise run
-pdf:test` passes 10 Rust tests and 52 Node tests in ten files; the worker unit
+the focused security file passes 28/28 and regeneration passes 1/1; `mise run
+pdf:test` passes 10 Rust tests and 55 Node tests in ten files; the worker unit
 proofs pass 29/29, including structured resource `name`/`code`. The complete
 FlowDoc consumer suite passes 512/512 tests in 54 files. `mise run pdf:probe`
 passes all four browser cases plus 5/5 server tests in Chromium and WebKit: both

@@ -27,6 +27,9 @@ node packages/pdfium-wasm/test-fixtures/security/generate.mjs
 | `indirect-length.pdf` | A valid Flate page with backward indirect `/Length`; must resolve, open, and render. |
 | `forward-indirect-length.pdf` | A valid Flate page whose length object is emitted after the stream; must validate the boundary, open, and render with rebuilt xref offsets. |
 | `duplicate-length-reference.pdf` | Two objects claim the same `/Length` number; ambiguous reference must fail closed. |
+| `backward-length-redefined-same.pdf` | A known backward length is redefined later with the same value; final-inventory ambiguity must reject before PDFium. |
+| `backward-length-redefined-different.pdf` | A known backward length is redefined later with a different value; final-inventory ambiguity must reject before PDFium. |
+| `backward-length-redefined-non-number.pdf` | A known backward length is redefined later with a literal string; final-inventory ambiguity must reject before PDFium. |
 | `non-number-length-reference.pdf` | Indirect `/Length` points to a literal string; must fail closed. |
 | `missing-length-reference.pdf` | Indirect `/Length` points to an absent object; must fail closed. |
 | `deep-nesting.pdf` | Four thousand nested arrays; must hit the depth guard before PDFium. |
@@ -41,7 +44,7 @@ The committed PDFs make the security tests self-contained. They are not opaque
 blob inputs: the readable generator above is the authority for every object,
 stream, action, and payload. Provenance records SHA-256, byte counts, and the
 Node/zlib runtime. `security-fixtures-determinism.test.mjs` regenerates to a
-fresh directory and byte-compares all 22 committed PDFs and `provenance.json`
+fresh directory and byte-compares all 25 committed PDFs and `provenance.json`
 against the committed files.
 
 The 15 MiB quadratic-header stress case is intentionally **not committed**. The

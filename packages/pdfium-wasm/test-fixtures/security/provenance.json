@@ -127,6 +127,33 @@
       "notes": "Two definitions claim the same indirect /Length object number; the reference is ambiguous and must fail closed."
     },
     {
+      "id": "backward-length-redefined-same",
+      "path": "packages/pdfium-wasm/test-fixtures/security/backward-length-redefined-same.pdf",
+      "bytes": 580,
+      "sha256": "35a5b20eae4fcc5c01c48df302967b8db04e4efe30eefa90bf3f7767e899d912",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A backward indirect length resolves, then a later object redefines the same key with the same number; ambiguity must still fail closed."
+    },
+    {
+      "id": "backward-length-redefined-different",
+      "path": "packages/pdfium-wasm/test-fixtures/security/backward-length-redefined-different.pdf",
+      "bytes": 580,
+      "sha256": "c8eece408f99ce7e612e12d556ac5de998810590065e05ee72bf6146e447587c",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A backward indirect length is later redefined with a different byte count; ambiguity must fail closed."
+    },
+    {
+      "id": "backward-length-redefined-non-number",
+      "path": "packages/pdfium-wasm/test-fixtures/security/backward-length-redefined-non-number.pdf",
+      "bytes": 600,
+      "sha256": "6f2e8f872eb62df998c2b082c7e4df01c233aaa040f628024d11b4720fdbe526",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A backward indirect length is later redefined as a literal string; ambiguity must fail closed before the engine."
+    },
+    {
       "id": "non-number-length-reference",
       "path": "packages/pdfium-wasm/test-fixtures/security/non-number-length-reference.pdf",
       "bytes": 577,

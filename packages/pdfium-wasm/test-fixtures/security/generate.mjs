@@ -262,6 +262,23 @@ function duplicateLengthReference() {
   }});
 }
 
+function redefinedBackwardLength(kind) {
+  // indirectLength() emits object 4 before the stream. A later object with the
+  // same key is appended after EOF so preflight—not PDFium repair—must reject it.
+  const base = indirectLength();
+  const current = base.toString('latin1').match(/\n4 0 obj\n(\d+)\nendobj/)?.[1];
+  if (current === undefined) throw new Error('backward length object not found');
+  const value = kind === 'same'
+    ? current
+    : kind === 'different'
+      ? String(Number(current) + 1)
+      : '(redefined non-number)';
+  return Buffer.concat([
+    base,
+    Buffer.from(`\n4 0 obj\n${value}\nendobj\n`, 'latin1'),
+  ]);
+}
+
 function nonNumberLengthReference() {
   return document({content: (pdf) => {
     const data = deflateSync(Buffer.from('q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n'));
@@ -496,6 +513,24 @@ const FIXTURES = [
     file: 'duplicate-length-reference.pdf',
     bytes: duplicateLengthReference(),
     notes: 'Two definitions claim the same indirect /Length object number; the reference is ambiguous and must fail closed.',
+  },
+  {
+    id: 'backward-length-redefined-same',
+    file: 'backward-length-redefined-same.pdf',
+    bytes: redefinedBackwardLength('same'),
+    notes: 'A backward indirect length resolves, then a later object redefines the same key with the same number; ambiguity must still fail closed.',
+  },
+  {
+    id: 'backward-length-redefined-different',
+    file: 'backward-length-redefined-different.pdf',
+    bytes: redefinedBackwardLength('different'),
+    notes: 'A backward indirect length is later redefined with a different byte count; ambiguity must fail closed.',
+  },
+  {
+    id: 'backward-length-redefined-non-number',
+    file: 'backward-length-redefined-non-number.pdf',
+    bytes: redefinedBackwardLength('non-number'),
+    notes: 'A backward indirect length is later redefined as a literal string; ambiguity must fail closed before the engine.',
   },
   {
     id: 'non-number-length-reference',

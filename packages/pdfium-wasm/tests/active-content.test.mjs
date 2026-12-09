@@ -168,7 +168,7 @@ describe('generated security fixture provenance', () => {
     expect(provenance.synthetic).toBe(true);
     expect(provenance.customerData).toBe(false);
     expect(provenance.generator).toBe('packages/pdfium-wasm/test-fixtures/security/generate.mjs');
-    expect(provenance.fixtures).toHaveLength(22);
+    expect(provenance.fixtures).toHaveLength(25);
     for (const record of provenance.fixtures) {
       const bytes = readFileSync(new URL(`../../../${record.path}`, import.meta.url));
       expect(record.bytes).toBe(bytes.length);
@@ -304,6 +304,16 @@ describe('resource limits fail closed with a typed error', () => {
   ])('fails closed on inconclusive or encrypted stream syntax: %s', (name) => {
     expect(() => facade.open_document(fixture(name)))
       .toThrow(/^OpenFailed: (?:UnsupportedStreamSyntax: )?/);
+  });
+
+  test.each([
+    'backward-length-redefined-same.pdf',
+    'backward-length-redefined-different.pdf',
+    'backward-length-redefined-non-number.pdf',
+  ])('rejects backward /Length ambiguity after full inventory: %s', (name) => {
+    expect(() => facade.open_document(fixture(name)))
+      .toThrow(/^OpenFailed: UnsupportedStreamSyntax: .*ambiguous/);
+    expect(pdfiumOpenCalls, 'PDFium must not open a redefined backward length').toBe(0);
   });
 
   test('rejects quadratic apparent object headers within the preflight work budget', () => {

@@ -286,7 +286,7 @@ class Parser {
     return resolved.value;
   }
 
-  exactStream(dataStart, length, number) {
+  exactStream(dataStart, length, number, lengthValue) {
     const dataEnd = dataStart + length;
     if (!Number.isSafeInteger(dataEnd) || dataEnd > this.source.length) {
       fail(`stream object ${number} extends beyond the PDF input`);
@@ -302,7 +302,7 @@ class Parser {
     if (end?.type !== 'keyword' || end.value !== 'endobj') {
       fail(`stream object ${number} has no endobj after endstream`);
     }
-    return {dataStart, dataEnd, endstreamAt, lengthValue: null};
+    return {dataStart, dataEnd, endstreamAt, lengthValue};
   }
 
   forwardStream(dataStart, number) {
@@ -343,7 +343,9 @@ class Parser {
     const lengthValue = value.entries.get('Length');
     if (lengthValue === undefined) fail(`stream object ${header.number} has no /Length`);
     const length = this.resolveLength(lengthValue, true);
-    if (length !== null) return {value, stream: this.exactStream(dataStart, length, header.number)};
+    if (length !== null) {
+      return {value, stream: this.exactStream(dataStart, length, header.number, lengthValue)};
+    }
     return {value, stream: {...this.forwardStream(dataStart, header.number), lengthValue}};
   }
 }
@@ -386,9 +388,10 @@ function inventory(source) {
     }
   }
 
-  // Resolve all retained object definitions exactly once after the single pass.
+  // Revalidate every /Length after the complete inventory. Backward references
+  // must not bypass ambiguity checks merely because their first value was known
+  // early enough to establish a provisional exact boundary.
   for (const stream of streams) {
-    if (stream.lengthValue === null) continue;
     const length = parser.resolveLength(stream.lengthValue);
     const dataEnd = stream.dataStart + length;
     if (!Number.isSafeInteger(dataEnd) || dataEnd > source.length) {
@@ -398,7 +401,7 @@ function inventory(source) {
     if (source.startsWith('\r\n', endstreamAt)) endstreamAt += 2;
     else if (source[endstreamAt] === '\n' || source[endstreamAt] === '\r') endstreamAt++;
     if (endstreamAt !== stream.endstreamAt || !source.startsWith('endstream', endstreamAt)) {
-      fail(`stream object ${stream.number} forward /Length disagrees with its boundary`);
+      fail(`stream object ${stream.number} /Length disagrees with its inventoried boundary`);
     }
     stream.dataEnd = dataEnd;
   }
