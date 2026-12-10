@@ -3,7 +3,7 @@ import {
   validatePdfAnnotation,
   type PdfAnnotation,
   type PdfAnnotationsAdapter,
-} from './annotations';
+} from 'flowdoc-pdf/core';
 
 /** A local adapter-routing failure, distinct from HTTP and payload errors. */
 export class PdfAnnotationsAdapterError extends Error {

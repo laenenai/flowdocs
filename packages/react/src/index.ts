@@ -1,5 +1,5 @@
 import './editor.css';
-import './pdf/viewer.css';
+import 'flowdoc-pdf/styles.css';
 
 export type {
   CollaborativeEditorProps,
@@ -230,11 +230,13 @@ export type {
   TranslationSegment,
   TranslationSnapshot,
 } from './translation/types';
-export {PdfViewer} from './pdf/PdfViewer';
-export {PdfViewerError} from './pdf/types';
+export {PdfViewer} from 'flowdoc-pdf/core';
+export {PdfViewerError} from 'flowdoc-pdf/core';
 export type {
   PdfAssetMetadata,
   PdfCommentAnchor,
+  PdfCommentAuthor,
+  PdfCommentReply,
   PdfCommentThread,
   PdfCreateThreadInput,
   PdfPageInfo,
@@ -244,14 +246,14 @@ export type {
   PdfViewerErrorCode,
   PdfViewerProps,
   PdfViewerSource,
-} from './pdf/types';
+} from 'flowdoc-pdf/core';
 export type {
   PdfAnnotation,
   PdfAnnotationGeometry,
   PdfAnnotationKind,
   PdfAnnotationsAdapter,
-} from './pdf/annotations';
-export {memoryPdfAnnotations, validatePdfAnnotation} from './pdf/annotations';
+} from 'flowdoc-pdf/core';
+export {memoryPdfAnnotations, validatePdfAnnotation} from 'flowdoc-pdf/core';
 export {
   createHttpPdfAnnotationsAdapter,
   PdfAnnotationsAdapterError,
@@ -261,10 +263,10 @@ export type {
   PdfDocumentHandle,
   PdfRenderer,
   PdfRendererFactory,
-} from './pdf/renderer';
+} from 'flowdoc-pdf/core';
 export {PdfExtension} from './pdf/PdfExtension';
-export {PdfProvider, usePdf} from './pdf/PdfProvider';
-export type {PdfProviderProps, PdfProviderValue} from './pdf/PdfProvider';
+export {PdfProvider, usePdf} from 'flowdoc-pdf/core';
+export type {PdfProviderProps, PdfProviderValue} from 'flowdoc-pdf/core';
 export {
   $createPdfNode,
   $isPdfNode,
@@ -278,13 +280,13 @@ export type {
   PdfThumbnailProps,
   SerializedPdfNode,
 } from './pdf/PdfNode';
-export {createPdfiumRenderer, PDFIUM_MODULE_ID} from './pdf/pdfiumRenderer';
+export {createPdfiumRenderer, PDFIUM_MODULE_ID} from 'flowdoc-pdf/pdfium';
 export {
   createWorkerPdfRenderer,
   PDF_WORKER_REQUEST_TIMEOUT_MS,
   PdfWorkerTimeoutError,
-} from './pdf/worker/workerRenderer';
-export type {CreateWorkerPdfRendererOptions} from './pdf/worker/workerRenderer';
+} from 'flowdoc-pdf/core';
+export type {CreateWorkerPdfRendererOptions} from 'flowdoc-pdf/core';
 export type {
   CreatePdfiumRendererOptions,
   PdfiumDocument,
@@ -292,4 +294,4 @@ export type {
   PdfiumPageInfo,
   PdfiumRect,
   PdfiumTextChar,
-} from './pdf/pdfiumRenderer';
+} from 'flowdoc-pdf/pdfium';

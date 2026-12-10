@@ -1,4 +1,4 @@
-import type {PdfAssetMetadata} from '../pdf/types';
+import type {PdfAssetMetadata} from 'flowdoc-pdf/core';
 
 /** Responsive renditions served by the host asset API. */
 export type AssetVariantName = 'thumb' | 'medium' | 'full';

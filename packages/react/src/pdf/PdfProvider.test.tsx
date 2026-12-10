@@ -36,15 +36,19 @@ import {
 } from '../index';
 import {$createPdfNode, type PdfNodePayload} from './PdfNode';
 import {PdfExtension} from './PdfExtension';
-import {memoryPdfAnnotations} from './annotations';
-import type {PdfCommentThread, PdfViewerProps} from './types';
+import {
+  memoryPdfAnnotations,
+  type PdfCommentThread,
+  type PdfDocumentHandle,
+  type PdfRenderer,
+  type PdfViewerProps,
+} from 'flowdoc-pdf/core';
 import {
   PDF_THUMBNAIL_MAX_EDGE,
   PdfProvider,
   usePdf,
   type PdfProviderValue,
-} from './PdfProvider';
-import type {PdfDocumentHandle, PdfRenderer} from './renderer';
+} from 'flowdoc-pdf/provider';
 
 // Same session mocks as the CollaborativeEditor suite: a connected provider
 // over an empty Y.Doc, so the rendered document is genuinely local.
@@ -62,9 +66,10 @@ vi.mock('../useCollaborationSession', () => ({
  */
 const recordedViewerProps = vi.hoisted((): PdfViewerProps[] => []);
 
-vi.mock('./PdfViewer', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./PdfViewer')>();
+vi.mock('flowdoc-pdf/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('flowdoc-pdf/core')>();
   return {
+    ...actual,
     PdfViewer: function PdfViewerRecorder(
       props: Parameters<typeof actual.PdfViewer>[0],
     ) {

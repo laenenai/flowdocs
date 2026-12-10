@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from 'vitest';
 import {CommentsApiError} from '../comments/httpAdapter';
-import type {PdfAnnotation} from './annotations';
+import type {PdfAnnotation} from 'flowdoc-pdf/core';
 import {
   createHttpPdfAnnotationsAdapter,
   PdfAnnotationsAdapterError,

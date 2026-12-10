@@ -1,7 +1,7 @@
 import type {AnyLexicalExtension} from 'lexical';
 import type {CommentsConfig} from './comments/types';
 import type {AssetsConfig} from './assets/types';
-import type {PdfProviderValue} from './pdf/PdfProvider';
+import type {PdfProviderValue} from 'flowdoc-pdf/provider';
 import type {CommandsConfig} from './commands/types';
 import type {MentionsConfig} from './mentions/types';
 import type {HostAnchorConfig} from './anchors/types';

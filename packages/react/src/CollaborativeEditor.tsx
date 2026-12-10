@@ -21,7 +21,7 @@ import {EditablePlugin} from './EditablePlugin';
 import {FindReplacePlugin} from './find/FindReplacePlugin';
 import {FloatingToolbar} from './FloatingToolbar';
 import {AssetsProvider} from './assets/AssetsContext';
-import {PdfProvider} from './pdf/PdfProvider';
+import {PdfProvider} from 'flowdoc-pdf/provider';
 import {
   EMPTY_IMAGE_ANNOTATIONS,
   ImageAnnotationsProvider,

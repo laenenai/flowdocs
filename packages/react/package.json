@@ -29,7 +29,9 @@
   ],
   "scripts": {
     "build": "tsup",
+    "prebuild": "npm run build -w flowdoc-pdf",
     "prepack": "npm run build",
+    "pretypecheck": "npm run build -w flowdoc-pdf",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run --passWithNoTests"
   },

@@ -19,8 +19,8 @@ import {
 } from 'react';
 import {useAssets} from '../assets/AssetsContext';
 import type {AssetsConfig} from '../assets/types';
-import {usePdf, usePdfThumbnailScope} from './PdfProvider';
-import {PdfViewer} from './PdfViewer';
+import {PdfViewer} from 'flowdoc-pdf/core';
+import {usePdf, usePdfThumbnailScope} from 'flowdoc-pdf/provider';
 
 /** The collaborative document's node type string for a PDF block. */
 export const PDF_NODE_TYPE = 'lce-pdf';
