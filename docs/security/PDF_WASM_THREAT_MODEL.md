@@ -866,9 +866,11 @@ side-effect evidence in Chromium and WebKit, plus committed positive controls
 for every observer. R1 is closed: the xref `/W`/decode gaps are bounded and
 images are charged at 4 B/pixel, with a 12 MP real-engine memory probe. R2's
 preflight-only scope and R6's prebuilt-engine exception were accepted by
-Pascal (CISO) for commit `3ab06f3`. Only R4/R5 remain open. The release
-decision is **NO-GO for production enablement**; the evidence table, blockers
-R1–R6, and the GO conditions are in `reports/pdf-release-gate.md`.
+Pascal (CISO) for commit `3ab06f3`. R5 is deferred with product-owner
+sign-off for desktop-first release; it is not a pass and no iPad support is
+claimed. Only R4 remains open. The release decision is **NO-GO for production
+enablement**; the evidence table, blockers R1–R6, and the GO conditions are in
+`reports/pdf-release-gate.md`.
 
 **Status legend:** this is a gate checklist. Plan 1d (headers, serving, CI,
 supply chain) and the M0 PDFium-WASM spike are shipped at this revision, so the

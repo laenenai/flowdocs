@@ -1,9 +1,12 @@
 # Physical iPad / iOS PDF probe
 
-**Status: R5 remains open — awaiting a physical device run. No iPad/iOS device
-support has been verified.** Desktop Playwright Chromium and WebKit smoke tests
-only validate the kit; desktop WebKit is not a substitute for physical-device
-Safari evidence.
+**Status: R5 deferred for the desktop-first release by product-owner sign-off
+on 2026-12-10. This is not a pass; no iPad/iOS device support has been
+verified.** The signed deferral is
+[`signoffs/2026-12-10-r5-deferral.md`](signoffs/2026-12-10-r5-deferral.md).
+Run this kit before any iPad release or support announcement. Desktop Playwright
+Chromium and WebKit smoke tests only validate the kit; desktop WebKit is not a
+substitute for physical-device Safari evidence.
 
 The kit exercises the real PDFium facade and vendored engine against
 `apps/flowdoc-app/web/public/showcase.pdf`. It does not mock PDF opening,

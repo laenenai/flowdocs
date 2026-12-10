@@ -3,13 +3,14 @@
 **Date:** 2026-12-10
 **Branch:** `feat/pdf-integration`
 **Gate commit:** `3ab06f3` (accepted R2/R6 release commit)
-**Revision 4 (2026-12-10):** R1, R2, R3, and R6 are closed or accepted. R2 was
-accepted for the preflight-only scope by Pascal (CISO) and R6's prebuilt-engine
-exception was accepted on the same session record, both for commit `3ab06f3`.
+**Revision 5 (2026-12-10):** R1, R2, R3, and R6 are closed or accepted. R5
+(physical iPad probe) was explicitly deferred by the repository owner for the
+desktop-first release; iPad support is not claimed and R5 reopens before any
+iPad release. Only **R4** (manual visual corpus pass) remains.
 **Decision:** **NO-GO for production enablement.** The feature is complete,
-default-off, and acceptance-tested; only the human/device gates **R4** and
-**R5** remain. This is not a request to change code before the next review — it
-is the honest state of the gate.
+default-off, and acceptance-tested; only the human visual corpus pass **R4**
+remains. This is not a request to change code before the next review — it is
+the honest state of the gate.
 
 The kill switch ships **false** by default, so this decision does not block
 merging: with both flags false, PDF upload and annotation mutations are
@@ -48,7 +49,6 @@ evidence/decision companion.
 | ID | Item | Why it blocks | Compensating control today | Close-out |
 | --- | --- | --- | --- | --- |
 | **R4** | Manual visual corpus pass not performed (page-by-page rendering/layout/text). | Quality gate for born-digital documents; automated ink/find checks do not catch every layout defect. | Automated corpus render/text tests and the two-browser showcase. | Human pass over the approved corpus (SEC EDGAR public record, UN DESA CC BY 3.0 IGO, generated fixtures), recorded. |
-| **R5** | Physical iPad / iOS Safari probe not performed. | The desktop-first product has an iPad fast-follow; WebKit-on-Linux is not a device. | Desktop Playwright WebKit passes; worker fallback path exists. | Real-device probe of worker `OffscreenCanvas`, `ImageBitmap`, touch selection, and file upload. |
 
 
 Additionally, the local macOS WebKit run requires a live display (a locked
@@ -60,16 +60,19 @@ risk.
 
 ## 3. Deferrals requiring explicit sign-off
 
-The plan allows the iPad probe to be "explicitly deferred with sign-off". No
-sign-off is recorded in this repository, so **R4 and R5 are open, not deferred**.
+R5 (physical iPad / iOS Safari probe) is **deferred with product-owner
+sign-off** for the desktop-first release. The signed record is
+`docs/security/signoffs/2026-12-10-r5-deferral.md`. This is not a pass and does
+not authorize an iPad/iOS support claim; R5 must be completed before any iPad
+release. **R4 remains open.**
 
 ---
 
 ## 4. What would make this GO
 
-1. Record the manual corpus pass (R4) and the physical iPad probe (R5), or
-   obtain written product-owner sign-off for each.
+1. Record the manual visual corpus pass (R4).
 2. Re-run §5 on the resulting commit and update this record to GO.
+3. Complete R5 before any iPad/iOS release; it is deferred, not waived.
 
 ---
 
@@ -102,8 +105,8 @@ caffeinate -dimsu node scripts/pdf-e2e.mjs
 
 | Role | Name | Decision | Date |
 | --- | --- | --- | --- |
-| Engineering (CTO) | maintainer | **Accept NO-GO**; `PDF_FEATURE_ENABLED` / `BFF_PDF_ENABLED` stay false; R1–R3 and R6 closed/accepted, only R4/R5 open | 2026-12-10 |
-| Product (CPO) | — | — | — |
+| Engineering (CTO) | maintainer | **Accept NO-GO**; `PDF_FEATURE_ENABLED` / `BFF_PDF_ENABLED` stay false; R1–R3 and R6 closed/accepted, R5 deferred, only R4 open | 2026-12-10 |
+| Product (CPO) | Pascal (repository owner) | **Defer R5 physical iPad probe** for desktop-first release; no iPad support claim | 2026-12-10 |
 | Security (CISO) | Pascal | **Accept R2 preflight-only scope and R6 prebuilt-engine exception** for commit `3ab06f3` | 2026-12-10 |
 
 Accepted means the default-off capability may merge and ship; it does not

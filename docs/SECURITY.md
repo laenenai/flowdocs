@@ -624,10 +624,12 @@ Item 4 (active content) is closed by the Chromium/WebKit probe including
 XFA-only and committed side-effect observer controls. R1 is closed with
 4 B/pixel image-bitmap charging and a real image memory probe. R2's
 preflight-only scope and R6's prebuilt-engine exception were accepted by
-Pascal (CISO) for commit `3ab06f3`. Only R4 (manual visual corpus pass) and R5
-(physical iPad) remain open. Blockers R1–R6, their compensating controls, and
-the GO conditions are in `reports/pdf-release-gate.md`. The flags stay false by
-default, so this is a configuration decision, not a merge blocker.
+Pascal (CISO) for commit `3ab06f3`. R5 (physical iPad) is deferred with
+product-owner sign-off for the desktop-first release; it is not a pass and no
+iPad support is claimed. Only R4 (manual visual corpus pass) remains open.
+Blockers R1–R6, their compensating controls, and the GO conditions are in
+`reports/pdf-release-gate.md`. The flags stay false by default, so this is a
+configuration decision, not a merge blocker.
 
 | # | Gate item | Requirement |
 | --- | --- | --- |
