@@ -1,0 +1,331 @@
+// Browser-safe, output-bounded PDF stream codecs. These functions never trust
+// decoded lengths supplied by a document and never allocate an image bitmap.
+const DEFAULT_STREAM_CAP = 64 * 1024 * 1024;
+export const MAX_IMAGE_PIXELS = 64_000_000;
+
+export class ResourceLimitError extends RangeError {
+  constructor(detail) {
+    super(`ResourceLimitExceeded: ${detail}`);
+    this.name = 'ResourceLimitError';
+    this.code = 'ResourceLimitExceeded';
+  }
+}
+
+export class DecodeError extends Error {
+  constructor(detail) {
+    super(detail);
+    this.name = 'DecodeError';
+    this.code = 'DecodeError';
+  }
+}
+
+function malformed(message) {
+  throw new DecodeError(message);
+}
+
+class BoundedOutput {
+  constructor(cap) {
+    if (!Number.isSafeInteger(cap) || cap < 0) malformed('decoder output cap is invalid');
+    this.cap = cap;
+    this.length = 0;
+    this.bytes = new Uint8Array(Math.min(cap, 64 * 1024));
+  }
+
+  reserve(amount) {
+    if (!Number.isSafeInteger(amount) || amount < 0 || this.length + amount > this.cap) {
+      throw new ResourceLimitError(`decoded stream exceeds ${this.cap} bytes`);
+    }
+    const required = this.length + amount;
+    if (required <= this.bytes.length) return;
+    let size = Math.max(1, this.bytes.length);
+    while (size < required) size = Math.min(this.cap, size * 2);
+    const grown = new Uint8Array(size);
+    grown.set(this.bytes);
+    this.bytes = grown;
+  }
+
+  byte(value) {
+    this.reserve(1);
+    this.bytes[this.length++] = value;
+  }
+
+  write(value) {
+    this.reserve(value.byteLength);
+    this.bytes.set(value, this.length);
+    this.length += value.byteLength;
+  }
+
+  finish() {
+    return this.bytes.slice(0, this.length);
+  }
+}
+
+export function decodeFlateBounded(input, cap = DEFAULT_STREAM_CAP, pako) {
+  const output = new BoundedOutput(cap);
+  const inflater = new pako.Inflate({chunkSize: 64 * 1024});
+  inflater.onData = (chunk) => output.write(chunk);
+  let completed;
+  try {
+    completed = inflater.push(input, true);
+  } catch (error) {
+    if (error instanceof ResourceLimitError) throw error;
+    malformed(inflater.msg || error?.message || 'invalid or incomplete Flate stream');
+  }
+  if (!completed || inflater.err !== 0 || !inflater.ended) {
+    malformed(inflater.msg || 'invalid or incomplete Flate stream');
+  }
+  return output.finish();
+}
+
+function asciiWhitespace(byte) {
+  return byte === 0 || byte === 9 || byte === 10 || byte === 12 || byte === 13 || byte === 32;
+}
+
+export function decodeAsciiHexBounded(input, cap = DEFAULT_STREAM_CAP) {
+  const output = new BoundedOutput(cap);
+  let high = -1;
+  let ended = false;
+  for (const byte of input) {
+    if (asciiWhitespace(byte)) continue;
+    if (byte === 62) {
+      ended = true;
+      break;
+    }
+    const digit = byte >= 48 && byte <= 57
+      ? byte - 48
+      : byte >= 65 && byte <= 70
+        ? byte - 55
+        : byte >= 97 && byte <= 102
+          ? byte - 87
+          : -1;
+    if (digit < 0) malformed('invalid ASCIIHexDecode byte');
+    if (high < 0) high = digit;
+    else {
+      output.byte((high << 4) | digit);
+      high = -1;
+    }
+  }
+  if (!ended) malformed('ASCIIHexDecode has no > terminator');
+  if (high >= 0) output.byte(high << 4);
+  return output.finish();
+}
+
+export function decodeAscii85Bounded(input, cap = DEFAULT_STREAM_CAP) {
+  const output = new BoundedOutput(cap);
+  const group = [];
+  let position = 0;
+  while (position < input.length && asciiWhitespace(input[position])) position++;
+  if (input[position] === 60 && input[position + 1] === 126) position += 2;
+  let ended = false;
+  for (; position < input.length; position++) {
+    const byte = input[position];
+    if (asciiWhitespace(byte)) continue;
+    if (byte === 126 && input[position + 1] === 62) {
+      ended = true;
+      break;
+    }
+    if (byte === 122) {
+      if (group.length !== 0) malformed('ASCII85Decode z occurs inside a group');
+      output.write(new Uint8Array(4));
+      continue;
+    }
+    if (byte < 33 || byte > 117) malformed('invalid ASCII85Decode byte');
+    group.push(byte - 33);
+    if (group.length === 5) {
+      let value = 0;
+      for (const digit of group) value = value * 85 + digit;
+      if (value > 0xffffffff) malformed('ASCII85Decode group overflows 32 bits');
+      output.write(Uint8Array.of(
+        value >>> 24,
+        (value >>> 16) & 0xff,
+        (value >>> 8) & 0xff,
+        value & 0xff,
+      ));
+      group.length = 0;
+    }
+  }
+  if (!ended) malformed('ASCII85Decode has no ~> terminator');
+  if (group.length === 1) malformed('ASCII85Decode final group has one digit');
+  if (group.length > 1) {
+    const count = group.length;
+    while (group.length < 5) group.push(84);
+    let value = 0;
+    for (const digit of group) value = value * 85 + digit;
+    if (value > 0xffffffff) malformed('ASCII85Decode final group overflows 32 bits');
+    const decoded = Uint8Array.of(
+      value >>> 24,
+      (value >>> 16) & 0xff,
+      (value >>> 8) & 0xff,
+      value & 0xff,
+    );
+    output.write(decoded.subarray(0, count - 1));
+  }
+  return output.finish();
+}
+
+export function decodeLzwBounded(input, cap = DEFAULT_STREAM_CAP, earlyChange = 1) {
+  const output = new BoundedOutput(cap);
+  const prefix = new Uint16Array(4096);
+  const suffix = new Uint8Array(4096);
+  const stack = new Uint16Array(4096);
+  for (let code = 0; code < 256; code++) suffix[code] = code;
+
+  let bitPosition = 0;
+  let width = 9;
+  let nextCode = 258;
+  let previous = -1;
+  let cleared = false;
+  let ended = false;
+
+  function firstByte(code) {
+    if (code < 0 || code >= nextCode || code === 256 || code === 257) {
+      malformed('invalid LZW dictionary reference');
+    }
+    while (code >= 258) code = prefix[code];
+    return code;
+  }
+
+  function writeCode(code) {
+    const first = firstByte(code);
+    let depth = 0;
+    while (code >= 258) {
+      stack[depth++] = suffix[code];
+      code = prefix[code];
+      if (depth >= stack.length) malformed('cyclic or oversized LZW dictionary entry');
+    }
+    output.byte(code);
+    while (depth > 0) output.byte(stack[--depth]);
+    return first;
+  }
+
+  while (bitPosition + width <= input.byteLength * 8) {
+    let code = 0;
+    for (let index = 0; index < width; index++) {
+      const position = bitPosition++;
+      code = (code << 1) | ((input[position >>> 3] >>> (7 - (position & 7))) & 1);
+    }
+    if (code === 256) {
+      width = 9;
+      nextCode = 258;
+      previous = -1;
+      cleared = true;
+      continue;
+    }
+    if (!cleared) malformed('LZW stream does not begin with a clear code');
+    if (code === 257) {
+      ended = true;
+      break;
+    }
+
+    let first;
+    if (previous >= 0 && code === nextCode && nextCode < 4096) {
+      first = firstByte(previous);
+      writeCode(previous);
+      output.byte(first);
+      prefix[nextCode] = previous;
+      suffix[nextCode] = first;
+      previous = nextCode;
+      nextCode++;
+    } else {
+      first = writeCode(code);
+      if (previous >= 0 && nextCode < 4096) {
+        prefix[nextCode] = previous;
+        suffix[nextCode] = first;
+        nextCode++;
+      }
+      previous = code;
+    }
+
+    if (previous >= 0 && nextCode < 4096 && nextCode + earlyChange >= (1 << width) && width < 12) {
+      width++;
+    }
+  }
+  if (!ended) malformed('invalid or incomplete LZW stream');
+  return output.finish();
+}
+
+export function decodeRunLengthBounded(input, cap = DEFAULT_STREAM_CAP) {
+  const output = new BoundedOutput(cap);
+  let position = 0;
+  while (position < input.length) {
+    const length = input[position++];
+    if (length === 128) return output.finish();
+    if (length <= 127) {
+      const count = length + 1;
+      if (position + count > input.length) malformed('truncated RunLength literal');
+      output.write(input.subarray(position, position + count));
+      position += count;
+    } else {
+      if (position >= input.length) malformed('truncated RunLength repeated byte');
+      const repeated = input[position++];
+      const count = 257 - length;
+      output.reserve(count);
+      output.bytes.fill(repeated, output.length, output.length + count);
+      output.length += count;
+    }
+  }
+  return malformed('RunLength stream has no end marker');
+}
+
+function resolved(entries, key, resolve) {
+  const value = entries.get(key);
+  return value !== undefined && resolve ? resolve(value) : value;
+}
+
+function imageNumber(entries, key, resolve, fallback) {
+  const value = resolved(entries, key, resolve);
+  if (value === undefined && fallback !== undefined) return fallback;
+  if (value?.type !== 'number' || !Number.isFinite(value.value) || value.value < 0) {
+    throw new ResourceLimitError(`image /${key} is non-finite, negative, or not numeric`);
+  }
+  return value.value;
+}
+
+function imageComponents(entries, resolve) {
+  const colorSpace = resolved(entries, 'ColorSpace', resolve);
+  if (colorSpace?.type === 'name') {
+    if (colorSpace.value === 'DeviceGray' || colorSpace.value === 'G') return 1;
+    if (colorSpace.value === 'DeviceRGB' || colorSpace.value === 'RGB') return 3;
+    if (colorSpace.value === 'DeviceCMYK' || colorSpace.value === 'CMYK') return 4;
+  }
+  if (colorSpace?.type === 'array' && colorSpace.values.length > 0) {
+    const family = resolve ? resolve(colorSpace.values[0]) : colorSpace.values[0];
+    if (family?.type !== 'name') return 4;
+    if (family.value === 'Indexed' || family.value === 'I' || family.value === 'Separation') return 1;
+    if (family.value === 'DeviceN') return Math.max(1, colorSpace.values.length - 2);
+    if (family.value === 'ICCBased' && colorSpace.values.length > 1) {
+      const profile = resolve ? resolve(colorSpace.values[1]) : colorSpace.values[1];
+      const components = imageNumber(profile?.entries ?? new Map(), 'N', resolve, 3);
+      return components === 1 || components === 3 || components === 4 ? components : 4;
+    }
+  }
+  return 4;
+}
+
+export function accountImageXObject(dict, budgets = {}) {
+  if (dict?.type !== 'dict' || !(dict.entries instanceof Map)) {
+    throw new ResourceLimitError('image XObject has no valid dictionary');
+  }
+  const resolve = budgets.resolve;
+  const entries = dict.entries;
+  const mask = resolved(entries, 'ImageMask', resolve);
+  const imageMask = mask?.type === 'keyword'
+    ? mask.value === 'true'
+    : mask?.value === true;
+  const width = imageNumber(entries, 'Width', resolve);
+  const height = imageNumber(entries, 'Height', resolve);
+  const bitsPerComponent = imageMask ? 1 : imageNumber(entries, 'BitsPerComponent', resolve, 8);
+  if (bitsPerComponent === 0) throw new ResourceLimitError('image /BitsPerComponent must be positive');
+  const components = imageMask ? 1 : imageComponents(entries, resolve);
+  const pixels = width * height;
+  const streamCap = budgets.streamCap ?? DEFAULT_STREAM_CAP;
+  const pixelCap = budgets.pixelCap ?? MAX_IMAGE_PIXELS;
+  if (!Number.isSafeInteger(pixels) || pixels > pixelCap) {
+    throw new ResourceLimitError(`image pixel count exceeds ${pixelCap}`);
+  }
+  const decodedBytes = Math.ceil(pixels * bitsPerComponent * components / 8);
+  if (!Number.isSafeInteger(decodedBytes) || decodedBytes < 0 || decodedBytes > streamCap) {
+    throw new ResourceLimitError(`decoded image exceeds ${streamCap} bytes`);
+  }
+  return {decodedBytes};
+}

@@ -287,21 +287,23 @@ forward scalar is inventoried. Every indirect `/Length`, including one already
 resolved backward during the scan, is retained and revalidated after the complete
 object inventory. Later redefinitions are ambiguous whether they repeat, change,
 or replace the scalar with a non-number; those definitions, missing references,
-and any disagreement with the actual stream boundary fail closed. Tokenization
-is hard-budgeted at 200,000 object
-definitions, 100,000 streams, 1,000,000 tokens, 64 MiB of scan-work units, and
-container nesting depth 64. Budget excess becomes `OpenFailed`; an unexpected
+and any disagreement with the actual stream boundary fail closed. Tokenization is hard-budgeted at 200,000 object definitions, 64 indirect
+`/Length`/`/Filter` reference links, 4096 conventional or stream xref sections,
+100,000 streams, 1,000,000 tokens, 64 MiB of scan-work units, and container
+nesting depth 64. Reference resolution is iterative and cycle-checked; budget
+excess becomes `OpenFailed`/`ResourceLimitError` before PDFium. An unexpected
 JavaScript stack/depth `RangeError` is normalized to the same typed boundary. A
 stream without a conclusive dictionary/length/filter, an ambiguous or missing
 reference, or any `UnsupportedStreamSyntax` condition fails closed as
-`OpenFailed`; encrypted files are also rejected before PDFium. Raw unfiltered
-streams count their raw bytes and
-exactly one Flate filter (`FlateDecode`/`Fl`) is inflated with bounded 64 KiB pako
-chunks: 64 MiB per stream and 256 MiB aggregate. Other or multiple filters count
-compressed bytes only. LZW, RunLength, image-codec, and multi-codec **expansion**
-is not capped by this preflight and remains an open gate item, with generic
-object-count/depth traversal; neither is silently marked implemented. The main
-thread also enforces
+`OpenFailed`; encrypted files are also rejected before PDFium. Raw streams count
+their raw bytes. Filter arrays run left to right with 64 MiB output at every stage
+and 256 MiB aggregate decoded bytes per document: Flate (bounded pako chunks),
+LZW, RunLength, ASCIIHex, and ASCII85 are decoded in JavaScript. DCT, JPX, JBIG2,
+and CCITT terminate the pipeline and are charged
+`ceil(width × height × bitsPerComponent × components / 8)` without allocating
+pixels. Image dimensions are capped at 64M pixels; invalid dimensions, unknown
+color spaces (conservatively four components), `/Crypt`, unknown filters, and
+codecs after an image codec fail closed. The main thread also enforces
 wall-clock deadlines and calls `worker.terminate()` on breach. Server-side
 metadata parsing (`pdf-lib`, `processPdf` in `packages/server/src/assets.ts`)
 runs under the 15 MiB and 500-page caps and a cooperative parse deadline
@@ -330,13 +332,18 @@ Wrong/missing lengths, non-number lengths, duplicate/ambiguous references, inval
 Flate, and encrypted envelopes return `OpenFailed`. A 15 MiB repeated-header
 quadratic attack rejects in under one second in the test environment with zero
 `FPDF_LoadMemDocument` calls; 4,000 nested arrays hit the depth guard before
-PDFium. The real generated corpus also passes. Chromium and WebKit probes
-drive the production worker renderer through the huge page and indirect bomb:
-resource `name`/`code` survive the protocol, both queued huge-page operations
-reject, the old worker terminates exactly once, and a valid document opens on a
-fresh worker. No general uncompressed LZW/RunLength/image/multi-codec expansion
-proof and no object-bomb proof is claimed; those limits remain open. Server
-metadata isolation/deadline and upload `415` evidence are verified separately.
+PDFium. Exactly 200,000 minimal object definitions pass, 200,001 definitions,
+65-link `/Length` and `/Filter` chains, and 4097 xref sections reject typed and
+within one second with zero engine opens. LZW, Flate-wrapped RunLength,
+ASCII85+Flate, and double-Flate bombs hit the same 64 MiB per-stream cap; the
+200,000-square-pixel image rejects by dimensions while exactly 64M DeviceGray
+8-bpc pixels (64,000,000 bytes) is accepted. `/Crypt` fails closed. The real
+generated corpus also opens and renders. Chromium and WebKit probes drive the
+production worker renderer through the huge page and indirect bomb: resource
+`name`/`code` survive the protocol, both queued huge-page operations reject, the
+old worker terminates exactly once, and a valid document opens on a fresh worker.
+Server metadata isolation/deadline and upload `415` evidence are verified
+separately.
 
 ### TH-07 Huge pages
 
@@ -590,10 +597,13 @@ value needs security review and an updated corpus run.
 | Server metadata parse | 10 s cooperative deadline (`PDF_PARSE_BUDGET_MS`) | `processPdf` in `packages/server/src/assets.ts` | Existing; cooperative — cannot preempt the synchronous parse; release blocker, §8 |
 | Page side | 14,400 pt (200 in) | Rust `enforce_page_limits`, called by page info and render | Implemented for displayed/MediaBox/CropBox; exact-boundary gate open |
 | Page area | 25,000,000 pt² | Rust `enforce_page_limits`, called by page info and render | Implemented for displayed/MediaBox/CropBox; exact-boundary gate open |
-| Decoded stream | 64 MiB per stream | object-aware facade preflight in `js/resource-limits.mjs` | Implemented for exactly one direct/indirect Flate filter; raw bytes counted for unfiltered/other/multiple filters; expansion of those other filters remains open |
-| Decoded document | 256 MiB total | object-aware facade preflight | Aggregate decoded single-Flate + raw/unfiltered/compressed counts; non-Flate expansion remains open |
-| Objects | 200,000 per document | single-pass preflight object-definition count | Preflight implemented; generic engine object-graph accounting remains open (R-PDF-SYNTAX-BUDGET) |
-| Object nesting | 64 | recursive array/dictionary nesting guard in preflight | Preflight implemented and stack-normalized; generic engine graph depth remains open (R-PDF-SYNTAX-BUDGET) |
+| Decoded stream | 64 MiB per stream | object-aware facade preflight in `js/resource-limits.mjs` and bounded codecs in `js/decoders.mjs` | Implemented for raw, Flate, LZW, RunLength, ASCIIHex, ASCII85, and arbitrary supported pipelines; DCT/JPX/JBIG2/CCITT accounted from image dimensions; unknown/`Crypt` rejected |
+| Decoded document | 256 MiB total | object-aware facade preflight | Implemented across final decoded streams and dimension-accounted image streams |
+| Objects | 200,000 per document | single-pass preflight object-definition count | Enforced before PDFium; exactly 200,000 accepted and 200,001 rejected |
+| Object references | 64 indirect links | iterative `/Length`/`/Filter` resolver | Enforced before PDFium; both properties resolve through the same depth guard and cycle checks |
+| Xref sections | 4096 | single-pass conventional/xref-stream inventory | Enforced before PDFium |
+| Object nesting | 64 | recursive array/dictionary nesting guard in preflight | Preflight implemented and stack-normalized |
+| Image pixels | 64M pixels; decoded image still subject to 64 MiB | dimension-only image XObject accounting | Implemented for DeviceGray/RGB/CMYK, ICCBased-N, image masks, and conservative unknown color spaces |
 | Streams | 100,000 object definitions | single-pass preflight inventory cap | Implemented for preflight work bounding |
 | Tokens / scan work | 1,000,000 tokens / 64 MiB work units | single-pass preflight cursor accounting | Implemented; excess fails closed as `OpenFailed` |
 | Open deadline | 5 s | main-thread watchdog, then `terminate()` | Default |
@@ -617,10 +627,11 @@ page even when both sides are individually legal. A 64 MiB decoded-stream ceilin
 prevents an accounted Flate input from expanding into the 400 MB worker budget,
 and 256 MiB total permits at most four maximum-size decoded streams while retaining
 headroom for engine state and pixels. These values are caps, not allocation
-targets. Every accepted single-Flate stream is inflated once during preflight and
-again when PDFium consumes it; this duplicates CPU work, while pako's bounded
-chunks keep preflight memory bounded. Other/multiple-filter expansion is not
-included in that guarantee. The bounded inflater is exact direct dependency
+targets. Every accepted non-image decoded stage runs once during preflight and
+again when PDFium consumes it; this duplicates CPU work, while output-capped
+buffers fail at 64 MiB rather than materializing excess output. Image codecs are
+not decoded in JavaScript: dimensions provide the decoded-byte charge and PDFium
+performs the only image decode. The bounded inflater is exact direct dependency
 `pako@1.0.11`
 (MIT AND Zlib, both already allowlisted), shared with the existing pdf-lib
 transitive dependency. Pako 2 was evaluated during the probe but rejected because
@@ -746,10 +757,11 @@ The gate is met only when every item below has passing evidence linked from the
 release PR. The same list is summarized in `docs/SECURITY.md` §8.
 
 **Status at 2026-12-10 (`d797b24`):** items 1, 2, 5, 6, 7, 8, and 9 are
-shipped with passing evidence; items 3 (resource caps) and 4 (active content)
-are engine-closed with named gaps for non-single-Flate codecs, generic
-object-count/depth accounting, XFA-only documents, and browser-level
-side-effect evidence. The release decision is **NO-GO for production
+shipped with passing evidence; the R1 codec and R2 object-graph preflight gaps
+are now closed with generated adversarial fixtures and zero-engine-open tests.
+Item 3's remaining gate work is the separately named page/memory evidence;
+item 4 retains XFA-only and browser-level side-effect evidence gaps. The release
+decision is **NO-GO for production
 enablement**; the evidence table, blockers R1–R6, and the GO conditions are in
 `reports/pdf-release-gate.md`.
 
@@ -807,7 +819,7 @@ with the corpus; see the spec's "Corpus and provenance".
 
 ### Task 5 active-content and cap evidence (2026-12-10)
 
-Generate the 25 committed synthetic fixtures and their hash/provenance record:
+Generate the 34 committed synthetic fixtures and their hash/provenance record:
 
 ```bash
 node packages/pdfium-wasm/test-fixtures/security/generate.mjs
@@ -837,11 +849,19 @@ license, byte counts, and SHA-256 values are in
 | `non-number-length-reference.pdf` | Indirect `/Length` resolves to a literal string and fails closed. |
 | `missing-length-reference.pdf` | Indirect `/Length` targets an absent object and fails closed. |
 | `deep-nesting.pdf` | Four thousand arrays trigger the depth-64 guard before PDFium. |
+| `deep-reference.pdf` | A 65-link `/Length` chain hits the iterative depth-64 reference guard; equivalent `/Filter` chains and the accepted depth-64 boundary are exercised in memory. |
+| `xref-chain.pdf` | 4097 conventional xref/trailer sections reject at the 4096-section budget before PDFium. |
+| In-memory object-count inputs | 200,001 minimal object definitions reject under one second with zero engine opens; exactly 200,000 pass preflight. These multi-megabyte inputs are intentionally not committed. |
+| `stream-bomb-lzw.pdf` | Compact LZW coding passes the 64 MiB cap during bounded decode and rejects before PDFium. |
+| `stream-bomb-runlength.pdf` | Flate-wrapped RunLength runs reject past 64 MiB; outer compression keeps the committed artifact below 200 KB. |
+| `stacked-filters.pdf`, `stacked-flate-bomb.pdf` | ASCII85+Flate and Flate+Flate both decompress every stage under the cap instead of charging compressed bytes. |
+| `image-huge.pdf`, `image-valid-large.pdf` | 200,000 square pixels reject; exactly 64M DeviceGray 8-bpc pixels account to 64,000,000 bytes and pass without allocating a bitmap. |
+| `crypt-filter.pdf` | `/Crypt` fails closed before PDFium. |
 | In-memory quadratic-header input | Exactly 15 MiB of unterminated headers are synthesized at test time; optional generator output is gitignored and excluded from committed provenance. Rejection stays under one second without an engine open call. |
 | `object-stream.pdf` | Valid Flate `/ObjStm` and xref stream both pass bounded preflight and render. |
 | `xref-stream.pdf` | Valid Flate `/XRef` stream passes and renders. |
 | `corrupt-length.pdf`, `missing-length.pdf` | Exact stream bounds are inconclusive; both fail closed with `OpenFailed`. |
-| `multiple-filter.pdf` | Two stacked Flate filters render; only compressed bytes are counted and expansion remains residual. |
+| `multiple-filter.pdf` | Two valid stacked Flate filters are decoded under both stream budgets, then open and render. |
 | `encrypted-stream.pdf` | The encrypted envelope is rejected before PDFium with `OpenFailed`. |
 
 For the five active-content fixtures, `active-content.test.mjs` observes zero
@@ -852,8 +872,8 @@ filesystem effects. The embedded payload is checked against all facade outputs.
 JavaScript/XFA globals observe only the Node host realm and are supplementary;
 the build/artifact checks above are the primary no-script evidence. XFA/action
 spies require every listed export to exist and be wrapped. URI activation remains
-a browser case. A separate determinism test regenerates all 25 committed PDFs plus
-provenance under the recorded Node/zlib runtime and byte-compares every file.
+a browser case. A separate determinism test regenerates all 34 committed PDFs plus
+provenance under the recorded Node/zlib runtime and byte-compares every one of the 34 PDFs and records.
 The 15 MiB worst case is synthesized in memory by the active-content test; the
 separate `--include-worst-case` generator option can materialize identical bytes
 on demand but is gitignored and deliberately excluded from the provenance list.
@@ -909,12 +929,10 @@ it downloads and verifies four exact-commit recipe files. Typecheck, docs checks
 | OFL-1.1 font license not yet in the allowlist | Open if a Noto pack ships, gate item 5 | Add the license and notice in Plan 1d Task 4; do not ship fonts without it, or record the system-font decision. |
 | ~~PDF audit/metrics implementation (Plan 5) and the exact audit table~~ | **Closed 2026-12-10** | Migration `0014_pdf_audit_events`, atomic mutation audit, best-effort read audit, bounded counters, and the §6 contract are implemented and tested. |
 | ~~CSP violation metric collection needs a client-to-server report path~~ | **Closed 2026-12-10** | Both CSPs emit `report-uri /api/csp-report`; the Go BFF forwards credential-free and Node counts bounded directive/disposition labels without recording URLs. |
-| Non-single-Flate expansion (LZW, RunLength, image/multi/stacked codecs) is not preflight-capped | Open, release blocker R1 (`reports/pdf-release-gate.md`) | 15 MiB cap, worker memory ceiling, 30 s deadline, terminate/replace. |
-| No generic object-count/depth cap via the prebuilt public API | Open, release blocker R2 | Linear preflight object/stream/token/depth budgets; engine-side accounting still required. |
+| Supported-codec expansion and object-graph preflight budgets (former R1/R2, R-PDF-STREAM-CODECS, R-PDF-SYNTAX-BUDGET) | **Closed 2026-12-10 for preflight** | No supported-codec cap residual remains: every accepted filter stage is output-bounded or image-dimension accounted; `/Crypt` and unknown filters fail closed. Object definitions, reference depth, xref sections, nesting, tokens, and scan work are bounded before PDFium. This does not claim a PDFium memory sandbox escape is impossible. |
 | Browser-level active-content proof (SubmitForm/DOM/network sinks) and XFA-only documents | Open, release blocker R3 | Build-flag/artifact assertion plus host-realm sentinels; a real-browser probe or signed acceptance is required. |
 | **R-PDF-BUILD-INTROSPECTION** — the prebuilt PDFium WASM does not expose its compiled GN args, and artifact SHA-256 does not prove reproducibility | **Accepted evidence limitation for Task 5; not production sign-off** | CI checks the exact reviewed `8046d` recipe commit, `pdf_enable_v8=false`, `pdf_enable_xfa=false`, null V8 isolate, pinned binary hashes, and active-content behavior. Do not upgrade this to a claim of binary introspection or a reproducible-build attestation. A self-built, reproducible engine is required if that stronger guarantee becomes mandatory. |
-| **R-PDF-STREAM-CODECS** — preflight bounds decoded exactly-one-Flate streams through direct or indirect filters and charges raw bytes to unfiltered/other/multiple-filter streams; LZW, RunLength, image-codec, and multi-codec expansion is not metered | Open, gate item 3 | Keep worker memory ceilings and termination; add bounded codec-chain/image-dimension enforcement or an engine hook before closing the general decoded-stream gate. The 64/256 MiB claims explicitly exclude expansion by non-single-Flate filters. Accepted single-Flate streams are decoded twice (preflight + PDFium), duplicating CPU work. |
-| **R-PDF-SYNTAX-BUDGET** — preflight bounds object definitions, container nesting, streams, tokens, and scan work, but the prebuilt public PDFium API still exposes no generic engine object-graph accounting | Open, gate item 3 | Do not equate preflight limits with complete engine object/depth enforcement. Add an audited engine hook plus bomb fixtures, or document a separate security-approved alternative before release. The 15 MiB file/page/stream limits and worker watchdog are compensating controls, not equivalents. |
+| Remaining resource-gate evidence | Open outside R1/R2 | Exact page-side/area boundaries and measured 400 MB worker/500-page memory evidence remain separate TH-07/gate-item-3 work; no supported stream codec remains uncapped in preflight. |
 | **R-PDF-XFA-ONLY** — Task 5 proves XFA+static page rendering, not rejection of XFA-only malformed/dynamic content | Open, gate item 4 | Add an XFA-only fixture and assert either its static fallback or a typed unsupported error; retain the current no-script/no-network checks. |
 
 ## 9. Change control

@@ -217,13 +217,94 @@
       "notes": "A stream without /Length; preflight must fail closed as unsupported syntax."
     },
     {
-      "id": "nested-flate-compressed-count",
+      "id": "nested-flate-bounded-stages",
       "path": "packages/pdfium-wasm/test-fixtures/security/multiple-filter.pdf",
       "bytes": 544,
       "sha256": "53074697dc157b773e35c1cb85720be0228175ed07e0b075c19b6395f657c3eb",
       "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
       "license": "MIT (synthetic, first-party fixture; no customer data)",
-      "notes": "Two valid stacked Flate filters; expansion remains a named residual and compressed bytes are counted."
+      "notes": "Two valid stacked Flate filters; every stage is decoded under the per-stream and aggregate budgets."
+    },
+    {
+      "id": "deep-reference-65",
+      "path": "packages/pdfium-wasm/test-fixtures/security/deep-reference.pdf",
+      "bytes": 3273,
+      "sha256": "7ec809c0432d87787207117e8f2fc0125ba636985bb3ba95ea00f538d428f989",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A 65-object indirect /Length chain; the depth-64 preflight budget rejects it before PDFium."
+    },
+    {
+      "id": "xref-chain-4097",
+      "path": "packages/pdfium-wasm/test-fixtures/security/xref-chain.pdf",
+      "bytes": 94246,
+      "sha256": "7dcdc0b8842ecde98e1260dae39e20b1e587dde92b805478ac976862e6edf86a",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "4097 conventional xref/trailer sections; the section budget rejects the chain in linear time."
+    },
+    {
+      "id": "lzw-stream-bomb-64mib-plus",
+      "path": "packages/pdfium-wasm/test-fixtures/security/stream-bomb-lzw.pdf",
+      "bytes": 29234,
+      "sha256": "e9be9252b8d132af2ec728ffd7cc7cff311330a4267398b6c36dfdf9a7b9bdd1",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A compact LZW sequence exceeding the 64 MiB decoded stream budget."
+    },
+    {
+      "id": "runlength-stream-bomb-flate-wrapped",
+      "path": "packages/pdfium-wasm/test-fixtures/security/stream-bomb-runlength.pdf",
+      "bytes": 1536,
+      "sha256": "7967c485fe71e8ea93eb66f2097a107310f1e3b02614db6ade2e766bc8dd6ba6",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Flate-wrapped RunLength runs exceeding 64 MiB; outer compression keeps the synthetic fixture small."
+    },
+    {
+      "id": "image-200000-square",
+      "path": "packages/pdfium-wasm/test-fixtures/security/image-huge.pdf",
+      "bytes": 675,
+      "sha256": "0c4c06dd8ade1a4d5cac8fbe2ea942d0ab64ed511b4cacdf1378fa5f5fc25b02",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A tiny DCT image dictionary declaring 200000 square pixels; dimensions reject it without decoding pixels."
+    },
+    {
+      "id": "image-64m-pixel-boundary",
+      "path": "packages/pdfium-wasm/test-fixtures/security/image-valid-large.pdf",
+      "bytes": 671,
+      "sha256": "51c7c676190777e17b9edfc5aaa663c818fe5f80c573546e0ff232f65d58b64f",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "An Image dictionary at exactly 64M DeviceGray 8-bpc pixels, below the 64 MiB decoded-byte cap; no pixels are stored."
+    },
+    {
+      "id": "ascii85-flate-stream-bomb",
+      "path": "packages/pdfium-wasm/test-fixtures/security/stacked-filters.pdf",
+      "bytes": 74341,
+      "sha256": "cef4142abce2ebd96c4ae3d53f5797a41be8b33678472d3132ab0e0384e5d7d3",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "ASCII85 then Flate expands past 64 MiB; each stacked stage is decoded under the same cap."
+    },
+    {
+      "id": "double-flate-stream-bomb",
+      "path": "packages/pdfium-wasm/test-fixtures/security/stacked-flate-bomb.pdf",
+      "bytes": 742,
+      "sha256": "a31ec3f227fb825f2e523b224d0190b89c0f4a13e659b076012c210dff9662d9",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Two Flate stages expand past 64 MiB; compressed-byte accounting must not bypass the final stage."
+    },
+    {
+      "id": "crypt-filter-unsupported",
+      "path": "packages/pdfium-wasm/test-fixtures/security/crypt-filter.pdf",
+      "bytes": 493,
+      "sha256": "b89dd302393911c2e567c1e179ad54731efe98d17939faec12ad20fb0382e6bc",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A stream explicitly using /Crypt; unsupported encrypted pipelines fail closed before PDFium."
     },
     {
       "id": "encrypted-stream-unsupported",

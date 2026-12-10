@@ -168,7 +168,7 @@ describe('generated security fixture provenance', () => {
     expect(provenance.synthetic).toBe(true);
     expect(provenance.customerData).toBe(false);
     expect(provenance.generator).toBe('packages/pdfium-wasm/test-fixtures/security/generate.mjs');
-    expect(provenance.fixtures).toHaveLength(25);
+    expect(provenance.fixtures).toHaveLength(34);
     for (const record of provenance.fixtures) {
       const bytes = readFileSync(new URL(`../../../${record.path}`, import.meta.url));
       expect(record.bytes).toBe(bytes.length);
@@ -314,6 +314,42 @@ describe('resource limits fail closed with a typed error', () => {
     expect(() => facade.open_document(fixture(name)))
       .toThrow(/^OpenFailed: UnsupportedStreamSyntax: .*ambiguous/);
     expect(pdfiumOpenCalls, 'PDFium must not open a redefined backward length').toBe(0);
+  });
+
+  test('rejects 200001 objects in memory before the engine and within one second', () => {
+    const objects = '1 0 obj null endobj\n'.repeat(200001);
+    const bytes = Buffer.from(`%PDF-1.7\n${objects}%%EOF\n`, 'latin1');
+    const started = performance.now();
+    expectResourceLimit(() => facade.open_document(bytes));
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(pdfiumOpenCalls, 'PDFium must not open the object bomb').toBe(0);
+  });
+
+  test.each(['deep-reference.pdf', 'xref-chain.pdf'])(
+    'rejects the object-graph budget fixture before PDFium opens: %s',
+    (name) => {
+      expectResourceLimit(() => facade.open_document(fixture(name)));
+      expect(pdfiumOpenCalls, 'PDFium must not open an over-budget object graph').toBe(0);
+    },
+  );
+
+  test.each([
+    'stream-bomb-lzw.pdf',
+    'stream-bomb-runlength.pdf',
+    'stacked-filters.pdf',
+    'stacked-flate-bomb.pdf',
+    'image-huge.pdf',
+  ])('rejects every codec expansion before the engine within one second: %s', (name) => {
+    const started = performance.now();
+    expectResourceLimit(() => facade.open_document(fixture(name)));
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(pdfiumOpenCalls, 'PDFium must not open a codec bomb').toBe(0);
+  });
+
+  test('fails closed on /Crypt before PDFium opens', () => {
+    expect(() => facade.open_document(fixture('crypt-filter.pdf')))
+      .toThrow(/^OpenFailed: UnsupportedStreamSyntax: .*Crypt/);
+    expect(pdfiumOpenCalls, 'PDFium must not open an encrypted stream pipeline').toBe(0);
   });
 
   test('rejects quadratic apparent object headers within the preflight work budget', () => {

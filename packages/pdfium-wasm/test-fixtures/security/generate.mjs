@@ -435,6 +435,138 @@ function xrefStreamDocument(withObjectStream) {
   return Buffer.concat(chunks);
 }
 
+function deepReference() {
+  return document({content: (pdf) => {
+    const data = deflateSync(Buffer.from('q Q\n'));
+    const first = pdf.reserve();
+    let previous = first;
+    for (let depth = 1; depth < 65; depth++) {
+      const next = pdf.reserve();
+      pdf.set(previous, `${next} 0 R`);
+      previous = next;
+    }
+    pdf.set(previous, String(data.length));
+    return pdf.addRawStream(`/Filter /FlateDecode /Length ${first} 0 R`, data);
+  }});
+}
+
+function xrefChain() {
+  return Buffer.from(
+    `%PDF-1.7\n${'xref\n0 0\ntrailer\n<< >>\n'.repeat(4097)}%%EOF\n`,
+    'latin1',
+  );
+}
+
+function packLzw(codes) {
+  const bytes = [];
+  let bits = 0;
+  let pending = 0;
+  let width = 9;
+  let nextCode = 258;
+  let previous = -1;
+  for (const code of codes) {
+    pending = (pending << width) | code;
+    bits += width;
+    while (bits >= 8) {
+      bits -= 8;
+      bytes.push((pending >>> bits) & 0xff);
+      pending &= (1 << bits) - 1;
+    }
+    if (code === 256) {
+      width = 9;
+      nextCode = 258;
+      previous = -1;
+    } else if (code !== 257) {
+      if (previous !== -1 && nextCode < 4096) {
+        nextCode++;
+        if (nextCode + 1 >= (1 << width) && width < 12) width++;
+      }
+      previous = code;
+    }
+  }
+  if (bits > 0) bytes.push((pending << (8 - bits)) & 0xff);
+  return Buffer.from(bytes);
+}
+
+function lzwBomb() {
+  const codes = [256, 0];
+  let decoded = 1;
+  for (let code = 258; code <= 4094; code++) {
+    codes.push(code);
+    decoded += code - 256;
+  }
+  while (decoded <= DECODED_STREAM_LIMIT) {
+    codes.push(4094);
+    decoded += 4094 - 256;
+  }
+  codes.push(257);
+  return packLzw(codes);
+}
+
+function streamBombLzw() {
+  return document({content: (pdf) => pdf.addStream('/Filter /LZWDecode', lzwBomb())});
+}
+
+function streamBombRunLength() {
+  const encoded = Buffer.alloc(2 * Math.ceil((DECODED_STREAM_LIMIT + 1) / 128) + 1);
+  for (let offset = 0; offset < encoded.length - 1; offset += 2) encoded[offset] = 129;
+  encoded[encoded.length - 1] = 128;
+  return document({content: (pdf) => pdf.addStream(
+    '/Filter [/FlateDecode /RunLengthDecode]',
+    deflateSync(encoded),
+  )});
+}
+
+function imageXObject(huge) {
+  const side = huge ? 200000 : 8000;
+  return document({objects({pdf}) {
+    pdf.addStream(
+      `/Subtype /Image /Width ${side} /Height ${side} /ColorSpace /DeviceGray ` +
+      '/BitsPerComponent 8 /Filter /DCTDecode',
+      Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+    );
+  }});
+}
+
+function ascii85(bytes) {
+  const chunks = [];
+  for (let offset = 0; offset < bytes.length; offset += 4) {
+    const size = Math.min(4, bytes.length - offset);
+    const word = Buffer.alloc(4);
+    bytes.copy(word, 0, offset, offset + size);
+    let value = word.readUInt32BE(0);
+    if (size === 4 && value === 0) {
+      chunks.push('z');
+      continue;
+    }
+    const digits = new Array(5);
+    for (let index = 4; index >= 0; index--) {
+      digits[index] = String.fromCharCode(33 + value % 85);
+      value = Math.floor(value / 85);
+    }
+    chunks.push(digits.slice(0, size + 1).join(''));
+  }
+  return Buffer.from(`${chunks.join('')}~>`, 'latin1');
+}
+
+function stackedFilters() {
+  return document({content: (pdf) => pdf.addStream(
+    '/Filter [/ASCII85Decode /FlateDecode]',
+    ascii85(compressedBomb()),
+  )});
+}
+
+function stackedFlateBomb() {
+  return document({content: (pdf) => pdf.addStream(
+    '/Filter [/FlateDecode /FlateDecode]',
+    deflateSync(compressedBomb()),
+  )});
+}
+
+function cryptFilter() {
+  return document({content: (pdf) => pdf.addStream('/Filter /Crypt', 'synthetic encrypted stream')});
+}
+
 const FIXTURES = [
   {
     id: 'javascript-openaction-widget-aa',
@@ -578,10 +710,64 @@ const FIXTURES = [
     notes: 'A stream without /Length; preflight must fail closed as unsupported syntax.',
   },
   {
-    id: 'nested-flate-compressed-count',
+    id: 'nested-flate-bounded-stages',
     file: 'multiple-filter.pdf',
     bytes: multipleFilters(),
-    notes: 'Two valid stacked Flate filters; expansion remains a named residual and compressed bytes are counted.',
+    notes: 'Two valid stacked Flate filters; every stage is decoded under the per-stream and aggregate budgets.',
+  },
+  {
+    id: 'deep-reference-65',
+    file: 'deep-reference.pdf',
+    bytes: deepReference(),
+    notes: 'A 65-object indirect /Length chain; the depth-64 preflight budget rejects it before PDFium.',
+  },
+  {
+    id: 'xref-chain-4097',
+    file: 'xref-chain.pdf',
+    bytes: xrefChain(),
+    notes: '4097 conventional xref/trailer sections; the section budget rejects the chain in linear time.',
+  },
+  {
+    id: 'lzw-stream-bomb-64mib-plus',
+    file: 'stream-bomb-lzw.pdf',
+    bytes: streamBombLzw(),
+    notes: 'A compact LZW sequence exceeding the 64 MiB decoded stream budget.',
+  },
+  {
+    id: 'runlength-stream-bomb-flate-wrapped',
+    file: 'stream-bomb-runlength.pdf',
+    bytes: streamBombRunLength(),
+    notes: 'Flate-wrapped RunLength runs exceeding 64 MiB; outer compression keeps the synthetic fixture small.',
+  },
+  {
+    id: 'image-200000-square',
+    file: 'image-huge.pdf',
+    bytes: imageXObject(true),
+    notes: 'A tiny DCT image dictionary declaring 200000 square pixels; dimensions reject it without decoding pixels.',
+  },
+  {
+    id: 'image-64m-pixel-boundary',
+    file: 'image-valid-large.pdf',
+    bytes: imageXObject(false),
+    notes: 'An Image dictionary at exactly 64M DeviceGray 8-bpc pixels, below the 64 MiB decoded-byte cap; no pixels are stored.',
+  },
+  {
+    id: 'ascii85-flate-stream-bomb',
+    file: 'stacked-filters.pdf',
+    bytes: stackedFilters(),
+    notes: 'ASCII85 then Flate expands past 64 MiB; each stacked stage is decoded under the same cap.',
+  },
+  {
+    id: 'double-flate-stream-bomb',
+    file: 'stacked-flate-bomb.pdf',
+    bytes: stackedFlateBomb(),
+    notes: 'Two Flate stages expand past 64 MiB; compressed-byte accounting must not bypass the final stage.',
+  },
+  {
+    id: 'crypt-filter-unsupported',
+    file: 'crypt-filter.pdf',
+    bytes: cryptFilter(),
+    notes: 'A stream explicitly using /Crypt; unsupported encrypted pipelines fail closed before PDFium.',
   },
   {
     id: 'encrypted-stream-unsupported',
@@ -602,6 +788,9 @@ const provenance = {
   fixtures: [],
 };
 for (const fixture of FIXTURES) {
+  if (fixture.bytes.length >= 200 * 1024) {
+    throw new Error(`${fixture.file} exceeds the 200 KB synthetic fixture ceiling`);
+  }
   writeFileSync(resolve(OUTPUT_DIR, fixture.file), fixture.bytes);
   provenance.fixtures.push({
     id: fixture.id,

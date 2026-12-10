@@ -37,14 +37,23 @@ node packages/pdfium-wasm/test-fixtures/security/generate.mjs
 | `xref-stream.pdf` | A valid Flate xref stream without an object stream; must pass and render. |
 | `corrupt-length.pdf` | A wrong direct `/Length` splits the stream; must fail closed. |
 | `missing-length.pdf` | A stream with no `/Length`; must fail closed. |
-| `multiple-filter.pdf` | A valid two-stage Flate document; renders while only compressed bytes are counted and expansion remains a named residual. |
+| `multiple-filter.pdf` | A valid two-stage Flate document; renders after every stage is decoded under the per-stream and aggregate budgets. |
+| `deep-reference.pdf` | A 65-object indirect `/Length` chain; the depth-64 guard rejects it before PDFium. A 64-link chain is also tested in memory and accepted. |
+| `xref-chain.pdf` | 4097 compact conventional xref/trailer sections; the 4096-section guard rejects the chain before PDFium. |
+| `stream-bomb-lzw.pdf` | A compact LZW stream expanding beyond 64 MiB; bounded decoding rejects it before PDFium. |
+| `stream-bomb-runlength.pdf` | Flate-wrapped RunLength runs expanding beyond 64 MiB. The outer Flate stage keeps the fixture below 200 KB without reducing decoded output. |
+| `image-huge.pdf` | A DCT image dictionary declaring 200,000 × 200,000 pixels; dimensions reject it without storing pixels. |
+| `image-valid-large.pdf` | A DeviceGray 8-bpc image dictionary at exactly 64M pixels and 64,000,000 decoded bytes; preflight accepts the boundary. |
+| `stacked-filters.pdf` | ASCII85 followed by Flate, expanding beyond 64 MiB; both stages are bounded. |
+| `stacked-flate-bomb.pdf` | Two Flate stages expanding beyond 64 MiB; compressed-byte accounting cannot bypass the final cap. |
+| `crypt-filter.pdf` | `/Crypt` stream pipeline; fails closed before PDFium. |
 | `encrypted-stream.pdf` | An encrypted envelope; rejected before PDFium. |
 
 The committed PDFs make the security tests self-contained. They are not opaque
 blob inputs: the readable generator above is the authority for every object,
 stream, action, and payload. Provenance records SHA-256, byte counts, and the
 Node/zlib runtime. `security-fixtures-determinism.test.mjs` regenerates to a
-fresh directory and byte-compares all 25 committed PDFs and `provenance.json`
+fresh directory and byte-compares all 34 committed PDFs and `provenance.json`
 against the committed files.
 
 The 15 MiB quadratic-header stress case is intentionally **not committed**. The
@@ -62,6 +71,11 @@ byte-compares it with in-memory synthesis; it is ignored by git and excluded
 from the provenance fixture list.
 
 Preflight work is bounded independently of decoded bytes: at most 200,000 object
-definitions, 100,000 streams, 1,000,000 tokens, 64 MiB of scan-work units, and
-64 nested arrays/dictionaries. Excess and unexpected stack/depth failures become
-`OpenFailed` without handing the document to PDFium.
+definitions, 64 indirect `/Length` or `/Filter` reference links, 4096 xref
+sections, 100,000 streams, 1,000,000 tokens, 64 MiB of scan-work units, and 64
+nested arrays/dictionaries. Excess and unexpected stack/depth failures become
+`OpenFailed` without handing the document to PDFium. Every 34-file fixture stays
+below 200 KB. The 200,001-object rejection and exact 200,000-object acceptance
+cases are synthesized in memory because literal object headers cannot fit that
+fixture-size ceiling; the compact `deep-reference.pdf` and `xref-chain.pdf` files
+cover the persistent graph fixtures.

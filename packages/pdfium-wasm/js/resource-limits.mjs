@@ -3,24 +3,31 @@
 // resolves references without rescanning suffixes. Pako emits 64 KiB chunks,
 // so over-budget Flate output never materializes in JavaScript.
 import pako from 'pako';
+import {
+  DecodeError,
+  MAX_IMAGE_PIXELS,
+  ResourceLimitError,
+  accountImageXObject,
+  decodeAscii85Bounded,
+  decodeAsciiHexBounded,
+  decodeFlateBounded,
+  decodeLzwBounded,
+  decodeRunLengthBounded,
+} from './decoders.mjs';
+
+export {MAX_IMAGE_PIXELS, ResourceLimitError};
 
 export const MAX_DOCUMENT_BYTES = 15 * 1024 * 1024;
 export const MAX_DECODED_STREAM_BYTES = 64 * 1024 * 1024;
 export const MAX_DECODED_DOCUMENT_BYTES = 256 * 1024 * 1024;
 export const MAX_OBJECTS = 200_000;
+export const MAX_REFERENCE_DEPTH = 64;
+export const MAX_XREF_SECTIONS = 4_096;
 export const MAX_STREAMS = 100_000;
 export const MAX_TOKENS = 1_000_000;
 export const MAX_NESTING_DEPTH = 64;
 
 const MAX_SCAN_WORK = 64 * 1024 * 1024;
-
-export class ResourceLimitError extends RangeError {
-  constructor(detail) {
-    super(`ResourceLimitExceeded: ${detail}`);
-    this.name = 'ResourceLimitError';
-    this.code = 'ResourceLimitExceeded';
-  }
-}
 
 export class UnsupportedStreamSyntaxError extends Error {
   constructor(detail) {
@@ -32,6 +39,16 @@ export class UnsupportedStreamSyntaxError extends Error {
 
 const latin1 = new TextDecoder('latin1');
 const FLATE = new Set(['FlateDecode', 'Fl']);
+const LZW = new Set(['LZWDecode', 'LZW']);
+const RUN_LENGTH = new Set(['RunLengthDecode', 'RL']);
+const ASCII_HEX = new Set(['ASCIIHexDecode', 'AHx']);
+const ASCII_85 = new Set(['ASCII85Decode', 'A85']);
+const IMAGE_CODECS = new Map([
+  ['DCTDecode', 'DCT'], ['DCT', 'DCT'],
+  ['JPXDecode', 'JPX'],
+  ['JBIG2Decode', 'JBIG2'],
+  ['CCITTFaxDecode', 'CCITT'], ['CCF', 'CCITT'],
+]);
 const WHITESPACE = new Set([0, 9, 10, 12, 13, 32]);
 const DELIMITERS = new Set(['(', ')', '<', '>', '[', ']', '{', '}', '/', '%']);
 const HEX = /^[0-9A-Fa-f]$/;
@@ -51,12 +68,13 @@ class Parser {
     this.objects = objects;
     this.tokens = 0;
     this.work = 0;
+    this.maxReferenceDepth = 0;
   }
 
   spend(amount) {
     this.work += amount;
     if (!Number.isSafeInteger(this.work) || amount < 0 || this.work > MAX_SCAN_WORK) {
-      fail(`PDF token/scan work exceeds ${MAX_SCAN_WORK} units`);
+      throw new ResourceLimitError(`PDF token/scan work exceeds ${MAX_SCAN_WORK} units`);
     }
   }
 
@@ -88,7 +106,9 @@ class Parser {
 
   nextToken() {
     this.tokens++;
-    if (this.tokens > MAX_TOKENS) fail(`PDF token count exceeds ${MAX_TOKENS}`);
+    if (this.tokens > MAX_TOKENS) {
+      throw new ResourceLimitError(`PDF token count exceeds ${MAX_TOKENS}`);
+    }
     this.skipIgnored();
     if (this.position >= this.source.length) return null;
     const start = this.position;
@@ -233,9 +253,9 @@ class Parser {
     }
   }
 
-  objectHeader() {
+  objectHeader(first = null) {
     const start = this.position;
-    const number = this.nextToken();
+    const number = first ?? this.nextToken();
     if (number?.type !== 'number' || !Number.isSafeInteger(number.value) || number.value < 0) {
       this.position = start;
       return null;
@@ -272,7 +292,13 @@ class Parser {
     while (resolved?.type === 'reference') {
       const key = referenceKey(resolved.number, resolved.generation);
       if (visited.has(key)) fail(`cyclic stream length reference ${key}`);
+      if (visited.size >= MAX_REFERENCE_DEPTH) {
+        throw new ResourceLimitError(
+          `stream /Length reference depth exceeds ${MAX_REFERENCE_DEPTH}`,
+        );
+      }
       visited.add(key);
+      this.maxReferenceDepth = Math.max(this.maxReferenceDepth, visited.size);
       resolved = this.definition(resolved, optional);
       if (resolved === undefined) return null;
     }
@@ -356,32 +382,59 @@ function inventory(source) {
   const parser = new Parser(source, objects);
   let encrypted = false;
   let objectCount = 0;
+  let xrefSectionCount = 0;
+  let conventionalXrefOpen = false;
 
   while (parser.position < source.length) {
     const tokenPosition = parser.position;
     const token = parser.nextToken();
     if (token === null) break;
+    if (token.type === 'keyword' && token.value === 'xref') {
+      xrefSectionCount++;
+      conventionalXrefOpen = true;
+      if (xrefSectionCount > MAX_XREF_SECTIONS) {
+        throw new ResourceLimitError(`PDF xref section count exceeds ${MAX_XREF_SECTIONS}`);
+      }
+      continue;
+    }
     if (token.type === 'keyword' && token.value === 'trailer') {
+      if (!conventionalXrefOpen) xrefSectionCount++;
+      conventionalXrefOpen = false;
+      if (xrefSectionCount > MAX_XREF_SECTIONS) {
+        throw new ResourceLimitError(`PDF xref section count exceeds ${MAX_XREF_SECTIONS}`);
+      }
       const trailer = parser.parseValue();
       if (trailer.type !== 'dict') fail('trailer is not a dictionary');
       if (trailer.entries.has('Encrypt')) encrypted = true;
       continue;
     }
 
-    parser.position = tokenPosition;
-    const header = parser.objectHeader();
+    const header = token.type === 'number' ? parser.objectHeader(token) : null;
     if (header === null) {
+      parser.position = tokenPosition;
       parser.nextToken();
       continue;
     }
     const parsed = parser.readObject(header);
     objectCount++;
-    if (objectCount > MAX_OBJECTS) fail(`PDF object count exceeds ${MAX_OBJECTS}`);
+    if (objectCount > MAX_OBJECTS) {
+      throw new ResourceLimitError(`PDF object count exceeds ${MAX_OBJECTS}`);
+    }
     const key = referenceKey(header.number, header.generation);
     const definitions = objects.get(key) ?? [];
     definitions.push(parsed);
     objects.set(key, definitions);
     if (parsed.value.type === 'dict' && parsed.value.entries.has('Encrypt')) encrypted = true;
+    if (
+      parsed.value.type === 'dict' &&
+      parsed.value.entries.get('Type')?.type === 'name' &&
+      parsed.value.entries.get('Type').value === 'XRef'
+    ) {
+      xrefSectionCount++;
+      if (xrefSectionCount > MAX_XREF_SECTIONS) {
+        throw new ResourceLimitError(`PDF xref section count exceeds ${MAX_XREF_SECTIONS}`);
+      }
+    }
     if (parsed.stream !== null) {
       streams.push({number: header.number, ...parsed.stream, dictionary: parsed.value});
       if (streams.length > MAX_STREAMS) fail(`PDF stream count exceeds ${MAX_STREAMS}`);
@@ -406,7 +459,13 @@ function inventory(source) {
     stream.dataEnd = dataEnd;
   }
   if (encrypted) fail('encrypted streams are unsupported');
-  return {objects, streams};
+  return {
+    objects,
+    streams,
+    objectCount,
+    maxReferenceDepth: parser.maxReferenceDepth,
+    xrefSectionCount,
+  };
 }
 
 function resolveObject(value, objects, visited = new Set()) {
@@ -414,6 +473,11 @@ function resolveObject(value, objects, visited = new Set()) {
   while (resolved?.type === 'reference') {
     const key = referenceKey(resolved.number, resolved.generation);
     if (visited.has(key)) fail(`cyclic indirect object reference ${key}`);
+    if (visited.size >= MAX_REFERENCE_DEPTH) {
+      throw new ResourceLimitError(
+        `indirect object reference depth exceeds ${MAX_REFERENCE_DEPTH}`,
+      );
+    }
     visited.add(key);
     const definitions = objects.get(key);
     if (definitions === undefined) fail(`referenced indirect object ${key} is missing`);
@@ -435,29 +499,35 @@ function filtersIn(dictionary, objects) {
   });
 }
 
-function decodedFlateSize(compressed) {
-  let decoded = 0;
-  const inflater = new pako.Inflate({chunkSize: 64 * 1024});
-  inflater.onData = (chunk) => {
-    decoded += chunk.byteLength;
-    if (decoded > MAX_DECODED_STREAM_BYTES) {
-      throw new ResourceLimitError(
-        `decoded stream exceeds ${MAX_DECODED_STREAM_BYTES} bytes`,
-      );
+function decodedStreamSize(compressed, stream, filters, objects) {
+  const resolve = (value) => resolveObject(value, objects);
+  const subtype = stream.dictionary.entries.get('Subtype');
+  const isImage = subtype !== undefined && resolve(subtype)?.value === 'Image';
+  const imageBytes = isImage
+    ? accountImageXObject(stream.dictionary, {resolve}).decodedBytes
+    : 0;
+  let decoded = compressed;
+  for (let index = 0; index < filters.length; index++) {
+    const filter = filters[index];
+    if (filter === 'Crypt') fail('/Crypt streams are unsupported');
+    if (IMAGE_CODECS.has(filter)) {
+      if (index !== filters.length - 1) fail('an image codec must end the filter pipeline');
+      return accountImageXObject(stream.dictionary, {resolve}).decodedBytes;
     }
-  };
-  const completed = inflater.push(compressed, true);
-  if (!completed || inflater.err !== 0 || !inflater.ended) {
-    throw new UnsupportedStreamSyntaxError(inflater.msg || 'invalid or incomplete Flate stream');
+    if (FLATE.has(filter)) decoded = decodeFlateBounded(decoded, MAX_DECODED_STREAM_BYTES, pako);
+    else if (LZW.has(filter)) decoded = decodeLzwBounded(decoded, MAX_DECODED_STREAM_BYTES);
+    else if (RUN_LENGTH.has(filter)) decoded = decodeRunLengthBounded(decoded, MAX_DECODED_STREAM_BYTES);
+    else if (ASCII_HEX.has(filter)) decoded = decodeAsciiHexBounded(decoded, MAX_DECODED_STREAM_BYTES);
+    else if (ASCII_85.has(filter)) decoded = decodeAscii85Bounded(decoded, MAX_DECODED_STREAM_BYTES);
+    else fail(`unsupported stream filter /${filter}`);
   }
-  return decoded;
+  return Math.max(decoded.byteLength, imageBytes);
 }
 
 /**
- * Bounds raw streams and direct/indirect single-Flate streams in original PDF
- * byte syntax. Other filter chains are charged their compressed byte length;
- * their expansion remains PDFium's responsibility and a separately named risk.
- * Accepted single-Flate streams are deliberately inflated again by PDFium.
+ * Applies every supported filter left to right with bounded output, accounts
+ * image codecs from dimensions, and rejects unknown or encrypted pipelines.
+ * Accepted decoded streams are deliberately decoded again by PDFium.
  */
 export function checkDecodedStreamLimits(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -472,10 +542,12 @@ export function checkDecodedStreamLimits(input) {
     let documentDecodedBytes = 0;
     for (const stream of streams) {
       const filters = filtersIn(stream.dictionary, objects);
-      let accounted = stream.dataEnd - stream.dataStart;
-      if (filters.length === 1 && FLATE.has(filters[0])) {
-        accounted = decodedFlateSize(bytes.subarray(stream.dataStart, stream.dataEnd));
-      }
+      const accounted = decodedStreamSize(
+        bytes.subarray(stream.dataStart, stream.dataEnd),
+        stream,
+        filters,
+        objects,
+      );
       documentDecodedBytes += accounted;
       if (documentDecodedBytes > MAX_DECODED_DOCUMENT_BYTES) {
         throw new ResourceLimitError(
@@ -486,6 +558,9 @@ export function checkDecodedStreamLimits(input) {
   } catch (error) {
     if (error instanceof ResourceLimitError || error instanceof UnsupportedStreamSyntaxError) {
       throw error;
+    }
+    if (error instanceof DecodeError) {
+      throw new UnsupportedStreamSyntaxError(error.message);
     }
     if (error instanceof RangeError) {
       throw new UnsupportedStreamSyntaxError(
