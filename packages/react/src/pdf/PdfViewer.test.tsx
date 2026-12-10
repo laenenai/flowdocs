@@ -1075,6 +1075,55 @@ describe('PdfViewer', () => {
     });
   });
 
+  it('asks for a corrected quote when the PDF text layer has unreadable glyphs', async () => {
+    const annotations = fakeAnnotations();
+    const renderer = fakeRenderer({pageCount: 1});
+    vi.mocked(renderer.handle.textPage).mockResolvedValue(
+      textChars('A\ufffdB'),
+    );
+    const onCreateThread = vi.fn(async () => ({}) as PdfCommentThread);
+    renderViewer({annotations, canAnnotate: true, renderer, onCreateThread});
+
+    const span = await screen.findByText('A\ufffdB');
+    selectTextRange(span, 0, 3);
+    fireEvent.mouseUp(span);
+    fireEvent.click(screen.getByRole('button', {name: 'Highlight'}));
+
+    expect(annotations.create).not.toHaveBeenCalled();
+    const quote = await screen.findByLabelText('Corrected quote');
+    expect((quote as HTMLTextAreaElement).value).toBe('A\ufffdB');
+    fireEvent.change(quote, {target: {value: 'AB'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Save comment'}));
+
+    await waitFor(() => expect(annotations.create).toHaveBeenCalledTimes(1));
+    expect(annotations.create).toHaveBeenCalledWith(
+      expect.objectContaining({kind: 'highlight', quote: 'AB'}),
+    );
+    await waitFor(() =>
+      expect(onCreateThread).toHaveBeenCalledWith(
+        expect.objectContaining({quote: 'AB'}),
+      ),
+    );
+  });
+
+  it('shows a warning on a saved quote that still has unreadable glyphs', async () => {
+    const annotations = fakeAnnotations([
+      seedAnnotation({kind: 'highlight', quote: 'A\ufffdB'}),
+    ]);
+    renderViewer({
+      annotations,
+      canAnnotate: true,
+      threads: [seedThread({quote: 'A\ufffdB'})],
+    });
+
+    fireEvent.click(
+      await screen.findByRole('button', {name: /Page 1, Ada/}),
+    );
+    expect(
+      await screen.findByText(/still contains unreadable glyphs/),
+    ).toBeTruthy();
+  });
+
   it('creates a small pin at the pointed position without a text selection', async () => {
     const annotations = fakeAnnotations();
     renderViewer({

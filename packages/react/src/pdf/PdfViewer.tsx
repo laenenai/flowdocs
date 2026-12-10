@@ -64,6 +64,10 @@ const PDF_PIN_SIZE = 12;
 const DEFAULT_VIEWPORT = {width: 800, height: 600};
 const TEXT_EXTRACTION_CONCURRENCY = 4;
 const LAYER_STYLE = {position: 'absolute', inset: 0} as const;
+// PDFium emits U+FFFD when a font's ToUnicode map has no Unicode entry for a
+// glyph. The page still renders, but the text is not trustworthy enough to
+// persist as a quote without the reader confirming it.
+const UNREADABLE_GLYPH = '\ufffd';
 const TEXT_FIND_STYLES = `
 .lce-pdf-text-layer span::selection { background: rgba(50, 120, 220, 0.35); }
 ::highlight(flowdoc-pdf-find) { background-color: rgba(255, 213, 79, 0.45); }
@@ -211,6 +215,10 @@ function bufferSize(buffer: PdfTileBuffer): {width: number; height: number} {
   return {width: buffer.width, height: buffer.height};
 }
 
+function hasUnreadableGlyphs(text: string): boolean {
+  return text.includes(UNREADABLE_GLYPH);
+}
+
 function selectedText(
   chars: PdfTextChar[],
   selection: PdfTextSelection,
@@ -349,6 +357,10 @@ export function PdfViewer({
   );
   const [replyBodies, setReplyBodies] = useState<Record<string, string>>({});
   const [pinComment, setPinComment] = useState('');
+  const [pendingMark, setPendingMark] = useState<CreateAnnotationInput | null>(
+    null,
+  );
+  const [pendingQuote, setPendingQuote] = useState('');
   const [commentsOpen, setCommentsOpen] = useState(true);
   const [hideResolved, setHideResolved] = useState(false);
   const [pinDrag, setPinDrag] = useState<{
@@ -1115,6 +1127,17 @@ export function PdfViewer({
     return stage === null ? selectionRef.current : readSelectionRange(stage);
   };
 
+  const createAnnotation = (input: CreateAnnotationInput): void => {
+    if (hasUnreadableGlyphs(input.quote)) {
+      setPendingMark(input);
+      setPendingQuote(input.quote);
+      setCommentsOpen(true);
+      setThreadMutationError(null);
+      return;
+    }
+    void persistAnnotation(input);
+  };
+
   const createTextMark = (kind: TextAnnotationKind) => {
     const current = currentSelection();
     const info = current === null ? undefined : pages?.[current.page];
@@ -1128,7 +1151,7 @@ export function PdfViewer({
       viewport: {scale: 1, offsetX: 0, offsetY: 0, rotation: info.rotation},
     });
     if (quads.length === 0) return;
-    void persistAnnotation({
+    createAnnotation({
       assetId: source.assetId,
       page: current.page,
       kind,
@@ -1164,7 +1187,7 @@ export function PdfViewer({
       if (anchor === undefined) return;
       rect = {x: anchor.x, y: anchor.y, w: PDF_PIN_SIZE, h: PDF_PIN_SIZE};
     }
-    void persistAnnotation({
+    createAnnotation({
       assetId: source.assetId,
       page: pageIndex,
       kind: 'pin',
@@ -1896,7 +1919,8 @@ export function PdfViewer({
         (assetThreads.length > 0 ||
           activeThreads.length > 0 ||
           activePendingThreadCreate !== null ||
-          needsPinComment) ? (
+          needsPinComment ||
+          pendingMark !== null) ? (
           <aside
             aria-label="PDF comment threads"
             className="lce-pdf-thread-panel"
@@ -1944,6 +1968,57 @@ export function PdfViewer({
             ) : null}
             {threadMutationError !== null ? (
               <p role="alert">{threadMutationError}</p>
+            ) : null}
+            {pendingMark !== null ? (
+              <form
+                aria-label="Review incomplete quote"
+                className="lce-pdf-pin-comment"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const corrected = pendingQuote.trim();
+                  if (corrected === '' || hasUnreadableGlyphs(corrected)) return;
+                  const input = {...pendingMark, quote: corrected};
+                  setPendingMark(null);
+                  setPendingQuote('');
+                  void persistAnnotation(input);
+                }}
+              >
+                <p role="alert">
+                  This PDF&apos;s embedded text has unreadable glyphs. Correct
+                  the quoted text before saving the comment.
+                </p>
+                <label>
+                  Corrected quote
+                  <textarea
+                    autoFocus
+                    onChange={(event) => setPendingQuote(event.target.value)}
+                    rows={3}
+                    value={pendingQuote}
+                  />
+                </label>
+                <div className="lce-pdf-pin-comment-actions">
+                  <button
+                    className="lce-pdf-button"
+                    disabled={
+                      pendingQuote.trim() === '' ||
+                      hasUnreadableGlyphs(pendingQuote)
+                    }
+                    type="submit"
+                  >
+                    Save comment
+                  </button>
+                  <button
+                    className="lce-pdf-button"
+                    onClick={() => {
+                      setPendingMark(null);
+                      setPendingQuote('');
+                    }}
+                    type="button"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
             ) : null}
             {needsPinComment && activeAnnotation !== undefined ? (
               <form
@@ -1999,7 +2074,15 @@ export function PdfViewer({
               return (
                 <section data-pdf-thread-panel={thread.id} key={thread.id}>
                   {thread.quote !== '' ? (
-                    <blockquote dir="auto">{thread.quote}</blockquote>
+                    <>
+                      <blockquote dir="auto">{thread.quote}</blockquote>
+                      {hasUnreadableGlyphs(thread.quote) ? (
+                        <p className="lce-pdf-unreadable" role="status">
+                          This quote still contains unreadable glyphs from the
+                          PDF text layer.
+                        </p>
+                      ) : null}
+                    </>
                   ) : null}
                   <strong>{thread.author.name}</strong>
                   {/* A text mark's body is its quote; the blockquote above

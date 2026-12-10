@@ -560,6 +560,19 @@
   background: #f5f7ff;
 }
 
+.lce-pdf-pin-comment [role='alert'] {
+  margin: 0;
+  color: #92400e;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.lce-pdf-unreadable {
+  margin: 6px 0 10px;
+  color: #92400e;
+  font-size: 12px;
+}
+
 .lce-pdf-pin-comment label {
   display: flex;
   flex-direction: column;

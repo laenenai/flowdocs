@@ -321,6 +321,17 @@ Text marks store one quad per visual line. Zero-area boxes from spaces and
 line separators are filtered out before annotation geometry is persisted, so a
 highlight carries only the rectangles a reader can actually see.
 
+Some PDFs ship a lossy `ToUnicode` map: the font renders correctly, but the
+text layer returns `U+FFFD` for glyphs whose Unicode entry is missing or
+explicitly `<FFFD>` (common in Arabic exports from office suites). No text
+extractor can recover those letters from the metadata alone; OCR or a corrected
+source PDF is required. The viewer treats such text as untrusted: creating a
+comment from a selection with `U+FFFD` opens a **Corrected quote** review
+instead of saving silently, and the save button stays disabled until the
+replacement characters are gone. Existing saved quotes that still contain
+`U+FFFD` are labelled in the thread panel. Re-export the document with a
+complete Unicode map when accurate copy/search is required.
+
 ## CSP and worker requirements
 
 Untrusted PDF rendering is a security boundary, so the host page that serves
