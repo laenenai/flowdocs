@@ -33,6 +33,7 @@ export default defineConfig({
   entry: {
     index: 'src/index.ts',
     core: 'src/core.ts',
+    provider: 'src/PdfProvider.tsx',
     pdfium: 'src/pdfium/index.ts',
     pdfWorker: 'src/pdfium/worker/pdfWorker.ts',
     pdfWorkerRenderer: 'src/pdfium/worker/workerRenderer.ts',
