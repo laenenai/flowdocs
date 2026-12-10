@@ -618,13 +618,15 @@ A PDF release is blocked until every item has passing evidence in the release
 PR. The required `security` and `pdfium-wasm` jobs must both be green; a red job
 blocks the feature.
 
-**Decision at 2026-12-10 (`d797b24`): NO-GO for production enablement.** Items
-1, 2, 5, 6, 7, and 8 are shipped with passing evidence; item 3 (caps) and item 4
-(active content) are engine-closed with named gaps for non-single-Flate codecs,
-generic object-count/depth accounting, XFA-only documents, and browser-level
-side-effect evidence. Blockers R1–R6, their compensating controls, and the GO
-conditions are in `reports/pdf-release-gate.md`. The flags stay false by
-default, so this is a configuration decision, not a merge blocker.
+**Decision at 2026-12-10 (`d797b24`, revised): NO-GO for production
+enablement.** Items 1, 2, 4, 6, 7, and 8 are shipped with passing evidence.
+Item 4 (active content) is closed by the Chromium/WebKit probe including
+XFA-only and committed side-effect observer controls. Item 3 (caps) still has
+R1's image-bitmap charging residual and R2's narrowed preflight-scope sign-off;
+item 5 is R6, whose signed exception remains pending. R4/R5 remain open.
+Blockers R1–R6, their compensating controls, and the GO conditions are in
+`reports/pdf-release-gate.md`. The flags stay false by default, so this is a
+configuration decision, not a merge blocker.
 
 | # | Gate item | Requirement |
 | --- | --- | --- |
