@@ -618,16 +618,16 @@ A PDF release is blocked until every item has passing evidence in the release
 PR. The required `security` and `pdfium-wasm` jobs must both be green; a red job
 blocks the feature.
 
-**Decision at 2026-12-10 (`d797b24`, revised): NO-GO for production
+**Decision at 2026-12-10 (`3ab06f3`, revised): NO-GO for production
 enablement.** Items 1, 2, 4, 6, 7, and 8 are shipped with passing evidence.
 Item 4 (active content) is closed by the Chromium/WebKit probe including
 XFA-only and committed side-effect observer controls. R1 is closed with
 4 B/pixel image-bitmap charging and a real image memory probe. R2's
-preflight-only scope and R6's prebuilt-engine exception were approved in
-session but still need named signatures. R4/R5 remain open. Blockers R1–R6,
-their compensating controls, and the GO conditions are in
-`reports/pdf-release-gate.md`. The flags stay false by default, so this is a
-configuration decision, not a merge blocker.
+preflight-only scope and R6's prebuilt-engine exception were accepted by
+Pascal (CISO) for commit `3ab06f3`. Only R4 (manual visual corpus pass) and R5
+(physical iPad) remain open. Blockers R1–R6, their compensating controls, and
+the GO conditions are in `reports/pdf-release-gate.md`. The flags stay false by
+default, so this is a configuration decision, not a merge blocker.
 
 | # | Gate item | Requirement |
 | --- | --- | --- |

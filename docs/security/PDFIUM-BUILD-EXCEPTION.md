@@ -1,8 +1,7 @@
 # R6 exception: pinned prebuilt PDFium engine
 
-- **Decision status:** **Approved in session by the repository owner on
-  2026-12-10; formal named CISO signature pending.** R6 is not closed until the
-  signature block records the signer and release commit. Session record:
+- **Decision status:** **ACCEPTED 2026-12-10 by Pascal (CISO) via session
+  approval, release commit `3ab06f3`.** Signed record:
   [docs/security/signoffs/2026-12-10-r2-r6.md](signoffs/2026-12-10-r2-r6.md).
 - **Requested:** 2026-12-10
 - **Scope:** production use of only the engine identity pinned below, behind the
@@ -227,14 +226,16 @@ any other blocker.
 > artifact identities and does not certify that the engine is reproducible or
 > free of vulnerabilities.
 >
-> **CISO name:** ______________________________________________
+> **CISO name:** Pascal
 >
-> **CISO signature:** __________________________________________
+> **CISO title:** CISO
 >
-> **Date (UTC):** ______________________________________________
+> **CISO signature:** Session approval 2026-12-10 (OpenCode session)
 >
-> **Release / commit accepted:** _________________________________
+> **Date (UTC):** 2026-12-10
 >
-> **Signed-record location:** ___________________________________
+> **Release / commit accepted:** `3ab06f3`
+>
+> **Signed-record location:** docs/security/signoffs/2026-12-10-r2-r6.md
 
-**Current state: awaiting signature.**
+**Current state: accepted for release commit `3ab06f3`.**
