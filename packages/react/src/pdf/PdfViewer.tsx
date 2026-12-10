@@ -37,6 +37,7 @@ import {
 } from './pdfThreads';
 import {
   buildTextSpans,
+  logicalTextChars,
   readSelectionRange,
   renderTextSpans,
 } from './viewer/textLayer';
@@ -145,9 +146,10 @@ function visiblePages(
   pages: PdfPageInfo[],
   offsets: number[],
   camera: CameraState,
+  buffer = 0,
 ): number[] {
-  const top = -camera.y / camera.scale;
-  const bottom = top + camera.viewportHeight / camera.scale;
+  const top = -camera.y / camera.scale - buffer;
+  const bottom = top + camera.viewportHeight / camera.scale + buffer * 2;
   const visible: number[] = [];
   for (let index = 0; index < pages.length; index += 1) {
     const pageTop = offsets[index] ?? 0;
@@ -221,7 +223,8 @@ function selectedText(
   return chars
     .slice(start, Math.max(start, end))
     .map((char) => String.fromCodePoint(char.unicode))
-    .join('');
+    .join('')
+    .trim();
 }
 
 function closeBuffer(buffer: PdfTileBuffer): void {
@@ -316,6 +319,9 @@ export function PdfViewer({
   const [renderRequest, setRenderRequest] = useState<RenderRequest | null>(
     null,
   );
+  // Page containers are mounted with a viewport of slack so a page exists
+  // before it enters view; tiles still render only for the exact viewport.
+  const [mountedPages, setMountedPages] = useState<number[]>([]);
   const [textPages, setTextPages] = useState<PdfTextChar[][]>([]);
   const [annotationItems, setAnnotationItems] = useState<PdfAnnotation[]>([]);
   const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(
@@ -377,6 +383,7 @@ export function PdfViewer({
   if (schedulerRef.current === null) schedulerRef.current = new TileScheduler();
   const pageRef = useRef(page);
   const offsetsRef = useRef<number[]>([]);
+  const worldWidthRef = useRef(0);
   const retainedPagesRef = useRef<number[]>([]);
   const canvasLayersRef = useRef(new Map<number, HTMLDivElement>());
   const textLayersRef = useRef(new Map<number, HTMLDivElement>());
@@ -600,7 +607,7 @@ export function PdfViewer({
         if (pageIndex === undefined) return;
         let extracted: PdfTextChar[];
         try {
-          extracted = await handle.textPage(pageIndex);
+          extracted = logicalTextChars(await handle.textPage(pageIndex));
         } catch {
           extracted = [];
         }
@@ -630,28 +637,61 @@ export function PdfViewer({
     if (stage === null || world === null) return;
     const offsets = pageOffsets(pages);
     offsetsRef.current = offsets;
+    const worldWidth = Math.max(0, ...pages.map((info) => info.widthPt));
+    worldWidthRef.current = worldWidth;
+    const lastPage = pages.at(-1);
+    const worldHeight =
+      (offsets.at(-1) ?? 0) + (lastPage?.heightPt ?? 0);
     const scheduler = schedulerRef.current!;
+    let lastFrameAt = 0;
+    const requestRender = (cameraState: CameraState) => {
+      const currentPage = pageAtViewport(pages, offsets, cameraState);
+      if (currentPage !== null && currentPage + 1 !== pageRef.current) {
+        pageRef.current = currentPage + 1;
+        setPage(currentPage + 1);
+        onPageChangeRef.current?.(currentPage + 1);
+      }
+      const visible = visiblePages(pages, offsets, cameraState);
+      // Mount one viewport of slack. A fast wheel or drag then reveals a real
+      // page instead of grey until the camera settles.
+      const mounted = visiblePages(
+        pages,
+        offsets,
+        cameraState,
+        cameraState.viewportHeight / cameraState.scale,
+      );
+      setMountedPages((previous) =>
+        previous.length === mounted.length &&
+        previous.every((pageIndex, index) => pageIndex === mounted[index])
+          ? previous
+          : mounted,
+      );
+      for (const previous of retainedPagesRef.current) {
+        if (!mounted.includes(previous)) {
+          scheduler.releasePage(previous);
+          fullPageScalesRef.current.delete(previous);
+        }
+      }
+      retainedPagesRef.current = mounted;
+      const generation = ++generationRef.current;
+      setRenderRequest({generation, pages: visible, camera: cameraState});
+    };
     const camera = new Camera(world, {
+      onFrame: (cameraState) => {
+        // Re-render while the finger/wheel is still moving, at a rate the
+        // engine can sustain. The settle below always snaps to the exact view.
+        const now = performance.now();
+        if (now - lastFrameAt < 90) return;
+        lastFrameAt = now;
+        requestRender(cameraState);
+      },
       onSettle: (cameraState) => {
+        lastFrameAt = performance.now();
         setZoom(cameraState.scale);
-        const currentPage = pageAtViewport(pages, offsets, cameraState);
-        if (currentPage !== null && currentPage + 1 !== pageRef.current) {
-          pageRef.current = currentPage + 1;
-          setPage(currentPage + 1);
-          onPageChangeRef.current?.(currentPage + 1);
-        }
-        const next = visiblePages(pages, offsets, cameraState);
-        for (const previous of retainedPagesRef.current) {
-          if (!next.includes(previous)) {
-            scheduler.releasePage(previous);
-            fullPageScalesRef.current.delete(previous);
-          }
-        }
-        retainedPagesRef.current = next;
-        const generation = ++generationRef.current;
-        setRenderRequest({generation, pages: next, camera: cameraState});
+        requestRender(cameraState);
       },
     });
+    camera.setContent(worldWidth, worldHeight);
     cameraRef.current = camera;
     const updateViewport = () => {
       camera.setViewport(
@@ -681,7 +721,7 @@ export function PdfViewer({
       );
       camera.setTransform(
         scale,
-        (width - info.widthPt * scale) / 2,
+        (width - worldWidthRef.current * scale) / 2,
         Math.max(24, (height - info.heightPt * scale) / 2) -
           (offsets[pageIndex] ?? 0) * scale,
       );
@@ -717,6 +757,7 @@ export function PdfViewer({
       textLayersRef.current.clear();
       retainedPagesRef.current = [];
       fullPageScalesRef.current.clear();
+      setMountedPages([]);
     };
   }, [pages]);
 
@@ -992,6 +1033,24 @@ export function PdfViewer({
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [onClose, setPinPlacement]);
 
+  // The viewer is a modal surface. Without this, a wheel over the toolbar or
+  // comment rail chains to the host page and the document behind it scrolls.
+  useEffect(() => {
+    const body = document.body;
+    const previousOverflow = body.style.overflow;
+    const previousOverscroll = body.style.overscrollBehavior;
+    const previousPadding = body.style.paddingRight;
+    const scrollbar = window.innerWidth - document.documentElement.clientWidth;
+    body.style.overflow = 'hidden';
+    body.style.overscrollBehavior = 'none';
+    if (scrollbar > 0) body.style.paddingRight = `${scrollbar}px`;
+    return () => {
+      body.style.overflow = previousOverflow;
+      body.style.overscrollBehavior = previousOverscroll;
+      body.style.paddingRight = previousPadding;
+    };
+  }, []);
+
   const reportAnnotationError = (
     operation: PdfAnnotationOperation,
     error: unknown,
@@ -1128,22 +1187,25 @@ export function PdfViewer({
     const worldY = (clientY - bounds.top - y) / scale;
     const pageIndex = pages.findIndex((info, index) => {
       const top = offsetsRef.current[index] ?? 0;
+      const left = (worldWidthRef.current - info.widthPt) / 2;
       return (
-        worldX >= 0 &&
-        worldX <= info.widthPt &&
+        worldX >= left &&
+        worldX <= left + info.widthPt &&
         worldY >= top &&
         worldY <= top + info.heightPt
       );
     });
     if (pageIndex < 0) return;
     const info = pages[pageIndex]!;
+    const pageLeft = (worldWidthRef.current - info.widthPt) / 2;
+    const localX = worldX - pageLeft;
     const localY = worldY - (offsetsRef.current[pageIndex] ?? 0);
     // Annotation rects live in CropBox-local PDF space (origin bottom-left),
     // while the click is page-local from the top. Invert through the same
     // rotation-aware mapping the annotation layer renders with.
     const pdfRect = viewportRectToPdf(
       {
-        left: worldX - PDF_PIN_SIZE / 2,
+        left: localX - PDF_PIN_SIZE / 2,
         top: localY - PDF_PIN_SIZE / 2,
         width: PDF_PIN_SIZE,
         height: PDF_PIN_SIZE,
@@ -1185,8 +1247,11 @@ export function PdfViewer({
     if (stage === null || camera === null) return null;
     const bounds = stage.getBoundingClientRect();
     const {x, y, scale} = camera.getState();
+    const info = pages?.[pageIndex];
+    const pageLeft =
+      info === undefined ? 0 : (worldWidthRef.current - info.widthPt) / 2;
     return {
-      x: (clientX - bounds.left - x) / scale,
+      x: (clientX - bounds.left - x) / scale - pageLeft,
       y: (clientY - bounds.top - y) / scale - (offsetsRef.current[pageIndex] ?? 0),
     };
   };
@@ -1410,7 +1475,7 @@ export function PdfViewer({
           // old page would never be released.
           camera.setTransform(
             scale,
-            (stage.clientWidth - info.widthPt * scale) / 2,
+            (stage.clientWidth - worldWidthRef.current * scale) / 2,
             -(offsetsRef.current[next - 1] ?? 0) * scale,
           );
         } else {
@@ -1460,7 +1525,7 @@ export function PdfViewer({
     const pageOffset = offsetsRef.current[thread.anchor.page] ?? 0;
     camera.setTransform(
       scale,
-      (stage.clientWidth - info.widthPt * scale) / 2,
+      (stage.clientWidth - worldWidthRef.current * scale) / 2,
       -pageOffset * scale -
         (displayed.top + displayed.height / 2) * scale +
         stage.clientHeight * 0.38,
@@ -1934,20 +1999,20 @@ export function PdfViewer({
               return (
                 <section data-pdf-thread-panel={thread.id} key={thread.id}>
                   {thread.quote !== '' ? (
-                    <blockquote>{thread.quote}</blockquote>
+                    <blockquote dir="auto">{thread.quote}</blockquote>
                   ) : null}
                   <strong>{thread.author.name}</strong>
                   {/* A text mark's body is its quote; the blockquote above
                       already shows it, so do not repeat it. */}
                   {thread.body !== thread.quote ? (
-                    <p>{thread.body}</p>
+                    <p dir="auto">{thread.body}</p>
                   ) : null}
                   {thread.replies.length > 0 ? (
                     <ul>
                       {thread.replies.map((reply) => (
                         <li key={reply.id}>
                           <strong>{reply.author.name}</strong>
-                          <p>{reply.body}</p>
+                          <p dir="auto">{reply.body}</p>
                         </li>
                       ))}
                     </ul>
@@ -2044,7 +2109,10 @@ export function PdfViewer({
                               </span>
                             ) : null}
                           </span>
-                          <span className="lce-pdf-comment-snippet">
+                          <span
+                            className="lce-pdf-comment-snippet"
+                            dir="auto"
+                          >
                             {commentSummary(thread)}
                           </span>
                           {replies > 0 ? (
@@ -2106,7 +2174,7 @@ export function PdfViewer({
                 willChange: 'transform',
               }}
             >
-              {(renderRequest?.pages ?? []).map((pageIndex) => {
+              {mountedPages.map((pageIndex) => {
                 const info = pages[pageIndex];
                 if (info === undefined) return null;
                 return (
@@ -2116,7 +2184,8 @@ export function PdfViewer({
                     key={pageIndex}
                     style={{
                       position: 'absolute',
-                      left: 0,
+                      // Mixed page sizes share one centred document column.
+                      left: (worldWidth - info.widthPt) / 2,
                       top: offsets[pageIndex] ?? 0,
                       width: info.widthPt,
                       height: info.heightPt,

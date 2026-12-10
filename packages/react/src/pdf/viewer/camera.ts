@@ -8,6 +8,8 @@ export type CameraState = {
 
 export type CameraOptions = {
   onSettle?: (state: CameraState) => void;
+  /** Fires on each animation frame after a pan/zoom transform is applied. */
+  onFrame?: (state: CameraState) => void;
   settleDelay?: number;
 };
 
@@ -18,17 +20,21 @@ export class Camera {
   private scale = 1;
   private viewportWidth = 0;
   private viewportHeight = 0;
+  private contentWidth = 0;
+  private contentHeight = 0;
   private frame: number | null = null;
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
   private readonly onSettle: (state: CameraState) => void;
+  private readonly onFrame: (state: CameraState) => void;
   private readonly settleDelay: number;
 
   constructor(
     private readonly element: HTMLElement,
-    {onSettle = () => {}, settleDelay = 120}: CameraOptions = {},
+    {onSettle = () => {}, onFrame = () => {}, settleDelay = 120}: CameraOptions = {},
   ) {
     this.onSettle = onSettle;
+    this.onFrame = onFrame;
     this.settleDelay = settleDelay;
   }
 
@@ -45,6 +51,19 @@ export class Camera {
   setViewport(width: number, height: number): void {
     this.viewportWidth = width;
     this.viewportHeight = height;
+    if (this.clampPosition()) this.scheduleFrame();
+    this.scheduleSettle();
+  }
+
+  /**
+   * Declares the document's world size. Panning and zooming then stop at the
+   * content edges (centring when the whole document fits) instead of drifting
+   * into an empty grey plane.
+   */
+  setContent(width: number, height: number): void {
+    this.contentWidth = Math.max(0, width);
+    this.contentHeight = Math.max(0, height);
+    if (this.clampPosition()) this.scheduleFrame();
     this.scheduleSettle();
   }
 
@@ -56,6 +75,7 @@ export class Camera {
     this.scale = scale;
     this.x = x;
     this.y = y;
+    this.clampPosition();
     this.scheduleFrame();
     this.scheduleSettle();
   }
@@ -63,6 +83,7 @@ export class Camera {
   pan(dx: number, dy: number): void {
     this.x += dx;
     this.y += dy;
+    this.clampPosition();
     this.scheduleFrame();
     this.scheduleSettle();
   }
@@ -72,6 +93,7 @@ export class Camera {
     this.x = point.x - (point.x - this.x) * factor;
     this.y = point.y - (point.y - this.y) * factor;
     this.scale = nextScale;
+    this.clampPosition();
     this.scheduleFrame();
     this.scheduleSettle();
   }
@@ -82,6 +104,39 @@ export class Camera {
       this.settleTimer = null;
     }
     if (!this.destroyed) this.onSettle(this.getState());
+  }
+
+  private clampPosition(): boolean {
+    if (
+      this.contentWidth <= 0 ||
+      this.contentHeight <= 0 ||
+      this.viewportWidth <= 0 ||
+      this.viewportHeight <= 0 ||
+      this.scale <= 0
+    ) {
+      return false;
+    }
+    const margin = 24;
+    const contentWidth = this.contentWidth * this.scale;
+    const contentHeight = this.contentHeight * this.scale;
+    const nextX =
+      contentWidth <= this.viewportWidth - margin * 2
+        ? (this.viewportWidth - contentWidth) / 2
+        : Math.min(
+            margin,
+            Math.max(this.viewportWidth - contentWidth - margin, this.x),
+          );
+    const nextY =
+      contentHeight <= this.viewportHeight - margin * 2
+        ? (this.viewportHeight - contentHeight) / 2
+        : Math.min(
+            margin,
+            Math.max(this.viewportHeight - contentHeight - margin, this.y),
+          );
+    if (nextX === this.x && nextY === this.y) return false;
+    this.x = nextX;
+    this.y = nextY;
+    return true;
   }
 
   destroy(): void {
@@ -102,6 +157,7 @@ export class Camera {
       this.frame = null;
       this.element.style.transformOrigin = '0 0';
       this.element.style.transform = `translate3d(${this.x}px, ${this.y}px, 0) scale(${this.scale})`;
+      this.onFrame(this.getState());
     });
   }
 

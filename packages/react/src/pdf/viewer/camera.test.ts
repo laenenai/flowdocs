@@ -20,7 +20,8 @@ describe('Camera', () => {
       callbacks.delete(id);
     });
     const element = document.createElement('div');
-    const camera = new Camera(element);
+    const onFrame = vi.fn();
+    const camera = new Camera(element, {onFrame});
 
     camera.setViewport(800, 600);
     camera.pan(20, 30);
@@ -43,6 +44,26 @@ describe('Camera', () => {
     expect(element.style.transform).toBe(
       'translate3d(-240px, 10px, 0px) scale(4)',
     );
+    expect(onFrame).toHaveBeenCalledTimes(1);
+    expect(onFrame).toHaveBeenCalledWith(camera.getState());
+    camera.destroy();
+  });
+
+  it('stops at the document edges and centres content that fits', () => {
+    const element = document.createElement('div');
+    const camera = new Camera(element);
+    camera.setViewport(800, 600);
+    camera.setContent(600, 400);
+    expect(camera.getState()).toMatchObject({x: 100, y: 100});
+
+    camera.pan(1000, 1000);
+    expect(camera.getState()).toMatchObject({x: 100, y: 100});
+
+    camera.setContent(1600, 1200);
+    camera.pan(10000, 10000);
+    expect(camera.getState()).toMatchObject({x: 24, y: 24});
+    camera.pan(-10000, -10000);
+    expect(camera.getState()).toMatchObject({x: -824, y: -624});
     camera.destroy();
   });
 

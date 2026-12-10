@@ -136,6 +136,34 @@ describe('buildSelectionQuads', () => {
     ).toEqual([{x: 18, y: 20, w: 18, h: 12}]);
   });
 
+  it('drops zero-area quads emitted for spaces and line separators', () => {
+    expect(
+      buildSelectionQuads({
+        chars: [character(0x20, {w: 0, h: 0})],
+        start: 0,
+        end: 1,
+        page,
+        viewport,
+      }),
+    ).toEqual([]);
+
+    const quads = buildSelectionQuads({
+      chars: [
+        character(65, {x: 110, w: 10, h: 10}),
+        character(0x20, {x: 120, w: 0, h: 0}),
+        character(66, {x: 125, w: 10, h: 10}),
+      ],
+      start: 0,
+      end: 3,
+      page,
+      viewport,
+    });
+    // The zero-width space joins its neighbours on one line, so the run is one
+    // quad that spans the visual gap instead of emitting an empty quad.
+    expect(quads).toHaveLength(1);
+    expect(quads[0]).toMatchObject({x: 10, y: 160, w: 25, h: 10});
+  });
+
   it('returns no quads for an empty or out-of-range selection', () => {
     expect(buildSelectionQuads({chars: [], start: 0, end: 0, page, viewport})).toEqual(
       [],

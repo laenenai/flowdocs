@@ -303,6 +303,24 @@ annotation and thread mutation controls are hidden. A host must also refresh
 annotation geometry, not the thread list. Do not render a second selected-thread
 panel beside the viewer: the viewer owns the list, selection, and page jump.
 
+## Text extraction and selection
+
+The text layer preserves PDFium's reading order for left-to-right documents,
+including the exact CR/LF characters at physical line wraps, so native
+selection, clipboard copy, and annotation quotes stay byte-identical to the
+engine's text.
+
+Right-to-left lines need more work because PDFium emits visual left-to-right
+runs. The viewer reorders those runs into logical order while keeping each
+shaped word and embedded Latin/digit run intact, repairs lam-alef ligatures
+identified by shared glyph boxes, and normalizes whitespace so Arabic quotes
+read naturally. Comment text renders with `dir="auto"` so the browser applies
+the correct bidi direction.
+
+Text marks store one quad per visual line. Zero-area boxes from spaces and
+line separators are filtered out before annotation geometry is persisted, so a
+highlight carries only the rectangles a reader can actually see.
+
 ## CSP and worker requirements
 
 Untrusted PDF rendering is a security boundary, so the host page that serves

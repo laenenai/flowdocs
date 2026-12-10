@@ -374,6 +374,16 @@ describe('PdfViewer', () => {
     expect(renderer.handle.close).toHaveBeenCalledTimes(1);
   });
 
+  it('locks the host page scroll while the modal is open', async () => {
+    const originalOverflow = document.body.style.overflow;
+    const view = renderViewer({});
+    await screen.findByText('1 / 3');
+    expect(document.body.style.overflow).toBe('hidden');
+
+    view.unmount();
+    expect(document.body.style.overflow).toBe(originalOverflow);
+  });
+
   it('navigates pages, disables at the ends, and reports changes', async () => {
     const onPageChange = vi.fn();
     renderViewer({initialPage: 2, onPageChange});
@@ -595,7 +605,7 @@ describe('PdfViewer', () => {
     expect(document.activeElement).toBe(close);
   });
 
-  it('renders visible pages only with all layers in one transformed container', async () => {
+  it('mounts a buffered page but only rasterizes the visible one', async () => {
     const renderer = fakeRenderer({pageCount: 2});
     renderViewer({renderer});
 
@@ -609,7 +619,12 @@ describe('PdfViewer', () => {
         ([pageIndex]) => pageIndex === 0,
       ),
     ).toBe(true);
-    expect(document.querySelector('[data-page="2"]')).toBeNull();
+    // One viewport of slack is mounted so a fast scroll never reveals grey
+    // between pages; the buffered page has no tiles until it enters view.
+    expect(document.querySelector('[data-page="2"]')).not.toBeNull();
+    expect(
+      document.querySelector('[data-page="2"] canvas[data-pdf-tile]'),
+    ).toBeNull();
 
     const world = document.querySelector('.lce-pdf-transform');
     const page = document.querySelector('[data-page="1"]');
@@ -620,8 +635,8 @@ describe('PdfViewer', () => {
     }
   });
 
-  it('releases buffers for pages that leave the viewport', async () => {
-    const renderer = fakeRenderer({pageCount: 2});
+  it('releases buffers for pages that leave the mounted window', async () => {
+    const renderer = fakeRenderer({pageCount: 3});
     const firstPageBuffers: ImageBitmap[] = [];
     vi.mocked(renderer.handle.renderTile).mockImplementation(
       async (pageIndex, clip, scale) => {
@@ -640,6 +655,12 @@ describe('PdfViewer', () => {
     fireEvent.click(screen.getByRole('button', {name: 'Next page'}));
     await waitFor(() => {
       expect(document.querySelectorAll('[data-page="2"] canvas')).toHaveLength(4);
+    });
+    // Page 1 is still inside the one-viewport mount buffer.
+    expect(document.querySelector('[data-page="1"]')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', {name: 'Next page'}));
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-page="3"] canvas')).toHaveLength(4);
     });
     expect(document.querySelector('[data-page="1"]')).toBeNull();
     for (const buffer of firstPageBuffers) {
@@ -908,7 +929,7 @@ describe('PdfViewer', () => {
         assetId: source.assetId,
         page: 0,
         kind: 'pin',
-        geometry: {rect: {x: 194, y: 486, w: 12, h: 12}},
+        geometry: {rect: {x: 100, y: 486, w: 12, h: 12}},
       }),
     );
     expect(screen.queryByText(/Click the page to place a pin/)).toBeNull();
@@ -1075,7 +1096,7 @@ describe('PdfViewer', () => {
       assetId: source.assetId,
       page: 0,
       kind: 'pin',
-      geometry: {rect: {x: 300, y: 390, w: 12, h: 12}},
+      geometry: {rect: {x: 206, y: 390, w: 12, h: 12}},
       quote: '',
       style: {},
       authorId: '',
@@ -1138,7 +1159,9 @@ describe('PdfViewer', () => {
         document.querySelector('[data-annotation-id="annotation-other-page"]'),
       ).not.toBeNull();
     });
-    expect(document.querySelector('[data-annotation-id="annotation-1"]')).toBeNull();
+    // Page 1 stays mounted inside the buffered window, so its mark is still in
+    // the DOM while the reader is on page 2.
+    expect(document.querySelector('[data-annotation-id="annotation-1"]')).not.toBeNull();
     expect((await annotations.store.list(source.assetId)).map(({id}) => id).sort()).toEqual([
       'annotation-1',
       'annotation-other-page',

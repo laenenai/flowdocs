@@ -138,16 +138,19 @@ export function buildSelectionQuads({
     rotation: viewport.rotation,
     scale: viewport.scale,
   });
-  return spans.map((span) =>
-    viewportRectToPdf(
-      {
-        left: span.left + viewport.offsetX,
-        top: span.top + viewport.offsetY,
-        width: span.width,
-        height: span.height,
-      },
-      page,
-      viewport,
-    ),
-  );
+  return spans
+    .filter((span) => span.width > 0 && span.height > 0)
+    .map((span) =>
+      viewportRectToPdf(
+        {
+          left: span.left + viewport.offsetX,
+          top: span.top + viewport.offsetY,
+          width: span.width,
+          height: span.height,
+        },
+        page,
+        viewport,
+      ),
+    )
+    .filter((quad) => quad.w > 0 && quad.h > 0);
 }

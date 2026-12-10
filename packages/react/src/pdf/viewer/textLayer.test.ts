@@ -3,6 +3,7 @@ import {afterEach, describe, expect, it} from 'vitest';
 import type {PdfTextChar} from '../types';
 import {
   buildTextSpans,
+  logicalTextChars,
   readSelectionRange,
   renderTextSpans,
   type TextLayerViewport,
@@ -109,6 +110,104 @@ describe('buildTextSpans', () => {
       expect(span).toMatchObject({left, top, width, height});
     },
   );
+});
+
+describe('logicalTextChars', () => {
+  it('reorders visually ordered Arabic runs into logical reading order', () => {
+    const chars = [
+      character(0x646, {x: 10}), // ن
+      character(0x635, {x: 16}), // ص
+      character(0x20, {x: 22, w: 0, h: 0}), // space
+      character(0x647, {x: 28}), // ه
+      character(0x630, {x: 34}), // ذ
+      character(0x627, {x: 40}), // ا
+    ];
+
+    const logical = logicalTextChars(chars);
+    expect(logical.map((char) => char.unicode)).toEqual([
+      0x647, 0x630, 0x627, 0x20, 0x646, 0x635,
+    ]);
+    expect(
+      buildTextSpans(logical, {...viewport, scale: 1})
+        .map((span) => span.text)
+        .join(''),
+    ).toBe('هذا نص');
+  });
+
+  it('restores a lam-alef ligature only when the glyph boxes coincide', () => {
+    const chars = [
+      character(0x644, {x: 10}), // ل
+      character(0x627, {x: 10}), // ا same box: ligature, already logical
+      character(0x20, {x: 16, w: 0, h: 0}),
+      character(0x627, {x: 22}), // ا
+      character(0x644, {x: 22}), // ل same box: visual pair to swap
+    ];
+    expect(logicalTextChars(chars).map((char) => char.unicode)).toEqual([
+      0x644, 0x627, 0x20, 0x644, 0x627,
+    ]);
+
+    const article = [
+      character(0x627, {x: 10, w: 1.1}), // ا
+      character(0x644, {x: 16, w: 2.6}), // ل distinct box: keep
+    ];
+    expect(logicalTextChars(article).map((char) => char.unicode)).toEqual([
+      0x627, 0x644,
+    ]);
+  });
+
+  it('keeps LTR text and its physical line wraps byte-for-byte', () => {
+    const chars = [
+      character(0x61, {x: 10}),
+      character(0x0d, {x: 16, w: 0, h: 0}),
+      character(0x0a, {x: 16, w: 0, h: 0}),
+      character(0x62, {x: 10, y: 60}),
+    ];
+    expect(
+      buildTextSpans(logicalTextChars(chars), {...viewport, scale: 1})
+        .map((span) => span.text)
+        .join(''),
+    ).toBe('a\r\nb');
+  });
+
+  it('collapses wrapped whitespace and restores spacing after punctuation', () => {
+    const chars = [
+      character(0x627, {x: 10}),
+      character(0x644, {x: 16}),
+      character(0x64a, {x: 22}),
+      character(0x633, {x: 28}),
+      character(0x627, {x: 34}),
+      character(0x631, {x: 40}),
+      character(0x2e, {x: 46, w: 1}),
+      character(0x627, {x: 52}),
+      character(0x644, {x: 58}),
+      character(0x62c, {x: 64}),
+      character(0x645, {x: 70}),
+      character(0x644, {x: 76}),
+      character(0x629, {x: 82}),
+      character(0x20, {x: 88, w: 0, h: 0}),
+      character(0x20, {x: 90, w: 0, h: 0}),
+      character(0x639, {x: 96}),
+      character(0x644, {x: 102}),
+      character(0x649, {x: 108}),
+    ];
+    expect(
+      buildTextSpans(logicalTextChars(chars), {...viewport, scale: 1})
+        .map((span) => span.text)
+        .join(''),
+    ).toBe('على اليسار. الجملة');
+  });
+
+  it('leaves LTR lines in their extracted order', () => {
+    const chars = [
+      character(0x41, {x: 10}),
+      character(0x42, {x: 16}),
+      character(0x20, {x: 22, w: 0, h: 0}),
+      character(0x43, {x: 28}),
+    ];
+    expect(logicalTextChars(chars).map((char) => char.unicode)).toEqual([
+      0x41, 0x42, 0x20, 0x43,
+    ]);
+  });
 });
 
 describe('renderTextSpans', () => {

@@ -10,6 +10,7 @@
   padding: 24px;
   background: rgb(15 23 42 / 0.55);
   backdrop-filter: blur(3px);
+  overscroll-behavior: contain;
 }
 
 .lce-pdf-panel {
@@ -247,6 +248,7 @@
   overflow: hidden;
   background: #e9edf3;
   cursor: grab;
+  overscroll-behavior: none;
   touch-action: none;
 }
 
@@ -312,6 +314,7 @@
   border-left: 1px solid #e5e7eb;
   background: #ffffff;
   box-shadow: -12px 0 24px rgb(15 23 42 / 0.06);
+  overscroll-behavior: contain;
   font:
     13px/1.5 ui-sans-serif,
     system-ui,
