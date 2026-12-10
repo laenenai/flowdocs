@@ -811,6 +811,33 @@ describe('PdfViewer', () => {
     );
   });
 
+  it('reopens the composer when the reader clicks a pin that has no comment', async () => {
+    const annotations = fakeAnnotations([seedAnnotation({quote: ''})]);
+    const onCreateThread = vi.fn(async () => ({}) as PdfCommentThread);
+    renderViewer({annotations, canAnnotate: true, onCreateThread});
+    const pin = await waitFor(() => {
+      const element = document.querySelector<HTMLButtonElement>(
+        '[data-pdf-annotation-pin]',
+      );
+      expect(element).not.toBeNull();
+      return element!;
+    });
+
+    fireEvent.click(pin);
+    const comment = await screen.findByLabelText('Comment on this pin');
+    fireEvent.change(comment, {target: {value: 'Comment written later'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Add comment'}));
+
+    await waitFor(() => expect(onCreateThread).toHaveBeenCalledTimes(1));
+    expect(onCreateThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: 'Comment written later',
+        page: 0,
+        quote: '',
+      }),
+    );
+  });
+
   it('cancels pin placement with Escape without closing the viewer', async () => {
     const annotations = fakeAnnotations();
     renderViewer({annotations, canAnnotate: true});

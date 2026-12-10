@@ -665,3 +665,12 @@
   pointer-events: none;
   transform: translate(-50%, -50%);
 }
+
+/* A 14px marker is hard to hit; keep the chip small but give it a 26px
+   transparent target so a bare pin can always be opened to add a comment. */
+.lce-pdf-annotation-pin::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+}

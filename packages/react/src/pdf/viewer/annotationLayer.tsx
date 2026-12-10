@@ -142,7 +142,7 @@ export function PdfAnnotationLayer({
         if (annotation.kind === 'pin' && annotation.geometry.rect !== undefined) {
           return (
             <button
-              aria-label="Select pin annotation"
+              aria-label="Add a comment to this pin"
               className={
                 draggingId === annotation.id
                   ? 'lce-pdf-annotation-pin lce-pdf-pin-dragging'
@@ -155,6 +155,7 @@ export function PdfAnnotationLayer({
               data-pdf-annotation-pin=""
               key={annotation.id}
               onClick={() => onSelect(annotation.id)}
+              title="Add a comment"
               onPointerCancel={(event) => onPinPointerUp?.(annotation, event)}
               onPointerDown={(event) => onPinPointerDown?.(annotation, event)}
               onPointerMove={(event) => onPinPointerMove?.(annotation, event)}
