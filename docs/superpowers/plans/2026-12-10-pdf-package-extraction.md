@@ -919,6 +919,8 @@ git commit -m "feat(pdf): move the PDF provider into flowdoc-pdf"
 
 - [ ] **Step 1: Delete the moved implementation and tests**
 
+Before deleting anything, copy the `AssetsConfig.pdf and AssetSummary PDF metadata` describe block out of `packages/react/src/pdf/annotations.test.ts` into a scratch buffer (or directly into `packages/react/src/assets/pdfHooks.test.ts` per Step 5). Step 5 depends on that block surviving this deletion.
+
 Run:
 
 ```bash
