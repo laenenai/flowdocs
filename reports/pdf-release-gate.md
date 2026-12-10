@@ -106,6 +106,11 @@ caffeinate -dimsu node scripts/pdf-e2e.mjs
 
 | Role | Name | Decision | Date |
 | --- | --- | --- | --- |
-| Engineering (CTO) | — | NO-GO pending R1–R6 | — |
+| Engineering (CTO) | maintainer | **Accept NO-GO**; `PDF_FEATURE_ENABLED` / `BFF_PDF_ENABLED` stay false; enable only after R1–R3 close and R4–R6 complete or are signed | 2026-12-10 |
 | Product (CPO) | — | — | — |
 | Security (CISO) | — | — | — |
+
+Accepted means the default-off capability may merge and ship; it does not
+authorize enabling PDF in any environment. The isolated E2E stack still opts in
+explicitly (`PDF_FEATURE_ENABLED=true`, `BFF_PDF_ENABLED=true`) because that is
+the only place the shipped path is exercised end to end.
