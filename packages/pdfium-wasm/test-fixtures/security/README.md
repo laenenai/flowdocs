@@ -55,6 +55,9 @@ node packages/pdfium-wasm/test-fixtures/security/generate.mjs
 | `inline-decode.pdf` | Valid `/D [0 1]` alongside independent `/DP << /Predictor 1 >>`; proves `/D` means Decode, not DecodeParms. |
 | `inline-space-ei.pdf` | Raw inline pixels followed by space EI space Q; opens after exact row-length EI selection. NUL/tab/FF/space/newline variants have direct tests. |
 | `inline-filtered-fake-ei.pdf` | Filtered RunLength data includes a fake whitespace EI inside a literal; preflight tries exact-size candidates and the document opens at the true EI. |
+| `inline-filtered-fake-ei-parms.pdf` | Valid LZW bytes include fake EI and indirect EarlyChange 0. Sandbox retries reject the fake candidate without retaining visited ids or aggregate charges; accepted work commits once. |
+| `repeated-filter.pdf`, `diamond-filter.pdf` | Repeated and diamond filter references are valid sibling paths, not cycles; both documents open. |
+| `repeated-image-dimensions.pdf` | Width and Height reuse one indirect integer, and the document opens. A separate three-node cycle still fails typed. |
 | `inline-predictor-bomb.pdf` | Two PNG-Up rows reconstruct content containing a nested Flate inline bomb; reconstruction precedes scanning and rejects before PDFium. TIFF 2, every PNG family, malformed rows, packed samples, and LZW predictor reconstruction have focused tests. |
 | `inline-dct.pdf`, `inline-missing-ei.pdf` | Inline DCT is unsupported, and `ID` without a valid whitespace-delimited EI is malformed; both reject before PDFium. |
 | `object-stream-bomb.pdf` | `/ObjStm /N 200000` exceeds the object inventory including outer definitions before PDFium. `object-stream.pdf` remains the valid exactly-one-pair boundary and opens. |
@@ -70,7 +73,7 @@ The committed PDFs make the security tests self-contained. They are not opaque
 blob inputs: the readable generator above is the authority for every object,
 stream, action, and payload. Provenance records SHA-256, byte counts, and the
 Node/zlib runtime. `security-fixtures-determinism.test.mjs` regenerates to a
-fresh directory and byte-compares all 56 committed PDFs and `provenance.json`
+fresh directory and byte-compares all 60 committed PDFs and `provenance.json`
 against the committed files.
 
 The 15 MiB quadratic-header stress case is intentionally **not committed**. The
@@ -92,8 +95,12 @@ definitions including ObjStm members, 64 indirect references per composed
 `/Length`/`/Filter`/`/DecodeParms` path, 4096 xref sections (including indirect
 xref types), 100,000 streams, 1,000,000 tokens, 64 MiB of scan-work units, and 64
 nested arrays/dictionaries. Every intermediate decode-stage output counts toward
-the 256 MiB aggregate, including images nested in decoded content. Excess and unexpected stack/depth failures become
-`OpenFailed` without handing the document to PDFium. Every 56-file fixture stays
+the 256 MiB aggregate, including images nested in decoded content. Reference ids are
+visited only on their active lookup path, so sibling/diamond reuse is valid while
+true cycles fail. Filtered-EI candidates use independent resolution and aggregate
+sandboxes, commit only accepted work, and cap both 64 attempts and 256 MiB total
+candidate work. Excess and unexpected stack/depth failures become
+`OpenFailed` without handing the document to PDFium. Every 60-file fixture stays
 below 200 KB. The 200,001-object rejection and exact 200,000-object acceptance
 cases are synthesized in memory because literal object headers cannot fit that
 fixture-size ceiling; the compact `deep-reference.pdf` and `xref-chain.pdf` files

@@ -406,6 +406,42 @@
       "notes": "Two PNG Up rows reconstruct a content stream containing a nested Flate inline-image bomb; transformed bytes contain no BI."
     },
     {
+      "id": "inline-filtered-fake-ei-indirect-early-change",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-filtered-fake-ei-parms.pdf",
+      "bytes": 606,
+      "sha256": "b4972af3eb110f4eb60681721f692a4b8251609acaff0195da270e2b733c9bc8",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Valid LZW image with fake EI data and indirect EarlyChange 0; rejected candidates must not poison later resolution."
+    },
+    {
+      "id": "repeated-filter-reference",
+      "path": "packages/pdfium-wasm/test-fixtures/security/repeated-filter.pdf",
+      "bytes": 578,
+      "sha256": "2381a8a7f3fcabfb7dafd08e87444ad7614f048c05956bb8af88ba99a74ed731",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Two elements reference the same FlateDecode object; sibling reuse is not a cycle and must open."
+    },
+    {
+      "id": "diamond-filter-reference",
+      "path": "packages/pdfium-wasm/test-fixtures/security/diamond-filter.pdf",
+      "bytes": 660,
+      "sha256": "fd5212e972b293603991d5256a9a51245fcd473f55bfa1e3aa6219be44476c02",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Filter array branches both reach the same codec object; diamond reuse is not a cycle."
+    },
+    {
+      "id": "repeated-image-dimensions",
+      "path": "packages/pdfium-wasm/test-fixtures/security/repeated-image-dimensions.pdf",
+      "bytes": 724,
+      "sha256": "96b26e1e7bb7de8ecc2fe887e9ef0dbfa9bac1941eaa596dde9648a678e5db97",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Width and Height share one indirect integer object; image accounting resolves both without a cycle."
+    },
+    {
       "id": "inline-dct-unsupported",
       "path": "packages/pdfium-wasm/test-fixtures/security/inline-dct.pdf",
       "bytes": 522,

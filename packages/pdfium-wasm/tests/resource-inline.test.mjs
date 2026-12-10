@@ -35,6 +35,25 @@ describe('inline image discovery', () => {
     },
   );
 
+  test('retries a fake EI with independently resolved indirect EarlyChange parms', () => {
+    expect(() => checkDecodedStreamLimits(fixture('inline-filtered-fake-ei-parms.pdf'))).not.toThrow();
+  });
+
+  test('bounds candidate count and wall time when every candidate is malformed', () => {
+    const encoded = Buffer.concat([
+      ...Array.from({length: 65}, () => Buffer.from([4, 65, 10, 69, 73, 32])),
+      Buffer.from([128]),
+    ]);
+    const content = Buffer.concat([
+      Buffer.from('q BI /W 5 /H 1 /CS /G /BPC 8 /F /RunLengthDecode ID\n', 'latin1'),
+      encoded,
+      Buffer.from('\nEI Q\n', 'latin1'),
+    ]);
+    const started = performance.now();
+    expect(() => checkDecodedStreamLimits(contentPdf(content))).toThrow(/64 tries|candidate work/);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   test.each([0, 9, 12, 32])('accepts ordinary whitespace %i before EI for unfiltered data', (whitespace) => {
     const content = Buffer.concat([
       Buffer.from('q BI /W 2 /H 2 /CS /G /BPC 8 ID\n', 'latin1'),

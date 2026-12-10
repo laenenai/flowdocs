@@ -489,22 +489,34 @@ function resolutionContext() {
 
 function resolveObject(value, objects, context = resolutionContext()) {
   let resolved = value;
-  while (resolved?.type === 'reference') {
-    const key = referenceKey(resolved.number, resolved.generation);
-    if (context.visited.has(key)) fail(`cyclic indirect object reference ${key}`);
-    if (context.depth >= MAX_REFERENCE_DEPTH) {
-      throw new ResourceLimitError(
-        `indirect object reference depth exceeds ${MAX_REFERENCE_DEPTH}`,
-      );
+  const entered = [];
+  try {
+    while (resolved?.type === 'reference') {
+      const key = referenceKey(resolved.number, resolved.generation);
+      if (context.visited.has(key)) fail(`cyclic indirect object reference ${key}`);
+      if (context.depth >= MAX_REFERENCE_DEPTH) {
+        throw new ResourceLimitError(
+          `indirect object reference depth exceeds ${MAX_REFERENCE_DEPTH}`,
+        );
+      }
+      context.visited.add(key);
+      entered.push(key);
+      context.depth++;
+      const definitions = objects.get(key);
+      if (definitions === undefined) fail(`referenced indirect object ${key} is missing`);
+      if (definitions.length !== 1) fail(`referenced indirect object ${key} is ambiguous`);
+      resolved = definitions[0].value;
     }
-    context.visited.add(key);
-    context.depth++;
-    const definitions = objects.get(key);
-    if (definitions === undefined) fail(`referenced indirect object ${key} is missing`);
-    if (definitions.length !== 1) fail(`referenced indirect object ${key} is ambiguous`);
-    resolved = definitions[0].value;
+    return resolved;
+  } finally {
+    // Reuse along a different path (siblings or a diamond) is not a cycle.
+    // Only ids below the currently active resolution stack remain visited.
+    for (const key of entered) context.visited.delete(key);
   }
-  return resolved;
+}
+
+function forkResolutionContext(context) {
+  return {visited: new Set(context.visited), depth: context.depth};
 }
 
 function filtersIn(dictionary, objects, names = {}) {
@@ -696,7 +708,7 @@ function rejectInlineImageCodecs(filters) {
   }
 }
 
-function scanInlineImages(decoded, objects, charge) {
+function scanInlineImages(decoded, objects, charge, currentCharge) {
   const source = latin1.decode(decoded);
   const parser = new Parser(source, objects);
   while (parser.position < source.length) {
@@ -740,23 +752,43 @@ function scanInlineImages(decoded, objects, charge) {
 
     let accepted = null;
     let candidates = 0;
+    let candidateWork = 0;
     let searchAt = dataStart;
     let lastError = null;
     while (accepted === null && candidates < 64) {
       const end = filteredInlineEnd(source, searchAt, dataStart);
       if (end === null) break;
       candidates++;
+      const candidateContext = forkResolutionContext(filterState.context);
+      const candidateState = {filters: filterState.filters, context: candidateContext};
+      const startingTotal = currentCharge();
+      let tentativeBytes = 0;
+      const tentativeCharge = (amount) => {
+        tentativeBytes += amount;
+        candidateWork += amount;
+        const projectedTotal = startingTotal + tentativeBytes;
+        if (
+          !Number.isSafeInteger(candidateWork) ||
+          !Number.isSafeInteger(projectedTotal) ||
+          candidateWork > MAX_DECODED_DOCUMENT_BYTES ||
+          projectedTotal > MAX_DECODED_DOCUMENT_BYTES
+        ) {
+          throw new ResourceLimitError(
+            `inline EI candidate work or decoded document exceeds ${MAX_DECODED_DOCUMENT_BYTES} bytes`,
+          );
+        }
+      };
       try {
         decodeStream(
           decoded.subarray(dataStart, end.dataEnd),
           stream,
-          filterState,
+          candidateState,
           objects,
-          charge,
+          tentativeCharge,
           true,
           expectedBytes,
         );
-        accepted = end;
+        accepted = {end, context: candidateContext, charged: tentativeBytes};
       } catch (error) {
         if (
           error instanceof ResourceLimitError ||
@@ -772,7 +804,11 @@ function scanInlineImages(decoded, objects, charge) {
     if (accepted === null) {
       fail(`filtered inline image has no exact-size EI candidate within 64 tries${lastError ? `: ${lastError.message}` : ''}`);
     }
-    parser.position = accepted.next;
+    // Failed attempts roll back both resolution state and aggregate charges.
+    // Successful work commits exactly once to the surrounding stream context.
+    filterState.context = accepted.context;
+    charge(accepted.charged);
+    parser.position = accepted.end.next;
   }
 }
 
@@ -852,7 +888,7 @@ export function checkDecodedStreamLimits(input) {
         });
       }
       if (isImage) continue;
-      scanInlineImages(data, objects, charge);
+      scanInlineImages(data, objects, charge, () => documentDecodedBytes);
     }
   } catch (error) {
     if (

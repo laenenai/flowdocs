@@ -676,6 +676,45 @@ function inlineFakeFilteredEi() {
   ))});
 }
 
+function inlineFakeFilteredEiIndirectParms() {
+  return document({content: (pdf) => {
+    const earlyChange = pdf.add('0');
+    const encoded = Buffer.from(
+      '8010400000000000000000000000000000000000000000000000000a4549200808',
+      'hex',
+    );
+    return pdf.addStream('', inlineStream(
+      `/LZWDecode /DP << /EarlyChange ${earlyChange} 0 R >>`,
+      encoded,
+      '/W 28 /H 1 /CS /G /BPC 8',
+    ));
+  }});
+}
+
+function repeatedFilterReference(diamond = false) {
+  return document({content: (pdf) => {
+    const filter = pdf.add('/FlateDecode');
+    const data = deflateSync(deflateSync(Buffer.from('q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n')));
+    if (!diamond) {
+      return pdf.addStream(`/Filter [${filter} 0 R ${filter} 0 R]`, data);
+    }
+    const left = pdf.add(`${filter} 0 R`);
+    const right = pdf.add(`${filter} 0 R`);
+    return pdf.addStream(`/Filter [${left} 0 R ${right} 0 R]`, data);
+  }});
+}
+
+function repeatedImageDimensions() {
+  return document({objects({pdf}) {
+    const dimensions = pdf.add('2');
+    pdf.addStream(
+      `/Subtype /Image /Width ${dimensions} 0 R /Height ${dimensions} 0 R ` +
+      '/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode',
+      jpegHeader(2, 2),
+    );
+  }});
+}
+
 function predictorInlineBomb() {
   const secondRow = inlineStream('/FlateDecode', compressedBomb());
   const firstRow = Buffer.alloc(secondRow.length, 32);
@@ -1033,6 +1072,30 @@ const FIXTURES = [
     file: 'inline-predictor-bomb.pdf',
     bytes: predictorInlineBomb(),
     notes: 'Two PNG Up rows reconstruct a content stream containing a nested Flate inline-image bomb; transformed bytes contain no BI.',
+  },
+  {
+    id: 'inline-filtered-fake-ei-indirect-early-change',
+    file: 'inline-filtered-fake-ei-parms.pdf',
+    bytes: inlineFakeFilteredEiIndirectParms(),
+    notes: 'Valid LZW image with fake EI data and indirect EarlyChange 0; rejected candidates must not poison later resolution.',
+  },
+  {
+    id: 'repeated-filter-reference',
+    file: 'repeated-filter.pdf',
+    bytes: repeatedFilterReference(),
+    notes: 'Two elements reference the same FlateDecode object; sibling reuse is not a cycle and must open.',
+  },
+  {
+    id: 'diamond-filter-reference',
+    file: 'diamond-filter.pdf',
+    bytes: repeatedFilterReference(true),
+    notes: 'Filter array branches both reach the same codec object; diamond reuse is not a cycle.',
+  },
+  {
+    id: 'repeated-image-dimensions',
+    file: 'repeated-image-dimensions.pdf',
+    bytes: repeatedImageDimensions(),
+    notes: 'Width and Height share one indirect integer object; image accounting resolves both without a cycle.',
   },
   {
     id: 'inline-dct-unsupported',

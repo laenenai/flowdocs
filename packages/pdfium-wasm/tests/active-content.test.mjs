@@ -169,7 +169,7 @@ describe('generated security fixture provenance', () => {
     expect(provenance.synthetic).toBe(true);
     expect(provenance.customerData).toBe(false);
     expect(provenance.generator).toBe('packages/pdfium-wasm/test-fixtures/security/generate.mjs');
-    expect(provenance.fixtures).toHaveLength(56);
+    expect(provenance.fixtures).toHaveLength(60);
     for (const record of provenance.fixtures) {
       const bytes = readFileSync(new URL(`../../../${record.path}`, import.meta.url));
       expect(record.bytes).toBe(bytes.length);
@@ -380,8 +380,25 @@ describe('resource limits fail closed with a typed error', () => {
     }
   });
 
-  test.each(['inline-decode.pdf', 'inline-space-ei.pdf', 'inline-filtered-fake-ei.pdf'])(
+  test.each([
+    'inline-decode.pdf',
+    'inline-space-ei.pdf',
+    'inline-filtered-fake-ei.pdf',
+    'inline-filtered-fake-ei-parms.pdf',
+  ])(
     'opens valid inline Decode, space-EI, and deterministic filtered-EI forms: %s',
+    (name) => {
+      const doc = facade.open_document(fixture(name));
+      try {
+        expect(doc.page_count()).toBe(1);
+      } finally {
+        doc.free();
+      }
+    },
+  );
+
+  test.each(['repeated-filter.pdf', 'diamond-filter.pdf', 'repeated-image-dimensions.pdf'])(
+    'opens repeated and diamond-shaped indirect references: %s',
     (name) => {
       const doc = facade.open_document(fixture(name));
       try {

@@ -94,6 +94,15 @@ describe('composed preflight budgets', () => {
     );
   });
 
+  test('rejects a true three-node reference cycle', () => {
+    const bytes = pdfWithStream(
+      '/Filter 2 0 R',
+      deflateSync(Buffer.from('q Q\n')),
+      '2 0 obj 3 0 R endobj\n3 0 obj 4 0 R endobj\n4 0 obj 2 0 R endobj\n',
+    );
+    expect(() => checkDecodedStreamLimits(bytes)).toThrow(/cyclic|depth/);
+  });
+
   test('counts an indirect /Type /XRef toward the xref section cap', () => {
     expect(() => checkDecodedStreamLimits(indirectXrefSectionAtCap())).toThrow(/xref section count exceeds 4096/);
   });
