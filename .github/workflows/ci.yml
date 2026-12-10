@@ -92,6 +92,7 @@ jobs:
       - run: npm ci
       - run: mise exec -- rustup target add wasm32-unknown-unknown
       - run: mise run pdf:build
+      - run: npm run build -w flowdoc-canonical
       - run: npm run build -w flowdoc
 
       - name: Install Playwright browsers and system dependencies

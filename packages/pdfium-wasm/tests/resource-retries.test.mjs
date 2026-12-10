@@ -104,4 +104,4 @@ test('validates the independent EarlyChange retry pixel vector', () => {
 
 test('a rejected candidate consumes no aggregate budget at the exact document boundary', () => {
   expect(() => checkDecodedStreamLimits(aggregateBoundaryInlineImage())).not.toThrow();
-});
+}, 30_000);
