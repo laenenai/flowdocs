@@ -187,8 +187,12 @@ afterEach(() => {
 describe('PDF comment threads', () => {
   it('filters wider thread records without a mapping copy', () => {
     const pdf = pdfThread({id: 'pdf-1'});
-    const text: PdfThreadLike = {anchor: {kind: 'text'}};
+    const text: PdfThreadLike = {
+      ...pdfThread({id: 'text-1'}),
+      anchor: {kind: 'text'},
+    };
     const image: PdfThreadLike = {
+      ...pdfThread({id: 'image-1'}),
       anchor: {kind: 'image', assetId: 'asset-1'},
     };
     const wider: PdfThreadLike[] = [pdf, text, image];
@@ -197,6 +201,12 @@ describe('PDF comment threads', () => {
       'pdf-1',
     ]);
     expect(wider).toHaveLength(3);
+  });
+
+  it('requires a full thread record, not just an anchor', () => {
+    // @ts-expect-error PdfThreadLike requires the thread fields, not only an anchor
+    const partial: PdfThreadLike = {anchor: {kind: 'pdf', assetId: 'asset-1'}};
+    expect(partial).toBeDefined();
   });
 
   it('renders badges only for PDF threads on the open asset and page', async () => {

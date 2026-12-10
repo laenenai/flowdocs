@@ -1,8 +1,8 @@
 import type {PdfAnnotation} from './annotations';
 import type {PdfCommentThread, PdfRect} from './types';
 
-/** Any record with an anchor; FlowDoc's `CommentThread` satisfies this. */
-export type PdfThreadLike = {
+/** A full thread record whose anchor may be any FlowDoc anchor kind. */
+export type PdfThreadLike = Omit<PdfCommentThread, 'anchor'> & {
   anchor: {kind: string; assetId?: string};
 };
 
