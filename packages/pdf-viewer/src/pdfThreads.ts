@@ -1,0 +1,39 @@
+import type {PdfAnnotation} from './annotations';
+import type {PdfCommentThread, PdfRect} from './types';
+
+/** Any record with an anchor; FlowDoc's `CommentThread` satisfies this. */
+export type PdfThreadLike = {
+  anchor: {kind: string; assetId?: string};
+};
+
+/** Only PDF anchors for the open asset may enter the viewer's thread layer. */
+export function pdfThreadsForAsset<T extends PdfThreadLike>(
+  threads: readonly T[],
+  assetId: string,
+): PdfCommentThread[] {
+  return threads.filter(
+    (thread): thread is T & PdfCommentThread =>
+      thread.anchor.kind === 'pdf' && thread.anchor.assetId === assetId,
+  );
+}
+
+export function pdfThreadsForAnnotation(
+  threads: readonly PdfCommentThread[],
+  annotationId: string,
+  page: number,
+): PdfCommentThread[] {
+  return threads.filter(
+    (thread) =>
+      thread.anchor.annotationId === annotationId && thread.anchor.page === page,
+  );
+}
+
+/** A thread badge uses the pin rect or the first text quad as its anchor. */
+export function pdfThreadAnchorRect(annotation: PdfAnnotation): PdfRect | null {
+  return annotation.geometry.rect ?? annotation.geometry.quads?.[0] ?? null;
+}
+
+/** The root comment and its replies are unresolved until the thread is resolved. */
+export function unresolvedPdfThreadCount(thread: PdfCommentThread): number {
+  return thread.resolved ? 0 : thread.replies.length + 1;
+}
