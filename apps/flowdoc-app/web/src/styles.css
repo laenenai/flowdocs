@@ -1583,6 +1583,62 @@ code {
   gap: 4px;
 }
 
+.tree-outline-drag-handle,
+.tree-outline-drag-spacer {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.tree-outline-drag-handle {
+  cursor: grab;
+}
+
+.tree-outline-drag-handle:hover {
+  background: var(--surface-subtle);
+  color: var(--text);
+}
+
+.tree-outline-drag-handle:active {
+  cursor: grabbing;
+}
+
+.tree-outline-row.is-drop-before {
+  box-shadow: 0 -2px 0 0 var(--accent);
+}
+
+.tree-outline-row.is-drop-after {
+  box-shadow: 0 2px 0 0 var(--accent);
+}
+
+.tree-outline-row.is-drop-nest {
+  background: var(--accent-soft);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.tree-outline-drag-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .tree-outline-disclosure,
 .tree-outline-disclosure-spacer {
   display: inline-flex;
