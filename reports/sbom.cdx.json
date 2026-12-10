@@ -1,10 +1,10 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:2cb5fcb5-9e6b-4d34-9336-0f7a54039ea1",
+  "serialNumber": "urn:uuid:fd784c2a-8fba-4c50-a94a-bdbf68184f4e",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-09T22:08:15.197Z",
+    "timestamp": "2026-12-10T07:57:14.466Z",
     "tools": {
       "components": [
         {
@@ -1371,6 +1371,57 @@
           "license": {
             "id": "MIT"
           }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40hyzyla/pdfium@3.0.1",
+      "name": "@hyzyla/pdfium",
+      "version": "3.0.1",
+      "purl": "pkg:npm/%40hyzyla/pdfium@3.0.1",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "39bb49c299b7e89bebb9d1614ca2353f8d8772542d87ca6dd5ad8e3bb1ddfeca"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "pdfium:engine",
+          "value": "PDFium (https://pdfium.googlesource.com/pdfium/)"
+        },
+        {
+          "name": "pdfium:build",
+          "value": "pdfium-lib 8046d release, PDFium chromium/8046 branch, Emscripten 6.0.0, V8 and XFA disabled"
+        },
+        {
+          "name": "pdfium:wrapper-sha256",
+          "value": "de147635311eaf58ed0a3047cc0a68d950855fd83062c263f8712493505b2ca6"
+        },
+        {
+          "name": "pdfium:wasm-sha256",
+          "value": "beeaf5bbff216d555fecec7cd486072838c4632a2272d31b52ef1fd05008fe7c"
+        },
+        {
+          "name": "pdfium:licenses",
+          "value": "MIT wrapper (@hyzyla/pdfium); PDFium BSD-3-Clause and Apache-2.0; full component list in THIRD_PARTY_NOTICES.md"
+        },
+        {
+          "name": "pdfium:provenance",
+          "value": "packages/pdfium-wasm/vendor/pdfium/provenance.json"
+        },
+        {
+          "name": "pdfium:notices",
+          "value": "packages/pdfium-wasm/vendor/pdfium/THIRD_PARTY_NOTICES.md"
         }
       ]
     },
@@ -6127,6 +6178,14 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:npm/flowdoc-canonical@0.1.0",
+      "name": "flowdoc-canonical",
+      "version": "0.1.0",
+      "purl": "pkg:npm/flowdoc-canonical@0.1.0",
+      "scope": "required"
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:npm/flowdoc-template-authoring@0.1.0",
       "name": "flowdoc-template-authoring",
       "version": "0.1.0",
@@ -10637,6 +10696,13 @@
           "alg": "SHA-512",
           "content": "5e78b7e4d2b38e032bc1ebf2b074c202bb4b0e93efc9ef3357fd04e04c989f8dcfeffeeabd0c0f87d0469077b06ccba5567b5b8a099c4fbadd5f704da3dc1126"
         }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "0BSD"
+          }
+        }
       ]
     },
     {
@@ -11540,6 +11606,7 @@
     {
       "ref": "pkg:npm/lexical-collab-mvp@0.0.0",
       "dependsOn": [
+        "pkg:npm/%40hyzyla/pdfium@3.0.1",
         "pkg:npm/%40types/node@26.6.11",
         "pkg:npm/concurrently@10.1.0",
         "pkg:npm/marked@18.4.0",
@@ -12073,6 +12140,10 @@
       "dependsOn": []
     },
     {
+      "ref": "pkg:npm/%40hyzyla/pdfium@3.0.1",
+      "dependsOn": []
+    },
+    {
       "ref": "pkg:npm/%40img/colour@1.1.0",
       "dependsOn": []
     },
@@ -12231,6 +12302,7 @@
         "pkg:npm/%40hocuspocus/extension-database@4.9.0",
         "pkg:npm/%40hocuspocus/extension-redis@4.9.0",
         "pkg:npm/%40hocuspocus/server@4.9.0",
+        "pkg:npm/%40lexical/code-core@0.54.0",
         "pkg:npm/%40lexical/extension@0.54.0",
         "pkg:npm/%40lexical/headless@0.54.0",
         "pkg:npm/%40lexical/link@0.54.0",
@@ -12250,6 +12322,7 @@
         "pkg:npm/cors@2.8.6",
         "pkg:npm/dotenv@18.0.10",
         "pkg:npm/express@5.3.0",
+        "pkg:npm/flowdoc-canonical@0.1.0",
         "pkg:npm/ioredis@5.11.1",
         "pkg:npm/jose@6.2.19",
         "pkg:npm/lexical@0.54.0",
@@ -13547,6 +13620,14 @@
         "pkg:npm/magic-string@0.30.21",
         "pkg:npm/mlly@1.8.2",
         "pkg:npm/rollup@4.69.3"
+      ]
+    },
+    {
+      "ref": "pkg:npm/flowdoc-canonical@0.1.0",
+      "dependsOn": [
+        "pkg:npm/tsup@9.0.0",
+        "pkg:npm/typescript@5.9.3",
+        "pkg:npm/vitest@5.1.2"
       ]
     },
     {

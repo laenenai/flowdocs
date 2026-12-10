@@ -360,6 +360,29 @@ describe('security:sbom', () => {
     );
   });
 
+  it('inventories the vendored PDFium engine from provenance', () => {
+    const document = buildSbom(ROOT);
+    const engine = document.components.find(
+      (component) => component.name === '@hyzyla/pdfium',
+    );
+    assert.ok(engine, 'the vendored PDFium wrapper must be inventoried');
+    assert.equal(engine.version, '3.0.1');
+    assert.equal(engine.scope, 'required');
+    assert.deepEqual(engine.licenses, [{license: {id: 'MIT'}}]);
+    assert.ok(
+      engine.properties.some(
+        (property) =>
+          property.name === 'pdfium:wasm-sha256' &&
+          property.value ===
+            'beeaf5bbff216d555fecec7cd486072838c4632a2272d31b52ef1fd05008fe7c',
+      ),
+    );
+    assert.ok(
+      dependencyEntry(document, document.metadata.component['bom-ref'])
+        .dependsOn.includes(engine['bom-ref']),
+    );
+  });
+
   it('defaults to reports/sbom.cdx.json', () => {
     assert.equal(SBOM_RELATIVE_PATH, 'reports/sbom.cdx.json');
   });

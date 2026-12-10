@@ -181,6 +181,57 @@ function componentScope(entry) {
   return 'required';
 }
 
+
+/**
+ * The PDFium engine is vendored, not resolved from package-lock.json. Add a
+ * synthetic CycloneDX component from the committed provenance so the supply
+ * chain gate inventories the engine, its wrapper, and the shipped WASM hash.
+ */
+function vendoredEngineComponent(root) {
+  const provenanceFile = path.join(
+    root,
+    'packages/pdfium-wasm/vendor/pdfium/provenance.json',
+  );
+  if (!existsSync(provenanceFile)) return null;
+  const provenance = readJson(provenanceFile, 'PDFium provenance');
+  const name = provenance?.package;
+  const version = provenance?.version;
+  const tarball = provenance?.tarball;
+  const artifacts = provenance?.artifacts;
+  if (
+    typeof name !== 'string' ||
+    typeof version !== 'string' ||
+    typeof tarball?.sha256 !== 'string' ||
+    typeof artifacts?.['pdfium.wasm']?.sha256 !== 'string' ||
+    typeof artifacts?.['pdfium.mjs']?.sha256 !== 'string'
+  ) {
+    throw new Error('PDFium provenance is missing its package or artifact hashes');
+  }
+  const ref = toPurl(name, version);
+  return {
+    type: 'library',
+    'bom-ref': ref,
+    name,
+    version,
+    purl: ref,
+    scope: 'required',
+    hashes: [{alg: 'SHA-256', content: tarball.sha256}],
+    licenses: [{license: {id: 'MIT'}}],
+    properties: [
+      {name: 'pdfium:engine', value: String(provenance.engine?.library ?? 'PDFium')},
+      {name: 'pdfium:build', value: String(provenance.engine?.build ?? 'unknown')},
+      {name: 'pdfium:wrapper-sha256', value: artifacts['pdfium.mjs'].sha256},
+      {name: 'pdfium:wasm-sha256', value: artifacts['pdfium.wasm'].sha256},
+      {name: 'pdfium:licenses', value: String(provenance.engine?.licenses ?? 'unknown')},
+      {name: 'pdfium:provenance', value: 'packages/pdfium-wasm/vendor/pdfium/provenance.json'},
+      {
+        name: 'pdfium:notices',
+        value: 'packages/pdfium-wasm/vendor/pdfium/THIRD_PARTY_NOTICES.md',
+      },
+    ],
+  };
+}
+
 export function buildSbom(root = ROOT) {
   const lock = readLockfile(root);
   const packages = lock.packages;
@@ -258,6 +309,12 @@ export function buildSbom(root = ROOT) {
       }
       contribute(fromRef, refByKey.get(targetKey));
     }
+  }
+
+  const engine = vendoredEngineComponent(root);
+  if (engine !== null) {
+    componentsByRef.set(engine['bom-ref'], engine);
+    contribute(rootRef, engine['bom-ref']);
   }
 
   const refs = [...componentsByRef.keys()].sort();

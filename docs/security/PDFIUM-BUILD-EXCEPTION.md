@@ -116,7 +116,8 @@ selection decision and is required if reproducibility becomes mandatory.
   `THIRD_PARTY_NOTICES.md`.
 - **Dependency review:** `mise exec -- npm run security:check` runs the npm,
   manifest/license, `cargo audit`, and `cargo deny check` gates. The SBOM records
-  the engine and its native components.
+  the wrapper, engine build identity, shipped wrapper/WASM hashes, and the
+  vendor notices that enumerate its native components.
 - **Containment:** each open viewer uses a dedicated same-origin worker with no
   DOM, storage, or general network access; worker CSP sets `connect-src 'none'`.
   The engine receives bytes transferred from the main thread after a hash check.
