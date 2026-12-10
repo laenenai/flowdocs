@@ -18,7 +18,7 @@
     {
       "file": "packages/react/package.json",
       "sha256": "8cc19b1ef54aad33789a093b205626b3f3519aebb156d0266b085ecced4e89ce",
-      "reason": "Replaces the direct pdfium-wasm dependency with flowdoc-pdf; no editor dependency change."
+      "reason": "Replaces the direct pdfium-wasm dependency with flowdoc-pdf and adds prebuild/pretypecheck scripts that build flowdoc-pdf first; no editor dependency change."
     },
     {
       "file": "apps/flowdoc-app/web/package.json",
@@ -28,7 +28,7 @@
     {
       "file": "packages/pdfium-wasm/package.json",
       "sha256": "ed042fc0268cde609ba7aa47b70ec7d794211231ba3ad375bd92de447bd9be84",
-      "reason": "Removes private and adds publishConfig; no dependency change."
+      "reason": "Removes private, adds publishConfig, and explicitly lists generated pkg/... files so the nested ignore file cannot exclude the WASM binding from the tarball; no dependency change."
     },
     {
       "file": "packages/pdf-viewer/package.json",

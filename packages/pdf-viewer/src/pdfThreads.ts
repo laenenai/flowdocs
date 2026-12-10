@@ -3,7 +3,12 @@ import type {PdfCommentThread, PdfRect} from './types';
 
 /** A full thread record whose anchor may be any FlowDoc anchor kind. */
 export type PdfThreadLike = Omit<PdfCommentThread, 'anchor'> & {
-  anchor: {kind: string; assetId?: string};
+  anchor: {
+    kind: string;
+    assetId?: string;
+    annotationId?: string;
+    page?: number;
+  };
 };
 
 /** Only PDF anchors for the open asset may enter the viewer's thread layer. */
@@ -13,7 +18,10 @@ export function pdfThreadsForAsset<T extends PdfThreadLike>(
 ): PdfCommentThread[] {
   return threads.filter(
     (thread): thread is T & PdfCommentThread =>
-      thread.anchor.kind === 'pdf' && thread.anchor.assetId === assetId,
+      thread.anchor.kind === 'pdf' &&
+      thread.anchor.assetId === assetId &&
+      typeof thread.anchor.annotationId === 'string' &&
+      typeof thread.anchor.page === 'number',
   );
 }
 

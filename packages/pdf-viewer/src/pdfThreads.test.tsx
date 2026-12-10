@@ -203,6 +203,14 @@ describe('PDF comment threads', () => {
     expect(wider).toHaveLength(3);
   });
 
+  it('rejects a pdf anchor missing annotationId or page', () => {
+    const incomplete: PdfThreadLike = {
+      ...pdfThread({id: 'incomplete'}),
+      anchor: {kind: 'pdf', assetId: 'asset-1'},
+    };
+    expect(pdfThreadsForAsset([incomplete], 'asset-1')).toEqual([]);
+  });
+
   it('requires a full thread record, not just an anchor', () => {
     // @ts-expect-error PdfThreadLike requires the thread fields, not only an anchor
     const partial: PdfThreadLike = {anchor: {kind: 'pdf', assetId: 'asset-1'}};
