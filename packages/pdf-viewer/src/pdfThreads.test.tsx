@@ -685,6 +685,41 @@ describe('PDF comment threads', () => {
         ?.textContent,
     ).toContain('Page 1');
   });
+
+  it('peeks on first render, opens for a pin, and collapses after a list jump', async () => {
+    const threads = [
+      pdfThread({id: 'thread-one', createdAt: '2026-12-09T00:01:00.000Z'}),
+      pdfThread({id: 'thread-two', createdAt: '2026-12-09T00:02:00.000Z'}),
+    ];
+    renderViewer({
+      annotations: fakeAnnotations([seedAnnotation()]),
+      threads,
+    });
+
+    const rail = await waitFor(() => {
+      const element = document.querySelector('.lce-pdf-thread-panel');
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    expect(rail.getAttribute('data-collapsed')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', {name: 'Expand comments'}));
+    expect(rail.getAttribute('data-collapsed')).toBe('false');
+
+    fireEvent.click(
+      document.querySelector(
+        '.lce-pdf-comment-row[data-pdf-comment-thread-id="thread-two"]',
+      )!,
+    );
+    expect(rail.getAttribute('data-collapsed')).toBe('true');
+
+    fireEvent.click(
+      document.querySelector(
+        '[data-pdf-thread-pin][data-pdf-thread-id="thread-one"]',
+      )!,
+    );
+    expect(rail.getAttribute('data-collapsed')).toBe('false');
+  });
 });
 
 describe('pdfThreadNumbers', () => {

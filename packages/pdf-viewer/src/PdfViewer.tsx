@@ -363,6 +363,7 @@ export function PdfViewer({
   );
   const [pendingQuote, setPendingQuote] = useState('');
   const [commentsOpen, setCommentsOpen] = useState(true);
+  const [sheetCollapsed, setSheetCollapsed] = useState(true);
   const [hideResolved, setHideResolved] = useState(false);
   const [pinDrag, setPinDrag] = useState<{
     id: string;
@@ -1124,6 +1125,7 @@ export function PdfViewer({
     const refresh = annotationRefreshRef.current;
     if (refresh === null) return;
     setCommentsOpen(true);
+    setSheetCollapsed(false);
     setActiveAnnotationId(created.id);
     await refresh();
     if (annotationRefreshRef.current !== refresh) return;
@@ -1149,6 +1151,7 @@ export function PdfViewer({
       setPendingMark(input);
       setPendingQuote(input.quote);
       setCommentsOpen(true);
+      setSheetCollapsed(false);
       setThreadMutationError(null);
       return;
     }
@@ -1432,6 +1435,7 @@ export function PdfViewer({
 
   const selectAnnotation = (annotationId: string): void => {
     setCommentsOpen(true);
+    setSheetCollapsed(false);
     setActiveAnnotationId(annotationId);
     setThreadMutationError(null);
     const thread = assetThreads.find(
@@ -1444,6 +1448,7 @@ export function PdfViewer({
 
   const openThread = (thread: PdfCommentThread): void => {
     setCommentsOpen(true);
+    setSheetCollapsed(false);
     setActiveAnnotationId(thread.anchor.annotationId);
     setThreadMutationError(null);
     onOpenThread?.(thread.id);
@@ -1535,6 +1540,7 @@ export function PdfViewer({
    */
   const jumpToThread = (thread: PdfCommentThread): void => {
     setCommentsOpen(true);
+    setSheetCollapsed(true);
     setThreadMutationError(null);
     setActiveAnnotationId(thread.anchor.annotationId);
     onOpenThread?.(thread.id);
@@ -1814,7 +1820,14 @@ export function PdfViewer({
                 aria-label="Toggle comments"
                 aria-pressed={commentsOpen}
                 className="lce-pdf-button lce-pdf-comments-toggle"
-                onClick={() => setCommentsOpen((open) => !open)}
+                onClick={() => {
+                  if (commentsOpen) {
+                    setCommentsOpen(false);
+                  } else {
+                    setCommentsOpen(true);
+                    setSheetCollapsed(false);
+                  }
+                }}
                 title="Show or hide comments"
                 type="button"
               >
@@ -1941,9 +1954,11 @@ export function PdfViewer({
           <aside
             aria-label="PDF comment threads"
             className="lce-pdf-thread-panel"
+            data-collapsed={String(sheetCollapsed)}
             ref={railRef}
           >
             <div className="lce-pdf-comments-header">
+              <span aria-hidden="true" className="lce-pdf-sheet-handle" />
               <h2>
                 Comments
                 <span className="lce-pdf-comments-count">
@@ -1960,6 +1975,17 @@ export function PdfViewer({
                   Hide resolved comments
                 </label>
               ) : null}
+              <button
+                aria-expanded={!sheetCollapsed}
+                aria-label={
+                  sheetCollapsed ? 'Expand comments' : 'Minimize comments'
+                }
+                className="lce-pdf-button lce-pdf-sheet-toggle"
+                onClick={() => setSheetCollapsed((collapsed) => !collapsed)}
+                type="button"
+              >
+                <span aria-hidden="true">{sheetCollapsed ? '⌃' : '⌄'}</span>
+              </button>
             </div>
             {activeAnnotation === undefined && activeThreads.length > 0 ? (
               <p role="status">
@@ -2208,6 +2234,7 @@ export function PdfViewer({
                               className="lce-pdf-comment-row"
                               data-pdf-comment-number={number}
                               data-pdf-comment-page={group.page + 1}
+                              data-pdf-comment-thread-id={thread.id}
                               onClick={() => jumpToThread(thread)}
                               type="button"
                             >
