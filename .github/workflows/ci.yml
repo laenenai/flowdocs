@@ -73,7 +73,8 @@ jobs:
             tests/resource-inline.test.mjs \
             tests/resource-predictors.test.mjs \
             tests/resource-retries.test.mjs \
-            tests/active-content.test.mjs
+            tests/active-content.test.mjs \
+            tests/r2-stress.test.mjs
         working-directory: packages/pdfium-wasm
 
   pdf-e2e:

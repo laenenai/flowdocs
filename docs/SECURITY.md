@@ -621,10 +621,11 @@ blocks the feature.
 **Decision at 2026-12-10 (`d797b24`, revised): NO-GO for production
 enablement.** Items 1, 2, 4, 6, 7, and 8 are shipped with passing evidence.
 Item 4 (active content) is closed by the Chromium/WebKit probe including
-XFA-only and committed side-effect observer controls. Item 3 (caps) still has
-R1's image-bitmap charging residual and R2's narrowed preflight-scope sign-off;
-item 5 is R6, whose signed exception remains pending. R4/R5 remain open.
-Blockers R1–R6, their compensating controls, and the GO conditions are in
+XFA-only and committed side-effect observer controls. R1 is closed with
+4 B/pixel image-bitmap charging and a real image memory probe. R2's
+preflight-only scope and R6's prebuilt-engine exception were approved in
+session but still need named signatures. R4/R5 remain open. Blockers R1–R6,
+their compensating controls, and the GO conditions are in
 `reports/pdf-release-gate.md`. The flags stay false by default, so this is a
 configuration decision, not a merge blocker.
 

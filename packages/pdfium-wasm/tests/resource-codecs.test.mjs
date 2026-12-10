@@ -142,12 +142,12 @@ describe('image XObject accounting', () => {
       ['Width', number(3)], ['Height', number(2)],
       ['BitsPerComponent', number(4)], ['ColorSpace', name('DeviceRGB')],
     ]);
-    expect(accountImageXObject(image, {})).toEqual({decodedBytes: 10});
+    expect(accountImageXObject(image, {})).toEqual({sourceBytes: 10, decodedBytes: 24});
     const mask = dictionary([
       ['Width', number(9)], ['Height', number(1)],
       ['ImageMask', {type: 'keyword', value: 'true'}],
     ]);
-    expect(accountImageXObject(mask, {})).toEqual({decodedBytes: 2});
+    expect(accountImageXObject(mask, {})).toEqual({sourceBytes: 2, decodedBytes: 36});
   });
 
   test('rejects a 200000 square image by dimensions', () => {
@@ -164,7 +164,7 @@ describe('image XObject accounting', () => {
       ['ColorSpace', name('DeviceGray')],
     ]);
     expect(MAX_IMAGE_PIXELS).toBe(64_000_000);
-    expect(accountImageXObject(image, {})).toEqual({decodedBytes: 64_000_000});
+    expect(accountImageXObject(image, {})).toEqual({sourceBytes: 64_000_000, decodedBytes: 256_000_000});
   });
 
   test.each([-1, Number.NaN, Number.POSITIVE_INFINITY])('rejects invalid dimension %s', (width) => {

@@ -1031,15 +1031,19 @@ function decodeStream(
   }
   const subtype = stream.dictionary.entries.get('Subtype');
   const isImage = inline || (subtype !== undefined && resolve(subtype)?.value === 'Image');
-  const imageBytes = isImage
-    ? expectedImageBytes ?? accountImageXObject(stream.dictionary, {resolve}).decodedBytes
-    : 0;
+  const imageAccounting = isImage
+    ? accountImageXObject(stream.dictionary, {resolve})
+    : null;
+  const imageBytes = imageAccounting === null
+    ? 0
+    : expectedImageBytes ?? imageAccounting.sourceBytes;
+  const imageCharge = imageAccounting?.decodedBytes ?? 0;
   let decoded = compressed;
   if (filters.length === 0) {
     if (inline && decoded.byteLength !== imageBytes) {
       fail(`inline image has ${decoded.byteLength} data bytes; expected ${imageBytes}`);
     }
-    charge(Math.max(decoded.byteLength, imageBytes));
+    charge(Math.max(decoded.byteLength, imageCharge));
     return {data: decoded, isImage};
   }
   for (let index = 0; index < filters.length; index++) {
@@ -1072,7 +1076,9 @@ function decodeStream(
   if (inline && decoded.byteLength !== imageBytes) {
     fail(`inline image decodes to ${decoded.byteLength} bytes; expected ${imageBytes}`);
   }
-  if (isImage && imageBytes > decoded.byteLength) charge(imageBytes - decoded.byteLength);
+  if (isImage && imageCharge > decoded.byteLength) {
+    charge(imageCharge - decoded.byteLength);
+  }
   return {data: decoded, isImage};
 }
 
@@ -1170,7 +1176,7 @@ function scanInlineImages(decoded, objects, charge, currentCharge, candidateBudg
     const filterState = filtersIn(dictionary, objects);
     rejectInlineImageCodecs(filterState.filters);
     const resolve = (value) => resolveObject(value, objects, filterState.context);
-    const expectedBytes = accountImageXObject(dictionary, {resolve}).decodedBytes;
+    const expectedBytes = accountImageXObject(dictionary, {resolve}).sourceBytes;
     if (filterState.filters.length === 0) {
       const end = rawInlineEnd(source, dataStart, expectedBytes);
       if (end === null) fail('unfiltered inline image data length does not reach whitespace EI');

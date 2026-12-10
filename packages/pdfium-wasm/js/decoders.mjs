@@ -2,6 +2,10 @@
 // decoded lengths supplied by a document and never allocate an image bitmap.
 const DEFAULT_STREAM_CAP = 64 * 1024 * 1024;
 export const MAX_IMAGE_PIXELS = 64_000_000;
+// PDFium materializes images as at least a 4-byte-per-pixel bitmap regardless
+// of the source's 1/2/4/8/16-bit samples. Charge that allocation rather than
+// the compressed sample bytes.
+export const IMAGE_BITMAP_BYTES_PER_PIXEL = 4;
 
 export class ResourceLimitError extends RangeError {
   constructor(detail) {
@@ -423,11 +427,15 @@ function checkedImageSize(width, height, bitsPerComponent, components, budgets) 
   if (!Number.isSafeInteger(pixels) || pixels > pixelCap) {
     throw new ResourceLimitError(`image pixel count exceeds ${pixelCap}`);
   }
-  const decodedBytes = height * Math.ceil(width * bitsPerComponent * components / 8);
-  if (!Number.isSafeInteger(decodedBytes) || decodedBytes <= 0 || decodedBytes > streamCap) {
+  const sourceBytes = height * Math.ceil(width * bitsPerComponent * components / 8);
+  if (!Number.isSafeInteger(sourceBytes) || sourceBytes <= 0 || sourceBytes > streamCap) {
     throw new ResourceLimitError(`decoded image exceeds ${streamCap} bytes`);
   }
-  return {decodedBytes};
+  const decodedBytes = pixels * IMAGE_BITMAP_BYTES_PER_PIXEL;
+  if (!Number.isSafeInteger(decodedBytes) || decodedBytes <= 0) {
+    throw new ResourceLimitError('image bitmap size is not a safe integer');
+  }
+  return {sourceBytes, decodedBytes};
 }
 
 export function accountImageXObject(dict, budgets = {}) {

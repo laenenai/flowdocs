@@ -28,7 +28,10 @@ function aggregateBoundaryInlineImage() {
     content,
     Buffer.from('\nendstream\nendobj\n2 0 obj 0 endobj\n', 'latin1'),
   ];
-  const target = MAX_DECODED_DOCUMENT_BYTES - content.length - EXPECTED_PIXELS.length;
+  // The inline image is charged at the bitmap rate (4 bytes/pixel), not the
+  // 28-byte LZW source sample. Leave exactly the remaining aggregate budget.
+  const imageCharge = EXPECTED_PIXELS.length * 4;
+  const target = MAX_DECODED_DOCUMENT_BYTES - content.length - imageCharge;
   const sizes = [MAX_DECODED_STREAM_BYTES, MAX_DECODED_STREAM_BYTES, MAX_DECODED_STREAM_BYTES];
   sizes.push(target - sizes.reduce((sum, value) => sum + value, 0));
   for (let index = 0; index < sizes.length; index++) {

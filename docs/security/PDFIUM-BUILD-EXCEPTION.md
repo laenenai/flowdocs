@@ -1,6 +1,9 @@
 # R6 exception: pinned prebuilt PDFium engine
 
-- **Decision status:** **Awaiting CISO signature — R6 is not accepted or closed.**
+- **Decision status:** **Approved in session by the repository owner on
+  2026-12-10; formal named CISO signature pending.** R6 is not closed until the
+  signature block records the signer and release commit. Session record:
+  [docs/security/signoffs/2026-12-10-r2-r6.md](signoffs/2026-12-10-r2-r6.md).
 - **Requested:** 2026-12-10
 - **Scope:** production use of only the engine identity pinned below, behind the
   existing PDF worker and release controls.
@@ -113,7 +116,9 @@ selection decision and is required if reproducibility becomes mandatory.
 - **Licenses and notices:** the MIT wrapper, PDFium BSD-3-Clause/Apache-2.0
   notices, and statically linked third-party license texts ship in
   `packages/pdfium-wasm/vendor/pdfium/LICENSE.md` and
-  `THIRD_PARTY_NOTICES.md`.
+  `THIRD_PARTY_NOTICES.md`. `npm run app:build` copies the same files into the
+  built SPA under `pdfium-notices/`, and the root `THIRD_PARTY_NOTICES.md`
+  points to them.
 - **Dependency review:** `mise exec -- npm run security:check` runs the npm,
   manifest/license, `cargo audit`, and `cargo deny check` gates. The SBOM records
   the wrapper, engine build identity, shipped wrapper/WASM hashes, and the

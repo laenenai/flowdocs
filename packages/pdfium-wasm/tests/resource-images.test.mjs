@@ -33,14 +33,14 @@ describe('self describing image and row accounting', () => {
       ['Width', number(3)], ['Height', number(2)], ['ColorSpace', name('DeviceRGB')],
     ]);
     expect(accountDctImage(dict, {resolve: (value) => value}, jpeg(3, 2, 3)))
-      .toEqual({decodedBytes: 18});
+      .toEqual({sourceBytes: 18, decodedBytes: 24});
   });
 
   test.each([
     0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf,
   ])('recognizes JPEG SOF marker 0x%s', (marker) => {
     expect(accountDctImage(dictionary([]), {}, jpeg(3, 2, 1, 8, marker)))
-      .toEqual({decodedBytes: 6});
+      .toEqual({sourceBytes: 6, decodedBytes: 24});
   });
 
   test('rejects dictionary/JPEG dimension and component mismatches', () => {
@@ -82,7 +82,17 @@ describe('self describing image and row accounting', () => {
       ['Width', number(1)], ['Height', number(64_000_000)],
       ['BitsPerComponent', number(1)], ['ColorSpace', name('DeviceGray')],
     ]);
-    expect(accountImageXObject(image, {})).toEqual({decodedBytes: 64_000_000});
+    expect(accountImageXObject(image, {})).toEqual({sourceBytes: 64_000_000, decodedBytes: 256_000_000});
+  });
+
+  test('charges the decoded bitmap, so two large images exceed the aggregate', () => {
+    const image = (number) => Buffer.from(
+      `%PDF-1.7\n${number} 0 obj\n<< /Type /XObject /Subtype /Image /Width 8000 /Height 8000 /ColorSpace /DeviceGray /Length 1 >>\nstream\nx\nendstream\nendobj\n`,
+      'latin1',
+    );
+    expect(() => checkDecodedStreamLimits(Buffer.concat([image(1), image(2)]))).toThrow(
+      /decoded document streams exceed/,
+    );
   });
 
   test.each([0, -1, 1.5])('rejects malformed dimension %s', (width) => {
