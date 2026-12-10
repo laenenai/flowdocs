@@ -369,6 +369,34 @@ describe('PdfViewer', () => {
     expect(onPageChange).toHaveBeenLastCalledWith(3);
   });
 
+  it('tracks the page under the viewport while the reader scrolls', async () => {
+    const onPageChange = vi.fn();
+    renderViewer({onPageChange});
+    await screen.findByText('1 / 3');
+    // The camera is created by the pages effect; pan before it lands is a no-op.
+    await waitFor(() =>
+      expect(document.querySelector('[data-page="1"]')).not.toBeNull(),
+    );
+
+    const stage = document.querySelector('.lce-pdf-stage') as HTMLDivElement;
+    stage.setPointerCapture = vi.fn();
+    fireEvent.pointerDown(stage, {
+      button: 0,
+      pointerId: 1,
+      clientX: 0,
+      clientY: 0,
+    });
+    fireEvent.pointerMove(stage, {
+      pointerId: 1,
+      clientX: 0,
+      clientY: -700,
+    });
+    fireEvent.pointerUp(stage, {pointerId: 1, clientX: 0, clientY: -700});
+
+    expect(await screen.findByText('2 / 3')).toBeTruthy();
+    expect(onPageChange).toHaveBeenLastCalledWith(2);
+  });
+
   it('clamps the initial page to the document length', async () => {
     const onPageChange = vi.fn();
     renderViewer({initialPage: 99, onPageChange});

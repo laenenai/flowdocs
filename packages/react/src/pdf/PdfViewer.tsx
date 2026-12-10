@@ -157,6 +157,32 @@ function visiblePages(
   return visible;
 }
 
+/**
+ * The page that owns the most of the viewport. Scroll position is the source
+ * of truth for "current page", not the last toolbar jump; otherwise a pin
+ * placed after scrolling belongs to a page React still thinks is off-screen.
+ */
+function pageAtViewport(
+  pages: PdfPageInfo[],
+  offsets: number[],
+  camera: CameraState,
+): number | null {
+  const top = -camera.y / camera.scale;
+  const bottom = top + camera.viewportHeight / camera.scale;
+  let best: number | null = null;
+  let bestOverlap = 0;
+  for (let index = 0; index < pages.length; index += 1) {
+    const pageTop = offsets[index] ?? 0;
+    const pageBottom = pageTop + (pages[index]?.heightPt ?? 0);
+    const overlap = Math.min(bottom, pageBottom) - Math.max(top, pageTop);
+    if (overlap > bestOverlap) {
+      best = index;
+      bestOverlap = overlap;
+    }
+  }
+  return best;
+}
+
 function p95(values: number[] | undefined): number | undefined {
   if (values === undefined || values.length === 0) return undefined;
   const sorted = [...values].sort((a, b) => a - b);
@@ -356,11 +382,13 @@ export function PdfViewer({
   const selectionRef = useRef<PdfTextSelection | null>(null);
   const annotationRefreshRef = useRef<(() => Promise<void>) | null>(null);
   const onErrorRef = useRef(onError);
+  const onPageChangeRef = useRef(onPageChange);
   const canCreate = canAnnotate && annotations !== undefined;
 
   useEffect(() => {
     onErrorRef.current = onError;
-  }, [onError]);
+    onPageChangeRef.current = onPageChange;
+  }, [onError, onPageChange]);
 
   useEffect(() => {
     setAnnotationItems([]);
@@ -575,6 +603,12 @@ export function PdfViewer({
     const camera = new Camera(world, {
       onSettle: (cameraState) => {
         setZoom(cameraState.scale);
+        const currentPage = pageAtViewport(pages, offsets, cameraState);
+        if (currentPage !== null && currentPage + 1 !== pageRef.current) {
+          pageRef.current = currentPage + 1;
+          setPage(currentPage + 1);
+          onPageChangeRef.current?.(currentPage + 1);
+        }
         const next = visiblePages(pages, offsets, cameraState);
         for (const previous of retainedPagesRef.current) {
           if (!next.includes(previous)) {
