@@ -1117,7 +1117,7 @@ describe('PdfViewer', () => {
     });
 
     fireEvent.click(
-      await screen.findByRole('button', {name: /Page 1, Ada/}),
+      await screen.findByRole('button', {name: /Page 1, comment \d+, Ada/}),
     );
     expect(
       await screen.findByText(/still contains unreadable glyphs/),

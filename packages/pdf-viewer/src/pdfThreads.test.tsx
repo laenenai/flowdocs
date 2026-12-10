@@ -7,7 +7,11 @@ import {
   type PdfAnnotation,
   type PdfAnnotationsAdapter,
 } from './annotations';
-import {pdfThreadsForAsset, type PdfThreadLike} from './pdfThreads';
+import {
+  pdfThreadNumbers,
+  pdfThreadsForAsset,
+  type PdfThreadLike,
+} from './pdfThreads';
 import type {PdfDocumentHandle, PdfRenderer} from './renderer';
 import type {PdfCommentThread, PdfTextChar} from './types';
 
@@ -620,5 +624,111 @@ describe('PDF comment threads', () => {
     fireEvent.click(screen.getByRole('button', {name: 'Delete thread'}));
     await waitFor(() => expect(onDeleteThread).toHaveBeenCalledWith('thread-pdf'));
     expect(annotations.delete).toHaveBeenCalledTimes(1);
+  });
+
+  it('labels pins with stable per-page numbers, not unresolved counts', async () => {
+    const threads = [
+      pdfThread({
+        id: 'thread-one',
+        createdAt: '2026-12-09T00:01:00.000Z',
+        replies: [],
+      }),
+      pdfThread({
+        id: 'thread-two',
+        createdAt: '2026-12-09T00:02:00.000Z',
+        replies: [
+          threadReply('thread-two', 'First reply'),
+          {...threadReply('thread-two', 'Second reply'), id: 'thread-two-reply-2'},
+        ],
+      }),
+      pdfThread({
+        id: 'thread-three',
+        createdAt: '2026-12-09T00:03:00.000Z',
+        resolved: true,
+        replies: [],
+      }),
+    ];
+
+    renderViewer({
+      annotations: fakeAnnotations([seedAnnotation()]),
+      threads,
+    });
+
+    await waitFor(() =>
+      expect(document.querySelectorAll('[data-pdf-thread-pin]')).toHaveLength(3),
+    );
+    const pins = [
+      ...document.querySelectorAll<HTMLElement>('[data-pdf-thread-pin]'),
+    ];
+    expect(pins.map((pin) => pin.textContent)).toEqual(['1', '2', '3']);
+    expect(
+      pins.map((pin) => pin.getAttribute('data-unresolved-count')),
+    ).toEqual(['1', '3', '0']);
+    expect(
+      pins.map((pin) => pin.getAttribute('data-pdf-comment-number')),
+    ).toEqual(['1', '2', '3']);
+    expect(pins[0]?.getAttribute('data-pdf-comment-page')).toBe('1');
+    expect(pins[0]?.getAttribute('aria-label')).toContain('page 1 comment 1');
+    expect(pins[1]?.getAttribute('aria-label')).toContain('page 1 comment 2');
+    expect(pins[2]?.getAttribute('data-resolved')).toBe('true');
+
+    const rows = [
+      ...document.querySelectorAll<HTMLElement>('.lce-pdf-comment-row'),
+    ];
+    expect(
+      rows.map((row) => row.getAttribute('data-pdf-comment-number')),
+    ).toEqual(['1', '2', '3']);
+    expect(rows[0]?.textContent).toContain('#1');
+    expect(rows[1]?.textContent).toContain('#2');
+    expect(
+      document.querySelector('[data-pdf-comment-group-page="1"]')
+        ?.textContent,
+    ).toContain('Page 1');
+  });
+});
+
+describe('pdfThreadNumbers', () => {
+  function pageThread(
+    id: string,
+    page: number,
+    createdAt: string,
+    resolved = false,
+  ): PdfCommentThread {
+    return pdfThread({
+      id,
+      createdAt,
+      resolved,
+      anchor: {
+        kind: 'pdf',
+        assetId: source.assetId,
+        annotationId: `annotation-${page + 1}`,
+        page,
+      },
+    });
+  }
+
+  it('numbers threads per page in creation order, including resolved ones', () => {
+    const numbers = pdfThreadNumbers([
+      pageThread('page-0-third', 0, '2026-12-09T00:03:00.000Z'),
+      pageThread('page-1-first', 1, '2026-12-09T00:00:00.000Z'),
+      pageThread('page-0-first', 0, '2026-12-09T00:01:00.000Z'),
+      pageThread('page-0-second', 0, '2026-12-09T00:02:00.000Z', true),
+    ]);
+
+    expect(numbers.get('page-0-first')).toEqual({page: 0, number: 1});
+    expect(numbers.get('page-0-second')).toEqual({page: 0, number: 2});
+    expect(numbers.get('page-0-third')).toEqual({page: 0, number: 3});
+    expect(numbers.get('page-1-first')).toEqual({page: 1, number: 1});
+  });
+
+  it('breaks creation-time ties by thread id', () => {
+    const createdAt = '2026-12-09T00:00:00.000Z';
+    const numbers = pdfThreadNumbers([
+      pageThread('b', 0, createdAt),
+      pageThread('a', 0, createdAt),
+    ]);
+
+    expect(numbers.get('a')).toEqual({page: 0, number: 1});
+    expect(numbers.get('b')).toEqual({page: 0, number: 2});
   });
 });

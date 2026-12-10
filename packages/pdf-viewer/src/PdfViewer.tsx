@@ -31,6 +31,7 @@ import {
 } from './viewer/selection';
 import {
   pdfThreadAnchorRect,
+  pdfThreadNumbers,
   pdfThreadsForAnnotation,
   pdfThreadsForAsset,
   unresolvedPdfThreadCount,
@@ -580,6 +581,10 @@ export function PdfViewer({
     () => pdfThreadsForAsset(threads, source.assetId),
     [source.assetId, threads],
   );
+  const threadNumbers = useMemo(
+    () => pdfThreadNumbers(assetThreads),
+    [assetThreads],
+  );
   // Document order, with open comments first within each page so a review
   // pass does not bury actionable threads under resolved ones.
   const listedThreads = useMemo(() => {
@@ -598,6 +603,18 @@ export function PdfViewer({
         left.createdAt.localeCompare(right.createdAt),
     );
   }, [activeAnnotationId, assetThreads, hideResolved]);
+  const listedThreadGroups = useMemo(() => {
+    const groups: Array<{page: number; threads: PdfCommentThread[]}> = [];
+    for (const thread of listedThreads) {
+      const last = groups[groups.length - 1];
+      if (last !== undefined && last.page === thread.anchor.page) {
+        last.threads.push(thread);
+      } else {
+        groups.push({page: thread.anchor.page, threads: [thread]});
+      }
+    }
+    return groups;
+  }, [listedThreads]);
 
   useEffect(() => {
     const handle = handleRef.current;
@@ -2071,8 +2088,12 @@ export function PdfViewer({
             ) : null}
             {activeThreads.map((thread) => {
               const replyBody = replyBodies[thread.id] ?? '';
+              const number = threadNumbers.get(thread.id)?.number ?? 1;
               return (
                 <section data-pdf-thread-panel={thread.id} key={thread.id}>
+                  <p className="lce-pdf-comment-meta">
+                    Page {thread.anchor.page + 1} · Comment {number}
+                  </p>
                   {thread.quote !== '' ? (
                     <>
                       <blockquote dir="auto">{thread.quote}</blockquote>
@@ -2164,50 +2185,64 @@ export function PdfViewer({
             >
               <h3>All comments</h3>
               {listedThreads.length > 0 ? (
-                <ol className="lce-pdf-comment-list">
-                  {listedThreads.map((thread) => {
-                    const replies = thread.replies.length;
-                    return (
-                      <li key={thread.id}>
-                        <button
-                          aria-label={`Page ${thread.anchor.page + 1}, ${
-                            thread.author.name
-                          }: ${commentSummary(thread)}${
-                            thread.resolved ? ', resolved' : ''
-                          }`}
-                          className="lce-pdf-comment-row"
-                          onClick={() => jumpToThread(thread)}
-                          type="button"
-                        >
-                          <span className="lce-pdf-comment-row-top">
-                            <span className="lce-pdf-comment-page">
-                              p.{thread.anchor.page + 1}
-                            </span>
-                            <span className="lce-pdf-comment-author">
-                              {thread.author.name}
-                            </span>
-                            {thread.resolved ? (
-                              <span className="lce-pdf-comment-resolved">
-                                Resolved
+                listedThreadGroups.map((group) => (
+                  <section
+                    className="lce-pdf-comment-group"
+                    data-pdf-comment-group-page={group.page + 1}
+                    key={group.page}
+                  >
+                    <h4>Page {group.page + 1}</h4>
+                    <ol className="lce-pdf-comment-list">
+                      {group.threads.map((thread) => {
+                        const replies = thread.replies.length;
+                        const number =
+                          threadNumbers.get(thread.id)?.number ?? 1;
+                        return (
+                          <li key={thread.id}>
+                            <button
+                              aria-label={`Page ${group.page + 1}, comment ${number}, ${
+                                thread.author.name
+                              }: ${commentSummary(thread)}${
+                                thread.resolved ? ', resolved' : ''
+                              }`}
+                              className="lce-pdf-comment-row"
+                              data-pdf-comment-number={number}
+                              data-pdf-comment-page={group.page + 1}
+                              onClick={() => jumpToThread(thread)}
+                              type="button"
+                            >
+                              <span className="lce-pdf-comment-row-top">
+                                <span className="lce-pdf-comment-page">
+                                  #{number}
+                                </span>
+                                <span className="lce-pdf-comment-author">
+                                  {thread.author.name}
+                                </span>
+                                {thread.resolved ? (
+                                  <span className="lce-pdf-comment-resolved">
+                                    Resolved
+                                  </span>
+                                ) : null}
                               </span>
-                            ) : null}
-                          </span>
-                          <span
-                            className="lce-pdf-comment-snippet"
-                            dir="auto"
-                          >
-                            {commentSummary(thread)}
-                          </span>
-                          {replies > 0 ? (
-                            <span className="lce-pdf-comment-replies">
-                              {replies} {replies === 1 ? 'reply' : 'replies'}
-                            </span>
-                          ) : null}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ol>
+                              <span
+                                className="lce-pdf-comment-snippet"
+                                dir="auto"
+                              >
+                                {commentSummary(thread)}
+                              </span>
+                              {replies > 0 ? (
+                                <span className="lce-pdf-comment-replies">
+                                  {replies}{' '}
+                                  {replies === 1 ? 'reply' : 'replies'}
+                                </span>
+                              ) : null}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  </section>
+                ))
               ) : (
                 <p className="lce-pdf-comment-empty">
                   {assetThreads.length === 0
@@ -2346,6 +2381,8 @@ export function PdfViewer({
                           );
                           return anchoredThreads.map((thread, threadIndex) => {
                             const count = unresolvedPdfThreadCount(thread);
+                            const number =
+                              threadNumbers.get(thread.id)?.number ?? 1;
                             const style: CSSProperties = {
                               position: 'absolute',
                               left:
@@ -2359,7 +2396,9 @@ export function PdfViewer({
                             };
                             return (
                               <button
-                                aria-label={`Open PDF comment thread${
+                                aria-label={`Open PDF comment thread, page ${
+                                  thread.anchor.page + 1
+                                } comment ${number}${
                                   count > 0
                                     ? `, ${count} unresolved comments`
                                     : ', resolved'
@@ -2373,6 +2412,8 @@ export function PdfViewer({
                                   annotation.id === activeAnnotationId,
                                 )}
                                 data-annotation-id={annotation.id}
+                                data-pdf-comment-number={number}
+                                data-pdf-comment-page={thread.anchor.page + 1}
                                 data-pdf-thread-id={thread.id}
                                 data-pdf-thread-pin=""
                                 data-resolved={String(thread.resolved)}
@@ -2393,9 +2434,7 @@ export function PdfViewer({
                                 }
                                 type="button"
                               >
-                                <span aria-hidden="true">
-                                  {count > 0 ? count : '✓'}
-                                </span>
+                                <span aria-hidden="true">{number}</span>
                               </button>
                             );
                           });
